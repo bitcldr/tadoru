@@ -1812,6 +1812,36 @@ fn the_release_image_runs_as_the_image_of_packaging() {
     assert_eq!(built.len(), 5, "an instruction is missing: {built:?}");
 }
 
+/// The example drops every capability, adds the one that binds port 53, and leaves out
+/// `no-new-privileges`. Break: drop the `cap_drop` block, or add `no-new-privileges` to the file,
+/// which stops the file capability of the binary and with it the bind of port 53.
+#[test]
+fn the_compose_file_drops_every_capability_but_the_bind() {
+    let file = packaged("compose.yaml");
+    let lines = live(&file);
+    let block = |key: &str| -> Vec<&str> {
+        let at = lines
+            .iter()
+            .position(|line| *line == key)
+            .unwrap_or_else(|| panic!("no `{key}` in the compose file"));
+        lines[at + 1..]
+            .iter()
+            .take_while(|line| line.starts_with("- "))
+            .copied()
+            .collect()
+    };
+    assert_eq!(block("cap_drop:"), ["- ALL"]);
+    assert_eq!(block("cap_add:"), ["- NET_BIND_SERVICE"]);
+    assert!(
+        !lines.iter().any(|line| line.contains("no-new-privileges")),
+        "no-new-privileges stops the file capability, so the bind of port 53 fails"
+    );
+    assert!(
+        file.contains("`no-new-privileges` stays out"),
+        "a comment says why the option stays out"
+    );
+}
+
 /// The example compose file matches the deployment that works today.
 #[test]
 fn the_compose_file_uses_the_deployment_that_answers() {

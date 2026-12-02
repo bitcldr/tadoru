@@ -802,10 +802,9 @@ impl Machine {
                             ),
                             0o755,
                         ),
-                        Some("install.sh") if fixture.real_installer => (
-                            std::fs::read_to_string(installer_path()).expect("install.sh"),
-                            0o755,
-                        ),
+                        Some("install.sh") if fixture.real_installer => {
+                            (installer_on_shims(), 0o755)
+                        }
                         Some("install.sh") => (
                             format!(
                                 "#!/bin/sh\necho \"install.sh $*\" >> '{}'\necho 'installed by the fake installer'\nexit {}\n",
@@ -1350,6 +1349,17 @@ fn script_path() -> PathBuf {
 }
 
 /// The installer for Linux in the checkout, which a release archive holds.
+/// The line of `install.sh` that fixes its `PATH`, which a rig takes out so that the shims answer.
+const FIXED_PATH: &str = "PATH=/usr/sbin:/usr/bin:/sbin:/bin\nexport PATH\n";
+
+/// The text of `install.sh` for a run on shims: the real script, without the fixed `PATH`, which
+/// would send each call to a tool of the machine that runs the test, as root's own would be.
+fn installer_on_shims() -> String {
+    let text = std::fs::read_to_string(installer_path()).expect("install.sh");
+    assert!(text.contains(FIXED_PATH), "install.sh fixes its PATH");
+    text.replacen(FIXED_PATH, "", 1)
+}
+
 fn installer_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../packaging/install.sh")
 }
@@ -2069,6 +2079,86 @@ fn each_directory_down_to_the_binary_and_the_roots_belongs_to_root_alone() {
     for mode in ["700", "750", "755", "555", "1755", "2755", "644"] {
         passes(&Machine::new().path("/usr", 0, mode), &[]);
     }
+}
+
+/// The directory of the unit is walked like the other three, so a unit that another user can
+/// replace is refused. Break: drop `walk_owners "${unit_file%/*}"`.
+#[test]
+fn the_directory_of_the_unit_belongs_to_root_alone() {
+    for (uid, mode) in [(1000, "755"), (0, "775")] {
+        let machine = Machine::new().path("/etc/systemd/system", uid, mode);
+        refused(
+            &machine,
+            &[],
+            1,
+            &format!("the directory /etc/systemd/system belongs to uid {uid} and has mode {mode}"),
+        );
+    }
+    passes(&Machine::new().path("/etc/systemd/system", 0, "755"), &[]);
+}
+
+/// The installer of the archive runs as root, so it sets its own `PATH` before it calls anything.
+/// A fake `id` and a fake `useradd` come first on the `PATH` of the run. The script must run
+/// neither, so it answers from the real `id` and refuses a user that is not root. Break: drop the
+/// `PATH=` line, and the fake `id` answers 0 and leaves its mark.
+#[test]
+fn the_archive_installer_fixes_its_path_before_it_calls_a_tool() {
+    let script = std::fs::read_to_string(installer_path()).expect("install.sh");
+    let first = script
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .nth(1)
+        .expect("a second command");
+    assert_eq!(first, "PATH=/usr/sbin:/usr/bin:/sbin:/bin");
+
+    let real_id = Command::new("/usr/bin/id")
+        .arg("-u")
+        .output()
+        .or_else(|_| Command::new("/bin/id").arg("-u").output())
+        .expect("the real id");
+    if String::from_utf8_lossy(&real_id.stdout).trim() == "0" {
+        // As root the script would install for real. The text check above holds the rule.
+        return;
+    }
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let bin = dir.path().join("bin");
+    let marks = dir.path().join("marks");
+    std::fs::create_dir(&bin).expect("bin");
+    let guard = SPAWN.write().unwrap_or_else(PoisonError::into_inner);
+    for name in ["id", "useradd"] {
+        let file = bin.join(name);
+        std::fs::write(
+            &file,
+            format!("#!/bin/sh\necho {name} >> '{}'\necho 0\n", marks.display()),
+        )
+        .expect("a shim");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+            .expect("the mode of a shim");
+    }
+    drop(guard);
+    let mut path = bin.into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    let output = spawned(
+        Command::new("/bin/sh")
+            .arg(installer_path())
+            .current_dir(dir.path())
+            .env("PATH", path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .wait_with_output()
+    .expect("the run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("run this as root"), "{stderr}");
+    assert!(
+        !marks.exists(),
+        "a tool of the user ran: {:?}",
+        std::fs::read_to_string(&marks)
+    );
 }
 
 #[test]
@@ -4610,13 +4700,20 @@ fn installer_by_hand(machine: &Machine, shell: &Shell, sudo_user: bool) -> Run {
     let rig = machine.rig();
     let binary = rig.work.join("tadoru");
     std::fs::write(&binary, "#!/bin/sh\nexit 0\n").expect("a binary");
+    let script = rig.work.join("install.sh");
+    std::fs::write(&script, installer_on_shims()).expect("the script");
+    std::fs::copy(
+        installer_path().with_file_name("tadoru.service"),
+        rig.work.join("tadoru.service"),
+    )
+    .expect("the unit");
     let mut vars = vec![("TADORU_TEST_ROOT", "1")];
     if sudo_user {
         vars.push(("SUDO_USER", "tester"));
     }
     rig.run_file(
         shell,
-        &installer_path(),
+        &script,
         &["--binary".to_string(), binary.display().to_string()],
         &vars,
         None,

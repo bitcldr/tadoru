@@ -885,6 +885,7 @@ tadoru_install() {
 	walk_owners "$binary_dir"
 	walk_owners "${config_root%/*}"
 	walk_owners "${state_root%/*}"
+	walk_owners "${unit_file%/*}"
 	say "paths: owned by root"
 
 	# The removal downloads nothing.

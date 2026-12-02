@@ -20,6 +20,11 @@
 
 set -eu
 
+# The tools below run as root, so they come from the system directories alone and never from the
+# `PATH` of the user who ran sudo.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
 BINARY="./tadoru"
 CONFIG_ROOT="/etc/tadoru"
 STATE_ROOT="/var/lib/tadoru"

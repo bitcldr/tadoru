@@ -26,11 +26,17 @@ services:
 
     # The right to bind port 53, and nothing else. The server starts unprivileged and never drops
     # privileges. The binary in the image carries the capability, and this line keeps it allowed
-    # where a setup drops the rest. Keep it whenever you add `cap_drop: [ALL]`, or the binary does
-    # not start. The capability alone changes no port: `listen` in data/config/node.toml is what
+    # where a setup drops the rest. This file drops every other capability with `cap_drop`, and
+    # the binary does not start without this line. The capability alone changes no port: `listen` in data/config/node.toml is what
     # says 53.
+    cap_drop:
+      - ALL
     cap_add:
       - NET_BIND_SERVICE
+
+    # `no-new-privileges` stays out on purpose. The binary gets its right to bind port 53 from a
+    # file capability, and that option stops a started program from gaining anything through a
+    # file capability, so the bind of port 53 would fail.
 
     # One directory, holding the config root at data/config and the state root at data/state. It is
     # `packaging/data` on disk, because compose reads this path from this file's own directory.
