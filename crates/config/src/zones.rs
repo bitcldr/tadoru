@@ -43,7 +43,7 @@ mod catalog_member;
 mod catalog_member_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod catalog_tests;
+pub(crate) mod catalog_tests;
 mod catalog_zone;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

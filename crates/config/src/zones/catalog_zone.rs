@@ -8,12 +8,19 @@
 //! level of the set ([`Catalogs`]), after its own file is read and checked ([`Unbuilt`]). Its
 //! members are the zones of the set that name it in their own `zone.toml`
 //! (`super::catalog_member`).
+//!
+//! A catalog zone has no source of its own, so its build is where its serial moves. The build at
+//! the serial of the row is judged against the row. Where the records are those of the row, the
+//! build serves at that serial. Else it is built again at the larger of the seconds since 1970 and
+//! the row plus 1, by RFC 1982, which the serve gate then judges ahead of the row: the gate writes
+//! the row before the publish. A crash between the row and the publish gives the same build at
+//! the same serial at the next build, which is then the build of the row.
 
 use std::path::Path;
 
 use dns_proto::{IpNet, Name, Serial};
 use zone::catalog::Salted;
-use zone::{Zone, ZoneId};
+use zone::{Judgment, RowState, SerialScheme, Witnessed, Zone, ZoneId};
 
 use super::catalog_member::Placed;
 
@@ -28,9 +35,9 @@ pub const MAX_APEX: usize = 234;
 /// server is no answer for every client of the network.
 pub const QUERY_FROM: [&str; 2] = ["127.0.0.0/8", "::1/128"];
 
-/// A lookup of the last served serial of the row of an apex in the serial witness, `None` where
-/// the apex has no row or the caller holds no witness.
-pub type Rows<'a> = &'a dyn Fn(&Name<'_>) -> Option<Serial>;
+/// A lookup of the row of an apex in the serial witness, as the judgment reads it: `None` where the
+/// apex has no row, where its row lies past the bound, or where the caller holds no witness.
+pub type Rows<'a> = &'a dyn Fn(&Name<'_>) -> Option<Witnessed>;
 
 /// What the catalog zones of a set take from outside their own `zone.toml`: the timers of their
 /// SOA, from the `[zones]` of the set, and the rows of the serial witness.
@@ -78,10 +85,38 @@ impl<'a> Catalogs<'a> {
         }
     }
 
-    /// The serial of the catalog zone at `apex`: the serial of its row, and
-    /// [`serial_without_row`] alone where it has none.
-    fn serial_of(&self, apex: &Name<'_>) -> Serial {
-        (self.rows)(apex).unwrap_or_else(serial_without_row)
+    /// The row of the catalog zone at `apex`, where it has one.
+    fn row_of(&self, apex: &Name<'_>) -> Option<Witnessed> {
+        (self.rows)(apex)
+    }
+}
+
+/// The serial that a catalog zone `built` at the serial of its row `row` moves to, or `None` where
+/// it stays: its records are those of the row, or no serial past the row has room inside the
+/// bound, which the serve gate stops. The target is the larger of the seconds since 1970 at `now`
+/// and the row plus 1, by RFC 1982 arithmetic: the row plus 1 where the seconds are behind the
+/// row, exactly 2^31 from it, or past the bound from its first serial.
+///
+/// A fenced row chooses the serial as a served row does. The serve gate stops the zone until
+/// `accept`, which then takes the serial and the digest of this build, and a serial past the row
+/// is one that `accept` takes.
+pub(crate) fn moved_past(
+    row: &Witnessed,
+    built: &Zone,
+    now: std::time::SystemTime,
+) -> Option<Serial> {
+    let served = Witnessed::new(
+        row.first(),
+        row.serial(),
+        row.digest(),
+        row.digest_version(),
+        RowState::Served,
+    )
+    .ok()?;
+    let candidate = (built.soa().serial, built.digest());
+    match Witnessed::judge(Some(&served), false, candidate, SerialScheme::UnixTime, now) {
+        Judgment::MovePast { to, .. } => Some(to),
+        Judgment::Same | Judgment::Ahead | Judgment::Stop(_) => None,
     }
 }
 
@@ -97,7 +132,7 @@ pub fn serial_without_row() -> Serial {
 }
 
 /// The lookup of a caller that holds no serial witness.
-pub fn no_row(_: &Name<'_>) -> Option<Serial> {
+pub fn no_row(_: &Name<'_>) -> Option<Witnessed> {
     None
 }
 
@@ -111,25 +146,35 @@ pub(crate) struct Unbuilt {
 }
 
 impl Unbuilt {
-    /// The zone of this catalog zone, which lists `members`, at the serial and with the timers of
-    /// `catalogs`, and each member that took a salt. A refusal names the `zone.toml` under `root`
-    /// of the member that it is about, or else of the catalog zone.
+    /// The zone of this catalog zone, which lists `members`, with the timers of `catalogs`, and
+    /// each member that took a salt. It is built at the serial of the row of its apex in
+    /// `catalogs`, and built again at the serial of [`moved_past`] where its records are not those
+    /// of the row. An apex with no row takes [`serial_without_row`]. A refusal names the
+    /// `zone.toml` under `root` of the member that it is about, or else of the catalog zone.
     pub(crate) fn build(
         self,
         catalogs: &Catalogs<'_>,
         members: &[Placed],
         root: &Path,
     ) -> Result<(Zone, Vec<Salted>), ConfigError> {
-        let serial = catalogs.serial_of(&self.apex);
+        let row = catalogs.row_of(&self.apex);
         let listings = super::catalog_member::listings(members);
-        let (zone, salted) = zone::catalog::build_salted(
-            self.id.clone(),
-            self.apex,
-            &listings,
-            serial,
-            catalogs.timers,
-        )
-        .map_err(|error| super::catalog_member::refused_build(root, &self.id, members, &error))?;
+        let built = |serial| {
+            zone::catalog::build_salted(
+                self.id.clone(),
+                self.apex.clone(),
+                &listings,
+                serial,
+                catalogs.timers,
+            )
+            .map_err(|error| super::catalog_member::refused_build(root, &self.id, members, &error))
+        };
+        let serial = row.map_or_else(serial_without_row, |row| row.serial());
+        let (mut zone, mut salted) = built(serial)?;
+        let now = std::time::SystemTime::now();
+        if let Some(to) = row.and_then(|row| moved_past(&row, &zone, now)) {
+            (zone, salted) = built(to)?;
+        }
         let zone = zone
             .with_enabled(self.enabled)
             .with_overrides(self.overrides);

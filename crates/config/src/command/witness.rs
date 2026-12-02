@@ -100,17 +100,32 @@ pub(super) struct Held {
     /// serial lies inside the bound. The stop holds whichever zone serves the apex, for as long as
     /// the process runs, and not a zone id, which can serve another apex later.
     spent: BTreeMap<Vec<u8>, String>,
-    /// The copy of the first and the last serial of every row, past the bound included, that a
-    /// reader takes with no lock of the witness ([`WitnessHandle::witness_serials`]). Each change
-    /// of the rows held stores it again whole, once for the change.
+    /// The copy of the first and the last serial of every row, past the bound included, with the
+    /// row as the judgment reads it, that a reader takes with no lock of the witness
+    /// ([`WitnessHandle::witness_serials`], and the build of a catalog zone). Each change of the
+    /// rows held stores it again whole, once for the change.
     serials: Arc<arc_swap::ArcSwapOption<Serials>>,
     /// Stop the seed before the mark, as a crash there leaves it.
     #[cfg(test)]
     crash_before_mark: bool,
 }
 
-/// The first and the last serial of each row of the witness, by its apex in lowercased wire form.
-pub(super) type Serials = BTreeMap<Vec<u8>, (Serial, Serial)>;
+/// The first and the last serial of each row of the witness, by its apex in lowercased wire form,
+/// with the row as the judgment reads it, `None` for a row past the bound.
+pub(super) type Serials = BTreeMap<Vec<u8>, ((Serial, Serial), Option<zone::Witnessed>)>;
+
+/// The copy of the serials of `rows` and of the rows past the bound `past_bound`.
+fn serials_of<'r>(
+    rows: impl Iterator<Item = &'r state::WitnessRow>,
+    past_bound: impl Iterator<Item = &'r state::PastBoundRow>,
+) -> Serials {
+    rows.map(|row| {
+        let serials = (row.first, row.serial);
+        (row.apex.clone(), (serials, gate::witnessed_of(row)))
+    })
+    .chain(past_bound.map(|row| (row.apex.clone(), ((row.first, row.serial), None))))
+    .collect()
+}
 
 /// Why the start of the witness failed, by the stage that failed. Each message says what the
 /// start left behind, so an operator knows where the history stands.
@@ -387,16 +402,7 @@ impl Held {
 
     /// Store the copy of the serials of every row held, past the bound included.
     fn publish_serials(&self) {
-        let serials: Serials = self
-            .rows
-            .values()
-            .map(|row| (row.apex.clone(), (row.first, row.serial)))
-            .chain(
-                self.past_bound
-                    .values()
-                    .map(|row| (row.apex.clone(), (row.first, row.serial))),
-            )
-            .collect();
+        let serials = serials_of(self.rows.values(), self.past_bound.values());
         self.serials.store(Some(Arc::new(serials)));
     }
 
@@ -868,7 +874,42 @@ impl WitnessHandle<'_> {
             .load()
             .as_ref()?
             .get(&key)
-            .copied()
+            .map(|(serials, _)| *serials)
+    }
+
+    /// The row of the apex `apex` as the judgment reads it, from the same copy as
+    /// [`WitnessHandle::witness_serials`], for the build of a catalog zone: `None` where this
+    /// process holds no copy, the apex has no row, or its row lies past the bound.
+    pub(in crate::command) fn witness_row(
+        self,
+        apex: &dns_proto::Name<'_>,
+    ) -> Option<zone::Witnessed> {
+        let key = apex.wire().to_ascii_lowercase();
+        self.manager
+            .witness_serials
+            .load()
+            .as_ref()?
+            .get(&key)
+            .and_then(|(_, witnessed)| *witnessed)
+    }
+}
+
+impl ConfigManager {
+    /// Make the next write of the witness that this process holds fail before its commit, for a
+    /// test outside this module.
+    #[cfg(all(test, debug_assertions))]
+    pub(in crate::command) fn fail_next_witness_write_for_tests(&self) {
+        if let Some(held) = self.witness_lock().as_ref() {
+            held.store.fail_next_write();
+        }
+    }
+
+    /// Keep the copy of the serials of `rows`, the rows of the witness that a command of the
+    /// command line opened with the server stopped, so its builds of the running revision take
+    /// the serial of a catalog zone from its row, as the next start does.
+    pub(in crate::command) fn copy_rows_of_command(&self, rows: &state::WitnessRows) {
+        let serials = serials_of(rows.rows.iter(), rows.past_bound.iter());
+        self.witness_serials.store(Some(Arc::new(serials)));
     }
 }
 

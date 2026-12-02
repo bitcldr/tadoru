@@ -79,10 +79,7 @@ fn put_back(
         .current()
         .map_err(|error| refused(error.to_string()))?
         .ok_or_else(|| refused(String::from("it names no active configuration")))?;
-    let rows = |apex: &dns_proto::Name<'_>| {
-        let key = apex.wire().to_ascii_lowercase();
-        preflight.rows.get(&key).map(|row| row.content.serial)
-    };
+    let rows = |apex: &dns_proto::Name<'_>| preflight.witnessed(apex);
     config::snapshot_in(&generations.directory(revision), roots, revision, &rows)
         .map_err(|error| refused(error.to_string()))
 }

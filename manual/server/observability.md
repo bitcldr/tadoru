@@ -977,7 +977,7 @@ apex of each zone served. [The serial](zones.md#the-serial) says what it does.
 
 | Metric                            | Type    | Labels             | What it counts                                                    |
 | --------------------------------- | ------- | ------------------ | ----------------------------------------------------------------- |
-| `dns_zone_serial_moves_total`     | counter | `reason`           | Moves of the serial of a zone past the serial that its apex served: `behind`, `same-serial-other-records`, `undefined` or `digest-version` |
+| `dns_zone_serial_moves_total`     | counter | `reason`           | Moves of the serial of a zone past the serial that its apex served: `behind`, `same-serial-other-records`, `undefined` or `digest-version`. A catalog zone that moves its serial as its records change is not counted: it logs `a catalog zone moved its serial past the serial it served, as its records changed` at the level `info` |
 | `dns_zone_witness_stops`          | gauge   | `reason`           | The zones that the witness stops now, by the first word of the reason of the stop: `witness-bound`, `witness-fenced`, `witness-history-lost`, `freeze-uncertain` or `witness` |
 | `dns_zone_witness_failures_total` | counter |                    | Writes of the witness that failed. A write that the store refuses counts, and so does a write that fails after its commit |
 | `dns_zone_witness_sync_seconds`   | histogram |                  | How long each write of the witness took, its sync included        |

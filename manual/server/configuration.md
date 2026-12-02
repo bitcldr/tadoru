@@ -3214,7 +3214,10 @@ and as the mailbox. The refresh and the retry of the SOA are `refresh` and `retr
 refresh plus the retry, so a secondary keeps the catalog through a long outage of this server. The
 minimum is 0. The NS set is the one name `invalid.`, and the record `version` holds `"2"`. The
 serial is the last serial that the [serial witness](glossary.md#serial-witness) holds for the
-name of the catalog. Where it holds none, the serial is the seconds since 1970.
+name of the catalog. Where it holds none, the serial is the seconds since 1970. A change of what
+the catalog lists, such as a new member, a group or an epoch, moves the serial to the seconds since
+1970, or to the last serial plus 1 where the seconds are behind it. A change that the records of
+the catalog do not show, such as a new `query_from`, keeps the serial.
 
 ### A member of a catalog zone
 

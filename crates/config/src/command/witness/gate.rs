@@ -76,6 +76,50 @@ pub(in crate::command) struct StartGate {
     pub(in crate::command) stops: Vec<(zone::ZoneId, String)>,
     /// The line of each stop of `stops` at the bound.
     bound: Vec<BoundLine>,
+    /// Each catalog zone that its build moved past its row, logged once its row is written.
+    catalogs: Vec<CatalogMove>,
+}
+
+/// A catalog zone whose build moved its serial past the serial of its row, as its records are not
+/// the records of the row. The gate judges it ahead of the row, and logs the line once the row is
+/// written. It is no mistake of an operator, so the line is no warning and no count of
+/// [`crate::telemetry::SERIAL_MOVES`].
+#[derive(Debug, Clone)]
+pub(in crate::command) struct CatalogMove {
+    zone: zone::ZoneId,
+    apex: String,
+    from: Serial,
+    to: Serial,
+}
+
+impl CatalogMove {
+    /// The move of `zone`, which the gate judged ahead of its row `row`, where it is a catalog zone
+    /// of `catalogs` and the row stands. A catalog zone builds at the serial of its row or past it,
+    /// so one ahead of a row moved.
+    pub(in crate::command) fn of(
+        zone: &zone::Zone,
+        row: Option<&WitnessRow>,
+        catalogs: &std::collections::HashSet<zone::ZoneId>,
+    ) -> Option<Self> {
+        let row = row.filter(|_| catalogs.contains(zone.id()))?;
+        Some(Self {
+            zone: zone.id().clone(),
+            apex: zone.apex().to_string(),
+            from: row.serial,
+            to: zone.soa().serial,
+        })
+    }
+
+    /// Write the line to the log.
+    pub(in crate::command) fn log(&self) {
+        tracing::info!(
+            zone = %self.zone,
+            apex = %self.apex,
+            from = self.from.value(),
+            to = self.to.value(),
+            "a catalog zone moved its serial past the serial it served, as its records changed"
+        );
+    }
 }
 
 impl Wait {
@@ -387,6 +431,9 @@ impl ConfigManager {
             match gated {
                 Gated::Serve => {}
                 Gated::Write(row) => {
+                    let old = held.rows.get(&row.apex);
+                    gate.catalogs
+                        .extend(CatalogMove::of(zone, old, &snapshot.catalogs));
                     if written.insert(row.apex.clone(), ()).is_none() {
                         gate.writes.push(row);
                     }
@@ -432,6 +479,7 @@ impl ConfigManager {
             })?;
             held.take_written(&gate.writes);
         }
+        gate.catalogs.iter().for_each(CatalogMove::log);
         for (id, wait) in &gate.waits {
             tracing::info!(zone = %id, reason = %wait.reason, "a zone waits for the serial witness");
             held.waits.insert(id.clone(), wait.clone());

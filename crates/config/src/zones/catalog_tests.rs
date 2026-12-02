@@ -45,13 +45,29 @@ fn built(files: &[(String, String)], catalogs: &Catalogs<'_>) -> Result<Zone, Co
         .clone())
 }
 
-/// The lookup of a witness whose one row, of `catalog.invalid`, holds the serial `serial`.
-fn row_at(serial: u32) -> impl Fn(&Name<'_>) -> Option<Serial> {
-    move |apex| {
-        (apex.wire().to_ascii_lowercase() == Name::from_text("catalog.invalid").unwrap().wire())
-            .then_some(Serial::new(serial))
-    }
+/// The lookup of a witness whose one row, of `catalog.invalid`, holds the serial `serial` and the
+/// digest of the build with no member at that serial with the refresh and the retry of `timers`.
+pub(crate) fn row_at(
+    serial: u32,
+    (refresh, retry): (u32, u32),
+) -> impl Fn(&Name<'_>) -> Option<zone::Witnessed> {
+    let apex = Name::from_text("catalog.invalid").unwrap();
+    let timers = zone::catalog::Timers::new(refresh, retry);
+    let id = ZoneId::new("catalog").unwrap();
+    let build = zone::catalog::build(id, apex.clone(), &[], Serial::new(serial), timers).unwrap();
+    let row = zone::Witnessed::new(
+        Serial::new(serial),
+        Serial::new(serial),
+        Some(build.digest()),
+        zone::ContentDigest::VERSION,
+        zone::RowState::Served,
+    )
+    .unwrap();
+    move |asked| (asked.wire().to_ascii_lowercase() == apex.wire()).then_some(row)
 }
+
+/// The refresh and the retry of the built-in `[zones]`.
+pub(crate) const BUILT_IN: (u32, u32) = (3600, 900);
 
 /// `zone.toml` of `corp.example` of the kind `kind`, with the keys that the kind needs where
 /// `lines` writes none of them, and `lines`, judged as the read of a zone judges its file: its keys
@@ -78,7 +94,7 @@ fn judged(kind: &str, lines: &str) -> Result<(), (Option<String>, String)> {
 #[test]
 fn a_catalog_compiles_to_its_build_with_no_member() {
     let table = defaults("refresh = 7200\nretry = 1800\n");
-    let rows = row_at(2_026_113_001);
+    let rows = row_at(2_026_113_001, (7200, 1800));
     let catalogs = Catalogs::of(&table).with_rows(&rows);
     let zone = built(&catalog_files(""), &catalogs).expect("a catalog");
     let soa = zone.held_soa().expect("a catalog holds its SOA");
@@ -141,12 +157,13 @@ fn a_catalog_compiles_to_its_build_with_no_member() {
 fn a_catalog_takes_the_serial_of_its_row_and_else_the_seconds() {
     let table = ZoneDefaults::default();
     for serial in [1, 1 << 31, u32::MAX] {
-        let rows = row_at(serial);
+        let rows = row_at(serial, BUILT_IN);
         let zone = built(&catalog_files(""), &Catalogs::of(&table).with_rows(&rows)).unwrap();
         assert_eq!(zone.held_soa().unwrap().serial, Serial::new(serial));
     }
     // A row of another apex is no row of this one.
-    let other = |apex: &Name<'_>| (apex.label_count() == 1).then_some(Serial::new(5));
+    let five = row_at(5, BUILT_IN)(&Name::from_text("catalog.invalid").unwrap());
+    let other = |apex: &Name<'_>| five.filter(|_| apex.label_count() == 1);
     let before = serial_without_row().value();
     let zone = built(&catalog_files(""), &Catalogs::of(&table).with_rows(&other)).unwrap();
     let after = serial_without_row().value();
@@ -574,7 +591,7 @@ fn the_check_of_a_restored_set_refuses_a_catalog() {
     // Any serial of the rows gives the same zone but for the serial, and no refusal.
     let table = ZoneDefaults::default();
     let digest = |serial: u32| {
-        let rows = row_at(serial);
+        let rows = row_at(serial, BUILT_IN);
         let zone = built(&catalog_files(""), &Catalogs::of(&table).with_rows(&rows))
             .expect("a catalog at any serial");
         let mut soa = zone.held_soa().unwrap().clone();
@@ -669,4 +686,120 @@ fn a_catalog_below_a_primary_refuses_its_transfer_past_its_query_from() {
         ),
     )];
     assert_eq!(warned(widened), Vec::<String>::new());
+}
+
+/// The lookup of a witness whose one row, of `catalog.invalid`, holds `first`, `serial`, `digest`
+/// of the version `version`, and `state`.
+fn row_with(
+    (first, serial): (u32, u32),
+    digest: Option<zone::ContentDigest>,
+    version: u16,
+    state: zone::RowState,
+) -> impl Fn(&Name<'_>) -> Option<zone::Witnessed> {
+    let apex = Name::from_text("catalog.invalid").unwrap();
+    let (first, serial) = (Serial::new(first), Serial::new(serial));
+    let row = zone::Witnessed::new(first, serial, digest, version, state).unwrap();
+    move |asked| (asked.wire().to_ascii_lowercase() == apex.wire()).then_some(row)
+}
+
+/// The digest of the catalog zone with no member at `serial`, with the refresh and the retry of
+/// `timers`.
+fn digest_at(serial: u32, (refresh, retry): (u32, u32)) -> zone::ContentDigest {
+    let apex = Name::from_text("catalog.invalid").unwrap();
+    let timers = zone::catalog::Timers::new(refresh, retry);
+    let id = ZoneId::new("catalog").unwrap();
+    zone::catalog::build(id, apex, &[], Serial::new(serial), timers)
+        .unwrap()
+        .digest()
+}
+
+/// The serial of the catalog zone with no member, built with the built-in `[zones]` over `rows`,
+/// and whether its records are those of the build at that serial.
+fn serial_over(rows: &dyn Fn(&Name<'_>) -> Option<zone::Witnessed>) -> (u32, bool) {
+    let table = ZoneDefaults::default();
+    let zone = built(&catalog_files(""), &Catalogs::of(&table).with_rows(rows)).unwrap();
+    let serial = zone.held_soa().unwrap().serial.value();
+    (serial, zone.digest() == digest_at(serial, BUILT_IN))
+}
+
+/// The seconds since 1970 now, as a serial.
+fn seconds() -> u32 {
+    serial_without_row().value()
+}
+
+/// A catalog zone whose records are those of its row keeps the serial of the row, whatever the
+/// clock, a fenced row too: nothing moves. Where they differ, its build moves to the seconds since
+/// 1970, and to the row plus 1 where the seconds are behind the row or exactly 2^31 from it. A
+/// row with no digest, as `raise` writes it, and a digest of another version are records that
+/// differ. Each moved build is the build at its new serial. Breaks: no move, a move by `increment`
+/// alone, which misses the seconds, and a move to the seconds that ignores a row ahead of them.
+#[test]
+fn a_catalog_moves_past_a_row_whose_records_differ() {
+    let (served, version) = (zone::RowState::Served, zone::ContentDigest::VERSION);
+    let other = Some(digest_at(9, (7200, 1800)));
+    // The records of the row: the serial of the row, served or fenced.
+    let same = Some(digest_at(9, BUILT_IN));
+    for state in [served, zone::RowState::Fenced] {
+        assert_eq!(
+            serial_over(&row_with((9, 9), same, version, state)),
+            (9, true)
+        );
+    }
+    // Other records, no digest, and a digest of another version: the seconds.
+    for (digest, version) in [(other, version), (None, version), (same, version + 1)] {
+        let before = seconds();
+        let (serial, whole) = serial_over(&row_with((9, 9), digest, version, served));
+        let after = seconds();
+        assert!(
+            before <= serial && serial <= after,
+            "{before} {serial} {after}"
+        );
+        assert!(whole, "the build at its new serial");
+    }
+    // The seconds behind the row, and exactly 2^31 from it: the row plus 1.
+    let ahead = seconds().wrapping_add(1_000_000);
+    let half = seconds().wrapping_add(1 << 31);
+    for serial in [ahead, half] {
+        let rows = row_with((serial, serial), other, version, served);
+        assert_eq!(
+            serial_over(&rows),
+            (serial.wrapping_add(1), true),
+            "{serial}"
+        );
+    }
+}
+
+/// A fenced row whose records differ moves the build as a served row does, so `accept` takes the
+/// serial of the build, which is ahead of the row. A row with no room past it inside the bound
+/// keeps the serial of the row, which the serve gate stops at the bound. Breaks: judge a fenced
+/// row as it stands, which moves nothing, and move past the bound to the row plus 1.
+#[test]
+fn a_fenced_row_moves_the_build_and_the_bound_keeps_it() {
+    let version = zone::ContentDigest::VERSION;
+    let other = Some(digest_at(9, (7200, 1800)));
+    let before = seconds();
+    let (serial, _) = serial_over(&row_with((9, 9), other, version, zone::RowState::Fenced));
+    assert!(before <= serial && serial <= seconds(), "{before} {serial}");
+    let last = (1_u32 << 31) - 1;
+    let rows = row_with((0, last), other, version, zone::RowState::Served);
+    assert_eq!(serial_over(&rows), (last, true));
+}
+
+/// Where the seconds are ahead of the row but 2^31 or more past its first serial, the build moves
+/// to the row plus 1, the serial with the most room left, and not to the seconds, which no serial
+/// of the apex may take. Break: move to the seconds wherever they are ahead of the row, whatever
+/// the bound from the first serial.
+#[test]
+fn a_catalog_moves_to_the_row_plus_one_where_the_seconds_pass_the_bound() {
+    let version = zone::ContentDigest::VERSION;
+    let other = Some(digest_at(9, (7200, 1800)));
+    let now = seconds();
+    let first = now.wrapping_sub((1 << 31) + 1_000);
+    let witness = first.wrapping_add((1 << 31) - 100_000);
+    assert!(
+        Serial::new(now).is_ahead_of(Serial::new(witness)),
+        "the seconds lead the row"
+    );
+    let rows = row_with((first, witness), other, version, zone::RowState::Served);
+    assert_eq!(serial_over(&rows), (witness.wrapping_add(1), true));
 }

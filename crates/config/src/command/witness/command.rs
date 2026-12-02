@@ -1059,6 +1059,9 @@ impl ConfigManager {
             .store
             .prune_quarantine(UnixSeconds::new(now))
             .map_err(WitnessStartError::Prune)?;
+        // A catalog zone takes its serial from its row, so the reading of the running revision
+        // that the command makes next builds it as the next start does.
+        self.copy_rows_of_command(&start.store.read_all()?);
         Ok(OpenedWitness {
             store: start.store,
             found: start.found,

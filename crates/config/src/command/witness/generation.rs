@@ -17,8 +17,8 @@ use crate::generation::{FileSet, MoveRecord};
 
 use super::super::{CommandError, ConfigManager, Payload};
 use super::gate::{
-    BoundLine, Wait, WaitKind, count_move, move_reason, reason_word, served_row, system_time,
-    witnessed_of,
+    BoundLine, CatalogMove, Wait, WaitKind, count_move, move_reason, reason_word, served_row,
+    system_time, witnessed_of,
 };
 use super::{FreezeDoubt, Stop, apex_of, witnessed};
 use crate::command::journal::updates::GenerationReplay;
@@ -117,6 +117,8 @@ pub(in crate::command) struct GenerationGate {
     pub(in crate::command) moves: Vec<MoveRecord>,
     /// The line of each such move, logged right before the flip.
     pub(in crate::command) lines: Vec<MovedLine>,
+    /// Each catalog zone that its build moved past its row, logged once the rows are written.
+    pub(in crate::command) catalogs: Vec<CatalogMove>,
     /// Every zone that the gate judged, moved or not.
     pub(in crate::command) judged: Vec<zone::ZoneId>,
     /// Each zone whose wait for its move ends, since the generation serves it.
@@ -486,7 +488,11 @@ impl crate::command::Locked<'_> {
             }
             match judged {
                 Judgment::Same => {}
-                Judgment::Ahead => gate.writes.push(served_row(zone, row, now)),
+                Judgment::Ahead => {
+                    gate.catalogs
+                        .extend(CatalogMove::of(zone, row, &snapshot.catalogs));
+                    gate.writes.push(served_row(zone, row, now));
+                }
                 Judgment::MovePast { to, reason } => {
                     // A checkpoint writes the zone that serves into its files, and changes no
                     // content. Where the row lies ahead of that zone, as a write of a journal
@@ -743,6 +749,7 @@ impl crate::command::Locked<'_> {
             .collect();
         let Err(error) = held.store.record(&writes) else {
             held.take_written(&gate.writes);
+            gate.catalogs.iter().for_each(CatalogMove::log);
             return Ok(());
         };
         let refusal = CommandError::Storage(state::StoreError::Failed {

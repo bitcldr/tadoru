@@ -11,6 +11,9 @@
 
 use crate::command::{CommandError, ConfigManager};
 
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod catalog_serial_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod catalog_tests;
@@ -71,13 +74,13 @@ impl ConfigManager {
         Ok(())
     }
 
-    /// The rows of the serial witness that a catalog zone of a set takes its serial from: the last
-    /// served serial of the row of its apex, from the copy that each change of the rows stores, or
-    /// none where this process holds no witness.
+    /// The rows of the serial witness that a catalog zone of a set takes its serial from: the row
+    /// of its apex as the judgment reads it, from the copy that each change of the rows stores, or
+    /// none where this process holds no witness and no command of the witness opened its store.
     pub(in crate::command) fn rows(
         &self,
-    ) -> impl Fn(&dns_proto::Name<'_>) -> Option<dns_proto::Serial> {
-        |apex| self.witness().witness_serials(apex).map(|(_, last)| last)
+    ) -> impl Fn(&dns_proto::Name<'_>) -> Option<zone::Witnessed> {
+        |apex| self.witness().witness_row(apex)
     }
 
     /// The kind of zone `id` in the revision that runs, where it is a kind that keeps no journal:

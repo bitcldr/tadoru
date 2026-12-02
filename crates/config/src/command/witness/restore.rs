@@ -239,6 +239,27 @@ pub struct WitnessPreflight {
     pub dry_run: bool,
 }
 
+impl WitnessPreflight {
+    /// The row of the apex `apex` after the restore, as the judgment reads it, for the build of a
+    /// catalog zone of the revision that the restore puts back ([`crate::zones::Rows`]). `None`
+    /// where the apex has no row there, or a row past the bound.
+    pub fn witnessed(&self, apex: &dns_proto::Name<'_>) -> Option<zone::Witnessed> {
+        let content = &self.rows.get(&apex.wire().to_ascii_lowercase())?.content;
+        let state = match content.state {
+            state::WitnessState::Served => zone::RowState::Served,
+            state::WitnessState::Fenced => zone::RowState::Fenced,
+        };
+        zone::Witnessed::new(
+            content.first,
+            content.serial,
+            content.digest.map(zone::ContentDigest::new),
+            content.digest_version,
+            state,
+        )
+        .ok()
+    }
+}
+
 /// What the merge of a restore did.
 #[derive(Debug)]
 pub struct WitnessRestored {
@@ -991,7 +1012,8 @@ impl RestoreJudgment {
 /// The judgment of each zone of `restored`, the revision that a restore puts back, against the rows
 /// that `preflight` says stand after it, at `now`: each zone that moves, and each that stops. It
 /// judges the files, as the gate of the revision does for a zone that serves them. A zone that its
-/// journal serves can move once more at the next start.
+/// journal serves can move once more at the next start. A catalog zone that `restored` built
+/// ahead of its row moved in its build, so it gets the line of a move too.
 pub fn restore_judgments(
     restored: &crate::Unserved,
     preflight: &WitnessPreflight,
@@ -1041,6 +1063,21 @@ pub fn restore_judgments(
             scheme,
             super::system_time(now),
         ) {
+            // A catalog zone moves in its build: one ahead of a row it has is its move.
+            zone::Judgment::Ahead
+                if let Some(row) = &row
+                    && restored.catalogs.contains(zone.id()) =>
+            {
+                judged.push(RestoreJudgment {
+                    zone: zone.id().clone(),
+                    apex: name.to_string(),
+                    outcome: RestoreOutcome::Moves {
+                        from: row.serial,
+                        to: serial,
+                        past: row.serial,
+                    },
+                });
+            }
             zone::Judgment::Same | zone::Judgment::Ahead => {}
             zone::Judgment::MovePast { to, .. } => judged.push(RestoreJudgment {
                 zone: zone.id().clone(),
