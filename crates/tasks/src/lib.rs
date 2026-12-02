@@ -10,6 +10,7 @@ pub mod learned;
 pub mod negative;
 pub mod notify;
 pub mod record_prune;
+pub mod secondary;
 pub mod snapshots;
 pub mod updates;
 pub mod zone_clock;

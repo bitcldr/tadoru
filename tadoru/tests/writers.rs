@@ -167,10 +167,17 @@ const WRITES: &[Write] = &[
     (
         "secondary_copies",
         "stage",
-        &[(
-            "crates/config/src/command/witness/tests/copies.rs",
-            "a fixture: the temporary file of a copy that a load takes, as the refresh task stages it",
-        )],
+        &[
+            (
+                "crates/tasks/",
+                "the refresh task of a secondary, which writes the temporary file of a copy outside \
+                 the lock of the applier",
+            ),
+            (
+                "crates/config/src/command/witness/tests/copies.rs",
+                "a fixture: the temporary file of a copy that a load takes, as the refresh task stages it",
+            ),
+        ],
     ),
     (
         "secondary_copies",
