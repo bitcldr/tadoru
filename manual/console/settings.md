@@ -365,7 +365,7 @@ The sections hold these settings:
 - "Rate limits": how many queries and connections one client address and its network can use.
 - "Query log and privacy": what the query log stores, and how long it keeps each row.
 - "Zone defaults": the values of a zone that nobody wrote a value for, such as the lifetime of its
-  NS records.
+  NS records, and the limits of the checks of a secondary zone.
 - "Transfers and NOTIFY": the secondary servers of the zones. A secondary server keeps a copy of a
   zone and answers for it too.
 
@@ -728,6 +728,33 @@ lifetime in its zone file.
 The field says "Not set" while `server.toml` does not hold the setting. NS records then take the
 default time to live of the zone, or else "Default time to live". To go back to that, click "Use
 the default" under the field, and save.
+
+### The defaults of a secondary zone
+
+A secondary zone is a copy of a zone that this server takes from another server, its primary. The
+server checks the serial of the primary to learn whether the zone changed. The SOA record of the
+copy gives the time between two checks, its refresh, and the time before a new try after a failed
+check, its retry. Five settings of "Zone defaults", after "Retry", hold these times to limits, and
+say what a copy needs of its ZONEMD record:
+
+- "Shortest refresh of a secondary zone" and "Longest refresh of a secondary zone": the least and
+  the most time between two checks, in seconds. A refresh outside these limits takes the nearest
+  limit. For example, with 300 and 86400, the server checks a copy at most once every five minutes,
+  and at least once a day.
+- "Shortest retry of a secondary zone" and "Longest retry of a secondary zone": the least and the
+  most time before a new try after a failed check, in seconds. A retry outside these limits takes
+  the nearest limit. After the refresh takes its limits, the retry is never longer than the
+  refresh.
+- "ZONEMD check of a secondary zone": what a new copy needs of its ZONEMD record (RFC 8976) before
+  the server loads it. A ZONEMD record holds a check value of all the records of the zone. `verify`
+  loads a copy with no ZONEMD record, and a copy whose record the server can check must match it.
+  `require` loads only a copy that matches its ZONEMD record. `off` checks nothing.
+
+The line under each field gives its limits and its default from the server. A longest time must
+be at least its shortest time. If the server refuses a value, the review gives the reason under its
+row. A secondary zone that names its own value in its `zone.toml` uses that value. A change needs
+no restart. This build of the server reads the five settings, but it serves no secondary zone
+yet, so they change nothing now.
 
 ### Transfers and NOTIFY
 

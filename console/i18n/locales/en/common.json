@@ -932,6 +932,31 @@
           "short": "How long a secondary server waits to check a new zone again after a failed check.",
           "help": "How long a secondary server waits to check a new zone again after it could not reach this server. This server does not use this time itself. For example, with 900, a secondary tries again 15 minutes after a failed check, and does not wait for the next \"Refresh\"."
         },
+        "min_refresh": {
+          "label": "Shortest refresh of a secondary zone",
+          "short": "The least time between two checks of the serial of a secondary zone.",
+          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. The server checks the serial of the primary to learn whether the zone changed. The refresh of the SOA record of the copy gives the time between two checks, and a shorter refresh takes this time. For example, with 300, the server checks a copy at most once every five minutes, also when its SOA record says 60. A secondary zone that names its own time in its zone.toml uses that time. This build of the server reads the setting and serves no secondary zone yet."
+        },
+        "max_refresh": {
+          "label": "Longest refresh of a secondary zone",
+          "short": "The most time between two checks of the serial of a secondary zone.",
+          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. The server checks the serial of the primary to learn whether the zone changed. The refresh of the SOA record of the copy gives the time between two checks, and a longer refresh takes this time. It must be at least \"Shortest refresh of a secondary zone\". For example, with 86400, one day, the server checks a copy at least once a day. A secondary zone that names its own time in its zone.toml uses that time. This build of the server reads the setting and serves no secondary zone yet."
+        },
+        "min_retry": {
+          "label": "Shortest retry of a secondary zone",
+          "short": "The least time before a secondary zone tries again after a failed check.",
+          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. If the server cannot reach the primary, it checks again after the retry of the SOA record of the copy. A shorter retry takes this time. After the refresh takes its limits, the retry is never longer than the refresh. For example, with 60, the server tries again one minute after a failed check at the earliest. A secondary zone that names its own time in its zone.toml uses that time. This build of the server reads the setting and serves no secondary zone yet."
+        },
+        "max_retry": {
+          "label": "Longest retry of a secondary zone",
+          "short": "The most time before a secondary zone tries again after a failed check.",
+          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. If the server cannot reach the primary, it checks again after the retry of the SOA record of the copy. A longer retry takes this time. It must be at least \"Shortest retry of a secondary zone\". For example, with 3600, the server tries again at most one hour after a failed check. A secondary zone that names its own time in its zone.toml uses that time. This build of the server reads the setting and serves no secondary zone yet."
+        },
+        "zonemd": {
+          "label": "ZONEMD check of a secondary zone",
+          "short": "What a copy of a secondary zone needs of its ZONEMD record before it loads.",
+          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. A ZONEMD record (RFC 8976) holds a check value of all the records of the zone, so the server can see that a copy is complete and unchanged. With \"verify\", a copy with no ZONEMD record loads, and a copy whose record the server can check must match it. With \"require\", only a copy that matches its ZONEMD record loads. With \"off\", the server checks nothing. A secondary zone that names its own value in its zone.toml uses that value. This build of the server reads the setting and checks no copy yet."
+        },
         "serial": {
           "label": "Serial number scheme",
           "short": "How the server changes the serial number of a zone at each change.",

@@ -252,6 +252,16 @@ export const FIELDS: readonly Field[] = [
     whole("zones.refresh", "seconds"),
     text("zones.responsible"),
     whole("zones.retry", "seconds"),
+    // The defaults of a secondary zone, right after the refresh and the
+    // retry of a created zone: the bounds of the refresh and of the retry
+    // of the SOA of the copy of a secondary zone, then what a copy needs of
+    // its ZONEMD record. The limits, the defaults and the words of zonemd
+    // come from the schema.
+    whole("zones.min_refresh", "seconds"),
+    whole("zones.max_refresh", "seconds"),
+    whole("zones.min_retry", "seconds"),
+    whole("zones.max_retry", "seconds"),
+    choice("zones.zonemd"),
     choice("zones.serial"),
     whole("zones.soa_ttl", "seconds"),
   ]),

@@ -324,6 +324,31 @@ export const NEW_SETTINGS_WORDS: readonly (readonly [string, string, string])[] 
     "Keep one query in",
     "The query log keeps one query in this many as a row, so 1 keeps all.",
   ],
+  [
+    "server.zones.min_refresh",
+    "Shortest refresh of a secondary zone",
+    "The least time between two checks of the serial of a secondary zone.",
+  ],
+  [
+    "server.zones.max_refresh",
+    "Longest refresh of a secondary zone",
+    "The most time between two checks of the serial of a secondary zone.",
+  ],
+  [
+    "server.zones.min_retry",
+    "Shortest retry of a secondary zone",
+    "The least time before a secondary zone tries again after a failed check.",
+  ],
+  [
+    "server.zones.max_retry",
+    "Longest retry of a secondary zone",
+    "The most time before a secondary zone tries again after a failed check.",
+  ],
+  [
+    "server.zones.zonemd",
+    "ZONEMD check of a secondary zone",
+    "What a copy of a secondary zone needs of its ZONEMD record before it loads.",
+  ],
   ["blocklists", "Downloads of blocklists", "Downloads of blocklists"],
   ["acme", "Certificate requests (ACME)", "Certificate requests (ACME)"],
   ["updates", "The update check", "The update check"],

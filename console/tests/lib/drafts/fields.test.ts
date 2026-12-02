@@ -13,8 +13,10 @@ import {
   sizeInWords,
   TABS,
 } from "../../../lib/drafts/fields.ts"
+import { otherSettings } from "../../../lib/drafts/form.ts"
 import { rulesOf, withRules } from "../../../lib/drafts/rules.ts"
 import { TABLE_MEMBERS } from "../../../lib/drafts/tables.ts"
+import { flatten } from "../../../lib/drafts/values.ts"
 import { english, readFixture } from "../../helpers.ts"
 
 type Property = {
@@ -149,6 +151,11 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "zones.refresh",
       "zones.responsible",
       "zones.retry",
+      "zones.min_refresh",
+      "zones.max_refresh",
+      "zones.min_retry",
+      "zones.max_retry",
+      "zones.zonemd",
       "zones.serial",
       "zones.soa_ttl",
     ],
@@ -230,16 +237,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // in the console. Until its entry lands, the page shows the setting read-only
 // in "Other settings". The change that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
-  // The defaults of a secondary zone, which came with the replication of
-  // zones. The Zones tab of the DNS page takes them with the pages of zone
-  // replication, so each waits for its form entry there.
-  server: {
-    "zones.max_refresh": "a default of a secondary zone, whose form entry is not built yet",
-    "zones.max_retry": "a default of a secondary zone, whose form entry is not built yet",
-    "zones.min_refresh": "a default of a secondary zone, whose form entry is not built yet",
-    "zones.min_retry": "a default of a secondary zone, whose form entry is not built yet",
-    "zones.zonemd": "a default of a secondary zone, whose form entry is not built yet",
-  },
+  server: {},
   node: {},
   blocking: {},
 }
@@ -592,6 +590,79 @@ test("limitsPhrase gives ns_ttl of [zones] its range in seconds and no default, 
   assert.deepEqual(limitsPhrase(fieldOf("zones.ns_ttl")), [
     { key: "settings.limits.rangeUnit", values: { least: 0, most: 2147483647, unit: "seconds" } },
   ])
+})
+
+// The five defaults of a secondary zone stand right after the retry of
+// "Zone defaults", the four times in seconds and then the choice of ZONEMD.
+// Their limits, their defaults and the words of zonemd come from the schema,
+// and none waits for a restart.
+const SECONDARY = ["zones.min_refresh", "zones.max_refresh", "zones.min_retry", "zones.max_retry", "zones.zonemd"]
+
+test("the defaults of a secondary zone follow the retry in Zone defaults, four times in seconds and a choice", () => {
+  const zones = fieldsOf("server").filter((field) => field.section === "zones")
+  const keys = zones.map((field) => field.key)
+  const retry = keys.indexOf("zones.retry")
+  assert.ok(keys.indexOf("zones.refresh") < retry)
+  assert.deepEqual(keys.slice(retry + 1, retry + 1 + SECONDARY.length), SECONDARY)
+  assert.deepEqual(
+    SECONDARY.map((key) => {
+      const field = fieldOf(key)
+      return [key, field.kind, field.unit, field.readOnly, field.restart]
+    }),
+    [
+      ["zones.min_refresh", "whole", "seconds", false, false],
+      ["zones.max_refresh", "whole", "seconds", false, false],
+      ["zones.min_retry", "whole", "seconds", false, false],
+      ["zones.max_retry", "whole", "seconds", false, false],
+      ["zones.zonemd", "choice", undefined, false, false],
+    ],
+  )
+})
+
+// With every key known, the DNS page shows no tab "Other settings": not for
+// the example of GET /api/server, and not for an answer that holds each
+// property of Server and each property of ZoneDefaults, the five defaults of
+// a secondary zone among them.
+test("no setting of a read of GET /api/server is an other setting", () => {
+  const spec = SPEC as unknown as {
+    paths: Record<
+      string,
+      { get: { responses: Record<string, { content: Record<string, { example: Record<string, unknown> }> }> } }
+    >
+    components: { schemas: Record<string, { properties: Record<string, { default?: unknown }> }> }
+  }
+  const example = spec.paths["/api/server"]?.get.responses["200"]?.content["application/json"]?.example
+  assert.ok(example)
+  assert.deepEqual(otherSettings(flatten(example), "server"), [])
+  const all = (schema: string) =>
+    Object.fromEntries(
+      Object.entries(spec.components.schemas[schema]?.properties ?? {}).map(([key, value]) => [
+        key,
+        value.default ?? null,
+      ]),
+    )
+  const zones = all("ZoneDefaults")
+  for (const key of SECONDARY) assert.ok(key.slice("zones.".length) in zones, key)
+  assert.deepEqual(otherSettings(flatten({ ...all("Server"), zones }), "server"), [])
+})
+
+test("limitsPhrase gives each time of a secondary zone its range in seconds and its default from the schema", () => {
+  const phrase = (least: number, value: number) => [
+    { key: "settings.limits.rangeUnit", values: { least, most: 2147483647, unit: "seconds" } },
+    { key: "settings.limits.fallback", values: { value } },
+  ]
+  assert.deepEqual(limitsPhrase(fieldOf("zones.min_refresh")), phrase(60, 300))
+  assert.deepEqual(limitsPhrase(fieldOf("zones.max_refresh")), phrase(60, 86400))
+  assert.deepEqual(limitsPhrase(fieldOf("zones.min_retry")), phrase(10, 60))
+  assert.deepEqual(limitsPhrase(fieldOf("zones.max_retry")), phrase(10, 3600))
+})
+
+test("zonemd takes its closed words and its default verify from the schema", () => {
+  const field = fieldOf("zones.zonemd")
+  assert.equal(field.kind, "choice")
+  assert.deepEqual(field.choices, ["off", "verify", "require"])
+  assert.equal(field.initial, "verify")
+  assert.deepEqual(limitsPhrase(field), [{ key: "settings.limits.fallback", values: { value: "verify" } }])
 })
 
 test("limitsPhrase gives nothing for a field before its rules", () => {

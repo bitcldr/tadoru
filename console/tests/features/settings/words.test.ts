@@ -100,7 +100,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 71, node: 66, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 76, node: 66, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -293,6 +293,11 @@ const LANDED_FIELDS = [
   "node.update_check",
   "node.update_prereleases",
   "server.keep_one_row_in",
+  "server.zones.min_refresh",
+  "server.zones.max_refresh",
+  "server.zones.min_retry",
+  "server.zones.max_retry",
+  "server.zones.zonemd",
 ]
 
 // The limits and the input of a field with a unit put the words of
@@ -559,6 +564,42 @@ test("the help of keep_one_row_in says what stays exact, what is a sample and wh
     assert.ok(help.includes(part), part)
   }
   assert.ok(!help.includes("restart of the server"))
+})
+
+// The five defaults of a secondary zone. Each help says what a secondary zone
+// is, that a zone.toml with its own value wins, and that this build acts on
+// none of them yet. A longest time quotes the
+// label of its shortest time, which it must reach. The help of zonemd names
+// each closed word of the schema and says that this build checks no copy yet.
+test("the help of each default of a secondary zone holds the facts of its row", () => {
+  const zones = (key: string, part: string) => String(english(`settingsFields.server.zones.${key}.${part}`))
+  for (const key of ["min_refresh", "max_refresh", "min_retry", "max_retry", "zonemd"]) {
+    const help = zones(key, "help")
+    assert.ok(help.startsWith("A secondary zone is a copy of a zone that this server takes"), key)
+    assert.ok(help.includes("in its zone.toml uses that"), key)
+  }
+  for (const [most, least] of [
+    ["max_refresh", "min_refresh"],
+    ["max_retry", "min_retry"],
+  ] as const) {
+    assert.ok(zones(most, "help").includes(`It must be at least "${zones(least, "label")}".`), most)
+  }
+  // This build reads a secondary zone and serves none yet, so each help of a
+  // time ends with that.
+  for (const key of ["min_refresh", "max_refresh", "min_retry", "max_retry"]) {
+    assert.ok(
+      zones(key, "help").endsWith("This build of the server reads the setting and serves no secondary zone yet."),
+      key,
+    )
+  }
+  // The retry takes its limits, and then never runs past the refresh.
+  assert.ok(zones("min_retry", "help").includes("the retry is never longer than the refresh"))
+  const zonemd = zones("zonemd", "help")
+  const words = rulesOf(readFixture(), "server").get("zones.zonemd")?.choices
+  assert.deepEqual(words, ["off", "verify", "require"])
+  for (const word of words ?? []) assert.ok(zonemd.includes(`With "${word}", `), word)
+  assert.ok(zonemd.includes("RFC 8976"))
+  assert.ok(zonemd.endsWith("This build of the server reads the setting and checks no copy yet."))
 })
 
 test("the help of the query log store and of the days of counts say how the two fit", () => {
