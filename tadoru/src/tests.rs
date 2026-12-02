@@ -9,6 +9,8 @@ use tadoru_core::UnixSeconds;
 mod damaged_anchor_log;
 /// A start from an expired `stub.zone` answers SERVFAIL through `build_settings`.
 mod expired_start;
+/// The warnings of a list that lets in the internet, through the commit of each revision.
+mod exposure_log;
 /// The stop of the runtime with a held read of the accounts, through the doors of the listeners.
 #[cfg(debug_assertions)]
 mod held_read;

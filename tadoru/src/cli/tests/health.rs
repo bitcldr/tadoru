@@ -109,6 +109,7 @@ fn the_health_line_reads_the_states_the_route_writes() {
             zone(api::routes::ZoneHealthState::Frozen),
         ],
         expiry: None,
+        exposure: Vec::new(),
     })
     .unwrap();
     assert_eq!(
@@ -147,6 +148,7 @@ fn the_health_line_says_the_state_of_the_query_log() {
             expiry: None,
             query_log: state,
             telemetry: None,
+            exposure: Vec::new(),
         })
         .unwrap();
         assert_eq!(

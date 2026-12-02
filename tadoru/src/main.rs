@@ -14,6 +14,7 @@ mod commit;
 mod designation;
 use front::dns01_wait;
 mod dns_client_route;
+mod exposure;
 use tasks::expiry_sweep;
 mod host_name;
 use front::listeners;
@@ -3471,12 +3472,11 @@ impl Reload {
             self.apply_release_check(check);
         }
 
-        // The log's privacy first, before anything else reads the new generation. A query
-        // that started under the old policy carries what that policy allowed, and it can
-        // finish at any moment during this function. The writer is the last thing before the
-        // disk, so tightening it first is what stops that query's name reaching a row.
-        // The other order left a window that
-        // wrote a name after `store_names` went false. Found by review.
+        // The log's privacy first, before anything else reads the new generation. A query that
+        // started under the old policy carries what that policy allowed, and it can finish at any
+        // moment during this function. The writer is the last thing before the disk, so tightening
+        // it first is what stops that query's name reaching a row. The other order left a window
+        // that wrote a name after `store_names` went false. Found by review.
         if let Some(queries) = &self.queries {
             queries.reload(retention(settings), privacy_of(settings));
         }
@@ -3496,10 +3496,9 @@ impl Reload {
             );
         }
 
-        // The pipeline before the cache. A query that starts now uses the new
-        // upstreams, and the bounds that apply to what it stores are the new
-        // ones as well. The other order leaves a moment where a query fetched
-        // under the old upstreams is stored under the new bounds.
+        // The pipeline before the cache. A query that starts now uses the new upstreams, and the
+        // bounds that apply to what it stores are the new ones as well. The other order leaves a
+        // moment where a query fetched under the old upstreams is stored under the new bounds.
         // The servers that the stubs of the revision kept, while the start loads them, so the
         // pipeline routes each stub from them.
         self.learned.commit(&snapshot.stubs);
@@ -3518,6 +3517,7 @@ impl Reload {
         );
         let reach = zone_reach::taking_default(&snapshot.server, &snapshot.zones);
         zone_reach::note(reach_before, reach, &snapshot.node, snapshot.revision);
+        exposure::note(&snapshot.node, snapshot.revision);
         let (limits, stale, bytes) = cache_policy(settings);
         self.cache.reload(limits, stale, bytes);
 

@@ -113,6 +113,88 @@ pub struct Health {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub telemetry: Option<crate::telemetry_health::TelemetryHealth>,
+    /// Each list of `node.toml` that lets in more of the internet than an operator likely meant,
+    /// as the server log warns at each start and each revision. An entry of `listen` at a global
+    /// address gets one entry for each range of `allow_recursion` of its family that holds an
+    /// address that is not global, such as `10.0.0.0/8`: a machine of the internet can forge such
+    /// a source over UDP and get recursion. It gets one entry alone where `allow_recursion` holds
+    /// every public address of its family. And `rate_bypass` gets one entry for each family of
+    /// which it holds every public address. Nothing here is refused, and the server answers as the
+    /// lists say. Absent where no list is named, and on the answer that needs no credential.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exposure: Vec<ExposureHealth>,
+}
+
+/// One list that lets in more of the internet than an operator likely meant.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct ExposureHealth {
+    /// The setting of `node.toml`.
+    pub setting: ExposureSetting,
+    /// The entry of `listen` at a global address, as `listen` gives it, such as `"1.2.3.4:53"`.
+    /// Absent for `rate_bypass`, which holds on every listener.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub address: Option<String>,
+    /// The entry of the list that holds an address that is not global, for `private_range`, and
+    /// the family, `0.0.0.0/0` or `::/0`, for `every_public_address`.
+    pub range: String,
+    /// Why the setting is named.
+    pub reason: ExposureReason,
+}
+
+/// The setting that an entry of `exposure` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExposureSetting {
+    /// `allow_recursion`, the recursion list of plain DNS.
+    AllowRecursion,
+    /// `rate_bypass`, the clients that no rate limit holds.
+    RateBypass,
+}
+
+impl From<tadoru_core::ExposedSetting> for ExposureSetting {
+    fn from(setting: tadoru_core::ExposedSetting) -> Self {
+        match setting {
+            tadoru_core::ExposedSetting::AllowRecursion => Self::AllowRecursion,
+            tadoru_core::ExposedSetting::RateBypass => Self::RateBypass,
+        }
+    }
+}
+
+/// Why an entry of `exposure` names its setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExposureReason {
+    /// `allow_recursion` allows a range that holds an address that is not global: loopback,
+    /// private, link-local, unique-local, shared, for the documentation, or another block that the
+    /// special-purpose address registries of IANA mark as not global. Over UDP a machine of the internet can forge a source
+    /// of it. Drop UDP to the port of the listener from that range on the outside interface.
+    PrivateRange,
+    /// The list holds every public address of a family: an open resolver for `allow_recursion`,
+    /// and no rate limit for any client for `rate_bypass`.
+    EveryPublicAddress,
+}
+
+impl From<tadoru_core::ExposureReason> for ExposureReason {
+    fn from(reason: tadoru_core::ExposureReason) -> Self {
+        match reason {
+            tadoru_core::ExposureReason::PrivateRange => Self::PrivateRange,
+            tadoru_core::ExposureReason::EveryPublicAddress => Self::EveryPublicAddress,
+        }
+    }
+}
+
+/// The `exposure` list of the health answer, for the node of the revision that runs.
+fn exposure_health(node: &config::Node) -> Vec<ExposureHealth> {
+    tadoru_core::exposure::exposures(node.listen(), node.recursion(), node.rate_bypass())
+        .iter()
+        .map(|found| ExposureHealth {
+            setting: found.setting().into(),
+            address: found.listener().map(ToString::to_string),
+            range: found.range().to_string(),
+            reason: found.reason().into(),
+        })
+        .collect()
 }
 
 /// A secret of the node that is unreadable. It holds a name and a word of closed sets, and nothing
@@ -917,6 +999,7 @@ pub(super) async fn health(
             snapshot.blocking.enabled(),
             std::time::Instant::now(),
         ),
+        exposure: exposure_health(&snapshot.node),
     })
     .into_response()
 }

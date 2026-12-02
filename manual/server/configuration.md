@@ -885,11 +885,70 @@ inside that `query_from` is a hole, and the ANAME is refused ([Local Zones](zone
 
 Do not write `0.0.0.0/0` or `::/0`. Each one opens this server to every client on the
 internet, and both together open it to every client of either kind. The server accepts them,
-because a list of ranges cannot tell a big network from the whole internet. Nothing else
-in this file makes a server easier to abuse.
+because a list of ranges cannot tell a big network from the whole internet. It warns about them
+where a listener is at a global address, as
+[A listener at a global address](#a-listener-at-a-global-address) says. Nothing else in this file makes
+a server easier to abuse.
 
 This list is not a firewall rule. A client that sends its queries somewhere else ignores
 it, and the answer to that is a rule on the router.
+
+#### A listener at a global address
+
+A global address is an address that the internet routes. Loopback, private, link-local,
+unique-local, shared (`100.64.0.0/10`) and documentation addresses are not global, nor are the
+other blocks that the special-purpose address registries of IANA mark so
+([RFC 6890](https://datatracker.ietf.org/doc/html/rfc6890) and the entries added after it). A
+listener of `listen` at a global address takes datagrams from the whole internet.
+
+Over UDP, a machine of the internet can forge the source address of a datagram, such as
+`10.0.0.5`. The internet does not route a private range, but such a datagram still arrives where
+neither provider filters it. The default list holds the private ranges, so the server resolves
+for that source. The answer goes to the forged address and is lost. The work is still done, and a
+flood of random names sends the load to the name servers of one zone through this server.
+
+So at each start and each revision, the server logs a warning for each entry of `listen` at a
+global address and each range of `allow_recursion` of its family that holds an address that is
+not global. A listener at `192.168.1.2` gets no warning, because it answers the house. The
+warning names the range, the address of the listener and the rule below:
+
+```text
+allow_recursion allows 10.0.0.0/8, which holds addresses that are not global, and 1.2.3.4:53 is a global address. ...
+```
+
+Drop such datagrams on the interface that faces the internet, before they reach the server.
+This rule of nftables drops UDP to port 53 from the ranges of the default list:
+
+```text
+table inet forged_sources {
+    chain input {
+        type filter hook input priority filter - 10; policy accept;
+        iifname "eth0" udp dport 53 ip saddr { 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } drop
+        iifname "eth0" udp dport 53 ip6 saddr { ::1, fc00::/7, fe80::/10 } drop
+    }
+}
+```
+
+Write the name of the interface that faces the internet in place of `eth0`, and the port of your
+listener in place of `53`. For each other range that a warning names, add the addresses of it
+that are not global. Do not put the rule on the interface of the house, because it then drops
+your own clients. The rule names the port, because a rule on all of `fe80::/10` stops the
+neighbor discovery of IPv6. TCP and the encrypted transports need no rule, because a handshake
+proves the source.
+
+Two more lists get a warning, because each lets in the whole internet:
+
+- `allow_recursion` that holds every public address of a family, where an entry of `listen` of
+  that family is at a global address. The server then resolves for any machine of the internet
+  there. This warning comes in place of the warnings of its private ranges.
+- `rate_bypass` that holds every public address of a family, whatever the listeners are. No rate
+  limit then holds any client.
+
+Every public address is read as for `api_trust`: all of `0.0.0.0/0`, or every IPv4 address but
+the private and special ranges, and all of `2000::/4` for IPv6. A deny entry does not change it.
+`GET /api/health` lists each of these warnings in `exposure`, with the setting, the address, the
+range and the reason. A warning changes nothing of what the server answers, and the server
+refuses none of these lists, because an operator can mean them.
 
 ### How much one client can ask
 
@@ -993,7 +1052,8 @@ has `limit="queries"` in the log line and in `dns_rate_limited_total`.
 
 `rate_bypass` in `node.toml` names the clients no limit applies to, such as a monitoring box
 that asks every name every minute. It takes addresses and subnets, up to 64, and refuses what
-`allow_recursion` refuses. Zero in `rate_queries_per_minute` turns its bar off for everybody. A
+`allow_recursion` refuses. A list that holds every public address of a family gets a warning, as
+[A listener at a global address](#a-listener-at-a-global-address) says. Zero in `rate_queries_per_minute` turns its bar off for everybody. A
 query over TCP, DoT, DoH, DoQ or DoH over HTTP/3 is then never refused, and it is still counted
 where the bar of UDP is on. Where `rate_udp_queries_per_minute` is not set, zero turns UDP off too,
 and nothing is counted.

@@ -5642,6 +5642,35 @@ Which list an export writes.
 
 One of `allow`, `block`.
 
+<a id="schema-exposurehealth"></a>
+
+### ExposureHealth
+
+One list that lets in more of the internet than an operator likely meant.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `address` | string | no | The entry of `listen` at a global address, as `listen` gives it, such as `"1.2.3.4:53"`. Absent for `rate_bypass`, which holds on every listener. |
+| `range` | string | yes | The entry of the list that holds an address that is not global, for `private_range`, and the family, `0.0.0.0/0` or `::/0`, for `every_public_address`. |
+| `reason` | [`ExposureReason`](#schema-exposurereason) | yes | Why the setting is named. |
+| `setting` | [`ExposureSetting`](#schema-exposuresetting) | yes | The setting of `node.toml`. |
+
+<a id="schema-exposurereason"></a>
+
+### ExposureReason
+
+Why an entry of `exposure` names its setting.
+
+One of `private_range`, `every_public_address`.
+
+<a id="schema-exposuresetting"></a>
+
+### ExposureSetting
+
+The setting that an entry of `exposure` names.
+
+One of `allow_recursion`, `rate_bypass`.
+
 <a id="schema-failure"></a>
 
 ### Failure
@@ -5853,6 +5882,7 @@ Whether the server is answering, and what it is answering with.
 | `discovery` | [`DiscoveryHealth`](#schema-discoveryhealth) | no | The encrypted endpoints this node names to a client that asks plain DNS for `_dns.resolver.arpa`, and why it names none where it does not. Absent where `node.toml` names no `tls_server_name`, turns `advertise_encrypted` off, or names no address in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`. |
 | `dnssec` | [`DnssecHealth`](#schema-dnssechealth) | no | What DNSSEC validation is doing, where it is on. Absent where no route validates, and before the first probe of a start finishes. |
 | `expiry` | [`ExpiryHealth`](#schema-expiryhealth) | no | What blocks the removal of records at their expiry times: the zone clock and the clock gate once, and each zone whose last sweep a check refused or that failed. Absent where nothing blocks, and on the answer that needs no credential. |
+| `exposure` | array of [`ExposureHealth`](#schema-exposurehealth) | no | Each list of `node.toml` that lets in more of the internet than an operator likely meant, as the server log warns at each start and each revision. An entry of `listen` at a global address gets one entry for each range of `allow_recursion` of its family that holds an address that is not global, such as `10.0.0.0/8`: a machine of the internet can forge such a source over UDP and get recursion. It gets one entry alone where `allow_recursion` holds every public address of its family. And `rate_bypass` gets one entry for each family of which it holds every public address. Nothing here is refused, and the server answers as the lists say. Absent where no list is named, and on the answer that needs no credential. |
 | `last_failure` | [`Failure`](#schema-failure) | no | The newest change that was refused, when there is one. A monitoring system asks this: something tried to change the configuration and the server would not have it. Without it, a refusal lives only in a log line nobody is reading. |
 | `listen` | array of string | yes | Each entry of `listen`, as `node.toml` writes it back: the address with its port, and `@` with the device after them for an entry that names one, such as `"192.0.2.1:53@eth0"`. |
 | `listener_devices` | array of [`ListenerDeviceHealth`](#schema-listenerdevicehealth) | no | Each served listener with a device whose sockets do not all hold the index of the device of the name of its entry, as the server last read them, every 10 seconds. It lists the faults that a read saw, not every listener. A socket on an index that no device has takes no query. A restart binds the device of the name, once a device has it. It gives the kernel index of the device of the sockets, the index of the device that has the name now, and the new name of a renamed device. Absent where every socket holds the device of its name, on a system that is not Linux, and on the answer that needs no credential. |

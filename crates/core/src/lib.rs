@@ -1,12 +1,13 @@
 //! Shared domain types: cache keys, access lists, clients, command ids, the clock gate, the
-//! revision of the configuration, times of the wall clock, the destinations of a query, and the
-//! keys of TSIG with their HMAC.
+//! revision of the configuration, times of the wall clock, the destinations of a query, the class
+//! of an address, and the keys of TSIG with their HMAC.
 //!
 //! This crate exists to keep dependency arrows pointing one way (for example, cache keys live here
 //! so `resolver` can depend on `cache` and never the reverse).
 pub mod access;
 pub mod account;
 pub mod acme;
+pub mod address;
 pub mod aname;
 pub mod anchors;
 pub mod blocked;
@@ -20,6 +21,7 @@ pub mod command;
 pub mod destination;
 pub mod discovery;
 pub mod expiry;
+pub mod exposure;
 pub mod forward;
 pub mod forwarder;
 pub mod identity;
@@ -71,6 +73,7 @@ pub use clock::{Clock, ClockGate, ClockReport};
 pub use command::{Again, ChangeOrigin, CommandId, CommandState};
 pub use discovery::{CertificateFit, DiscoveryReport, Upgrade};
 pub use expiry::{ExpiryBlocked, ExpiryGate, ExpiryReport, ExpiryState, ExpiryTask, ZoneExpiry};
+pub use exposure::{ExposedSetting, Exposure, ExposureReason};
 pub use forward::{Dnssec, Forward, Forwards, StubRule, Via};
 pub use forwarder::{
     Addresses, EncryptedForwarder, Encryption, Forwarder, ForwarderError, HostName,

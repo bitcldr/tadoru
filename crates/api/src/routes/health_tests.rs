@@ -1161,5 +1161,7 @@ fn serving_never_says_frozen_and_the_health_entry_does() {
         ["off", "stopped", "at_files", "unsettled", "frozen"]
     );
 }
+#[path = "tests/exposure.rs"]
+mod exposure;
 #[path = "tests/frozen.rs"]
 mod frozen;
