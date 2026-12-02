@@ -21,6 +21,10 @@ declare module "./gen/core/types.gen.ts" {
     // A 401 to this call means wrong credentials, not an ended session. So
     // the 401 handler does not run. The login and setup routes set it.
     ignoreUnauthorized?: boolean
+    // A 401 to this call whose problem names this setting refuses a password
+    // of the body, not the session, so the 401 handler does not run for it.
+    // Every other 401 runs the handler. A new token sets it to "password".
+    refusedSetting?: string
   }
 }
 
@@ -68,12 +72,16 @@ client.interceptors.request.use((request, options) => {
 
 // A 401, or a 403 that refuses the forgery token, runs the handler with the
 // generation of the call. So a late answer never ends a newer session. A
-// call with no generation runs no handler, so it fails safe. The type of a
-// 403 comes from a clone, so the client still reads the body.
+// call with no generation runs no handler, so it fails safe. The problem of
+// a 403, and of a 401 to a call with refusedSetting, comes from a clone, so
+// the client still reads the body.
 client.interceptors.response.use(async (response, _request, options) => {
   const meta: ClientMeta | undefined = (options as { meta?: ClientMeta }).meta
   const generation = generations.get(options)
   if (meta?.ignoreUnauthorized || generation === undefined) return response
+  if (response.status === 401 && meta?.refusedSetting !== undefined) {
+    if ((await toProblem(response.clone())).setting === meta.refusedSetting) return response
+  }
   if (response.status === 401 || (response.status === 403 && endsSession(await toProblem(response.clone())))) {
     onUnauthorized?.(generation)
   }

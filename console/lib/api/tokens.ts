@@ -12,11 +12,23 @@ export function readTokens(signal?: AbortSignal, send?: typeof fetch): Promise<R
   return call(listTokens({ signal, fetch: send }))
 }
 
-// A token with no label, or an empty one, sends no body. The answer holds the
-// token, and the server shows it this once only. Keep it out of every log
-// and every storage.
-export function createToken(label: string | undefined, send?: typeof fetch): Promise<Result<Created>> {
-  return call(postToken({ body: label ? { label } : undefined, fetch: send }))
+// The setting that the server names in a refusal of the password of a new
+// token.
+export const PASSWORD_SETTING = "password"
+
+// The body holds the current password of the account of the user, and the
+// label where it is not empty. The answer holds the token, and the server
+// shows it this once only. Keep the password and the token out of every log
+// and every storage. A wrong password, or none, answers a problem whose
+// setting is "password". Such a 401 is no ended session, so the 401 handler
+// does not run for it. Any other 401 ends the session, as on every route.
+export function createToken(
+  label: string | undefined,
+  password: string,
+  send?: typeof fetch,
+): Promise<Result<Created>> {
+  const body = label ? { label, password } : { password }
+  return call(postToken({ body, meta: { refusedSetting: PASSWORD_SETTING }, fetch: send }))
 }
 
 // The server answers 204.

@@ -40,11 +40,14 @@ To change your password:
 3. In "New password again", type the new password again.
 4. Click "Change password".
 
-The words "Changing it ends every session of this account." are next to the button. When the server
-accepts the new password, a message says "Password changed. Log in with your new password." The
-server ends every session of your account, also the session in this browser. So the console opens
-the "Log in to Tadoru" page. Log in with your new password, as
-[Logging In and Out](logging-in.md) tells.
+The words "Changing it ends every session and every token of this account." are next to the
+button. When the server accepts the new password, it ends every session of your account, also the
+session in this browser. It also ends every token of your account, so a script that uses one of
+them stops. A message says how many tokens ended, such as "Password changed, and your 2 tokens
+ended. Log in with your new password." With no token to end, it says "Password changed. Log in with
+your new password." Then the console opens the "Log in to Tadoru" page. Log in with your new
+password, as [Logging In and Out](logging-in.md) tells. Then make a new token for each script that
+needs one.
 
 The passwords stay in the form only. When you leave the page, the console forgets them.
 
@@ -97,7 +100,9 @@ An administrator sees the tokens of every account on the Accounts page
    bottom.
 2. Optional: in "Label", type some words that tell what the token is for. The label can have at
    most 200 characters.
-3. Click "Make token". To stop, click "Cancel". While the server makes the token, "Cancel" is
+3. In "Your password", type the password that you log in with. The server makes a token only for
+   the person who knows the password of the account. A session alone is not enough.
+4. Click "Make token". To stop, click "Cancel". While the server makes the token, "Cancel" is
    gray, and the panel stays open, so you always see the token. The back gesture of a phone still
    closes the panel then. The server still makes the token, but the panel does not show it. The
    token works, and it is in the list. Revoke it, and make a new one.
@@ -125,11 +130,24 @@ token.
 When you close the panel, the console forgets the token. The token still works, and it is in the
 list. The console does not keep the token in the browser, in the address or in a message.
 
-If you typed a label and click "Cancel" before "Make token", the panel asks first too. There,
-"Cancel" turns red and says "Discard changes", as in other forms.
+If you typed a label or a password and click "Cancel" before "Make token", the panel asks first
+too. There, "Cancel" turns red and says "Discard changes", as in other forms.
 
-If the server refuses the token, its words show at the top of the panel, the cursor moves to them,
-and the label stays.
+The password stays in the panel only until the server answers. After each answer, the console
+clears "Your password", so you type it again for the next try. The console does not keep the
+password in the browser, in the address or in a message.
+
+If the server refuses the token, the label stays:
+
+- The words of the server under "Your password", such as "That is not the password of your
+  account": the password is wrong, or it is not there. The cursor moves to "Your password". Type
+  the password again. Your session goes on. A wrong password counts as a failed login. After too
+  many wrong passwords, the server refuses for some time, and its message says how long to wait.
+- The words of the server at the top of the panel: the server refuses for another reason, such as
+  a label that is too long. The cursor moves to the words.
+- When your session ended, the login page opens, as on every page. This also happens when your
+  password changed while the server made the token. Then the server makes no token. Log in, and
+  make the token again.
 
 If you lose a token, you cannot see it again. Revoke it, and make a new one.
 

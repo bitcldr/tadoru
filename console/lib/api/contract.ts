@@ -2,7 +2,7 @@
 // server sends it as a string.
 import type { OpenApiDocument } from "./openapi.ts"
 
-export const SUPPORTED_CONTRACT = "3"
+export const SUPPORTED_CONTRACT = "4"
 
 export type ContractCheck = { match: true } | { match: false; server: string | undefined }
 

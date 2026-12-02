@@ -146,20 +146,20 @@ test("readAccountHistory passes its signal to fetch", async () => {
   assert.ok(followsSignal(await nextCall(), controller))
 })
 
-test("setPassword sends PUT to the password path of the account, with the id encoded, and a 204 is a success", async () => {
+test("setPassword sends PUT to the password path of the account, with the id encoded, and gives the count of the tokens that ended", async () => {
   session.set({ identity: ADMIN, csrf: "token-1" })
-  const { calls, send } = stubFetch(() => new Response(null, { status: 204 }))
+  const { calls, send } = stubFetch(() => json({ tokens_ended: 2 }))
   const password = { password: "a long new password", current: "the old password" }
   const result = await setPassword("a/b 7", password, send)
   assert.equal(calls[0]?.url, "/api/accounts/a%2Fb%207/password")
   assert.equal(calls[0]?.init.method, "PUT")
   assert.equal(headersOf(calls[0]).get("x-csrf-token"), "token-1")
   assert.deepEqual(bodyOf(calls[0]), password)
-  assert.deepEqual(result, { ok: true, data: undefined, etag: undefined })
+  assert.deepEqual(result, { ok: true, data: { tokens_ended: 2 }, etag: undefined })
 })
 
 test("setPassword sends no current when the admin sets the password of another account", async () => {
-  const { calls, send } = stubFetch(() => new Response(null, { status: 204 }))
+  const { calls, send } = stubFetch(() => json({ tokens_ended: 0 }))
   await setPassword("2", { password: "a long new password" }, send)
   assert.deepEqual(bodyOf(calls[0]), { password: "a long new password" })
 })

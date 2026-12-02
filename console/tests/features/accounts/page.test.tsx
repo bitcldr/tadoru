@@ -8,6 +8,7 @@
 // words.test.ts. Each assert compares a text, a number or a boolean, never an element.
 import assert from "node:assert/strict"
 
+import { MutationObserver } from "@tanstack/query-core"
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, test, vi } from "vitest"
@@ -18,8 +19,10 @@ import i18n from "@/i18n"
 import type { AccountChangeRow, AccountRow } from "@/lib/api/accounts"
 import type { TokenRow } from "@/lib/api/tokens"
 
+import * as session from "@/lib/session/store"
+
 import { json, problem } from "../../helpers.ts"
-import { renderPage, serve } from "../../render-page.tsx"
+import { callsTo, renderPage, serve } from "../../render-page.tsx"
 
 const words = (key: string, values?: Record<string, unknown>) => i18n.t(key, values ?? {})
 
@@ -50,6 +53,8 @@ const CHANGES: AccountChangeRow[] = [
 // is the secret of the test. `writes` answers a write by its method and its path, such as
 // "DELETE /api/accounts/2".
 const SECRET = "tdr_secret_of_the_test"
+// The password of ada that a new token sends.
+const OWN_PASSWORD = "the password of ada for a token"
 type Writes = Record<string, () => Response>
 function playServer({
   tokens = TOKENS,
@@ -241,6 +246,11 @@ test("a new token shows once in a field with the label Token on the screen, and 
   assert.deepEqual(descriptionOf(within(drawer).getByLabelText(words("yourAccount.tokenLabel"))), [
     words("yourAccount.tokenLabelHelp"),
   ])
+  const password = within(drawer).getByLabelText(words("yourAccount.tokenPassword"))
+  assert.equal(password.getAttribute("type"), "password")
+  assert.equal(password.getAttribute("autocomplete"), "current-password")
+  assert.deepEqual(descriptionOf(password), [words("yourAccount.tokenPasswordHelp")])
+  await user.type(password, OWN_PASSWORD)
   await user.click(within(drawer).getByRole("button", { name: words("yourAccount.makeToken") }))
   const token = await within(drawer).findByDisplayValue(SECRET)
   // The label is text on the screen that names the field, not a name for a screen reader alone.
@@ -262,6 +272,8 @@ test("a new token shows once in a field with the label Token on the screen, and 
 
 // The answer of a write with no body.
 const done = () => new Response(null, { status: 204 })
+// The answer of a new password, with the count of the API tokens that it ended.
+const passwordSet = (tokensEnded: number) => () => json({ tokens_ended: tokensEnded })
 const LINUS: AccountRow = { id: "3", name: "linus", role: "viewer", can_log_in: true, created_at: AT, updated_at: AT }
 const PASSWORD = "a long password of the test"
 
@@ -288,7 +300,7 @@ async function makeLinus(writes: Writes) {
 }
 
 test("Make account makes the account, sets its password, and says that it made the account", async () => {
-  await makeLinus({ "POST /api/accounts": () => json(LINUS, 201), "PUT /api/accounts/3/password": done })
+  await makeLinus({ "POST /api/accounts": () => json(LINUS, 201), "PUT /api/accounts/3/password": passwordSet(0) })
   assert.deepEqual(toasts, [["saved", words("accounts.created", { name: "linus" })]])
 })
 
@@ -309,16 +321,19 @@ test("Save of Edit changes the account and says so", async () => {
   await waitFor(() => assert.deepEqual(toasts, [["saved", words("accounts.edited", { name: "grace" })]]))
 })
 
-test("Set password sets the password of the account and says so", async () => {
+test("Set password sets the password of the account and says how many of its tokens ended", async () => {
   const user = userEvent.setup()
-  playServer({ writes: { "PUT /api/accounts/2/password": done } })
+  playServer({ writes: { "PUT /api/accounts/2/password": passwordSet(2) } })
   openAccounts()
   await pickOnGrace(user, "accounts.setPassword")
   const drawer = await screen.findByRole("dialog", { name: words("accounts.setPasswordOf", { name: "grace" }) })
   await user.type(within(drawer).getByLabelText(words("accounts.newPassword")), PASSWORD)
   await user.type(within(drawer).getByLabelText(words("accounts.passwordAgain")), PASSWORD)
   await user.click(within(drawer).getByRole("button", { name: words("accounts.setPassword") }))
-  await waitFor(() => assert.deepEqual(toasts, [["saved", words("accounts.passwordDone", { name: "grace" })]]))
+  await waitFor(() =>
+    assert.deepEqual(toasts, [["saved", words("accounts.passwordDoneTokens", { name: "grace", count: 2 })]]),
+  )
+  assert.equal(toasts[0]?.[1], "Set the password of grace, and ended its 2 tokens")
 })
 
 test("Remove account removes the account and says so", async () => {
@@ -341,9 +356,22 @@ test("Revoke token revokes the token and says so by its id", async () => {
   await waitFor(() => assert.deepEqual(toasts, [["saved", words("tokens.revoked", { id: "tk_7f3a9c" })]]))
 })
 
-test("Change password of Your account changes the password and says to log in with it", async () => {
+test("Change password of Your account changes the password, says how many tokens ended, and says to log in with it", async () => {
   const user = userEvent.setup()
-  playServer({ writes: { "PUT /api/accounts/1/password": done } })
+  playServer({ writes: { "PUT /api/accounts/1/password": passwordSet(1) } })
+  openYourAccount()
+  const panel = await screen.findByRole("tabpanel", { name: words("yourAccount.password") })
+  await user.type(within(panel).getByLabelText(words("yourAccount.current")), "the old password of ada")
+  await user.type(within(panel).getByLabelText(words("yourAccount.new")), PASSWORD)
+  await user.type(within(panel).getByLabelText(words("yourAccount.again")), PASSWORD)
+  await user.click(within(panel).getByRole("button", { name: words("yourAccount.change") }))
+  await waitFor(() => assert.deepEqual(toasts, [["saved", words("yourAccount.changedTokens", { count: 1 })]]))
+  assert.equal(toasts[0]?.[1], "Password changed, and your token ended. Log in with your new password.")
+})
+
+test("Change password of Your account with no token to end says to log in with the new password", async () => {
+  const user = userEvent.setup()
+  playServer({ writes: { "PUT /api/accounts/1/password": passwordSet(0) } })
   openYourAccount()
   const panel = await screen.findByRole("tabpanel", { name: words("yourAccount.password") })
   await user.type(within(panel).getByLabelText(words("yourAccount.current")), "the old password of ada")
@@ -351,4 +379,117 @@ test("Change password of Your account changes the password and says to log in wi
   await user.type(within(panel).getByLabelText(words("yourAccount.again")), PASSWORD)
   await user.click(within(panel).getByRole("button", { name: words("yourAccount.change") }))
   await waitFor(() => assert.deepEqual(toasts, [["saved", words("yourAccount.changed")]]))
+})
+
+// "New token" on the tab Tokens of Your account, with the password of the user typed in.
+async function makeToken(answer: () => Response) {
+  const user = userEvent.setup()
+  const { calls } = playServer({ tokens: [], writes: { "POST /api/tokens": answer } })
+  const page = openYourAccount()
+  await user.click(await screen.findByRole("tab", { name: words("yourAccount.tokensTab") }))
+  await user.click(await screen.findByRole("button", { name: words("yourAccount.newToken") }))
+  const drawer = await screen.findByRole("dialog", { name: words("yourAccount.newToken") })
+  const password = within(drawer).getByLabelText(words("yourAccount.tokenPassword")) as HTMLInputElement
+  await user.type(within(drawer).getByLabelText(words("yourAccount.tokenLabel")), "a dashboard")
+  await user.type(password, OWN_PASSWORD)
+  await user.click(within(drawer).getByRole("button", { name: words("yourAccount.makeToken") }))
+  return { calls, drawer, password, page }
+}
+
+// Whatever holds the state of the page after a send: the cache of queries, the cache of
+// changes, web storage and the address. None of them keeps the password.
+function assertNoPassword(page: ReturnType<typeof openYourAccount>) {
+  const client = page.queryClient
+  const held = [
+    JSON.stringify(
+      client
+        .getQueryCache()
+        .getAll()
+        .map((query) => query.state),
+    ),
+    JSON.stringify(
+      client
+        .getMutationCache()
+        .getAll()
+        .map((mutation) => mutation.state),
+    ),
+    JSON.stringify({ ...localStorage }),
+    JSON.stringify({ ...sessionStorage }),
+    page.router.state.location.href,
+  ]
+  for (const text of held) assert.equal(text.includes(OWN_PASSWORD), false, text)
+  assert.equal(client.getMutationCache().getAll().length, 0)
+}
+
+const WRONG = {
+  type: "/problems/unauthenticated",
+  title: "That is not the password of your account",
+  detail: "a new token needs the current password of the account that it acts as",
+  setting: "password",
+}
+
+test("a new token sends the label and the password, and keeps the password nowhere after the answer", async () => {
+  const { calls, password, page } = await makeToken(() => json({ id: "tk_new", token: SECRET }, 201))
+  await screen.findByDisplayValue(SECRET)
+  const sent = callsTo(calls, "POST", "/api/tokens")
+  assert.equal(sent.length, 1)
+  assert.deepEqual(JSON.parse(String(sent[0]?.init.body)), { label: "a dashboard", password: OWN_PASSWORD })
+  assert.equal(password.isConnected, false)
+  assertNoPassword(page)
+})
+
+test("a wrong password for a new token shows under Your password, keeps the session, and clears the field", async () => {
+  const { drawer, password, page } = await makeToken(() => problem(401, WRONG))
+  const error = await within(drawer).findByText(WRONG.title)
+  assert.deepEqual(descriptionOf(password), [words("yourAccount.tokenPasswordHelp"), WRONG.title])
+  assert.equal(error.id, password.getAttribute("aria-describedby")?.split(" ")[1])
+  assert.equal(password.getAttribute("aria-invalid"), "true")
+  await waitFor(() => assert.equal(document.activeElement === password, true))
+  assert.equal(password.value, "")
+  // The session of the console stays, and the drawer stays open on the form, with no lines of a
+  // refusal at its top: the one alert is the words under the field.
+  assert.equal(session.get()?.identity.user, "ada")
+  assert.deepEqual(
+    within(drawer)
+      .getAllByRole("alert")
+      .map((alert) => alert.textContent),
+    [WRONG.title],
+  )
+  assertNoPassword(page)
+})
+
+test("a refused new token leaves no password in the variables of its change", async () => {
+  // The change of the form, as the page made it: its observer is the one whose mutate ran.
+  const mutate = vi.spyOn(MutationObserver.prototype, "mutate")
+  const { drawer } = await makeToken(() => problem(401, WRONG))
+  await within(drawer).findByText(WRONG.title)
+  const observer = mutate.mock.contexts[0] as MutationObserver<unknown, unknown, unknown>
+  assert.equal(mutate.mock.calls.length, 1)
+  assert.equal(observer.getCurrentResult().variables, undefined)
+  assert.equal(observer.getCurrentResult().status, "idle")
+  mutate.mockRestore()
+})
+
+test("a new token with no password that the server refuses shows its words under Your password", async () => {
+  const needed = {
+    type: "/problems/password-needed",
+    title: "A new token needs your password",
+    detail: "send the current password of your account as `password` in a JSON body",
+    setting: "password",
+  }
+  const { drawer, password } = await makeToken(() => problem(400, needed))
+  await within(drawer).findByText(needed.title)
+  assert.deepEqual(descriptionOf(password), [words("yourAccount.tokenPasswordHelp"), needed.title])
+  assert.equal(password.value, "")
+  assert.equal(session.get()?.identity.user, "ada")
+})
+
+test("a refusal of a new token that names no password shows at the top of the form", async () => {
+  const long = { type: "/problems/invalid-label", title: "That label is too long", detail: "at most 200" }
+  const { drawer, password, page } = await makeToken(() => problem(422, long))
+  await within(drawer).findByText(long.title)
+  assert.deepEqual(descriptionOf(password), [words("yourAccount.tokenPasswordHelp")])
+  assert.equal(password.getAttribute("aria-invalid"), null)
+  assert.equal(password.value, "")
+  assertNoPassword(page)
 })

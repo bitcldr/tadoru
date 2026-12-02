@@ -10,6 +10,7 @@ import { ownPasswordChange } from "@/features/accounts/reads"
 import { type PasswordProblem, passwordProblem } from "@/features/accounts/view"
 import { problemText } from "@/lib/feedback/problem-message"
 import { failed, saved } from "@/lib/feedback/toast"
+import { textOf } from "@/lib/phrase"
 
 // The password form of Your account: the current password, the new password
 // and the new password again, in one column. The fields fill the tab up to
@@ -41,8 +42,9 @@ export function OwnPassword({ id, user }: { id: string; user: string }) {
     setCurrentProblem(step.current === null ? null : problemText(step.current, t))
     setNewProblem(step.fresh === null ? null : problemText(step.fresh, t))
     // After a change, the session has ended, and the login page opens.
-    if (step.toast === "changed") saved(t("yourAccount.changed"))
-    else if (step.toast !== null) failed(step.toast, t)
+    if (step.toast === null) return
+    if ("changed" in step.toast) saved(textOf(step.toast.changed, t))
+    else failed(step.toast, t)
   }
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {

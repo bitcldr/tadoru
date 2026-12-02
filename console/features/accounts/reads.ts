@@ -136,9 +136,12 @@ export function removeChange(send?: typeof fetch) {
   return change("account", (id: string) => removeAccount(id, send), gone)
 }
 
-// The server shows the secret of a new token once.
+// The server shows the secret of a new token once. The variables hold the password of the user,
+// so the change leaves the cache as it settles, and the form resets it after each answer.
+export type NewTokenInput = { label: string | undefined; password: string }
+
 export function tokenAdd(send?: typeof fetch) {
-  return secretChange(change("token", ({ label }: { label: string | undefined }) => createToken(label, send), ok))
+  return secretChange(change("token", ({ label, password }: NewTokenInput) => createToken(label, password, send), ok))
 }
 
 // The secret of a new token, out of the mutation: the form keeps it in its own state alone. The

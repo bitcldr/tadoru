@@ -17,6 +17,7 @@ export type AccountChangeRow = Gen.AccountChangeRow
 export type NewAccount = Gen.NewAccount
 export type ChangeAccount = Gen.ChangeAccount
 export type NewPassword = Gen.NewPassword
+export type PasswordSet = Gen.PasswordSet
 
 // One page of the history, as the query of the route. `before` asks for the
 // changes with a smaller `seq`, and no `before` starts at the newest change.
@@ -52,12 +53,13 @@ export function readAccountHistory(
   return call(accountHistory({ query: page, signal, fetch: send }))
 }
 
-// The server answers 204 and ends every session of the account. In the
-// change of the own password, a wrong current password answers 401, which
-// must not end the session of the console, so the 401 handler does not run
-// then. An admin who sets the password of another account sends no current
-// password, so a 401 there means that the session ended.
-export function setPassword(id: string, password: NewPassword, send?: typeof fetch): Promise<Result<void>> {
+// The server answers 200 with the count of the API tokens of the account
+// that ended, and ends every session and every API token of the account. In
+// the change of the own password, a wrong current password answers 401,
+// which must not end the session of the console, so the 401 handler does
+// not run then. An admin who sets the password of another account sends no
+// current password, so a 401 there means that the session ended.
+export function setPassword(id: string, password: NewPassword, send?: typeof fetch): Promise<Result<PasswordSet>> {
   const ignoreUnauthorized = password.current !== undefined
   return call(putPassword({ path: { account: id }, body: password, meta: { ignoreUnauthorized }, fetch: send }))
 }

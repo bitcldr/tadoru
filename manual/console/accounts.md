@@ -90,10 +90,13 @@ message says "Changed the account bob".
 2. Type the new password in "Password", and again in "Password again".
 3. Click "Set password", or "Cancel" to stop.
 
-The panel says "Every session of this account ends." A session is one login. So the person who
-uses the account must log in again with the new password. The console makes the same checks as for
-a new account. When the change works, a message says "Set the password of bob", and the row shows
-"Set".
+The panel says "Every session and every token of this account ends." A session is one login. So
+the person who uses the account must log in again with the new password. A script that uses a
+token of the account stops too, and needs a new token. The console makes the same checks as for a
+new account. When the change works, a message says how many tokens ended, such as "Set the password
+of bob, and ended its 2 tokens". With no token to end, it says "Set the password of bob". The row
+shows "Set", the tokens of the account go from the part "Tokens", and the part "History" shows a
+row "Revoked a token of bob" for each token that ended.
 
 ## Close a panel
 
@@ -129,8 +132,8 @@ newest first:
 On a phone, the token and "Revoke" are on the first line of each row. The label, the account and
 the time are on the second line. If no account has a token, the part says "No tokens yet."
 
-This page does not make tokens. Each user makes their own tokens on "Your account". An
-administrator too can make a token only for their own account.
+This page does not make tokens. Each user makes their own tokens on "Your account", with the
+password of their account. An administrator too can make a token only for their own account.
 
 ### Revoke a token
 

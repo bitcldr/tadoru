@@ -3576,6 +3576,12 @@ export type NewToken = {
      * that revoking the right one does not need a guess.
      */
     label?: string | null;
+    /**
+     * The current password of your account. Required: a session or a token alone cannot make a
+     * token, so a stolen cookie does not become a token of its own account that outlives the
+     * session. A wrong one counts as a failed login.
+     */
+    password: string;
 };
 
 /**
@@ -4669,6 +4675,17 @@ export type OldCopyState = 'unknown' | 'left' | 'unread';
  * A state of a zone that the expiry sweep passes over.
  */
 export type PassedState = 'frozen' | 'off' | 'stopped' | 'at-files' | 'unsettled' | 'listed' | 'received';
+
+/**
+ * What a password change did.
+ */
+export type PasswordSet = {
+    /**
+     * How many API tokens of the account ended with the old password. A new password ends every
+     * one, as it ends every session of the account, so a script that used one needs a new token.
+     */
+    tokens_ended: number;
+};
 
 /**
  * One new root key that waits out its 30 days.
@@ -8436,9 +8453,9 @@ export type SetPasswordError = SetPasswordErrors[keyof SetPasswordErrors];
 
 export type SetPasswordResponses = {
     /**
-     * The password is changed and that account's sessions are over
+     * The password is changed, and the sessions and the API tokens of that account are over
      */
-    204: void;
+    200: PasswordSet;
 };
 
 export type SetPasswordResponse = SetPasswordResponses[keyof SetPasswordResponses];
@@ -11912,9 +11929,9 @@ export type ListTokensResponse = ListTokensResponses[keyof ListTokensResponses];
 
 export type CreateTokenData = {
     /**
-     * A label, or no body at all for a token with none
+     * The current password of your account, and a label if you want one
      */
-    body?: NewToken | null;
+    body: NewToken;
     headers?: {
         /**
          * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
@@ -11928,11 +11945,11 @@ export type CreateTokenData = {
 
 export type CreateTokenErrors = {
     /**
-     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * No body, or a body with no `password` (`password-needed`, with `setting` set to `password`), or a body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**
-     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * `password` is not the password of your account, which counts as a failed login, with `setting` set to `password`. Or: the password of your account changed while the token was made, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
@@ -11948,7 +11965,11 @@ export type CreateTokenErrors = {
      */
     413: Problem;
     /**
-     * A label longer than 200 characters
+     * The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text
+     */
+    415: Problem;
+    /**
+     * A label longer than 200 characters, or a field of the wrong type
      */
     422: Problem;
     /**
@@ -11956,11 +11977,11 @@ export type CreateTokenErrors = {
      */
     429: Problem;
     /**
-     * Writing the token failed
+     * Reading the account or writing the token failed, or the stored password of the account is damaged
      */
     500: Problem;
     /**
-     * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
      */
     503: Problem;
 };

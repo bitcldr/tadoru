@@ -109,6 +109,10 @@ export const patchAccount = <ThrowOnError extends boolean = false>(options: Opti
  * An administrator setting somebody else's does not, because they are not proving that
  * they are that person.
  *
+ * A new password ends every session and every API token of the account, in the change itself,
+ * and the answer says how many tokens ended. A password changed after a leak has to end every
+ * way in that the old one opened.
+ *
  * Role: your own, whatever your role, or anybody's with `admin`.
  */
 export const setPassword = <ThrowOnError extends boolean = false>(options: Options<SetPasswordData, ThrowOnError>): RequestResult<SetPasswordResponses, SetPasswordErrors, ThrowOnError> => (options.client ?? client).put<SetPasswordResponses, SetPasswordErrors, ThrowOnError>({
@@ -1233,9 +1237,16 @@ export const listTokens = <ThrowOnError extends boolean = false>(options?: Optio
 /**
  * Make a token that acts for you.
  *
+ * It needs the current password of your account, as `password`. A session or a token alone does
+ * not make one: a token never expires, and a session cookie that somebody stole must not become a
+ * token of its own account that outlives the session. A stolen cookie of an admin can still make
+ * an account, or set the password of another, and then make a token as that account. A wrong
+ * password counts as a failed login, as a wrong current password on a change of your own
+ * password does.
+ *
  * Role: any role. The token acts as you, so it carries your role.
  */
-export const createToken = <ThrowOnError extends boolean = false>(options?: Options<CreateTokenData, ThrowOnError>): RequestResult<CreateTokenResponses, CreateTokenErrors, ThrowOnError> => (options?.client ?? client).post<CreateTokenResponses, CreateTokenErrors, ThrowOnError>({
+export const createToken = <ThrowOnError extends boolean = false>(options: Options<CreateTokenData, ThrowOnError>): RequestResult<CreateTokenResponses, CreateTokenErrors, ThrowOnError> => (options.client ?? client).post<CreateTokenResponses, CreateTokenErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
             name: 'tadoru_session',
@@ -1245,7 +1256,7 @@ export const createToken = <ThrowOnError extends boolean = false>(options?: Opti
     ...options,
     headers: {
         'Content-Type': 'application/json',
-        ...options?.headers
+        ...options.headers
     }
 });
 

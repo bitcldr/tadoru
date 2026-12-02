@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "3"
+    "version": "4"
   },
   "paths": {
     "/api/accounts": {
@@ -705,7 +705,7 @@
       "put": {
         "tags": ["accounts"],
         "summary": "Set your own password. An administrator can set anybody's.",
-        "description": "This is what makes an account somebody added able to log in. Changing your own takes\nthe password being replaced, always, so a borrowed session cannot lock its owner out.\nAn administrator setting somebody else's does not, because they are not proving that\nthey are that person.\n\nRole: your own, whatever your role, or anybody's with `admin`.",
+        "description": "This is what makes an account somebody added able to log in. Changing your own takes\nthe password being replaced, always, so a borrowed session cannot lock its owner out.\nAn administrator setting somebody else's does not, because they are not proving that\nthey are that person.\n\nA new password ends every session and every API token of the account, in the change itself,\nand the answer says how many tokens ended. A password changed after a leak has to end every\nway in that the old one opened.\n\nRole: your own, whatever your role, or anybody's with `admin`.",
         "operationId": "set_password",
         "parameters": [
           {
@@ -742,8 +742,18 @@
           "required": true
         },
         "responses": {
-          "204": {
-            "description": "The password is changed and that account's sessions are over"
+          "200": {
+            "description": "The password is changed, and the sessions and the API tokens of that account are over",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordSet"
+                },
+                "example": {
+                  "tokens_ended": 2
+                }
+              }
+            }
           },
           "400": {
             "description": "A body this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
@@ -4576,7 +4586,7 @@
                   "failed_first": {
                     "summary": "A failure, with no good check yet",
                     "value": {
-                      "contract": "3",
+                      "contract": "4",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789137716,
@@ -4590,7 +4600,7 @@
                   "failed_newer": {
                     "summary": "A failure after a good check that found a newer release, which it keeps",
                     "value": {
-                      "contract": "3",
+                      "contract": "4",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789224116,
@@ -4609,7 +4619,7 @@
                   "failed_none": {
                     "summary": "A failure after a good check that found no release",
                     "value": {
-                      "contract": "3",
+                      "contract": "4",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789224116,
@@ -4626,7 +4636,7 @@
                     "summary": "The update check is off, so `update` is absent",
                     "value": {
                       "build": "c1847881",
-                      "contract": "3",
+                      "contract": "4",
                       "node": "dns1",
                       "started_at": 1789137416,
                       "uptime_seconds": 3600,
@@ -4637,7 +4647,7 @@
                   "ok_newer": {
                     "summary": "A good check that found a newer release",
                     "value": {
-                      "contract": "3",
+                      "contract": "4",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789137716,
@@ -4654,7 +4664,7 @@
                   "ok_none": {
                     "summary": "A good check that found no release",
                     "value": {
-                      "contract": "3",
+                      "contract": "4",
                       "started_at": 1789137416,
                       "update": {
                         "checked_at": 1789137716,
@@ -4668,7 +4678,7 @@
                   "waiting": {
                     "summary": "The update check is on, and no check has ended yet",
                     "value": {
-                      "contract": "3",
+                      "contract": "4",
                       "started_at": 1789137416,
                       "update": {
                         "state": "waiting"
@@ -8554,7 +8564,7 @@
       "post": {
         "tags": ["tokens"],
         "summary": "Make a token that acts for you.",
-        "description": "Role: any role. The token acts as you, so it carries your role.",
+        "description": "It needs the current password of your account, as `password`. A session or a token alone does\nnot make one: a token never expires, and a session cookie that somebody stole must not become a\ntoken of its own account that outlives the session. A stolen cookie of an admin can still make\nan account, or set the password of another, and then make a token as that account. A wrong\npassword counts as a failed login, as a wrong current password on a change of your own\npassword does.\n\nRole: any role. The token acts as you, so it carries your role.",
         "operationId": "create_token",
         "parameters": [
           {
@@ -8568,24 +8578,19 @@
           }
         ],
         "requestBody": {
-          "description": "A label, or no body at all for a token with none",
+          "description": "The current password of your account, and a label if you want one",
           "content": {
             "application/json": {
               "schema": {
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/NewToken"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+                "$ref": "#/components/schemas/NewToken"
               },
               "example": {
-                "label": "a dashboard"
+                "label": "a dashboard",
+                "password": "alice long passphrase"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -8603,7 +8608,7 @@
             }
           },
           "400": {
-            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "description": "No body, or a body with no `password` (`password-needed`, with `setting` set to `password`), or a body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8613,7 +8618,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "`password` is not the password of your account, which counts as a failed login, with `setting` set to `password`. Or: the password of your account changed while the token was made, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8652,8 +8657,18 @@
               }
             }
           },
+          "415": {
+            "description": "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "A label longer than 200 characters",
+            "description": "A label longer than 200 characters, or a field of the wrong type",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8673,7 +8688,7 @@
             }
           },
           "500": {
-            "description": "Writing the token failed",
+            "description": "Reading the account or writing the token failed, or the stored password of the account is damaged",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8683,7 +8698,7 @@
             }
           },
           "503": {
-            "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15876,10 +15891,16 @@
       "NewToken": {
         "type": "object",
         "description": "What a new token is asked for.",
+        "required": ["password"],
         "properties": {
           "label": {
             "type": ["string", "null"],
             "description": "What it is for, in your words, at most 200 characters. Shown in the list, so\nthat revoking the right one does not need a guess."
+          },
+          "password": {
+            "type": "string",
+            "description": "The current password of your account. Required: a session or a token alone cannot make a\ntoken, so a stolen cookie does not become a token of its own account that outlives the\nsession. A wrong one counts as a failed login.",
+            "example": "alice long passphrase"
           }
         }
       },
@@ -17052,6 +17073,18 @@
         "type": "string",
         "description": "A state of a zone that the expiry sweep passes over.",
         "enum": ["frozen", "off", "stopped", "at-files", "unsettled", "listed", "received"]
+      },
+      "PasswordSet": {
+        "type": "object",
+        "description": "What a password change did.",
+        "required": ["tokens_ended"],
+        "properties": {
+          "tokens_ended": {
+            "type": "integer",
+            "description": "How many API tokens of the account ended with the old password. A new password ends every\none, as it ends every session of the account, so a script that used one needs a new token.",
+            "minimum": 0
+          }
+        }
       },
       "PendingKeyHealth": {
         "type": "object",

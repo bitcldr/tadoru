@@ -5,7 +5,7 @@
 // each account by its id.
 import type { AccountChangeRow, AccountRow, ChangeAccount, NewAccount } from "../../lib/api/accounts.ts"
 import type { Problem } from "../../lib/api/problem.ts"
-import type { TokenRow } from "../../lib/api/tokens.ts"
+import { PASSWORD_SETTING, type TokenRow } from "../../lib/api/tokens.ts"
 import { formatDayClock } from "../../lib/format.ts"
 import { SECOND_MS } from "../../lib/hours.ts"
 import type { Phrase } from "../../lib/phrase.ts"
@@ -159,12 +159,38 @@ export function ownTokens(tokens: readonly TokenRow[], me: string): TokenRow[] {
   return tokens.filter((token) => token.account === me)
 }
 
-// True when a close of "New token" asks first: the label
+// True when a close of "New token" asks first: the label or the password
 // holds text, or the token shows and "Copy" has not put it on the clipboard.
 // The server shows a token once, so a close by mistake must not lose it. Once
 // "Copy" worked, the user has the token, and a close needs no second click.
-export function newTokenEdited(label: string, token: string | null, copied = false): boolean {
-  return token === null ? label !== "" : !copied
+export function newTokenEdited(
+  typed: { label: string; password: string },
+  token: string | null,
+  copied = false,
+): boolean {
+  return token === null ? typed.label !== "" || typed.password !== "" : !copied
+}
+
+// True when a refusal of "Make token" shows under "Your password": a
+// password that is not the one of the account (401), or none (400). The
+// server names the field in `setting`. Every other problem shows at the top
+// of the form, and a 401 with no setting is an ended session.
+export function refusesTokenPassword(problem: Problem): boolean {
+  return problem.setting === PASSWORD_SETTING && (problem.status === 400 || problem.status === 401)
+}
+
+// The toast after an admin set the password of another account. The server
+// counts the API tokens of the account that the new password ended.
+export function passwordSetPhrase(name: string, tokensEnded: number): Phrase {
+  if (tokensEnded === 0) return { key: "accounts.passwordDone", values: { name } }
+  return { key: "accounts.passwordDoneTokens", values: { name, count: tokensEnded } }
+}
+
+// The toast after a change of the own password, with the count of the API
+// tokens of the user that ended.
+export function ownPasswordPhrase(tokensEnded: number): Phrase {
+  if (tokensEnded === 0) return { key: "yourAccount.changed", values: {} }
+  return { key: "yourAccount.changedTokens", values: { count: tokensEnded } }
 }
 
 // The words of the armed "Close" under a shown token, as keys of

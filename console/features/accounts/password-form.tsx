@@ -6,7 +6,7 @@ import { type Busy, NewPasswordFields } from "@/features/accounts/form"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import { type PasswordProblem, passwordProblem } from "@/features/accounts/view"
+import { type PasswordProblem, passwordProblem, passwordSetPhrase } from "@/features/accounts/view"
 import { passwordChange } from "@/features/accounts/reads"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { useKept } from "@/hooks/use-kept"
@@ -15,6 +15,7 @@ import type { AccountRow } from "@/lib/api/accounts"
 import type { Problem } from "@/lib/api/problem"
 import { saved } from "@/lib/feedback/toast"
 import { inputsEdited, takesDone } from "@/lib/form-close"
+import { textOf } from "@/lib/phrase"
 
 type PasswordProps = {
   // The account whose password the admin sets, or null while the drawer is
@@ -79,7 +80,7 @@ function PasswordForm({ account, open, busy, setBusy, onClose }: PasswordFormPro
       refused()
       return
     }
-    saved(t("accounts.passwordDone", { name: account.name }))
+    saved(textOf(passwordSetPhrase(account.name, answer.data.tokens_ended), t))
     if (!alive().aborted) onClose()
   }
 

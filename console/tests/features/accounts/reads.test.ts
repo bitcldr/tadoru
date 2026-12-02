@@ -115,6 +115,8 @@ const ALL_THREE = ["GET /api/accounts", "GET /api/accounts/history?limit=200", "
 const ROW = { id: "2", name: "bob", role: "viewer" }
 const refused = () => problem(422, { type: "/problems/invalid-account", title: "Bad" })
 const noContent = () => new Response(null, { status: 204 })
+// The answer of a new password: the count of the API tokens that it ended.
+const passwordSet = () => json({ tokens_ended: 1 })
 const offline = (): Response => {
   throw new TypeError("Failed to fetch")
 }
@@ -124,7 +126,7 @@ const offline = (): Response => {
 const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unknown, string[]][] = [
   [
     "a new account",
-    [() => json(ROW, 201), noContent],
+    [() => json(ROW, 201), passwordSet],
     makeChange,
     { account: { name: "bob", role: "viewer" }, password: "a long password" },
     ALL_THREE,
@@ -145,7 +147,7 @@ const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unkn
   ],
   ["an edit", [() => json(ROW)], editChange, { id: "2", change: { role: "operator" } }, ALL_THREE],
   ["an edit that the server refused", [refused], editChange, { id: "2", change: { role: "operator" } }, []],
-  ["a password", [noContent], passwordChange, { id: "2", password: "a long password" }, ALL_THREE],
+  ["a password", [passwordSet], passwordChange, { id: "2", password: "a long password" }, ALL_THREE],
   ["a removal", [noContent], removeChange, "2", ALL_THREE],
   [
     "a removal of an account that is gone",
@@ -162,7 +164,13 @@ const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unkn
     [],
   ],
   ["a removal with no answer", [offline], removeChange, "2", ALL_THREE],
-  ["a new token", [() => json({ id: "t2", token: "secret" }, 201)], tokenAdd, { label: "label" }, ALL_THREE],
+  [
+    "a new token",
+    [() => json({ id: "t2", token: "secret" }, 201)],
+    tokenAdd,
+    { label: "label", password: "a long password" },
+    ALL_THREE,
+  ],
   ["a revoke", [noContent], tokenRevoke, "t2", ALL_THREE],
   [
     "a revoke of a token that is gone",
@@ -194,7 +202,7 @@ for (const [name, answers, options, variables, reads] of CHANGES) {
 test("the dialog takes the secret of a new token out of the mutation, which leaves the cache", async () => {
   const { client, send, stop } = await accountsPage(() => json({ id: "t2", token: "secret" }, 201))
   const change = new MutationObserver(client, tokenAdd(send))
-  const answer = await change.mutate({ label: "label" })
+  const answer = await change.mutate({ label: "label", password: "the password of the test" })
   assert.ok(answer.ok)
   assert.equal(
     takeSecret(answer, () => change.reset()),
@@ -209,12 +217,17 @@ test("the dialog takes the secret of a new token out of the mutation, which leav
 // The variables of these changes hold a password. Saved or refused, the change leaves the cache as
 // it settles, with no timer.
 const NEW_ACCOUNT = { account: { name: "bob", role: "viewer" }, password: "a long password" }
+const NEW_TOKEN = { label: undefined, password: "a long password" }
+const wrongPassword = () =>
+  problem(401, { type: "/problems/unauthenticated", title: "That is not the password", setting: "password" })
 const PASSWORDS: [string, (() => Response)[], (send: typeof fetch) => object, unknown][] = [
-  ["a new account", [() => json(ROW, 201), noContent], makeChange, NEW_ACCOUNT],
+  ["a new account", [() => json(ROW, 201), passwordSet], makeChange, NEW_ACCOUNT],
   ["a refused new account", [refused], makeChange, NEW_ACCOUNT],
   ["a new account whose password the server refused", [() => json(ROW, 201), refused], makeChange, NEW_ACCOUNT],
-  ["a password", [noContent], passwordChange, { id: "2", password: "a long password" }],
+  ["a password", [passwordSet], passwordChange, { id: "2", password: "a long password" }],
   ["a refused password", [refused], passwordChange, { id: "2", password: "a long password" }],
+  ["a new token", [() => json({ id: "t2", token: "secret" }, 201)], tokenAdd, NEW_TOKEN],
+  ["a new token with a wrong password", [wrongPassword], tokenAdd, NEW_TOKEN],
 ]
 
 for (const [name, answers, options, variables] of PASSWORDS) {
@@ -251,11 +264,11 @@ const OWN = { id: "u-1", password: { password: "a long new password", current: "
 
 test("your own password, saved, ends the session as a logout, reads nothing and leaves the cache", async () => {
   session.set(OWNER)
-  const { lines, send } = server(() => new Response(null, { status: 204 }))
+  const { lines, send } = server(() => json({ tokens_ended: 3 }))
   const client = makeQueryClient()
   const own = new MutationObserver(client, ownPasswordChange(send))
   const watching = own.subscribe(() => undefined)
-  assert.deepEqual(await own.mutate(OWN), { kind: "changed" })
+  assert.deepEqual(await own.mutate(OWN), { kind: "changed", tokensEnded: 3 })
   assert.equal(client.getMutationCache().getAll().length, 0)
   own.reset()
   assert.equal(own.getCurrentResult().variables, undefined)

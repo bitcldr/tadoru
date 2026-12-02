@@ -11,9 +11,12 @@ import {
   newAccountBody,
   newTokenEdited,
   TOKEN_ARMED,
+  ownPasswordPhrase,
   ownPasswordPlace,
   ownTokens,
   passwordProblem,
+  passwordSetPhrase,
+  refusesTokenPassword,
   roleChoices,
   rolePhrase,
   tokenRows,
@@ -309,17 +312,43 @@ test("ownPasswordPlace gives a toast for every other problem", () => {
   assert.equal(ownPasswordPlace(problem(0, "console/network")), "toast")
 })
 
-test("New token asks before a close once the label holds text or the token shows", () => {
-  assert.equal(newTokenEdited("", null), false)
-  assert.equal(newTokenEdited("a dashboard", null), true)
-  assert.equal(newTokenEdited("", "tdr_7a9282af6cc6.secret"), true)
-  assert.equal(newTokenEdited("a dashboard", "tdr_7a9282af6cc6.secret"), true)
+const EMPTY = { label: "", password: "" }
+const LABELED = { label: "a dashboard", password: "" }
+
+test("New token asks before a close once the label or the password holds text, or the token shows", () => {
+  assert.equal(newTokenEdited(EMPTY, null), false)
+  assert.equal(newTokenEdited(LABELED, null), true)
+  assert.equal(newTokenEdited({ label: "", password: "a long password" }, null), true)
+  assert.equal(newTokenEdited(EMPTY, "tdr_7a9282af6cc6.secret"), true)
+  assert.equal(newTokenEdited(LABELED, "tdr_7a9282af6cc6.secret"), true)
 })
 
 test("New token closes at once after Copy worked", () => {
-  assert.equal(newTokenEdited("", "tdr_7a9282af6cc6.secret", true), false)
-  assert.equal(newTokenEdited("a dashboard", "tdr_7a9282af6cc6.secret", true), false)
-  assert.equal(newTokenEdited("a dashboard", null, false), true)
+  assert.equal(newTokenEdited(EMPTY, "tdr_7a9282af6cc6.secret", true), false)
+  assert.equal(newTokenEdited(LABELED, "tdr_7a9282af6cc6.secret", true), false)
+  assert.equal(newTokenEdited(LABELED, null, false), true)
+})
+
+test("a refusal of the password of a new token shows under the field, and every other problem at the top", () => {
+  const wrong = { ...problem(401, "/problems/unauthenticated"), setting: "password" }
+  const missing = { ...problem(400, "/problems/password-needed"), setting: "password" }
+  assert.equal(refusesTokenPassword(wrong), true)
+  assert.equal(refusesTokenPassword(missing), true)
+  // A 401 with no setting is an ended session, or an account that changed during the check.
+  assert.equal(refusesTokenPassword(problem(401, "/problems/unauthenticated")), false)
+  assert.equal(refusesTokenPassword({ ...problem(422, "/problems/invalid-label"), setting: "password" }), false)
+  assert.equal(refusesTokenPassword({ ...problem(401, "/problems/unauthenticated"), setting: "label" }), false)
+  assert.equal(refusesTokenPassword(problem(429, "/problems/too-many-attempts")), false)
+})
+
+test("the toast of a new password counts the tokens that it ended", () => {
+  assert.deepEqual(passwordSetPhrase("grace", 0), { key: "accounts.passwordDone", values: { name: "grace" } })
+  assert.deepEqual(passwordSetPhrase("grace", 2), {
+    key: "accounts.passwordDoneTokens",
+    values: { name: "grace", count: 2 },
+  })
+  assert.deepEqual(ownPasswordPhrase(0), { key: "yourAccount.changed", values: {} })
+  assert.deepEqual(ownPasswordPhrase(1), { key: "yourAccount.changedTokens", values: { count: 1 } })
 })
 
 test("the shown token arms Close with its own words, not with Discard changes", () => {

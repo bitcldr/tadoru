@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
-import type { NewPassword } from "../../../lib/api/accounts.ts"
+import type { NewPassword, PasswordSet } from "../../../lib/api/accounts.ts"
 import type { Result } from "../../../lib/api/client.ts"
 import type { Problem } from "../../../lib/api/problem.ts"
 import { changeOwnPassword, ownPasswordStep } from "../../../features/accounts/password-change.ts"
@@ -10,16 +10,16 @@ import { clear, get, set, state } from "../../../lib/session/store.ts"
 
 const SESSION = { identity: { id: "u-1", user: "dana", role: "admin" as const }, csrf: "token-1" }
 const BODY: NewPassword = { password: "a long new password", current: "the old password" }
-const DONE: Result<void> = { ok: true, data: undefined, etag: undefined }
+const DONE: Result<PasswordSet> = { ok: true, data: { tokens_ended: 2 }, etag: undefined }
 
-function refused(status: number): Result<void> {
+function refused(status: number): Result<PasswordSet> {
   const problem: Problem = { type: "/problems/x", title: "x", status }
   return { ok: false, problem }
 }
 
 afterEach(() => clear())
 
-test("a change that worked ends the session with the reason logout", async () => {
+test("a change that worked ends the session with the reason logout, and counts the tokens that ended", async () => {
   set(SESSION)
   let sent: { id: string; password: NewPassword } | null = null
   const outcome = await changeOwnPassword(
@@ -31,7 +31,7 @@ test("a change that worked ends the session with the reason logout", async () =>
     },
     async () => assert.fail("no read after a change that worked"),
   )
-  assert.deepEqual(outcome, { kind: "changed" })
+  assert.deepEqual(outcome, { kind: "changed", tokensEnded: 2 })
   assert.deepEqual(sent, { id: "u-1", password: BODY })
   assert.equal(get(), null)
   assert.deepEqual(state(), { kind: "none", reason: "logout" })
@@ -48,7 +48,7 @@ test("a change that worked does not end a newer session", async () => {
     },
     async () => undefined,
   )
-  assert.deepEqual(outcome, { kind: "changed" })
+  assert.deepEqual(outcome, { kind: "changed", tokensEnded: 2 })
   assert.equal(get()?.csrf, "token-2")
 })
 
@@ -87,7 +87,18 @@ function refusal(status: number, type = "/problems/x"): Problem {
 }
 
 test("each answer of the server clears the three fields, and the check of the console does not", () => {
-  assert.deepEqual(ownPasswordStep({ kind: "changed" }), { clear: true, current: null, fresh: null, toast: "changed" })
+  for (const [tokensEnded, changed] of [
+    [0, { key: "yourAccount.changed", values: {} }],
+    [1, { key: "yourAccount.changedTokens", values: { count: 1 } }],
+    [3, { key: "yourAccount.changedTokens", values: { count: 3 } }],
+  ] as const) {
+    assert.deepEqual(ownPasswordStep({ kind: "changed", tokensEnded }), {
+      clear: true,
+      current: null,
+      fresh: null,
+      toast: { changed },
+    })
+  }
   const wrong = refusal(401)
   assert.deepEqual(ownPasswordStep({ kind: "refused", problem: wrong, place: "current" }), {
     clear: true,

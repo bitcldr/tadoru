@@ -51,8 +51,8 @@ them.
 2. Click "Your account".
 3. Type your current password, then the new password two times, and click "Change password".
 
-The server then ends every session of your account, and the console opens the "Log in to Tadoru"
-page. Log in with the new password. [Your Account](your-account.md) tells each step and each
+The server then ends every session and every token of your account, and the console opens the "Log
+in to Tadoru" page. Log in with the new password. [Your Account](your-account.md) tells each step and each
 error.
 
 ## When the session ends

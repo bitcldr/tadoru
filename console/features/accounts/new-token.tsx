@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query"
-import { type FormEvent, useId, useRef, useState } from "react"
+import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import type { Busy } from "@/features/accounts/form"
@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { takeSecret, tokenAdd } from "@/features/accounts/reads"
-import { newTokenEdited, TOKEN_ARMED } from "@/features/accounts/view"
+import { newTokenEdited, refusesTokenPassword, TOKEN_ARMED } from "@/features/accounts/view"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Problem } from "@/lib/api/problem"
@@ -21,11 +21,13 @@ type NewTokenProps = {
   onOpenChange: (open: boolean) => void
 }
 
-// "New token" in the form drawer: an optional label, then the token
-// once. The server shows the token this once only, and the token acts as the
-// user. So the token lives in the state of the form only: it goes to no
-// storage, no address, no log and no toast. Closing the drawer
-// drops it, as the drawer drops its form when it has slid out.
+// "New token" in the form drawer: an optional label and the password of the
+// user, then the token once. The server shows the token this once only, and
+// the token acts as the user. So the token lives in the state of the form
+// only: it goes to no storage, no address, no log and no toast. Closing the
+// drawer drops it, as the drawer drops its form when it has slid out. The
+// password lives in the state of the form until the answer comes, and goes
+// to no storage, no address and no log either.
 export function NewTokenDialog({ open, onOpenChange }: NewTokenProps) {
   const { t } = useTranslation()
   // While the server makes the token, nothing closes the drawer, so the
@@ -45,7 +47,11 @@ type NewTokenFormProps = Busy & { open: boolean }
 function NewTokenForm({ open, busy, setBusy }: NewTokenFormProps) {
   const { t } = useTranslation()
   const [label, setLabel] = useState("")
+  const [password, setPasswordText] = useState("")
+  // A refusal of the password shows under "Your password", and every other
+  // one at the top of the form.
   const [problem, setProblem] = useState<Problem | null>(null)
+  const [passwordProblem, setPasswordProblem] = useState<string | null>(null)
   // The token that the server made, shown once, and whether "Copy" put it on
   // the clipboard.
   const [token, setToken] = useState<string | null>(null)
@@ -54,19 +60,40 @@ function NewTokenForm({ open, busy, setBusy }: NewTokenFormProps) {
   // A form that went during the send, such as by the back gesture of a
   // phone, keeps no token.
   const alive = useUnmountSignal()
-  // A refusal moves the focus to its words at the top.
+  // A refusal moves the focus to its words at the top, or to "Your
+  // password" for a refusal of the password. The field is enabled again
+  // only after the answer, so an effect moves the focus.
   const { problemId, refused } = useRefusalFocus()
+  const passwordField = useRef<HTMLInputElement>(null)
+  const [passwordRefusals, setPasswordRefusals] = useState(0)
+  useEffect(() => {
+    if (passwordRefusals > 0) passwordField.current?.focus()
+  }, [passwordRefusals])
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!takesDone(open)) return
     setBusy(true)
     setProblem(null)
-    const answer = await send({ label: label.trim() || undefined })
-    setBusy(false)
+    setPasswordProblem(null)
+    // Each answer clears the password, also where the send throws, and the
+    // reset drops it from the variables of the mutation.
+    let answer: Awaited<ReturnType<typeof send>>
+    try {
+      answer = await send({ label: label.trim() || undefined, password })
+    } finally {
+      reset()
+      setPasswordText("")
+      setBusy(false)
+    }
     if (!answer.ok) {
-      setProblem(answer.problem)
-      refused()
+      if (refusesTokenPassword(answer.problem)) {
+        setPasswordProblem(answer.problem.title)
+        setPasswordRefusals((count) => count + 1)
+      } else {
+        setProblem(answer.problem)
+        refused()
+      }
       return
     }
     // The secret lives in this form alone: the mutation lets it go.
@@ -74,9 +101,9 @@ function NewTokenForm({ open, busy, setBusy }: NewTokenFormProps) {
     if (!alive().aborted) setToken(secret)
   }
 
-  // A close asks first once the label holds text, and while the token shows
-  // until "Copy" worked.
-  const edited = newTokenEdited(label, token, copied)
+  // A close asks first once the label or the password holds text, and while
+  // the token shows until "Copy" worked.
+  const edited = newTokenEdited({ label, password }, token, copied)
   // Each view has its own key, so a change of view mounts a new Cancel, and
   // its armed state ends.
   if (token !== null)
@@ -93,6 +120,17 @@ function NewTokenForm({ open, busy, setBusy }: NewTokenFormProps) {
             value={label}
             onChange={setLabel}
             autoComplete="off"
+          />
+          <TextField
+            label="yourAccount.tokenPassword"
+            help="yourAccount.tokenPasswordHelp"
+            type="password"
+            value={password}
+            onChange={setPasswordText}
+            autoComplete="current-password"
+            required
+            error={passwordProblem}
+            inputRef={passwordField}
           />
         </fieldset>
       </FormDrawerBody>

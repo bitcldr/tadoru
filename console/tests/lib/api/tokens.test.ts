@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
+import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import { createToken, readTokens, revokeToken } from "../../../lib/api/tokens.ts"
 import * as session from "../../../lib/session/store.ts"
@@ -9,6 +10,7 @@ import { followsSignal, headersOf, heldFetch, json, problem, stubFetch } from ".
 const VIEWER = { id: "3", user: "eve", role: "viewer" as const }
 
 afterEach(() => {
+  setUnauthorizedHandler(null)
   session.clear()
 })
 
@@ -40,28 +42,113 @@ test("readTokens gives a network problem when fetch fails", async () => {
   assert.equal(result.problem.type, NETWORK_PROBLEM_TYPE)
 })
 
-test("createToken with a label sends POST /api/tokens with the forgery token and { label }, and a 201 is a success", async () => {
+const PASSWORD = "the password of eve"
+
+test("createToken with a label sends POST /api/tokens with the forgery token and { label, password }, and a 201 is a success", async () => {
   session.set({ identity: VIEWER, csrf: "token-1" })
   const { calls, send } = stubFetch(() => json(CREATED, 201))
-  const result = await createToken("a dashboard", send)
+  const result = await createToken("a dashboard", PASSWORD, send)
   assert.equal(calls[0]?.url, "/api/tokens")
   assert.equal(calls[0]?.init.method, "POST")
   const headers = headersOf(calls[0])
   assert.equal(headers.get("x-csrf-token"), "token-1")
   assert.equal(headers.get("content-type"), "application/json")
-  assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { label: "a dashboard" })
+  assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { label: "a dashboard", password: PASSWORD })
   assert.deepEqual(result, { ok: true, data: CREATED, etag: undefined })
 })
 
 for (const label of [undefined, ""]) {
-  test(`createToken with no label (${JSON.stringify(label)}) sends no body`, async () => {
+  test(`createToken with no label (${JSON.stringify(label)}) sends the password alone`, async () => {
     const { calls, send } = stubFetch(() => json(CREATED, 201))
-    const result = await createToken(label, send)
-    assert.equal(calls[0]?.init.body, undefined)
-    assert.equal(headersOf(calls[0]).get("content-type"), null)
+    const result = await createToken(label, PASSWORD, send)
+    assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { password: PASSWORD })
+    assert.equal(headersOf(calls[0]).get("content-type"), "application/json")
     assert.ok(result.ok)
   })
 }
+
+// The 401 of a password that is not the one of the account. The server names the field.
+const WRONG_PASSWORD = {
+  type: "/problems/unauthenticated",
+  title: "That is not the password of your account",
+  detail: "a new token needs the current password of the account that it acts as",
+  setting: "password",
+}
+
+// Counts the runs of the handler of an ended session.
+function countEnded(): { ended: () => number } {
+  let count = 0
+  setUnauthorizedHandler(() => {
+    count += 1
+  })
+  return { ended: () => count }
+}
+
+test("a 401 to createToken that names the setting password gives its problem and keeps the session", async () => {
+  session.set({ identity: VIEWER, csrf: "token-1" })
+  const { ended } = countEnded()
+  const { send } = stubFetch(() => problem(401, WRONG_PASSWORD))
+  const result = await createToken("a dashboard", "wrong", send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.status, 401)
+  assert.equal(result.problem.setting, "password")
+  assert.equal(result.problem.title, WRONG_PASSWORD.title)
+  assert.equal(ended(), 0)
+})
+
+test("a 400 password-needed to createToken gives its problem with the setting password and keeps the session", async () => {
+  session.set({ identity: VIEWER, csrf: "token-1" })
+  const { ended } = countEnded()
+  const needed = {
+    type: "/problems/password-needed",
+    title: "A new token needs your password",
+    detail: "send the current password of your account as `password` in a JSON body",
+    setting: "password",
+  }
+  const { send } = stubFetch(() => problem(400, needed))
+  const result = await createToken(undefined, "", send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.status, 400)
+  assert.equal(result.problem.type, needed.type)
+  assert.equal(result.problem.setting, "password")
+  assert.equal(ended(), 0)
+})
+
+// A session that ended, or an account whose password changed while the token was made: the
+// session of the console is over, as on every other route.
+const ENDED_401 = [
+  ["an ended session", { type: "/problems/unauthenticated", title: "Unauthenticated" }],
+  [
+    "an account that changed",
+    {
+      type: "/problems/unauthenticated",
+      title: "Your account changed while the token was made",
+      detail: "the password of the account changed, or the account went, so no token was made",
+    },
+  ],
+  ["another setting", { type: "/problems/unauthenticated", title: "Unauthenticated", setting: "label" }],
+] as const
+
+for (const [name, body] of ENDED_401) {
+  test(`a 401 to createToken of ${name}, with no setting password, ends the session`, async () => {
+    session.set({ identity: VIEWER, csrf: "token-1" })
+    const { ended } = countEnded()
+    const { send } = stubFetch(() => problem(401, body))
+    const result = await createToken("a dashboard", PASSWORD, send)
+    assert.ok(!result.ok)
+    assert.equal(result.problem.title, body.title)
+    assert.equal(ended(), 1)
+  })
+}
+
+test("a 401 to createToken with no problem document ends the session", async () => {
+  session.set({ identity: VIEWER, csrf: "token-1" })
+  const { ended } = countEnded()
+  const { send } = stubFetch(() => new Response("no", { status: 401 }))
+  const result = await createToken(undefined, PASSWORD, send)
+  assert.ok(!result.ok)
+  assert.equal(ended(), 1)
+})
 
 test("revokeToken sends DELETE to the path of the token, with the id encoded, and a 204 is a success", async () => {
   session.set({ identity: VIEWER, csrf: "token-1" })
@@ -83,7 +170,7 @@ const CASES = [
       title: "That label is too long",
       detail: "a token's label is at most 200 characters",
     },
-    (send: typeof fetch) => createToken("x".repeat(201), send),
+    (send: typeof fetch) => createToken("x".repeat(201), PASSWORD, send),
   ],
   [
     "revokeToken",
