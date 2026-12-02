@@ -204,10 +204,17 @@ const WRITES: &[Write] = &[
     (
         "secondary_copies",
         "remove",
-        &[(
-            "crates/config/src/command/witness/tests/copies.rs",
-            "a fixture: the files of a copy deleted, as a restore deletes them",
-        )],
+        &[
+            (
+                "crates/config/src/command/copies/removal.rs",
+                "the deletion of the files of a zone that stops being a secondary, under the lock \
+                 of the applier, which the refresh task asks for",
+            ),
+            (
+                "crates/config/src/command/witness/tests/copies.rs",
+                "a fixture: the files of a copy deleted, as a restore deletes them",
+            ),
+        ],
     ),
     (
         "secondary_copies",

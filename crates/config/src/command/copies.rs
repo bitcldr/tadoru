@@ -49,9 +49,11 @@ mod check;
 #[cfg(test)]
 pub(in crate::command) mod hooks;
 pub(in crate::command) mod kept;
+mod removal;
 pub(in crate::command) mod start;
 
 pub use check::{CheckDone, CheckRefused, CopyExpired};
+pub use removal::CopyFiles;
 
 /// The reason of the stop of a secondary zone whose copy passed its deadline: it answers no name
 /// until a check of its primaries works or a new copy loads. The copy stays on the disk and in
@@ -643,4 +645,28 @@ fn expire_of(secondary: &crate::zones::SecondaryZone, zone: &zone::Zone) -> u32 
         .expire()
         .as_secs();
     u32::try_from(expire).unwrap_or(u32::MAX)
+}
+
+impl ZonesHandle<'_> {
+    /// The secondary zones of the revision of `published`, in the order of their ids, each with
+    /// its primaries and the bounds of its timers from its `zone.toml` and the `[zones]` of that
+    /// revision: what the refresh task of a secondary follows. It reads the files of the revision
+    /// and takes no lock of the applier.
+    ///
+    /// # Errors
+    ///
+    /// The `zone.toml` of a secondary of the revision that does not read
+    /// ([`LoadRefused::Revision`] or [`LoadRefused::Files`]).
+    pub fn secondaries(
+        self,
+        published: &Snapshot,
+    ) -> Result<Vec<crate::zones::SecondaryZone>, LoadRefused> {
+        let mut ids: Vec<&ZoneId> = published.secondaries.iter().collect();
+        ids.sort_unstable();
+        let mut found = Vec::with_capacity(ids.len());
+        for id in ids {
+            found.extend(self.manager.secondary_of(published, id)?);
+        }
+        Ok(found)
+    }
 }

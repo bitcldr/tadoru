@@ -96,6 +96,14 @@ const TEMPORARY: OFlags = OFlags::WRONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
+/// The flags of a write into a temporary file that stands: it creates and truncates nothing,
+/// follows no link and waits on no named pipe.
+const OVERWRITE: OFlags = OFlags::WRONLY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::NOCTTY)
+    .union(OFlags::CLOEXEC);
+
 /// The mode of a file that this module writes. A copy is no secret: it is what the primary serves.
 const FILE_MODE: u32 = 0o644;
 
@@ -288,6 +296,43 @@ impl Directory {
             return Err(PlaceError::Io { path, source });
         }
         Ok(())
+    }
+
+    /// Write `bytes` at `offset` of the temporary file `temporary` of this directory, which stands,
+    /// and sync it. Only a regular file takes the write, and a write that would end past the end
+    /// of the file is refused, so the file keeps its length.
+    pub(super) fn overwrite(
+        &self,
+        temporary: &str,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<(), PlaceError> {
+        use std::os::unix::fs::FileExt as _;
+        let path = self.path_of(temporary);
+        let held = rustix::fs::openat(&self.held, temporary, OVERWRITE, Mode::empty())
+            .map_err(|errno| io(path.clone(), errno))?;
+        let stat = rustix::fs::fstat(&held).map_err(|errno| io(path.clone(), errno))?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+            return Err(PlaceError::NotRegular(path));
+        }
+        let length = u64::try_from(stat.st_size).unwrap_or(0);
+        let end = u64::try_from(bytes.len())
+            .ok()
+            .and_then(|count| offset.checked_add(count));
+        if end.is_none_or(|end| end > length) {
+            return Err(PlaceError::Io {
+                path,
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "the write would run past the end of the file",
+                ),
+            });
+        }
+        let file = std::fs::File::from(held);
+        hooks::write(&path)
+            .and_then(|()| file.write_all_at(bytes, offset))
+            .and_then(|()| file.sync_all())
+            .map_err(|source| PlaceError::Io { path, source })
     }
 
     /// Rename `from` to `to` in this directory, over a file that stands at `to`, with no sync.

@@ -866,3 +866,61 @@ fn a_stray_is_a_temporary_file_of_a_secondary_alone() {
         assert!(!stray(name), "{name}");
     }
 }
+
+/// `set_expires` changes the stamp of the deadline of a staged copy and nothing else: the text is
+/// the one that a stage with that deadline writes, the header reads the new deadline, and the
+/// install puts it in place. A copy in place already takes no stamp, and a stamp of another width
+/// is refused and writes nothing. Break: a write at another offset, a write with no check of the
+/// width, or a write after the install.
+#[test]
+fn set_expires_puts_its_deadline_in_the_staged_header_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut staged = stage(root, &id(), &copy(1), from(), at(0), at(600), MARK).unwrap();
+    staged
+        .set_expires(at(900) + Duration::from_millis(400))
+        .unwrap();
+    let text = std::fs::read_to_string(staged.path()).unwrap();
+    assert_eq!(text, copy(1).to_text(from(), at(0), at(900), MARK));
+    assert_eq!(CopyHeader::read(&text).unwrap().expires(), at(900));
+    staged.install().unwrap();
+    assert_eq!(
+        started(root).map(|(serial, deadline, _)| (serial, deadline)),
+        Some((1, at(900)))
+    );
+
+    // A deadline past the year 9999 writes a stamp of five digits of year, which no deadline of
+    // four digits replaces.
+    let far = UNIX_EPOCH + Duration::from_secs(253_402_300_800);
+    let mut wide = stage(root, &id(), &copy(2), from(), at(0), far, MARK).unwrap();
+    let before = std::fs::read(wide.path()).unwrap();
+    let refused = wide.set_expires(at(1200)).unwrap_err();
+    assert!(refused.to_string().contains("not as wide"), "{refused}");
+    assert_eq!(std::fs::read(wide.path()).unwrap(), before);
+    drop(wide);
+
+    let staged = stage(root, &id(), &copy(3), from(), at(0), at(600), MARK).unwrap();
+    let path = staged.path();
+    let mut placed = staged;
+    placed.temporary.take();
+    std::fs::remove_file(&path).unwrap();
+    let gone = placed.set_expires(at(900)).unwrap_err();
+    assert!(gone.to_string().contains("in place already"), "{gone}");
+}
+
+/// The write of a stamp goes through the held directory: a link at the name of the temporary file
+/// is not followed, and the file that it names keeps its bytes. Break: an open that follows a link.
+#[test]
+fn set_expires_follows_no_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut staged = stage(root, &id(), &copy(1), from(), at(0), at(600), MARK).unwrap();
+    let path = staged.path();
+    let aside = dir.path().join("aside");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::write(&aside, &bytes).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&aside, &path).unwrap();
+    assert!(staged.set_expires(at(900)).is_err());
+    assert_eq!(std::fs::read(&aside).unwrap(), bytes);
+}

@@ -281,6 +281,8 @@ pub struct Staged {
     directory: place::Directory,
     /// The name of the temporary file, until the rename takes it.
     temporary: Option<String>,
+    /// Where the stamp of the deadline of the header starts in the text, and its width.
+    stamp: (u64, usize),
 }
 
 /// Write the copy `copy` of the zone `id`, which the primary `from` gave in a transfer that ended
@@ -311,15 +313,64 @@ pub fn stage(
             limit: Copy::MAX_TEXT,
         });
     }
+    let stamp = stamp_of(&text);
     let temporary = temporary_name(COPY);
     directory.write_temporary(&temporary, text.as_bytes())?;
     Ok(Staged {
         directory,
         temporary: Some(temporary),
+        stamp,
     })
 }
 
+/// The line of the deadline in the header of the text of a copy.
+const EXPIRES_LINE: &str = "\n;expires=";
+
+/// Where the stamp of the deadline starts in `text`, the text of a copy, and its width, up to the
+/// end of its line. The header of each copy holds the line.
+fn stamp_of(text: &str) -> (u64, usize) {
+    let start = text
+        .find(EXPIRES_LINE)
+        .map_or(0, |at| at + EXPIRES_LINE.len());
+    let width = text[start..].find('\n').unwrap_or(0);
+    (u64::try_from(start).unwrap_or(0), width)
+}
+
 impl Staged {
+    /// Put `expires`, in whole seconds, in the header of the staged copy in place of the deadline
+    /// that [`stage`] wrote, and sync the temporary file. A load decides its deadline under the
+    /// lock of its writer, after the text was staged outside it. The stamp keeps its width, so
+    /// only its own bytes change.
+    ///
+    /// # Errors
+    ///
+    /// A copy that is in place already, a stamp of another width than the one that stands, which
+    /// writes nothing, and a write or a sync that failed.
+    pub fn set_expires(&mut self, expires: SystemTime) -> Result<(), PlaceError> {
+        let Some(temporary) = self.temporary.as_deref() else {
+            return Err(PlaceError::Io {
+                path: self.directory.path_of(COPY),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "the staged copy is in place already",
+                ),
+            });
+        };
+        let stamp = file_io::moment::to_datetime(whole(expires)).to_string();
+        let (offset, width) = self.stamp;
+        if stamp.len() != width {
+            return Err(PlaceError::Io {
+                path: self.directory.path_of(temporary),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("the deadline {stamp} is not as wide as the stamp of the staged copy"),
+                ),
+            });
+        }
+        self.directory
+            .overwrite(temporary, offset, stamp.as_bytes())
+    }
+
     /// The path of the temporary file.
     pub fn path(&self) -> PathBuf {
         self.directory

@@ -235,3 +235,12 @@ fn the_deadline_cell_is_shared_in_whole_seconds() {
     let before = CopyDeadline::new(UNIX_EPOCH - secs(5));
     assert_eq!(before.at(), UNIX_EPOCH);
 }
+
+/// A clone shares the cell, and a new cell with the same deadline does not. Break: `shares_cell`
+/// compares the deadlines.
+#[test]
+fn a_clone_shares_the_cell_and_a_new_one_does_not() {
+    let deadline = CopyDeadline::new(at(1_792_152_100));
+    assert!(deadline.shares_cell(&deadline.clone()));
+    assert!(!deadline.shares_cell(&CopyDeadline::new(at(1_792_152_100))));
+}
