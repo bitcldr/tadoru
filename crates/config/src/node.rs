@@ -7,6 +7,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::Path;
 
+use tadoru_core::address::holds_every_public_address;
 use tadoru_core::{ListenEntry, ListenList};
 
 use crate::check;
@@ -2491,87 +2492,6 @@ pub fn without_whole_family_refusal<T>(run: impl FnOnce() -> T) -> T {
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 #[allow(dead_code)]
 fn without_whole_family_refusal() {}
-
-/// The IPv4 ranges that are not public, which [`holds_every_public_address`] leaves out of
-/// `0.0.0.0/0`, as the first and the last number of each, in order: this network
-/// `0.0.0.0/8`, the private `10.0.0.0/8`, the shared `100.64.0.0/10`, the loopback `127.0.0.0/8`,
-/// the link-local `169.254.0.0/16`, the private `172.16.0.0/12` and `192.168.0.0/16`, and the
-/// multicast and reserved `224.0.0.0/3`.
-const NOT_PUBLIC_V4: [(u32, u32); 8] = [
-    (0x0000_0000, 0x00ff_ffff),
-    (0x0a00_0000, 0x0aff_ffff),
-    (0x6440_0000, 0x647f_ffff),
-    (0x7f00_0000, 0x7fff_ffff),
-    (0xa9fe_0000, 0xa9fe_ffff),
-    (0xac10_0000, 0xac1f_ffff),
-    (0xc0a8_0000, 0xc0a8_ffff),
-    (0xe000_0000, 0xffff_ffff),
-];
-
-/// The spans of numbers that a list of proxies must not hold together, for IPv4 where `v4` holds:
-/// the public IPv4 addresses, which are `0.0.0.0/0` less [`NOT_PUBLIC_V4`], or the IPv6 addresses
-/// that the registries allocate, `2000::/4`.
-fn public_spans(v4: bool) -> Vec<(u128, u128)> {
-    if !v4 {
-        return vec![(0x2000_u128 << 112, (0x3000_u128 << 112) - 1)];
-    }
-    let mut spans = Vec::new();
-    let mut next = 0u128;
-    for (first, last) in NOT_PUBLIC_V4 {
-        let (first, last) = (u128::from(first), u128::from(last));
-        if first > next {
-            spans.push((next, first - 1));
-        }
-        next = next.max(last + 1);
-    }
-    spans
-}
-
-/// Whether the entries of `ranges` of one family, IPv4 where `v4` holds, together hold every
-/// public address of it: each span of [`public_spans`] whole. A list that holds the
-/// whole family, or all of `2000::/3`, holds these too. Each entry is a span of numbers, and for
-/// each target span the sorted entries must leave no gap from its first number to its last.
-///
-/// A list of the private ranges, such as `10.0.0.0/8` and `fd00::/8`, never holds them, nor does
-/// `64:ff9b::/96`, which is outside `2000::/4`.
-fn holds_every_public_address(ranges: &[dns_proto::IpNet], v4: bool) -> bool {
-    let mut spans: Vec<(u128, u128)> = ranges
-        .iter()
-        .filter_map(|range| {
-            let (first, width) = match range.address() {
-                IpAddr::V4(four) if v4 => (u128::from(u32::from(four)), 32),
-                IpAddr::V6(six) if !v4 => (u128::from(six), 128),
-                _ => return None,
-            };
-            let host_bits = width - u32::from(range.prefix());
-            let hosts = u128::MAX.checked_shr(128 - host_bits).unwrap_or(0);
-            Some((first, first | hosts))
-        })
-        .collect();
-    spans.sort_unstable();
-    public_spans(v4)
-        .into_iter()
-        .all(|(low, last)| holds_span(&spans, low, last))
-}
-
-/// Whether the sorted `spans` together hold every number from `low` to `last`.
-fn holds_span(spans: &[(u128, u128)], low: u128, last: u128) -> bool {
-    // The first number of the target that no span seen so far holds.
-    let mut uncovered = low;
-    for &(first, end) in spans {
-        if end < uncovered {
-            continue;
-        }
-        if first > uncovered {
-            return false;
-        }
-        if end >= last {
-            return true;
-        }
-        uncovered = end + 1;
-    }
-    false
-}
 
 /// A list of client addresses and subnets, as `setting` holds them: at most
 /// [`MAX_ALLOW_RECURSION`] entries, each one an address or a canonical subnet, none written in
@@ -5108,32 +5028,6 @@ mod tests {
         r#""1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/7", "12.0.0.0/6", "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/3""#,
         r#""2000::/5""#,
     ];
-
-    /// The public IPv4 spans are `0.0.0.0/0` less `224.0.0.0/3`, `0.0.0.0/8`, `10.0.0.0/8`,
-    /// `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12` and `192.168.0.0/16`,
-    /// worked out by hand, and the IPv6 span is `2000::/4`.
-    #[test]
-    fn the_public_spans_are_worked_out_by_hand() {
-        let v4: Vec<(u128, u128)> = [
-            (0x0100_0000, 0x09ff_ffff),
-            (0x0b00_0000, 0x643f_ffff),
-            (0x6480_0000, 0x7eff_ffff),
-            (0x8000_0000, 0xa9fd_ffff),
-            (0xa9ff_0000, 0xac0f_ffff),
-            (0xac20_0000, 0xc0a7_ffff),
-            (0xc0a9_0000, 0xdfff_ffff),
-        ]
-        .into_iter()
-        .map(|(first, last): (u32, u32)| (u128::from(first), u128::from(last)))
-        .collect();
-        assert_eq!(public_spans(true), v4);
-        let v6: u128 = "2000::".parse::<std::net::Ipv6Addr>().unwrap().into();
-        let end: u128 = "2fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
-            .parse::<std::net::Ipv6Addr>()
-            .unwrap()
-            .into();
-        assert_eq!(public_spans(false), [(v6, end)]);
-    }
 
     /// `proxy_protocol_from` refuses the same lists as the two lists of proxies, with its own
     /// words, and reads the same lists.

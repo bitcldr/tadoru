@@ -9,8 +9,8 @@
 //! where somebody forged it. [`holds_every_public_address`] reads a list of ranges that an operator
 //! trusts or allows, so that a list that lets in every machine of the internet is named.
 //!
-//! In `core` because the binary and `api` both warn about such lists. The refusals of `config` of
-//! a list of proxies hold a copy of the same check, and the two must read a list alike.
+//! In `core` because the binary and `api` warn about such lists, and `config` refuses a list of
+//! proxies with the same check. So a warning and a refusal read a list alike.
 
 use std::net::IpAddr;
 
