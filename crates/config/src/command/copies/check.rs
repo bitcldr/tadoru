@@ -10,8 +10,8 @@ use zone::{Fresh, ZoneId};
 use zone_store::secondary_copies::{Checked, PlaceError};
 
 use super::{
-    LoadRefused, STOP_EXPIRED, answering_at, expire_of, seconds_until, served_zone,
-    serving_under_lock, set_refused, with_served_values,
+    LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, answering_at, expire_of, seconds_until,
+    served_zone, serving_under_lock, set_refused, with_served_values,
 };
 use crate::command::ZonesHandle;
 use crate::command::journal::updates::Writing;
@@ -64,9 +64,10 @@ impl ZonesHandle<'_> {
     /// anything is written. Where the zone in force serves the copy, the check raises the largest
     /// EXPIRE of the row where the clamps or the deadline of the check need more, then writes
     /// `secondary.checked`, then moves the deadline of the copy in memory to its `expires`. Where
-    /// the zone does not serve it, stopped `expired` or published with no copy by a revision, the
-    /// copy in memory serves again through the checks of a set, and the same writes come before
-    /// its publish. The digest of the zone in force is the one read before the lock, where the
+    /// the zone does not serve it and is stopped `expired` or not stopped, the copy in memory serves
+    /// again through the checks of a set, and the same writes come before its publish. A zone that
+    /// another stop holds, such as one of the start, keeps its stop, and the check moves its
+    /// deadline alone. The digest of the zone in force is the one read before the lock, where the
     /// lock finds the very same zone.
     ///
     /// # Errors
@@ -141,6 +142,15 @@ impl ZonesHandle<'_> {
             Some(_) => return Err(refused(LoadRefused::SameSerial { serial })),
             None => {}
         }
+        // Only a zone stopped `expired` or for settings that did not read at the start, which the
+        // check read again in step 1, or not stopped, serves again. Another stop, such as one of
+        // the start, keeps its reason, which every generation puts back: the check moves the
+        // deadline alone.
+        let stop = served_zone(&published, id).and_then(zone::Zone::stopped);
+        if stop.is_some_and(|reason| reason != STOP_EXPIRED && !settings_unread(reason)) {
+            write(row.as_ref())?;
+            return Ok(CheckDone::Checked);
+        }
         // The copy of the book with the values of the revision in force: the same zone where they
         // did not change, and else a new zone that the book takes with the set, so the two hold
         // one zone still.
@@ -202,4 +212,11 @@ impl ZonesHandle<'_> {
         }
         CopyExpired::Stopped
     }
+}
+
+/// Whether `reason` is the stop of a copy whose settings did not read at a start.
+fn settings_unread(reason: &str) -> bool {
+    reason
+        .strip_prefix(STOP_SETTINGS_UNREAD)
+        .is_some_and(|rest| rest.starts_with(':'))
 }

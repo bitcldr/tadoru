@@ -172,6 +172,16 @@ impl crate::command::Locked<'_> {
         }
     }
 
+    /// The reason of the stop that the witness gives the apex of `zone`, the zone of a copy, or
+    /// `None`: a row past the bound, a spent or fenced row, or no row in a lost history. A start
+    /// asks it before any other reason, so another stop never hides one that lasts.
+    pub(in crate::command) fn copy_witness_stop(&self, zone: &zone::Zone) -> Option<String> {
+        let witness = self.witness_lock();
+        let (Stop::Lasting(reason) | Stop::Spent(reason) | Stop::Waits(reason)) =
+            witness.as_ref()?.stop_of(zone)?;
+        Some(reason)
+    }
+
     /// Write `row`, the row of the copy of zone `id`, and sync. A write that fails can be on the
     /// disk all the same, so the rows read back from the store, and the next judgment counts from
     /// what the store holds. The zone serves the copy before the load either way: its row covers

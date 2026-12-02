@@ -103,7 +103,7 @@ pub use command::convert::{ConvertLists, ConvertZone, Target, convert_lists};
 // The load of the copy of a secondary zone, which the task of a secondary calls.
 pub use command::copies::{
     CheckDone, CheckRefused, CopyExpired, CopyGone, CopyLoad, CopyLoaded, CopyTransfer, HeldCopy,
-    LoadRefused, STOP_EXPIRED,
+    LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND,
 };
 pub use command::{
     FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, RunningKind,

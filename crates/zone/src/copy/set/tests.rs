@@ -1,6 +1,6 @@
 //! The tests of a copy in a set: the alias rule of a target in its three cases, through
 //! [`Zones::new`] and [`Zones::with_zone`], each beside its control, the bound of the warnings,
-//! and the charge of a copy.
+//! the charge of a copy, and the `Arc` of a zone that a set takes.
 
 use dns_proto::{Name, RecordType};
 
@@ -272,4 +272,42 @@ fn the_charge_of_a_copy_counts_its_zone_once() {
         wide.footprint() + copy.zone().footprint(),
         copy.footprint() + wide.zone().footprint()
     );
+}
+
+/// A set built with the `Arc` of a zone holds that very `Arc`, checked or not, so the copy of a
+/// secondary and the set that serves it hold one zone. The control: a zone that the set takes by
+/// value is a zone of its own. Break: the zone of [`Zones::with_shared_zones`] put in a new `Arc`.
+#[test]
+fn a_set_holds_the_arc_that_it_takes() {
+    let zone = |id: &str, lines: &str| {
+        let text =
+            format!("$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n{lines}");
+        let apex = name(&format!("{id}.test"));
+        Zone::read(
+            ZoneId::new(id).unwrap(),
+            apex,
+            &format!("{text}ns IN A 192.0.2.7\n"),
+        )
+        .unwrap()
+    };
+    let set = Zones::new(vec![zone("one", ""), zone("two", "")], Served::Locally).unwrap();
+    let shared = Arc::new(zone("one", "www IN A 192.0.2.8\n"));
+    let held = |set: &Zones| {
+        set.iter()
+            .find(|zone| zone.id().as_str() == "one")
+            .map(|zone| std::ptr::eq(zone, Arc::as_ptr(&shared)))
+    };
+    let checked = set.with_shared_zones(vec![Arc::clone(&shared)]).unwrap();
+    assert_eq!(held(&checked), Some(true));
+    let unchecked = Zones::unchecked(vec![zone("one", ""), zone("two", "")], Served::Locally)
+        .unwrap()
+        .with_shared_zones(vec![Arc::clone(&shared)])
+        .unwrap()
+        .check()
+        .unwrap();
+    assert_eq!(held(&unchecked), Some(true));
+    // This test and each of the two sets hold the zone, and nothing copied it.
+    assert_eq!(Arc::strong_count(&shared), 3);
+    let owned = set.with_zones(vec![Zone::clone(&shared)]).unwrap();
+    assert_eq!(held(&owned), Some(false));
 }

@@ -77,18 +77,69 @@ pub(super) fn primary_zone(manager: &ConfigManager, label: &str, lines: &str, no
     );
 }
 
+thread_local! {
+    /// The wall clock of the start of this thread, which the deadline of a copy on the disk meets.
+    static START_WALL: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+fn start_wall() -> i64 {
+    START_WALL.with(std::cell::Cell::get)
+}
+
 /// A start over `dir` at `now` of a build that serves the kind secondary, with its witness, and
-/// the lists of differences kept.
+/// the lists of differences kept. Its wall clock reads `now`, so the start judges the deadline of
+/// a copy on the disk at `now`.
 pub(super) fn start(dir: &tempfile::TempDir, now: i64) -> (ConfigManager, Arc<Live>) {
+    start_with(dir, now, |_| {})
+}
+
+/// [`start`], with `before` given the manager after its recovery and before the replay of the
+/// start.
+pub(super) fn start_with(
+    dir: &tempfile::TempDir,
+    now: i64,
+    before: impl FnOnce(&ConfigManager),
+) -> (ConfigManager, Arc<Live>) {
+    let (manager, live) = opened(dir, now);
+    before(&manager);
+    replay(&manager, &live, true).unwrap();
+    (manager, live)
+}
+
+/// [`start`], with `between` given the manager and the snapshot of the running revision once the
+/// snapshot is built, before the replay of the start reads it.
+pub(super) fn start_between(
+    dir: &tempfile::TempDir,
+    now: i64,
+    between: impl FnOnce(&ConfigManager, &mut crate::Unserved),
+) -> (ConfigManager, Arc<Live>) {
+    let (manager, live) = opened(dir, now);
+    let running = manager.generations.current().unwrap().unwrap();
+    let mut snapshot = manager.snapshot_of(running).unwrap();
+    between(&manager, &mut snapshot);
+    manager
+        .zones()
+        .replay_and_publish(snapshot, |snapshot| {
+            live.publish(snapshot);
+            Ok::<(), CommandError>(())
+        })
+        .unwrap();
+    (manager, live)
+}
+
+/// The manager of a start over `dir` at `now`, with its witness and its recovery, before the
+/// replay of the start.
+fn opened(dir: &tempfile::TempDir, now: i64) -> (ConfigManager, Arc<Live>) {
     let live = Arc::new(Live::starting());
     let manager = ConfigManager::open(&roots_of(dir))
         .unwrap()
         .with_live(Arc::clone(&live))
         .with_secondaries()
         .with_difference_lists(DifferenceLists::Kept);
+    START_WALL.with(|wall| wall.set(now));
+    manager.set_wall_clock_for_tests(start_wall);
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
-    replay(&manager, &live, true).unwrap();
     (manager, live)
 }
 
@@ -163,6 +214,33 @@ pub(super) fn load_until(
         expires: at(expires),
         transfer,
         deadline: Instant::now() + Duration::from_secs(600),
+    }
+}
+
+/// The copy `copy` put in place for zone `id` under `state_root` by hand, transferred at `now` with
+/// the deadline of a week, and a file at `secondary.checked` where `checked`, as a run before left
+/// them.
+pub(super) fn copy_left(
+    state_root: &std::path::Path,
+    id: &zone::ZoneId,
+    copy: &Copy,
+    (now, checked): (i64, bool),
+) {
+    zone_store::secondary_copies::stage(
+        state_root,
+        id,
+        copy,
+        primary(),
+        at(now),
+        at(now + i64::from(WEEK)),
+        zone::copy::CopyMark::Off,
+    )
+    .unwrap()
+    .install()
+    .unwrap();
+    if checked {
+        let path = zone_store::secondary_copies::checked_path(state_root, id);
+        std::fs::write(path, "form = 1\n").unwrap();
     }
 }
 
@@ -433,17 +511,17 @@ fn a_copy_past_the_records_of_the_set_writes_nothing() {
     assert_eq!(standing(&manager, &live), before);
 }
 
-/// The rows of `Same` where the zone in force does not serve the copy: a zone with no copy after a
-/// restart, a copy moved aside to `secondary.zone.damaged`, and the files that a restore deletes.
-/// This build reads no copy at a start, and its restore deletes no copy, so the test moves the
-/// copy aside and deletes the files by hand, as a start and a restore that know a secondary leave
-/// them. Each loads the copy at the serial and the digest of the row, and the row stays as it
-/// was, its time too. The control: once the zone serves the copy, the same copy is a check that
-/// worked, which writes `secondary.checked` alone and publishes nothing. Break: `Same` taken as a
-/// check whatever the zone in force serves, which leaves each zone unloaded.
+/// The rows of `Same` where the zone in force does not serve the copy: a zone whose copy a start
+/// moved aside to `secondary.zone.damaged`, and one whose files a restore deleted. This build's
+/// restore deletes no copy, so the test moves the copy aside and deletes the files by hand, as a
+/// start that finds the copy damaged and a restore that knows a secondary leave them. Each loads
+/// the copy at the serial and the digest of the row, and the row stays as it was, its time too.
+/// The control: once the zone serves the copy, the same copy is a check that worked, which writes
+/// `secondary.checked` alone and publishes nothing. Break: `Same` taken as a check whatever the
+/// zone in force serves, which leaves each zone unloaded.
 #[test]
 fn a_copy_at_its_row_loads_where_the_zone_does_not_serve_it() {
-    for case in ["restart", "damaged", "restore"] {
+    for case in ["damaged", "restore"] {
         let (dir, manager, _live) = secondary();
         load(&manager, copy_of(5, ""), NOW + 200).unwrap();
         let row = held_row(&manager).unwrap();
@@ -453,10 +531,9 @@ fn a_copy_at_its_row_loads_where_the_zone_does_not_serve_it() {
             "damaged" => {
                 assert!(zone_store::secondary_copies::set_aside(&state_root, &copy_id()).unwrap());
             }
-            "restore" => {
+            _ => {
                 zone_store::secondary_copies::remove(&state_root, &copy_id()).unwrap();
             }
-            _ => {}
         }
         let (manager, live) = start(&dir, NOW + 300);
         assert_eq!(
@@ -549,7 +626,8 @@ fn a_copy_at_the_row_of_a_primary_before_a_convert_loads() {
 }
 
 /// At the serial of a row with a digest of another version, and of a row that `raise` wrote with
-/// no digest, a copy loads where the zone in force serves no records at that serial, and the row
+/// no digest, a copy loads where the zone in force serves no records at that serial, after a
+/// restore that deleted the copy on the disk, and the row
 /// takes its digest of this version, at the same first serial and serial. Where the zone in force
 /// serves that serial with other records, the copy is refused: the row cannot compare them, and
 /// one serial never names two contents. The control: a row of this version with another digest
@@ -586,7 +664,10 @@ fn a_row_that_cannot_compare_takes_the_digest_of_the_copy() {
             "{raised}: {served:?}"
         );
         assert_eq!(standing(&manager, &live).0, Some((6, None)), "{raised}");
+        // The copy goes from the disk, as a restore deletes it, so the start serves no copy.
+        let state_root = manager.roots.state.path.clone();
         drop(manager);
+        zone_store::secondary_copies::remove(&state_root, &copy_id()).unwrap();
         let (manager, live) = start(&dir, NOW + 350);
         let digest = other().zone().digest().octets();
         load(&manager, other(), NOW + 400).unwrap();
@@ -607,24 +688,23 @@ fn a_row_that_cannot_compare_takes_the_digest_of_the_copy() {
 /// `example.test` holds in its journal an MX record whose exchange is `host.copy.test`, which the
 /// set published lacks, and its head is unsettled, so the zone is held. A copy that makes
 /// `host.copy.test` an alias is refused, naming the record of the held zone, and writes nothing.
-/// A revision published the secondary with no copy, so its zone is stopped, as it often is where
-/// a copy loads. The
-/// control: the same copy loads once the zone is not held. Break: step 3 built over the set
-/// published alone, or the held zones passed over for a load into a stopped zone.
+/// The copy expired, so its zone is stopped, as it often is where a copy loads. The control: the
+/// same copy loads once the zone is not held. Break: step 3 built over the set published alone, or
+/// the held zones passed over for a load into a stopped zone.
 #[test]
 fn a_held_zone_counts_with_its_replay_in_the_set_of_a_load() {
     let (_dir, manager, live) = secondary();
     load(&manager, copy_of(5, ""), NOW + 200).unwrap();
-    // A revision publishes the secondary with no copy, until a load or a check serves it again.
-    generation(
-        &manager,
-        "more-primaries",
-        meta_with("name = \"copy.test\"\nprimaries = [\"192.0.2.53\", \"192.0.2.54\"]\n"),
-        NOW + 205,
-    );
+    let deadline = manager
+        .zones()
+        .held_copy(&copy_id())
+        .unwrap()
+        .deadline()
+        .at();
+    manager.zones().expire_copy(&copy_id(), deadline);
     assert_eq!(
         stop_in(&live, "copy-test"),
-        Some(Some(String::from(zone::Zone::UNLOADED)))
+        Some(Some(String::from(crate::command::copies::STOP_EXPIRED)))
     );
     let before = Arc::clone(&live.snapshot().zones);
     let exchange = b"\x04host\x04copy\x04test\x00";

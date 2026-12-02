@@ -330,7 +330,12 @@ impl crate::command::Locked<'_> {
         let mut moved_zones: Vec<zone::Zone> = Vec::new();
         for zone in built.iter().filter(|zone| witnessed(zone)) {
             let id = zone.id();
-            if zone.stopped().is_some() || held_back.contains(id) {
+            // A copy of a secondary that the generation keeps was judged at its load or at the
+            // start, as a copy is, and its serial is its primary's, so no move is judged for it.
+            if zone.stopped().is_some()
+                || held_back.contains(id)
+                || snapshot.secondaries.contains(id)
+            {
                 continue;
             }
             // A zone that waits for its move is judged where the generation serves the text that it

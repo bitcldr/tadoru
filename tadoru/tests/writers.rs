@@ -189,10 +189,17 @@ const WRITES: &[Write] = &[
     (
         "secondary_copies",
         "set_aside",
-        &[(
-            "crates/config/src/command/witness/tests/copies.rs",
-            "a fixture: a copy moved aside to `secondary.zone.damaged`, as a start moves it",
-        )],
+        &[
+            (
+                "crates/config/src/command/witness/tests/copies.rs",
+                "a fixture: a copy moved aside to `secondary.zone.damaged`, as a start moves it",
+            ),
+            (
+                "crates/config/src/command/copies/start.rs",
+                "the start of `config`, which moves a copy that does not read to \
+                 `secondary.zone.damaged`",
+            ),
+        ],
     ),
     (
         "secondary_copies",
@@ -205,12 +212,19 @@ const WRITES: &[Write] = &[
     (
         "secondary_copies",
         "remove_strays",
-        &[], // no caller yet: the start of `config` deletes the temporary files that a crash left
+        &[(
+            "crates/config/src/command/copies/start.rs",
+            "the start of `config`, which deletes the temporary files that a crash left",
+        )],
     ),
     (
         "secondary_copies",
         "remove_all_but",
-        &[], // no caller yet: the start of `config` deletes the files of the zones gone
+        &[(
+            "crates/config/src/command/copies/start.rs",
+            "the start of `config`, which deletes the files of each zone that is not a secondary of \
+             the revision",
+        )],
     ),
     (
         "zone_clock",

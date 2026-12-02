@@ -48,6 +48,8 @@ use crate::live::Snapshot;
 mod check;
 #[cfg(test)]
 pub(in crate::command) mod hooks;
+pub(in crate::command) mod kept;
+pub(in crate::command) mod start;
 
 pub use check::{CheckDone, CheckRefused, CopyExpired};
 
@@ -55,6 +57,17 @@ pub use check::{CheckDone, CheckRefused, CopyExpired};
 /// until a check of its primaries works or a new copy loads. The copy stays on the disk and in
 /// memory.
 pub const STOP_EXPIRED: &str = "expired";
+
+/// The reason of the stop of a secondary zone whose copy on the disk the serial witness refuses at
+/// a start: a served serial with other records, or a serial behind the row. No move of the serial
+/// is queued, because the serial of a copy is its primary's. The zone answers no name until a copy
+/// that the witness takes loads. The copy stays on the disk and in memory.
+pub const STOP_WITNESS_BEHIND: &str = "witness-behind";
+
+/// The first word of the reason of the stop of a secondary zone whose settings did not read at a
+/// start, so its copy cannot be judged with the clamps of its revision. A check that works, which
+/// reads them again, or a new copy serves again.
+pub const STOP_SETTINGS_UNREAD: &str = "settings-unread";
 
 /// A copy that the task of a secondary loads ([`ZonesHandle::load_copy`]).
 #[derive(Debug)]

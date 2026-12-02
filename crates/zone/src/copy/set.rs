@@ -12,6 +12,7 @@
 //! warns ([`Zones::copy_warnings`]). A zone file whose target is an alias in a copy still refuses
 //! the set, because that record is the operator's.
 
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -19,7 +20,10 @@ use dns_proto::{Record, heap_block};
 
 use super::{Copy, Records};
 use crate::footprint::{items, sum};
-use crate::{Origin, RecordKey, Zone, ZoneError, ZoneId, ZoneWarning, Zones, alias_target_faults};
+use crate::{
+    Origin, RecordKey, UncheckedZones, Zone, ZoneError, ZoneId, ZoneWarning, Zones,
+    alias_target_faults,
+};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -80,7 +84,57 @@ impl Copy {
 /// The most entries of one node of the map of a standard B-tree.
 const NODE: usize = 11;
 
+impl UncheckedZones {
+    /// [`UncheckedZones::with_zones`] with each zone behind an `Arc` that the caller shares, which
+    /// the set then holds itself, as [`Zones::with_shared_zones`] does.
+    pub fn with_shared_zones(&self, zones: Vec<Arc<Zone>>) -> Result<Self, ZoneError> {
+        let held = self.0.replaced(zones)?;
+        Zones::check_count(&held)?;
+        Zones::named(held, self.0.served).map(Self)
+    }
+}
+
 impl Zones {
+    /// [`Zones::with_zones`] with each zone behind an `Arc` that the caller shares, which the set
+    /// then holds itself: the zone of a copy ([`Copy::shared_zone`]), so the set and the copy hold
+    /// one zone.
+    pub fn with_shared_zones(&self, zones: Vec<Arc<Zone>>) -> Result<Self, ZoneError> {
+        let ids: HashSet<ZoneId> = zones.iter().map(|zone| zone.id.clone()).collect();
+        let mut set = Self::from_shared(self.replaced(zones)?, self.served)?;
+        set.lists = self.lists.without(|held| ids.contains(held));
+        Ok(set)
+    }
+
+    /// The zones of an operator of this set, in their order, with each of `zones` in place of the
+    /// zone of the same id, found by an index of the ids, so the cost grows with the zones and not
+    /// with their square. A zone this build serves itself, or one whose id the set does not hold,
+    /// is refused (`ZoneError::NotHeld`). [`Zones::with_shared_zones`] and
+    /// [`UncheckedZones::with_shared_zones`] both build on this.
+    fn replaced(&self, zones: Vec<Arc<Zone>>) -> Result<Vec<Arc<Zone>>, ZoneError> {
+        let mut held: Vec<Arc<Zone>> = self
+            .zones
+            .iter()
+            .filter(|held| held.origin == Origin::Operator)
+            .cloned()
+            .collect();
+        let places: HashMap<ZoneId, usize> = held
+            .iter()
+            .enumerate()
+            .map(|(at, zone)| (zone.id.clone(), at))
+            .collect();
+        for zone in zones {
+            match (zone.origin, places.get(&zone.id)) {
+                (Origin::Operator, Some(&at)) => held[at] = zone,
+                _ => {
+                    return Err(ZoneError::NotHeld {
+                        id: zone.id.clone(),
+                    });
+                }
+            }
+        }
+        Ok(held)
+    }
+
     /// The warnings of the alias rule of a target for the copy `id` in this set: an NS, MX, SRV or
     /// PTR record of the copy whose target is an alias in another zone of the set, or lies below a
     /// DNAME owner of one. The first [`Copy::MAX_WARNINGS`] of them, in the order of the rule, and

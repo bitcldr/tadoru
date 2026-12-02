@@ -1008,6 +1008,7 @@ mod copies;
 mod copy_checks;
 #[cfg(debug_assertions)]
 mod copy_lists;
+mod copy_start;
 mod copy_steps;
 mod cost;
 mod crashes;

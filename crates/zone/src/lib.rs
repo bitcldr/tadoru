@@ -2753,11 +2753,11 @@ impl Zone {
     /// give 0. It never holds records again: [`Zone::update`] and [`Zone::replay`] refuse it. A
     /// stopped zone at its files could otherwise double the memory of a set.
     pub fn with_stopped(self, reason: Arc<str>) -> Self {
-        self.stopped_with(reason)
+        self.stopped_from(reason)
     }
 
     /// [`Zone::with_stopped`] from a shared zone, which copies none of its records.
-    fn stopped_with(&self, reason: Arc<str>) -> Self {
+    pub fn stopped_from(&self, reason: Arc<str>) -> Self {
         Self {
             id: self.id.clone(),
             apex: self.apex.clone(),
@@ -3507,7 +3507,7 @@ impl Zones {
                 continue;
             }
             if let Some((_, reason)) = stops.iter().find(|(id, _)| *id == held.id) {
-                *held = Arc::new(held.stopped_with(Arc::clone(reason)));
+                *held = Arc::new(held.stopped_from(Arc::clone(reason)));
             }
         }
         set.lists = self
@@ -3539,30 +3539,7 @@ impl Zones {
     /// whole set does not break, such as an MX target that one zone adds and another stops being an
     /// alias of. The start puts back the zones of every journal it replays this way.
     pub fn with_zones(&self, zones: Vec<Zone>) -> Result<Self, ZoneError> {
-        let ids: Vec<ZoneId> = zones.iter().map(|zone| zone.id.clone()).collect();
-        let mut set = Self::from_shared(self.replaced(zones)?, self.served)?;
-        set.lists = self.lists.without(|held| ids.contains(held));
-        Ok(set)
-    }
-
-    /// The zones of an operator of this set, in their order, with each of `zones` in place of the
-    /// zone of the same id. A zone this build serves itself, or one whose id the set does not
-    /// hold, is refused (`ZoneError::NotHeld`). [`Zones::with_zones`] and
-    /// [`UncheckedZones::with_zones`] both build on this.
-    fn replaced(&self, zones: Vec<Zone>) -> Result<Vec<Arc<Zone>>, ZoneError> {
-        let mut held: Vec<Arc<Zone>> = self
-            .zones
-            .iter()
-            .filter(|held| held.origin == Origin::Operator)
-            .cloned()
-            .collect();
-        for zone in zones {
-            match (zone.origin, held.iter_mut().find(|held| held.id == zone.id)) {
-                (Origin::Operator, Some(held)) => *held = Arc::new(zone),
-                _ => return Err(ZoneError::NotHeld { id: zone.id }),
-            }
-        }
-        Ok(held)
+        self.with_shared_zones(zones.into_iter().map(Arc::new).collect())
     }
 
     /// This set with the operator's zone of each of `ids` taken from `from`, as
@@ -4348,9 +4325,7 @@ impl UncheckedZones {
     /// build serves itself, or one whose id the set does not hold, is refused
     /// (`ZoneError::NotHeld`).
     pub fn with_zones(&self, zones: Vec<Zone>) -> Result<Self, ZoneError> {
-        let held = self.0.replaced(zones)?;
-        Zones::check_count(&held)?;
-        Zones::named(held, self.0.served).map(Self)
+        self.with_shared_zones(zones.into_iter().map(Arc::new).collect())
     }
 
     /// Run the rules of the records on this set as it is, and give the set to serve: the

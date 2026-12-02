@@ -1,7 +1,7 @@
 //! A check of the copy of a secondary zone that worked, and the expiry of a copy: an expired copy
-//! that a check serves again, the largest EXPIRE of the row, a check of a zone that a revision
-//! published with no copy, a check from a primary that left, an expired copy that loads again, a
-//! check that the set refuses, and other records at the serial of a check.
+//! that a check serves again, the largest EXPIRE of the row, a check after a revision that keeps
+//! the copy, a check from a primary that left, an expired copy that loads again, a check that the
+//! set refuses, and other records at the serial of a check.
 
 use zone_store::secondary_copies::Checked;
 
@@ -47,13 +47,12 @@ fn a_check_of_a_zone_that_serves_raises_the_expire_of_the_row() {
     assert_eq!(row_of_disk(&dir).unwrap().max_expire, Some(WEEK));
 }
 
-/// A revision publishes a secondary with no copy again, and the book keeps its copy, so the next
-/// check that works at its serial serves the copy again and writes the check, rather than move the
-/// deadline of a zone that answers no name. The control: a check of a zone that serves its copy
-/// writes the check and publishes nothing. Break: the check of a zone that does not serve its copy
-/// taken as a check of one that does.
+/// A revision that keeps a secondary keeps its copy serving, so the next check that works at its
+/// serial writes the check, moves the deadline and publishes nothing, as before the revision. The
+/// control: a check of a zone that serves its copy before the revision. Break: the revision that
+/// publishes the secondary with no copy again, after which the check serves the copy again.
 #[test]
-fn a_check_serves_a_copy_that_a_revision_published_with_no_copy() {
+fn a_check_after_a_revision_that_keeps_the_copy_publishes_nothing() {
     let (_dir, manager, live) = secondary();
     load(&manager, copy_of(5, ""), NOW + 200).unwrap();
     let published = live.snapshot();
@@ -69,15 +68,14 @@ fn a_check_serves_a_copy_that_a_revision_published_with_no_copy() {
         meta_with("name = \"copy.test\"\nprimaries = [\"192.0.2.53\", \"192.0.2.54\"]\n"),
         NOW + 270,
     );
-    assert_eq!(
-        stop_in(&live, "copy-test"),
-        Some(Some(String::from(zone::Zone::UNLOADED)))
-    );
+    assert_eq!(stop_in(&live, "copy-test"), Some(None));
+    let published = live.snapshot();
     let again =
         manager
             .zones()
             .checked(&copy_id(), &check_from(5, NOW + 300, primary()), NOW + 300);
-    assert!(matches!(again, Ok(CheckDone::ServesAgain)), "{again:?}");
+    assert!(matches!(again, Ok(CheckDone::Checked)), "{again:?}");
+    assert!(Arc::ptr_eq(&published.zones, &live.snapshot().zones));
     assert_eq!(standing(&manager, &live).0, Some((5, None)));
     let text = check_on_disk(&manager).unwrap();
     assert!(text.contains("checked = 2026-10-07T12:05:00Z\n"), "{text}");
@@ -87,8 +85,7 @@ fn a_check_serves_a_copy_that_a_revision_published_with_no_copy() {
 
 /// A check from a primary that the revision no longer names is refused, and writes nothing: the
 /// check on the disk, the deadline in memory and the zone stay. The control: a check from the
-/// primary that the revision names serves the copy. Break: the step 1 of a load taken out of the
-/// check.
+/// primary that the revision names is taken. Break: the step 1 of a load taken out of the check.
 #[test]
 fn a_check_from_a_primary_that_left_writes_nothing() {
     let (_dir, manager, live) = secondary();
@@ -128,7 +125,7 @@ fn a_check_from_a_primary_that_left_writes_nothing() {
     let served = manager
         .zones()
         .checked(&copy_id(), &check_from(5, NOW + 400, named), NOW + 400);
-    assert!(matches!(served, Ok(CheckDone::ServesAgain)), "{served:?}");
+    assert!(matches!(served, Ok(CheckDone::Checked)), "{served:?}");
     assert_eq!(standing(&manager, &live).0, Some((5, None)));
 }
 
@@ -166,10 +163,10 @@ fn an_expired_copy_at_its_row_loads_again() {
 }
 
 /// A check whose copy the set refuses as it serves again writes nothing: the check on the disk, the
-/// deadline in memory and the zone with no copy stay. A revision added a zone file whose MX
-/// exchange is an alias in the copy, which the set took while the zone held no copy. The control:
-/// the same check once the zone file names an address serves the copy. Break: the check written
-/// before the set is built.
+/// deadline in memory and the zone stopped `expired` stay. A revision added a zone file whose MX
+/// exchange is an alias in the copy, which the set took while the copy was stopped, by its name
+/// alone. The control: the same check once the zone file names an address serves the copy. Break:
+/// the check written before the set is built.
 #[test]
 fn a_check_whose_copy_the_set_refuses_writes_nothing() {
     let (_dir, manager, live) = secondary();
@@ -179,17 +176,21 @@ fn a_check_whose_copy_the_set_refuses_writes_nothing() {
         NOW + 200,
     )
     .unwrap();
-    primary_zone(&manager, "third", "@ IN MX 10 host.copy.test.\n", NOW + 210);
-    assert_eq!(
-        stop_in(&live, "copy-test"),
-        Some(Some(String::from(zone::Zone::UNLOADED)))
-    );
     let deadline = manager
         .zones()
         .held_copy(&copy_id())
         .unwrap()
         .deadline()
         .at();
+    assert_eq!(
+        manager.zones().expire_copy(&copy_id(), deadline),
+        CopyExpired::Stopped
+    );
+    primary_zone(&manager, "third", "@ IN MX 10 host.copy.test.\n", NOW + 210);
+    assert_eq!(
+        stop_in(&live, "copy-test"),
+        Some(Some(String::from(STOP_EXPIRED)))
+    );
     let (text, before) = (check_on_disk(&manager), standing(&manager, &live));
     let refused =
         manager
@@ -327,8 +328,8 @@ fn an_expired_copy_serves_again_after_a_check_that_works() {
 }
 
 /// A check whose row fails writes nothing more: the check on the disk, the deadline in memory and
-/// the row stay as they were, for a zone that serves its copy, and for one that a revision with
-/// raised bounds published with no copy. The control: the same checks with no failure take. Break:
+/// the row stay as they were, for a zone that serves its copy with the row lowered by hand, and for
+/// one whose revision raised its bounds. The control: the same checks with no failure take. Break:
 /// the deadline or the check written before the row.
 #[cfg(debug_assertions)]
 #[test]
@@ -411,10 +412,9 @@ fn a_check_reads_the_digest_of_the_zone_in_force_before_the_lock() {
     assert_eq!(hooks::digests_under_lock(), before + 1);
 }
 
-/// After a check of a zone that serves its copy, and after a check that serves again the copy of a
-/// revision that changed no value of `zone.toml`, the set and the book hold the very zone of the
-/// load: the check clones no zone. Break: the copy of the book cloned for the set where its values
-/// hold.
+/// After a check of a zone that serves its copy, and after a revision that changed no value of
+/// `zone.toml` and a check after it, the set and the book hold the very zone of the load: neither
+/// clones the zone. Break: the copy of the book cloned for the set where its values hold.
 #[test]
 fn the_set_and_the_book_hold_one_zone_after_a_check() {
     let (_dir, manager, live) = secondary();
@@ -432,11 +432,12 @@ fn the_set_and_the_book_hold_one_zone_after_a_check() {
         meta_with("name = \"copy.test\"\nprimaries = [\"192.0.2.53\", \"192.0.2.54\"]\n"),
         NOW + 270,
     );
+    assert!(super::copy_steps::one_zone(&manager, &live));
     let again =
         manager
             .zones()
             .checked(&copy_id(), &check_from(5, NOW + 300, primary()), NOW + 300);
-    assert!(matches!(again, Ok(CheckDone::ServesAgain)), "{again:?}");
+    assert!(matches!(again, Ok(CheckDone::Checked)), "{again:?}");
     assert!(super::copy_steps::one_zone(&manager, &live));
     let held = manager.zones().held_copy(&copy_id()).unwrap();
     assert!(Arc::ptr_eq(
@@ -445,11 +446,11 @@ fn the_set_and_the_book_hold_one_zone_after_a_check() {
     ));
 }
 
-/// A revision that changes a value of `zone.toml` gives the served zone the new value, when the
-/// check serves the copy again, and the book takes the zone with the new value too, so the two
-/// hold one zone still. The control: the zone of the load served with no `query_from`. Break: the
-/// values of the revision in force not set on the copy that serves again, or the book left with
-/// the zone before.
+/// A revision that changes a value of `zone.toml` gives the served zone the new value, as it keeps
+/// the copy, and the book takes the zone with the new value too, so the two hold one zone still,
+/// and a check after it serves on. The control: the zone of the load served with no `query_from`.
+/// Break: the values of the revision not set on the copy that it keeps, or the book left with the
+/// zone before.
 #[test]
 fn a_revision_that_changes_a_value_gives_the_served_zone_the_new_value() {
     let (_dir, manager, live) = secondary();
@@ -469,18 +470,20 @@ fn a_revision_that_changes_a_value_gives_the_served_zone_the_new_value() {
         ),
         NOW + 270,
     );
+    assert_eq!(query_from(&live), Some(vec![String::from("192.0.2.0/24")]));
+    assert!(super::copy_steps::one_zone(&manager, &live));
     let again =
         manager
             .zones()
             .checked(&copy_id(), &check_from(5, NOW + 300, primary()), NOW + 300);
-    assert!(matches!(again, Ok(CheckDone::ServesAgain)), "{again:?}");
+    assert!(matches!(again, Ok(CheckDone::Checked)), "{again:?}");
     assert_eq!(query_from(&live), Some(vec![String::from("192.0.2.0/24")]));
     assert_eq!(standing(&manager, &live).0, Some((5, None)));
     assert!(super::copy_steps::one_zone(&manager, &live));
 }
 
 /// The book charges the zone of a copy once, and the set holds that zone and no second one. A
-/// revision that gives the zone 64 networks of `query_from`, served again by a check, raises the
+/// revision that gives the zone 64 networks of `query_from`, which keeps the copy, raises the
 /// charge of the book by exactly what it raises the charge of the zone, and not twice that. The
 /// control: the networks raise the charge of the zone. Break: the zone counted twice in
 /// `Copy::footprint`, which the book charges, or the set given another zone.
@@ -505,11 +508,6 @@ fn the_book_and_the_set_each_count_the_zone_of_a_copy_once() {
         )),
         NOW + 270,
     );
-    let again =
-        manager
-            .zones()
-            .checked(&copy_id(), &check_from(5, NOW + 300, primary()), NOW + 300);
-    assert!(matches!(again, Ok(CheckDone::ServesAgain)), "{again:?}");
     let (book_after, zone_after) = charge(&manager);
     assert!(
         zone_after > zone_before,

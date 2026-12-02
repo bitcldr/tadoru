@@ -14,11 +14,13 @@ use crate::command::copies::hooks::{self, Step};
 use crate::command::copies::{CopyGone, CopyLoaded, CopyTransfer, Ended, LoadRefused};
 
 /// A crash after the rename of the copy, after its check, and after its row each leaves the copy
-/// before it serving until the crash, and the files that the step wrote. The start after it serves
-/// the zone with no copy, as this build reads no copy at a start, and the deadline of the copy on
-/// the disk is the one of its load. The next try of the same copy loads, and its row ends at its
-/// serial. The control: the row on the disk stays at the copy before for a crash before the row,
-/// and is at the new copy for the crash after it. Break: the row written before the rename.
+/// before it serving until the crash, and the files that the step wrote. The deadline of the copy
+/// on the disk is the one of its load. The start after it serves the new copy: ahead of its row
+/// for a crash before the row, which the start writes before it serves, and at its row for the
+/// crash after it. The next try of the same copy is then a check that worked. The control: the row
+/// on the disk stays at the copy before for a crash before the row, and is at the new copy for the
+/// crash after it. Break: the row written before the rename, or a start that serves a copy ahead of
+/// its row with no row.
 #[test]
 fn a_crash_after_each_step_leaves_a_copy_that_the_next_try_loads() {
     for step in [Step::Source, Step::Check, Step::Row] {
@@ -59,16 +61,12 @@ fn a_crash_after_each_step_leaves_a_copy_that_the_next_try_loads() {
         );
 
         let (manager, live) = start(&dir, NOW + 400);
-        assert_eq!(
-            stop_in(&live, "copy-test"),
-            Some(Some(String::from(zone::Zone::UNLOADED))),
-            "{step:?}"
-        );
-        let loaded = load(&manager, copy_of(6, ""), NOW + 500).unwrap();
-        assert!(matches!(loaded, CopyLoaded::Served { .. }), "{step:?}");
         assert_eq!(standing(&manager, &live).0, Some((6, None)), "{step:?}");
         let row = held_row(&manager).unwrap();
         assert_eq!((row.first.value(), row.serial.value()), (5, 6), "{step:?}");
+        let loaded = load(&manager, copy_of(6, ""), NOW + 500).unwrap();
+        assert!(matches!(loaded, CopyLoaded::Current { .. }), "{step:?}");
+        assert_eq!(held_row(&manager).as_ref(), Some(&row), "{step:?}");
     }
 }
 

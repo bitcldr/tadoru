@@ -2142,10 +2142,13 @@ impl crate::command::Locked<'_> {
         // The zones held stopped are in it with their replays, as the next start reads them, so a
         // set that it would refuse is refused here. A rollback and a restore list the zones that
         // they put back, so each of those is checked at its files.
+        // And each copy of a secondary that the revision keeps (`command/copies/kept.rs`).
+        out.copies = self.kept_copies(&unserved);
         let set = unserved
             .zones
             .with_stopped(&journal_stops)
-            .with_zones(zones)
+            .with_shared_zones(out.copies.zones())
+            .and_then(|set| set.with_zones(zones))
             .and_then(zone::UncheckedZones::check)
             .map_err(|error| {
                 refused(format!(
@@ -2177,6 +2180,7 @@ impl crate::command::Locked<'_> {
     /// ([`ConfigManager::settle_replayed`]).
     /// Each zone that the check stopped stays stopped, and a head `At` of it becomes `Unsettled`.
     pub(in crate::command) fn settle_generation(&self, replay: &GenerationReplay) {
+        self.keep_renewed(&replay.copies);
         for (id, head) in &replay.heads {
             if !matches!(self.head(id), Some(Head::Unsettled { .. })) {
                 self.set_head(id, *head);
@@ -2611,12 +2615,6 @@ impl ZonesHandle<'_> {
                 None => replayed.stopped.push((id, reason.to_string())),
             }
         }
-        // A spent history that the store marks gives the line of the bound. Its stop holds the
-        // apex, so it stays out of the stops that this process keeps by zone id, and every publish
-        // works it out again.
-        self.manager.log_spent_at_start(&snapshot.zones);
-        // A history with little room left gives its warning once at each start.
-        self.manager.log_arc_at_start(&snapshot.zones);
         let spent = self.manager.witness_spent_of(&snapshot.zones);
         // The zones as the replay leaves them, before the stops take their records: the seed of
         // a first start reads their serials and their digests.
@@ -2687,7 +2685,21 @@ impl ZonesHandle<'_> {
             .seed_witness(&replayed_zones, &replayed.stopped)?;
         // The rows of the zones that the gate judged ahead, before the publish, and its waits.
         self.manager.commit_start_gate(&gate)?;
-        if waited || gate.changes_the_publish() || replayed.needs_publish(live, revision) {
+        // The copy of each secondary, judged once the seed is written (`command/copies/start.rs`).
+        let copies = applying
+            .locked()
+            .copies_at_start(&mut snapshot, self.manager.wall_now())?;
+        // A spent history that the store marks gives the line of the bound. Its stop holds the
+        // apex, so it stays out of the stops that this process keeps by zone id, and every publish
+        // works it out again. A history with little room left gives its warning once at each
+        // start. Both read the set with the copies in it.
+        self.manager.log_spent_at_start(&snapshot.zones);
+        self.manager.log_arc_at_start(&snapshot.zones);
+        if waited
+            || !copies.is_empty()
+            || gate.changes_the_publish()
+            || replayed.needs_publish(live, revision)
+        {
             // Every list of differences starts empty at a start (`command/witness/lists.rs`).
             let mut emptied = witness::lists::EmptiedLists::default();
             if let Some(listed) = applying
@@ -2700,6 +2712,7 @@ impl ZonesHandle<'_> {
             publish(snapshot)?;
             emptied.log(applying.locked());
         }
+        applying.locked().keep_start_copies(copies);
         applying.locked().settle_replayed(&replayed);
         // The rows of changes of records that the recovery of the start left for the replay,
         // against what this call published, with every head of a zone that owes held already.
@@ -4075,6 +4088,8 @@ pub(in crate::command) struct GenerationReplay {
     /// Each zone that the reading read under an id that this process had not read, with the
     /// doubt of its freeze state where it found one.
     pub(in crate::command) fresh: Vec<(ZoneId, Option<witness::FreezeDoubt>)>,
+    /// The copies of the secondaries that the generation keeps.
+    copies: crate::command::copies::kept::KeptCopies,
 }
 
 impl GenerationReplay {
