@@ -21,7 +21,7 @@
 //! canonical order takes the salt 1, then 2, until its label differs from the label of every
 //! member before it. The salt never touches the epoch, so an epoch of 65,535 builds too.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use dns_proto::{Class, Name, RData, Record, Serial, Soa, Ttl, TxtData};
 
@@ -79,6 +79,34 @@ pub struct Listing {
     epoch: Epoch,
     groups: Vec<GroupValue>,
     coo: Option<Name<'static>>,
+}
+
+/// A member to which a build of a catalog zone gave a salt above 0: its label at each lesser salt
+/// met the label of a member before it in canonical order. The operator learns of it, because a new
+/// member that comes before it can move its label, and each consumer then resets it (RFC 9432
+/// section 5.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Salted {
+    zone: Name<'static>,
+    salt: u8,
+    meets: Name<'static>,
+}
+
+impl Salted {
+    /// The member, in lower case.
+    pub fn zone(&self) -> &Name<'static> {
+        &self.zone
+    }
+
+    /// The salt that gave it a label of its own.
+    pub fn salt(&self) -> u8 {
+        self.salt
+    }
+
+    /// The member before it whose label meets its label at the salt 0, in lower case.
+    pub fn meets(&self) -> &Name<'static> {
+        &self.meets
+    }
 }
 
 /// Why [`build`] makes no catalog zone of the members that it takes. The checks of a revision
@@ -242,10 +270,21 @@ pub fn build(
     serial: Serial,
     timers: Timers,
 ) -> Result<Zone, BuildError> {
+    build_salted(id, apex, members, serial, timers).map(|(zone, _)| zone)
+}
+
+/// [`build`], with each member that took a salt above 0, in the canonical order of the names.
+pub fn build_salted(
+    id: ZoneId,
+    apex: Name<'static>,
+    members: &[Listing],
+    serial: Serial,
+    timers: Timers,
+) -> Result<(Zone, Vec<Salted>), BuildError> {
     build_by(id, apex, members, serial, timers, label_of)
 }
 
-/// [`build`] with the labels of `label`, so a test can make two labels meet.
+/// [`build_salted`] with the labels of `label`, so a test can make two labels meet.
 fn build_by(
     id: ZoneId,
     apex: Name<'static>,
@@ -253,7 +292,7 @@ fn build_by(
     serial: Serial,
     timers: Timers,
     label: impl Fn(&Name<'_>, Epoch, u8) -> Label,
-) -> Result<Zone, BuildError> {
+) -> Result<(Zone, Vec<Salted>), BuildError> {
     let apex = lowered(&apex);
     if apex.wire_len() + DEEPEST > MAX_NAME {
         return Err(BuildError::Apex { apex });
@@ -294,7 +333,9 @@ fn build_by(
     ];
     let version = owner(&[VERSION], &apex)?;
     records.extend(text(b"2").map(|data| record(version, data)));
-    let mut taken: HashSet<Label> = HashSet::with_capacity(sorted.len());
+    // Each label taken, with the member that took it.
+    let mut taken: HashMap<Label, Name<'static>> = HashMap::with_capacity(sorted.len());
+    let mut salted = Vec::new();
     for member in sorted {
         let zone = lowered(&member.zone);
         if zone.is_subdomain_of(&apex) {
@@ -318,12 +359,21 @@ fn build_by(
                 count: values.len(),
             });
         }
-        let Some(node) = (0..=u8::MAX)
-            .map(|salt| label(&zone, member.epoch, salt))
-            .find(|node| !taken.contains(node))
+        let Some((salt, node)) = (0..=u8::MAX)
+            .map(|salt| (salt, label(&zone, member.epoch, salt)))
+            .find(|(_, node)| !taken.contains_key(node))
         else {
             return Err(BuildError::Labels { apex, zone });
         };
+        if salt > 0
+            && let Some(meets) = taken.get(&label(&zone, member.epoch, 0))
+        {
+            salted.push(Salted {
+                zone: zone.clone(),
+                salt,
+                meets: meets.clone(),
+            });
+        }
         if let Some(coo) = coo {
             let at = owner(&[COO, node.as_bytes(), ZONES], &apex)?;
             records.push(record(at, RData::Ptr(coo)));
@@ -338,12 +388,12 @@ fn build_by(
         );
         records.push(record(
             owner(&[node.as_bytes(), ZONES], &apex)?,
-            RData::Ptr(zone),
+            RData::Ptr(zone.clone()),
         ));
-        taken.insert(node);
+        taken.insert(node, zone);
     }
     records.sort_by(canonical_order);
-    Ok(Zone::compile(id, apex, records, Vec::new())?)
+    Ok((Zone::compile(id, apex, records, Vec::new())?, salted))
 }
 
 /// A record of a catalog zone: class IN, lifetime 0.

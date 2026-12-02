@@ -37,6 +37,10 @@ use crate::raw;
 
 pub(crate) use zone_store::zones::DIR;
 
+mod catalog_member;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod catalog_member_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod catalog_tests;
@@ -49,6 +53,7 @@ mod zonemd;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod zonemd_tests;
 
+pub use catalog_member::{CatalogMember, SaltedMember};
 pub use catalog_zone::{Catalogs, MAX_APEX, QUERY_FROM, Rows, no_row, serial_without_row};
 pub use zonemd::ZonemdPolicy;
 pub(crate) use zonemd::policy_of as zonemd_of;
@@ -92,6 +97,7 @@ pub struct ZoneMeta {
     apex: Name<'static>,
     kind: ZoneKind,
     enabled: bool,
+    member: Option<CatalogMember>,
 }
 
 impl ZoneMeta {
@@ -107,6 +113,11 @@ impl ZoneMeta {
     /// `false` for a zone that is checked and not served.
     pub fn enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// The member keys of the zone, where it names a catalog zone of this server.
+    pub fn member(&self) -> Option<&CatalogMember> {
+        self.member.as_ref()
     }
 
     /// Whether the zone keeps its records in `records.zone`: a primary and a static stub do, and a
@@ -492,14 +503,34 @@ pub(crate) fn check(root: &Path, zones: zone::UncheckedZones) -> Result<Zones, C
 /// such a rule where a journal mends it.
 ///
 /// A catalog zone is built here, at the level of the set, with the timers and the serial that
-/// `catalogs` gives, as no file of it holds its records.
+/// `catalogs` gives, as no file of it holds its records. Its members are the zones of the set that
+/// name it, so it is built after every other zone is read, and the checks across the zones of the
+/// member keys run first ([`catalog_member::members_of`]). The budget counts it then, and the set
+/// keeps the order of the ids. [`assemble_salted`] gives also each member that a build gives a
+/// salt.
 pub fn assemble_unchecked(
     root: &Path,
     parts: BTreeMap<ZoneId, Parts<'_>>,
     served: Served,
     catalogs: &Catalogs<'_>,
 ) -> Result<zone::UncheckedZones, ConfigError> {
-    let mut zones = Vec::with_capacity(parts.len());
+    assemble_salted(root, parts, served, catalogs).map(|(zones, _)| zones)
+}
+
+/// [`assemble_unchecked`], with each member of a catalog zone that its build gave a salt, in the
+/// order of the ids of the catalog zones. Nothing is logged here: the save of a change logs them
+/// once its generation is active ([`SaltedMember::log`]).
+pub fn assemble_salted(
+    root: &Path,
+    parts: BTreeMap<ZoneId, Parts<'_>>,
+    served: Served,
+    catalogs: &Catalogs<'_>,
+) -> Result<(zone::UncheckedZones, Vec<SaltedMember>), ConfigError> {
+    let ids: std::collections::BTreeSet<ZoneId> = parts.keys().cloned().collect();
+    // Each zone in the order of the ids, and a catalog zone as `None` until it is built.
+    let mut slots: Vec<Option<Zone>> = Vec::with_capacity(parts.len());
+    let mut unbuilt = Vec::new();
+    let mut named = Vec::new();
     let mut budget = zone::Budget::default();
     for (id, parts) in parts {
         // A stub zone holds no records here, and [`stubs_in`] reads it, once, so its warnings are
@@ -507,17 +538,56 @@ pub fn assemble_unchecked(
         if is_a_stub(root, &id, &parts)? {
             continue;
         }
-        let zone = match read_entry(root, &id, &parts, false, Logging::Warn, Key::Written)? {
-            Entry::Zone(read) => read.0,
-            Entry::Catalog(unbuilt) => {
-                unbuilt.build(catalogs, &root.join(DIR).join(id.as_str()).join(META))?
+        match read_entry(root, &id, &parts, false, Logging::Warn, Key::Written)? {
+            Entry::Zone(read, member) => {
+                let zone = read.0;
+                budget.add(&zone).map_err(|error| refused(root, &error))?;
+                if let Some(member) = member {
+                    let apex = zone.apex().clone();
+                    named.push(catalog_member::Named { id, apex, member });
+                }
+                slots.push(Some(zone));
             }
-            Entry::Stub(..) => continue,
-        };
-        budget.add(&zone).map_err(|error| refused(root, &error))?;
-        zones.push(zone);
+            Entry::Catalog(catalog) => {
+                unbuilt.push((slots.len(), catalog));
+                slots.push(None);
+            }
+            Entry::Stub(..) => {}
+        }
     }
-    Zones::unchecked(zones, served).map_err(|error| refused(root, &error))
+    // The rules of the names of the set first, so two zones at one name, or too many zones, are
+    // refused in the words of the set and not in those of a build that the same mistake breaks.
+    let mut held: Vec<(&ZoneId, &Name<'static>)> = slots
+        .iter()
+        .flatten()
+        .map(|zone| (zone.id(), zone.apex()))
+        .collect();
+    for (at, catalog) in &unbuilt {
+        held.insert((*at).min(held.len()), (&catalog.id, &catalog.apex));
+    }
+    catalog_member::names_hold(&held).map_err(|error| refused(root, &error))?;
+    let names = unbuilt
+        .iter()
+        .map(|(_, catalog)| (catalog.id.clone(), catalog.apex.clone()))
+        .collect();
+    let members = catalog_member::members_of(root, &ids, &names, named)?;
+    let mut salts = Vec::new();
+    for (at, catalog) in unbuilt {
+        let id = catalog.id.clone();
+        let (zone, salted) = catalog.build(catalogs, members.of(&id), root)?;
+        salts.extend(
+            salted
+                .into_iter()
+                .map(|member| SaltedMember::new(id.clone(), member)),
+        );
+        budget.add(&zone).map_err(|error| refused(root, &error))?;
+        if let Some(slot) = slots.get_mut(at) {
+            *slot = Some(zone);
+        }
+    }
+    let zones = Zones::unchecked(slots.into_iter().flatten().collect(), served)
+        .map_err(|error| refused(root, &error))?;
+    Ok((zones, salts))
 }
 
 /// One zone of a file set, compiled alone, or `None` where the set holds no file of it.
@@ -538,9 +608,10 @@ pub fn zone_of(
     one(root, id, &parts).map(Some)
 }
 
-/// The catalog zone `id` of a file set, built as the set builds it with `catalogs`, or `None`
-/// where the set holds no catalog zone at `id`. For the held zones of an update, which reads a
-/// catalog as the next start builds it. `root` is only what a refusal names.
+/// The catalog zone `id` of a file set, built with `catalogs` and with no member, or `None` where
+/// the set holds no catalog zone at `id`. For the held zones of an update, whose set holds the
+/// files of that zone alone, so it reads none of the zones that name it. `root` is only what a
+/// refusal names.
 pub(crate) fn catalog_in_set(
     root: &Path,
     files: &crate::generation::FileSet,
@@ -553,9 +624,9 @@ pub(crate) fn catalog_in_set(
     }
     match read_entry(root, id, &parts, false, Logging::Quiet, Key::Written)? {
         Entry::Catalog(unbuilt) => unbuilt
-            .build(catalogs, &root.join(DIR).join(id.as_str()).join(META))
-            .map(Some),
-        Entry::Zone(_) | Entry::Stub(..) => Ok(None),
+            .build(catalogs, &[], root)
+            .map(|(zone, _)| Some(zone)),
+        Entry::Zone(..) | Entry::Stub(..) => Ok(None),
     }
 }
 
@@ -809,7 +880,7 @@ fn one_read(
 ) -> Result<(Zone, Option<zone::Document>), ConfigError> {
     let meta = root.join(DIR).join(id.as_str()).join(META);
     match read_entry(root, id, parts, document, logging, key)? {
-        Entry::Zone(read) => Ok(*read),
+        Entry::Zone(read, _) => Ok(*read),
         Entry::Stub(..) => Err(stub_refusal(&meta)),
         Entry::Catalog(_) => Err(catalog_refusal(&meta)),
     }
@@ -818,7 +889,7 @@ fn one_read(
 /// One entry of the zones directory, read and checked: a zone with its records, a stub zone with
 /// the rule of its route, or a catalog zone whose records the set builds.
 enum Entry {
-    Zone(Box<(Zone, Option<zone::Document>)>),
+    Zone(Box<(Zone, Option<zone::Document>)>, Option<CatalogMember>),
     Stub(zone::StubZone, tadoru_core::StubRule),
     Catalog(Box<catalog_zone::Unbuilt>),
 }
@@ -1003,7 +1074,7 @@ fn read_entry(
             .with_policy(policy)
             .with_enabled(checked.enabled())
             .with_overrides(overrides);
-        return Ok(Entry::Zone(Box::new((zone, None))));
+        return Ok(Entry::Zone(Box::new((zone, None)), None));
     }
     let Some(records) = records else {
         return Err(ConfigError::invalid(
@@ -1053,7 +1124,10 @@ fn read_entry(
     for warning in zone.warnings().iter().filter(|_| logging == Logging::Warn) {
         tracing::warn!(path = %records_path.display(), "{warning}");
     }
-    Ok(Entry::Zone(Box::new((zone, document))))
+    Ok(Entry::Zone(
+        Box::new((zone, document)),
+        checked.member().cloned(),
+    ))
 }
 
 /// The stub zones of a set, each with the rule of its route, read from the files that [`collect`]
@@ -1467,10 +1541,12 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigErr
             ));
         }
     };
+    let member = catalog_member::member_of(raw, meta, &kind)?;
     Ok(ZoneMeta {
         apex,
         kind,
         enabled: raw.enabled.unwrap_or(true),
+        member,
     })
 }
 
@@ -2343,16 +2419,14 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
         refuse_unserved_kind(root, SECONDARY, &[&id])?;
     }
     let read = match entry {
-        Entry::Zone(read) => read,
+        Entry::Zone(read, _) => read,
         // A stub zone, read and checked with its servers. It holds no records to check.
         Entry::Stub(..) => return Ok(()),
-        // A catalog zone, built as the set would build it, with the `[zones]` that a
-        // `server.toml` with no such table gives, as this call reads no `server.toml`.
+        // A catalog zone, built with the `[zones]` that a `server.toml` with no such table
+        // gives, as this call reads no `server.toml`, and with no member, as it reads no other
+        // zone.
         Entry::Catalog(unbuilt) => {
-            unbuilt.build(
-                &Catalogs::default(),
-                &root.join(DIR).join(id.as_str()).join(META),
-            )?;
+            unbuilt.build(&Catalogs::default(), &[], root)?;
             return refuse_unserved_kind(root, CATALOG, &[&id]);
         }
     };

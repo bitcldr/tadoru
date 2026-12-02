@@ -243,7 +243,7 @@ fn built_by(
     members: &[Listing],
     hash: impl Fn(&Name<'_>, Epoch, u8) -> Label,
 ) -> Result<Zone, BuildError> {
-    build_by(id(), apex(), members, Serial::new(1), TIMERS, hash)
+    build_by(id(), apex(), members, Serial::new(1), TIMERS, hash).map(|(zone, _)| zone)
 }
 
 /// Three labels that meet: the member first in canonical order keeps the salt 0, the second takes
@@ -333,6 +333,54 @@ fn two_names_whose_hashes_meet_take_the_salts_0_and_1() {
         [
             (String::from("m1335177.example."), String::from("7wqw5ncx")),
             (String::from("m161296.example."), String::from("h4jwjb7p")),
+        ]
+    );
+}
+
+/// The build names each member that took a salt above 0: `m161296.example`, with the salt 1, and
+/// `m1335177.example` as the member whose label it meets, in lower case whatever the case of the
+/// input. At the epoch 1, where the two labels differ, it names none. Of three labels that meet at
+/// each salt, the second takes the salt 1 and the third the salt 2, and each meets the first at the
+/// salt 0. The build of `build` gives the same zone.
+/// Break: name a member of the salt 0, name the later member as the one met, or drop the list.
+#[test]
+fn the_build_names_each_member_with_a_salt() {
+    let at = |text: &str, epoch: u16| Listing::new(name(text), Epoch::new(epoch));
+    let salted_of = |members: &[Listing]| {
+        let (zone, salted) = build_salted(id(), apex(), members, Serial::new(1), TIMERS).unwrap();
+        assert_eq!(
+            lines(&zone),
+            lines(&build(id(), apex(), members, Serial::new(1), TIMERS).unwrap())
+        );
+        salted
+            .iter()
+            .map(|one| (one.zone().to_string(), one.salt(), one.meets().to_string()))
+            .collect::<Vec<_>>()
+    };
+    let met = [(
+        String::from("m161296.example."),
+        1,
+        String::from("m1335177.example."),
+    )];
+    assert_eq!(
+        salted_of(&[at("M161296.example", 0), at("m1335177.EXAMPLE", 0)]),
+        met
+    );
+    assert_eq!(
+        salted_of(&[at("m1335177.example", 1), at("m161296.example", 1)]),
+        []
+    );
+    let three = [at("c.example", 0), at("b.example", 0), at("z.a.example", 0)];
+    let (_, salted) = build_by(id(), apex(), &three, Serial::new(1), TIMERS, meeting).unwrap();
+    let named: Vec<(String, u8, String)> = salted
+        .iter()
+        .map(|one| (one.zone().to_string(), one.salt(), one.meets().to_string()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (String::from("b.example."), 1, String::from("z.a.example.")),
+            (String::from("c.example."), 2, String::from("z.a.example.")),
         ]
     );
 }

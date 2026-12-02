@@ -298,6 +298,7 @@ impl crate::command::Locked<'_> {
         // through a `[[forward]]` at a cut that an update already removed.
         // The rules of a set run here alone, on the set that this generation serves: a rule that
         // the files break and a journal mends refuses nothing.
+        let salted = std::mem::take(&mut checked.salted);
         let (mut snapshot, replay) =
             self.replay_for_generation(checked, &marks, &|zone| !unchanged(zone), run)?;
         // The verdict of the clock gate, for a turn on that judges a time against `now`, as the
@@ -373,6 +374,7 @@ impl crate::command::Locked<'_> {
             unmoved,
             expiring,
             gate,
+            salted,
         })
     }
 }

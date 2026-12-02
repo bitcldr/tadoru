@@ -42,7 +42,7 @@ use crate::{Zone, canonical_data};
 
 mod build;
 
-pub use build::{BuildError, Epoch, Listing, Timers, build, label_of};
+pub use build::{BuildError, Epoch, Listing, Salted, Timers, build, build_salted, label_of};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

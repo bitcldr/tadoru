@@ -1319,6 +1319,20 @@ pub struct Zone {
     /// What a copy of this secondary needs of its ZONEMD record (RFC 8976) to load, in place of
     /// `zonemd` of `[zones]`: `off`, `verify` or `require`. On a secondary alone.
     pub zonemd: Option<String>,
+    /// The id of the catalog zone of this server that lists this zone, a zone of kind `catalog`.
+    /// On a primary alone. This build builds the catalog zone and does not serve one yet.
+    pub catalog: Option<String>,
+    /// The values of `group` of this zone in its catalog zones: 0 to 8 values, each 1 to 255
+    /// characters of printable ASCII, and each once. Needs `catalog`.
+    pub catalog_groups: Option<Vec<String>>,
+    /// The id of a second catalog zone of this server that lists this zone too, with a `coo` to
+    /// the catalog zone of `catalog`: the catalog zone that the zone leaves. Needs `catalog`, and
+    /// names another catalog zone.
+    pub catalog_leaving: Option<String>,
+    /// A number that the label of this zone in its catalog zones takes, 0 to 65535 and 0 by
+    /// default. A new number gives the zone a new label, so each consumer removes the zone with
+    /// its state and makes it again. Needs `catalog`.
+    pub catalog_epoch: Option<u32>,
     /// Who can transfer this zone, as `[[transfer.allow]]` rules, in place of those of `[zones]`
     /// whole. A `[transfer]` table with no rule, or `allow = []`, closes the zone. On a primary, a
     /// secondary or a catalog zone.
@@ -1669,6 +1683,10 @@ mod tests {
             min_retry: Some(60),
             max_retry: Some(3600),
             zonemd: Some(String::from("verify")),
+            catalog: Some(String::from("catalog")),
+            catalog_groups: Some(vec![String::from("operator-x-foo")]),
+            catalog_leaving: Some(String::from("old-catalog")),
+            catalog_epoch: Some(0),
             transfer: Some(ZoneTransfer { allow: None }),
         };
         let rule = UpdateAllow {
@@ -1802,6 +1820,12 @@ mod tests {
             (
                 String::from("rebind_protection"),
                 value(toml::Value::Boolean(stub_settings.rebind_protection())),
+            ),
+            (
+                String::from("catalog_epoch"),
+                value(toml::Value::Integer(i64::from(
+                    zone::catalog::Epoch::default().value(),
+                ))),
             ),
         ]
     }

@@ -597,7 +597,9 @@ mod warnings {
         );
         assert_eq!(forty.matches("notifies [2001:db8::53]:53").count(), 24);
         assert!(
-            forty.contains("16 more warnings about zone transfers and NOTIFY are not logged"),
+            forty.contains(
+                "16 more warnings about zone transfers, catalog zones and NOTIFY are not logged"
+            ),
             "{forty}"
         );
         let thirty_two = logged(32);

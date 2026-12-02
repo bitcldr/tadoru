@@ -2939,6 +2939,10 @@ kind = "primary"
 | `min_retry`         | From `[zones]` | 10 to 2147483647 seconds                    | The least wait after a failed check            |
 | `max_retry`         | From `[zones]` | `min_retry` to 2147483647 seconds           | The most wait after a failed check             |
 | `zonemd`            | From `[zones]` | `off`, `verify` or `require`                | What a copy needs of its ZONEMD record         |
+| `catalog`           |                | The id of a zone of kind `catalog`          | The catalog zone that lists this zone          |
+| `catalog_groups`    |                | 0 to 8 values, each 1 to 255 characters     | The values of `group` of this zone             |
+| `catalog_leaving`   |                | The id of another zone of kind `catalog`    | The catalog zone that this zone leaves         |
+| `catalog_epoch`     | `0`            | 0 to 65535                                  | A number that the label of this zone takes     |
 
 `default_ttl`, `ns_ttl`, `serial` and `query_from` are the keys of the same names in the `[zones]`
 table of `server.toml`, for this zone alone. The value here wins over the table
@@ -2984,6 +2988,71 @@ keeps them in `STATE_ROOT/zones/<zone-id>/stub.zone`. A primary is asked with th
 of the walk: `upstream_timeout_ms` of `server.toml`, and `outbound_addresses` and `exclude_ports`
 of `node.toml`. A name server on this machine, such as `127.0.0.1:5353`, can be a primary. A stub
 and a `[[forward]]` for one name are refused, and so is a stub at the name of a primary zone.
+
+A zone with `enabled = false` stays in the configuration with its journal. Its own records are
+read and checked. The checks between zones, and against `server.toml`, wait until it is turned on,
+except the checks of the catalog keys, so turning it on can be refused. It answers no name, and it takes no update. A name of it goes to the next
+zone or route that holds the name. That is a zone of yours above it, a `[[forward]]`, a zone that this
+server holds itself, such as `home.arpa`, or the upstream. `tadoru health` names the zone as
+turned off. Set `enabled = true`, or delete the line, to serve the zone again.
+
+The directory name is the zone's identity, and `name` is what the zone answers for. They are
+not the same string. `home-arpa` holds `home.arpa` above, and the directory is what a rollback
+and the audit trail follow. So you can change what a zone answers for and keep its history.
+
+A directory name uses lower case letters, digits and `-`, and 40 bytes at most. Pick one that
+reads like the name: `home-arpa` for `home.arpa`.
+
+Both files of a primary are checked together, and a primary with one of the two is refused. The records cannot
+be read without the name, because every owner in the file is read against it. So adding a zone
+is one change that carries both files. `tadoru config validate zones/home-arpa` takes the
+directory rather than either file.
+
+Every zone change this server has not applied yet is judged together, as one change. A rename is
+one zone that leaves and one that arrives, and one change carries both, so the zone survives it.
+The cost is that one zone which does not read refuses every zone change beside it, including one
+you save later. Fix that zone, or move it out of `zones/`, and the rest applies. A zone you
+deleted comes back on disk until the change goes through.
+
+A file under `zones/` that is neither `zone.toml` nor `records.zone` is refused, and so is a
+directory inside a zone. A note beside `server.toml` costs nobody an answer, and a stray file
+under `zones/` looks like a zone this server answers for. What your editor leaves behind is the
+exception: a name that starts with `.`, or ends with `~` or `.tmp`, is skipped here and
+everywhere else in the config root. A change cannot write a file under such a name:
+`tadoru config apply` and `tadoru config edit` refuse it, and so does the server.
+
+A new file name is ASCII. A volume that folds Unicode case or normalization, such as APFS or HFS+
+on a Mac, takes `ſ.md` (with a long s) for `s.md`. A volume that ignores case takes `Notes.md` for
+`notes.md`. Two such names in one revision land on one file there, on this machine or at a
+restore. That revision then fails its check.
+
+So a change that adds a name outside ASCII is
+refused, through the API, `tadoru config`, or a hand edit. So are two names that differ in case
+alone, of files or of the directories on the way to them, such as `Notes/a.md` beside
+`notes/b.md`, unless the running revision already holds both. A rename of an ASCII name that
+changes the case alone lands, by hand too.
+
+A name outside ASCII that the running revision already
+holds stays. You can edit it, delete it, and add files below such a directory, and a rollback puts
+one back. A first start holds no revision, so a name outside ASCII stops the start: rename the
+file to ASCII and start again. One pair is not caught: a new ASCII name beside a held name outside
+ASCII that a volume folds to it, such as `s.md` beside an older `ſ.md`. Rename the older one to
+ASCII.
+
+The limits are:
+
+- 200 zones.
+- 100,000 records in one zone.
+- 300,000 names in one zone.
+- 1,000,000 records in all zones together.
+- 3,000,000 names in all zones together.
+- A chain of 8 aliases.
+
+A revision past one of them is refused, and the message names the number.
+
+The name limit is the one to know about, because a zone names more than it lists. A record for
+`a.b.c.example` names `b.c.example` and `c.example` as well, so 30,000 names of ten labels reach
+the limit while the file looks small.
 
 ### A secondary zone
 
@@ -3085,73 +3154,59 @@ and as the mailbox. The refresh and the retry of the SOA are `refresh` and `retr
 refresh plus the retry, so a secondary keeps the catalog through a long outage of this server. The
 minimum is 0. The NS set is the one name `invalid.`, and the record `version` holds `"2"`. The
 serial is the last serial that the [serial witness](glossary.md#serial-witness) holds for the
-name of the catalog. Where it holds none, the serial is the seconds since 1970. This build lists no
-member zone in the catalog yet.
+name of the catalog. Where it holds none, the serial is the seconds since 1970.
 
-A zone with `enabled = false` stays in the configuration with its journal. Its own records are
-read and checked. The checks between zones, and against `server.toml`, wait until it is turned on,
-so turning it on can be refused. It answers no name, and it takes no update. A name of it goes to the next
-zone or route that holds the name. That is a zone of yours above it, a `[[forward]]`, a zone that this
-server holds itself, such as `home.arpa`, or the upstream. `tadoru health` names the zone as
-turned off. Set `enabled = true`, or delete the line, to serve the zone again.
+### A member of a catalog zone
 
-The directory name is the zone's identity, and `name` is what the zone answers for. They are
-not the same string. `home-arpa` holds `home.arpa` above, and the directory is what a rollback
-and the audit trail follow. So you can change what a zone answers for and keep its history.
+A primary joins a catalog zone of this server with `catalog`, the id of the catalog zone, in its
+own `zone.toml`:
 
-A directory name uses lower case letters, digits and `-`, and 40 bytes at most. Pick one that
-reads like the name: `home-arpa` for `home.arpa`.
+```toml
+# zones/example-com/zone.toml: a primary that the catalog lists
+name = "example.com"
+catalog = "catalog"
+catalog_groups = ["operator-x-foo"]
+```
 
-Both files of a primary are checked together, and a primary with one of the two is refused. The records cannot
-be read without the name, because every owner in the file is read against it. So adding a zone
-is one change that carries both files. `tadoru config validate zones/home-arpa` takes the
-directory rather than either file.
+The catalog zone lists the zone whether it is turned on or off. Turning a zone off does not delete
+it at each consumer, and taking it out of the catalog does. Each member has a label below `zones`
+of the catalog, 8 characters that come from its name and `catalog_epoch`. The label stays the same
+after a restart, a restore and a move to another catalog zone of this server. A new
+`catalog_epoch` gives the zone a new label. Each consumer then deletes the zone with its state and
+makes it again, as RFC 9432 says for a reset.
 
-Every zone change this server has not applied yet is judged together, as one change. A rename is
-one zone that leaves and one that arrives, and one change carries both, so the zone survives it.
-The cost is that one zone which does not read refuses every zone change beside it, including one
-you save later. Fix that zone, or move it out of `zones/`, and the rest applies. A zone you
-deleted comes back on disk until the change goes through.
+- `catalog_groups` gives the zone 0 to 8 values of the `group` property. Each value is 1 to 255
+  characters of printable ASCII, from the space to `~`, and you write each value once. A consumer
+  can take the settings of a member from its group.
+- `catalog_leaving` names a second catalog zone of this server that lists the zone too, with a
+  `coo` property to the catalog zone of `catalog`. A consumer of the second catalog moves the zone
+  to the first. It names another zone than `catalog`.
+- `catalog_groups`, `catalog_leaving` and `catalog_epoch` need `catalog`.
 
-A file under `zones/` that is neither `zone.toml` nor `records.zone` is refused, and so is a
-directory inside a zone. A note beside `server.toml` costs nobody an answer, and a stray file
-under `zones/` looks like a zone this server answers for. What your editor leaves behind is the
-exception: a name that starts with `.`, or ends with `~` or `.tmp`, is skipped here and
-everywhere else in the config root. A change cannot write a file under such a name:
-`tadoru config apply` and `tadoru config edit` refuse it, and so does the server.
+`catalog` and `catalog_leaving` each name a zone of kind `catalog` of the same configuration, or
+the change is refused, and the refusal names the key. A catalog zone that a zone names cannot be
+deleted while the zone names it. A zone at or below the name of a catalog zone that lists it is
+refused: a consumer cannot tell such a zone from a property of the catalog. A stub and a catalog
+zone refuse the four keys, because a consumer makes a secondary of each member, and those kinds
+hold no zone to transfer. This build refuses them on a secondary too. These checks run on a zone
+that is turned off as well.
 
-A new file name is ASCII. A volume that folds Unicode case or normalization, such as APFS or HFS+
-on a Mac, takes `ſ.md` (with a long s) for `s.md`. A volume that ignores case takes `Notes.md` for
-`notes.md`. Two such names in one revision land on one file there, on this machine or at a
-restore. That revision then fails its check.
+The revision warns, and does not refuse:
 
-So a change that adds a name outside ASCII is
-refused, through the API, `tadoru config`, or a hand edit. So are two names that differ in case
-alone, of files or of the directories on the way to them, such as `Notes/a.md` beside
-`notes/b.md`, unless the running revision already holds both. A rename of an ASCII name that
-changes the case alone lands, by hand too.
+- where the transfer rules of a member refuse an address that the transfer rules of its catalog
+  allow. That consumer reads the catalog and cannot transfer the member;
+- where a member holds an ANAME, which no transfer carries. Where the transfer rules of the
+  member allow an address, the warning of those rules says it instead;
+- where a catalog zone has no transfer rule, so no consumer can read it;
+- where a change made while the server runs gives a catalog zone a new name. Each consumer reads
+  the old name, and keeps its members until its copy of the old name expires. This build does not
+  warn of a new name that a hand edit gave while the server was stopped.
 
-A name outside ASCII that the running revision already
-holds stays. You can edit it, delete it, and add files below such a directory, and a rollback puts
-one back. A first start holds no revision, so a name outside ASCII stops the start: rename the
-file to ASCII and start again. One pair is not caught: a new ASCII name beside a held name outside
-ASCII that a volume folds to it, such as `s.md` beside an older `ſ.md`. Rename the older one to
-ASCII.
-
-The limits are:
-
-- 200 zones.
-- 100,000 records in one zone.
-- 300,000 names in one zone.
-- 1,000,000 records in all zones together.
-- 3,000,000 names in all zones together.
-- A chain of 8 aliases.
-
-A revision past one of them is refused, and the message names the number.
-
-The name limit is the one to know about, because a zone names more than it lists. A record for
-`a.b.c.example` names `b.c.example` and `c.example` as well, so 30,000 names of ten labels reach
-the limit while the file looks small.
+The label of two members can meet by chance, about twice in 100 million catalogs of 200 zones.
+The member whose name comes later then takes a salt, which gives it another label. When the change
+that makes it runs, the log names it at `warn` with `a catalog zone gave a member a salt`, the
+catalog, the name, the salt, and the member whose label it meets. A new member can then
+move that label, and each consumer resets the zone.
 
 ### Updates: `[[update.allow]]`
 

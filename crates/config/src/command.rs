@@ -2283,6 +2283,7 @@ impl crate::command::Locked<'_> {
             unmoved,
             expiring,
             gate,
+            salted,
         } = match judged {
             Ok(judged) => judged,
             Err(error) => {
@@ -2371,6 +2372,7 @@ impl crate::command::Locked<'_> {
         for zone in &expiring {
             zone.log();
         }
+        salted.iter().for_each(crate::zones::SaltedMember::log);
         Ok(Flipped {
             generation,
             snapshot,
@@ -3804,6 +3806,8 @@ struct Judged {
     expiring: Vec<record_expiry::Expiring>,
     /// What the serve gate of the generation judged.
     gate: witness::GenerationGate,
+    /// Each member that the build of a catalog zone gave a salt, logged once the generation is active.
+    salted: Vec<crate::zones::SaltedMember>,
 }
 
 /// Check that a file set is a configuration this server can run on, and return
@@ -3954,7 +3958,8 @@ fn validate(
         std::sync::Arc::new(crate::zones::catalog_ids(&zone_parts).into_iter().collect());
     let built = crate::zones::Catalogs::of(server.zone_defaults()).with_rows(rows);
     let root = &roots.config.path;
-    let zones = crate::zones::assemble_unchecked(root, zone_parts, server.local_zones(), &built)?;
+    let (zones, salted) =
+        crate::zones::assemble_salted(root, zone_parts, server.local_zones(), &built)?;
     // The stub zones against each other and against `server.toml` here, and against the zones
     // where the zones are checked, as they are served, with the journals replayed, as the
     // checks of a `[[forward]]` against them are. An update can add the cut that a stub needs, so
@@ -3977,6 +3982,7 @@ fn validate(
         stub_rules,
         secondaries,
         catalogs,
+        salted,
     };
 
     // The files against each other, last, because each one has to be a file before it can disagree

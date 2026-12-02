@@ -161,6 +161,9 @@ pub struct Unserved {
     pub secondaries: Arc<std::collections::HashSet<zone::ZoneId>>,
     /// The ids of the catalog zones of the revision, by the `kind` of each `zone.toml`.
     pub catalogs: Arc<std::collections::HashSet<zone::ZoneId>>,
+    /// Each member that the build of a catalog zone gave a salt. The save of a change logs them
+    /// once its generation is active, and the snapshot keeps none.
+    pub salted: Vec<crate::zones::SaltedMember>,
 }
 
 impl Unserved {
@@ -293,7 +296,8 @@ impl Live {
         let held = self.hold();
         // Under the lock, so two writers of one revision cannot both take it for new, and a writer
         // held behind another decides after that one has published.
-        let new = self.load().revision != revision;
+        let before = self.current.load_full();
+        let new = before.revision != revision;
         activate(&snapshot);
         let published = Arc::new(snapshot);
         self.current.store(Arc::clone(&published));
@@ -311,7 +315,7 @@ impl Live {
         // the records holds back no other writer. An update of
         // the zones alone, `publish_zones`, logs nothing again.
         if new {
-            crate::transfer::log_warnings(&published);
+            crate::transfer::log_revision_warnings(Some(&before), &published);
         }
     }
 

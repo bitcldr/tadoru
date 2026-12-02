@@ -16,6 +16,10 @@ use crate::raw;
 use crate::rules::{Limit, Rule};
 use crate::zone_defaults::ZoneDefaults;
 
+mod catalog;
+
+pub use catalog::{CatalogWarning, catalog_warnings};
+
 // The count of a rule is checked here before `client_ranges` reads the entries, so the bound that a
 // client list of the file carries must not be below the bound of a rule.
 const _: () = assert!(TransferRule::MAX_NETWORKS <= crate::node::MAX_ALLOW_RECURSION);
@@ -290,14 +294,29 @@ fn more_records(more: usize) -> String {
 /// The most warnings about transfers and NOTIFY that the log of one revision writes one by one.
 pub const LOGGED_WARNINGS: usize = 64;
 
-/// Log the warnings about the transfers of `snapshot`, and then those about its NOTIFY
-/// ([`crate::notify::warnings`]), at the level `warn`, each with its file. At most
-/// [`LOGGED_WARNINGS`] of the two together, then one line that counts the rest, so a large set
-/// cannot fill the log at each revision. [`crate::Live::publish_after`] calls it once for each new
-/// revision, after the revision runs.
+/// Log the warnings about the transfers of `snapshot`, then those about its catalog zones
+/// ([`catalog_warnings`]), and then those about its NOTIFY ([`crate::notify::warnings`]), at the
+/// level `warn`, each with its file. At most [`LOGGED_WARNINGS`] of the three together, then one
+/// line that counts the rest, so a large set cannot fill the log at each revision. No revision is in
+/// force before it, so no catalog zone has changed its name.
 pub fn log_warnings(snapshot: &crate::Snapshot) {
+    log_revision_warnings(None, snapshot);
+}
+
+/// [`log_warnings`] of `snapshot` after `before`, the revision in force before it, where there is
+/// one. [`crate::Live::publish_after`] calls it once for each new revision, after the revision
+/// runs.
+pub fn log_revision_warnings(before: Option<&crate::Snapshot>, snapshot: &crate::Snapshot) {
     let defaults = snapshot.server.zone_defaults();
-    let transfers = warnings(defaults, &snapshot.zones);
+    let mut transfers: Vec<(PathBuf, String)> = warnings(defaults, &snapshot.zones)
+        .into_iter()
+        .map(|(path, warning)| (path, warning.to_string()))
+        .collect();
+    transfers.extend(
+        catalog_warnings(snapshot, before)
+            .into_iter()
+            .map(|(path, warning)| (path, warning.to_string())),
+    );
     let notifies = crate::notify::warnings(defaults, &snapshot.node, &snapshot.zones);
     let rest = (transfers.len() + notifies.len()).saturating_sub(LOGGED_WARNINGS);
     for (path, warning) in transfers.iter().take(LOGGED_WARNINGS) {
@@ -310,8 +329,8 @@ pub fn log_warnings(snapshot: &crate::Snapshot) {
     if rest > 0 {
         tracing::warn!(
             path = crate::server::FILE,
-            "{rest} more warnings about zone transfers and NOTIFY are not logged one by one. Fix \
-             the ones above first"
+            "{rest} more warnings about zone transfers, catalog zones and NOTIFY are not logged \
+             one by one. Fix the ones above first"
         );
     }
 }

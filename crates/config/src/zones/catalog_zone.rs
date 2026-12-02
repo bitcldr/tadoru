@@ -5,13 +5,17 @@
 //! build needs two inputs from outside the file: the refresh and the retry of its SOA, which are
 //! `zones.refresh` and `zones.retry` of `server.toml`, and its serial, which is the serial of the
 //! row of its apex in the serial witness. So the zones of a set build each catalog zone at the
-//! level of the set ([`Catalogs`]), after its own file is read and checked ([`Unbuilt`]). It lists
-//! no member yet.
+//! level of the set ([`Catalogs`]), after its own file is read and checked ([`Unbuilt`]). Its
+//! members are the zones of the set that name it in their own `zone.toml`
+//! (`super::catalog_member`).
 
 use std::path::Path;
 
 use dns_proto::{IpNet, Name, Serial};
+use zone::catalog::Salted;
 use zone::{Zone, ZoneId};
+
+use super::catalog_member::Placed;
 
 use crate::error::ConfigError;
 
@@ -107,15 +111,29 @@ pub(crate) struct Unbuilt {
 }
 
 impl Unbuilt {
-    /// The zone of this catalog zone, with no member yet, at the serial and with the timers of
-    /// `catalogs`. `meta` is what a refusal names.
-    pub(crate) fn build(self, catalogs: &Catalogs<'_>, meta: &Path) -> Result<Zone, ConfigError> {
+    /// The zone of this catalog zone, which lists `members`, at the serial and with the timers of
+    /// `catalogs`, and each member that took a salt. A refusal names the `zone.toml` under `root`
+    /// of the member that it is about, or else of the catalog zone.
+    pub(crate) fn build(
+        self,
+        catalogs: &Catalogs<'_>,
+        members: &[Placed],
+        root: &Path,
+    ) -> Result<(Zone, Vec<Salted>), ConfigError> {
         let serial = catalogs.serial_of(&self.apex);
-        let zone = zone::catalog::build(self.id, self.apex, &[], serial, catalogs.timers)
-            .map_err(|error| ConfigError::invalid(meta, "name", error.to_string()))?;
-        Ok(zone
+        let listings = super::catalog_member::listings(members);
+        let (zone, salted) = zone::catalog::build_salted(
+            self.id.clone(),
+            self.apex,
+            &listings,
+            serial,
+            catalogs.timers,
+        )
+        .map_err(|error| super::catalog_member::refused_build(root, &self.id, members, &error))?;
+        let zone = zone
             .with_enabled(self.enabled)
-            .with_overrides(self.overrides))
+            .with_overrides(self.overrides);
+        Ok((zone, salted))
     }
 }
 

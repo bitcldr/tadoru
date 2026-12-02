@@ -88,9 +88,11 @@ fn lines(zone: &Zone) -> Vec<String> {
 /// For each drawn set, by the hash of the build and by the weak hash: the build reads back with a
 /// member for each listing, at the label of the salt rule, with its `coo` and its groups, each
 /// once and in lower case. A copy of the records in a drawn order reads the same. The set reversed
-/// and in another case gives the same records. The weak hash reaches the salts 1 and 2.
-/// Break: drop the salt rule, a `coo`, a group or the dedup, sort the members as text, or write a
-/// name as given.
+/// and in another case gives the same records. The weak hash reaches the salts 1 and 2. The build
+/// names each member with a salt above 0, its salt, and the member before it that its label at the
+/// salt 0 meets, and no other.
+/// Break: drop the salt rule, a `coo`, a group or the dedup, sort the members as text, write a
+/// name as given, or name a member of the salt 0 as salted.
 #[test]
 fn a_build_reads_back_with_the_same_members_labels_groups_and_coo() {
     let apex = Name::from_text("catalog.invalid").unwrap();
@@ -109,7 +111,7 @@ fn a_build_reads_back_with_the_same_members_labels_groups_and_coo() {
             };
             let serial = Serial::new(u32::try_from(seed).unwrap());
             let timers = Timers::new(60, 60);
-            let zone = build_by(id.clone(), apex.clone(), &members, serial, timers, hash)
+            let (zone, salted) = build_by(id.clone(), apex.clone(), &members, serial, timers, hash)
                 .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
             let read = Catalog::read(&zone).unwrap_or_else(|why| panic!("seed {seed}: {why}"));
             assert_eq!(read.serial(), serial);
@@ -120,6 +122,8 @@ fn a_build_reads_back_with_the_same_members_labels_groups_and_coo() {
             let mut ordered: Vec<&Listing> = members.iter().collect();
             ordered.sort_by(|one, other| one.zone().canonical_cmp(other.zone()));
             let mut before: BTreeSet<Label> = BTreeSet::new();
+            let mut owners: Vec<(Label, String)> = Vec::new();
+            let mut expected = Vec::new();
             for listing in ordered {
                 let member = read
                     .members()
@@ -139,7 +143,13 @@ fn a_build_reads_back_with_the_same_members_labels_groups_and_coo() {
                 } else {
                     assert_eq!(salt, 0, "seed {seed}: two labels of the hash meet");
                 }
+                if salt > 0 {
+                    let first = hash(listing.zone(), listing.epoch(), 0);
+                    let (_, meets) = owners.iter().find(|(label, _)| *label == first).unwrap();
+                    expected.push((member.zone().to_string(), salt, meets.clone()));
+                }
                 before.insert(member.label().clone());
+                owners.push((member.label().clone(), member.zone().to_string()));
 
                 assert_eq!(member.coo(), listing.coo(), "seed {seed}");
                 let lower = |name: &Name<'_>| name.to_string() == name.to_string().to_lowercase();
@@ -155,6 +165,12 @@ fn a_build_reads_back_with_the_same_members_labels_groups_and_coo() {
                     "seed {seed}"
                 );
             }
+
+            let named: Vec<(String, u8, String)> = salted
+                .iter()
+                .map(|one| (one.zone().to_string(), one.salt(), one.meets().to_string()))
+                .collect();
+            assert_eq!(named, expected, "seed {seed}");
 
             let mut shuffled: Vec<Record<'static>> = zone.holds().cloned().collect();
             for at in (1..shuffled.len()).rev() {
@@ -177,7 +193,8 @@ fn a_build_reads_back_with_the_same_members_labels_groups_and_coo() {
                         .with_coo(listing.coo().cloned())
                 })
                 .collect();
-            let again = build_by(id.clone(), apex.clone(), &turned, serial, timers, hash).unwrap();
+            let (again, _) =
+                build_by(id.clone(), apex.clone(), &turned, serial, timers, hash).unwrap();
             assert_eq!(lines(&again), lines(&zone), "seed {seed}");
         }
     }
