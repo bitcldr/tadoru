@@ -204,6 +204,13 @@ pub struct Node {
     /// prefix that holds a client decides. The default is loopback and the private ranges. An
     /// empty list resolves for nobody, which is a server that answers its own zones alone.
     pub allow_recursion: Option<Vec<String>>,
+    /// Whether a client at an address that is not global, such as `10.0.0.5`, gets recursion over
+    /// plain UDP at an address of `listen` that is global. `false` by default: a machine of the
+    /// internet can forge such a source over UDP, so the server answers it as a client outside
+    /// `allow_recursion`. Turn it on where your own clients ask a global address of this node from
+    /// such a source, as a VPN client can. TCP and the encrypted transports do not read it. A
+    /// revision applies it.
+    pub recursion_private_on_global: Option<bool>,
     /// Which clients this server resolves for when a query arrives encrypted, over TLS. It
     /// replaces `allow_recursion` for those queries alone. The same entries, deny entries too,
     /// and the same default: loopback and the private ranges. A phone outside the house needs

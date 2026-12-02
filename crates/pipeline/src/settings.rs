@@ -1,17 +1,20 @@
 //! The settings a generation gives the query path, and their defaults.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use dns_proto::{Edns, Ttl};
 use tadoru_core::Transport;
+use tadoru_core::address::is_global;
 
+use crate::context::QueryContext;
 use crate::forward::Forwarding;
+#[cfg(doc)]
+use crate::policy::Policy;
 use crate::policy::{Blocking, Group, Groups, WalkBase};
 use crate::transfer::Ixfr;
 use crate::{DnsService, designation, rate};
-#[cfg(doc)]
-use crate::{context::QueryContext, policy::Policy};
 
 /// The settings a generation gives the query path.
 ///
@@ -60,8 +63,14 @@ pub struct Settings {
     /// revision copies less than a pointer's worth of indirection saves.
     ///
     /// A query over an encrypted transport reads [`Settings::encrypted_recursion`] instead.
-    /// [`Settings::recursion_for`] picks between the two.
+    /// [`Settings::recursion_for`] picks between the two, and [`Settings::resolves_for`] reads
+    /// the list of a query.
     pub recursion: tadoru_core::Recursion,
+    /// Whether a client that is not global gets recursion over plain UDP at a listener whose
+    /// address is global, from `recursion_private_on_global` in `node.toml`. False by default:
+    /// such a query is from a stranger, whatever [`Settings::recursion`] says, because a machine
+    /// of the internet can forge its source. [`Settings::resolves_for`] reads it.
+    pub recursion_private_on_global: bool,
     /// Which clients this server does work for over TLS, HTTPS and QUIC.
     ///
     /// A separate list, so that opening it to a phone outside the house leaves UDP closed. An
@@ -214,6 +223,26 @@ impl Settings {
         }
     }
 
+    /// Whether this server does work for the query of `ctx`: its client is in the list of
+    /// [`Settings::recursion_for`] its transport, and the query is not one that a machine of the
+    /// internet can send with a forged source of the house.
+    ///
+    /// A datagram needs no handshake, so its source can be forged, and the internet routes no
+    /// address that is not global. So over plain UDP, a client that is not global at a listener
+    /// whose address is global is a stranger, whatever the list says, unless
+    /// [`Settings::recursion_private_on_global`] holds ([`forgeable`]). The client is the one
+    /// that the list reads, so a client that a load balancer names meets the rule too. Every
+    /// other transport needs a handshake first, and there the list alone decides.
+    ///
+    /// The rate limits, the refusal and the charge of a stranger all read this answer, once for
+    /// each query.
+    pub fn resolves_for(&self, ctx: &QueryContext) -> bool {
+        let client = ctx.client_ip();
+        self.recursion_for(ctx.transport()).allows(client)
+            && (self.recursion_private_on_global
+                || !forgeable(ctx.transport(), client, ctx.arrived_on().ip()))
+    }
+
     /// The walk from the root, where the server recurses rather than forwards.
     ///
     /// `Some` means every name no zone and no `[[forward]]` covers is walked to, and
@@ -253,6 +282,7 @@ impl Default for Settings {
             sample: query_log::OneIn::EVERY,
             blocking: Blocking::default(),
             recursion: tadoru_core::Recursion::default(),
+            recursion_private_on_global: false,
             encrypted_recursion: tadoru_core::Recursion::default(),
             encrypted_listener: false,
             rates: tadoru_core::RateLimits::default(),
@@ -283,5 +313,94 @@ impl Default for Settings {
             designation: None,
             certificate_serves: None,
         }
+    }
+}
+
+/// Whether a query over `transport` from `client` to a listener at `listener` can carry a forged
+/// source of the house: plain UDP, a listener at a global address, and a client that is not
+/// global, as [`is_global`] reads both. An IPv4-mapped address reads as the IPv4 address that it
+/// holds, so `::ffff:10.0.0.5` is `10.0.0.5`.
+fn forgeable(transport: Transport, client: IpAddr, listener: IpAddr) -> bool {
+    transport == Transport::Udp && is_global(listener) && !is_global(client)
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// The address of `text`.
+    fn at(text: &str) -> IpAddr {
+        text.parse().expect("an address")
+    }
+
+    /// Over plain UDP, a client that is not global at a global listener can be forged, and every
+    /// other case cannot: a global client, a listener that is not global, or another transport.
+    /// Breaks: drop the test of the transport, of the listener, or of the client.
+    #[test]
+    fn a_source_that_is_not_global_at_a_global_listener_can_be_forged_over_udp() {
+        for client in [
+            "10.0.0.5",
+            "127.0.0.1",
+            "169.254.1.1",
+            "100.64.0.1",
+            "fd00::5",
+            "fe80::1",
+        ] {
+            let listener = match at(client).is_ipv4() {
+                true => "1.2.3.4",
+                false => "2606:4700::1",
+            };
+            assert!(
+                forgeable(Transport::Udp, at(client), at(listener)),
+                "{client}"
+            );
+        }
+        assert!(!forgeable(Transport::Udp, at("8.8.8.8"), at("1.2.3.4")));
+        for listener in ["10.0.0.1", "192.168.1.2", "127.0.0.1", "192.0.2.53"] {
+            assert!(
+                !forgeable(Transport::Udp, at("10.0.0.5"), at(listener)),
+                "{listener}"
+            );
+        }
+        for transport in [
+            Transport::Tcp,
+            Transport::Tls,
+            Transport::Https,
+            Transport::Quic,
+            Transport::Http3,
+        ] {
+            assert!(
+                !forgeable(transport, at("10.0.0.5"), at("1.2.3.4")),
+                "{transport:?}"
+            );
+        }
+    }
+
+    /// An IPv4-mapped client or listener reads as its IPv4 address: `::ffff:10.0.0.5` at
+    /// `1.2.3.4` and `10.0.0.5` at `::ffff:1.2.3.4` can be forged, and `::ffff:8.8.8.8`, a global
+    /// client, cannot. Break: read the class of an address without its IPv4 form.
+    #[test]
+    fn a_mapped_address_reads_as_its_ipv4_address() {
+        assert!(forgeable(
+            Transport::Udp,
+            at("::ffff:10.0.0.5"),
+            at("1.2.3.4")
+        ));
+        assert!(forgeable(
+            Transport::Udp,
+            at("10.0.0.5"),
+            at("::ffff:1.2.3.4")
+        ));
+        assert!(!forgeable(
+            Transport::Udp,
+            at("::ffff:8.8.8.8"),
+            at("1.2.3.4")
+        ));
+        assert!(!forgeable(
+            Transport::Udp,
+            at("::ffff:10.0.0.5"),
+            at("::ffff:10.0.0.1")
+        ));
     }
 }

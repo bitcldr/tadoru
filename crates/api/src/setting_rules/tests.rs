@@ -253,6 +253,24 @@ fn the_schema_of_the_help_page_setting() {
     assert_eq!(at("NodePatch", "default"), None);
 }
 
+/// `recursion_private_on_global` is a boolean of `GET` and `PATCH /api/node`, `false` by default in
+/// the read and with no default in a body, and it waits for no restart: a revision applies it.
+/// Break: a default of `true` in the rules of `config`, or no field in the raw type.
+#[test]
+fn the_schema_of_the_setting_of_a_private_source_at_a_global_address() {
+    let document = document();
+    let at = |component: &str, keyword: &str| {
+        node(&document, component, "recursion_private_on_global")
+            .get(keyword)
+            .cloned()
+    };
+    assert_eq!(at("Node", "type"), Some(json!(["boolean", "null"])));
+    assert_eq!(at("Node", "default"), Some(json!(false)));
+    assert_eq!(at("Node", "x-restart"), None);
+    assert_eq!(at("NodePatch", "type"), Some(json!(["boolean", "null"])));
+    assert_eq!(at("NodePatch", "default"), None);
+}
+
 /// `console_http3` is a boolean of `GET` and `PATCH /api/node`, `false` by default in the read
 /// and with no default in a body, and it waits for no restart. Break: a default
 /// of `true` in the rules of `config`, or no field in the raw type.

@@ -16,6 +16,7 @@ lists the common cases first.
 - [SERVFAIL for every name, and the log says no root server answered](#servfail-for-every-name-and-the-log-says-no-root-server-answered)
 - [Names are slow on a network with broken IPv6](#names-are-slow-on-a-network-with-broken-ipv6)
 - [A client this server does not resolve for](#a-client-this-server-does-not-resolve-for)
+- [A VPN client gets REFUSED at the public address](#a-vpn-client-gets-refused-at-the-public-address)
 - [A client that stops getting answers, with no error](#a-client-that-stops-getting-answers-with-no-error)
 - [A listener that cannot read or accept](#a-listener-that-cannot-read-or-accept)
 - [Every name fails validation, because of the root keys](#every-name-fails-validation-because-of-the-root-keys)
@@ -5183,6 +5184,40 @@ If every client on your network is refused, read the `listen` entry you wrote. T
 refuses an IPv4 address written as an IPv6 address. Every IPv6 listener is IPv6 only, so it takes
 no IPv4 traffic, and an IPv4 client reaches only a listener on an IPv4 address. Write the plain
 IPv4 address.
+
+## A VPN client gets REFUSED at the public address
+
+Over plain UDP, a client at an address that is not global gets no recursion at a global address
+of `listen`, whatever `allow_recursion` says. A machine of the internet can forge such a source,
+so the server answers it as a client outside the list. A VPN client with an address such as
+`10.8.0.2` that asks the public address of its server is such a client. It gets REFUSED for every
+name that no zone of this server holds, with the RA bit clear:
+
+```
+$ dig @203.0.113.53 example.com
+;; ->>HEADER<<- opcode: QUERY, status: REFUSED, id: 4919
+;; flags: qr rd; QUERY: 1, ANSWER: 0
+```
+
+The same query over TCP resolves, because the handshake of TCP proves the source:
+
+```
+$ dig +tcp @203.0.113.53 example.com
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 4919
+```
+
+At each start and each change of the configuration, the server logs one warning for each range of
+`allow_recursion` that holds such addresses at that listener. The warning names
+`recursion_private_on_global`.
+
+There are two fixes:
+
+- Point the VPN clients at an address of the server inside the VPN, such as `10.8.0.1`, and add that
+  address to `listen`. The server answers a listener that is not global as before.
+- Set `recursion_private_on_global = true` in `node.toml`. The change applies with its revision, with
+  no restart. The server then also resolves for a forged source of those ranges, so drop UDP to the
+  port of the listener from them on the interface that faces the internet.
+  [Configuration](configuration.md#a-listener-at-a-global-address) gives the rule.
 
 ## A zone stopped answering clients outside the house after an upgrade
 

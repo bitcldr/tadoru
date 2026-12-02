@@ -3,12 +3,17 @@
 //! global, and a list that holds every public address of a family. Each is logged at each start and
 //! each revision, as the lines of the default of `query_from` are, so a revision that keeps the
 //! lists says it again. `GET /api/health` lists the same, under `exposure`.
+//!
+//! The warning of a range that is not global names `recursion_private_on_global`. Off, the default,
+//! such a source gets no recursion over UDP at the listener, so the line says what a client of the
+//! range there needs. On, a forged source of it gets recursion, so the line says so.
 
 use tadoru_core::Exposure;
 use tadoru_core::exposure::exposures;
 
 /// Log one warning for each exposure of `node`, under the revision that it runs.
 pub(crate) fn note(node: &config::Node, revision: u64) {
+    let private_on_global = node.recursion_private_on_global();
     for found in exposures(node.listen(), node.recursion(), node.rate_bypass()) {
         let listener = found.listener().map(ToString::to_string);
         tracing::warn!(
@@ -17,25 +22,35 @@ pub(crate) fn note(node: &config::Node, revision: u64) {
             range = %found.range(),
             listener,
             "{}",
-            line(&found)
+            line(&found, private_on_global)
         );
     }
 }
 
-/// The text of the warning of `found`, apart so a test reads it.
-fn line(found: &Exposure) -> String {
+/// The text of the warning of `found`, under a node whose `recursion_private_on_global` is
+/// `private_on_global`, apart so a test reads it.
+fn line(found: &Exposure, private_on_global: bool) -> String {
     let setting = found.setting().setting();
     let family = match found.range().address().is_ipv4() {
         true => "IPv4",
         false => "IPv6",
     };
     match found {
+        Exposure::PrivateRange { listener, range } if private_on_global => format!(
+            "{setting} allows {range}, which holds addresses that are not global, and {listener} \
+             is a global address. With recursion_private_on_global = true, a machine of the \
+             internet can forge such a source over UDP and get recursion. Drop UDP to port {port} \
+             from the addresses of {range} that are not global on the outside interface, as \
+             \"A listener at a global address\" in manual/server/configuration.md shows",
+            port = listener.address().port(),
+        ),
         Exposure::PrivateRange { listener, range } => format!(
             "{setting} allows {range}, which holds addresses that are not global, and {listener} \
-             is a global address. A machine of the internet can forge such a source over UDP and \
-             get recursion. Drop UDP to port {port} from the addresses of {range} that are not \
-             global on the outside interface, as \"A listener at a global address\" in \
-             manual/server/configuration.md shows",
+             is a global address. Over UDP, such a source of {range} gets no recursion there, \
+             because a machine of the internet can forge it. Where your own clients ask \
+             {listener} from such a source, as over a VPN, set recursion_private_on_global = true \
+             and drop UDP to port {port} from those addresses on the outside interface, as \
+             \"A listener at a global address\" in manual/server/configuration.md shows",
             port = listener.address().port(),
         ),
         Exposure::OpenRecursion { listener, .. } => format!(
@@ -61,15 +76,16 @@ mod tests {
         let node = node(text);
         exposures(node.listen(), node.recursion(), node.rate_bypass())
             .iter()
-            .map(line)
+            .map(|found| line(found, node.recursion_private_on_global()))
             .collect()
     }
 
     /// A listener at a global address with the default list warns once for each range of the
-    /// default of its family, and each line names the range, the address and the firewall rule
-    /// with the port of the listener. An IPv6 listener gets the three ranges of IPv6. Breaks: warn
-    /// once for the list, name no range, read the ranges of the other family, or warn for a range
-    /// that is global.
+    /// default of its family, and each line names the range, the address, that such a source gets
+    /// no recursion there, the setting that a client of the range there needs, and the firewall
+    /// rule with the port of the listener. An IPv6 listener gets the three ranges of IPv6.
+    /// Breaks: warn once for the list, name no range, name no setting, read the ranges of the
+    /// other family, or warn for a range that is global.
     #[test]
     fn a_global_listener_with_the_default_list_warns_for_each_private_range() {
         let four = lines("listen = [\"1.2.3.4:53\"]\n");
@@ -86,10 +102,12 @@ mod tests {
                 *line,
                 format!(
                     "allow_recursion allows {range}, which holds addresses that are not global, \
-                     and 1.2.3.4:53 is a global address. A machine of the internet can forge \
-                     such a source over UDP and get recursion. Drop UDP to port 53 from the \
-                     addresses of {range} that are not global on the outside interface, as \
-                     \"A listener at a global address\" in manual/server/configuration.md shows"
+                     and 1.2.3.4:53 is a global address. Over UDP, such a source of {range} gets \
+                     no recursion there, because a machine of the internet can forge it. Where \
+                     your own clients ask 1.2.3.4:53 from such a source, as over a VPN, set \
+                     recursion_private_on_global = true and drop UDP to port 53 from those \
+                     addresses on the outside interface, as \"A listener at a global address\" \
+                     in manual/server/configuration.md shows"
                 )
             );
         }
@@ -100,7 +118,7 @@ mod tests {
                 line.starts_with(&format!(
                     "allow_recursion allows {range}, which holds addresses that are not \
                      global, and [2606:4700::1]:5300 is a global address"
-                )) && line.contains("Drop UDP to port 5300 from"),
+                )) && line.contains("drop UDP to port 5300 from"),
                 "{line}"
             );
         }
@@ -110,6 +128,33 @@ mod tests {
             ),
             [""; 0],
             "a list of global ranges alone"
+        );
+    }
+
+    /// With `recursion_private_on_global = true`, the same listener warns for the same ranges, and
+    /// each line says that a forged source of the range gets recursion, with the firewall rule.
+    /// Break: one text for both values of the setting.
+    #[test]
+    fn with_the_setting_on_the_warning_says_that_a_forged_source_gets_recursion() {
+        let on = lines("listen = [\"1.2.3.4:53\"]\nrecursion_private_on_global = true\n");
+        assert_eq!(on.len(), 5, "{on:?}");
+        assert_eq!(
+            on[1],
+            "allow_recursion allows 10.0.0.0/8, which holds addresses that are not global, and \
+             1.2.3.4:53 is a global address. With recursion_private_on_global = true, a machine \
+             of the internet can forge such a source over UDP and get recursion. Drop UDP to port \
+             53 from the addresses of 10.0.0.0/8 that are not global on the outside interface, as \
+             \"A listener at a global address\" in manual/server/configuration.md shows"
+        );
+        assert!(
+            on.iter().all(|line| line.contains("get recursion")),
+            "{on:?}"
+        );
+        let off = lines("listen = [\"1.2.3.4:53\"]\n");
+        assert!(
+            off.iter()
+                .all(|line| line.contains("gets no recursion there")),
+            "{off:?}"
         );
     }
 
@@ -198,7 +243,7 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].range().to_string(), "::/0");
         assert_eq!(
-            line(&found[0]),
+            line(&found[0], false),
             "allow_recursion holds every public IPv6 address, and [2606:4700::1]:53 is a global \
              address, so this server resolves for any machine of the internet there. Name your \
              own networks in allow_recursion"

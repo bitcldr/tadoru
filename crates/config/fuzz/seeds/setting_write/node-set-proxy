@@ -289,6 +289,19 @@
 #   "fc00::/7",
 # ]
 
+#: Whether a client at an address that is not global, such as 10.0.0.5, gets
+#: recursion over plain UDP at an address of listen that is global.
+#:
+#: Off by default. The internet routes no such address, but a machine of the
+#: internet can forge one as the source of a datagram. So the server answers it
+#: as a client outside allow_recursion, from its zones alone.
+#:
+#: Turn it on where your own clients ask a global address of this node from such
+#: a source, as a VPN client can. TCP and the encrypted transports do not read
+#: it, because a handshake proves the source.
+
+# recursion_private_on_global = false
+
 #: Which clients this server resolves for when a query arrives over TLS. It
 #: replaces allow_recursion for those queries, and it reads the same entries,
 #: deny entries that start with ! too.

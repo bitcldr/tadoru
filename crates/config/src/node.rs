@@ -161,6 +161,7 @@ pub struct Node {
     tls_server_name: Option<dns_proto::Name<'static>>,
     advertise_encrypted: bool,
     recursion: tadoru_core::Recursion,
+    recursion_private_on_global: bool,
     encrypted_recursion: tadoru_core::Recursion,
     rate_bypass: Vec<dns_proto::IpNet>,
     ecs_trust: Vec<dns_proto::IpNet>,
@@ -548,6 +549,13 @@ impl Node {
         &self.recursion
     }
 
+    /// Whether a client that is not global gets recursion over plain UDP at a listener whose
+    /// address is global, `recursion_private_on_global`. False by default, and then such a query is
+    /// from a stranger, whatever [`Node::recursion`] says, because its source can be forged.
+    pub fn recursion_private_on_global(&self) -> bool {
+        self.recursion_private_on_global
+    }
+
     /// The clients no rate limit applies to.
     ///
     /// Node-local for the reason the recursion list is: it names machines on the networks this
@@ -822,6 +830,7 @@ impl Node {
         Rule::of("tls_server_name", &[]),
         Rule::of("advertise_encrypted", &[]),
         Rule::of("allow_recursion", &[Limit::MostItems(MAX_ALLOW_RECURSION)]),
+        Rule::of("recursion_private_on_global", &[]),
         Rule::of(
             "encrypted_allow_recursion",
             &[Limit::MostItems(MAX_ALLOW_RECURSION)],
@@ -1548,6 +1557,9 @@ impl Node {
                 .advertise_encrypted
                 .unwrap_or(defaults.advertise_encrypted),
             recursion,
+            recursion_private_on_global: raw
+                .recursion_private_on_global
+                .unwrap_or(defaults.recursion_private_on_global),
             encrypted_recursion,
             rate_bypass,
             ecs_trust,
@@ -1668,6 +1680,9 @@ impl Default for Node {
             advertise_encrypted: true,
             // Loopback and the private ranges, which is the house and nothing outside it.
             recursion: tadoru_core::Recursion::default(),
+            // A source of the house at a global address over UDP is forged, unless the operator
+            // says that its own clients ask from there.
+            recursion_private_on_global: false,
             // The same as the plain list. Opening it to a phone outside the house is a decision,
             // so the default does not make it.
             encrypted_recursion: tadoru_core::Recursion::default(),
@@ -2698,6 +2713,7 @@ impl From<&Node> for raw::Node {
                     .map(ToString::to_string)
                     .collect(),
             ),
+            recursion_private_on_global: Some(node.recursion_private_on_global),
             rate_bypass: Some(node.rate_bypass.iter().map(ToString::to_string).collect()),
             ecs_trust: Some(node.ecs_trust.iter().map(ToString::to_string).collect()),
             proxy_protocol_from: Some(
@@ -3998,6 +4014,26 @@ mod tests {
         );
         // The files alone are accepted. They serve nothing until an address names them.
         assert!(parse(CERTIFICATE).unwrap().tls_files().is_some());
+    }
+
+    /// `recursion_private_on_global` is false where the file names nothing, reads `true`, writes
+    /// itself back, and refuses a value that is not a boolean. Break: a default of `true`.
+    #[test]
+    fn recursion_private_on_global_reads_and_is_off_by_default() {
+        assert!(!parse("").unwrap().recursion_private_on_global());
+        assert!(!Node::default().recursion_private_on_global());
+        let node = parse("recursion_private_on_global = true").unwrap();
+        assert!(node.recursion_private_on_global());
+        let text = toml::to_string(&raw::Node::from(&node)).unwrap();
+        assert!(
+            text.contains("recursion_private_on_global = true"),
+            "{text}"
+        );
+        assert_eq!(parse(&text).unwrap(), node);
+        assert!(
+            toml::from_str::<raw::Node>("recursion_private_on_global = \"yes\"").is_err(),
+            "a word that is not a boolean"
+        );
     }
 
     /// The six settings of DNS over HTTPS reach the domain type, with 443 and 8053 for a missing
@@ -5539,6 +5575,7 @@ mod tests {
         "tls_server_name = \"dns.example.net\"",
         "advertise_encrypted = false",
         "allow_recursion = [\"10.0.0.0/8\"]",
+        "recursion_private_on_global = true",
         "encrypted_allow_recursion = [\"10.0.0.0/8\"]",
         "rate_bypass = [\"10.0.0.0/8\"]",
         "ecs_trust = [\"10.0.0.0/8\"]",

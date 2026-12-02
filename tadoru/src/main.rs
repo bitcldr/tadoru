@@ -2873,9 +2873,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         recursion,
         // The list of the encrypted transports, from `node.toml` for the same reason.
         encrypted_recursion: snapshot.node.encrypted_recursion().clone(),
-        // Whether a listener reads that list, which the lookup of an ANAME behind a forward
-        // checks.
+        // Whether a listener reads that list, which an ANAME behind a forward checks.
         encrypted_listener: snapshot.node.encrypted_listener(),
+        recursion_private_on_global: snapshot.node.recursion_private_on_global(),
         // From `server.toml`, unlike the list above it, because it is about answers rather than
         // about the networks this machine is plugged into. A cluster shares it.
         rebinding: settings.rebinding().clone(),

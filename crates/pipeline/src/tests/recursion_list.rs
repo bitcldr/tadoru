@@ -345,3 +345,175 @@ fn a_refusal_moves_the_counter() {
 
     assert_eq!(count.load(Ordering::Relaxed), 1, "the counter did not move");
 }
+
+/// A listener at an address that the internet routes, for the tests of a forged source of the
+/// house.
+const GLOBAL_LISTENER: &str = "1.2.3.4:53";
+
+/// The answer of `service` to `query` over `transport`, from `client` to the listener at
+/// `listener`.
+async fn answer_at(
+    service: &DnsService,
+    query: &[u8],
+    client: &str,
+    listener: &str,
+    transport: Transport,
+) -> Message<'static> {
+    let ip: std::net::IpAddr = client.parse().expect("a valid address");
+    let ctx = context(transport)
+        .with_client(crate::tests::peer(SocketAddr::new(ip, 53535)))
+        .with_arrived_on(listener.parse().expect("a listener"));
+    let mut out = Vec::new();
+    let outcome = service.handle(query, ctx, &mut out).await;
+    assert_eq!(outcome, Response::Answered, "it answered nothing");
+    Message::parse(&out)
+        .expect("a response this server wrote")
+        .into_owned()
+}
+
+/// Over plain UDP, a datagram from `10.0.0.5` to a global address gets REFUSED with RA clear for a
+/// name of no zone, though the default list holds `10.0.0.0/8`, and no query goes upstream. So do
+/// loopback, link-local and another private source, and `fd00::5` at a global IPv6 listener. A
+/// machine of the internet can forge each of them. Break: `Settings::resolves_for` reads the list
+/// alone.
+#[tokio::test]
+async fn a_private_source_over_udp_at_a_global_listener_is_refused() {
+    let (upstream, asked) = counting_upstream([203, 0, 113, 4]).await;
+    let service = housebound(vec![upstream]);
+    let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+    for (client, listener) in [
+        ("10.0.0.5", GLOBAL_LISTENER),
+        ("127.0.0.1", GLOBAL_LISTENER),
+        ("169.254.1.1", GLOBAL_LISTENER),
+        ("192.168.1.20", GLOBAL_LISTENER),
+        ("fd00::5", "[2606:4700::1]:53"),
+    ] {
+        let refused = answer_at(&service, &query, client, listener, Transport::Udp).await;
+        assert_eq!(refused.rcode(), Rcode::REFUSED, "{client}");
+        assert!(!refused.flags.recursion_available(), "{client}");
+        assert!(refused.answers.is_empty(), "{client}");
+    }
+    assert_eq!(
+        asked.load(Ordering::Relaxed),
+        0,
+        "a refused query reached the upstream"
+    );
+}
+
+/// The same query from `10.0.0.5` to the same global address resolves over TCP, and over TLS from
+/// the cache. A handshake proves the source, so the list alone decides. Break: the rule for every
+/// transport.
+#[tokio::test]
+async fn the_same_query_over_a_connection_resolves() {
+    let (upstream, asked) = counting_upstream([203, 0, 113, 4]).await;
+    let service = housebound(vec![upstream]);
+    let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+    for transport in [Transport::Tcp, Transport::Tls] {
+        let answer = answer_at(&service, &query, "10.0.0.5", GLOBAL_LISTENER, transport).await;
+        assert_eq!(answer.rcode(), Rcode::NOERROR, "{transport:?}");
+        assert!(answer.flags.recursion_available(), "{transport:?}");
+        assert_eq!(
+            answer.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(203, 0, 113, 4)),
+            "{transport:?}"
+        );
+    }
+    assert_eq!(
+        asked.load(Ordering::Relaxed),
+        1,
+        "the second came from the cache"
+    );
+}
+
+/// With `recursion_private_on_global` true, the datagram of the first test resolves. Break: a
+/// setting that the rule does not read.
+#[tokio::test]
+async fn the_setting_resolves_for_a_private_source_at_a_global_listener() {
+    let (upstream, asked) = counting_upstream([203, 0, 113, 4]).await;
+    let service = housebound(vec![upstream]);
+    let settings = Settings {
+        recursion_private_on_global: true,
+        ..settings_of(&service)
+    };
+    let service = service.built_with(settings);
+    let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+    let answer = answer_at(
+        &service,
+        &query,
+        "10.0.0.5",
+        GLOBAL_LISTENER,
+        Transport::Udp,
+    )
+    .await;
+    assert_eq!(answer.rcode(), Rcode::NOERROR);
+    assert!(answer.flags.recursion_available());
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+}
+
+/// A datagram from `10.0.0.5` to `10.0.0.1:53` resolves, and so does one from `fd00::5` to
+/// `[fd00::1]:53`: a listener that is not global answers the house. A global client that the list
+/// holds resolves at a global listener. Breaks: the rule reads the client alone, or refuses every
+/// client at a global listener.
+#[tokio::test]
+async fn a_listener_of_the_house_and_a_global_client_of_the_list_resolve() {
+    let (upstream, asked) = counting_upstream([203, 0, 113, 4]).await;
+    let service = housebound(vec![upstream]);
+    let settings = Settings {
+        recursion: allowing(
+            ["10.0.0.0/8", "fd00::/8", "1.1.1.0/24"]
+                .iter()
+                .map(|text| dns_proto::IpNet::parse(text).expect("a range"))
+                .collect(),
+        ),
+        ..settings_of(&service)
+    };
+    let service = service.built_with(settings);
+    let names: [&[u8]; 3] = [
+        b"\x03one\x07example\x03com\x00",
+        b"\x03two\x07example\x03com\x00",
+        b"\x05three\x07example\x03com\x00",
+    ];
+    for (name, (client, listener)) in names.iter().zip([
+        ("10.0.0.5", "10.0.0.1:53"),
+        ("fd00::5", "[fd00::1]:53"),
+        ("1.1.1.1", GLOBAL_LISTENER),
+    ]) {
+        let query = query_for(name, RecordType::A);
+        let answer = answer_at(&service, &query, client, listener, Transport::Udp).await;
+        assert_eq!(answer.rcode(), Rcode::NOERROR, "{client} at {listener}");
+        assert!(answer.flags.recursion_available(), "{client} at {listener}");
+    }
+    assert_eq!(asked.load(Ordering::Relaxed), 3, "each name went upstream");
+}
+
+/// A client that a load balancer at a global address names as `::ffff:10.0.0.5` gets what
+/// `10.0.0.5` gets: REFUSED at a global listener over UDP, and an answer at `10.0.0.1:53`. The rule
+/// reads the client that the list reads, not the load balancer. Break: the rule reads the source of
+/// the datagram in place of the client that it names. The class of a mapped address alone is held
+/// by the tests of `forgeable`.
+#[tokio::test]
+async fn a_mapped_client_gets_what_its_ipv4_address_gets() {
+    let (upstream, _) = counting_upstream([203, 0, 113, 4]).await;
+    let service = housebound(vec![upstream]);
+    let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+    let balancer = crate::tests::peer("8.8.4.4:40000".parse().expect("an address"));
+    for (listener, rcode) in [
+        (GLOBAL_LISTENER, Rcode::REFUSED),
+        ("10.0.0.1:53", Rcode::NOERROR),
+    ] {
+        for client in ["::ffff:10.0.0.5", "10.0.0.5"] {
+            let ctx = context(Transport::Udp)
+                .with_client(balancer)
+                .with_arrived_on(listener.parse().expect("a listener"))
+                .with_client_address(client.parse().expect("an address"))
+                .expect("a client address");
+            let mut out = Vec::new();
+            assert_eq!(
+                service.handle(&query, ctx, &mut out).await,
+                Response::Answered
+            );
+            let answer = Message::parse(&out).expect("an answer");
+            assert_eq!(answer.rcode(), rcode, "{client} at {listener}");
+        }
+    }
+}

@@ -4,9 +4,10 @@
 //!
 //! Two cases. A listener of plain DNS at a global address, where `allow_recursion` allows a range
 //! that is not global: a datagram needs no handshake, so a machine of the internet can forge a
-//! source of that range, and the server resolves for it. And a list that holds every public
-//! address of a family: `allow_recursion` with a listener of that family at a global address, which
-//! makes an open resolver, and `rate_bypass`, which makes a server with no limits.
+//! source of that range. The server answers such a source over UDP as a stranger there, unless
+//! `recursion_private_on_global` is on, and then it resolves for it. And a list that holds every
+//! public address of a family: `allow_recursion` with a listener of that family at a global
+//! address, which makes an open resolver, and `rate_bypass`, which makes a server with no limits.
 //!
 //! In `core` because the binary logs these at each start and each revision, and `api` lists them
 //! in its health report, from the same lists.

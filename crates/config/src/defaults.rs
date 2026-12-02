@@ -367,6 +367,19 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #   "fc00::/7",
 # ]
 
+#: Whether a client at an address that is not global, such as 10.0.0.5, gets
+#: recursion over plain UDP at an address of listen that is global.
+#:
+#: Off by default. The internet routes no such address, but a machine of the
+#: internet can forge one as the source of a datagram. So the server answers it
+#: as a client outside allow_recursion, from its zones alone.
+#:
+#: Turn it on where your own clients ask a global address of this node from such
+#: a source, as a VPN client can. TCP and the encrypted transports do not read
+#: it, because a handshake proves the source.
+
+# recursion_private_on_global = false
+
 #: Which clients this server resolves for when a query arrives over TLS. It
 #: replaces allow_recursion for those queries, and it reads the same entries,
 #: deny entries that start with ! too.
@@ -2044,9 +2057,9 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         // `tls_certificate_file`, `tls_private_key_file`, `tls_pkcs12_file`, `tls_server_name`, `outbound_proxy_user` and the two UDP
-        // buffers are not among the 58, for the reason `root_hints` gives below: they have no default, so the file names them
+        // buffers are not among the 59, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 58);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 59);
         // `root_hints` is not among the 53 of the server. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by

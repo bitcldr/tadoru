@@ -782,11 +782,12 @@ What the request tells others:
 
 ### Who gets recursion
 
-One setting, in its own table because its default is a list of eight ranges.
+Two settings, in their own table because the default of the first is a list of eight ranges.
 
-| Setting           | Default                                                                                                              | Range            | What it does                           |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------- | -------------------------------------- |
-| `allow_recursion` | `["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7"]` | Up to 64 entries | Which clients this server resolves for |
+| Setting                       | Default                                                                                                              | Range             | What it does                                                                                      |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------- |
+| `allow_recursion`             | `["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7"]` | Up to 64 entries  | Which clients this server resolves for                                                            |
+| `recursion_private_on_global` | `false`                                                                                                              | `true` or `false` | Whether a client that is not global gets recursion over plain UDP at a global address of `listen` |
 
 A query from anywhere else is answered REFUSED, with the recursion available bit clear. The
 default is loopback and the private ranges, so a box behind a router answers the house and
@@ -903,21 +904,45 @@ listener of `listen` at a global address takes datagrams from the whole internet
 
 Over UDP, a machine of the internet can forge the source address of a datagram, such as
 `10.0.0.5`. The internet does not route a private range, but such a datagram still arrives where
-neither provider filters it. The default list holds the private ranges, so the server resolves
-for that source. The answer goes to the forged address and is lost. The work is still done, and a
-flood of random names sends the load to the name servers of one zone through this server.
+neither provider filters it. The default list holds the private ranges. If the server resolved
+for that source, the answer would go to the forged address and be lost. The work would still be
+done, and a flood of random names would send the load to the name servers of one zone through
+this server.
 
-So at each start and each revision, the server logs a warning for each entry of `listen` at a
+So over plain UDP, a query to a global address of `listen` from a client that is not global gets
+no recursion, whatever `allow_recursion` says. The server answers it as a client outside the list:
+REFUSED for a name of no zone, the answers of your zones as `query_from` allows, and each answer
+of a zone counted against the rate limits as for such a client. The client is the one that the
+list reads, so a client that a load balancer of `proxy_protocol_from` names meets the same rule.
+A listener at `192.168.1.2` or `10.0.0.1` answers the house as before. TCP and the encrypted
+transports do not change, because a handshake proves the source.
+
+A listener at a private address is not safe where the router forwards port 53 to it from the
+internet, by a port forward or a 1:1 NAT. A forged datagram from `10.0.0.5` then reaches
+`192.168.1.2:53` as any datagram of the house does. The server cannot see the NAT, so it resolves
+for that source and gives no warning. Put the rule below on the router, on the interface that
+faces the internet, before the forward.
+
+Set `recursion_private_on_global = true` where your own clients ask a global address of this node
+from a source that is not global. A VPN client that asks the public address of its server over
+UDP is such a client. Then the server resolves for those clients again, and for a forged source of
+the same ranges too, so add the rule below. The setting applies with its revision, with no
+restart. Over TCP, such a client resolves without the setting.
+
+At each start and each revision, the server logs a warning for each entry of `listen` at a
 global address and each range of `allow_recursion` of its family that holds an address that is
-not global. A listener at `192.168.1.2` gets no warning, because it answers the house. The
-warning names the range, the address of the listener and the rule below:
+not global. A listener at `192.168.1.2` gets no warning, because the server takes it to answer
+the house, as the paragraph on a port forward above says. The warning names the range, the address of the listener, `recursion_private_on_global` and the rule
+below. With the setting off, it says that such a source gets no recursion there. With the setting
+on, it says that a forged source gets recursion:
 
 ```text
 allow_recursion allows 10.0.0.0/8, which holds addresses that are not global, and 1.2.3.4:53 is a global address. ...
 ```
 
-Drop such datagrams on the interface that faces the internet, before they reach the server.
-This rule of nftables drops UDP to port 53 from the ranges of the default list:
+Drop such datagrams on the interface that faces the internet, before they reach the server: on
+the server where it faces the internet itself, and on the router where the router forwards port
+53 to it. This rule of nftables drops UDP to port 53 from the ranges of the default list:
 
 ```text
 table inet forged_sources {
@@ -935,6 +960,11 @@ that are not global. Do not put the rule on the interface of the house, because 
 your own clients. The rule names the port, because a rule on all of `fe80::/10` stops the
 neighbor discovery of IPv6. TCP and the encrypted transports need no rule, because a handshake
 proves the source.
+
+The chain above sees the datagrams to the machine that runs it. A router that forwards port 53
+sends them on, so on the router use the same two lines in a chain of the hook `prerouting`, before
+its NAT, with `type filter hook prerouting priority dstnat - 10;`. Write the port that the router
+takes from the internet there.
 
 Two more lists get a warning, because each lets in the whole internet:
 

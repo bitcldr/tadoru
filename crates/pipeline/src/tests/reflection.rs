@@ -700,3 +700,27 @@ async fn a_recursion_network_outside_the_default_is_refused_by_a_zone_of_the_def
         Rcode::NOERROR
     );
 }
+
+/// A zone answer to `10.0.0.5`, a client of the house, at a global listener over UDP is charged to
+/// the table of strangers: up to the bar it is answered in full, and past it it is the empty answer
+/// with TC set. A client of the house past its own bar gets silence instead. Break: read the
+/// stranger of the charge from the list alone.
+#[tokio::test]
+async fn a_private_source_at_a_global_listener_is_charged_as_a_stranger() {
+    let service = reflecting();
+    let query = any_at_host();
+    for sent in 0..2 * BAR {
+        let ctx = ctx("10.0.0.5", Transport::Udp)
+            .with_arrived_on("1.2.3.4:53".parse().expect("a listener"));
+        let mut out = Vec::new();
+        let response = service.handle(&query, ctx, &mut out).await;
+        assert_eq!(response, Response::Answered, "query {sent}");
+        let reply = Message::parse(&out).expect("a reply");
+        if sent < BAR {
+            assert!(!reply.flags.truncated(), "query {sent} under the bar");
+            assert!(!reply.answers.is_empty(), "query {sent} under the bar");
+        } else {
+            assert!(is_slip(&out, &query), "query {sent} past the bar");
+        }
+    }
+}

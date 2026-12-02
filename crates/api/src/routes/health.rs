@@ -117,10 +117,13 @@ pub struct Health {
     /// as the server log warns at each start and each revision. An entry of `listen` at a global
     /// address gets one entry for each range of `allow_recursion` of its family that holds an
     /// address that is not global, such as `10.0.0.0/8`: a machine of the internet can forge such
-    /// a source over UDP and get recursion. It gets one entry alone where `allow_recursion` holds
-    /// every public address of its family. And `rate_bypass` gets one entry for each family of
-    /// which it holds every public address. Nothing here is refused, and the server answers as the
-    /// lists say. Absent where no list is named, and on the answer that needs no credential.
+    /// a source over UDP. With `recursion_private_on_global` false, the default, such a source
+    /// gets no recursion over UDP there, so a client of the range that asks there needs the
+    /// setting. With it true, a forged source gets recursion. It gets one entry alone where
+    /// `allow_recursion` holds every public address of its family. And `rate_bypass` gets one
+    /// entry for each family of which it holds every public address. Nothing here is refused, and
+    /// the server answers as the lists and that setting say. Absent where no list is named, and on
+    /// the answer that needs no credential.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exposure: Vec<ExposureHealth>,
 }
@@ -168,7 +171,9 @@ pub enum ExposureReason {
     /// `allow_recursion` allows a range that holds an address that is not global: loopback,
     /// private, link-local, unique-local, shared, for the documentation, or another block that the
     /// special-purpose address registries of IANA mark as not global. Over UDP a machine of the internet can forge a source
-    /// of it. Drop UDP to the port of the listener from that range on the outside interface.
+    /// of it. With `recursion_private_on_global` false, the default, such a source gets no
+    /// recursion over UDP at the listener. With it true, it does. Drop UDP to the port of the
+    /// listener from that range on the outside interface.
     PrivateRange,
     /// The list holds every public address of a family: an open resolver for `allow_recursion`,
     /// and no rate limit for any client for `rate_bypass`.

@@ -2092,11 +2092,9 @@ impl DnsService {
         // Whether this server does work on this client's behalf, read once for the whole query
         // from the same snapshot as everything else. It decides three things: whether the rate
         // limit counts the client, whether a query that needs the cache or an upstream is
-        // answered at all, and whether the answer says recursion is available.
-        let recursion = policy
-            .settings
-            .recursion_for(ctx.transport())
-            .allows(ctx.client_ip());
+        // answered at all, and whether the answer says recursion is available. A forged source
+        // of the house at a global listener over UDP is a stranger here, whatever the list says.
+        let recursion = policy.settings.resolves_for(&ctx);
         if let Some(response) = self.limited(query, &ctx, &policy, recursion, out) {
             // A query that the rate limit stops writes no row of the query log, and a dynamic
             // update is no exception: the limit answers before anything reads what the message

@@ -112,6 +112,9 @@ impl AnswerIdentity {
             sample: _,
             blocking: _,
             recursion: _,
+            // Whether a source that is not global gets recursion at a global listener over UDP,
+            // which says who may ask, as `recursion` does.
+            recursion_private_on_global: _,
             encrypted_recursion: _,
             // Whether an encrypted listener reads that list says who may ask, as `recursion`
             // does. No cached answer depends on it: the lookup of an ANAME reads it after the
