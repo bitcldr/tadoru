@@ -3,7 +3,8 @@ name: CodeQL
 # The code scan of GitHub. It reads the code that ships, with the paths that
 # .github/codeql/codeql-config.yml skips: the tests, the fuzz targets and the harnesses. It runs
 # for a pull request, a push to main and each Monday, so a new query finds old code too. Each
-# language runs in a job of its own, with no build: CodeQL reads the source.
+# language runs in a job of its own, with no build: CodeQL reads the source. Python is not in the
+# list, because every Python file is a harness or a test fixture that the configuration skips.
 on:
   push:
     branches: [main]
@@ -33,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [actions, javascript-typescript, python, rust]
+        language: [actions, javascript-typescript, rust]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
