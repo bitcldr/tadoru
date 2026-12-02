@@ -711,10 +711,11 @@ BODY=$(curl -s -D headers.txt -X POST --unix-socket $S \
 JAR=$(grep -i '^set-cookie:' headers.txt | sed 's/^[Ss]et-[Cc]ookie: //' | cut -d';' -f1)
 CSRF=$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrf"])')
 
-# A token for everything after this. It is shown once, so keep it now.
+# A token for everything after this. It needs the password again, and it is shown once,
+# so keep it now.
 TOK=$(curl -s -X POST --unix-socket $S \
-  -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
-  -H 'content-type: application/json' -d '{"label":"a dashboard"}' \
+  -H "cookie: $JAR" -H "x-csrf-token: $CSRF" -H 'content-type: application/json' \
+  -d '{"label":"a dashboard","password":"a long enough passphrase"}' \
   http://localhost/api/tokens \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 A="authorization: Bearer $TOK"

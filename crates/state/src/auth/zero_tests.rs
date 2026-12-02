@@ -175,7 +175,8 @@ fn a_removed_account_leaves_no_verifier() {
 
 /// A new password leaves no old verifier, whether the new one is as long as the old one, at a time
 /// of the same width, so the row keeps its length and SQLite writes it over in place, or longer,
-/// which moves the row; and the sessions of the old password go. Break: no cut after the change.
+/// which moves the row; and the sessions and the API tokens of the old password go. Break: no cut
+/// after the change.
 #[test]
 fn a_new_password_leaves_no_old_verifier() {
     assert_eq!(verifier_of("nob").len(), verifier_of("bob").len());
@@ -187,6 +188,7 @@ fn a_new_password_leaves_no_old_verifier() {
         let bob = account(&store, "bob", Role::Operator);
         let mut markers = of_session(&session(&store, "old-password", &bob, 9_000));
         markers.push(verifier_of("bob"));
+        markers.push(token(&store, "old-token", TokenKind::Api, Some(&bob)).verifier);
         settled(&store, dir.path(), &markers);
 
         let old = verifier_of("bob");
@@ -194,7 +196,7 @@ fn a_new_password_leaves_no_old_verifier() {
         let replaced = store
             .set_password(&bob.id, &new, Some(&old), &by(), UnixSeconds::new(110))
             .unwrap();
-        assert!(matches!(replaced, Replaced::Applied));
+        assert!(matches!(replaced, Replaced::Applied { .. }));
         assert_eq!(left(dir.path(), &markers), [], "{new}");
         assert_eq!(found(dir.path(), &new), ["file", "backup"]);
     }
@@ -275,7 +277,7 @@ fn a_revoked_token_leaves_no_verifier() {
 }
 
 /// The setup mend of an administrator nobody can log in as leaves neither the verifier that it
-/// replaced nor the sessions that it ended. Break: no cut after the redemption.
+/// replaced nor the sessions and the API tokens that it ended. Break: no cut after the redemption.
 #[test]
 fn the_setup_mend_leaves_no_old_verifier() {
     let (dir, store) = store();
@@ -293,6 +295,7 @@ fn the_setup_mend_leaves_no_old_verifier() {
     assert!(!store.administrator_can_log_in().unwrap());
     let mut markers = of_session(&session(&store, "older", &admin, 9_000));
     markers.push(damaged);
+    markers.push(token(&store, "older-token", TokenKind::Api, Some(&admin)).verifier);
     token(&store, "setup", TokenKind::Setup, None);
     settled(&store, dir.path(), &markers);
 

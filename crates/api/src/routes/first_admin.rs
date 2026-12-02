@@ -91,7 +91,7 @@ pub(super) async fn setup(
     State(state): State<ApiState>,
     crate::guard::Client(address): crate::guard::Client,
     charge: Option<axum::Extension<Arc<Charge>>>,
-    crate::problem::Body(asked): crate::problem::Body<Setup>,
+    crate::problem::SecretBody(asked): crate::problem::SecretBody<Setup>,
 ) -> axum::response::Response {
     let now = UnixSeconds::new(now_seconds());
     let presented = tadoru_core::Secret::new(asked.token);
@@ -111,8 +111,8 @@ pub(super) async fn setup(
     // The name is checked here, before anything is written, so a name this server
     // will not carry does not spend the token.
     let name = asked.user.trim().to_string();
-    if let Err(error) = tadoru_core::check_name(&name) {
-        return Problem::invalid_account(error.to_string()).into_response();
+    if tadoru_core::check_name(&name).is_err() {
+        return name_refused().into_response();
     }
     if asked.password.chars().count() < PASSWORD_LENGTH {
         return Problem::new(
@@ -363,6 +363,17 @@ pub const LABEL_LENGTH: usize = 200;
 /// Twelve, and no rules about which characters. Length is what makes a password
 /// hard to guess, and a rule about punctuation mostly makes people write it down.
 pub const PASSWORD_LENGTH: usize = 12;
+
+/// The refusal of the name of a setup. It holds no part of the name: the words of the check quote
+/// the name and the character that it refuses, and a name in this body can be the password, typed
+/// into the wrong field.
+fn name_refused() -> Problem {
+    Problem::invalid_account(format!(
+        "a name is 1 to {} characters of lower case letters, digits, and - _ . so that one \
+         person cannot become two accounts. This answer repeats no part of the name",
+        tadoru_core::account::NAME_LIMIT
+    ))
+}
 
 /// Why the credential could not be written.
 #[derive(Debug)]

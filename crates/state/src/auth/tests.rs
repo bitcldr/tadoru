@@ -249,7 +249,7 @@ fn an_account_is_written_and_read_back() {
         store
             .set_password(&made.id, verifier(), None, &by(), UnixSeconds::new(200))
             .unwrap(),
-        Replaced::Applied
+        Replaced::Applied { .. }
     ));
     let with_password = store.account(&made.id).unwrap().unwrap();
     assert!(with_password.can_log_in());
@@ -289,7 +289,7 @@ fn a_second_verifier_replaces_the_first() {
         store
             .set_password(&made.id, "second", None, &by(), UnixSeconds::new(200))
             .unwrap(),
-        Replaced::Applied
+        Replaced::Applied { .. }
     ));
 
     let read = store.account(&made.id).unwrap().unwrap();
@@ -395,23 +395,189 @@ fn deleting_an_account_cascades_to_its_tokens() {
     assert_eq!(store.token("api").unwrap(), None);
 }
 
-/// A password change keeps the account's tokens. The cascade is about the
-/// account going, not about the verifier changing.
+/// A new password ends every API token of its account, in its transaction, and says how many
+/// ended. The tokens of another account and the setup token stay, and the history names each
+/// token that ended. Break: drop the delete of the tokens, drop its `WHERE account`, or answer a
+/// count of 0.
 #[test]
-fn changing_a_verifier_keeps_the_tokens() {
+fn a_new_password_ends_the_api_tokens_of_its_account_alone() {
     let (_dir, store) = store();
-    let made = account(&store, "dfisenko");
+    let alice = account(&store, "alice");
+    let bob = account(&store, "bob");
+    for (id, owner) in [("alice-1", &alice), ("alice-2", &alice), ("bob-1", &bob)] {
+        store
+            .put_token(&api_token(id, owner), None, UnixSeconds::new(100))
+            .unwrap();
+    }
     store
-        .put_token(&api_token("api", &made), Some(&by()), UnixSeconds::new(100))
+        .put_token(&setup_token("setup", 9_000), None, UnixSeconds::new(100))
         .unwrap();
+
+    assert_eq!(
+        store
+            .set_password(&alice.id, "second", None, &by(), UnixSeconds::new(200))
+            .unwrap(),
+        Replaced::Applied { tokens_ended: 2 }
+    );
+    assert_eq!(store.token("alice-1").unwrap(), None);
+    assert_eq!(store.token("alice-2").unwrap(), None);
+    assert!(store.token("bob-1").unwrap().is_some(), "bob's token went");
+    assert!(
+        store.token("setup").unwrap().is_some(),
+        "the setup token went"
+    );
+
+    let history = store.account_changes(10).unwrap();
+    let mut ended: Vec<(&str, &str, Option<&str>)> = history
+        .iter()
+        .filter(|row| row.at == UnixSeconds::new(200))
+        .map(|row| {
+            (
+                row.action.as_str(),
+                row.account.as_str(),
+                row.detail.as_deref(),
+            )
+        })
+        .collect();
+    ended.sort_unstable();
+    assert_eq!(
+        ended,
+        vec![
+            ("password", alice.id.as_str(), None),
+            ("revoke-token", alice.id.as_str(), Some("alice-1")),
+            ("revoke-token", alice.id.as_str(), Some("alice-2")),
+        ]
+    );
+
+    // A second new password finds none left, and says so.
+    assert_eq!(
+        store
+            .set_password(&alice.id, "third", None, &by(), UnixSeconds::new(300))
+            .unwrap(),
+        Replaced::Applied { tokens_ended: 0 }
+    );
+}
+
+/// A change refused because the password moved ends no token: the delete is in the transaction
+/// that the refusal leaves. Break: end the tokens before the check of the verifier.
+#[test]
+fn a_moved_password_ends_no_token() {
+    let (_dir, store) = store();
+    let alice = account(&store, "alice");
+    store
+        .put_token(&api_token("alice-1", &alice), None, UnixSeconds::new(100))
+        .unwrap();
+    assert_eq!(
+        store
+            .set_password(
+                &alice.id,
+                "second",
+                Some("not the verifier"),
+                &by(),
+                UnixSeconds::new(200)
+            )
+            .unwrap(),
+        Replaced::Moved
+    );
+    assert!(store.token("alice-1").unwrap().is_some());
+}
+
+/// An API token goes in only while the account holds the verifier that the caller checked the
+/// password against, so a token made with a password that changed in between cannot outlive the
+/// change. The control is the same token with the verifier of today. Break: drop `AND verifier =
+/// ?9` from the insert.
+#[test]
+fn an_api_token_goes_in_only_while_the_password_is_the_one_checked() {
+    let (_dir, store) = store();
+    let alice = account(&store, "alice");
+    let old = alice.verifier.clone().unwrap();
+    let keeper = Actor {
+        id: alice.id.clone(),
+        name: alice.name.clone(),
+    };
+
+    assert!(
+        store
+            .put_api_token(
+                &api_token("first", &alice),
+                &old,
+                &keeper,
+                UnixSeconds::new(150)
+            )
+            .unwrap()
+    );
+    assert!(store.token("first").unwrap().is_some());
+    let made = &store.account_changes(1).unwrap()[0];
+    assert_eq!(
+        (made.action.as_str(), made.detail.as_deref()),
+        ("token", Some("first"))
+    );
 
     assert!(matches!(
         store
-            .set_password(&made.id, "second", None, &by(), UnixSeconds::new(200))
+            .set_password(&alice.id, "second", None, &by(), UnixSeconds::new(200))
             .unwrap(),
-        Replaced::Applied
+        Replaced::Applied { tokens_ended: 1 }
     ));
-    assert!(store.token("api").unwrap().is_some(), "the update cascaded");
+    assert!(
+        !store
+            .put_api_token(
+                &api_token("late", &alice),
+                &old,
+                &keeper,
+                UnixSeconds::new(210)
+            )
+            .unwrap(),
+        "a token checked against the old password went in"
+    );
+    assert_eq!(store.token("late").unwrap(), None);
+    assert_eq!(
+        store.account_changes(1).unwrap()[0].action,
+        "revoke-token",
+        "a refused token wrote a history row"
+    );
+
+    // An account that is gone takes no token either.
+    assert!(matches!(
+        forget(&store, &alice.id, 300),
+        Removed::Applied(_)
+    ));
+    assert!(
+        !store
+            .put_api_token(
+                &api_token("gone", &alice),
+                "second",
+                &keeper,
+                UnixSeconds::new(310)
+            )
+            .unwrap()
+    );
+}
+
+/// The checked insert takes an API token of an account alone. Break: drop the check of the kind.
+#[test]
+fn the_checked_insert_refuses_a_setup_token() {
+    let (_dir, store) = store();
+    let alice = account(&store, "alice");
+    let setup = Token {
+        account: Some(alice.id.clone()),
+        ..setup_token("setup", 9_000)
+    };
+    let refused = store
+        .put_api_token(
+            &setup,
+            alice.verifier.as_deref().unwrap(),
+            &by(),
+            UnixSeconds::new(150),
+        )
+        .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("only an API token of an account"),
+        "{refused}"
+    );
+    assert_eq!(store.token("setup").unwrap(), None);
 }
 
 /// A role is changed in place, and a role this build does not know is refused
@@ -827,6 +993,9 @@ fn a_setup_token_mends_an_administrator_nobody_can_log_in_as() {
     // one behind. Setting a password takes the sessions it was opened with.
     open_session(&store, "older", &damaged, 9_000);
     store
+        .put_token(&api_token("script", &damaged), None, UnixSeconds::new(100))
+        .unwrap();
+    store
         .put_token(
             &setup_token("setup", 1_000),
             Some(&by()),
@@ -843,6 +1012,18 @@ fn a_setup_token_mends_an_administrator_nobody_can_log_in_as() {
         None,
         "a session outlived the password that was set over it"
     );
+    assert_eq!(
+        store.token("script").unwrap(),
+        None,
+        "an API token outlived the password that was set over it"
+    );
+    let ended = store.account_changes(10).unwrap();
+    assert_eq!(
+        (ended[1].action.as_str(), ended[1].actor.as_str()),
+        ("revoke-token", AccountChange::SETUP),
+        "{ended:?}"
+    );
+    assert_eq!(ended[1].detail.as_deref(), Some("script"));
 
     // The same account, so its history and everything that names it stay with
     // it. A second account under a second name would have been the other way.
@@ -1267,7 +1448,7 @@ fn ending_one_accounts_sessions_leaves_the_others() {
         store
             .set_password(&alice.id, "a new one", None, &by(), UnixSeconds::new(200))
             .unwrap(),
-        Replaced::Applied
+        Replaced::Applied { .. }
     ));
     assert!(store.session("alice-session").unwrap().is_none());
     assert!(store.session("bob-session").unwrap().is_some());
@@ -1519,7 +1700,7 @@ fn a_password_is_not_written_over_a_newer_one() {
         store
             .set_password(&alice.id, "the newer one", None, &by, UnixSeconds::new(200))
             .unwrap(),
-        Replaced::Applied
+        Replaced::Applied { .. }
     ));
 
     // The caller who checked the old one is refused rather than overwriting it.
@@ -1560,7 +1741,7 @@ fn a_password_change_fences_a_login_that_was_in_flight() {
         store
             .set_password(&alice.id, "the newer one", None, &by, UnixSeconds::new(200))
             .unwrap(),
-        Replaced::Applied
+        Replaced::Applied { .. }
     ));
     assert!(
         store.session("old").unwrap().is_none(),

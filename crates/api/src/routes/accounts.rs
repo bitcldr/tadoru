@@ -690,6 +690,14 @@ pub struct NewPassword {
     pub current: Option<String>,
 }
 
+/// What a password change did.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct PasswordSet {
+    /// How many API tokens of the account ended with the old password. A new password ends every
+    /// one, as it ends every session of the account, so a script that used one needs a new token.
+    pub tokens_ended: usize,
+}
+
 impl std::fmt::Debug for NewPassword {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NewPassword")
@@ -706,6 +714,10 @@ impl std::fmt::Debug for NewPassword {
 /// An administrator setting somebody else's does not, because they are not proving that
 /// they are that person.
 ///
+/// A new password ends every session and every API token of the account, in the change itself,
+/// and the answer says how many tokens ended. A password changed after a leak has to end every
+/// way in that the old one opened.
+///
 /// Role: your own, whatever your role, or anybody's with `admin`.
 #[utoipa::path(
     put,
@@ -717,7 +729,7 @@ impl std::fmt::Debug for NewPassword {
     ),
     request_body(content = NewPassword, example = json!({"password": "bob long passphrase"})),
     responses(
-        (status = 204, description = "The password is changed and that account's sessions are over"),
+        (status = 200, body = PasswordSet, description = "The password is changed, and the sessions and the API tokens of that account are over", example = json!({"tokens_ended": 2})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or the current password is wrong"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "Somebody else's password, without the role for it, or a session cookie without its forgery token"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
@@ -742,7 +754,7 @@ pub(super) async fn set_password(
         Err(problem) => return problem.into_response(),
     };
 
-    let asked: NewPassword = match crate::problem::json_of(&headers, &body) {
+    let asked: NewPassword = match crate::problem::secret_json_of(&headers, &body) {
         Ok(asked) => asked,
         Err(problem) => return problem.into_response(),
     };
@@ -847,12 +859,12 @@ pub(super) async fn set_password(
     .await;
 
     match changed {
-        Ok(Ok(Changed::Stored(state::Replaced::Applied))) => {
+        Ok(Ok(Changed::Stored(state::Replaced::Applied { tokens_ended }))) => {
             if let Some(attempt) = attempt {
                 attempt.succeeded();
             }
-            tracing::info!(target: "api::routes", by = %caller.name, user = %account.name, "a password was set");
-            StatusCode::NO_CONTENT.into_response()
+            tracing::info!(target: "api::routes", by = %caller.name, user = %account.name, tokens_ended, "a password was set");
+            Json(PasswordSet { tokens_ended }).into_response()
         }
         Ok(Ok(Changed::Stored(state::Replaced::Missing))) => {
             no_such_account(&account.name).into_response()

@@ -57,8 +57,26 @@ fn door() -> (tempfile::TempDir, axum::Router, crate::ApiState, String) {
         .auth
         .set_password(&tester.id, &verifier, None, &by, UnixSeconds::new(100))
         .unwrap();
+    the_test_token_again(&state.auth, &tester.id);
     let router = crate::testing::router(state.clone(), crate::Door::Api);
     (dir, router, state, tester.id)
+}
+
+/// Put the test token of `tester` back, after a password set through the store ended it with the
+/// other API tokens of the account.
+fn the_test_token_again(auth: &state::AuthStore, tester: &str) {
+    let presented = tadoru_core::Presented::parse(crate::testing::TOKEN).expect("a token");
+    let token = state::Token {
+        id: presented.id,
+        verifier: tadoru_core::hash_token(&presented.secret),
+        kind: state::TokenKind::Api,
+        label: None,
+        account: Some(tester.to_string()),
+        created_at: UnixSeconds::new(100),
+        expires_at: None,
+        spent_at: None,
+    };
+    auth.put_token(&token, None, UnixSeconds::new(100)).unwrap();
 }
 
 /// The lines of the threshold in what `kept` holds.

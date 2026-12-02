@@ -525,6 +525,81 @@ pub fn json_of<T: serde::de::DeserializeOwned>(
     })
 }
 
+/// One JSON body that holds a secret, such as a password, read after the caller is known.
+///
+/// The answers of [`json_of`], with one difference: a refusal holds no part of the body. The words
+/// of serde for a value of the wrong type repeat the value, as in "invalid type: integer `1234`",
+/// and the value can be the password. An answer goes back to the client, and from there it can go
+/// to a log. So the detail says what the body must be, and nothing of what it was.
+pub fn secret_json_of<T: serde::de::DeserializeOwned>(
+    headers: &axum::http::HeaderMap,
+    body: &[u8],
+) -> Result<T, Problem> {
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(says_json);
+    if !json {
+        return Err(Problem::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "wrong-content-type",
+            "This route takes application/json",
+            "send `content-type: application/json` with the body",
+        ));
+    }
+    serde_json::from_slice(body).map_err(|error| {
+        let status = if error.is_syntax() || error.is_eof() {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::UNPROCESSABLE_ENTITY
+        };
+        Problem::new(
+            status,
+            "unreadable-body",
+            "The body is not one this route can use",
+            SECRET_BODY,
+        )
+    })
+}
+
+/// The detail of every refusal of a body that holds a secret.
+const SECRET_BODY: &str = "the body is one JSON object with the fields that the reference of \
+     this route names, each of its type. This answer repeats no part of the body, because the body \
+     holds a password";
+
+/// The extractor of a JSON body that holds a secret, for a route that needs no credential, such
+/// as a login. It reads the bytes and answers as [`secret_json_of`] does, so no refusal repeats
+/// a part of the body.
+#[derive(Debug)]
+pub struct SecretBody<T>(pub T);
+
+impl<T, S> axum::extract::FromRequest<S> for SecretBody<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = Problem;
+
+    async fn from_request(
+        request: axum::extract::Request,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let headers = request.headers().clone();
+        let body =
+            <axum::body::Bytes as axum::extract::FromRequest<S>>::from_request(request, state)
+                .await
+                .map_err(|refused| {
+                    Problem::new(
+                        StatusCode::BAD_REQUEST,
+                        "unreadable-body",
+                        "The body could not be read",
+                        refused.body_text(),
+                    )
+                })?;
+        secret_json_of(&headers, &body).map(Self)
+    }
+}
+
 /// One text body, read the same way.
 ///
 /// `PUT` of a configuration file takes the file's own text. A body that is not UTF-8 is

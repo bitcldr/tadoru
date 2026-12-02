@@ -408,7 +408,9 @@ All five work while the server runs. The API does the same over HTTP, for a brow
 script that has a token.
 
 `accounts password` sets a password without the one being replaced, which is what makes it
-the recovery path. Over the API, changing your own password takes the current one.
+the recovery path. Over the API, changing your own password takes the current one. Either way,
+the sessions and the API tokens of the account end, and the line of the command says how many
+tokens ended.
 
 ## `tadoru blocklist`
 

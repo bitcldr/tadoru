@@ -264,7 +264,11 @@ async fn the_lines_of_the_accounts_and_the_tokens_carry_the_target_of_routes() {
         ),
         (bare("DELETE", &account), "an account was removed"),
         (
-            json("POST", "/api/tokens", r#"{"label":"a script"}"#),
+            json(
+                "POST",
+                "/api/tokens",
+                r#"{"label":"a script","password":"a long enough passphrase"}"#,
+            ),
             "an API token was created",
         ),
     ];

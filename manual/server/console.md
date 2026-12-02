@@ -65,8 +65,8 @@ To move an address and port from `api_listen` to another list, use two revisions
 
 ## Make a token
 
-A token acts as the account that made it. On the server machine, log in over the socket and ask for a token. It is shown
-once, so keep it. The socket is `/run/tadoru/api.sock` under the systemd unit, and `./data/run/api.sock` in a checkout
+A token acts as the account that made it. On the server machine, log in over the socket and ask for a token, with the
+password of the account again. It is shown once, so keep it. The socket is `/run/tadoru/api.sock` under the systemd unit, and `./data/run/api.sock` in a checkout
 with the paths of [Install and run](install.md):
 
 ```bash
@@ -78,8 +78,8 @@ BODY=$(curl -s -D headers.txt -X POST --unix-socket $S \
 JAR=$(grep -i '^set-cookie:' headers.txt | sed 's/^[Ss]et-[Cc]ookie: //' | cut -d';' -f1)
 CSRF=$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrf"])')
 curl -s -X POST --unix-socket $S \
-  -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
-  -H 'content-type: application/json' -d '{"label":"a script"}' \
+  -H "cookie: $JAR" -H "x-csrf-token: $CSRF" -H 'content-type: application/json' \
+  -d '{"label":"a script","password":"a long enough passphrase"}' \
   http://localhost/api/tokens
 ```
 

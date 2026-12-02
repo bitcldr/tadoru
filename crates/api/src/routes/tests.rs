@@ -143,9 +143,9 @@ async fn the_schema_says_which_contract_it_is() {
     let (_, body) = call(&router, get("/api/openapi.json")).await;
     let document: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(document["info"]["version"], CONTRACT_VERSION);
-    // The entity tag and `If-Match` changed, and so did the answer of `GET /api/stats/top`, and
-    // each of the two breaks a client.
-    assert_eq!(CONTRACT_VERSION, "3");
+    // A new token needs the password, and a new password answers with the tokens that ended,
+    // and each of the two breaks a client.
+    assert_eq!(CONTRACT_VERSION, "4");
 }
 
 /// A repeat that the ledger holds unsettled goes on to the applier, which decides it under its

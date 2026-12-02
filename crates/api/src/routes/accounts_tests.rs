@@ -502,7 +502,8 @@ async fn a_password_makes_an_account_usable() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, r#"{"tokens_ended":0}"#);
 
     // And bob can log in with it.
     let login = |password: &str| {
@@ -555,6 +556,7 @@ async fn changing_your_own_password_needs_the_current_one() {
         UnixSeconds::new(100),
     )
     .unwrap();
+    the_test_token_again(&auth, &tester.id);
     let router = crate::testing::router(state, crate::Door::Socket);
 
     let tester = auth.account_named("tester").unwrap().expect("the tester");
@@ -592,5 +594,26 @@ async fn changing_your_own_password_needs_the_current_one() {
         })),
     )
     .await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body, r#"{"tokens_ended":1}"#,
+        "the token that made the change is not counted"
+    );
+}
+
+/// Put the test token of `tester` back, after a password set through the store ended it with the
+/// other API tokens of the account.
+fn the_test_token_again(auth: &state::AuthStore, tester: &str) {
+    let presented = tadoru_core::Presented::parse(crate::testing::TOKEN).expect("a token");
+    let token = state::Token {
+        id: presented.id,
+        verifier: tadoru_core::hash_token(&presented.secret),
+        kind: state::TokenKind::Api,
+        label: None,
+        account: Some(tester.to_string()),
+        created_at: UnixSeconds::new(100),
+        expires_at: None,
+        spent_at: None,
+    };
+    auth.put_token(&token, None, UnixSeconds::new(100)).unwrap();
 }

@@ -67,6 +67,7 @@ use zones::AddZones;
 
 pub use accounts::{
     AccountChangeRow, AccountHistoryPage, AccountRow, ChangeAccount, NewAccount, NewPassword,
+    PasswordSet,
 };
 pub use blocking_sources::{
     Accepting, LastAttempt, Serving, SourceCounts, SourceReport, UnreachedKind, UnreadCounts,
@@ -1203,6 +1204,7 @@ pub(crate) fn now_seconds() -> i64 {
         NewToken,
         Created,
         NewPassword,
+        PasswordSet,
         TopKind,
         QuerySource,
         QueryPolicy,
@@ -1406,7 +1408,9 @@ impl utoipa::Modify for HealthIsEither {
 ///   tag, and a row of `/api/revisions` carries the tag of its revision.
 /// - 3: `GET /api/stats/top` answers an object, with the list in `ranks`, where it answered the
 ///   list alone, and both top lists carry `names_since`.
-pub const CONTRACT_VERSION: &str = "3";
+/// - 4: `POST /api/tokens` needs `password`, the current password of the account, and
+///   `PUT /api/accounts/{account}/password` answers 200 with `tokens_ended` in place of 204.
+pub const CONTRACT_VERSION: &str = "4";
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -1416,6 +1420,10 @@ mod write_charge_tests;
 #[cfg(test)]
 #[path = "routes/target_tests.rs"]
 mod target_tests;
+
+#[cfg(test)]
+#[path = "routes/secret_bodies_tests.rs"]
+mod secret_bodies_tests;
 
 #[cfg(test)]
 mod tests;

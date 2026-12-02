@@ -153,7 +153,11 @@ ends in seconds since the Unix epoch. So a reload of a page, or a new tab, keeps
 read does not make the session last longer: a session still ends eight hours after the login, and
 a logout or a new password ends it at once. With no session the answer is 401, and a bearer token
 gets 400. Because the cookie alone gets the forgery token back, somebody who steals the cookie can
-make changes until the session ends.
+make changes until the session ends. They cannot make an API token of that account with it,
+because a new token needs the password of the account. A stolen cookie of an admin can still make
+an account, or set the password of another account, and then log in as it and make a token. So a
+new password of the admin does not end what was made that way: check the accounts and their
+tokens after a leak.
 
 The login answer and the read of the session send `Cache-Control: no-store` and `Vary: Cookie`.
 A proxy that keeps a copy of an answer despite `no-store` keeps one per cookie, and so stores
@@ -179,8 +183,9 @@ carried, and a failover in a later release asks for the password again.
 ### Failed attempts
 
 The server counts failed attempts in a window of one minute. A wrong password, a wrong setup
-token and a wrong current password count as logins. A bad API token and a bad session count as
-credentials. The two have separate budgets, so bad tokens never use up the budget of a login.
+token, a wrong current password and a wrong password for a new API token count as logins. A bad
+API token and a bad session count as credentials. The two have separate budgets, so bad tokens
+never use up the budget of a login.
 
 | What is counted                                       | Limit a minute |
 | ----------------------------------------------------- | -------------- |
@@ -195,7 +200,8 @@ An address is the whole IPv4 address, or the first 64 bits of an IPv6 address. T
 address apply to `api_listen`. Behind a proxy of `api_trust`, the address is the client that the
 proxy names. On the socket, the
 server counts the first row and the fourth: a login counts under the uid of the caller and the
-name, and a setup token or a change of your own password under its token or its account. Past a
+name, a setup token under its token, and a change of your own password or a new API token under
+its account. Past a
 limit, the answer is 429 and says
 how many seconds to wait. A try that answers 503 `accounts-busy`, because the accounts did not
 answer in time, counts no failure. A good password or token clears the count of its name or
@@ -209,7 +215,8 @@ password, or a name that no account has, because operators read the recent lines
 such a name can be a password that went into the wrong field.
 
 The server also counts the failed logins of each account over every address and door together,
-in a sliding hour. A wrong current password on a change of your own password counts there too.
+in a sliding hour. A wrong current password on a change of your own password, and a wrong password
+for a new API token, count there too.
 When one account reaches 50 in an hour, the server writes one line at `WARN`, `the failed logins
 at one account reached the threshold of an hour, from every address together`, with the name of
 the account, and adds one to `dns_api_accounts_guessed_total`. It writes no other such line for
@@ -237,6 +244,13 @@ authenticate as an account with no password. An administrator sets it. After tha
 of your own password takes the password being replaced, so a borrowed session cannot lock
 its owner out.
 
+A new password ends every session and every API token of the account at once. This is so for
+your own change, for an administrator's, for `tadoru accounts password` and for the setup token.
+So a password that you change after a leak ends every way in that the old one opened. The answer
+of `PUT /api/accounts/{account}/password` counts the tokens that ended, as in
+`{"tokens_ended": 2}`. The history of the accounts has a row `revoke-token` for each one, with its
+identifier.
+
 ## API tokens
 
 A token acts as the account that made it, with that account's role. It is shown once, at
@@ -244,14 +258,25 @@ the moment it is made, and stored as a hash. A token that is lost is revoked and
 rather than recovered.
 
 Every role can make a token for itself and revoke its own. An administrator sees and
-revokes anybody's. A token does not expire.
+revokes anybody's.
+
+A new token needs the current password of your account, as `password` in the body of
+`POST /api/tokens`. A session or a token alone does not make one. So somebody who steals a session
+cookie cannot turn it into a token of that account that outlives the session. A body with no
+`password` gets 400.
+A wrong password gets 401, and counts as a failed login, as [Failed attempts](#failed-attempts)
+says. [API Reference](api.md) has the call.
+
+A token does not expire. A new password of its account ends it, with every other token of that
+account, so a script needs a new token after a change of the password.
 
 ## Changing an account
 
 While the server runs, use the API. `POST /api/accounts` makes one. `PATCH` changes a
 role, a display name or the name. `DELETE` removes the account with its tokens and its
-sessions. `PUT /api/accounts/{account}/password` sets a password, and
-`GET /api/accounts/history` says what was done to the accounts and by whom.
+sessions. `PUT /api/accounts/{account}/password` sets a password, ends the sessions and the API
+tokens of the account, and answers how many tokens ended. `GET /api/accounts/history` says what
+was done to the accounts and by whom.
 
 `GET /api/accounts/history` answers one page at a time, newest first, in the order of the
 writes. Each row has a `seq`, a number that grows with each change. While the server runs it never
@@ -321,7 +346,8 @@ usable password. There is no file to repair that from.
 If you are locked out anyway, there are two ways back. Use
 `tadoru accounts password <name> --password-file ./passphrase`, which needs no current
 password, no credential, and no stopped server. Or, for a server nobody can administer at
-all, let a start write a setup token and redeem it.
+all, let a start write a setup token and redeem it. Both ways end the sessions and the API tokens
+of the account, as every new password does.
 
 Give that redemption the name you cannot log in as. It mends that account rather than
 refusing the name: the same account, the same history, and a new password. Give it another

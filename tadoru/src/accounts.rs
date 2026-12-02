@@ -51,7 +51,8 @@ pub enum AccountCommand {
     ///
     /// This is the recovery path, and it needs no password to be given up. It runs
     /// while the server runs. Over the API, changing your own password needs the
-    /// current one.
+    /// current one. The sessions and the API tokens of the account end, as they do
+    /// for a change over the API.
     Password {
         name: String,
         /// A file holding the new password.
@@ -379,8 +380,8 @@ fn set_password(store: &AuthStore, name: &str, verifier: &str, now: i64) -> Resu
         )
         .map_err(|error| error.to_string())?
     {
-        state::Replaced::Applied => {
-            println!("{name} has a new password, and their sessions ended");
+        state::Replaced::Applied { tokens_ended } => {
+            println!("{}", password_set(name, tokens_ended));
         }
         state::Replaced::Missing => return Err(no_such_account(name)),
         state::Replaced::Moved => {
@@ -391,6 +392,17 @@ fn set_password(store: &AuthStore, name: &str, verifier: &str, now: i64) -> Resu
         }
     }
     Ok(())
+}
+
+/// The line of a new password: the sessions and the API tokens of the account ended with the old
+/// one, and how many tokens that was, so the owner of a script that stops knows why.
+fn password_set(name: &str, tokens_ended: usize) -> String {
+    let tokens = match tokens_ended {
+        0 => String::from("they had no API token"),
+        1 => String::from("their 1 API token ended too"),
+        many => format!("their {many} API tokens ended too"),
+    };
+    format!("{name} has a new password. Their sessions ended, and {tokens}")
 }
 
 fn remove(store: &AuthStore, name: &str, now: i64) -> Result<(), String> {
@@ -473,3 +485,7 @@ fn read_password(file: &Path) -> Result<tadoru_core::Secret, String> {
 
 /// The shortest password, which is the API's rule as well.
 const PASSWORD_LENGTH: usize = api::routes::PASSWORD_LENGTH;
+
+#[cfg(test)]
+#[path = "accounts_tests.rs"]
+mod tests;

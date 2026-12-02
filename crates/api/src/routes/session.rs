@@ -64,7 +64,7 @@ pub(super) async fn log_in(
     crate::FromDoor(door): crate::FromDoor,
     crate::auth::FromPeer(from): crate::auth::FromPeer,
     crate::guard::Client(address): crate::guard::Client,
-    crate::problem::Body(asked): crate::problem::Body<Login>,
+    crate::problem::SecretBody(asked): crate::problem::SecretBody<Login>,
 ) -> axum::response::Response {
     let now = UnixSeconds::new(now_seconds());
     let name = asked.user.trim().to_string();

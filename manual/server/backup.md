@@ -652,6 +652,11 @@ A restore that puts the credentials database back ends the sessions the archive 
 session is a cookie one server issued, and the machine you restore onto never issued it.
 The accounts stay, because carrying them is what the archive is for.
 
+The accounts come back as the archive holds them, with their passwords and their API tokens. A
+password that changed after the archive was made comes back as the old one, and so do the tokens
+that the change ended. So after a restore, set again each password that changed since the archive
+was made, for example one that changed after a leak.
+
 A restore without the passphrase leaves that database alone, so the accounts and the
 sessions you have now are the ones you keep.
 

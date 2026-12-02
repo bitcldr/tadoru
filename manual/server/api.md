@@ -48,10 +48,11 @@ BODY=$(curl -s -D headers.txt -X POST --unix-socket $S \
 JAR=$(grep -i '^set-cookie:' headers.txt | sed 's/^[Ss]et-[Cc]ookie: //' | cut -d';' -f1)
 CSRF=$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrf"])')
 
-# A token for everything after this. It is shown once, so keep it now.
+# A token for everything after this. It needs the password again, and it is shown once,
+# so keep it now.
 TOK=$(curl -s -X POST --unix-socket $S \
-  -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
-  -H 'content-type: application/json' -d '{"label":"a dashboard"}' \
+  -H "cookie: $JAR" -H "x-csrf-token: $CSRF" -H 'content-type: application/json' \
+  -d '{"label":"a dashboard","password":"a long enough passphrase"}' \
   http://localhost/api/tokens \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 A="authorization: Bearer $TOK"
@@ -217,7 +218,7 @@ A failure, with no good check yet:
 
 ```json
 {
-  "contract": "3",
+  "contract": "4",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789137716,
@@ -233,7 +234,7 @@ A failure after a good check that found a newer release, which it keeps:
 
 ```json
 {
-  "contract": "3",
+  "contract": "4",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789224116,
@@ -254,7 +255,7 @@ A failure after a good check that found no release:
 
 ```json
 {
-  "contract": "3",
+  "contract": "4",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789224116,
@@ -273,7 +274,7 @@ The update check is off, so `update` is absent:
 ```json
 {
   "build": "c1847881",
-  "contract": "3",
+  "contract": "4",
   "node": "dns1",
   "started_at": 1789137416,
   "uptime_seconds": 3600,
@@ -288,7 +289,7 @@ A good check that found a newer release:
 
 ```json
 {
-  "contract": "3",
+  "contract": "4",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789137716,
@@ -307,7 +308,7 @@ A good check that found no release:
 
 ```json
 {
-  "contract": "3",
+  "contract": "4",
   "started_at": 1789137416,
   "update": {
     "checked_at": 1789137716,
@@ -323,7 +324,7 @@ The update check is on, and no check has ended yet:
 
 ```json
 {
-  "contract": "3",
+  "contract": "4",
   "started_at": 1789137416,
   "update": {
     "state": "waiting"
@@ -3147,6 +3148,10 @@ the password being replaced, always, so a borrowed session cannot lock its owner
 An administrator setting somebody else's does not, because they are not proving that
 they are that person.
 
+A new password ends every session and every API token of the account, in the change itself,
+and the answer says how many tokens ended. A password changed after a leak has to end every
+way in that the old one opened.
+
 Role: your own, whatever your role, or anybody's with `admin`.
 
 | In | Name | Type | Required | Description |
@@ -3158,7 +3163,7 @@ Role: your own, whatever your role, or anybody's with `admin`.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 204 | none | The password is changed and that account's sessions are over |
+| 200 | [`PasswordSet`](#schema-passwordset) as `application/json` | The password is changed, and the sessions and the API tokens of that account are over |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or the current password is wrong. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | Somebody else's password, without the role for it, or a session cookie without its forgery token. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
@@ -3176,6 +3181,12 @@ curl -s -X PUT --unix-socket $S -H "$A" \
   -H 'content-type: application/json' \
   -d '{"password":"bob long passphrase"}' \
   http://localhost/api/accounts/7de6046c6554b95c/password
+```
+
+```json
+{
+  "tokens_ended": 2
+}
 ```
 
 ## Tokens
@@ -3217,30 +3228,39 @@ curl -s --unix-socket $S -H "$A" \
 
 Make a token that acts for you.
 
+It needs the current password of your account, as `password`. A session or a token alone does
+not make one: a token never expires, and a session cookie that somebody stole must not become a
+token of its own account that outlives the session. A stolen cookie of an admin can still make
+an account, or set the password of another, and then make a token as that account. A wrong
+password counts as a failed login, as a wrong current password on a change of your own
+password does.
+
 Role: any role. The token acts as you, so it carries your role.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
-| body | `application/json` | [`NewToken`](#schema-newtoken) | no | A label, or no body at all for a token with none |
+| body | `label` | string | no | What it is for, in your words, at most 200 characters. Shown in the list, so that revoking the right one does not need a guess. |
+| body | `password` | string | yes | The current password of your account. Required: a session or a token alone cannot make a token, so a stolen cookie does not become a token of its own account that outlives the session. A wrong one counts as a failed login. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`Created`](#schema-created) as `application/json` | The token, shown this once only |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | No body, or a body with no `password` (`password-needed`, with `setting` set to `password`), or a body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | `password` is not the password of your account, which counts as a failed login, with `setting` set to `password`. Or: the password of your account changed while the token was made, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
-| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A label longer than 200 characters |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A label longer than 200 characters, or a field of the wrong type |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Writing the token failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the account or writing the token failed, or the stored password of the account is damaged |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
   -H 'content-type: application/json' \
-  -d '{"label":"a dashboard"}' \
+  -d '{"label":"a dashboard","password":"alice long passphrase"}' \
   http://localhost/api/tokens
 ```
 
@@ -6399,6 +6419,7 @@ What a new token is asked for.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `label` | string | no | What it is for, in your words, at most 200 characters. Shown in the list, so that revoking the right one does not need a guess. |
+| `password` | string | yes | The current password of your account. Required: a session or a token alone cannot make a token, so a stolen cookie does not become a token of its own account that outlives the session. A wrong one counts as a failed login. |
 
 <a id="schema-newzone"></a>
 
@@ -6674,6 +6695,16 @@ One of `unknown`, `left`, `unread`.
 A state of a zone that the expiry sweep passes over.
 
 One of `frozen`, `off`, `stopped`, `at-files`, `unsettled`, `listed`, `received`.
+
+<a id="schema-passwordset"></a>
+
+### PasswordSet
+
+What a password change did.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `tokens_ended` | integer | yes | How many API tokens of the account ended with the old password. A new password ends every one, as it ends every session of the account, so a script that used one needs a new token. |
 
 <a id="schema-pendingkeyhealth"></a>
 

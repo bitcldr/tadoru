@@ -440,8 +440,11 @@ impl SetUp {
 /// What `set_password` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Replaced {
-    /// The verifier is the new one, and that account's sessions are over.
-    Applied,
+    /// The verifier is the new one, and that account's sessions and API tokens are over.
+    Applied {
+        /// How many API tokens of the account ended with the old password.
+        tokens_ended: usize,
+    },
     /// There is no such account.
     Missing,
     /// The verifier is not the one the caller checked against, so somebody else
@@ -1055,7 +1058,7 @@ impl AuthStore {
         Ok(Removed::Applied(account))
     }
 
-    /// Set a password, end that account's sessions, and record it, in one
+    /// Set a password, end that account's sessions and API tokens, and record it, in one
     /// transaction.
     ///
     /// `expected` is the verifier the caller checked the current password against.
@@ -1092,11 +1095,6 @@ impl AuthStore {
                 params![id, verifier, now.value()],
             )
             .map_err(|error| StoreError::failed("writing a verifier", &error))?;
-        // The sessions opened with the old password go with it, in the same
-        // transaction: a password changed after a leak has to take them.
-        transaction
-            .execute("DELETE FROM sessions WHERE account = ?1", params![id])
-            .map_err(|error| StoreError::failed("ending an account's sessions", &error))?;
         write_change(
             &transaction,
             &AccountChange {
@@ -1109,11 +1107,12 @@ impl AuthStore {
                 detail: None,
             },
         )?;
+        let tokens_ended = end_every_way_in(&transaction, &account.id, &account.name, by, now)?;
         transaction
             .commit()
             .map_err(|error| StoreError::failed("setting a password", &error))?;
         self.cut(&connection);
-        Ok(Replaced::Applied)
+        Ok(Replaced::Applied { tokens_ended })
     }
 
     /// Start a session, but only while the account's verifier is the one the login
@@ -1189,26 +1188,74 @@ impl AuthStore {
                 ],
             )
             .map_err(|error| StoreError::failed("writing a token", &error))?;
-        if let (Some(account), Some(by)) = (&token.account, by)
-            && let Some(held) = one_account(&transaction, account)?
-        {
-            write_change(
-                &transaction,
-                &AccountChange {
-                    at: now,
-                    actor: by.id.clone(),
-                    actor_name: by.name.clone(),
-                    action: String::from("token"),
-                    account: held.id,
-                    name: held.name,
-                    detail: Some(token.label.clone().unwrap_or_else(|| token.id.clone())),
-                },
-            )?;
+        if let Some(by) = by {
+            record_token(&transaction, token, by, now)?;
         }
         transaction
             .commit()
             .map_err(|error| StoreError::failed("writing a token", &error))?;
         Ok(())
+    }
+
+    /// Store an API token that acts as its account, but only while the account's verifier is the
+    /// one that the caller checked the current password against. `false` means that it is not:
+    /// the password changed, or the account went, while the caller was hashing.
+    ///
+    /// A new password ends every API token of the account. Without this check a token made with
+    /// the old password could land just after that, and outlive the change. The rule is the one of
+    /// [`AuthStore::start_session`], and the token and its history row are one transaction, as in
+    /// [`AuthStore::put_token`].
+    pub fn put_api_token(
+        &self,
+        token: &Token,
+        expected: &str,
+        by: &Actor,
+        now: UnixSeconds,
+    ) -> Result<bool, StoreError> {
+        let Some(account) = token
+            .account
+            .as_deref()
+            .filter(|_| token.kind == TokenKind::Api)
+        else {
+            return Err(StoreError::refused(
+                &"only an API token of an account is checked against its password",
+            ));
+        };
+        short_enough("token", &token.id)?;
+        short_enough("verifier", &token.verifier)?;
+        short_enough("account", account)?;
+
+        let mut connection = self.locked();
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| StoreError::failed("writing a token", &error))?;
+        let written = transaction
+            .execute(
+                "INSERT INTO tokens
+                     (id, verifier, kind, account, created_at, expires_at, spent_at, label)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+                 FROM accounts WHERE id = ?4 AND verifier = ?9",
+                params![
+                    token.id,
+                    token.verifier,
+                    token.kind.label(),
+                    account,
+                    token.created_at.value(),
+                    token.expires_at.map(UnixSeconds::value),
+                    token.spent_at.map(UnixSeconds::value),
+                    token.label,
+                    expected,
+                ],
+            )
+            .map_err(|error| StoreError::failed("writing a token", &error))?;
+        if written == 0 {
+            return Ok(false);
+        }
+        record_token(&transaction, token, by, now)?;
+        transaction
+            .commit()
+            .map_err(|error| StoreError::failed("writing a token", &error))?;
+        Ok(true)
     }
 
     /// Spend a setup token and make the first account that can administer, or
@@ -1334,13 +1381,18 @@ impl AuthStore {
                     .map_err(|error| {
                         StoreError::failed("mending the administrator's password", &error)
                     })?;
-                // And the sessions opened under the old password go with it, which
-                // is the rule `set_verifier` follows for the same reason. A verifier
-                // that stopped working does not end a session that was already
-                // open, and this setting of a password must not leave one behind.
-                transaction
-                    .execute("DELETE FROM sessions WHERE account = ?1", params![id])
-                    .map_err(|error| StoreError::failed("ending an account's sessions", &error))?;
+                // And the sessions and the API tokens made under the old password go
+                // with it, which is the rule `set_password` follows for the same reason.
+                // A verifier that stopped working does not end a session or a token
+                // that was already there, and this setting of a password must not
+                // leave one behind.
+                end_every_way_in(
+                    &transaction,
+                    &id,
+                    name,
+                    &Actor::nobody(AccountChange::SETUP),
+                    now,
+                )?;
                 let mended = Account {
                     id,
                     name: name.to_string(),
@@ -1687,6 +1739,79 @@ fn write_change(
         )
         .map_err(|error| StoreError::failed("recording an account change", &error))?;
     Ok(())
+}
+
+/// The history row of a new token that acts as an account, in the transaction that writes it. A
+/// token of no account, which is the setup token, has no row.
+fn record_token(
+    transaction: &rusqlite::Transaction<'_>,
+    token: &Token,
+    by: &Actor,
+    now: UnixSeconds,
+) -> Result<(), StoreError> {
+    let Some(account) = &token.account else {
+        return Ok(());
+    };
+    let Some(held) = one_account(transaction, account)? else {
+        return Ok(());
+    };
+    write_change(
+        transaction,
+        &AccountChange {
+            at: now,
+            actor: by.id.clone(),
+            actor_name: by.name.clone(),
+            action: String::from("token"),
+            account: held.id,
+            name: held.name,
+            detail: Some(token.label.clone().unwrap_or_else(|| token.id.clone())),
+        },
+    )
+}
+
+/// End the sessions and the API tokens of one account, in the transaction of its new password,
+/// and say how many tokens ended.
+///
+/// A password changed after a leak has to end every way in that the old password opened. A
+/// session is one, and so is a token, which a session can make and which never expires on its
+/// own. Each token that ends gets a row `revoke-token` in the history, with its identifier, so the
+/// owner of an automation that stopped can read why. The setup token acts as nobody, so it stays.
+fn end_every_way_in(
+    transaction: &rusqlite::Transaction<'_>,
+    account: &str,
+    name: &str,
+    by: &Actor,
+    now: UnixSeconds,
+) -> Result<usize, StoreError> {
+    transaction
+        .execute("DELETE FROM sessions WHERE account = ?1", params![account])
+        .map_err(|error| StoreError::failed("ending an account's sessions", &error))?;
+
+    let ended: Vec<String> = {
+        let mut statement = transaction
+            .prepare("DELETE FROM tokens WHERE account = ?1 AND kind = 'api' RETURNING id")
+            .map_err(|error| StoreError::failed("ending an account's tokens", &error))?;
+        let rows = statement
+            .query_map(params![account], |row| row.get(0))
+            .map_err(|error| StoreError::failed("ending an account's tokens", &error))?;
+        rows.collect::<Result<_, _>>()
+            .map_err(|error| StoreError::failed("ending an account's tokens", &error))?
+    };
+    for id in &ended {
+        write_change(
+            transaction,
+            &AccountChange {
+                at: now,
+                actor: by.id.clone(),
+                actor_name: by.name.clone(),
+                action: String::from("revoke-token"),
+                account: account.to_string(),
+                name: name.to_string(),
+                detail: Some(id.clone()),
+            },
+        )?;
+    }
+    Ok(ended.len())
 }
 
 /// One account row, with a role this build does not know refused rather than

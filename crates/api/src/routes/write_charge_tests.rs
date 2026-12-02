@@ -510,7 +510,11 @@ async fn a_write_of_the_accounts_keeps_its_charge_past_its_answer() {
             r#"{"display": "Held"}"#,
         ),
         ("PUT", format!("/api/accounts/{keeper}/password"), password),
-        ("POST", String::from("/api/tokens"), r#"{"label": "held"}"#),
+        (
+            "POST",
+            String::from("/api/tokens"),
+            r#"{"label": "held", "password": "a long enough passphrase"}"#,
+        ),
     ] {
         let name = format!("{method} {path}");
         let request = admin(method, &path, body);
