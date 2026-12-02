@@ -1,0 +1,19 @@
+# The configuration of the CodeQL scan in codeql.yml.
+#
+# The scan reads the code that ships: the crates, the binary, the console and the scripts of the
+# release. It skips the tests, the fuzz targets and the benchmark and comparison harnesses. Their
+# fixed keys, zeroed buffers and printed secrets are fixtures, and each one raised an alert.
+#
+# A test module inside a source file, under `#[cfg(test)]`, has no path of its own, so the scan
+# still reads it. Dismiss an alert there as "used in tests".
+name: Tadoru CodeQL
+
+paths-ignore:
+  - "**/tests/**"
+  - "**/tests.rs"
+  - "**/*_tests.rs"
+  - "**/fuzz/**"
+  - "**/fuzzing/**"
+  - "**/benches/**"
+  - bench/**
+  - differential/**
