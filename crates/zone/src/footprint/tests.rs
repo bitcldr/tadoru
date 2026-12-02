@@ -233,6 +233,12 @@ fn the_warnings_of_a_copy_count_their_names() {
                 bytes: 5,
                 expected: 32,
             },
+            ZoneWarning::MixedLifetimes {
+                id: id(),
+                name: name("mixed"),
+                rtype: dns_proto::RecordType::A,
+                signatures: false,
+            },
         ]
     };
     let charged = |warning: &ZoneWarning| {
@@ -243,7 +249,7 @@ fn the_warnings_of_a_copy_count_their_names() {
     for ((long, short), names) in warnings(&long)
         .iter()
         .zip(&warnings(&short))
-        .zip([1, 2, 3, 1, 1, 1])
+        .zip([1, 2, 3, 1, 1, 1, 1])
     {
         let more = charged(long).saturating_sub(charged(short));
         assert!(more >= names * 170, "{long}: {more}");

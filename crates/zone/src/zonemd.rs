@@ -312,6 +312,69 @@ impl crate::copy::Copy {
     }
 }
 
+impl crate::Zone {
+    /// The warning of a zone whose apex holds a ZONEMD record that no record verifies against the
+    /// records that a transfer of the zone sends ([`Zone::holds`](crate::Zone::holds)). `None` for a
+    /// zone with no apex ZONEMD record, which costs a look at the apex alone, for a record that
+    /// verifies, and for one whose pairs this build does not support: no verifier of this build
+    /// refuses those.
+    pub(crate) fn zonemd_warning(&self) -> Option<crate::ZoneWarning> {
+        if !self.holds_apex_zonemd() {
+            return None;
+        }
+        match verify(&self.apex, self.holds()) {
+            ZonemdOutcome::Failed(failure) => Some(crate::ZoneWarning::ZonemdMismatch {
+                id: self.id.clone(),
+                failure,
+            }),
+            _ => None,
+        }
+    }
+
+    /// [`Zone::read`](crate::Zone::read) for a caller that keeps no zone and no warning: it checks
+    /// that the text reads. It makes no digest, so a text with a ZONEMD record costs no more than
+    /// one without.
+    pub fn read_unwarned(
+        id: crate::ZoneId,
+        apex: Name<'static>,
+        text: &str,
+    ) -> Result<Self, crate::ZoneError> {
+        let files = crate::Files::one(text);
+        let file = crate::master::read_files(&files, &apex)
+            .map_err(|in_file| Self::refused(&id, in_file))?;
+        Self::from_file(id, apex, file)
+    }
+
+    /// The zone with the warning of [`Zone::zonemd_warning`] added, if it has one. The readers of a
+    /// zone file that keep the zone call it after [`Zone::from_file`], whose warnings come first.
+    pub(crate) fn with_zonemd_warning(mut self) -> Self {
+        self.warnings.extend(self.zonemd_warning());
+        self
+    }
+
+    /// True where the apex holds a record of type ZONEMD, whatever its data. It is a look at the
+    /// apex and no scan of the records.
+    pub(crate) fn holds_apex_zonemd(&self) -> bool {
+        self.types_at(&self.apex)
+            .any(|rtype| rtype == RecordType::ZONEMD)
+    }
+
+    /// The zone without each ZONEMD record at its apex, matched by type, whatever its data. The
+    /// records of a copy that a promotion turns into a primary no longer match such a record. A
+    /// ZONEMD record below the apex is an ordinary record and stays. The rules of a zone file run
+    /// on the result, as on any change of records.
+    pub fn without_apex_zonemd(&self) -> Result<Self, crate::ZoneError> {
+        let kept = self
+            .holds()
+            .filter(|record| {
+                !(record.name == self.apex && record.record_type() == RecordType::ZONEMD)
+            })
+            .cloned()
+            .collect();
+        self.with_records(kept, std::collections::HashMap::new())
+    }
+}
+
 /// The serial of the one SOA at `apex`, and the data of each ZONEMD record there, once for each
 /// group of duplicates, in canonical order. `Err` holds the count of SOA records that differ, or
 /// 0 for none.
@@ -319,6 +382,8 @@ fn apex_records<'r>(
     apex: &Name<'_>,
     records: impl IntoIterator<Item = &'r Record<'static>>,
 ) -> Result<(Serial, Vec<Vec<u8>>), usize> {
+    #[cfg(test)]
+    hooks::scanned();
     let mut soas = Vec::new();
     let mut candidates = Vec::new();
     for record in records {
@@ -494,6 +559,7 @@ mod hooks {
         static BUILT: Cell<usize> = const { Cell::new(0) };
         static HASHED: Cell<usize> = const { Cell::new(0) };
         static COUNTED: Cell<usize> = const { Cell::new(0) };
+        static SCANNED: Cell<usize> = const { Cell::new(0) };
     }
 
     fn add(counter: &'static std::thread::LocalKey<Cell<usize>>) {
@@ -506,6 +572,15 @@ mod hooks {
 
     pub(super) fn hashed() {
         add(&HASHED);
+    }
+
+    pub(super) fn scanned() {
+        add(&SCANNED);
+    }
+
+    /// The scans of the apex records since the last call, which sets the count back to 0.
+    pub(super) fn take_scanned() -> usize {
+        SCANNED.take()
     }
 
     pub(super) fn counted() {
@@ -526,3 +601,7 @@ mod tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod verify_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod warning_tests;

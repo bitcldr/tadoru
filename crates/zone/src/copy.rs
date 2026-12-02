@@ -56,6 +56,7 @@ use dns_proto::{Class, Name, Record, RecordType, Serial, Ttl};
 
 use crate::digest::wire_form;
 use crate::master::not_record_data;
+use crate::warning::{mixed_lifetimes, set_of};
 use crate::{
     RecordKey, Zone, ZoneError, ZoneId, ZoneWarning, alias_target_faults, canonical_data,
     canonical_order, key_of, made_by_a_signer, record_key,
@@ -260,7 +261,21 @@ impl Copy {
         let served = in_canonical_order(lowered(received.values()));
         let mut zone = Zone::compile_by(id, apex, served, Vec::new(), Rules::Copy)?;
         let holding = |target: &Name<'_>| target.is_subdomain_of(&zone.apex).then_some(&zone);
-        let mut warnings = Vec::new();
+        // The warning is about what a secondary of this server does with a ZONEMD that comes with
+        // the copy, so a copy with no apex ZONEMD record has none.
+        let mixed = match zone.holds_apex_zonemd() {
+            true => mixed_lifetimes(received.values()),
+            false => Vec::new(),
+        };
+        let mut warnings: Vec<ZoneWarning> = mixed
+            .into_iter()
+            .map(|(name, rtype, signatures)| ZoneWarning::MixedLifetimes {
+                id: zone.id.clone(),
+                name,
+                rtype,
+                signatures,
+            })
+            .collect();
         alias_target_faults(&zone, holding, |fault| {
             warnings.extend(ZoneWarning::of_copy(fault).ok());
             ControlFlow::Continue(())
@@ -490,19 +505,27 @@ fn received(records: Vec<Record<'static>>) -> BTreeMap<RecordKey, Record<'static
     held
 }
 
+/// The key of the set of `record`: its owner, and its type by [`set_of`].
+fn set_key(record: &Record<'static>) -> (Vec<u8>, RecordType, bool) {
+    let (rtype, signatures) = set_of(record);
+    (key_of(&record.name), rtype, signatures)
+}
+
 /// `records` with each set, one owner and one type, at the lowest lifetime of its records.
-fn lowered<'r>(records: impl Iterator<Item = &'r Record<'static>> + Clone) -> Vec<Record<'static>> {
-    let mut lowest: HashMap<(Vec<u8>, RecordType), Ttl> = HashMap::new();
+pub(crate) fn lowered<'r>(
+    records: impl Iterator<Item = &'r Record<'static>> + Clone,
+) -> Vec<Record<'static>> {
+    let mut lowest: HashMap<(Vec<u8>, RecordType, bool), Ttl> = HashMap::new();
     for record in records.clone() {
         lowest
-            .entry((key_of(&record.name), record.record_type()))
+            .entry(set_key(record))
             .and_modify(|ttl| *ttl = (*ttl).min(record.ttl))
             .or_insert(record.ttl);
     }
     records
         .map(|record| {
             let mut record = record.clone();
-            if let Some(ttl) = lowest.get(&(key_of(&record.name), record.record_type())) {
+            if let Some(ttl) = lowest.get(&set_key(&record)) {
                 record.ttl = *ttl;
             }
             record

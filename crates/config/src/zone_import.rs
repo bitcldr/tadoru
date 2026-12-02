@@ -43,7 +43,7 @@ pub fn checked(
     // end of an earlier line with a warning and refuses one before an LF of a later line, so the
     // first such line is the one named.
     let read = zone::Zone::check_new_text(id, crate::zones::RECORDS, text)
-        .and_then(|()| zone::Zone::read(id.clone(), apex, text).map(drop));
+        .and_then(|()| zone::Zone::read_unwarned(id.clone(), apex, text).map(drop));
     match read {
         Ok(()) => Ok(()),
         Err(zone::ZoneError::Line {
@@ -192,6 +192,14 @@ mod tests {
             checked(&id(), apex(), "$TTL 300\n@ IN NS ns\n"),
             Err(ImportRefused::Zone(_))
         ));
+    }
+
+    /// A text whose ZONEMD record does not match its records passes the check: the check reads the
+    /// text and makes no digest, and the zone that the import makes warns when it is read.
+    #[test]
+    fn a_zone_with_a_stale_zonemd_passes_the_check() {
+        let stale = format!("{TEXT}@ IN ZONEMD 1 1 1 {}\n", "ab".repeat(48));
+        assert_eq!(checked(&id(), apex(), &stale), Ok(()));
     }
 
     /// The text of an import is a new text, so a backslash at its very end that escapes nothing is

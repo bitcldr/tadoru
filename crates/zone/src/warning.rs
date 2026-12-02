@@ -1,7 +1,8 @@
 //! What a zone that compiles holds that an operator wants to know about.
 
-use dns_proto::{Name, RecordType};
+use dns_proto::{Name, RData, Record, RecordType};
 
+use crate::zonemd::ZonemdFailure;
 use crate::{ZoneError, ZoneId};
 
 /// Something in a zone that compiles but that an operator wants to know about.
@@ -129,6 +130,28 @@ pub enum ZoneWarning {
         bytes: usize,
         expected: usize,
     },
+    /// The apex of a zone file holds a ZONEMD record that a verifier of this build refuses: one with
+    /// a supported pair that does not match the records of the zone, or one with no pair at all.
+    /// The zone is served as it is.
+    #[error(
+        "zone {id}: the ZONEMD record of the zone does not match its records ({failure}), and a \
+         secondary that verifies it refuses the zone"
+    )]
+    ZonemdMismatch { id: ZoneId, failure: ZonemdFailure },
+    /// A set of a copy of a transfer that the primary sent at two lifetimes or more, which RFC 2181
+    /// forbids. A set is the records of one owner and one type, or for RRSIG records the ones of
+    /// one owner that cover one type, so `signatures` is true and `rtype` is the type covered.
+    #[error(
+        "zone {id} holds a set of {} at {name} with mixed lifetimes, and a secondary of this \
+         server that verifies ZONEMD refuses the copy that it sends",
+        set_words(*.signatures, *.rtype)
+    )]
+    MixedLifetimes {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+        signatures: bool,
+    },
     /// The warnings of a copy of a transfer past the first
     /// [`Copy::MAX_WARNINGS`](crate::copy::Copy::MAX_WARNINGS), which the copy counts and does
     /// not keep.
@@ -197,4 +220,58 @@ pub(crate) fn more_lines(lines: &usize) -> String {
         1 => String::from(", and on 1 more line"),
         more => format!(", and on {more} more lines"),
     }
+}
+
+/// The words of a set in [`ZoneWarning::MixedLifetimes`].
+fn set_words(signatures: bool, rtype: RecordType) -> String {
+    match signatures {
+        true => format!("RRSIG records that cover {rtype}"),
+        false => format!("{rtype} records"),
+    }
+}
+
+/// The type of the set that `record` is in, and whether it is a signature: the type of the record,
+/// or for an RRSIG record the type that it covers. The signatures at one owner cover several sets,
+/// each at the lifetime of its own set, so a key of the owner and the type 46 alone would put them
+/// in one set. A copy takes the lowest lifetime of a set, and warns of a set at two lifetimes, by
+/// this one key.
+pub(crate) fn set_of(record: &Record<'_>) -> (RecordType, bool) {
+    match &record.rdata {
+        RData::Rrsig(signature) => (signature.type_covered(), true),
+        rdata => (rdata.record_type(), false),
+    }
+}
+
+/// The sets of `records` that hold two lifetimes or more, as `(owner, type, signatures)` in
+/// canonical order of the owner, then by type. `records` come in the order of their identities, as
+/// [`Copy::received`](crate::copy::Copy::received) gives them: the records of one set are then one
+/// run, because the identity starts with the owner and the type, and the data of an RRSIG record
+/// starts with the type that it covers. So one compare with the record before finds each set, and
+/// nothing is held but the sets found.
+pub(crate) fn mixed_lifetimes<'r>(
+    records: impl IntoIterator<Item = &'r Record<'static>>,
+) -> Vec<(Name<'static>, RecordType, bool)> {
+    let mut found: Vec<(Name<'static>, RecordType, bool)> = Vec::new();
+    let mut before: Option<&Record<'static>> = None;
+    let mut flagged = false;
+    for record in records {
+        match before {
+            Some(last) if last.name == record.name && set_of(last) == set_of(record) => {
+                if !flagged && last.ttl != record.ttl {
+                    let (rtype, signatures) = set_of(record);
+                    found.push((record.name.clone(), rtype, signatures));
+                    flagged = true;
+                }
+            }
+            _ => flagged = false,
+        }
+        before = Some(record);
+    }
+    found.sort_by(|one, other| {
+        one.0
+            .canonical_cmp(&other.0)
+            .then_with(|| one.1.value().cmp(&other.1.value()))
+            .then_with(|| one.2.cmp(&other.2))
+    });
+    found
 }

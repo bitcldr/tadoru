@@ -1573,7 +1573,7 @@ impl Zone {
     ) -> Result<Self, ZoneError> {
         let file =
             master::read_files(files, &apex).map_err(|in_file| Self::refused(&id, in_file))?;
-        Self::from_file(id, apex, file)
+        Self::from_file(id, apex, file).map(Self::with_zonemd_warning)
     }
 
     /// [`Zone::read_files`], with the [`Document`] of [`Files::START`] beside the zone: the text as
@@ -1587,7 +1587,10 @@ impl Zone {
     ) -> Result<(Self, Document), ZoneError> {
         let (file, document) =
             master::read_document(files, &apex).map_err(|in_file| Self::refused(&id, in_file))?;
-        Ok((Self::from_file(id, apex, file)?, document))
+        Ok((
+            Self::from_file(id, apex, file)?.with_zonemd_warning(),
+            document,
+        ))
     }
 
     /// The refusal of a line of a file of the zone `id`.
@@ -3030,7 +3033,7 @@ impl Zone {
     /// fuzz target is that caller: an oracle built from the lookup alone agrees with itself,
     /// and one built from the records catches a lookup that answers nothing (review found
     /// that).
-    pub fn holds(&self) -> impl Iterator<Item = &Record<'static>> {
+    pub fn holds(&self) -> impl Iterator<Item = &Record<'static>> + Clone {
         let cuts = self
             .cuts
             .values()
