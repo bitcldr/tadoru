@@ -49,7 +49,10 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react(), tailwindcss(), appText(), preloadFonts()],
     resolve: { alias: [{ find: /^@\//, replacement: ROOT }] },
-    server: { proxy: { "/api": env.TADORU_API_URL ?? "http://127.0.0.1:8080" } },
+    // `changeOrigin: false` passes on the `Host` that the browser sent. The short form of a string
+    // sets it to true, and then every request names `127.0.0.1:8080`, so the server cannot tell a
+    // page that makes its own name resolve to `127.0.0.1` from the console.
+    server: { proxy: { "/api": { target: env.TADORU_API_URL ?? "http://127.0.0.1:8080", changeOrigin: false } } },
     build: {
       outDir: "out",
       sourcemap: false,

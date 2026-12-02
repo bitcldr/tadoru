@@ -144,7 +144,9 @@ impl Caller {
 /// The local caller on this connection, when the accept loop accepted one.
 ///
 /// Only the accept loop of the socket inserts it, so it is a fact of the socket's door alone. The
-/// guard of the role reads the door as well, and a TCP door must never insert it.
+/// guard of the role reads the door as well, and a TCP door must never insert it. The loop inserts
+/// it only into a request that [`kernels_word_counts`] passes, so a request that a browser can
+/// have sent holds `None` here, in the guard and in every handler alike.
 ///
 /// An extractor rather than an argument threaded through the router, because the
 /// decision belongs to one connection and not to the process. It cannot fail: a
@@ -152,6 +154,71 @@ impl Caller {
 /// listener that is not this crate's socket and every request a test builds.
 #[derive(Debug, Clone, Copy)]
 pub struct FromSocket(pub Option<crate::Local>);
+
+/// The host names that a request on the socket may name and keep the kernel's word. Each may
+/// carry a port.
+const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
+
+/// Whether the kernel's word on the socket counts for this request: whether it is a request that
+/// no browser can have sent.
+///
+/// The kernel names the uid on the other end of the socket. A bridge from a TCP port to the
+/// socket, such as `socat`, connects as the uid that runs it, so without this every page of a
+/// browser on the machine would reach the socket with that word. Three rules, and each must hold:
+///
+/// - No `Origin`, whatever its value, `null` too. A browser sends it on each request that is not a
+///   GET or a HEAD, and on a read of `fetch` from another origin, and a page cannot remove it.
+/// - No header whose name starts with `Sec-Fetch-`. A browser sends them to `localhost`,
+///   `127.0.0.1` and `[::1]`, so they mark a read of a page that sends no `Origin`.
+/// - The host that the request names is absent, or one of [`LOOPBACK_HOSTS`], with or without a
+///   port. A page that makes its own name resolve to `127.0.0.1` reaches the bridge from its own
+///   origin, so its reads carry neither header, but its `Host` is its own name. The host is read
+///   from the `Host` header, and from the authority of a target in absolute form, which HTTP reads
+///   in place of `Host`. Each that is there must pass, and two `Host` headers fail.
+///
+/// The command line sends `Host: localhost`, the target `http://localhost/...`, and neither
+/// header, so it keeps the word with nothing new to send. A request that fails is judged as any
+/// request with no kernel's word: by its credential, or as an anonymous caller. So a bridge must
+/// pass `Host` on as the browser sent it: one that rewrites it to `localhost` hides a page that
+/// rebinds its name.
+pub(crate) fn kernels_word_counts(uri: &axum::http::Uri, headers: &HeaderMap) -> bool {
+    if headers.contains_key(header::ORIGIN) {
+        return false;
+    }
+    if headers
+        .keys()
+        .any(|name| name.as_str().starts_with("sec-fetch-"))
+    {
+        return false;
+    }
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let host = match (hosts.next(), hosts.next()) {
+        (None, _) => true,
+        (Some(host), None) => host.to_str().is_ok_and(loopback_host),
+        (Some(_), Some(_)) => false,
+    };
+    host && uri
+        .authority()
+        .is_none_or(|authority| loopback_host(authority.as_str()))
+}
+
+/// Whether `host` is one of [`LOOPBACK_HOSTS`], in any case, alone or with `:` and a port of
+/// digits. An empty port counts as no port, as a URI allows. Anything else fails: a trailing dot,
+/// user information, another address of the loopback range, or another spelling of `::1`.
+fn loopback_host(host: &str) -> bool {
+    LOOPBACK_HOSTS.iter().any(|name| {
+        let named = host
+            .get(..name.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(name));
+        let port = host.get(name.len()..).is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix(':')
+                    .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+        });
+        named && port
+    })
+}
 
 /// The uid of the caller on this connection, trusted for nothing.
 ///
@@ -1420,6 +1487,112 @@ mod tests {
         assert!(read(Some(crate::Door::Socket)).await.is_some());
         for door in [Some(crate::Door::Api), Some(crate::Door::Console), None] {
             assert!(read(door).await.is_none(), "{door:?}");
+        }
+    }
+
+    /// The kernel's word counts for a host of the loopback, in any case and with any port, and
+    /// for no `Host` at all. Every other host fails it, so a page that rebinds its own name to
+    /// `127.0.0.1` gets no word. Break: return true from `loopback_host`, or drop its port check.
+    #[test]
+    fn the_kernels_word_counts_for_a_host_of_the_loopback_alone() {
+        let origin_form: axum::http::Uri = "/api/server".parse().unwrap();
+        assert!(kernels_word_counts(&origin_form, &HeaderMap::new()));
+        for host in [
+            "localhost",
+            "LocalHost",
+            "localhost:8080",
+            "localhost:",
+            "127.0.0.1",
+            "127.0.0.1:80",
+            "[::1]",
+            "[::1]:8080",
+        ] {
+            let sent = headers(&[("host", host)]);
+            assert!(kernels_word_counts(&origin_form, &sent), "{host}");
+        }
+        for host in [
+            "evil.example:8080",
+            "evil.example",
+            "localhost.",
+            "localhost.evil.example",
+            "evil.localhost",
+            "localhost:8080:1",
+            "localhost:80a",
+            "localhost:-1",
+            "user@localhost",
+            "127.0.0.2",
+            "127.0.0.1.evil.example",
+            "0.0.0.0:8080",
+            "[::2]",
+            "[0:0:0:0:0:0:0:1]",
+            "::1",
+            "",
+        ] {
+            let sent = headers(&[("host", host)]);
+            assert!(!kernels_word_counts(&origin_form, &sent), "{host}");
+        }
+        // Two `Host` headers fail, even where each is of the loopback.
+        let twice = headers(&[("host", "localhost"), ("host", "localhost")]);
+        assert!(!kernels_word_counts(&origin_form, &twice));
+    }
+
+    /// The host of a target in absolute form must pass as well, because HTTP reads it in place of
+    /// `Host`, and `Host` still must. The command line sends `http://localhost/...` with
+    /// `Host: localhost`, and keeps the word. Break: drop the check of `uri.authority()`.
+    #[test]
+    fn the_host_of_an_absolute_target_must_be_of_the_loopback_too() {
+        let local = headers(&[("host", "localhost")]);
+        for (target, counts) in [
+            ("http://localhost/api/server", true),
+            ("http://127.0.0.1:8080/api/server", true),
+            ("http://[::1]/api/server", true),
+            ("http://evil.example/api/server", false),
+            ("http://evil.example:8080/api/server", false),
+            ("http://user@localhost/api/server", false),
+        ] {
+            let uri: axum::http::Uri = target.parse().unwrap();
+            assert_eq!(kernels_word_counts(&uri, &local), counts, "{target}");
+            assert_eq!(
+                kernels_word_counts(&uri, &HeaderMap::new()),
+                counts,
+                "{target} with no Host"
+            );
+        }
+        // A target of the loopback does not stand for a `Host` that is not: both must pass. Break:
+        // check the authority in place of `Host` where the target has one.
+        let rebound = headers(&[("host", "evil.example:8080")]);
+        let target: axum::http::Uri = "http://localhost/api/server".parse().unwrap();
+        assert!(!kernels_word_counts(&target, &rebound));
+    }
+
+    /// `Origin`, whatever its value, and each header whose name starts with `Sec-Fetch-`, take the
+    /// word away from a request that would keep it otherwise. A name that only starts like one
+    /// does not. Break: drop the check of `Origin`, or of the prefix.
+    #[test]
+    fn a_header_that_a_browser_sends_takes_the_kernels_word_away() {
+        let target: axum::http::Uri = "http://localhost/api/blocking/import".parse().unwrap();
+        let local = ("host", "localhost");
+        assert!(kernels_word_counts(&target, &headers(&[local])));
+        for sent in [
+            ("origin", "http://evil.example"),
+            ("origin", "null"),
+            ("Origin", "http://localhost:5173"),
+            ("sec-fetch-site", "cross-site"),
+            ("Sec-Fetch-Mode", "no-cors"),
+            ("sec-fetch-dest", "image"),
+            ("sec-fetch-user", "?1"),
+            ("sec-fetch-storage-access", "none"),
+        ] {
+            assert!(
+                !kernels_word_counts(&target, &headers(&[local, sent])),
+                "{sent:?}"
+            );
+        }
+        for kept in [("sec-fetchy", "1"), ("x-sec-fetch-site", "none")] {
+            assert!(
+                kernels_word_counts(&target, &headers(&[local, kept])),
+                "{kept:?}"
+            );
         }
     }
 

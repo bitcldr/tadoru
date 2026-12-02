@@ -60,6 +60,29 @@ the console.
 The dev server sends each request for `/api` to the address in `TADORU_API_URL`. `socat` passes it
 on to the socket, so the console and the server meet as they do in a release.
 
+## Who can reach the server through `socat`
+
+`socat` connects to the socket as your user, which is the user of the server. While `socat` runs, each
+program on this computer that connects to `127.0.0.1:8080` acts as an operator. It needs no login, as
+the command line on the socket needs none. At the end of your work on the console, stop `socat`.
+
+A browser does not get that right. The server takes the word of the socket only for a request with
+three properties:
+
+- It has no `Origin` header.
+- It has no header whose name starts with `Sec-Fetch-`.
+- It has no `Host` header, or its `Host` is `localhost`, `127.0.0.1` or `[::1]`, with or without a port.
+
+A browser adds these headers itself, so the console logs in, and every other page must log in too.
+Older builds of the server did not check these headers. In those builds, each page that the browser
+opened acted as an operator while `socat` ran.
+
+Each bridge between the browser and the socket must pass `Host` on as the browser sent it. `socat` does.
+The dev server of the console does too, because `vite.config.ts` sets `changeOrigin: false` on its
+proxy. Do not change that setting. `pnpm serve:csp` passes `Host` on too. A proxy that changes `Host`
+to `localhost` or to `127.0.0.1:8080` lets a page that makes its own name resolve to `127.0.0.1` act as
+an operator.
+
 ## What to expect
 
 - A reload keeps your session, because the console reads it back from the server. A server older

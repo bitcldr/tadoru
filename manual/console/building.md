@@ -76,6 +76,10 @@ The console is then at `http://127.0.0.1:3100/`. Set `PORT` to use another port.
 of a page, such as `http://127.0.0.1:3100/settings/dns/`, opens that page, as on the server. A
 missing file, such as `/nothing.txt`, gets the status 404.
 
+`pnpm serve:csp` sends each request for `/api` on with the `Host` that the browser sent, as the dev
+server does. The server needs that `Host` to tell the console from a page that makes its own name
+resolve to `127.0.0.1` ([Running the Console from Its Source](local-development.md)).
+
 The console has no release of its own. A build of the server builds this folder and embeds
 `out/`. The tags of the console in this repository have the prefix `console-`, such as
 `console-v0.1.0-alpha.2`. They name the releases of the old console repository.

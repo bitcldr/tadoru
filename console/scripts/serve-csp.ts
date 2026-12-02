@@ -138,9 +138,12 @@ export function upstreamPath(api: URL, target: string): string {
 }
 
 // Sends the request to the API with request of node:http, and pipes both
-// bodies. The headers of the answer go back as they are, set-cookie too. A
-// server that does not answer gives 502. A browser that goes away stops the
-// request to the API too.
+// bodies. The headers of the request go on as the browser sent them, Host
+// too: the server takes the word of its socket only for a Host of the
+// loopback, so a Host of 127.0.0.1 in place of the name of a page that makes
+// its own name resolve to 127.0.0.1 hides that page. The headers of the answer
+// go back as they are, set-cookie too. A server that does not answer gives
+// 502. A browser that goes away stops the request to the API too.
 function forward(incoming: IncomingMessage, outgoing: ServerResponse, api: URL, target: string): void {
   const upstream = request(
     {
@@ -148,7 +151,7 @@ function forward(incoming: IncomingMessage, outgoing: ServerResponse, api: URL, 
       port: api.port,
       path: upstreamPath(api, target),
       method: incoming.method,
-      headers: { ...incoming.headers, host: api.host },
+      headers: incoming.headers,
     },
     (answer) => {
       outgoing.writeHead(answer.statusCode ?? 502, answer.headers)

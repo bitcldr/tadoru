@@ -26,6 +26,20 @@ session. Only an administrator reads the account list, so a viewer does
 not learn who exists. An operator sees the names of accounts in the recent lines of the log, such
 as the line of a failed login or of a change, so an operator can learn who exists there.
 
+The server takes the word of the operating system only for a request that a browser cannot have
+sent. Such a request has these three properties:
+
+- It has no `Origin` header.
+- It has no header whose name starts with `Sec-Fetch-`.
+- It has no `Host` header, or its `Host` is `localhost`, `127.0.0.1` or `[::1]`, with or without a
+  port. Where the request names a host in its first line, as in `GET http://localhost/api/server`,
+  that host must be one of these too.
+
+The command line and `curl --unix-socket` send such requests. A request that fails a rule gets no
+such word. It is judged by its token or its session, and without one it gets 401, as on any other
+route. So a request from a browser through a bridge to the socket, such as `socat`, must log in. A
+browser adds these headers itself, and a page cannot remove them.
+
 The secrets of the node, such as the password of a PKCS #12 file, have three routes.
 `GET /api/node/secrets` says which secrets are set and readable, and needs an operator or an admin.
 `PUT` and `DELETE /api/node/secrets/{name}` write and clear one, and need an admin. On the
@@ -145,8 +159,14 @@ The login answer and the read of the session send `Cache-Control: no-store` and 
 A proxy that keeps a copy of an answer despite `no-store` keeps one per cookie, and so stores
 forgery tokens. Do not put such a proxy in front of the server.
 
-The cookie of a session carries no `Secure` flag on the socket, so a bridge of plain HTTP on the
-same machine still works in every browser. If you put a TLS proxy in front of `api.sock`, make the
+The cookie of a session carries no `Secure` flag on the socket. So after a login, a bridge of plain
+HTTP on the same machine works in every browser. A bridge or a proxy in front of
+`api.sock` must pass `Host` on as the browser sent it. `socat` and Caddy do. With nginx, add
+`proxy_set_header Host $http_host;`, because nginx sends the name of its upstream by default. A
+proxy that changes `Host` to `localhost` or `127.0.0.1` lets a page that makes its own name resolve to `127.0.0.1`
+act as an operator with no login. A bridge can run as the user of the server, or as root. Then each
+program that reaches the bridge and sends none of these headers acts as an operator too. So bind
+such a bridge to `127.0.0.1`, or run it as another user. If you put a TLS proxy in front of `api.sock`, make the
 proxy add `Secure` to the cookie, or the browser sends it to any plain HTTP port of the same host
 name. With nginx 1.19.3 or later, that is `proxy_cookie_flags tadoru_session secure;`. With Caddy,
 it is `header_down Set-Cookie "^(tadoru_session=.*)$" "$1; Secure"` inside the `reverse_proxy`

@@ -62,6 +62,9 @@ pub mod zone_records;
 pub mod zone_refresh;
 pub mod zones;
 
+#[cfg(all(test, unix))]
+mod socket_browser_tests;
+
 use std::sync::Arc;
 
 use axum::Router;
@@ -464,6 +467,9 @@ pub const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20
 /// caller cannot claim a uid: there is no header for this, and nothing a client sends
 /// reaches it. The extension only exists on a connection whose uid the accept loop
 /// already accepted, so a handler that finds one is holding a decision and not a claim.
+/// And only on a request of it that no browser can have sent: a request with `Origin`, a
+/// header `Sec-Fetch-*`, or a host other than `localhost`, `127.0.0.1` or `[::1]` carries none,
+/// whoever connected.
 ///
 /// What it is for is the command line. `tadoru config apply` cannot take the state
 /// root's lock while a server holds it, so it asks the server instead, and the uid the
@@ -663,7 +669,7 @@ async fn serve_app_on(
         // Who is on the other end, decided here and once per connection. The policy
         // lives beside the uid that owns the socket, and a connection this refuses
         // carries no extension at all, so a handler cannot mistake a claim for a
-        // decision.
+        // decision. Each request of an accepted connection is asked once more, below.
         let local = accepted(&stream, owner);
         // And the kernel's word about the uid, kept apart from that decision. Every connection
         // carries it, because the limiter has to tell two untrusted callers apart.
@@ -683,7 +689,12 @@ async fn serve_app_on(
                 io,
                 hyper::service::service_fn(move |mut request| {
                     let service = service.clone();
-                    if let Some(local) = local {
+                    // The kernel's word counts only for a request that no browser can have sent,
+                    // so a bridge from a TCP port to this socket does not pass it on to each page
+                    // of a browser. The guard and every handler read the extension, so this one
+                    // answer is theirs too.
+                    let counts = crate::auth::kernels_word_counts(request.uri(), request.headers());
+                    if let Some(local) = local.filter(|_| counts) {
                         request.extensions_mut().insert(local);
                     }
                     if let Some(peer) = peer {

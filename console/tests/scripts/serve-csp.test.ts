@@ -141,6 +141,7 @@ async function fakeApi(): Promise<string> {
           body: text,
           csrf: incoming.headers["x-csrf-token"],
           cookie: incoming.headers.cookie,
+          host: incoming.headers.host,
         }),
       )
     })
@@ -164,7 +165,20 @@ test("handler forwards /api to TADORU_API_URL, with the body, and keeps set-cook
     body: '{"user":"ada"}',
     csrf: "token-1",
     cookie: "tadoru_session=abc",
+    host: new URL(base).host,
   })
+})
+
+// The server takes the word of its socket only for a Host of the loopback. A
+// Host of 127.0.0.1 in place of the name of the page hides a page that makes
+// its own name resolve to 127.0.0.1, so the Host of the browser goes on as it
+// is.
+test("handler forwards /api with the Host that the browser sent", async () => {
+  const api = await fakeApi()
+  const base = await listen(createServer(handler(PAGES, "default-src 'self'", new URL(api))))
+  const answer = await send(`${base}/api/server`, "GET", undefined, { host: "evil.example:8080" })
+  assert.equal(answer.status, 201)
+  assert.equal((JSON.parse(answer.body) as { host: string }).host, "evil.example:8080")
 })
 
 test("handler sets the policy on a forwarded answer too", async () => {
