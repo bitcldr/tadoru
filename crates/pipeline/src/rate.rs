@@ -3,7 +3,8 @@
 //! The access list says who may ask. This table says how much. Each client is counted twice: once
 //! by its own address and once by the prefix around it, whose lengths the policy sets, a `/24` for
 //! IPv4 and a `/56` for IPv6 by default. Both have to pass. The window lasts `rate_window_minutes`.
-//! Queries have one count with two bars, one for plain UDP and one for the other transports.
+//! Queries have one count with two bars, one for plain UDP and one for the other transports. The
+//! open connections of an IPv6 client are counted a third time, by the `/48` around it.
 
 use std::cell::Cell;
 use std::cmp::Reverse;
@@ -144,6 +145,18 @@ fn prefix_within(client: IpAddr, grouping: Grouping) -> Prefix {
     }
 }
 
+/// The first address of the IPv6 `/48` around `client`, read in its canonical form, so a peer in
+/// the mapped form is the IPv4 address it names and has none. All of `::ffff:0:0/96` sits in one
+/// `/48`, and one key for every such peer would hold them all to one count.
+fn network_of(client: IpAddr) -> Option<Ipv6Addr> {
+    match client.to_canonical() {
+        IpAddr::V4(_) => None,
+        IpAddr::V6(six) => Some(Ipv6Addr::from(
+            u128::from(six) & (u128::MAX << (128 - u32::from(NETWORK_LENGTH))),
+        )),
+    }
+}
+
 /// The length of one address of the family of `client`.
 fn address_length(client: IpAddr) -> u8 {
     match client {
@@ -156,6 +169,17 @@ fn address_length(client: IpAddr) -> u8 {
 /// holds 256 networks, so eight times one machine is generous for a home network and still far
 /// below what a flood needs.
 pub const PREFIX_FACTOR: u32 = 8;
+
+/// The length of the IPv6 network whose open connections a third key counts: a `/48`, which a
+/// provider routes to one customer, and which holds 256 prefixes of the default `/56`. So one
+/// network of a host could fill the cap of a listener with seven of its prefixes.
+const NETWORK_LENGTH: u8 = 48;
+
+/// How many connections one IPv6 `/48` holds open at once, over every listener of the server: a
+/// quarter of the 1000 connections of one listener. A fixed number rather than a setting, because a
+/// setting of the cap of a listener would need the limit of open files of the unit to follow it.
+/// It counts the clients of the recursion list too, as the two other keys do.
+pub const NETWORK_CONNECTIONS: u32 = 250;
 
 /// The most keys the table holds. That is a few megabytes, and more addresses than any network
 /// this server is for.
@@ -182,11 +206,13 @@ enum Key {
     Prefix(Prefix),
 }
 
-/// Which of a client's two keys refused a query.
+/// Which key of a client refused a query or a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Address,
     Prefix,
+    /// The IPv6 `/48` of a connection, which counts open connections alone.
+    Network,
 }
 
 impl Scope {
@@ -195,6 +221,7 @@ impl Scope {
         match self {
             Self::Address => "address",
             Self::Prefix => "prefix",
+            Self::Network => "network",
         }
     }
 }
@@ -586,9 +613,24 @@ pub struct RateTable {
     /// writer, which waits for the outer read. So no permit drops while its thread holds this
     /// lock, and debug builds check it (see [`tripwire`]).
     shape: RwLock<Shape>,
+    /// The connections open now of each IPv6 `/48`, by the first address of the network: the third
+    /// key of a connection. Apart from the shards, with no window, no eviction and no regroup: an
+    /// entry lives while a connection of its network is open, so the map holds no more entries than
+    /// the listeners hold connections. Its lock is taken alone, or inside the read of the shape,
+    /// and never around another lock.
+    networks: Mutex<HashMap<Ipv6Addr, Network>>,
     /// What a test runs at a stage of a call.
     #[cfg(test)]
     hook: Mutex<Option<Hook>>,
+}
+
+/// What one IPv6 `/48` holds now.
+#[derive(Debug, Clone, Copy)]
+struct Network {
+    /// Its connections open now.
+    open: u32,
+    /// When a refusal of the network last wrote a line, so a flood writes one a window.
+    warned: Option<Instant>,
 }
 
 /// What a test runs at a stage of a call, with the stage.
@@ -641,6 +683,23 @@ pub struct Permit {
     cost: Cost,
     /// Where a counted permit landed. `None` for a permit no limit counts.
     held: Option<Held>,
+    /// The place of a connection in the count of its IPv6 `/48`. `None` for an IPv4 client, and
+    /// for every permit but a counted connection.
+    seat: Option<Seat>,
+}
+
+/// The place of one connection in the count of its IPv6 `/48`, which gives it back when it drops,
+/// on every path: the end of the connection, a refusal by another key, a cancel and a panic.
+#[derive(Debug)]
+struct Seat {
+    table: Arc<RateTable>,
+    network: Ipv6Addr,
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        self.table.leave(self.network);
+    }
 }
 
 /// Where the charges of a counted permit landed, and the epoch of the grouping they read.
@@ -655,7 +714,11 @@ struct Held {
 impl Permit {
     /// A permit no limit counts.
     fn free(cost: Cost) -> Self {
-        Self { cost, held: None }
+        Self {
+            cost,
+            held: None,
+            seat: None,
+        }
     }
 
     /// A connection permit no limit counts, for a sender the operator exempts from the
@@ -677,6 +740,9 @@ impl Permit {
 
 impl Drop for Permit {
     fn drop(&mut self) {
+        // The network first: its count takes no lock of the shape, so a release that the check
+        // of a debug build skips below still gives it back.
+        drop(self.seat.take());
         if let Some(held) = &self.held {
             held.table.give_back(held, self.cost);
         }
@@ -730,6 +796,7 @@ impl RateTable {
                 grouping: Grouping::DEFAULT,
                 epoch: 0,
             }),
+            networks: Mutex::new(HashMap::new()),
             #[cfg(test)]
             hook: Mutex::new(None),
         }
@@ -1061,7 +1128,9 @@ impl RateTable {
     /// Admit one connection from `client`, or say which key refused it.
     ///
     /// The same shape as a resolution: the count of the window goes up, and so does the count
-    /// open, which the permit brings back down when the connection closes.
+    /// open, which the permit brings back down when the connection closes. An IPv6 client is
+    /// held by a third key too, the `/48` around it, to [`NETWORK_CONNECTIONS`] open at once. That
+    /// key is read first, and a refusal by it charges nothing to the address or the prefix.
     pub fn open_connection(
         self: &Arc<Self>,
         client: IpAddr,
@@ -1081,6 +1150,9 @@ impl RateTable {
         }
         let shape = self.read();
         let budget = Budget::of(limits, shape.window);
+        if !self.network_admits(client) {
+            return false;
+        }
         let address = Key::Address(client);
         // Bound first, so the address's lock is gone before the prefix's is taken. Two keys can
         // share a shard, as `charge_both` says.
@@ -1118,12 +1190,92 @@ impl RateTable {
         if off || limits.bypasses(client) {
             return Ok(Permit::free(cost));
         }
+        // The seat of the network drops on each refusal below, under the read of the shape. Its
+        // release takes the lock of the networks alone, so it waits for no writer of the shape.
+        let seat = match cost {
+            Cost::Connection => self.seat(client, budget.window, now)?,
+            Cost::Query(_) | Cost::Resolution => None,
+        };
         let charged = self.charge_both(client, cost, budget, shape.grouping, now)?;
         let epoch = shape.epoch;
         // The guard goes before the permit is made, so no path of this call can drop a permit
         // under it.
         drop(shape);
-        Ok(self.counted(cost, client, charged, epoch))
+        let mut permit = self.counted(cost, client, charged, epoch);
+        permit.seat = seat;
+        Ok(permit)
+    }
+
+    /// Take a place in the count of the IPv6 `/48` of `client`, or say that the network holds
+    /// [`NETWORK_CONNECTIONS`] open. An IPv4 client, and a peer in the mapped form, which names an
+    /// IPv4 address, have no such key. The first refusal of a `window` writes the line.
+    fn seat(
+        self: &Arc<Self>,
+        client: IpAddr,
+        window: Window,
+        now: Instant,
+    ) -> Result<Option<Seat>, Over> {
+        let Some(network) = network_of(client) else {
+            return Ok(None);
+        };
+        let mut networks = lock_held(&self.networks);
+        let entry = networks.entry(network).or_insert(Network {
+            open: 0,
+            warned: None,
+        });
+        if entry.open >= NETWORK_CONNECTIONS {
+            let first = entry
+                .warned
+                .is_none_or(|at| now.saturating_duration_since(at) >= window.length());
+            if first {
+                entry.warned = Some(now);
+            }
+            return Err(Over {
+                limit: Limit::Connections,
+                scope: Scope::Network,
+                key: IpAddr::V6(network),
+                length: NETWORK_LENGTH,
+                first,
+            });
+        }
+        entry.open += 1;
+        drop(networks);
+        Ok(Some(Seat {
+            table: Arc::clone(self),
+            network,
+        }))
+    }
+
+    /// Whether the IPv6 `/48` of `client` has a place for one more connection, without taking it.
+    fn network_admits(&self, client: IpAddr) -> bool {
+        network_of(client).is_none_or(|network| {
+            lock_held(&self.networks)
+                .get(&network)
+                .is_none_or(|held| held.open < NETWORK_CONNECTIONS)
+        })
+    }
+
+    /// Give back one place of `network`, and forget the network once none is left.
+    fn leave(&self, network: Ipv6Addr) {
+        let mut networks = lock_held(&self.networks);
+        if let Some(held) = networks.get_mut(&network) {
+            held.open = held.open.saturating_sub(1);
+            if held.open == 0 {
+                networks.remove(&network);
+            }
+        }
+    }
+
+    /// The connections open now of the `/48` of `client`, for a test.
+    #[cfg(test)]
+    fn network_open(&self, client: IpAddr) -> u32 {
+        network_of(client)
+            .and_then(|network| {
+                lock_held(&self.networks)
+                    .get(&network)
+                    .map(|held| held.open)
+            })
+            .unwrap_or(0)
     }
 
     /// The permit of a charge that landed as `charged`, in the grouping of `epoch`.
@@ -1142,6 +1294,7 @@ impl RateTable {
                 charged,
                 epoch,
             }),
+            seat: None,
         }
     }
 
@@ -1285,6 +1438,24 @@ impl RateTable {
         if let Some(Hook(hook)) = hook {
             hook(self, stage);
         }
+    }
+}
+
+impl crate::DnsService {
+    /// Whether a connection of `client` over `transport` may take the reserve of a listener: the
+    /// quarter of its cap that strangers cannot fill. It may where the recursion list that a query
+    /// over `transport` reads allows `client`: `allow_recursion` for plain TCP, and
+    /// `encrypted_allow_recursion` for the encrypted transports. The listener reads this once, at
+    /// the accept, from the policy that runs, and the connection keeps what it read. A load
+    /// balancer of `proxy_protocol_from` takes the reserve too, which the listener decides, since
+    /// it knows whether it reads the PROXY header.
+    pub fn takes_reserve(&self, client: IpAddr, transport: Transport) -> bool {
+        self.inner
+            .policy
+            .load()
+            .settings
+            .recursion_for(transport)
+            .allows(client)
     }
 }
 

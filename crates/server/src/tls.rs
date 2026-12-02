@@ -287,7 +287,7 @@ pub async fn serve_bound(
     let admitting = service.clone();
     crate::tcp::accept_loop(
         bound,
-        "tls",
+        pipeline::Transport::Tls,
         admitting,
         |_| false,
         true,

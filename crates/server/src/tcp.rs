@@ -74,6 +74,57 @@ pub(crate) const QUIC_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// (`tadoru/tests/packaging.rs`).
 pub const MAX_CONNECTIONS: usize = 1000;
 
+/// The slots of the cap of a listener that a stranger cannot take: a quarter. They stay free for
+/// the clients that the recursion list of the listener allows, for the load balancers of
+/// `proxy_protocol_from` until their header names a stranger, and for the reverse proxies of
+/// `http_trust`, which carry many clients on one connection. A stranger takes the other three
+/// quarters. Many networks together still fill those, but not the quarter.
+pub(crate) const RESERVE: usize = MAX_CONNECTIONS / 4;
+
+// One IPv6 `/48` holds as many connections open as the reserve, a quarter of the cap.
+const _: () = assert!(pipeline::rate::NETWORK_CONNECTIONS as usize == RESERVE);
+
+/// The cap of a listener and the part of it that strangers can take. A test makes them small.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Slots {
+    /// Connections served at once.
+    pub(crate) all: usize,
+    /// The connections of strangers among them.
+    pub(crate) strangers: usize,
+}
+
+impl Slots {
+    /// The slots of a running server: 1000, of which strangers take 750.
+    pub(crate) const SERVED: Self = Self {
+        all: MAX_CONNECTIONS,
+        strangers: MAX_CONNECTIONS - RESERVE,
+    };
+}
+
+/// Which slots of the cap of a listener one connection may take.
+pub(crate) enum Share {
+    /// Any slot, the reserve included.
+    Whole,
+    /// The slots outside the reserve alone, for a stranger.
+    Strangers,
+    /// Any slot until the PROXY header of a load balancer names its client. A client that the
+    /// list of `transport` does not allow then takes a slot among those of strangers too, or the
+    /// connection closes ([`Admission::charge`]). So strangers behind a load balancer do not
+    /// fill the reserve.
+    Relayed {
+        service: DnsService,
+        transport: Transport,
+    },
+}
+
+/// What a connection of a load balancer that sits in the reserve needs to leave it, once its
+/// header names a stranger: the slots of the strangers of its listener, and the list to read.
+struct Relaying {
+    strangers: Arc<Semaphore>,
+    service: DnsService,
+    transport: Transport,
+}
+
 /// How many queries one connection can have in flight.
 ///
 /// The response channel holds this many slots. A reader that cannot reserve one
@@ -239,6 +290,11 @@ pub(crate) struct Admission {
     _client: pipeline::rate::Permit,
     /// Dropped with this value, which gives the slot and the gauge back.
     _slot: Counted,
+    /// The slot among those of strangers, for a connection that may not take the reserve.
+    /// Dropped with this value too.
+    _stranger: Option<OwnedSemaphorePermit>,
+    /// For a connection of a load balancer in the reserve, until its header names a client.
+    relaying: Option<Relaying>,
     /// The connection was admitted as a trusted reverse proxy, which no client cap counts.
     exempt: bool,
 }
@@ -254,6 +310,8 @@ impl Admission {
         Self {
             _client: client,
             _slot: Counted::new(slot, transport),
+            _stranger: None,
+            relaying: None,
             exempt: false,
         }
     }
@@ -271,10 +329,72 @@ impl Admission {
     }
 
     /// Hold `client` as the client's place, in place of the one taken at the accept. A connection
-    /// from a load balancer is charged to the client its PROXY header named, once the header is
-    /// read.
-    pub(crate) fn charge(&mut self, client: pipeline::rate::Permit) {
+    /// from a load balancer is charged to the client its PROXY header named, `named`, once the
+    /// header is read.
+    ///
+    /// A load balancer takes any slot of the cap at the accept, because the listener cannot tell
+    /// whom it carries. Where `named` is outside the recursion list of the listener, the connection
+    /// takes a slot among those of strangers here too, and `false` closes it where none is free.
+    /// A header that names no client, `None`, such as a health check of the load balancer, keeps
+    /// the reserve, or a full share of strangers would close every check and the load balancer
+    /// would take this server out of its pool. A listener that keeps no reserve passes every
+    /// client.
+    pub(crate) fn charge(
+        &mut self,
+        client: pipeline::rate::Permit,
+        named: Option<std::net::IpAddr>,
+    ) -> bool {
         self._client = client;
+        let Some(named) = named else {
+            return true;
+        };
+        let Some(relaying) = self.relaying.take() else {
+            return true;
+        };
+        if relaying.service.takes_reserve(named, relaying.transport) {
+            return true;
+        }
+        match relaying.strangers.try_acquire_owned() {
+            Ok(slot) => {
+                self._stranger = Some(slot);
+                true
+            }
+            Err(_) => {
+                counter!(telemetry::TCP_REFUSED).increment(1);
+                debug!(%named, "refused a relayed connection: strangers hold their part of the connection limit");
+                false
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl Admission {
+    /// The admission of a connection of a load balancer that sits in the reserve of a listener of
+    /// `transport`, as the accept loop makes it, with the slots of strangers `strangers`. For a test
+    /// of a reader of the PROXY header outside this module.
+    pub(crate) fn relayed(
+        slot: OwnedSemaphorePermit,
+        strangers: Arc<Semaphore>,
+        service: DnsService,
+        transport: Transport,
+    ) -> Self {
+        let mut admission = Self::new(
+            pipeline::rate::Permit::uncounted_connection(),
+            slot,
+            transport.label(),
+        );
+        admission.relaying = Some(Relaying {
+            strangers,
+            service,
+            transport,
+        });
+        admission
+    }
+
+    /// Whether the connection holds a slot among those of strangers, for a test.
+    pub(crate) fn holds_a_strangers_slot(&self) -> bool {
+        self._stranger.is_some()
     }
 }
 
@@ -422,7 +542,9 @@ pub(crate) async fn relay<S: AsyncRead + Unpin>(
                 debug!(%client, %source, "refused a relayed connection: its source left the list, or its client is at its limit");
                 return None;
             };
-            admission.charge(permit);
+            if !admission.charge(permit, Some(source.ip())) {
+                return None;
+            }
             Some(Relayed {
                 proxy_header: true,
                 client_address: Some(source.ip()),
@@ -539,7 +661,7 @@ pub async fn serve_bound(
     let admitting = service.clone();
     accept_loop(
         bound,
-        "tcp",
+        Transport::Tcp,
         admitting,
         |_| false,
         true,
@@ -584,10 +706,12 @@ pub async fn serve_bound(
 
 /// Accept connections until the task is cancelled, and serve each one.
 ///
-/// `transport` names the caller in the error log and in the metric label. `exempt` names a sender
-/// that the per-client connection cap does not count, a trusted reverse proxy, and plain TCP and
-/// DoT exempt nobody. `serve` receives the stream and what this loop already took for it: the
-/// admission, the client's address, and the local address the client reached.
+/// `transport` is the transport of the listener. Its label names the caller in the error log and
+/// in the metric label, and it picks the recursion list whose clients take the reserve of the cap:
+/// `allow_recursion` for plain TCP, and `encrypted_allow_recursion` for DoT and DoH. `exempt`
+/// names a sender that the per-client connection cap does not count, a trusted reverse proxy, and
+/// plain TCP and DoT exempt nobody. `serve` receives the stream and what this loop already took
+/// for it: the admission, the client's address, and the local address the client reached.
 ///
 /// Plain TCP serves the stream at once. DNS over TLS runs a handshake on it first, and both
 /// transports take the admission before that handshake, so a refused client costs no handshake.
@@ -595,7 +719,7 @@ pub async fn serve_bound(
 /// implementation.
 pub(crate) async fn accept_loop<F, Fut, E>(
     bound: Bound,
-    transport: &'static str,
+    transport: Transport,
     service: DnsService,
     exempt: E,
     headers: bool,
@@ -606,9 +730,38 @@ where
     E: Fn(std::net::IpAddr) -> bool,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    accept_with(
+    accept_loop_within(
         bound,
         transport,
+        Slots::SERVED,
+        service,
+        exempt,
+        headers,
+        serve,
+    )
+    .await
+}
+
+/// [`accept_loop`] with the cap of `slots`, which a test makes small.
+pub(crate) async fn accept_loop_within<F, Fut, E>(
+    bound: Bound,
+    transport: Transport,
+    slots: Slots,
+    service: DnsService,
+    exempt: E,
+    headers: bool,
+    serve: F,
+) -> io::Result<()>
+where
+    F: FnMut(tokio::net::TcpStream, Admission, PeerAddress, SocketAddr, bool) -> Fut,
+    E: Fn(std::net::IpAddr) -> bool,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let label = transport.label();
+    accept_shared(
+        bound,
+        label,
+        slots,
         move |client| {
             // The client's own cap, before the listener's: a client over its connection limit is
             // closed before anything is read. Before, so an accept the full listener refuses still
@@ -628,14 +781,32 @@ where
                 false => service.admit_connection(client.ip()),
             };
             let Some(permit) = permit else {
-                debug!(%client, transport, "refused a connection: the client is at its limit");
+                debug!(%client, transport = label, "refused a connection: the client is at its limit");
                 return None;
             };
-            Some(Admitted {
-                permit,
-                exempt: exempted,
-                with: listed,
-            })
+            // The reserve of the cap, read once at the accept, as the permit is: the clients of the
+            // recursion list are the ones this listener serves. A load balancer holds it until its
+            // header names a client, which `Admission::charge` reads. A trusted proxy carries the
+            // connections of many clients on each of its own, and no header names one, so it keeps
+            // it, and the reserve keeps no place for the clients behind it.
+            let share = if listed {
+                Share::Relayed {
+                    service: service.clone(),
+                    transport,
+                }
+            } else if exempted || service.takes_reserve(client.ip(), transport) {
+                Share::Whole
+            } else {
+                Share::Strangers
+            };
+            Some((
+                Admitted {
+                    permit,
+                    exempt: exempted,
+                    with: listed,
+                },
+                share,
+            ))
         },
         serve,
     )
@@ -659,14 +830,43 @@ pub(crate) struct Admitted<T> {
 /// `admit` runs in the accept loop itself, once for each connection, before its task starts, so
 /// what it reads is what the connection keeps. `None`
 /// closes the connection with nothing read. [`accept_loop`] is the `admit` of the DNS listeners.
+///
+/// Every connection may take any slot of the cap here: a plain HTTP address closes a stranger at
+/// once, or holds it among the few places of the responder, so it keeps no reserve.
 pub(crate) async fn accept_with<A, T, F, Fut>(
     bound: Bound,
     transport: &'static str,
     mut admit: A,
-    mut serve: F,
+    serve: F,
 ) -> io::Result<()>
 where
     A: FnMut(PeerAddress) -> Option<Admitted<T>>,
+    F: FnMut(tokio::net::TcpStream, Admission, PeerAddress, SocketAddr, T) -> Fut,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    accept_shared(
+        bound,
+        transport,
+        Slots::SERVED,
+        move |client| admit(client).map(|admitted| (admitted, Share::Whole)),
+        serve,
+    )
+    .await
+}
+
+/// [`accept_with`], with the cap of `slots`, and with `admit` saying which share of the cap each
+/// connection may take. A stranger takes a slot among those of strangers and a slot of the cap,
+/// and the others a slot of the cap alone, so strangers hold `slots.strangers` at most, and the
+/// rest stays free for the others.
+async fn accept_shared<A, T, F, Fut>(
+    bound: Bound,
+    transport: &'static str,
+    slots: Slots,
+    mut admit: A,
+    mut serve: F,
+) -> io::Result<()>
+where
+    A: FnMut(PeerAddress) -> Option<(Admitted<T>, Share)>,
     F: FnMut(tokio::net::TcpStream, Admission, PeerAddress, SocketAddr, T) -> Fut,
     Fut: Future<Output = ()> + Send + 'static,
 {
@@ -678,7 +878,8 @@ where
         handle: _handle,
     } = bound;
     let listener = TcpListener::from_std(listener)?;
-    let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let connections = Arc::new(Semaphore::new(slots.all));
+    let strangers = Arc::new(Semaphore::new(slots.strangers));
     let mut failures = crate::Failures::default();
     // The connections belong to this listener. A `JoinSet` aborts what it holds
     // when it is dropped, so a listener a reload retires takes its connections
@@ -720,28 +921,53 @@ where
         // because a socket this server is already reading from has one.
         let arrived_on = stream.local_addr().unwrap_or(address);
 
-        let Some(Admitted {
-            permit: admitted,
-            exempt: exempted,
-            with,
-        }) = admit(client)
+        let Some((
+            Admitted {
+                permit: admitted,
+                exempt: exempted,
+                with,
+            },
+            share,
+        )) = admit(client)
         else {
             continue;
         };
 
         // Over budget, the connection is closed at once. Dropping the permit
         // guard here is cheaper than leaving the peer waiting in the backlog,
-        // and it is visible rather than silent.
+        // and it is visible rather than silent. Both takes are tries in this one loop, so no
+        // wait holds either, and a refusal of the second gives the first back as it drops.
+        let (stranger, relaying) = match share {
+            Share::Whole => (None, None),
+            Share::Relayed { service, transport } => (
+                None,
+                Some(Relaying {
+                    strangers: Arc::clone(&strangers),
+                    service,
+                    transport,
+                }),
+            ),
+            Share::Strangers => match Arc::clone(&strangers).try_acquire_owned() {
+                Ok(slot) => (Some(slot), None),
+                Err(_) => {
+                    counter!(telemetry::TCP_REFUSED).increment(1);
+                    debug!(%client, transport, "refused a connection: strangers hold their part of the connection limit");
+                    continue;
+                }
+            },
+        };
         let Ok(permit) = Arc::clone(&connections).try_acquire_owned() else {
             counter!(telemetry::TCP_REFUSED).increment(1);
             debug!(%client, transport, "refused a connection: at the connection limit");
             continue;
         };
 
-        // The gauge and the two permits are held by one value and released when it
+        // The gauge and the permits are held by one value and released when it
         // drops. A cancelled connection runs no more code, so a release written
         // after the await would not happen at all.
         let mut admission = Admission::new(admitted, permit, transport);
+        admission._stranger = stranger;
+        admission.relaying = relaying;
         if exempted {
             admission.exempt();
         }

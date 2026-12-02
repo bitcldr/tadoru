@@ -452,6 +452,12 @@ impl Limits {
         handshakes: HANDSHAKES,
         handshake_timeout: HANDSHAKE_TIMEOUT,
     };
+
+    /// The places of the budget that the attempts of strangers can hold: three quarters, as on a
+    /// TCP listener. The rest stays free for the clients of `encrypted_allow_recursion`.
+    pub(crate) const fn strangers(self) -> usize {
+        self.connections - self.connections / 4
+    }
 }
 
 /// A UDP socket bound for a QUIC endpoint, and no endpoint yet.
@@ -568,6 +574,9 @@ pub struct Places {
     /// The connections that hold a place, with the gauge of [`QUIC_CONNECTIONS_HELD`] set under
     /// the same lock.
     held: Arc<Mutex<usize>>,
+    /// The places among them that strangers hold: attempts from addresses outside
+    /// `encrypted_allow_recursion`, to [`Limits::strangers`].
+    strangers: Arc<Mutex<usize>>,
     /// The attempts that weigh on the threshold of a Retry: the handshakes in progress, and the
     /// attempts from an address that nothing proved that took no seat of their client yet.
     pressing: Arc<Mutex<usize>>,
@@ -660,6 +669,7 @@ impl Places {
     pub(crate) fn new(limits: Limits) -> Self {
         Self {
             held: Arc::default(),
+            strangers: Arc::default(),
             pressing: Arc::default(),
             untracked: Arc::default(),
             #[cfg(test)]
@@ -837,6 +847,8 @@ fn show(gauge: Option<&'static str>, now: usize) {
 /// a request one more ([`Admission::holding`]). Each part comes back when the last handle drops.
 struct Kept {
     _place: Counted,
+    /// The place among those of strangers, for a client outside the recursion list.
+    _stranger: Option<Counted>,
     seat: Mutex<Option<pipeline::rate::Permit>>,
     pressing: Mutex<Option<Counted>>,
     #[cfg(test)]
@@ -1031,8 +1043,24 @@ fn admit(
         incoming.refuse();
         return None;
     };
-    let proven = incoming.remote_address_validated();
     let ip = client.ip();
+    // A quarter of the budget stays free for the clients of the recursion list, read once here.
+    // An address that nothing proved can name one of them, and then holds a place of the reserve
+    // for its handshake alone: the threshold of a Retry bounds such attempts.
+    let stranger = match service.takes_reserve(ip, protocol.transport()) {
+        true => None,
+        false => {
+            let Some(unit) = Counted::take(&places.strangers, places.limits.strangers(), None)
+            else {
+                counter!(telemetry::QUIC_REFUSED, "reason" => "strangers").increment(1);
+                debug!(%client, transport, "refused a connection: strangers hold their part of the connection limit");
+                incoming.refuse();
+                return None;
+            };
+            Some(unit)
+        }
+    };
+    let proven = incoming.remote_address_validated();
     #[cfg(test)]
     if !proven {
         places.met(Point::Threshold);
@@ -1070,6 +1098,7 @@ fn admit(
     };
     let kept = Arc::new(Kept {
         _place: place,
+        _stranger: stranger,
         seat: Mutex::new(seat),
         pressing: Mutex::new(Some(pressing)),
         #[cfg(test)]
@@ -1211,6 +1240,7 @@ mod tests {
     use crate::testing;
 
     mod churn;
+    mod reserve;
 
     const TUNING: Tuning = Tuning {
         idle_timeout: Duration::from_secs(30),

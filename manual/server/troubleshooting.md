@@ -4961,11 +4961,13 @@ the window.
 
 A client that opens more than `rate_connections` TCP connections at once, 20 by default, has
 the next one closed before this server reads it. So has a client that opens 5 ×
-`rate_connections` × `rate_window_minutes` in its window, 100 at the defaults.
+`rate_connections` × `rate_window_minutes` in its window, 100 at the defaults. An IPv6 client
+also has the next one closed where the /48 around it holds 250 connections open.
 
 The line carries the address or the subnet as `key`, and its prefix length as `length`, 32 or
-128 for an address. `scope` says which of the two reached its limit. `limit` says which limit it
-was: `queries`, `resolutions`, `in_flight` or `connections`.
+128 for an address. `scope` says which key reached its limit: `address`, `prefix`, or `network`
+for the /48 of a connection, with the first address of the /48 as `key` and 48 as `length`.
+`limit` says which limit it was: `queries`, `resolutions`, `in_flight` or `connections`.
 The counter `dns_rate_limited_total` counts every dropped query, with the same two labels. It
 also counts, with `limit="suppressed"`, a SERVFAIL for a name whose lookup failed for this
 server's own reason less than a second before.

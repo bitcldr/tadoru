@@ -894,7 +894,8 @@ client that has not proven its address yet, when 64 attempts weigh on the listen
 is at its connection cap. Those attempts are the handshakes in progress, and the attempts from
 addresses not yet proven that hold no place of their client, until they are gone.
 `dns_quic_connections_refused_total` counts refusals by `reason`: `budget` where the listeners hold
-1000 connections, `client` where one client is at its cap, and `untracked` where the server cannot
+1000 connections, `strangers` where clients outside `encrypted_allow_recursion` hold 750 of them,
+`client` where one client or its IPv6 /48 is at its cap, and `untracked` where the server cannot
 see when a connection is gone, which [Troubleshooting](troubleshooting.md#the-quic-listeners-refuse-every-attempt)
 explains. `dns_quic_connections_held` shows the places that are taken now.
 `dns_quic_handshake_failures_total` and `dns_quic_protocol_errors_total` count the attempts and the

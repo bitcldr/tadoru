@@ -525,6 +525,246 @@ fn churn_spends_the_accepted_count() {
     );
 }
 
+// The third key of a connection: the IPv6 `/48` around the client.
+
+/// The address of `/56` number `n` of `2001:db8::/48`, each in a prefix of its own of the
+/// default grouping, so neither the address nor the prefix refuses the 250th.
+fn in_network(n: u32) -> IpAddr {
+    IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, (n as u16) << 8, 0, 0, 0, 1))
+}
+
+/// One `/48` holds 250 connections open, and its 251st is refused by the network key, with the
+/// first address and the length of the network, while another `/48` and an IPv4 client are
+/// still admitted. The read of the cap says the same. Break: a network key with no bound.
+#[test]
+fn a_network_holds_250_connections_and_refuses_the_251st() {
+    let table = Arc::new(RateTable::default());
+    let now = Instant::now();
+    let limits = connecting(20);
+    let held: Vec<Permit> = (0..NETWORK_CONNECTIONS)
+        .map(|n| table.open_connection(in_network(n), &limits, now).unwrap())
+        .collect();
+    assert_eq!(table.network_open(in_network(0)), 250);
+    assert!(!table.admits_connection(in_network(251), &limits, now));
+    let over = table
+        .open_connection(in_network(251), &limits, now)
+        .unwrap_err();
+    assert_eq!(over.limit, Limit::Connections);
+    assert_eq!(over.scope, Scope::Network);
+    assert_eq!(over.key, ip("2001:db8::"));
+    assert_eq!(over.length, 48);
+    assert!(over.first, "the first refusal writes the line");
+    let again = table
+        .open_connection(in_network(252), &limits, now)
+        .unwrap_err();
+    assert!(!again.first, "one line a window");
+    let later = table
+        .open_connection(in_network(252), &limits, now + MINUTE)
+        .unwrap_err();
+    assert!(later.first, "a new window writes a new line");
+    // The refusals took no seat, and spent nothing of the address of the refused client.
+    assert_eq!(table.network_open(in_network(0)), 250);
+    assert_eq!(
+        lock(&table.shards[table.shard_of(Key::Address(in_network(251)))])
+            .spends
+            .get(&Key::Address(in_network(251)))
+            .map(|spend| spend.connections),
+        None,
+        "a refusal by the network charged the address"
+    );
+    assert!(
+        table
+            .open_connection(ip("2001:db8:1::1"), &limits, now)
+            .is_ok()
+    );
+    assert!(table.open_connection(ip("192.0.2.1"), &limits, now).is_ok());
+    drop(held);
+    assert!(table.admits_connection(in_network(251), &limits, now));
+    assert!(table.open_connection(in_network(251), &limits, now).is_ok());
+}
+
+/// The open count of `key` in `table`, or `None` where it has no entry.
+fn open_of(table: &RateTable, key: Key) -> Option<u32> {
+    table.lock(key).spends.get(&key).map(|spend| spend.open)
+}
+
+/// A permit that drops gives its seat back in each of the three keys: on a close, on a refusal
+/// by the address or the prefix after the network seat was taken, and in the unwind of a panic.
+/// The network leaves the table with its last connection. Break: a seat that its drop keeps.
+#[test]
+fn a_dropped_permit_frees_its_seat_in_each_key() {
+    let table = Arc::new(RateTable::default());
+    let now = Instant::now();
+    let limits = connecting(1);
+    let client = ip("2001:db8:0:100::1");
+    let address = Key::Address(client);
+    let prefix = Key::Prefix(prefix_within(client, Grouping::DEFAULT));
+
+    let permit = table.open_connection(client, &limits, now).unwrap();
+    assert_eq!(
+        (
+            open_of(&table, address),
+            open_of(&table, prefix),
+            table.network_open(client)
+        ),
+        (Some(1), Some(1), 1)
+    );
+    // The address refuses its second, after the network seat was taken for it.
+    let over = table.open_connection(client, &limits, now).unwrap_err();
+    assert_eq!(over.scope, Scope::Address);
+    assert_eq!(table.network_open(client), 1, "the refusal kept a seat");
+    drop(permit);
+    assert_eq!(
+        (
+            open_of(&table, address),
+            open_of(&table, prefix),
+            table.network_open(client)
+        ),
+        (Some(0), Some(0), 0)
+    );
+    assert!(
+        lock_held(&table.networks).is_empty(),
+        "the network outlived its last connection"
+    );
+
+    // A permit that a panic unwinds gives its seats back too.
+    let unwound = Arc::clone(&table);
+    let panicked = std::thread::spawn(move || {
+        let _permit = unwound.open_connection(client, &limits, now).unwrap();
+        panic!("the task of the connection panicked");
+    })
+    .join();
+    assert!(panicked.is_err());
+    assert_eq!(
+        (
+            open_of(&table, address),
+            open_of(&table, prefix),
+            table.network_open(client)
+        ),
+        (Some(0), Some(0), 0)
+    );
+}
+
+/// The prefix refuses after the network seat was taken, and the seat comes back. Break: a
+/// refusal of the prefix that keeps the seat of the network.
+#[test]
+fn a_refusal_by_the_prefix_gives_the_network_seat_back() {
+    let table = Arc::new(RateTable::default());
+    let now = Instant::now();
+    let limits = connecting(1);
+    // Eight addresses of one `/56` fill its prefix, eight times the cap of one address.
+    let held: Vec<Permit> = (1..=PREFIX_FACTOR)
+        .map(|n| {
+            table
+                .open_connection(ip(&format!("2001:db8::{n}")), &limits, now)
+                .unwrap()
+        })
+        .collect();
+    let over = table
+        .open_connection(ip("2001:db8::99"), &limits, now)
+        .unwrap_err();
+    assert_eq!(over.scope, Scope::Prefix);
+    assert_eq!(table.network_open(ip("2001:db8::99")), PREFIX_FACTOR);
+    drop(held);
+    assert_eq!(table.network_open(ip("2001:db8::99")), 0);
+}
+
+/// A regroup leaves the count of each `/48` as it is, so the 251st is still refused after one.
+/// Break: a regroup that drops the networks.
+#[test]
+fn a_regroup_keeps_the_count_of_each_network() {
+    let table = Arc::new(RateTable::default());
+    let now = Instant::now();
+    let limits = connecting(20);
+    let _held: Vec<Permit> = (0..NETWORK_CONNECTIONS)
+        .map(|n| table.open_connection(in_network(n), &limits, now).unwrap())
+        .collect();
+    assert!(table.regroup(grouped(24, 64), &limits, now).is_some());
+    assert_eq!(table.network_open(in_network(0)), 250);
+    let over = table
+        .open_connection(in_network(251), &limits, now)
+        .unwrap_err();
+    assert_eq!(over.scope, Scope::Network);
+}
+
+/// A peer in the mapped form names an IPv4 address, and has no `/48`: every such peer sits in one
+/// `/48` of `::ffff:0:0/96`, so a key for it would hold all of them to 250. A client of
+/// `rate_bypass`, and limits that are off, take no seat either. Break: a network read without
+/// the canonical form.
+#[test]
+fn a_mapped_peer_and_an_exempt_client_take_no_network_seat() {
+    let table = Arc::new(RateTable::default());
+    let now = Instant::now();
+    // Every peer in the mapped form shares one prefix of the grouping, so the prefix needs room.
+    let limits = connecting(1000);
+    let held: Vec<Permit> = (0..300u32)
+        .map(|n| {
+            let mapped = Ipv4Addr::from(0xc000_0000 | (n << 8) | 1).to_ipv6_mapped();
+            table
+                .open_connection(IpAddr::V6(mapped), &limits, now)
+                .unwrap()
+        })
+        .collect();
+    assert!(lock_held(&table.networks).is_empty());
+    drop(held);
+
+    let bypass = RateLimits::new(0, vec![dns_proto::IpNet::parse("2001:db8::/48").unwrap()])
+        .with_connections(20);
+    let _exempt: Vec<Permit> = (0..300)
+        .map(|n| {
+            table
+                .open_connection(in_network(n % 256), &bypass, now)
+                .unwrap()
+        })
+        .collect();
+    let _off: Vec<Permit> = (0..300)
+        .map(|n| {
+            table
+                .open_connection(in_network(n % 256), &RateLimits::off(), now)
+                .unwrap()
+        })
+        .collect();
+    assert!(lock_held(&table.networks).is_empty());
+}
+
+/// Threads that open and drop connections of one `/48` at once never pass 250 together, and
+/// leave no count behind. Breaks: a network key with no bound, and a seat that its drop keeps.
+#[test]
+fn threads_that_open_at_once_hold_a_network_to_250() {
+    let table = Arc::new(RateTable::default());
+    let now = Instant::now();
+    let limits = connecting(20);
+    let most = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let threads: Vec<_> = (0..8u32)
+        .map(|thread| {
+            let table = Arc::clone(&table);
+            let most = Arc::clone(&most);
+            let limits = limits.clone();
+            std::thread::spawn(move || {
+                let mut held = Vec::new();
+                for round in 0..400u32 {
+                    let n = (thread * 32 + round) % 256;
+                    if let Ok(permit) = table.open_connection(in_network(n), &limits, now) {
+                        held.push(permit);
+                    }
+                    most.fetch_max(
+                        table.network_open(in_network(0)),
+                        std::sync::atomic::Ordering::SeqCst,
+                    );
+                    if round % 3 == 0 && !held.is_empty() {
+                        held.swap_remove(0);
+                    }
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    assert!(most.load(std::sync::atomic::Ordering::SeqCst) <= NETWORK_CONNECTIONS);
+    assert!(lock_held(&table.networks).is_empty());
+}
+
 /// An odd limit rounds half up, so one query of three leaves an entry evictable.
 #[test]
 fn half_of_an_odd_limit_rounds_up() {
@@ -2207,8 +2447,9 @@ struct Live {
 /// regroups, the counts of now of each entry equal an oracle written from the events alone:
 /// an address holds its live permits that were tracked, and a prefix those of them whose
 /// prefix under the grouping in force holds them. After each regroup, each prefix holds the
-/// sum of its addresses. After the last drop, every count of now is 0. Breaks: a drop that
-/// gives back to the prefix of its charge, and a regroup that keeps the epoch.
+/// sum of its addresses. Each IPv6 `/48` holds the live connections inside it. After the last
+/// drop, every count of now is 0, and no `/48` is left. Breaks: a drop that gives back to the
+/// prefix of its charge, a regroup that keeps the epoch, and a seat that a drop keeps.
 #[test]
 fn after_a_regroup_each_prefix_holds_the_sum_of_its_addresses() {
     let groupings = [
@@ -2346,8 +2587,34 @@ fn after_a_regroup_each_prefix_holds_the_sum_of_its_addresses() {
                 ),
                 "seed {seed}, step {step}, the shared bucket"
             );
+            drop(keys);
+            // The `/48` of each live connection holds its live connections, whatever the
+            // grouping and wherever the address landed.
+            for live in &held {
+                let same = held
+                    .iter()
+                    .filter(|other| {
+                        other.cost == Cost::Connection
+                            && network_of(other.client) == network_of(live.client)
+                    })
+                    .count() as u32;
+                let expected = match network_of(live.client) {
+                    Some(_) => same,
+                    None => 0,
+                };
+                assert_eq!(
+                    table.network_open(live.client),
+                    expected,
+                    "seed {seed}, step {step}, the /48 of {}",
+                    live.client
+                );
+            }
         }
         drop(held);
+        assert!(
+            lock_held(&table.networks).is_empty(),
+            "seed {seed}: a /48 kept a count after its last drop"
+        );
         let keys = lock(&table.shards[0]);
         assert!(
             keys.spends.values().all(|spend| !spend.is_live()),

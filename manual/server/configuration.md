@@ -1009,6 +1009,27 @@ each. A connection past either is closed before this server reads it. These two 
 the ones outside `allow_recursion` as well, because an open connection costs this server a slot
 whatever it asks.
 
+Two more bounds hold the TCP and QUIC connections, and no setting changes them. First, an IPv6
+client is also counted by the /48 around it, which a provider often routes to one customer. One
+/48 holds 250 connections open at once, over all the listeners together. This bound holds where
+`rate_connections` is above zero, and not for a client of `rate_bypass`. Second, a quarter of
+the 1000 connections of each TCP, DoT and DoH listener stays free for the clients of its
+recursion list: `allow_recursion` for plain TCP, and `encrypted_allow_recursion` for DoT and DoH.
+Every other client shares the other 750. A load balancer of `proxy_protocol_from` can take that
+quarter until its PROXY header names a client. A client outside the list then takes one of the
+750 too, or its connection closes. A proxy of `http_trust` takes the quarter as well, because it
+carries many clients on one connection. So the quarter keeps no place for the clients behind such
+a proxy, and strangers behind it can fill the quarter. The DoQ and DoH3 listeners keep a quarter of their one budget of 1000 the same way,
+for the clients of `encrypted_allow_recursion`.
+
+A connection past either bound is closed before this server serves a query on it, and mostly
+before it reads anything. Two cases read first. A relayed connection is held to both once its
+PROXY header is read. A QUIC client whose address is not proven yet is held to its /48 after its
+handshake, and gets a Retry before it where the /48 is full. So one network cannot fill a listener, and the clients of the
+list still connect. But three /48 networks, or many smaller networks together, such as a botnet,
+fill the 750 of one listener, and every other client outside the list is then refused. On a
+server whose zones answer the internet, the resolvers that ask them over TCP are such clients.
+
 Each client's window starts at its first query, and lasts `rate_window_minutes`, one minute by
 default. Each limit of a minute holds that many times as much over the window. With 5, a client
 can send 5000 queries in its five minutes. It can open 5 × `rate_connections` × 5 connections,

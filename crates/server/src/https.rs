@@ -222,7 +222,7 @@ pub async fn serve_bound(
     let exempt = trusted_sender(&http);
     crate::tcp::accept_loop(
         bound,
-        "https",
+        pipeline::Transport::Https,
         admitting,
         exempt,
         true,
@@ -591,7 +591,9 @@ async fn relay_judged<S: AsyncRead + Unpin>(
             debug!(%peer, %sender, "refused a relayed connection: its source left the list, or its client is at its limit");
             return None;
         };
-        admission.charge(permit);
+        if !admission.charge(permit, named) {
+            return None;
+        }
     }
     Some(Relay { sender, named })
 }

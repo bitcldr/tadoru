@@ -2539,3 +2539,158 @@ mod help_page {
         served.await.unwrap();
     }
 }
+
+/// Behind a listed load balancer of DoH, a stranger that its header names takes a slot among those
+/// of strangers, and is closed where they are full, while a client of `encrypted_allow_recursion`
+/// keeps the reserve. A sender of `http_trust` keeps it too, since it carries many clients. Break:
+/// a DoH relay that drops the answer of the charge.
+#[tokio::test]
+async fn a_stranger_behind_a_doh_load_balancer_takes_a_strangers_slot() {
+    let service = DnsService::new();
+    service.reload(
+        tadoru_core::Revision::new(1),
+        pipeline::Settings {
+            rates: tadoru_core::RateLimits::off(),
+            encrypted_recursion: crate::testing::allowing(&["198.51.100.8/32"]),
+            proxy_protocol_from: vec![dns_proto::IpNet::parse("127.0.0.4/32").unwrap()],
+            ..pipeline::Settings::default()
+        },
+    );
+    let http: LiveHttp = Arc::new(ArcSwap::from_pointee(
+        Http::new(
+            String::from("/dns-query"),
+            "X-Forwarded-For",
+            crate::testing::access_list(&["192.0.2.9/32"]),
+        )
+        .unwrap(),
+    ));
+    let cap = Arc::new(tokio::sync::Semaphore::new(8));
+    let strangers = Arc::new(tokio::sync::Semaphore::new(1));
+    let balancer = crate::testing::peer("127.0.0.4:40000");
+    // One relayed connection, whose header names `named`, and the admission after it.
+    let relayed = |named: &str| {
+        let header = crate::testing::proxy_v1(crate::proxy::Header::Proxied {
+            source: SocketAddr::new(named.parse().unwrap(), 40000),
+            destination: "127.0.0.1:443".parse().unwrap(),
+        });
+        let admission = crate::tcp::Admission::relayed(
+            Arc::clone(&cap).try_acquire_owned().unwrap(),
+            Arc::clone(&strangers),
+            service.clone(),
+            pipeline::Transport::Https,
+        );
+        (header, admission)
+    };
+    let deadline = || tokio::time::Instant::now() + Duration::from_secs(5);
+
+    let (header, mut first) = relayed("203.0.113.1");
+    let read = relay(
+        &mut header.as_slice(),
+        &mut first,
+        &service,
+        &http,
+        balancer,
+        deadline(),
+    )
+    .await;
+    assert!(read.is_some(), "the first stranger behind it");
+    assert!(first.holds_a_strangers_slot());
+
+    let (header, mut second) = relayed("203.0.113.2");
+    let read = relay(
+        &mut header.as_slice(),
+        &mut second,
+        &service,
+        &http,
+        balancer,
+        deadline(),
+    )
+    .await;
+    assert!(
+        read.is_none(),
+        "a stranger behind the load balancer took the reserve"
+    );
+
+    let (header, mut listed) = relayed("198.51.100.8");
+    let read = relay(
+        &mut header.as_slice(),
+        &mut listed,
+        &service,
+        &http,
+        balancer,
+        deadline(),
+    )
+    .await;
+    assert!(read.is_some(), "the client of the list behind it");
+    assert!(!listed.holds_a_strangers_slot());
+
+    let (header, mut trusted) = relayed("192.0.2.9");
+    let read = relay(
+        &mut header.as_slice(),
+        &mut trusted,
+        &service,
+        &http,
+        balancer,
+        deadline(),
+    )
+    .await;
+    assert!(read.is_some(), "the trusted proxy behind it");
+    assert!(!trusted.holds_a_strangers_slot());
+
+    drop(first);
+    let (header, mut third) = relayed("203.0.113.3");
+    let read = relay(
+        &mut header.as_slice(),
+        &mut third,
+        &service,
+        &http,
+        balancer,
+        deadline(),
+    )
+    .await;
+    assert!(read.is_some(), "the slot of the stranger that left");
+}
+
+/// A health check of a DoH load balancer, a PROXY header that names no client, keeps the reserve
+/// where the share of strangers is full, so the load balancer does not take this server out of its
+/// pool. Break: a header that names no client charged as a stranger.
+#[tokio::test]
+async fn a_health_check_of_a_doh_load_balancer_keeps_the_reserve() {
+    let service = DnsService::new();
+    service.reload(
+        tadoru_core::Revision::new(1),
+        pipeline::Settings {
+            rates: tadoru_core::RateLimits::off(),
+            encrypted_recursion: crate::testing::allowing(&[]),
+            proxy_protocol_from: vec![dns_proto::IpNet::parse("127.0.0.4/32").unwrap()],
+            ..pipeline::Settings::default()
+        },
+    );
+    let http: LiveHttp = Arc::new(ArcSwap::from_pointee(
+        Http::new(
+            String::from("/dns-query"),
+            "X-Forwarded-For",
+            crate::testing::access_list(&[]),
+        )
+        .unwrap(),
+    ));
+    let cap = Arc::new(tokio::sync::Semaphore::new(1));
+    let mut admission = crate::tcp::Admission::relayed(
+        Arc::clone(&cap).try_acquire_owned().unwrap(),
+        Arc::new(tokio::sync::Semaphore::new(0)),
+        service.clone(),
+        pipeline::Transport::Https,
+    );
+    let header = crate::testing::proxy_v1(crate::proxy::Header::Local);
+    let read = relay(
+        &mut header.as_slice(),
+        &mut admission,
+        &service,
+        &http,
+        crate::testing::peer("127.0.0.4:40000"),
+        tokio::time::Instant::now() + Duration::from_secs(5),
+    )
+    .await;
+    assert!(read.is_some(), "the health check was closed");
+    assert!(!admission.holds_a_strangers_slot());
+}
