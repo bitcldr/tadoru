@@ -242,29 +242,36 @@ pub fn identity_of(stat: &rustix::fs::Stat) -> (u64, u64) {
     (stat.st_dev as u64, stat.st_ino as u64)
 }
 
-/// Whether this process holds open the file of `identity` (its device and its inode), as
-/// `/proc/self/fd` lists the open files. Linux, as the server is.
+/// Whether this process holds open the file of `identity` (its device and its inode), as the
+/// directory of the descriptors of the process lists the open files.
 pub fn process_holds(identity: (u64, u64)) -> Result<bool, String> {
     holders(identity, true).map(|found| !found.is_empty())
 }
 
-/// The numbers of the descriptors of this process that hold open the file of `identity`, as
-/// `/proc/self/fd` lists them. For `tadoru secret`, which proves with it that the connection of
-/// the lock that it took is a new descriptor of the lock file of the state root that it checked,
-/// and not one that it held before.
+/// The numbers of the descriptors of this process that hold open the file of `identity`, as the
+/// directory of the descriptors lists them. For `tadoru secret`, which proves with it that the
+/// connection of the lock that it took is a new descriptor of the lock file of the state root that
+/// it checked, and not one that it held before.
 pub fn descriptors_of(identity: (u64, u64)) -> Result<Vec<u32>, String> {
     holders(identity, false)
 }
 
+/// The directory that lists the open descriptors of this process: `/proc/self/fd` on Linux, and
+/// `/dev/fd` on macOS, where it lists them the same way.
+#[cfg(target_os = "linux")]
+const DESCRIPTORS: &str = "/proc/self/fd";
+#[cfg(not(target_os = "linux"))]
+const DESCRIPTORS: &str = "/dev/fd";
+
 /// The descriptors of `identity`, or the first one alone with `first`.
 fn holders(identity: (u64, u64), first: bool) -> Result<Vec<u32>, String> {
-    use rustix::fs::{AtFlags, Mode, OFlags};
+    use rustix::fs::{Mode, OFlags};
 
     let listed = |error: rustix::io::Errno| {
         format!("listing the open files: {}", std::io::Error::from(error))
     };
     let directory = rustix::fs::open(
-        "/proc/self/fd",
+        DESCRIPTORS,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )
@@ -272,8 +279,8 @@ fn holders(identity: (u64, u64), first: bool) -> Result<Vec<u32>, String> {
     let mut found = Vec::new();
     for entry in rustix::fs::Dir::read_from(&directory).map_err(listed)? {
         let entry = entry.map_err(listed)?;
-        match rustix::fs::statat(&directory, entry.file_name(), AtFlags::empty()) {
-            Ok(open) if identity_of(&open) == identity => {
+        match identity_at(&directory, entry.file_name()) {
+            Ok(open) if open == identity => {
                 // `.` and `..` are no descriptors, and they are no file of `identity` either.
                 if let Some(number) = entry
                     .file_name()
@@ -291,10 +298,72 @@ fn holders(identity: (u64, u64), first: bool) -> Result<Vec<u32>, String> {
             // A descriptor that another thread closed between the listing and the look. Any other
             // refusal means that the list is not complete, and "not held" would be a guess.
             Err(rustix::io::Errno::NOENT | rustix::io::Errno::BADF) => {}
-            Err(error) => return Err(listed(error)),
+            Err(error) => {
+                return Err(format!(
+                    "reading descriptor {} of this process in {DESCRIPTORS}: {}",
+                    entry.file_name().to_string_lossy(),
+                    std::io::Error::from(error)
+                ));
+            }
         }
     }
     Ok(found)
+}
+
+/// The device and the inode of the file that the descriptor `name` of `directory` holds. On Linux
+/// through `statx` with `AT_STATX_DONT_SYNC`, so a file on a network file system answers from what
+/// the kernel holds, with no round trip to its server. A kernel with no `statx`, before 4.11, or a
+/// filter of system calls that refuses it, answers `ENOSYS` or `EPERM`: then `stat` of the name of
+/// the descriptor, as before `statx`. Any other refusal stays the answer.
+#[cfg(target_os = "linux")]
+fn identity_at(
+    directory: &rustix::fd::OwnedFd,
+    name: &std::ffi::CStr,
+) -> Result<(u64, u64), rustix::io::Errno> {
+    match statx_identity(directory, name) {
+        Err(rustix::io::Errno::NOSYS | rustix::io::Errno::PERM) => {
+            rustix::fs::statat(directory, name, rustix::fs::AtFlags::empty())
+                .map(|open| identity_of(&open))
+        }
+        answer => answer,
+    }
+}
+
+/// The device and the inode of the descriptor `name` of `directory` by `statx`, or the error that
+/// a test puts in its place.
+#[cfg(target_os = "linux")]
+fn statx_identity(
+    directory: &rustix::fd::OwnedFd,
+    name: &std::ffi::CStr,
+) -> Result<(u64, u64), rustix::io::Errno> {
+    use rustix::fs::{AtFlags, StatxFlags};
+
+    #[cfg(test)]
+    if let Some(error) = STATX_ANSWERS.with(std::cell::Cell::get) {
+        return Err(error);
+    }
+    let found = rustix::fs::statx(directory, name, AtFlags::STATX_DONT_SYNC, StatxFlags::INO)?;
+    let device = rustix::fs::makedev(found.stx_dev_major, found.stx_dev_minor);
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "the type of a device differs between platforms"
+    )]
+    Ok((device as u64, found.stx_ino))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    /// The error that `statx` answers on this thread, in place of the call, for a test.
+    static STATX_ANSWERS: std::cell::Cell<Option<rustix::io::Errno>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(not(target_os = "linux"))]
+fn identity_at(
+    directory: &rustix::fd::OwnedFd,
+    name: &std::ffi::CStr,
+) -> Result<(u64, u64), rustix::io::Errno> {
+    rustix::fs::statat(directory, name, rustix::fs::AtFlags::empty()).map(|open| identity_of(&open))
 }
 
 /// Open a database, set it up, and bring it to the newest schema, with what its deletes leave as
@@ -777,6 +846,32 @@ fn narrow_mode(_path: &Path, _opened: &Path) -> Result<(), StoreError> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A kernel with no `statx`, and a filter that refuses it, leave the look at the descriptors of
+    /// the process to `stat`, which still finds a file that the process holds. Another refusal of
+    /// `statx` refuses the look, and names the descriptor. Break: take every refusal for a kernel
+    /// with no `statx`, or none.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_kernel_with_no_statx_falls_back_to_stat() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("held");
+        let held = std::fs::File::create(&path).unwrap();
+        let identity = identity_of(&rustix::fs::stat(&path).unwrap());
+        for error in [rustix::io::Errno::NOSYS, rustix::io::Errno::PERM] {
+            STATX_ANSWERS.with(|answers| answers.set(Some(error)));
+            let found = process_holds(identity);
+            STATX_ANSWERS.with(|answers| answers.set(None));
+            assert_eq!(found, Ok(true), "{error:?}");
+        }
+        STATX_ANSWERS.with(|answers| answers.set(Some(rustix::io::Errno::IO)));
+        let found = process_holds(identity);
+        STATX_ANSWERS.with(|answers| answers.set(None));
+        let refused = found.unwrap_err();
+        assert!(refused.starts_with("reading descriptor "), "{refused}");
+        assert_eq!(process_holds(identity), Ok(true));
+        drop(held);
+    }
 
     /// Each setting of what a delete leaves reads back on the connection that asked for it, and
     /// the default of SQLite sets nothing. Break: send `Zeroed` to `FAST`.

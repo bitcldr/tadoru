@@ -41,6 +41,17 @@ pub enum StoreError {
         known: u32,
     },
 
+    /// The open of a part found no state file. Only a start of the server and a restore make it,
+    /// so no other opener makes one, which would hide a lost file.
+    #[error("{path} does not exist: no server made it yet. Start the server once, then try again")]
+    NoStateFile { path: PathBuf },
+
+    /// The name of the state file holds a file that is not the state file of this server: no
+    /// database, or a database of another program by its application id. The problem says what the
+    /// open left of the file: a refusal before the open of SQLite changes nothing.
+    #[error("{path} is not the state file of this server: {problem}")]
+    NotTheStateFile { path: PathBuf, problem: String },
+
     /// A migration did not finish. The database is still at its old version,
     /// because each migration runs inside a transaction.
     #[error("{path}: migration to version {version} failed: {problem}")]

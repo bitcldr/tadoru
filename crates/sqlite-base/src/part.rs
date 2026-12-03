@@ -11,6 +11,8 @@
 mod authorizer;
 #[cfg(test)]
 mod authorizer_tests;
+#[allow(dead_code, reason = "the open of a part calls it, and comes after it")]
+mod header;
 
 use crate::open::Durability;
 
