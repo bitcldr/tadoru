@@ -54,7 +54,7 @@ enum Checked {
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "Those are not credentials this server knows"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another. Or: 100 failed logins or more at that name in the last hour, from every address together, and this address has not logged in with it in the last 30 days. Such an address waits, and an address that has logged in with it does not"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed. The answer names no cause, and the log of the server says why"),
     ),
@@ -112,12 +112,30 @@ pub(super) async fn log_in(
             return failed_login("The account could not be read").into_response();
         }
     };
+    // Past the count of an hour of its account over every address, a login waits unless its
+    // prefix logged in to that account lately. A name with no account waits by a count of its
+    // own, so the answer tells nothing of which names are real. Before the permit, so a refusal
+    // costs no hash, and after the read, which every name takes, so the time tells nothing either.
+    if let Err(problem) = state
+        .attempts
+        .account_open(named(account.as_ref(), &name), address)
+    {
+        return problem.into_response();
+    }
     let password = tadoru_core::Secret::new(asked.password);
     // A permit before the hash, because argon2id asks for 19 MiB each time and a
     // caller can start as many logins as they like. Found by review.
     let Some(permit) = waiting_to_hash(&state).await else {
         return busy_hashing().into_response();
     };
+    // Again with the permit: the count can pass while a login waits for it, for up to 5 seconds,
+    // and a verdict from before the wait would let each login of a queue hash.
+    if let Err(problem) = state
+        .attempts
+        .account_open(named(account.as_ref(), &name), address)
+    {
+        return problem.into_response();
+    }
     let attempt = match state.attempts.allow(&keys) {
         Ok(attempt) => attempt,
         Err(problem) => return problem.into_response(),
@@ -127,34 +145,18 @@ pub(super) async fn log_in(
     let stored = account
         .as_ref()
         .map(|found| (found.id.clone(), found.name.clone()));
+    // The permit comes back with the verdict, and the login holds it until the count of the
+    // account has the failure. So the logins at one account that pass the count are no more than
+    // the hashes that run at once. A request that ends while it hashes still holds it in the task.
     let checked = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        // A name with no account, or an account with no password, is hashed against a
-        // verifier of our own, so the answer takes as long as a real one. Without
-        // this, a name that does not exist answers at once and a probe learns which
-        // names do.
-        let verifier = account
-            .as_ref()
-            .and_then(|account| account.verifier.clone())
-            .unwrap_or_else(|| ABSENT_VERIFIER.clone());
-        // A verifier this build cannot read is a damaged row, not a wrong password, and the
-        // operator must learn of it, so the cause goes to the log. The caller gets the answer
-        // of a wrong password, because a different one tells a stranger which names have an
-        // account. The password is then checked against the verifier of our own, so the
-        // damage costs a full hash and the time does not tell either.
-        let matched = match tadoru_core::verify_password(&password, &verifier) {
-            Ok(matched) => matched,
-            Err(problem) => {
-                let _ = tadoru_core::verify_password(&password, &ABSENT_VERIFIER);
-                return Err(Checked::Damaged {
-                    account: account.map(|account| account.name).unwrap_or_default(),
-                    problem: problem.to_string(),
-                });
-            }
-        };
-        Ok::<Option<state::Account>, Checked>(account.filter(|_| matched))
+        let verdict = check_password(&password, account);
+        (verdict, permit)
     })
     .await;
+    let (checked, permit) = match checked {
+        Ok((verdict, permit)) => (Ok(verdict), Some(permit)),
+        Err(error) => (Err(error), None),
+    };
 
     let account = match checked {
         Ok(Ok(account)) => account,
@@ -181,6 +183,10 @@ pub(super) async fn log_in(
             .as_ref()
             .map(|(id, name)| (id.as_str(), name.as_str()));
         state.attempts.account_failed(stored);
+        if stored.is_none() {
+            state.attempts.name_failed(&name);
+        }
+        drop(permit);
         // The client on a TCP door, and the uid on the socket. Never the password, and never
         // the typed name: the name of the stored account where the login found one, and "an
         // unknown name" where it found none.
@@ -202,6 +208,7 @@ pub(super) async fn log_in(
         .into_response();
     };
     attempt.succeeded();
+    drop(permit);
 
     let (presented, whole) = tadoru_core::Presented::generate();
     let csrf = tadoru_core::Secret::generate(32);
@@ -233,7 +240,11 @@ pub(super) async fn log_in(
         tokio::task::spawn_blocking(move || auth.start_session(&session, &expected)).await
     };
     match started {
-        Ok(Ok(true)) => {}
+        // The prefix counts as one that logged in only once the session is there: a password
+        // changed meanwhile, or a store that failed, gives it nothing.
+        Ok(Ok(true)) => state
+            .attempts
+            .account_succeeded(&account.id, expected, address),
         Ok(Ok(false)) => {
             return Problem::new(
                 StatusCode::UNAUTHORIZED,
@@ -278,6 +289,47 @@ pub(super) async fn log_in(
         }),
     )
         .into_response()
+}
+
+/// Whom a login names: the stored `account` with the verifier that the login read, or `name`
+/// where no account has it.
+fn named<'a>(account: Option<&'a state::Account>, name: &'a str) -> auth::Named<'a> {
+    account.map_or(auth::Named::Nobody(name), |found| auth::Named::Account {
+        id: &found.id,
+        verifier: found.verifier.as_deref(),
+    })
+}
+
+/// Whether `password` is the one of `account`, by a full hash in every case. The account where it
+/// matched, and `None` where it did not.
+fn check_password(
+    password: &tadoru_core::Secret,
+    account: Option<state::Account>,
+) -> Result<Option<state::Account>, Checked> {
+    // A name with no account, or an account with no password, is hashed against a
+    // verifier of our own, so the answer takes as long as a real one. Without
+    // this, a name that does not exist answers at once and a probe learns which
+    // names do.
+    let verifier = account
+        .as_ref()
+        .and_then(|account| account.verifier.clone())
+        .unwrap_or_else(|| ABSENT_VERIFIER.clone());
+    // A verifier this build cannot read is a damaged row, not a wrong password, and the
+    // operator must learn of it, so the cause goes to the log. The caller gets the answer
+    // of a wrong password, because a different one tells a stranger which names have an
+    // account. The password is then checked against the verifier of our own, so the
+    // damage costs a full hash and the time does not tell either.
+    let matched = match tadoru_core::verify_password(password, &verifier) {
+        Ok(matched) => matched,
+        Err(problem) => {
+            let _ = tadoru_core::verify_password(password, &ABSENT_VERIFIER);
+            return Err(Checked::Damaged {
+                account: account.map(|account| account.name).unwrap_or_default(),
+                problem: problem.to_string(),
+            });
+        }
+    };
+    Ok(account.filter(|_| matched))
 }
 
 /// The session of the cookie, read back, so a page that reloads keeps its session.

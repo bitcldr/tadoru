@@ -512,7 +512,7 @@ This line says that somebody guesses at an account:
 
 | Line                                                                                           | What to do |
 | ---------------------------------------------------------------------------------------------- | ---------- |
-| `the failed logins at one account reached the threshold of an hour, from every address together` | The account that `account` names had 50 failed logins in an hour, likely from many addresses. Nothing waits. Read [An account that many addresses guess at](troubleshooting.md#an-account-that-many-addresses-guess-at) |
+| `the failed logins at one account reached the threshold of an hour, from every address together` | The account that `account` names had 100 failed logins in an hour, likely from many addresses. A login of it now waits, from an address that has not logged in to it in the last 30 days. Read [An account that many addresses guess at](troubleshooting.md#an-account-that-many-addresses-guess-at) |
 
 The first start after an upgrade copies the query log once. Then it gives the space of the old copy
 back to the disk, before the log is ready. While much of the file is still free space after that,
@@ -1029,7 +1029,7 @@ The four metrics of QUIC count the UDP [doors](glossary.md#door) alone.
 | `dns_api_tls_handshake_failures_total` | counter | `door`, `reason` | TLS handshakes that did not finish: `timeout`, `protocol`, `eof`, `no_certificate`, or `challenge` for a client that asked for an ACME check, which a door does not answer |
 | `dns_api_attempts_refused_total`       | counter | `door`, `class`  | Answers of 429 after too many failed attempts: `login` for passwords and setup tokens, `credential` for API tokens and session cookies |
 | `dns_api_bodies_waiting_total`         | counter | `door`           | Answers of 503 `busy`, because the request bodies in flight filled their budget |
-| `dns_api_accounts_guessed_total`       | counter | none             | Each time the failed logins at one account, over every address, reached 50 in a sliding hour. One account counts once an hour at most, so this counts crossings, not accounts |
+| `dns_api_accounts_guessed_total`       | counter | none             | Each time the failed logins at one account, over every address, reached 100 in a sliding hour. One account counts once an hour at most, so this counts crossings, not accounts |
 | `dns_api_forged_peers_total`           | counter | `door`           | Connections closed at once because their source was an IPv4 address in IPv6 form, which no real client has here |
 | `dns_api_quic_handshakes`              | gauge   |                  | QUIC handshakes in progress on the UDP doors of `console_http3` |
 | `dns_api_quic_connections_held`        | gauge   |                  | QUIC connections that hold a place of the 256 of the UDP doors: open, in their handshake, or closed and not yet gone, which takes three probe timeouts after the close. It can read more than `dns_api_connections_open` |

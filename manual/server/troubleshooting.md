@@ -3247,15 +3247,28 @@ The log holds this line at the level WARN, with the name of an account:
 the failed logins at one account reached the threshold of an hour, from every address together
 ```
 
-The failed logins at that account, over every address and door together, reached 50 in an hour.
+The failed logins at that account, over every address and door together, reached 100 in an hour.
 Each address is held to 10 failed logins a minute at one name, so many addresses at once, or one
-address for five minutes or more, are guessing at its password. `account=an unknown name` stands
-for every name that has no account. `dns_api_accounts_guessed_total` counts these lines.
+address for ten minutes or more, are guessing at its password. `account=an unknown name` stands
+for every name that has no account. `dns_api_accounts_guessed_total` counts these lines, and
+`GET /api/health` lists each such account in `guessed_accounts` to an admin.
 
-The server makes nobody wait for it, so the owner can still log in. Look at the lines `a login
-failed` for the clients that guess. Keep the console and the API off the internet where you can,
-or behind a proxy of `api_trust` that names each client. Make sure that the password of the
-account is long and used nowhere else, and change it if it is not.
+While the count stays at 100 or more, a login of that account answers 429 `too-many-attempts` from
+an address that has not logged in to it in the last 30 days, with the right password too:
+
+```
+this name had too many failed logins in the last hour, from every address together, and this address has not logged in with it in the last 30 days. Log in from an address that has, or try again within the hour
+```
+
+An address that logged in to the account in that time still logs in, and so does the socket. The
+server keeps those addresses and the failures in memory, so a restart forgets both. An address
+counts only for the password that it logged in with, so after a new password each address must log
+in again with it. A change of your own password counts as a login from the address that sends it. A refused login adds no failure to this count, so the
+count falls and every address logs in again within the hour after the guesses stop. It counts
+against the limits of its address, as a wrong password does. To log in now, use the socket, or an address that logged in before. Look at the lines
+`a login failed` for the clients that guess. Keep the console and the API off the internet where
+you can, or behind a proxy of `api_trust` that names each client. Make sure that the password of
+the account is long and used nowhere else, and change it if it is not.
 
 ## A log setting the server will not take
 

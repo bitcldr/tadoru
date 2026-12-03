@@ -437,7 +437,7 @@ Open: no credentials, because this is where credentials are presented.
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another. Or: 100 failed logins or more at that name in the last hour, from every address together, and this address has not logged in with it in the last 30 days. Such an address waits, and an address that has logged in with it does not |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed. The answer names no cause, and the log of the server says why |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
@@ -5893,6 +5893,17 @@ What the `sources` of a client group wrote: every enabled source, or a list of i
 
 One of `all`, `named`.
 
+<a id="schema-guessedaccount"></a>
+
+### GuessedAccount
+
+An account that many addresses guess at.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `account` | string | yes | The name of the account. |
+| `failures` | integer | yes | Its failed logins in the last hour, over every address and door together. |
+
 <a id="schema-health"></a>
 
 ### Health
@@ -5909,6 +5920,7 @@ Whether the server is answering, and what it is answering with.
 | `dnssec` | [`DnssecHealth`](#schema-dnssechealth) | no | What DNSSEC validation is doing, where it is on. Absent where no route validates, and before the first probe of a start finishes. |
 | `expiry` | [`ExpiryHealth`](#schema-expiryhealth) | no | What blocks the removal of records at their expiry times: the zone clock and the clock gate once, and each zone whose last sweep a check refused or that failed. Absent where nothing blocks, and on the answer that needs no credential. |
 | `exposure` | array of [`ExposureHealth`](#schema-exposurehealth) | no | Each list of `node.toml` that lets in more of the internet than an operator likely meant, as the server log warns at each start and each revision. An entry of `listen` at a global address gets one entry for each range of `allow_recursion` of its family that holds an address that is not global, such as `10.0.0.0/8`: a machine of the internet can forge such a source over UDP. With `recursion_private_on_global` false, the default, such a source gets no recursion over UDP there, so a client of the range that asks there needs the setting. With it true, a forged source gets recursion. It gets one entry alone where `allow_recursion` holds every public address of its family. And `rate_bypass` gets one entry for each family of which it holds every public address. Nothing here is refused, and the server answers as the lists and that setting say. Absent where no list is named, and on the answer that needs no credential. |
+| `guessed_accounts` | array of [`GuessedAccount`](#schema-guessedaccount) | no | Each account whose failed logins in the last hour, over every address and door together, reached 100, by name. While it has, a login of the account gets 429 from an address that did not log in with it in the last 30 days, and an address that did still logs in. The server keeps the failures and those addresses in memory alone, so a restart forgets both. It names accounts, so only an admin reads it, and on the socket a caller whom the kernel names. Absent where no account has, and on the answer that needs no credential. |
 | `last_failure` | [`Failure`](#schema-failure) | no | The newest change that was refused, when there is one. A monitoring system asks this: something tried to change the configuration and the server would not have it. Without it, a refusal lives only in a log line nobody is reading. |
 | `listen` | array of string | yes | Each entry of `listen`, as `node.toml` writes it back: the address with its port, and `@` with the device after them for an entry that names one, such as `"192.0.2.1:53@eth0"`. |
 | `listener_devices` | array of [`ListenerDeviceHealth`](#schema-listenerdevicehealth) | no | Each served listener with a device whose sockets do not all hold the index of the device of the name of its entry, as the server last read them, every 10 seconds. It lists the faults that a read saw, not every listener. A socket on an index that no device has takes no query. A restart binds the device of the name, once a device has it. It gives the kernel index of the device of the sockets, the index of the device that has the name now, and the new name of a renamed device. Absent where every socket holds the device of its name, on a system that is not Linux, and on the answer that needs no credential. |

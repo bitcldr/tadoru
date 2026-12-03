@@ -126,6 +126,23 @@ pub struct Health {
     /// the answer that needs no credential.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exposure: Vec<ExposureHealth>,
+    /// Each account whose failed logins in the last hour, over every address and door together,
+    /// reached 100, by name. While it has, a login of the account gets 429 from an address that did
+    /// not log in with it in the last 30 days, and an address that did still logs in. The server
+    /// keeps the failures and those addresses in memory alone, so a restart forgets both. It names
+    /// accounts, so only an admin reads it, and on the socket a caller whom the kernel names. Absent
+    /// where no account has, and on the answer that needs no credential.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guessed_accounts: Vec<GuessedAccount>,
+}
+
+/// An account that many addresses guess at.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct GuessedAccount {
+    /// The name of the account.
+    pub account: String,
+    /// Its failed logins in the last hour, over every address and door together.
+    pub failures: u32,
 }
 
 /// One list that lets in more of the internet than an operator likely meant.
@@ -1005,6 +1022,15 @@ pub(super) async fn health(
             std::time::Instant::now(),
         ),
         exposure: exposure_health(&snapshot.node),
+        guessed_accounts: match sees {
+            Sees::Full => state
+                .attempts
+                .accounts_past()
+                .into_iter()
+                .map(|(account, failures)| GuessedAccount { account, failures })
+                .collect(),
+            Sees::Coarse => Vec::new(),
+        },
     })
     .into_response()
 }

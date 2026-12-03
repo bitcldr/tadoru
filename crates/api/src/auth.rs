@@ -28,6 +28,7 @@ use crate::problem::Problem;
 mod guessed;
 mod reads;
 
+pub(crate) use guessed::Named;
 pub use reads::Reads;
 pub(crate) use reads::{read, with_budget};
 
@@ -886,7 +887,9 @@ impl Key {
     /// `what` is the name or the identifier. On a TCP door, the address is the client's, and the
     /// key of a login's name carries its prefix. So a stranger who locks a name from one address
     /// leaves it open from another. No key counts one name across addresses: such a key lets any
-    /// stranger lock that name out for everybody. With no address, which is the socket, there is
+    /// stranger lock that name out for everybody. The count of each account over every address
+    /// ([`Attempts::account_open`]) is no key, and it holds a login only from a prefix that did not
+    /// log in to that account lately. With no address, which is the socket, there is
     /// no key of an address, and the caller puts the uid in front of a name.
     ///
     /// Each kind of key has a first word of its own: `name` for a login's name, `login` for the
@@ -999,7 +1002,9 @@ fn bucket(key: &str) -> &str {
 #[derive(Debug, Default)]
 pub struct Attempts {
     counted: Mutex<HashMap<String, Count>>,
-    /// The failed logins of each account over every address, which only report.
+    /// The failed logins of each account over every address, and the prefixes that logged in to
+    /// each account lately. Past its count of an hour, an account takes a login from those
+    /// prefixes alone.
     accounts: guessed::Accounts,
 }
 
@@ -1159,10 +1164,67 @@ impl Attempts {
     }
 
     /// A failed login at `account`, its id and its stored name, or at a name with no account, in
-    /// the count of each account over every address. It delays and refuses nothing. The caller
-    /// settles its reservation first, so the two locks are never held together.
+    /// the count of each account over every address. The caller settles its reservation first, so
+    /// the two locks are never held together.
     pub(crate) fn account_failed(&self, account: Option<(&str, &str)>) {
         self.accounts.failed(account, Instant::now());
+    }
+
+    /// A failed login at `typed`, a name that no account has, in the count of that name, which
+    /// holds the name as the count of an account holds the account. A login calls it beside
+    /// [`Attempts::account_failed`] with no account.
+    pub(crate) fn name_failed(&self, typed: &str) {
+        self.accounts.name_failed(typed, Instant::now());
+    }
+
+    /// Refuse with 429 a login that names `named` from `address`, where the failed logins of that
+    /// account, or of that name with no account, reached the count of an hour over every address,
+    /// and the prefix of `address` did not log in to that account in the last 30 days. A login on
+    /// the socket, with no address, is never refused here.
+    ///
+    /// A refusal counts one failure on the keys of the address of the login, and none on its
+    /// name or on the count of the account. Each refusal reads the store once, so an address that
+    /// sends them reaches the limit of its keys as it would with wrong passwords. A failure on the
+    /// count of the account would let refusals, which cost no hash, hold the account past it.
+    pub(crate) fn account_open(
+        &self,
+        named: Named<'_>,
+        address: Option<IpAddr>,
+    ) -> Result<(), Problem> {
+        if self
+            .accounts
+            .open(named, address.map(Prefix::of), Instant::now())
+        {
+            return Ok(());
+        }
+        let origin: Vec<Key> = Key::of(Class::Login, address, "")
+            .into_iter()
+            .filter(|key| !key.clears)
+            .collect();
+        // Where the keys of the address have no room left, the next login meets their 429 first.
+        if let Ok(reservation) = self.allow(&origin) {
+            reservation.failed();
+        }
+        Err(guessed_from_afar())
+    }
+
+    /// A good login at the account `id` from `address`, which checked the password against
+    /// `verifier`. It lets the prefix of `address` log in to the account past its count for 30
+    /// days, while the account keeps that verifier. It clears no failure.
+    pub(crate) fn account_succeeded(&self, id: &str, verifier: &str, address: Option<IpAddr>) {
+        self.accounts
+            .succeeded(id, verifier, address.map(Prefix::of), Instant::now());
+    }
+
+    /// The name and the failed logins in the last hour of each account past its count, by name.
+    pub(crate) fn accounts_past(&self) -> Vec<(String, u32)> {
+        self.accounts.past(Instant::now())
+    }
+
+    /// The prefixes kept for the account `id`, for a test.
+    #[cfg(test)]
+    pub(crate) fn accounts_kept(&self, id: &str) -> usize {
+        self.accounts.kept(id)
     }
 
     /// The entries of the count of each account, and whether one is the entry of every name with
@@ -1245,6 +1307,21 @@ fn too_many(class: Class, detail: String) -> Problem {
         detail,
     )
     .counted(crate::telemetry::Counted::Refused(class))
+}
+
+/// The answer to a login of an account past its count of an hour, from a prefix that did not log
+/// in to it lately. A name with no account gets the same words, so they tell nothing of which names
+/// are real.
+fn guessed_from_afar() -> Problem {
+    Problem::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too-many-attempts",
+        "Too many failed attempts",
+        "this name had too many failed logins in the last hour, from every address together, and \
+         this address has not logged in with it in the last 30 days. Log in from an address that \
+         has, or try again within the hour",
+    )
+    .counted(crate::telemetry::Counted::Refused(Class::Login))
 }
 
 /// The answer to an attempt that the tries in flight have no room for.

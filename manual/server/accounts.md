@@ -216,16 +216,33 @@ such a name can be a password that went into the wrong field.
 
 The server also counts the failed logins of each account over every address and door together,
 in a sliding hour. A wrong current password on a change of your own password, and a wrong password
-for a new API token, count there too.
-When one account reaches 50 in an hour, the server writes one line at `WARN`, `the failed logins
-at one account reached the threshold of an hour, from every address together`, with the name of
-the account, and adds one to `dns_api_accounts_guessed_total`. It writes no other such line for
-that account in the hour after. A good login does not clear the count, so the owner who logs in
-while others guess does not hide the guessing. Every name with no account counts as one, and its
-line says `an unknown name`. Even so, somebody who can read the metrics and makes failed logins of
-their own can learn from the counter whether a name has an account. That is one more reason to
-keep `metrics_listen` on an address that only you can reach.
-This count makes nobody wait and refuses nothing. The limits above still decide each answer.
+for a new API token, count there too. This count bounds a guess that many addresses share, such as
+a botnet that sends ten guesses a minute from each of its addresses.
+
+When one account reaches 100 in an hour, a login of that account answers 429 from an address that
+has not logged in to it in the last 30 days, even with the right password. An address that has
+logged in to it in that time logs in as before. The server keeps the last 64 such logins of each
+account, and the failures, in memory alone. So a restart forgets both: the count starts again at
+zero, and an address must log in again before it counts as one that has. An address counts only for
+the password that it logged in with. So after a new password, set through the API, with
+`tadoru accounts` or by a restore, each address must log in again with it. A change of your own
+password counts as such a login from the address that sends it.
+The login on the socket never waits for this count. A name with no account waits in the same way,
+so the answer does not tell which names have an account. A good login does not clear the count, so
+somebody with an account of their own cannot clear the count of another. A refused login adds no
+failure to this count, so the count falls once the guesses stop, and a login from any address works
+again within the hour. It counts against the limits of its address in the table above, as a wrong
+password does. If you need to log in from a new address while somebody guesses, log in on the socket, or
+from an address that logged in before.
+
+At 100 in an hour, the server also writes one line at `WARN`, `the failed logins at one account
+reached the threshold of an hour, from every address together`, with the name of the account, and
+adds one to `dns_api_accounts_guessed_total`. It writes no other such line for that account in the
+hour after. `GET /api/health` lists each such account in `guessed_accounts`, with its failures, to
+an admin. For the line, every name with no account counts as one, and its line says `an unknown
+name`. Even so, somebody who can read the metrics and makes failed logins of their own can learn
+from the counter whether a name has an account. That is one more reason to keep `metrics_listen`
+on an address that only you can reach.
 
 ## Names and passwords
 

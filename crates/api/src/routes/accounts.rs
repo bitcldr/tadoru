@@ -825,10 +825,10 @@ pub(super) async fn set_password(
         // it, so its first password is an administrator's to set.
         let expected = if own {
             let Some(verifier) = target.verifier.as_deref() else {
-                return Ok(Changed::Stored(state::Replaced::Moved));
+                return Ok((Changed::Stored(state::Replaced::Moved), None));
             };
             let Some(current) = current else {
-                return Ok(Changed::Stored(state::Replaced::Moved));
+                return Ok((Changed::Stored(state::Replaced::Moved), None));
             };
             // A verifier this build cannot read is damage and not a wrong password, the
             // same as it is at login. Answering "that is not the password being replaced"
@@ -836,7 +836,7 @@ pub(super) async fn set_password(
             // Found by review.
             match tadoru_core::verify_password(&current, verifier) {
                 Ok(true) => {}
-                Ok(false) => return Ok(Changed::WrongCurrent),
+                Ok(false) => return Ok((Changed::WrongCurrent, None)),
                 Err(problem) => return Err(Refusal::Damaged(problem.to_string())),
             }
             Some(verifier.to_string())
@@ -854,14 +854,27 @@ pub(super) async fn set_password(
         // is not overwritten by a decision taken before that change. Both found by
         // review.
         let replaced = auth.set_password(&target.id, &verifier, expected.as_deref(), &by, now)?;
-        Ok(Changed::Stored(replaced))
+        Ok((Changed::Stored(replaced), Some(verifier)))
     })
     .await;
+    // The new verifier, which a change of one's own password proved from the address of its client.
+    let (changed, new_verifier) = match changed {
+        Ok(Ok((changed, verifier))) => (Ok(Ok(changed)), verifier),
+        Ok(Err(refusal)) => (Ok(Err(refusal)), None),
+        Err(error) => (Err(error), None),
+    };
 
     match changed {
         Ok(Ok(Changed::Stored(state::Replaced::Applied { tokens_ended }))) => {
             if let Some(attempt) = attempt {
                 attempt.succeeded();
+            }
+            // A change of one's own password proves the new password from this address, as a login
+            // does, so the address keeps logging in past the count of the account with it.
+            if own && let Some(verifier) = new_verifier.as_deref() {
+                state
+                    .attempts
+                    .account_succeeded(&account.id, verifier, client.0);
             }
             tracing::info!(target: "api::routes", by = %caller.name, user = %account.name, tokens_ended, "a password was set");
             Json(PasswordSet { tokens_ended }).into_response()
