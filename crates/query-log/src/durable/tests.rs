@@ -9,7 +9,7 @@ use rustix::io::Errno;
 
 use super::hooks::Recorder;
 use super::image_tests::{contents, free, store};
-use super::{DurableError, Room, Step, Tree};
+use super::{DurableError, Room, Step, Tree, Untrusted};
 
 #[test]
 fn each_synced_append_stays_in_every_image_after_its_sync() {
@@ -186,6 +186,7 @@ fn a_day_folder_that_a_cut_process_made_is_synced_before_the_first_append_counts
     drop(first);
     assert!(root.path().join("telemetry/log/2026/12/03").is_dir());
     let start = recorder.mark();
+    recorder.restart();
     let next = Tree::make(root.path(), "telemetry", free()).unwrap();
     let segment = next.create("log/2026/12/03/001.seg").unwrap();
     segment.write_at(0, b"head").unwrap();
@@ -252,16 +253,196 @@ fn a_new_month_file_makes_and_syncs_the_folder_of_the_rollups() {
 
 #[test]
 fn the_root_is_made_where_it_is_missing_and_its_parent_is_synced_each_time() {
+    let linux = cfg!(any(target_os = "linux", target_os = "android"));
+    for (release, new) in [("6.1.0-13-arm64", true), ("5.16.20", false)] {
+        let root = tempfile::tempdir().unwrap();
+        let recorder = Recorder::attach(root.path());
+        recorder.kernel(release);
+        Tree::make(root.path(), "telemetry", free()).unwrap();
+        let synced: &[&str] = match new && linux {
+            true => &["syncfs telemetry", "fsync telemetry"],
+            false => &["fsync telemetry"],
+        };
+        let made = [&["mkdir telemetry", "fsync ."][..], synced].concat();
+        assert_eq!(recorder.lines(0), made, "{release}");
+        let start = recorder.mark();
+        Tree::make(root.path(), "telemetry", free()).unwrap();
+        assert_eq!(recorder.lines(start), [&["fsync ."][..], synced].concat());
+        for image in recorder.images(start) {
+            assert!(image.is_folder("telemetry"), "{}", image.describe());
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn syncfs_is_taken_only_on_a_kernel_that_reports_each_error_through_it() {
+    for (release, reports) in [
+        (Some("5.17.0"), true),
+        (Some("6.1.0-13-arm64"), true),
+        (Some("10.0"), true),
+        (Some("5.16.20"), false),
+        (Some("5.10.273-289.1137.amzn2int.x86_64"), false),
+        (Some("4.19.0"), false),
+        (Some("not a release"), false),
+        (Some("6"), false),
+        (None, false),
+    ] {
+        assert_eq!(super::syncfs_reports(release), reports, "{release:?}");
+    }
+}
+
+#[test]
+fn with_no_syncfs_a_make_syncs_each_folder_of_the_store_before_the_folders_in_it() {
     let root = tempfile::tempdir().unwrap();
     let recorder = Recorder::attach(root.path());
-    Tree::make(root.path(), "telemetry", free()).unwrap();
-    assert_eq!(recorder.lines(0), ["mkdir telemetry", "fsync ."]);
+    recorder.walk_folders();
+    let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
+    tree.create("log/2026/12/02/001.seg").unwrap();
+    tree.make_folders("rollups").unwrap();
+    std::fs::create_dir(root.path().join("telemetry/log/not-a-year")).unwrap();
     let start = recorder.mark();
     Tree::make(root.path(), "telemetry", free()).unwrap();
-    assert_eq!(recorder.lines(start), ["fsync ."]);
-    for image in recorder.images(start) {
-        assert!(image.is_folder("telemetry"), "{}", image.describe());
+    assert_eq!(
+        recorder.lines(start),
+        [
+            "fsync .",
+            "fsync telemetry",
+            "fsync telemetry/log",
+            "fsync telemetry/log/2026",
+            "fsync telemetry/log/2026/12",
+            "fsync telemetry/log/2026/12/02",
+            "fsync telemetry/rollups",
+        ]
+    );
+}
+
+#[test]
+fn a_folder_that_is_no_folder_of_the_store_is_passed_over_and_a_path_through_it_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    for walks in [false, true] {
+        let (root, recorder, tree) = store();
+        if walks {
+            recorder.walk_folders();
+        }
+        tree.create("log/2026/12/02/001.seg").unwrap();
+        let telemetry = root.path().join("telemetry");
+        for (stray, mode) in [("log/old", 0o775), ("log/2026/x", 0o000)] {
+            std::fs::create_dir(telemetry.join(stray)).unwrap();
+            std::fs::set_permissions(telemetry.join(stray), std::fs::Permissions::from_mode(mode))
+                .unwrap();
+        }
+        let next = Tree::make(root.path(), "telemetry", free()).unwrap();
+        next.create("log/2026/12/03/001.seg").unwrap();
+        assert!(matches!(
+            next.create("log/old/001.seg"),
+            Err(DurableError::Untrusted {
+                why: Untrusted::Open(0o775),
+                ..
+            })
+        ));
+        let at = telemetry.join("log/2026/x");
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
+}
+
+#[test]
+fn a_listed_folder_whose_stat_fails_fails_the_make() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        // Root reads a folder with no right to search it.
+        return;
+    }
+    let (root, recorder, tree) = store();
+    recorder.walk_folders();
+    tree.create("log/2026/12/02/001.seg").unwrap();
+    let year = root.path().join("telemetry/log/2026");
+    std::fs::set_permissions(&year, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let refused = Tree::make(root.path(), "telemetry", free());
+    std::fs::set_permissions(&year, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        matches!(
+            refused,
+            Err(DurableError::Failed {
+                step: Step::Stat,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_failed_syncfs_at_a_make_stops_the_root() {
+    if !cfg!(any(target_os = "linux", target_os = "android")) {
+        return;
+    }
+    for step in [Step::SyncAll, Step::Sync] {
+        let root = tempfile::tempdir().unwrap();
+        let recorder = Recorder::attach(root.path());
+        recorder.kernel("6.1.0");
+        Tree::make(root.path(), "telemetry", free()).unwrap();
+        // The `syncfs`, or the `fsync` of the root after it.
+        recorder.fail(step, "telemetry", Errno::IO);
+        assert!(matches!(
+            Tree::make(root.path(), "telemetry", free()),
+            Err(DurableError::Failed { step: failed, .. }) if failed == step
+        ));
+        assert!(matches!(
+            Tree::make(root.path(), "telemetry", free()),
+            Err(DurableError::Stopped { .. })
+        ));
+    }
+}
+
+#[test]
+fn a_stop_holds_the_descriptor_of_its_trees_and_so_the_inode_of_its_root() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    let (root, recorder, tree) = store();
+    let held = tree.shared.root.as_raw_fd();
+    recorder.fail(Step::Sync, "telemetry", Errno::IO);
+    assert!(tree.make_folders("log").is_err());
+    let key = tree.shared.key;
+    let entry = super::STOPPED
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(stopped, _)| *stopped == key)
+        .map(|(_, root)| std::sync::Arc::clone(root))
+        .unwrap();
+    // The very descriptor of the tree, with no new one.
+    assert_eq!(entry.as_raw_fd(), held);
+    drop(tree);
+    std::fs::remove_dir_all(root.path().join("telemetry")).unwrap();
+    let stat = rustix::fs::fstat(&*entry).unwrap();
+    assert_eq!((stat.st_ino, stat.st_nlink), (key.ino, 0));
+    let fresh = Tree::make(root.path(), "telemetry", free()).unwrap();
+    let ino = std::fs::metadata(root.path().join("telemetry"))
+        .unwrap()
+        .ino();
+    assert_ne!(ino, key.ino);
+    fresh.create("log/2026/12/02/001.seg").unwrap();
+}
+
+#[test]
+fn a_stop_holds_for_its_root_and_never_for_a_new_folder_in_its_place() {
+    let (root, recorder, tree) = store();
+    recorder.fail(Step::Sync, "telemetry", Errno::IO);
+    assert!(tree.make_folders("log").is_err());
+    drop(tree);
+    std::fs::rename(
+        root.path().join("telemetry"),
+        root.path().join("telemetry.old"),
+    )
+    .unwrap();
+    // A new root in the place of the stopped one takes writes, with no restart.
+    let fresh = Tree::make(root.path(), "telemetry", free()).unwrap();
+    fresh.create("log/2026/12/02/001.seg").unwrap();
+    assert!(matches!(
+        Tree::make(root.path(), "telemetry.old", free()),
+        Err(DurableError::Stopped { .. })
+    ));
 }
 
 #[test]
@@ -311,6 +492,49 @@ fn a_syscall_that_fails_names_its_step_and_its_path() {
 }
 
 #[test]
+fn a_failed_sync_of_a_folder_stops_the_root_and_each_file_that_it_opened() {
+    let (root, recorder, tree) = store();
+    let segment = tree.create("log/2026/12/02/001.seg").unwrap();
+    recorder.fail(Step::Sync, "telemetry/log/2026/12", Errno::IO);
+    assert!(matches!(
+        tree.create("log/2026/12/03/001.seg"),
+        Err(DurableError::Failed {
+            step: Step::Sync,
+            ..
+        })
+    ));
+    let start = recorder.mark();
+    let stopped = tree.create("log/2026/12/03/001.seg").unwrap_err();
+    assert_eq!(
+        stopped.to_string(),
+        format!(
+            "the query log writes nothing more under {} until a restart, because an fsync of a \
+             folder failed",
+            root.path().join("telemetry").display()
+        )
+    );
+    assert!(matches!(
+        segment.write_at(0, b"rows"),
+        Err(DurableError::Stopped { .. })
+    ));
+    assert!(matches!(
+        segment.sync_data(),
+        Err(DurableError::Stopped { .. })
+    ));
+    assert!(matches!(
+        tree.make_folders("rollups"),
+        Err(DurableError::Stopped { .. })
+    ));
+    assert!(matches!(segment.size(), Err(DurableError::Stopped { .. })));
+    let nothing = segment.write_at(0, b"");
+    assert!(matches!(nothing, Err(DurableError::Stopped { .. })));
+    // Another tree of the same root, in the same process.
+    let anew = Tree::make(root.path(), "telemetry", free());
+    assert!(matches!(anew, Err(DurableError::Stopped { .. })));
+    assert_eq!(recorder.lines(start), [] as [&str; 0]);
+}
+
+#[test]
 fn the_hold_of_a_backup_comes_from_the_tree_alone() {
     let busy: std::sync::Arc<dyn super::KeepBackupsOut> = std::sync::Arc::new(|| Ok(None));
     let other = tempfile::tempdir().unwrap();
@@ -318,4 +542,154 @@ fn the_hold_of_a_backup_comes_from_the_tree_alone() {
     assert!(held.backups_out().unwrap().is_none());
     let free_one = Tree::make(other.path(), "telemetry", free()).unwrap();
     assert!(free_one.backups_out().unwrap().is_some());
+}
+
+#[test]
+fn a_folder_that_other_users_can_write_is_refused_before_any_op() {
+    use std::os::unix::fs::PermissionsExt;
+    let (root, recorder, tree) = store();
+    tree.make_folders("log").unwrap();
+    let log = root.path().join("telemetry/log");
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o770)).unwrap();
+    let start = recorder.mark();
+    let refused = tree.create("log/2026/12/02/001.seg").unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "{} is not safe for the query log: its mode 770 lets other users write to it",
+            log.display()
+        )
+    );
+    assert_eq!(recorder.lines(start), [] as [&str; 0]);
+    assert!(!log.join("2026").exists());
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o700)).unwrap();
+    tree.create("log/2026/12/02/001.seg").unwrap();
+    // The root itself.
+    let telemetry = root.path().join("telemetry");
+    std::fs::set_permissions(&telemetry, std::fs::Permissions::from_mode(0o750 | 0o002)).unwrap();
+    assert!(matches!(
+        Tree::make(root.path(), "telemetry", free()),
+        Err(DurableError::Untrusted {
+            why: Untrusted::Open(0o752),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_parent_of_the_root_that_other_users_can_write_is_refused_before_any_op() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let recorder = Recorder::attach(root.path());
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o770)).unwrap();
+    let refused = Tree::make(root.path(), "telemetry", free()).unwrap_err();
+    assert!(
+        matches!(&refused, DurableError::Untrusted { path, why: Untrusted::Open(0o770) }
+            if path == root.path()),
+        "{refused:?}"
+    );
+    assert!(!root.path().join("telemetry").exists());
+    assert_eq!(recorder.lines(0), [] as [&str; 0]);
+    // The sticky bit keeps other users from swapping the root, as in /tmp.
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o1777)).unwrap();
+    Tree::make(root.path(), "telemetry", free()).unwrap();
+    std::fs::remove_dir(root.path().join("telemetry")).unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let other = rustix::fs::Uid::from_raw(65534);
+    if rustix::fs::chown(root.path(), Some(other), None).is_ok() {
+        assert!(matches!(
+            Tree::make(root.path(), "telemetry", free()),
+            Err(DurableError::Untrusted {
+                why: Untrusted::Owner(65534),
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn a_folder_of_another_user_is_refused_where_the_test_can_make_one() {
+    let (root, _recorder, tree) = store();
+    tree.make_folders("log").unwrap();
+    let log = root.path().join("telemetry/log");
+    let other = rustix::fs::Uid::from_raw(65534);
+    if rustix::fs::chown(&log, Some(other), None).is_err() {
+        // Only root can give a folder away, and the tests do not run as root.
+        return;
+    }
+    assert!(matches!(
+        tree.create("log/2026/12/02/001.seg"),
+        Err(DurableError::Untrusted {
+            why: Untrusted::Owner(65534),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_symbolic_link_in_the_tree_is_never_followed_and_changes_nothing() {
+    let (root, recorder, tree) = store();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("001.seg"), b"not ours").unwrap();
+    tree.make_folders("log").unwrap();
+    tree.make_folders("log/2027/01/01").unwrap();
+    let telemetry = root.path().join("telemetry");
+    std::os::unix::fs::symlink(outside.path(), telemetry.join("log/2026")).unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("001.seg"),
+        telemetry.join("log/2027/01/01/001.seg"),
+    )
+    .unwrap();
+    let start = recorder.mark();
+    let (through, named) = ("log/2026/001.seg", "log/2027/01/01/001.seg");
+    assert!(tree.create("log/2026/12/02/001.seg").is_err());
+    for segment in [through, named] {
+        assert!(tree.create(segment).is_err(), "{segment}");
+        assert!(tree.reopen(segment).is_err(), "{segment}");
+    }
+    assert_eq!(recorder.lines(start), [] as [&str; 0]);
+    let left: Vec<_> = std::fs::read_dir(outside.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["001.seg"]);
+    assert_eq!(
+        std::fs::read(outside.path().join("001.seg")).unwrap(),
+        b"not ours"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_not_a_regular_file_is_refused_and_never_waited_on() {
+    let (root, recorder, tree) = store();
+    tree.make_folders("log/2026/12/02").unwrap();
+    let day = rustix::fs::open(
+        root.path().join("telemetry/log/2026/12/02"),
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY,
+        rustix::fs::Mode::empty(),
+    )
+    .unwrap();
+    let fifo = rustix::fs::FileType::Fifo;
+    rustix::fs::mknodat(
+        &day,
+        "001.seg",
+        fifo,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        0,
+    )
+    .unwrap();
+    let start = recorder.mark();
+    let refused = tree.reopen("log/2026/12/02/001.seg");
+    assert!(
+        matches!(
+            refused,
+            Err(DurableError::Untrusted {
+                why: Untrusted::NotAFile,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(recorder.lines(start), [] as [&str; 0]);
 }

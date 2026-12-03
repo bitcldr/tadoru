@@ -101,6 +101,10 @@ pub(crate) enum Event {
         id: Id,
         ok: bool,
     },
+    /// A sync of the whole file system, which puts each folder on the disk.
+    SyncAll {
+        ok: bool,
+    },
     Commit(String),
     /// An op that changes nothing that a cut keeps: an open, an `fallocate`, an op that failed.
     Seen,
@@ -330,7 +334,7 @@ impl Model {
             Event::Cut { id, len } => {
                 self.data(*id).resize(usize::try_from(*len).unwrap(), 0);
             }
-            Event::Sync { .. } | Event::Commit(_) | Event::Seen => {}
+            Event::Sync { .. } | Event::SyncAll { .. } | Event::Commit(_) | Event::Seen => {}
         }
     }
 }
@@ -401,6 +405,7 @@ fn stand(events: &[Event], n: usize, id: Id) -> Stand {
 fn stand_of_name(events: &[Event], n: usize, id: Id) -> Stand {
     let syncs = events[n + 1..].iter().filter_map(|event| match event {
         Event::Sync { id: synced, ok } if *synced == id => Some(*ok),
+        Event::SyncAll { ok } => Some(*ok),
         _ => None,
     });
     let mut stand = Stand::Open;
@@ -432,7 +437,7 @@ fn choices(events: &[Event], n: usize) -> Vec<Choice> {
             Stand::Open => open_write(n, *at, bytes.len()),
             Stand::InDoubt => doubtful_write(*at, bytes.len()),
         },
-        Event::Sync { .. } | Event::Commit(_) | Event::Seen => Vec::new(),
+        Event::Sync { .. } | Event::SyncAll { .. } | Event::Commit(_) | Event::Seen => Vec::new(),
     }
 }
 

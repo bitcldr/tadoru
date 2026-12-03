@@ -60,6 +60,25 @@ impl Hooks {
             None => perform(op),
         }
     }
+
+    /// The release of the kernel, or the one that a test gives.
+    pub(super) fn kernel_release(&self) -> Option<String> {
+        match self
+            .recorder
+            .as_ref()
+            .map(|recorder| lock(&recorder.release).clone())
+        {
+            Some(Some(release)) => Some(release),
+            _ => super::kernel_release(),
+        }
+    }
+
+    /// Whether a make syncs folder by folder, as on a system with no `syncfs`.
+    pub(super) fn walks_folders(&self) -> bool {
+        self.recorder
+            .as_ref()
+            .is_some_and(|recorder| recorder.walk.load(std::sync::atomic::Ordering::Acquire))
+    }
 }
 
 /// What a fault does to the op that it meets.
@@ -100,10 +119,24 @@ pub(crate) struct Recorder {
     state: Mutex<State>,
     gate: Mutex<Gate>,
     turned: Condvar,
+    /// A make syncs folder by folder, as on a system with no `syncfs`.
+    walk: std::sync::atomic::AtomicBool,
+    /// The release of the kernel that a test gives in place of the running one.
+    release: Mutex<Option<String>>,
 }
 
 /// The disk held still until this drops.
 pub(crate) struct Still(Arc<Recorder>);
+
+/// A test that ends forgets the stops of its roots, so a later folder that takes the same inode
+/// does not find one.
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        if self.base.exists() {
+            self.restart();
+        }
+    }
+}
 
 impl Drop for Still {
     fn drop(&mut self) {
@@ -195,6 +228,7 @@ impl State {
             Op::Write(file, ..)
             | Op::SyncData(file)
             | Op::Sync(file)
+            | Op::SyncAll(file)
             | Op::Cut(file, _)
             | Op::Allocate(file, ..) => self.path(file),
         }
@@ -251,6 +285,7 @@ impl State {
                 let id = self.id_of(file);
                 (format!("fsync {target}"), Event::Sync { id, ok: true })
             }
+            Op::SyncAll(_) => (format!("syncfs {target}"), Event::SyncAll { ok: true }),
             Op::Cut(file, len) => {
                 let id = self.id_of(file);
                 (format!("ftruncate {target} {len}"), Event::Cut { id, len })
@@ -267,6 +302,7 @@ impl State {
                 id: self.id_of(file),
                 ok: false,
             },
+            Op::SyncAll(_) => Event::SyncAll { ok: false },
             _ => Event::Seen,
         };
         self.push(format!("{} {target} failed", op.step()), event);
@@ -299,6 +335,8 @@ impl Recorder {
                 waiting: 0,
             }),
             turned: Condvar::new(),
+            walk: std::sync::atomic::AtomicBool::new(false),
+            release: Mutex::new(None),
         });
         lock(&RECORDERS).push((base.to_path_buf(), Arc::downgrade(&recorder)));
         recorder
@@ -337,7 +375,7 @@ impl Recorder {
         };
         match &done {
             Ok(wrote) => state.record(&op, wrote, target),
-            Err(_) if matches!(op.step(), Step::Sync | Step::SyncData) => {
+            Err(_) if matches!(op.step(), Step::Sync | Step::SyncData | Step::SyncAll) => {
                 state.record_failed(&op, &target);
             }
             Err(_) => {}
@@ -417,6 +455,40 @@ impl Recorder {
     /// Record a commit of the part `query_log`.
     pub(crate) fn commit(&self, label: &str) {
         lock(&self.state).push(format!("commit {label}"), Event::Commit(label.to_owned()));
+    }
+
+    /// A restart of the process for the roots under the base: forget each stop of them.
+    pub(crate) fn restart(&self) {
+        let mut folders: Vec<super::Key> = Vec::new();
+        let mut stack = vec![self.base.clone()];
+        // A walk that passes over what it cannot read, as a test can leave a folder at 0000.
+        while let Some(dir) = stack.pop() {
+            if let Ok(meta) = std::fs::symlink_metadata(&dir)
+                && meta.is_dir()
+            {
+                folders.push(super::Key {
+                    dev: meta.dev(),
+                    ino: meta.ino(),
+                });
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    stack.extend(entries.flatten().map(|entry| entry.path()));
+                }
+            }
+        }
+        super::STOPPED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(key, _)| !folders.contains(key));
+    }
+
+    /// Take `release` as the release of the kernel.
+    pub(crate) fn kernel(&self, release: &str) {
+        *lock(&self.release) = Some(release.to_owned());
+    }
+
+    /// Make each make sync folder by folder, as on a system with no `syncfs`.
+    pub(crate) fn walk_folders(&self) {
+        self.walk.store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// The count of the ops recorded so far.

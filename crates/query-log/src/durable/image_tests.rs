@@ -14,7 +14,7 @@ use std::os::fd::AsFd;
 
 use super::hooks::{Hooks, Recorder};
 use super::images::{Entry, Image};
-use super::{At, Hold, KeepBackupsOut, Op, Step, Tree};
+use super::{At, DurableError, Hold, KeepBackupsOut, Op, Step, Tree};
 
 /// A hold of `prune.lock` that no backup ever holds.
 pub(super) fn free() -> Arc<dyn KeepBackupsOut> {
@@ -336,10 +336,10 @@ fn each_name_of_one_file_stays_one_file_after_a_new_recorder_and_after_an_image(
 }
 
 #[test]
-fn a_folder_in_doubt_after_a_failed_sync_is_on_the_disk_after_a_sync_that_ends_well() {
+fn a_folder_in_doubt_after_a_failed_sync_is_on_the_disk_after_the_sync_of_a_restart() {
     let path = "telemetry/log/2026/12/02/001.seg";
     for fails in [true, false] {
-        let (_root, recorder, tree) = store();
+        let (root, recorder, tree) = store();
         tree.make_folders("log/2026").unwrap();
         match fails {
             true => recorder.fail(Step::Sync, "telemetry/log/2026", Errno::IO),
@@ -351,7 +351,29 @@ fn a_folder_in_doubt_after_a_failed_sync_is_on_the_disk_after_a_sync_that_ends_w
             .iter()
             .any(|image| !image.is_folder("telemetry/log/2026/12"));
         assert!(lost);
-        let segment = tree.create("log/2026/12/02/001.seg").unwrap();
+        // The process that saw the error takes no write under the root, also in a new tree.
+        let again = tree.make_folders("log/2026/12");
+        assert!(
+            matches!(again, Err(DurableError::Stopped { .. })),
+            "{again:?}"
+        );
+        let anew = Tree::make(root.path(), "telemetry", free());
+        assert!(
+            matches!(anew, Err(DurableError::Stopped { .. })),
+            "{anew:?}"
+        );
+        drop(tree);
+        // A restart syncs every folder again before it appends, so its rows stay.
+        recorder.restart();
+        let next = Tree::make(root.path(), "telemetry", free()).unwrap();
+        for image in recorder.images(recorder.mark()) {
+            assert!(
+                image.is_folder("telemetry/log/2026/12"),
+                "{}",
+                image.describe()
+            );
+        }
+        let segment = next.create("log/2026/12/02/001.seg").unwrap();
         segment.write_at(0, b"rows").unwrap();
         segment.sync_data().unwrap();
         for image in recorder.images(recorder.mark()) {

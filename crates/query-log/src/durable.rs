@@ -11,18 +11,29 @@
 //!   [`Tree::create`]). Each sync runs also where the folder stands already, because a process
 //!   that was cut can have made it and not synced it.
 //!
+//! After an `fsync` of a folder fails, the state of its names is not known. So the root stops: each
+//! later op of each tree of it in the process, and of each file that such a tree opened, refuses
+//! with [`DurableError::Stopped`] until a restart. A new tree syncs every folder of its root again
+//! before its first write, and a folder is on the disk once such a sync ends well.
+//!
 //! Each syscall that changes the tree is one [`Op`], and [`perform`] does each one. The hook of the
 //! tests sees each op on its way, so it can record it, fail it, or hold it.
 //!
-//! The layer walks each path one name at a time and never follows a symbolic link.
+//! The layer trusts the state root as the server's alone, and checks what is cheap to check: it
+//! walks each path one name at a time and never follows a symbolic link, each folder that it opens,
+//! and the folder that holds the root, belongs to the user of the server and lets no group or other
+//! user write, and each file that it opens is a regular file. It checks a path before its first op,
+//! so a refusal changes nothing. A rename of a folder that it holds open, by another process of the
+//! same user, is not checked: such a process can change any file of the state root already.
 
 use std::fmt;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
 use crate::StoreError;
@@ -51,6 +62,7 @@ pub enum Step {
     Write,
     SyncData,
     Sync,
+    SyncAll,
     Cut,
     Allocate,
 }
@@ -65,9 +77,34 @@ impl fmt::Display for Step {
             Self::Write => "write",
             Self::SyncData => "fdatasync",
             Self::Sync => "fsync",
+            Self::SyncAll => "syncfs",
             Self::Cut => "ftruncate",
             Self::Allocate => "fallocate",
         })
+    }
+}
+
+/// Why the layer does not trust an entry of the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Untrusted {
+    /// A folder of another user, who could swap what it holds.
+    Owner(u32),
+    /// A folder that lets its group or every user write to it, with its mode.
+    Open(u32),
+    NotAFolder,
+    NotAFile,
+}
+
+impl fmt::Display for Untrusted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Owner(uid) => {
+                write!(f, "it belongs to user {uid}, not to the user of the server")
+            }
+            Self::Open(mode) => write!(f, "its mode {mode:o} lets other users write to it"),
+            Self::NotAFolder => f.write_str("it is not a folder"),
+            Self::NotAFile => f.write_str("it is not a regular file"),
+        }
     }
 }
 
@@ -86,6 +123,12 @@ pub enum DurableError {
         #[source]
         source: io::Error,
     },
+    /// An entry of the tree that the layer does not trust. Nothing changed.
+    #[error("{} is not safe for the query log: {why}", path.display())]
+    Untrusted { path: PathBuf, why: Untrusted },
+    /// A sync of a folder of the root failed before, so the root takes no write until a restart.
+    #[error("the query log writes nothing more under {} until a restart, because an fsync of a folder failed", path.display())]
+    Stopped { path: PathBuf },
 }
 
 /// The proof that no backup copies the tree now: `prune.lock` held exclusive, until it drops. Only
@@ -125,6 +168,8 @@ enum Op<'a> {
     Write(BorrowedFd<'a>, u64, &'a [u8]),
     SyncData(BorrowedFd<'a>),
     Sync(BorrowedFd<'a>),
+    /// A sync of the whole file system of the folder, with `syncfs`.
+    SyncAll(BorrowedFd<'a>),
     Cut(BorrowedFd<'a>, u64),
     Allocate(BorrowedFd<'a>, u64, u64),
 }
@@ -138,6 +183,7 @@ impl Op<'_> {
             Self::Write(..) => Step::Write,
             Self::SyncData(_) => Step::SyncData,
             Self::Sync(_) => Step::Sync,
+            Self::SyncAll(_) => Step::SyncAll,
             Self::Cut(..) => Step::Cut,
             Self::Allocate(..) => Step::Allocate,
         }
@@ -171,12 +217,14 @@ fn perform(op: Op<'_>) -> io::Result<Done> {
             let made = flags | OFlags::CREATE | OFlags::EXCL;
             fs::openat(folder, name, made, Mode::RUSR | Mode::WUSR).map(Done::File)
         }
+        // With no wait, so a name that is a FIFO cannot hold the open; the caller checks the type.
         Op::Open(At(folder, name)) => {
-            fs::openat(folder, name, flags, Mode::empty()).map(Done::File)
+            fs::openat(folder, name, flags | OFlags::NONBLOCK, Mode::empty()).map(Done::File)
         }
         Op::Write(file, at, bytes) => rustix::io::pwrite(file, bytes, at).map(Done::Wrote),
         Op::SyncData(file) => sync_data(file).map(nothing),
         Op::Sync(file) => fs::fsync(file).map(nothing),
+        Op::SyncAll(folder) => sync_all(folder).map(nothing),
         Op::Cut(file, len) => fs::ftruncate(file, len).map(nothing),
         Op::Allocate(file, at, len) => allocate(file, at, len).map(nothing),
     };
@@ -193,6 +241,19 @@ fn sync_data(file: BorrowedFd<'_>) -> rustix::io::Result<()> {
     rustix::fs::fsync(file)
 }
 
+/// Sync the file system of `folder` with `syncfs`. Only Linux has it, and only Linux 5.17 and
+/// later report through it both an error of write-back and the result of the commit of the
+/// journal, so [`syncfs_reports`] says where the layer takes it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn sync_all(folder: BorrowedFd<'_>) -> rustix::io::Result<()> {
+    rustix::fs::syncfs(folder)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn sync_all(_: BorrowedFd<'_>) -> rustix::io::Result<()> {
+    Err(Errno::NOSYS)
+}
+
 /// Room past the end of the file, with no change of its size.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn allocate(file: BorrowedFd<'_>, at: u64, len: u64) -> rustix::io::Result<()> {
@@ -202,6 +263,30 @@ fn allocate(file: BorrowedFd<'_>, at: u64, len: u64) -> rustix::io::Result<()> {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn allocate(_: BorrowedFd<'_>, _: u64, _: u64) -> rustix::io::Result<()> {
     Err(Errno::NOSYS)
+}
+
+/// Whether a `syncfs` on the kernel of `release`, such as `6.1.0-13-arm64`, reports each error
+/// that a sync of each folder would: Linux 5.17 or later. Any other system, or a release that does
+/// not read, takes the sync folder by folder.
+fn syncfs_reports(release: Option<&str>) -> bool {
+    let linux = cfg!(any(target_os = "linux", target_os = "android"));
+    let Some(release) = release.filter(|_| linux) else {
+        return false;
+    };
+    let mut numbers = release
+        .split(|byte: char| !byte.is_ascii_digit())
+        .map(str::parse::<u32>);
+    match (numbers.next(), numbers.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= (5, 17),
+        _ => false,
+    }
+}
+
+/// The release of the running kernel, as `/proc/sys/kernel/osrelease` gives it.
+fn kernel_release() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .ok()
+        .map(|release| release.trim().to_owned())
 }
 
 /// Whether `error` is one of `errnos`.
@@ -246,6 +331,61 @@ fn split(path: &str) -> Result<(Vec<&str>, &str), DurableError> {
     Ok((parts, name))
 }
 
+/// Why `stat` is no folder that the layer trusts, if it is not.
+fn folder_trust(stat: &rustix::fs::Stat) -> Option<Untrusted> {
+    #[allow(
+        clippy::useless_conversion,
+        reason = "the type of the mode differs by platform"
+    )]
+    let mode = u32::from(stat.st_mode);
+    if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+        return Some(Untrusted::NotAFolder);
+    }
+    if stat.st_uid != rustix::process::geteuid().as_raw() {
+        return Some(Untrusted::Owner(stat.st_uid));
+    }
+    (mode & 0o022 != 0).then_some(Untrusted::Open(mode & 0o7777))
+}
+
+/// Why `stat` is no folder that the layer trusts to hold the root, if it is not. A folder of root
+/// or of the user of the server, which no other user can write, or only with the sticky bit, so
+/// no other user can swap the root.
+fn parent_trust(stat: &rustix::fs::Stat) -> Option<Untrusted> {
+    #[allow(
+        clippy::useless_conversion,
+        reason = "the type of the mode differs by platform"
+    )]
+    let mode = u32::from(stat.st_mode);
+    if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+        return Some(Untrusted::NotAFolder);
+    }
+    if stat.st_uid != 0 && stat.st_uid != rustix::process::geteuid().as_raw() {
+        return Some(Untrusted::Owner(stat.st_uid));
+    }
+    (mode & 0o022 != 0 && mode & 0o1000 == 0).then_some(Untrusted::Open(mode & 0o7777))
+}
+
+/// Whether `name` in the folder `at` has a shape of a folder of the store: `log`, `rollups` and
+/// `set-aside`, and the year, the month and the day under `log`.
+fn shaped(at: &[&str], name: &str) -> bool {
+    let digits =
+        |count: usize| name.len() == count && name.bytes().all(|byte| byte.is_ascii_digit());
+    match at {
+        [] => matches!(name, "log" | "rollups" | "set-aside"),
+        ["log"] => digits(4),
+        ["log", _] | ["log", _, _] => digits(2),
+        _ => false,
+    }
+}
+
+/// What a check found at a name.
+enum Found {
+    Missing,
+    File,
+    Folder,
+    Other,
+}
+
 /// How a walk down to a folder treats each folder on its way.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Walk {
@@ -257,16 +397,82 @@ enum Walk {
     Make,
 }
 
-/// What a tree and each file that it opened share: the root, its descriptor and the hook.
+/// A root of a tree by its device and inode.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Key {
+    dev: u64,
+    ino: u64,
+}
+
+impl Key {
+    #[allow(
+        clippy::useless_conversion,
+        reason = "the types of the device and the inode differ by platform"
+    )]
+    fn of(stat: &rustix::fs::Stat) -> Self {
+        Self {
+            dev: u64::from(stat.st_dev),
+            ino: u64::from(stat.st_ino),
+        }
+    }
+}
+
+/// The roots that stopped in this process. A stop holds for the root, not for one tree, so a new
+/// tree of the same root in the same process refuses too. A restart clears it: the new process
+/// syncs every folder again before its first write.
+///
+/// Each entry holds the descriptor of its root that its trees share, so the inode stays, and no new
+/// folder can take its number while the process runs.
+static STOPPED: Mutex<Vec<(Key, Arc<OwnedFd>)>> = Mutex::new(Vec::new());
+
+/// Whether any root stopped, so an op of a tree takes no lock while none did.
+static ANY_STOPPED: AtomicBool = AtomicBool::new(false);
+
+fn is_stopped(key: Key) -> bool {
+    ANY_STOPPED.load(Ordering::Acquire)
+        && STOPPED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|(stopped, _)| *stopped == key)
+}
+
+/// What a tree and each file that it opened share: the root, the hook, and whether the root
+/// stopped.
 struct Shared {
     path: PathBuf,
+    key: Key,
+    /// The descriptor of the root, which the tree, its files and the entry of a stop share.
     root: Arc<OwnedFd>,
     hooks: hooks::Hooks,
+    stopped: AtomicBool,
 }
 
 impl Shared {
-    fn run(&self, op: Op<'_>) -> io::Result<Done> {
-        self.hooks.run(op)
+    /// Refuse where the root stopped.
+    fn live(&self) -> Result<(), DurableError> {
+        if self.stopped.load(Ordering::Acquire) || is_stopped(self.key) {
+            self.stopped.store(true, Ordering::Release);
+            return Err(DurableError::Stopped {
+                path: self.path.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    fn run(&self, op: Op<'_>) -> Result<io::Result<Done>, DurableError> {
+        self.live()?;
+        Ok(self.hooks.run(op))
+    }
+
+    /// Stop the root, for each tree of it in this process.
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        let mut stopped = STOPPED.lock().unwrap_or_else(PoisonError::into_inner);
+        if !stopped.iter().any(|(key, _)| *key == self.key) {
+            stopped.push((self.key, Arc::clone(&self.root)));
+        }
+        ANY_STOPPED.store(true, Ordering::Release);
     }
 }
 
@@ -286,12 +492,16 @@ impl fmt::Debug for Tree {
 
 impl Tree {
     /// Form 4 for the root: make the folder `name` in `parent` where it is missing, then sync
-    /// `parent`, always, and open it. `keep_out` is the hold of `prune.lock` that keeps a backup
-    /// out while a step moves or removes a file.
+    /// `parent`, always, and open it. Then sync every folder of the tree, so a folder that a failed
+    /// sync of an earlier process left in doubt is on the disk before the first write: on Linux 5.17
+    /// and later with one `syncfs` and an `fsync` of the root, and on an older kernel or another
+    /// system folder by folder from the root down. `keep_out` is the hold of `prune.lock` that keeps a backup out while a step
+    /// moves or removes a file.
     ///
     /// # Errors
     ///
-    /// A name that is not one name, or the syscall that failed.
+    /// A name that is not one name, a root or a parent that the layer does not trust, a root that
+    /// stopped in this process, or the syscall that failed.
     pub fn make(
         parent: &Path,
         name: &str,
@@ -311,6 +521,21 @@ impl Tree {
         let holder = rustix::fs::open(parent, flags, Mode::empty())
             .map_err(io::Error::from)
             .map_err(failed(parent, Step::Open))?;
+        let stat = rustix::fs::fstat(&holder).map_err(io::Error::from);
+        let stat = stat.map_err(failed(parent, Step::Stat))?;
+        if let Some(why) = parent_trust(&stat) {
+            let path = parent.to_path_buf();
+            return Err(DurableError::Untrusted { path, why });
+        }
+        let stopped = || DurableError::Stopped { path: path.clone() };
+        if let Ok(stat) = rustix::fs::statat(&holder, name, AtFlags::SYMLINK_NOFOLLOW)
+            && is_stopped(Key::of(&stat))
+        {
+            return Err(stopped());
+        }
+        if let Some(why) = trust(holder.as_fd(), name, &path)? {
+            return Err(DurableError::Untrusted { path, why });
+        }
         let hooks = hooks::Hooks::of(&path);
         let made = hooks.run(Op::MakeFolder(At(holder.as_fd(), name)));
         if let Err(error) = made
@@ -319,13 +544,98 @@ impl Tree {
             return Err(failed(&path, Step::MakeFolder)(error));
         }
         let root = open_folder(holder.as_fd(), name, &path)?;
-        let synced = hooks.run(Op::Sync(holder.as_fd()));
-        synced.map_err(failed(parent, Step::Sync))?;
-        let root = Arc::new(root);
-        Ok(Self {
-            shared: Arc::new(Shared { path, root, hooks }),
+        let stat = rustix::fs::fstat(&root).map_err(io::Error::from);
+        let key = Key::of(&stat.map_err(failed(&path, Step::Stat))?);
+        if is_stopped(key) {
+            return Err(stopped());
+        }
+        let shared = Shared {
+            path,
+            key,
+            root: Arc::new(root),
+            hooks,
+            stopped: AtomicBool::new(false),
+        };
+        if let Err(error) = shared.hooks.run(Op::Sync(holder.as_fd())) {
+            shared.stop();
+            return Err(failed(parent, Step::Sync)(error));
+        }
+        let tree = Self {
+            shared: Arc::new(shared),
             keep_out,
-        })
+        };
+        let release = tree.shared.hooks.kernel_release();
+        match syncfs_reports(release.as_deref()) && !tree.shared.hooks.walks_folders() {
+            true => tree.sync_file_system()?,
+            false => tree.sync_every_folder()?,
+        }
+        Ok(tree)
+    }
+
+    /// Sync the whole file system of the root with one `syncfs`, which puts each folder of the
+    /// tree on the disk and reports both an error of write-back and the result of the commit of
+    /// the journal, then sync the root itself, where ext4 reports an error after a shutdown of the
+    /// file system. A sync that fails stops the root.
+    fn sync_file_system(&self) -> Result<(), DurableError> {
+        let synced = self.run(&[], Op::SyncAll(self.shared.root.as_fd()));
+        if let Err(DurableError::Failed { .. }) = synced {
+            self.shared.stop();
+        }
+        synced?;
+        let root = Arc::clone(&self.shared.root);
+        let synced = self.run(&[], Op::Sync(root.as_fd()));
+        if let Err(DurableError::Failed { .. }) = synced {
+            self.shared.stop();
+        }
+        synced.map(drop)
+    }
+
+    /// Sync each folder of the tree, the root first and each folder before the folders in it, where
+    /// the system has no `syncfs`. A folder is opened only when its turn comes. A folder that has
+    /// no shape of a folder of the store is passed over, and the log names it.
+    fn sync_every_folder(&self) -> Result<(), DurableError> {
+        let mut stack: Vec<Vec<String>> = vec![Vec::new()];
+        while let Some(at) = stack.pop() {
+            let at_parts: Vec<&str> = at.iter().map(String::as_str).collect();
+            let folder = self.walk(&at_parts, Walk::Open)?;
+            self.sync(&at_parts, &folder)?;
+            // A second descriptor of the folder that is read, with no open of `.` again.
+            let listed = folder
+                .try_clone()
+                .and_then(|copy| rustix::fs::Dir::new(copy).map_err(io::Error::from));
+            let mut names = Vec::new();
+            for entry in listed.map_err(self.failed(&at_parts, Step::Open))? {
+                let entry =
+                    entry.map_err(|errno| self.failed(&at_parts, Step::Open)(errno.into()))?;
+                let Ok(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if name == "." || name == ".." {
+                    continue;
+                }
+                let here = [&at_parts[..], &[name.as_str()]].concat();
+                let stat = rustix::fs::statat(&folder, name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+                    .map_err(|errno| self.failed(&here, Step::Stat)(errno.into()))?;
+                if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+                    continue;
+                }
+                match shaped(&at_parts, &name) {
+                    true => names.push(name),
+                    false => tracing::warn!(
+                        target: crate::TARGET,
+                        folder = %self.under(&here).display(),
+                        "a folder of the query log that is no folder of the store is passed over"
+                    ),
+                }
+            }
+            names.sort_unstable_by(|one, two| two.cmp(one));
+            stack.extend(
+                names
+                    .into_iter()
+                    .map(|name| [at.clone(), vec![name]].concat()),
+            );
+        }
+        Ok(())
     }
 
     /// The root on the disk.
@@ -359,7 +669,7 @@ impl Tree {
 
     fn run(&self, at: &[&str], op: Op<'_>) -> Result<Done, DurableError> {
         let step = op.step();
-        self.shared.run(op).map_err(self.failed(at, step))
+        self.shared.run(op)?.map_err(self.failed(at, step))
     }
 
     /// Run `op`, where an error that `counts` takes is done. Whether it gave such an error.
@@ -370,15 +680,66 @@ impl Tree {
         counts: impl Fn(&io::Error) -> bool,
     ) -> Result<bool, DurableError> {
         let step = op.step();
-        match self.shared.run(op) {
+        match self.shared.run(op)? {
             Ok(_) => Ok(false),
             Err(error) if counts(&error) => Ok(true),
             Err(error) => Err(self.failed(at, step)(error)),
         }
     }
 
+    /// Sync a folder. A sync that fails stops the root.
     fn sync(&self, at: &[&str], folder: &OwnedFd) -> Result<(), DurableError> {
-        self.run(at, Op::Sync(folder.as_fd())).map(drop)
+        let synced = self.run(at, Op::Sync(folder.as_fd()));
+        if let Err(DurableError::Failed { .. }) = synced {
+            self.shared.stop();
+        }
+        synced.map(drop)
+    }
+
+    /// Check `parts` and the name `leaf` in it before any op: each folder that stands is one that
+    /// the layer trusts, opened as the op opens it. What the leaf is, where its folder stands.
+    fn check(&self, parts: &[&str], leaf: Option<&str>) -> Result<Found, DurableError> {
+        let mut folder = self
+            .shared
+            .root
+            .try_clone()
+            .map_err(self.failed(&[], Step::Open))?;
+        for (n, name) in parts.iter().enumerate() {
+            let here = &parts[..=n];
+            folder = match open_folder(folder.as_fd(), name, &self.under(here)) {
+                Ok(below) => below,
+                Err(DurableError::Failed { source, .. })
+                    if source.kind() == io::ErrorKind::NotFound =>
+                {
+                    return Ok(Found::Missing);
+                }
+                Err(error) => return Err(error),
+            };
+        }
+        let Some(leaf) = leaf else {
+            return Ok(Found::Folder);
+        };
+        let at = [parts, &[leaf]].concat();
+        match rustix::fs::statat(&folder, leaf, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => Ok(match FileType::from_raw_mode(stat.st_mode) {
+                FileType::RegularFile => Found::File,
+                FileType::Directory => Found::Folder,
+                _ => Found::Other,
+            }),
+            Err(Errno::NOENT) => Ok(Found::Missing),
+            Err(errno) => Err(self.failed(&at, Step::Stat)(io::Error::from(errno))),
+        }
+    }
+
+    /// Check a file that must be a regular file or missing: what it is.
+    fn check_file(&self, parts: &[&str], leaf: &str) -> Result<Found, DurableError> {
+        match self.check(parts, Some(leaf))? {
+            Found::Folder | Found::Other => Err(DurableError::Untrusted {
+                path: self.under(&[parts, &[leaf]].concat()),
+                why: Untrusted::NotAFile,
+            }),
+            found => Ok(found),
+        }
     }
 
     /// Walk down to the folder of `parts`, from the root.
@@ -410,9 +771,13 @@ impl Tree {
     ///
     /// # Errors
     ///
-    /// A path that is not one of the store, or the syscall that failed.
+    /// A path that is not one of the store, a folder that the layer does not trust, a stopped
+    /// tree, or the syscall that failed.
     pub fn make_folders(&self, folder: &str) -> Result<(), DurableError> {
-        self.walk(&parts(folder)?, Walk::Make).map(drop)
+        self.shared.live()?;
+        let parts = parts(folder)?;
+        self.check(&parts, None)?;
+        self.walk(&parts, Walk::Make).map(drop)
     }
 
     /// Form 4 for a file: its folders as [`Tree::make_folders`] makes them, the new file, and a
@@ -421,9 +786,17 @@ impl Tree {
     ///
     /// # Errors
     ///
-    /// A path that is not one of the store, a name that stands, or the syscall that failed.
+    /// A path that is not one of the store, a name that stands, an entry that the layer does not
+    /// trust, a stopped tree, or the syscall that failed.
     pub fn create(&self, file: &str) -> Result<Appending, DurableError> {
+        self.shared.live()?;
         let (above, name) = split(file)?;
+        if !matches!(self.check(&above, Some(name))?, Found::Missing) {
+            let source = io::Error::from(io::ErrorKind::AlreadyExists);
+            return Err(self.failed(&[&above[..], &[name]].concat(), Step::Create)(
+                source,
+            ));
+        }
         self.opened(&above, name, Walk::Make)
     }
 
@@ -432,10 +805,17 @@ impl Tree {
     ///
     /// # Errors
     ///
-    /// A path that is not one of the store, a file or folder that is missing, or the syscall that
-    /// failed.
+    /// A path that is not one of the store, a file or folder that is missing, an entry that the
+    /// layer does not trust, a stopped tree, or the syscall that failed.
     pub fn reopen(&self, file: &str) -> Result<Appending, DurableError> {
+        self.shared.live()?;
         let (above, name) = split(file)?;
+        if matches!(self.check_file(&above, name)?, Found::Missing) {
+            let source = io::Error::from(io::ErrorKind::NotFound);
+            return Err(self.failed(&[&above[..], &[name]].concat(), Step::Open)(
+                source,
+            ));
+        }
         self.opened(&above, name, Walk::Sync)
     }
 
@@ -455,26 +835,62 @@ impl Tree {
         })
     }
 
-    /// Run an op that gives a file.
+    /// Run an op that gives a file, and check that it is a regular file.
     fn file_of(&self, at: &[&str], op: Op<'_>) -> Result<OwnedFd, DurableError> {
         let step = op.step();
-        self.run(at, op)?.file().map_err(self.failed(at, step))
+        let file = self.run(at, op)?.file().map_err(self.failed(at, step))?;
+        let stat = rustix::fs::fstat(&file).map_err(io::Error::from);
+        let stat = stat.map_err(self.failed(at, Step::Stat))?;
+        match FileType::from_raw_mode(stat.st_mode) {
+            FileType::RegularFile => Ok(file),
+            _ => Err(DurableError::Untrusted {
+                path: self.under(at),
+                why: Untrusted::NotAFile,
+            }),
+        }
     }
 }
 
-/// Open the folder `name` in `parent`, never through a symbolic link.
+/// Why the folder `name` in `parent` is not one that the layer trusts, where it stands.
+fn trust(
+    parent: BorrowedFd<'_>,
+    name: &str,
+    path: &Path,
+) -> Result<Option<Untrusted>, DurableError> {
+    match rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => Ok(folder_trust(&stat)),
+        Err(Errno::NOENT) => Ok(None),
+        Err(errno) => Err(DurableError::Failed {
+            path: path.to_path_buf(),
+            step: Step::Stat,
+            source: io::Error::from(errno),
+        }),
+    }
+}
+
+/// Open the folder `name` in `parent`, never through a symbolic link, and check it.
 fn open_folder(parent: BorrowedFd<'_>, name: &str, path: &Path) -> Result<OwnedFd, DurableError> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    rustix::fs::openat(parent, name, flags, Mode::empty()).map_err(|errno| DurableError::Failed {
+    let failed = |step, errno| DurableError::Failed {
         path: path.to_path_buf(),
-        step: Step::Open,
+        step,
         source: io::Error::from(errno),
-    })
+    };
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let folder = rustix::fs::openat(parent, name, flags, Mode::empty())
+        .map_err(|errno| failed(Step::Open, errno))?;
+    let stat = rustix::fs::fstat(&folder).map_err(|errno| failed(Step::Stat, errno))?;
+    match folder_trust(&stat) {
+        Some(why) => Err(DurableError::Untrusted {
+            path: path.to_path_buf(),
+            why,
+        }),
+        None => Ok(folder),
+    }
 }
 
 /// A file that takes appends: written at an offset, never with `O_APPEND`, and synced with
 /// `fdatasync`. Only [`Tree::create`] and [`Tree::reopen`] make one, after the syncs of its
-/// folders. The offsets of the writer are its own.
+/// folders. The offsets of the writer are its own. Once its tree stops, each op refuses.
 pub struct Appending {
     file: OwnedFd,
     path: PathBuf,
@@ -503,7 +919,7 @@ impl Appending {
 
     fn run(&self, op: Op<'_>) -> Result<(), DurableError> {
         let step = op.step();
-        self.shared.run(op).map(drop).map_err(self.failed(step))
+        self.shared.run(op)?.map(drop).map_err(self.failed(step))
     }
 
     /// The size of the file.
@@ -512,6 +928,7 @@ impl Appending {
     ///
     /// The `fstat` that failed.
     pub fn size(&self) -> Result<u64, DurableError> {
+        self.shared.live()?;
         let stat = rustix::fs::fstat(&self.file).map_err(io::Error::from);
         let stat = stat.map_err(self.failed(Step::Stat))?;
         Ok(u64::try_from(stat.st_size).unwrap_or(0))
@@ -522,23 +939,25 @@ impl Appending {
     ///
     /// # Errors
     ///
-    /// The write that failed.
+    /// A stopped tree, or the write that failed.
     pub fn write_at(&self, at: u64, bytes: &[u8]) -> Result<(), DurableError> {
+        self.shared.live()?;
         let mut done = 0;
         while done < bytes.len() {
             let offset = at.saturating_add(u64::try_from(done).unwrap_or(u64::MAX));
-            let error = match self
-                .shared
-                .run(Op::Write(self.file.as_fd(), offset, &bytes[done..]))
-            {
-                Ok(Done::Wrote(n)) if n > 0 => {
-                    done += n;
-                    continue;
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Ok(_) => io::Error::from(io::ErrorKind::WriteZero),
-                Err(error) => error,
-            };
+            let error =
+                match self
+                    .shared
+                    .run(Op::Write(self.file.as_fd(), offset, &bytes[done..]))?
+                {
+                    Ok(Done::Wrote(n)) if n > 0 => {
+                        done += n;
+                        continue;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Ok(_) => io::Error::from(io::ErrorKind::WriteZero),
+                    Err(error) => error,
+                };
             return Err(self.failed(Step::Write)(error));
         }
         Ok(())
@@ -549,7 +968,7 @@ impl Appending {
     ///
     /// # Errors
     ///
-    /// The sync that failed.
+    /// A stopped tree, or the sync that failed.
     pub fn sync_data(&self) -> Result<(), DurableError> {
         self.run(Op::SyncData(self.file.as_fd()))
     }
@@ -558,7 +977,7 @@ impl Appending {
     ///
     /// # Errors
     ///
-    /// The cut that failed.
+    /// A stopped tree, or the cut that failed.
     pub fn cut(&self, len: u64) -> Result<(), DurableError> {
         self.run(Op::Cut(self.file.as_fd(), len))
     }
@@ -568,10 +987,10 @@ impl Appending {
     ///
     /// # Errors
     ///
-    /// The call that failed, such as for want of room. A file system with no such call is no
-    /// error: it gives [`Room::Unsupported`].
+    /// A stopped tree, or the call that failed, such as for want of room. A file system with no
+    /// such call is no error: it gives [`Room::Unsupported`].
     pub fn allocate(&self, at: u64, len: u64) -> Result<Room, DurableError> {
-        match self.shared.run(Op::Allocate(self.file.as_fd(), at, len)) {
+        match self.shared.run(Op::Allocate(self.file.as_fd(), at, len))? {
             Ok(_) => Ok(Room::Given),
             Err(error) if unsupported(&error) => Ok(Room::Unsupported),
             Err(error) => Err(self.failed(Step::Allocate)(error)),
@@ -596,6 +1015,14 @@ mod hooks {
 
         pub(super) fn run(&self, op: Op<'_>) -> io::Result<Done> {
             perform(op)
+        }
+
+        pub(super) const fn walks_folders(&self) -> bool {
+            false
+        }
+
+        pub(super) fn kernel_release(&self) -> Option<String> {
+            super::kernel_release()
         }
     }
 }
