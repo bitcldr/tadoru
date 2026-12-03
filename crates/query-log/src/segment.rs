@@ -17,11 +17,16 @@
 
 mod files;
 mod folders;
+mod newest;
 mod open;
 mod read;
 mod seal;
 mod start;
 
+#[cfg(test)]
+mod image_tests;
+#[cfg(test)]
+mod newest_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]

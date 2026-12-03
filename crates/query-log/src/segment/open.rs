@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 
+use super::read::Scan;
 use super::{MAX_INDEX_BYTES, MAX_SPAN_MS, Place, ROOM_STEP, Rule, name_bloom_add};
 use crate::bands::{BANDS, band_of};
 use crate::durable::{Appending, DurableError, Room, Tree};
@@ -196,6 +197,35 @@ impl OpenSegment {
         self.opened_at
     }
 
+    /// The newest segment of a start, which takes the appends again: its head, its file, the end
+    /// of its last valid frame, and what its scan found. Its next frame takes a number from
+    /// `floor`, past each frame that a seal counted.
+    pub(crate) fn resume(
+        place: Place,
+        head: Head,
+        file: Appending,
+        written_end: u64,
+        scan: Scan,
+        floor: u32,
+        size_bound: u64,
+    ) -> Self {
+        Self {
+            place,
+            number: head.segment,
+            opened_at: head.opened_at,
+            file,
+            written_end,
+            durable_end: 0,
+            room_end: Some(written_end),
+            next_frame: floor.max(scan.next_frame),
+            entries: scan.entries,
+            names: scan.names,
+            rows: scan.rows,
+            size_bound,
+            broken: false,
+        }
+    }
+
     #[must_use]
     pub const fn place(&self) -> Place {
         self.place
@@ -247,6 +277,34 @@ impl OpenSegment {
                 i128::from(most.max(at)) - i128::from(least.min(at)) <= i128::from(MAX_SPAN_MS)
             }
         }
+    }
+
+    /// Whether the segment takes each of `bodies`, which hold no rows, as its next frames, by
+    /// every rule of the seal, so a start can choose before it writes any of them.
+    pub(crate) fn takes(&self, bodies: &[Body<'_>]) -> bool {
+        let mut end = self.written_end;
+        let mut entries = self.entries.len();
+        let mut more = self.holds_more_than_its_head();
+        let mut number = self.next_frame;
+        for body in bodies {
+            let Ok(len) = frame::write(number, body).map(|bytes| bytes.len() as u64) else {
+                return false;
+            };
+            entries += 1;
+            let index = entries > MAX_ENTRIES
+                || entries * std::mem::size_of::<IndexEntry>() > MAX_INDEX_BYTES;
+            let size = more && end.saturating_add(len) > self.size_bound;
+            let Some(next) = number.checked_add(1 + MAX_PARTS) else {
+                return false;
+            };
+            if index || size || self.broken {
+                return false;
+            }
+            end += len;
+            more = true;
+            number = next - MAX_PARTS;
+        }
+        true
     }
 
     /// The rule by which the segment cannot take `body`, a frame of `len` bytes, if any: its size,
@@ -381,6 +439,37 @@ impl OpenSegment {
             self.rows.last_id = Some(entry.last_id);
         }
         self.entries.push(entry);
+    }
+
+    /// Append `body` where the scan of a start found a torn tail, at the end of the last valid
+    /// frame, then cut the file after it and sync once. A cut of the power before the sync leaves
+    /// the torn tail, which the next start repairs again, or the frame: never neither.
+    ///
+    /// # Errors
+    ///
+    /// As [`OpenSegment::append`], or the cut or the sync that failed.
+    pub(crate) fn append_over_tail(&mut self, body: &Body<'_>) -> Result<Position, AppendError> {
+        let position = self.append(body)?;
+        self.cut_tail()?;
+        Ok(position)
+    }
+
+    /// Cut the file at the end of the last frame written, and sync it. The cut frees the room of
+    /// `fallocate` past it, so the next frame grows the room again from there.
+    ///
+    /// # Errors
+    ///
+    /// The cut or the sync that failed: the segment then takes no more writes.
+    pub(crate) fn cut_tail(&mut self) -> Result<(), SegmentError> {
+        self.live()?;
+        if let Err(error) = self.file.cut(self.written_end) {
+            self.broken = true;
+            return Err(error.into());
+        }
+        if self.room_end.is_some() {
+            self.room_end = Some(self.written_end);
+        }
+        self.sync()
     }
 
     /// Put every frame written so far on the disk, with `fdatasync`: the end of form 3.

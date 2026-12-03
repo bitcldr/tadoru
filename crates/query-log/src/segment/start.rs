@@ -12,12 +12,13 @@
 //! follows, or where the budget of its scan ran out. It never writes a file that holds a frame of a
 //! later version, and never writes a frame at a number that a seal covers.
 
+use super::newest::{gap_of, last_at, lost, newest_segment, open_with, own_last, write_gap};
 use super::open::{Names, OpenSegment};
 use super::read::{self, End, First, Footing, Reading, Scan, Trailing};
 use super::seal::trailer;
 use super::{Place, SegmentError, files, segment_number, two_digits, year_of};
 use crate::durable::Tree;
-use crate::frame::{BLOOM_BYTES, Gap, IndexEntry, Kind, Position};
+use crate::frame::{BLOOM_BYTES, Gap, GapCause, IndexEntry, Kind, Position};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.
@@ -387,6 +388,7 @@ pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
     let mut segments = Vec::new();
     let mut headless = 0u64;
     let mut newest_found = None;
+    let mut torn = Vec::new();
     for one in found {
         if newest.is_some_and(|(_, place)| place == one.place) {
             newest_found = Some(one);
@@ -398,6 +400,14 @@ pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
             headless += 1;
         }
         let read = read_one(&one)?;
+        // A torn tail of rows in a segment that is not the newest: its gap goes into the open
+        // segment before the reseal drops the tail.
+        if let Read::Scanned(scan, _) | Read::Broken(scan, _) = &read
+            && scan.torn_rows().is_some()
+        {
+            torn.push(one);
+            continue;
+        }
         if let Some(known) = settle(tree, start, &one, read, &mut report)? {
             segments.push(known);
         }
@@ -405,18 +415,38 @@ pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
     let largest = newest.map_or(0, |(number, _)| number);
     let covered = start.covered.map_or(0, |covered| covered.segment);
     let next_number = largest.max(covered) + 1 + headless;
-    // The newest segment is read as any other here, and a new segment opens. The next commit lets
-    // the writer go on in it.
-    if let Some(newest) = newest_found {
-        if let First::Head(head, _) = newest.first {
-            report.store = Some(head.store);
+    let (mut open, mut held) = match newest_found {
+        None => {
+            let gap = lost(start.covered, &segments, None)
+                .then(|| gap_of(GapCause::Lost, last_at(&segments, None), start.now));
+            (
+                open_with(tree, start, next_number, gap, &mut report)?,
+                Vec::new(),
+            )
         }
-        let read = read_one(&newest)?;
-        if let Some(known) = settle(tree, start, &newest, read, &mut report)? {
+        Some(newest) => {
+            newest_segment(tree, start, newest, next_number, &mut segments, &mut report)?
+        }
+    };
+    held.extend(report.gaps.iter().copied());
+    for one in torn {
+        let read = read_one(&one)?;
+        if let Read::Scanned(scan, _) | Read::Broken(scan, _) = &read
+            && scan.torn_rows().is_some()
+        {
+            let gap = gap_of(GapCause::Torn, own_last(scan, one.first), start.now);
+            let written = |held: &Gap| held.cause == GapCause::Torn && held.from_at == gap.from_at;
+            if !held.iter().any(written) {
+                if !write_gap(&mut open, &gap, false, &mut report)? {
+                    tracing::warn!(target: TARGET, segment = %one.place.path(), "the open segment takes no gap of a torn tail");
+                }
+                held.push(gap);
+            }
+        }
+        if let Some(known) = settle(tree, start, &one, read, &mut report)? {
             segments.push(known);
         }
     }
-    let open = open_new(tree, start, next_number)?;
     report.last_id = report.last_id.max(open.last_id());
     segments.sort_by_key(|known| (known.number.is_none(), known.number, known.place));
     Ok(Log {
