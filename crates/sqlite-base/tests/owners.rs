@@ -34,6 +34,9 @@ enum Role {
     Owner(&'static str),
     /// The backup, the restore or the rewrite of `state`, which reach every store.
     Administrator,
+    /// A database in memory, which is no store: each open of the function is
+    /// `Connection::open_in_memory`.
+    InMemory,
 }
 
 /// Each production site that opens a connection, by its file, the function that holds it, and
@@ -119,6 +122,12 @@ const SITES: &[(&str, &str, Role)] = &[
         "rewrite_spec",
         Role::Administrator,
     ),
+    // The reference of a part that the copy of a part builds in memory: no store.
+    (
+        "crates/state/src/part_copy/schema.rs",
+        "reference",
+        Role::InMemory,
+    ),
     (
         "crates/query-log/src/lib.rs",
         "write_old_log",
@@ -200,7 +209,7 @@ const MODULES: [(&str, &str); 5] = [
 ];
 
 /// The calls that open a SQLite connection: those of `rusqlite`, and the open functions of this
-/// crate.
+/// crate. An attach of a database in the text of a statement opens one too ([`attaches`]).
 const OPENS: [&str; 7] = [
     "Connection::open",
     "open_as(",
@@ -210,6 +219,99 @@ const OPENS: [&str; 7] = [
     "online_backup(",
     "open::open(",
 ];
+
+/// The offsets in `text` of each word `attach`, in any case, that a white space follows inside a
+/// string literal: the attach of a database in the text of a statement, such as `ATTACH ?1 AS out`
+/// or `attach database ?1 as x`. Comments, char literals and raw strings are read as Rust reads
+/// them, so a quote in a comment does not start a literal.
+fn attaches(text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    let mut at = 0;
+    // An escape of a white space in a literal that is not raw, `\n`, `\t` or `\r`, stands for one.
+    let escaped = |raw: bool, text: &str| {
+        !raw && ["\\n", "\\t", "\\r"]
+            .iter()
+            .any(|escape| text.starts_with(escape) || text.ends_with(escape))
+    };
+    let scan = |from: usize, to: usize, raw: bool, found: &mut Vec<usize>| {
+        let literal = text[from..to].to_ascii_lowercase();
+        for (offset, _) in literal.match_indices("attach") {
+            let (head, tail) = (&literal[..offset], &literal[offset + 6..]);
+            let before = head.chars().next_back();
+            let word = before.is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+                || (head.len() >= 2 && escaped(raw, &head[head.len() - 2..]));
+            let space = tail.chars().next().is_some_and(char::is_whitespace)
+                || escaped(raw, tail.get(..2).unwrap_or(""));
+            if word && space {
+                found.push(from + offset);
+            }
+        }
+    };
+    while at < bytes.len() {
+        match bytes[at] {
+            b'/' if bytes.get(at + 1) == Some(&b'/') => {
+                at = text[at..]
+                    .find('\n')
+                    .map_or(bytes.len(), |end| at + end + 1);
+            }
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                at = text[at + 2..]
+                    .find("*/")
+                    .map_or(bytes.len(), |end| at + 2 + end + 2);
+            }
+            b'\'' => {
+                // A char literal, such as '"' or '\'', or the quote of a lifetime.
+                at = match (bytes.get(at + 1), bytes.get(at + 2), bytes.get(at + 3)) {
+                    (Some(b'\\'), _, _) => text[at + 2..]
+                        .find('\'')
+                        .map_or(bytes.len(), |end| at + 2 + end + 1),
+                    (Some(_), Some(b'\''), _) => at + 3,
+                    _ => at + 1,
+                };
+            }
+            b'r' if matches!(bytes.get(at + 1), Some(b'"' | b'#'))
+                && (at == 0
+                    || !(bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_')) =>
+            {
+                let hashes = bytes[at + 1..].iter().take_while(|b| **b == b'#').count();
+                let open = at + 1 + hashes;
+                if bytes.get(open) != Some(&b'"') {
+                    at += 1;
+                    continue;
+                }
+                let close = format!("\"{}", "#".repeat(hashes));
+                let end = text[open + 1..]
+                    .find(&close)
+                    .map_or(bytes.len(), |end| open + 1 + end);
+                scan(open + 1, end, true, &mut found);
+                at = end + close.len();
+            }
+            b'"' => {
+                let mut end = at + 1;
+                while end < bytes.len() && bytes[end] != b'"' {
+                    end += if bytes[end] == b'\\' { 2 } else { 1 };
+                }
+                let end = end.min(bytes.len());
+                scan(at + 1, end, false, &mut found);
+                at = end + 1;
+            }
+            _ => at += 1,
+        }
+    }
+    found
+}
+
+/// The offsets in `text` of each call of [`OPENS`] and of each attach of [`attaches`].
+fn opens(text: &str) -> Vec<usize> {
+    let mut found: Vec<usize> = OPENS
+        .iter()
+        .flat_map(|call| text.match_indices(call).map(|(at, _)| at))
+        .chain(attaches(text))
+        .collect();
+    found.sort_unstable();
+    found
+}
 
 /// The byte after the bracket that closes the one at `open`, or the end of `text`.
 fn after_closing(text: &str, open: usize, opening: u8, closing: u8) -> usize {
@@ -451,12 +553,29 @@ fn exposures(text: &str) -> Vec<String> {
     found
 }
 
+/// Whether `function` of `text` opens something, and each of its opens is
+/// `Connection::open_in_memory`.
+fn opens_in_memory_alone(text: &str, function: &str) -> bool {
+    let Some(start) = text.find(&format!("fn {function}(")) else {
+        return false;
+    };
+    let Some(open) = text[start..].find('{').map(|offset| start + offset) else {
+        return false;
+    };
+    let body = &text[open..after_closing(text, open, b'{', b'}')];
+    let opens = opens(body);
+    !opens.is_empty()
+        && opens
+            .iter()
+            .all(|at| body[*at..].starts_with("Connection::open_in_memory("))
+}
+
 /// The sites of `text` outside the tests that open a connection, by the function that holds each.
 fn opening_sites(text: &str) -> Vec<String> {
     let tests = test_items(text);
     let mut found = Vec::new();
-    for call in OPENS {
-        for (at, _) in text.match_indices(call) {
+    {
+        for at in opens(text) {
             if tests.iter().any(|(from, to)| (*from..*to).contains(&at)) {
                 continue;
             }
@@ -552,10 +671,44 @@ fn each_store_is_opened_by_its_owner_or_an_administrator() {
                 .iter()
                 .any(|admin| file.starts_with(admin))
         {
-            problems.push(format!("{file}: {function} is no backup and no rewrite"));
+            problems.push(format!(
+                "{file}: {function} is no backup, no restore, no rewrite and no attach of the \
+                 source of a copy"
+            ));
+        }
+        if *role == Role::InMemory {
+            let text = std::fs::read_to_string(root().join(file)).unwrap();
+            if !opens_in_memory_alone(&text, function) {
+                problems.push(format!(
+                    "{file}: {function} opens more than a database in memory"
+                ));
+            }
         }
     }
     assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// A row of a database in memory holds only a function whose every open is one in memory. Break:
+/// take any open for one in memory, and a function that opens a file passes as one.
+#[test]
+fn a_database_in_memory_is_held_to_its_open() {
+    let memory = "fn reference() -> R {\n    let c = Connection::open_in_memory()?;\n}\n";
+    assert!(opens_in_memory_alone(memory, "reference"));
+    let file = "fn reference() -> R {\n    let c = Connection::open(path)?;\n}\n";
+    assert!(!opens_in_memory_alone(file, "reference"));
+    let both = "fn reference() {\n    Connection::open_in_memory();\n    Connection::open(p);\n}\n";
+    assert!(!opens_in_memory_alone(both, "reference"));
+    for attach in [
+        "c.execute(\"ATTACH DATABASE ?1 AS x\")",
+        "c.execute(\"ATTACH ?1 AS out\")",
+        "c.execute(\"attach database ?1 as x\")",
+        "c.execute_batch(r#\"attach\t'x' AS y\"#)",
+    ] {
+        let text =
+            format!("fn reference() {{\n    Connection::open_in_memory();\n    {attach};\n}}\n");
+        assert!(!opens_in_memory_alone(&text, "reference"), "{attach}");
+    }
+    assert!(!opens_in_memory_alone("fn other() {}\n", "reference"));
 }
 
 /// The scans find each form that the rules forbid, and leave alone the hooks behind their gate,
@@ -602,6 +755,25 @@ fn the_scans_find_each_forbidden_form() {
     assert!(opening_sites(&in_a_test).is_empty());
     let a_definition = "pub fn open_as(path: &Path) -> Connection {\n    todo()\n}\n";
     assert!(opening_sites(a_definition).is_empty());
+    for attach in [
+        "\"ATTACH ?1 AS out\"",
+        "\"attach database ?1 as x\"",
+        "\"SELECT 1;\\nAttach\\t?1 AS x\"",
+        "r\"ATTACH ?1 AS x\"",
+    ] {
+        let text = format!("fn copy(c: &Connection) {{\n    c.execute({attach}, []);\n}}\n");
+        assert_eq!(opening_sites(&text), vec!["copy".to_owned()], "{attach}");
+    }
+    for harmless in [
+        "// an \"ATTACH ?1 AS x\" in a comment\n",
+        "let q = \"attached rows\";\n",
+        "let q = \"reattach x\";\n",
+        "let c = '\"'; let d = \"x\"; // ATTACH ?1 AS y\n",
+        "let n = attach_source;\n",
+    ] {
+        let text = format!("fn copy() {{\n    {harmless}}}\n");
+        assert!(opening_sites(&text).is_empty(), "{harmless}");
+    }
     // A site of a function that the table does not list fails the table: the second writer of
     // the query log in the module of the witness.
     assert!(

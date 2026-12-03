@@ -9,8 +9,9 @@ description = "The parts that every SQLite store of the state root shares: the o
 # Rule: only `state` and `query-log` depend on this crate, because its open hands out a raw
 # `rusqlite::Connection`. It depends on no crate of the workspace.
 [dependencies]
-# `hooks` for the authorizer of each part of the state file.
-rusqlite = { workspace = true, features = ["hooks"] }
+# `hooks` for the authorizer of each part of the state file, and `limits` for the bound of the
+# length of a value in the copy of a part.
+rusqlite = { workspace = true, features = ["hooks", "limits"] }
 rustix.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

@@ -39,8 +39,9 @@ sqlite-base.workspace = true
 # `telemetry.place`, so they reach the query log.
 query-log.workspace = true
 # The progress handler of `hooks`, which the tests of the record changes of the command log use to
-# count the steps of a query.
-rusqlite = { workspace = true, features = ["hooks"] }
+# count the steps of a query, and `limits`, with which the copy of a part bounds the length of a
+# value that it reads from a file it does not trust.
+rusqlite = { workspace = true, features = ["hooks", "limits"] }
 tracing.workspace = true
 # The sweep of a restore removes relative to directories it opened with no link followed, so a
 # link swapped in after the listing sends no removal outside the state root.
