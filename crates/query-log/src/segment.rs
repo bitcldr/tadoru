@@ -11,14 +11,23 @@
 //! of the clock back can name a new segment before an older one, and the order of the log is the
 //! number in the head of each segment, not the order of the names.
 //!
-//! Every change of a file goes through the durable layer. `open` holds the open segment.
+//! Every change of a file goes through the durable layer. `open` holds the open segment, `seal` its
+//! seal, `folders` the delete of a segment and the removal of empty folders, and `files` the reads
+//! of the folders.
 
+mod files;
+mod folders;
 mod open;
+mod seal;
 
+#[cfg(test)]
+mod seal_tests;
 #[cfg(test)]
 mod tests;
 
+pub use folders::{remove_empty_folders, remove_segment};
 pub use open::{AppendError, OpenSegment, SegmentError};
+pub use seal::Sealed;
 
 use crate::frame::NAME_BLOOM_BYTES;
 

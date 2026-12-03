@@ -7,8 +7,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
 use super::*;
-use crate::durable::Tree;
 use crate::durable::hooks::Recorder;
+use crate::durable::{BackupsOut, Tree};
 use crate::frame::{Body, Client, Gap, GapCause, Row};
 use crate::keep_out::{Hold, KeepBackupsOut};
 use crate::{Kind as Request, PolicyState, Source};
@@ -23,6 +23,11 @@ pub(super) const STORE: [u8; 16] = [7; 16];
 /// A hold of `prune.lock` that no backup ever holds.
 pub(super) fn free() -> Arc<dyn KeepBackupsOut> {
     Arc::new(|| Ok(Some(Box::new(()) as Hold)))
+}
+
+/// The hold of a step that moves or removes a file of `tree`.
+pub(super) fn out(tree: &Tree) -> BackupsOut<'_> {
+    tree.backups_out().unwrap().unwrap()
 }
 
 /// A state root with a recorder on it and the tree of the store in it.

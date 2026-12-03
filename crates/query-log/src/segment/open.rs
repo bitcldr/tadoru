@@ -99,6 +99,13 @@ impl Names {
     pub(crate) fn len(&self) -> usize {
         self.set.len()
     }
+
+    /// The names in their order, as the trailer holds them.
+    pub(crate) fn sorted(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.set.iter().map(AsRef::as_ref).collect();
+        names.sort_unstable();
+        names
+    }
 }
 
 /// What the open segment knows of its rows: their span of `at`, and their last id.
