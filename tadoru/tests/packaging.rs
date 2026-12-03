@@ -901,7 +901,13 @@ fn a_release_tests_amd64_and_arm64_in_full() {
 fn every_job_runs_on_a_hosted_runner_by_version() {
     let allowed = ["runs-on: ubuntu-24.04", BY_ARCH];
     let mut names = Vec::new();
-    for name in ["ci.yml", "release.yml", "scheduled.yml", "codeql.yml"] {
+    for name in [
+        "ci.yml",
+        "release.yml",
+        "scheduled.yml",
+        "codeql.yml",
+        "coverage.yml",
+    ] {
         let text = workflow(name);
         for (job, body) in jobs(&text) {
             let runs: Vec<&str> = body

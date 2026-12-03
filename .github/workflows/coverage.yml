@@ -1,0 +1,83 @@
+name: Coverage
+
+# The test coverage of the Rust workspace, sent to Coveralls. It runs `cargo test --all` once more
+# with the instrumentation of cargo-llvm-cov, and uploads the LCOV report. It runs for a push to
+# main and by hand, never for a pull request, because the upload reads the secret
+# COVERALLS_REPO_TOKEN, which GitHub gives to no pull request from a fork. It is not part of the
+# gate: `ci passed` does not wait for it, and a failed upload fails no release.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push makes the coverage of the one before it old, so the new run cancels the old one.
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: rust coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      # Less debug info, because the disk of a hosted runner is small. The same setting as the
+      # test job of ci.yml.
+      CARGO_PROFILE_DEV_DEBUG: limited
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The instrumented build is larger than the plain one, so drop what this job never uses.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift
+          df -h /
+
+      # The toolchain of `rust-toolchain.toml`, as in ci.yml, with llvm-tools for the coverage.
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$channel" ] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal --component llvm-tools
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+          RUSTUP_TOOLCHAIN=$channel rustc --version | tee /dev/stderr | grep -qF "rustc $channel "
+
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-llvm-cov@0.9.2
+
+      # The test of a zone transfer takes it with `dig`. Without dig it skips, and its code counts
+      # as not run.
+      - name: Install dig
+        run: |
+          command -v dig >/dev/null || {
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends dnsutils
+          }
+
+      # The device tests need a user namespace, which the hosted image denies by default.
+      - name: Allow user namespaces for the device tests
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: cargo llvm-cov
+        run: cargo llvm-cov --all --lcov --output-path lcov.info
+
+      # A failed upload, such as an outage of Coveralls, fails no check of the code.
+      - uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
+        env:
+          COVERALLS_REPO_TOKEN: ${{ secrets.COVERALLS_REPO_TOKEN }}
+        with:
+          file: lcov.info
+          format: lcov
+          flag-name: rust
+          fail-on-error: false
