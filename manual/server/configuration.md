@@ -1050,19 +1050,34 @@ A client outside `allow_recursion` is counted on what your zones answer it over 
 source of a datagram can be forged, and a zone answer goes to the address that the datagram names.
 So without a count your zones send large answers to somebody else for small queries. The count is
 of its own, in a second table of the same size. So strangers who fill it never take the counts of
-the clients of your network. It uses the same settings: `rate_udp_queries_per_minute`, or
-`rate_queries_per_minute` where the bar of UDP is 0, `rate_window_minutes`, `rate_prefix` and
-`rate_bypass`. Past the bar, such a client gets an empty answer with the TC bit set and the code of
-the answer it would have got. So a real client asks again over TCP and gets its answer there. An
-answer with no record and no Extended DNS Error in it, such as a bare REFUSED, FORMERR or NOTIMP, is not counted. It is about the size of the query. Where such an answer comes out longer than
+the clients of your network. Two limits hold it:
+
+- The bar of one client, `rate_stranger_answers_per_minute`: 60 answers a minute by default, times
+  `rate_window_minutes` in its window. The subnet of `rate_prefix` around it gets eight times as
+  many. It bounds what one victim gets. The bars of a client of your network do not change it.
+- One budget of the server, `rate_stranger_answers_per_second`: 500 answers a second by default,
+  for all such clients together. 500 answers of 1232 bytes are about 5 Mbit/s. It bounds what your
+  server sends where a forger spreads its queries over many victims, each under its bar. A client
+  of `allow_recursion` never spends it, and an answer past the bar of its client spends nothing of
+  it.
+
+Past either one, such a client gets an empty answer with the TC bit set and the code of the answer
+it would have got. So a real client asks again over TCP and gets its answer there. Zero turns each
+one off, and `rate_bypass` exempts a client from both.
+
+These two settings came with this version, and a server that never wrote them takes their defaults
+after the upgrade. Before, a stranger had the bar of a client of your network over UDP,
+`rate_udp_queries_per_minute`, 1000 a minute by default, and no budget of the server. To keep that,
+write `rate_stranger_answers_per_minute = 1000` and `rate_stranger_answers_per_second = 0`.
+An answer with no record and no Extended DNS Error in it, such as a bare REFUSED, FORMERR or NOTIMP, is not counted. It is about the size of the query. Where such an answer comes out longer than
 the query, it is counted. Over TCP, DoT, DoH, DoQ and DoH over HTTP/3 such a client is not counted
 per query. A handshake proves its address, and the caps on connections hold.
 
 This bounds what a forged query can make your server send. It does not remove it. Under the bar, a
 zone answer can still be larger than the query. Examples are a long TXT set, a NXDOMAIN with its SOA, or a
 delegation with its glue. The zones that this build serves itself answer every client, and they
-are counted the same way. Only a client in `rate_bypass`, and a server with both bars at 0, are not
-bounded at all. `query_from` decides who reads your zones at all.
+are counted the same way. Only a client in `rate_bypass`, and a server with both of these settings
+at 0, are not bounded at all. `query_from` decides who reads your zones at all.
 
 `rate_prefix = "32/128"` makes the subnet the address. So two addresses are never counted together,
 and the SERVFAIL of one second is for the address that asked. Write `"16/48"` to count a larger
@@ -1093,7 +1108,7 @@ its transports:
 | Bar of `rate_queries_per_minute` | Bar of `rate_udp_queries_per_minute` | What the server does                                           |
 | -------------------------------- | ------------------------------------ | -------------------------------------------------------------- |
 | on                               | on                                   | Counts every query, and holds each transport to its bar        |
-| on                               | 0                                    | Counts every query, and drops none over UDP from a client of `allow_recursion`. A client outside it is held to the other bar over UDP |
+| on                               | 0                                    | Counts every query, and drops none over UDP from a client of `allow_recursion` |
 | 0                                | on                                   | Counts every query, and refuses none over the other transports |
 | 0                                | 0, or not set                        | Counts nothing                                                 |
 
@@ -1225,6 +1240,8 @@ it is about one machine.
 | `recursion_parallel`          | `1`                | 1 to 3                                   | How many addresses of the name servers of a zone the walk asks at once at its first exchange with the zone, for a question that a client waits for. The first reply of use wins. With 2 or 3 it asks up to that many: fewer where fewer addresses are known or the walk is short of queries, and one alone on a turn of exploration or where the query carries part of a client's address. The name servers get up to that many times the queries of a first exchange, and a walk spends its 64 queries sooner. A group counts nothing in `dns_hedged_queries_total`. Background work, such as a prefetch, walks as with 1: no group, and its hedge where `hedge` is on. `hedge = false` leaves the groups on |
 | `rate_queries_per_minute`     | `1000`             | 0 to 1000000                             | Queries one client address can send in a minute over every transport but plain UDP, and over UDP too where `rate_udp_queries_per_minute` is not set. Zero turns this bar off |
 | `rate_udp_queries_per_minute` | The value of `rate_queries_per_minute` | 0 to 1000000         | A second bar on the same count, for a query over plain UDP. A query over TCP spends what UDP can send too. Zero turns this bar off |
+| `rate_stranger_answers_per_minute` | `60`          | 0 to 1000000                             | Answers of your zones that one client address outside `allow_recursion` gets in a minute over plain UDP. Past it, the empty answer with the TC bit set. Zero turns this bar off |
+| `rate_stranger_answers_per_second` | `500`         | 0 to 1000000                             | Answers of your zones that all clients outside `allow_recursion` get together in a second over plain UDP. Past it, the empty answer with the TC bit set. Zero turns this budget off |
 | `rate_resolutions_per_minute` | `100`              | 0 to 100000                              | Questions the cache cannot answer that one client address can send in a minute                                                  |
 | `rate_resolutions_in_flight`  | `100`              | 0 to 1000                                | Such questions one client address can have waiting at once                                                                      |
 | `rate_connections`            | `20`               | 0 to 1000                                | TCP and QUIC connections one client address can hold open at once. A closed QUIC connection counts until it is gone, three probe timeouts after its close, longer for a slow client |

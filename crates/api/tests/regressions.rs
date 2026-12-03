@@ -78,7 +78,7 @@ const fn seed(name: &'static str, choice: u8, body: &'static str, refused: Optio
 }
 
 /// A small body for each branch of `settings_payload`.
-const SEEDS: [Seed; 51] = [
+const SEEDS: [Seed; 52] = [
     seed("value", SERVER, r#"{"max_retries": 4}"#, None),
     seed(
         "denial-without-soa-ttl",
@@ -121,6 +121,12 @@ const SEEDS: [Seed; 51] = [
         "rate-udp-queries",
         SERVER,
         r#"{"rate_udp_queries_per_minute": 100}"#,
+        None,
+    ),
+    seed(
+        "rate-strangers",
+        SERVER,
+        r#"{"rate_stranger_answers_per_minute": 0, "rate_stranger_answers_per_second": 1000000}"#,
         None,
     ),
     seed("null", SERVER, r#"{"max_retries": null}"#, None),

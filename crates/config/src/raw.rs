@@ -445,6 +445,22 @@ pub struct Server {
     /// still counted where the other bar is on. The subnet of `rate_prefix` is allowed eight
     /// times as many.
     pub rate_udp_queries_per_minute: Option<u32>,
+    /// How many answers of a zone one client address outside `allow_recursion` gets in a minute
+    /// over plain UDP, times `rate_window_minutes` in its window. A UDP source can be forged, and
+    /// the answer goes to the address it names, so past this bar such a client gets an empty
+    /// answer with the TC bit set, and a real client asks again over TCP. An answer with no record
+    /// in it, such as a bare REFUSED, is not counted. 0 to 1000000, and 60 by default. Zero turns
+    /// this bar off. The subnet of `rate_prefix` is allowed eight times as many. A client over
+    /// TCP, DoT, DoH, DoQ or DoH over HTTP/3 is not held to it, and neither is a client in
+    /// `rate_bypass`.
+    pub rate_stranger_answers_per_minute: Option<u32>,
+    /// How many answers of a zone every client outside `allow_recursion` gets together in one
+    /// second over plain UDP. Past it, each such client gets an empty answer with the TC bit set
+    /// until the second ends, as past `rate_stranger_answers_per_minute`. 500 answers of 1232
+    /// bytes are about 5 Mbit/s, which bounds what forged queries can make this server send to
+    /// other addresses. 0 to 1000000, and 500 by default. Zero turns this budget off. A client of
+    /// `allow_recursion` and a client in `rate_bypass` never spend it.
+    pub rate_stranger_answers_per_second: Option<u32>,
     /// How many resolutions one client address can start in a minute, times `rate_window_minutes`
     /// in its window. A resolution is a question the cache could not answer, which costs this
     /// server a forward or a walk. 0 to 100000, and 100 by default. Zero turns the limit off. A

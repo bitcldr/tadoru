@@ -645,8 +645,8 @@ pub(crate) fn limited_response(query: &[u8], ctx: &QueryContext, out: &mut Vec<u
     Response::AnsweredThenClose
 }
 
-/// What a client outside the recursion list gets past its bar over UDP: an empty answer with TC
-/// set, so a real client asks again over TCP. The code and AA of the answer it replaces
+/// What a client outside the recursion list gets over UDP past its bar, or past the budget of the
+/// server: an empty answer with TC set, so a real client asks again over TCP. The code and AA of the answer it replaces
 /// (`replaced`), the opcode and the question of the query, RA clear, and no record. An OPT record
 /// goes back where the query had one, with this server's payload size, the DO bit of the query and
 /// no option (RFC 6891 section 6.1.1, RFC 3225 section 3).

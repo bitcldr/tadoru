@@ -306,7 +306,7 @@ async fn a_stranger_ixfr_with_opt_is_counted() {
         service.reload(
             tadoru_core::Revision::new(2),
             crate::Settings {
-                rates: tadoru_core::RateLimits::new(1, Vec::new()),
+                rates: tadoru_core::RateLimits::new(1, Vec::new()).with_strangers(1, 0),
                 rate_window: crate::rate::Window::of_minutes(60),
                 ..running
             },

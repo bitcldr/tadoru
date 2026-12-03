@@ -2905,10 +2905,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // Applied where the row is made, so what is not written cannot leak.
         privacy: privacy_of(settings),
         sample: query_log::OneIn::of(settings.keep_one_row_in()),
-        // The names this server answers for itself, compiled where the revision was checked.
-        // The snapshot's own pointer,
-        // cloned rather than the zones behind it, so building settings for a revision copies no
-        // zone. The revision built the table once, where it was checked.
+        // The names this server answers for itself, compiled where the revision was checked. The
+        // snapshot's own pointer, cloned rather than the zones behind it, so building settings for
+        // a revision copies no zone. The revision built the table once, where it was checked.
         zones: std::sync::Arc::clone(&snapshot.zones),
         // The stub zones of the revision and the rules of their routes, checked where the revision
         // was, against its zones and its forwards. The pointer is cloned, not the stubs behind it.
@@ -2934,13 +2933,14 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
             settings.rate_resolutions_in_flight(),
         )
         .with_connections(settings.rate_connections())
-        // The bar of a query over plain UDP, on the same count, which is the bar above where the
-        // file names none.
-        .with_udp_queries(settings.rate_udp_queries_per_minute()),
+        .with_udp_queries(settings.rate_udp_queries_per_minute())
+        .with_strangers(
+            settings.rate_stranger_answers_per_minute(),
+            settings.rate_stranger_answers_per_second(),
+        ),
         // The window those limits count over, which `config` held to 1 to 60 minutes.
         rate_window: pipeline::rate::Window::of_minutes(settings.rate_window_minutes()),
-        // The grouping of the clients of those limits, whose lengths `config` held to 8 to 32 and
-        // 32 to 128.
+        // The grouping of those clients, whose lengths `config` held to 8 to 32 and 32 to 128.
         rate_prefix: pipeline::rate::Grouping::of_lengths(
             settings.rate_prefix().v4(),
             settings.rate_prefix().v6(),

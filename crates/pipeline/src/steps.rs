@@ -18,9 +18,10 @@ use crate::context::QueryContext;
 use crate::policy::{Blocked, Policy, without_blocked_additionals};
 use crate::reply::{Asked, codes_received, one_set_of_any, truncated_reply, write_answer, written};
 use crate::route::Route;
+use crate::stranger::note_truncated;
 use crate::{
     Asker, DnsService, Outcome, Response, Settings, Streamed, Subnet, dnssec_ok, edns_refusal,
-    inbound_subnet, note_truncated, relayed, row, telemetry, transfer, update, with_held,
+    inbound_subnet, relayed, row, telemetry, transfer, update, with_held,
 };
 
 impl DnsService {
@@ -203,9 +204,9 @@ impl DnsService {
         }
     }
 
-    /// The charge of a stranger's answer over UDP to its table. Past its bar: the line and the count
-    /// of the limit, and the empty answer with TC set and the code and AA of the answer it
-    /// replaces (`replaced`). `None` where the bar holds.
+    /// The charge of a stranger's answer over UDP to its bar and to the budget of the server. Past
+    /// either: the line and the count of the limit, and the empty answer with TC set and the code
+    /// and AA of the answer it replaces (`replaced`). `None` where both hold.
     pub(crate) fn slip(
         &self,
         query: &[u8],
@@ -217,8 +218,8 @@ impl DnsService {
     ) -> Option<Response> {
         match self.charge_stranger(ctx.client_ip(), &policy.settings.rates, Instant::now()) {
             Ok(()) => None,
-            Err(over) => {
-                note_truncated(over);
+            Err(refusal) => {
+                note_truncated(refusal);
                 Some(truncated_reply(query, request, replaced, ctx, out))
             }
         }

@@ -2216,6 +2216,50 @@ fn the_bar_of_udp_reaches_the_policy() {
     );
 }
 
+/// `rate_stranger_answers_per_minute` and `rate_stranger_answers_per_second` of `server.toml` reach
+/// the limits of each revision, each apart from the other, with 60 and 500 where they are absent
+/// and zero as off. Break: leave out `with_strangers` in `build_settings`, or pass the two in the
+/// wrong order.
+#[test]
+fn the_limits_of_strangers_reach_the_policy() {
+    let rates = |text: &str| {
+        let raw: config::raw::Server = toml::from_str(text).unwrap();
+        let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        let snapshot = config::Snapshot::new(
+            1,
+            config::Node::default(),
+            server,
+            config::Blocking::default(),
+            Default::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        );
+        build_settings(&snapshot, &Walking::default()).rates
+    };
+    let absent = rates("");
+    assert_eq!(absent.stranger_answers_per_minute(), Some(60));
+    assert_eq!(absent.stranger_answers_per_second(), Some(500));
+    let written = rates(
+        "rate_stranger_answers_per_minute = 7
+rate_stranger_answers_per_second = 11
+",
+    );
+    assert_eq!(written.stranger_answers_per_minute(), Some(7));
+    assert_eq!(written.stranger_answers_per_second(), Some(11));
+    let off = rates(
+        "rate_stranger_answers_per_minute = 0
+",
+    );
+    assert_eq!(off.stranger_answers_per_minute(), None);
+    assert_eq!(off.stranger_answers_per_second(), Some(500));
+    let off = rates(
+        "rate_stranger_answers_per_second = 0
+",
+    );
+    assert_eq!(off.stranger_answers_per_minute(), Some(60));
+    assert_eq!(off.stranger_answers_per_second(), None);
+}
+
 /// `rate_prefix` of `server.toml` reaches the policy of each revision, IPv4 then IPv6, and a
 /// /24 and a /56 where it is absent. Break: leave `rate_prefix` of `build_settings` at its
 /// default.

@@ -98,7 +98,7 @@ pub async fn stranger_for_fuzzing(data: &[u8]) -> Option<Result<(), String>> {
         tadoru_core::Revision::new(1),
         Settings {
             zone_query_from: world,
-            rates: tadoru_core::RateLimits::new(2, Vec::new()),
+            rates: tadoru_core::RateLimits::new(2, Vec::new()).with_strangers(2, 0),
             ..running
         },
     );

@@ -13,6 +13,8 @@ mod meters;
 mod minimal_any;
 /// The answers of a zone to a client outside the recursion list over UDP.
 mod reflection;
+/// The bar of a stranger and the budget of the server that every stranger shares.
+mod stranger_budget;
 /// The walk of work that nobody waits on. The routes of the walk need debug
 /// assertions.
 #[cfg(debug_assertions)]

@@ -66,6 +66,7 @@ pub mod scoped;
 mod search;
 mod settings;
 mod steps;
+mod stranger;
 /// The stranger mode of the fuzz target `pipeline`.
 #[cfg(any(test, fuzzing))]
 mod stranger_fuzzing;
@@ -333,6 +334,9 @@ struct Inner {
     /// recursion list covers in part too. Only [`DnsService::charge_stranger`] charges it. Shared
     /// by every clone and kept across a reload, as `rates` is.
     strangers: Arc<rate::RateTable>,
+    /// What every stranger together has been answered in the second that runs. Charged and shared
+    /// as `strangers` is, and a builder gives the service it builds one of its own too.
+    stranger_budget: Arc<stranger::ServerBudget>,
     /// The costly failures each client prefix met a moment ago, which hold it off the same name
     /// for a second. Shared by every clone. It holds
     /// the grouping of its prefixes, so a builder gives the service it builds one of its own.
@@ -774,6 +778,7 @@ impl DnsService {
             switch: Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::On)),
             rates: Arc::default(),
             strangers: Arc::default(),
+            stranger_budget: Arc::default(),
             suppressed: Arc::default(),
             holds: Arc::default(),
             scoped: Arc::default(),
@@ -1000,25 +1005,6 @@ impl DnsService {
     fn with_strangers(mut self, table: rate::RateTable) -> Self {
         Arc::make_mut(&mut self.inner).strangers = Arc::new(table);
         self
-    }
-
-    /// Charge one answer to `client`, a client outside the recursion list, to the table of
-    /// strangers, or say which key refused it. The rules of [`rate::RateTable::charge_query`]: the
-    /// bar of UDP, or the other bar where the bar of UDP is 0, `rate_bypass`, and nothing counted
-    /// where both bars are off. A method of its own, so a test charges it at a time it fixes.
-    fn charge_stranger(
-        &self,
-        client: std::net::IpAddr,
-        rates: &tadoru_core::RateLimits,
-        now: Instant,
-    ) -> Result<(), rate::Over> {
-        // With the bar of UDP at 0, the other bar holds strangers, so only both bars at 0, or the
-        // bypass list, leave them unbounded.
-        let bar = match rates.udp_queries_per_minute() {
-            Some(_) => Transport::Udp,
-            None => Transport::Tcp,
-        };
-        self.inner.strangers.charge_query(client, bar, rates, now)
     }
 
     /// Admit one TCP connection from `client`, or refuse it, before anything on it is read.
@@ -1711,6 +1697,7 @@ impl DnsService {
             policy.settings.rate_window,
             policy.settings.rate_prefix,
         ));
+        inner.stranger_budget = Arc::default();
         inner.suppressed = Arc::new(rate::Suppressed::grouped(policy.settings.rate_prefix));
         inner.policy = Arc::new(ArcSwap::from_pointee(policy));
         self
@@ -1851,7 +1838,7 @@ impl DnsService {
             .set_shape_and(window, grouping, &limits, &self.inner.suppressed, || {
                 self.inner
                     .strangers
-                    .set_shape_beside(window, grouping, &limits);
+                    .set_shape_beside(window, grouping, &stranger::bar_of(&limits));
                 self.put_in_force(policy)
             });
         // Spans answer names they are not stored under, so no lookup under the new generation
@@ -2213,9 +2200,9 @@ impl DnsService {
         // practice this is an answer of a zone. An answer with no record and no extended code is
         // about the size of its query and goes uncounted here: it is counted below, once written,
         // where it came out longer than the query. A REFUSED that carries the aliases of a chase
-        // counts. Past the bar the client gets an empty answer with TC set and the code of the
-        // answer it replaces, so a real client asks again over TCP, and no row, as for every query
-        // that a limit stops.
+        // counts. Past its bar, or the budget of every stranger, the client gets an empty answer
+        // with TC set and the code of the answer it replaces, so a real client asks again over
+        // TCP, and no row, as for every query that a limit stops.
         let stranger = !recursion && ctx.transport().is_datagram();
         let (slip_rcode, slip_authoritative) = (answer.rcode, answer.authoritative);
         let carries_nothing = answer.carries_nothing(request.edns.is_some());
@@ -2938,28 +2925,6 @@ fn note_limited(over: rate::Over) {
             scope = over.scope.label(),
             limit = over.limit.label(),
             "a client reached a rate limit, and this server drops what goes past it"
-        );
-    }
-}
-
-/// [`note_limited`] for an answer past the bar of a client outside the recursion list, which gets
-/// an empty answer with TC set rather than silence. The same counter and the same labels, and one
-/// line for the first refusal of a key's window, with its own text.
-fn note_truncated(over: rate::Over) {
-    counter!(
-        telemetry::RATE_LIMITED,
-        "limit" => over.limit.label(),
-        "scope" => over.scope.label(),
-    )
-    .increment(1);
-    if over.first {
-        tracing::warn!(
-            key = %over.key,
-            length = over.length,
-            scope = over.scope.label(),
-            limit = over.limit.label(),
-            "a client outside allow_recursion reached a rate limit, and this server answers what \
-             goes past it empty with TC set, so a real client asks again over TCP"
         );
     }
 }

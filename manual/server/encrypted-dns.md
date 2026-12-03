@@ -446,9 +446,12 @@ answer the Internet. Forward UDP and TCP port 53 for it, and keep `allow_recursi
 Do not widen `allow_recursion` while port 53 is open. A stranger then gets the answers of your
 zones, and REFUSED for every other name. A REFUSED carries the question back with no records.
 
-Nothing in this build limits the answers of your zones that a stranger gets. The rate limits count
-only the clients that `allow_recursion` holds. So a forged UDP query can still send the answers of
-your zones to a third party. Every server that answers a public zone carries this cost.
+Over plain UDP, the answers of your zones to a stranger are held to two limits:
+`rate_stranger_answers_per_minute` for each address, and `rate_stranger_answers_per_second` for all
+strangers together, as [How much one client can ask](configuration.md#how-much-one-client-can-ask)
+says. Past either one, the stranger gets an empty answer with the TC bit set, and a real resolver
+asks again over TCP. So a forged UDP query can still send the answers of your zones to a third
+party, but only up to those limits. Every server that answers a public zone carries this cost.
 
 ## The phone
 

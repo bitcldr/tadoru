@@ -7,22 +7,23 @@
 use super::*;
 
 /// The client of these tests. It is outside [`HOUSE`], so this server does not resolve for it.
-const STRANGER: &str = "198.51.100.7";
+pub(super) const STRANGER: &str = "198.51.100.7";
 
 /// The one network this server resolves for in these tests.
 const HOUSE: &str = "10.0.0.0/8";
 
-/// The bar of a window: one query a minute over a window of 60 minutes.
+/// The bar of a window: one answer a minute to a stranger over a window of 60 minutes. The
+/// budget of the server is off in these tests, which `stranger_budget.rs` holds.
 const BAR: usize = 60;
 
-fn net(text: &str) -> dns_proto::IpNet {
+pub(super) fn net(text: &str) -> dns_proto::IpNet {
     dns_proto::IpNet::parse(text).unwrap_or_else(|| panic!("{text} is a range"))
 }
 
 /// `open.test`, which every client may ask, with a name of four sets, a long TXT set, a delegation with glue, and a chain of three aliases into `closed.test`. And
 /// `closed.test`, which only the house may ask. And `a.`, with no data at its apex but its SOA and
 /// NS sets.
-fn zones() -> Arc<zone::Zones> {
+pub(super) fn zones() -> Arc<zone::Zones> {
     let long = format!("\"{}\"", "t".repeat(200));
     let open = format!(
         "$TTL 300\n\
@@ -72,7 +73,7 @@ fn zones() -> Arc<zone::Zones> {
 
 /// The settings of these tests: the house alone resolves, every address may ask a zone that
 /// writes no list, and each client is held to [`BAR`] queries a window.
-fn settings_with(rates: tadoru_core::RateLimits) -> Settings {
+pub(super) fn settings_with(rates: tadoru_core::RateLimits) -> Settings {
     Settings {
         zones: zones(),
         recursion: allowing(vec![net(HOUSE)]),
@@ -85,7 +86,9 @@ fn settings_with(rates: tadoru_core::RateLimits) -> Settings {
 }
 
 fn reflecting() -> DnsService {
-    DnsService::new().built_with(settings_with(tadoru_core::RateLimits::new(1, Vec::new())))
+    DnsService::new().built_with(settings_with(
+        tadoru_core::RateLimits::new(1, Vec::new()).with_strangers(1, 0),
+    ))
 }
 
 fn ctx(client: &str, transport: Transport) -> QueryContext {
@@ -93,7 +96,7 @@ fn ctx(client: &str, transport: Transport) -> QueryContext {
     context(transport).with_client(crate::tests::peer(SocketAddr::new(ip, 53535)))
 }
 
-async fn ask_from(
+pub(super) async fn ask_from(
     service: &DnsService,
     query: &[u8],
     client: &str,
@@ -106,13 +109,13 @@ async fn ask_from(
     (response, out)
 }
 
-fn any_at_host() -> Vec<u8> {
+pub(super) fn any_at_host() -> Vec<u8> {
     query_with_edns(&wire_of("host.open.test"), RecordType::ANY, 1232)
 }
 
 /// Whether `out` is the empty answer with TC set: the question of `query`, and no record in any
 /// section. Its code is that of the answer it replaces, which the tests of the code read.
-fn is_slip(out: &[u8], query: &[u8]) -> bool {
+pub(super) fn is_slip(out: &[u8], query: &[u8]) -> bool {
     let reply = Message::parse(out).expect("a reply");
     let asked = Message::parse(query).expect("a query");
     reply.flags.truncated()
@@ -206,15 +209,14 @@ async fn a_refusal_with_aliases_counts() {
     }
 }
 
-/// A client in `rate_bypass`, and a server with both bars at 0, never count a stranger. Break: a
-/// charge with a bar of its own, or one that skips the bypass list.
+/// A client in `rate_bypass`, under a bar and a budget that hold one answer, and a server with both
+/// limits of strangers at 0, never count a stranger. Break: a charge that skips the bypass list.
 #[tokio::test]
 async fn a_bypassed_stranger_and_a_server_with_no_bar_never_truncate() {
     let services = [
-        DnsService::new().built_with(settings_with(tadoru_core::RateLimits::new(
-            1,
-            vec![net("198.51.100.0/24")],
-        ))),
+        DnsService::new().built_with(settings_with(
+            tadoru_core::RateLimits::new(1, vec![net("198.51.100.0/24")]).with_strangers(1, 1),
+        )),
         DnsService::new().built_with(settings_with(tadoru_core::RateLimits::off())),
     ];
     let query = any_at_host();
@@ -437,7 +439,7 @@ fn a_flood_of_strangers_fills_only_their_own_table() {
     let service = reflecting()
         .with_strangers(rate::RateTable::holding(32, 1))
         .with_rates_table(rate::RateTable::holding(32, 1));
-    let rates = tadoru_core::RateLimits::new(1, Vec::new());
+    let rates = tadoru_core::RateLimits::new(1, Vec::new()).with_strangers(1, 0);
     let now = Instant::now();
     let stranger =
         |n: u32| -> std::net::IpAddr { std::net::Ipv4Addr::from(0xC633_0000u32 + n * 256).into() };
@@ -495,7 +497,7 @@ fn a_flood_of_strangers_fills_only_their_own_table() {
 fn strangers_of_a_partly_trusted_prefix_spend_their_own_count() {
     // A table of one minute, so the bar is one a minute.
     let service = reflecting().with_strangers(rate::RateTable::default());
-    let rates = tadoru_core::RateLimits::new(1, Vec::new());
+    let rates = tadoru_core::RateLimits::new(1, Vec::new()).with_strangers(1, 0);
     let now = Instant::now();
     for last in 11..=18u8 {
         let address = std::net::IpAddr::from([192, 0, 2, last]);
@@ -547,7 +549,7 @@ async fn a_zone_answers_the_private_ranges_by_default() {
 #[test]
 fn ipv6_strangers_of_one_56_share_its_count() {
     let service = reflecting().with_strangers(rate::RateTable::default());
-    let rates = tadoru_core::RateLimits::new(1, Vec::new());
+    let rates = tadoru_core::RateLimits::new(1, Vec::new()).with_strangers(1, 0);
     let now = Instant::now();
     let in_56 = |host: u16| -> std::net::IpAddr {
         std::net::Ipv6Addr::new(0x2001, 0xdb8, 0x1234, 0x5600 + host, 0, 0, 0, 1).into()
@@ -563,22 +565,24 @@ fn ipv6_strangers_of_one_56_share_its_count() {
     assert!(service.charge_stranger(other, &rates, now).is_ok());
 }
 
-/// With the bar of UDP at 0, a stranger is held to the other bar: the bar of the window is 60, and
-/// the next answer is the empty one. Only both bars at 0, or the bypass list, leave strangers
-/// unbounded, which `a_bypassed_stranger_and_a_server_with_no_bar_never_truncate` holds. Break:
-/// charge strangers against the bar of UDP alone.
+/// A stranger is held to its own bar, whatever the bars of a client say: with both of them at 0, or
+/// at 1000, the answer after the bar of a window is the empty one. Break: charge strangers against
+/// the bars of a client.
 #[tokio::test]
-async fn with_the_bar_of_udp_off_a_stranger_meets_the_other_bar() {
-    let service = DnsService::new().built_with(settings_with(
-        tadoru_core::RateLimits::new(1, Vec::new()).with_udp_queries(0),
-    ));
-    let query = any_at_host();
-    for _ in 0..BAR {
+async fn a_stranger_meets_its_own_bar_whatever_the_bars_of_a_client() {
+    for (case, client_bar) in [("off", 0), ("high", 1000)] {
+        let service = DnsService::new().built_with(settings_with(
+            tadoru_core::RateLimits::new(client_bar, Vec::new()).with_strangers(1, 0),
+        ));
+        let query = any_at_host();
+        for sent in 0..BAR {
+            let (_, out) = ask_from(&service, &query, STRANGER, Transport::Udp).await;
+            let reply = Message::parse(&out).expect("a reply");
+            assert!(!reply.flags.truncated(), "{case}: answer {sent}");
+        }
         let (_, out) = ask_from(&service, &query, STRANGER, Transport::Udp).await;
-        assert!(!Message::parse(&out).expect("a reply").flags.truncated());
+        assert!(is_slip(&out, &query), "{case}");
     }
-    let (_, out) = ask_from(&service, &query, STRANGER, Transport::Udp).await;
-    assert!(is_slip(&out, &query));
 }
 
 /// An answer with no record and no extended code is not counted and keeps its own code past the

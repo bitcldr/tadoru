@@ -325,6 +325,49 @@ fn the_schema_of_the_rate_window() {
     assert_eq!(at("ServerPatch", "default"), None);
 }
 
+/// `rate_stranger_answers_per_minute` and `rate_stranger_answers_per_second` of `GET` and `PATCH
+/// /api/server` hold 0 to 1000000, with the defaults 60 and 500 in the read and none in a body. They
+/// wait for no restart, and each description says that zero turns it off and names plain UDP.
+/// Breaks: a range of 1 at the bottom in the rule of `config`; a default of 1000 in the template.
+#[test]
+fn the_schema_of_the_limits_of_strangers() {
+    let document = document();
+    for (setting, default) in [
+        ("rate_stranger_answers_per_minute", 60),
+        ("rate_stranger_answers_per_second", 500),
+    ] {
+        let at = |component: &str, keyword: &str| {
+            node(&document, component, setting).get(keyword).cloned()
+        };
+        for component in ["Server", "ServerPatch"] {
+            assert_eq!(
+                at(component, "minimum"),
+                Some(json!(0)),
+                "{setting} {component}"
+            );
+            assert_eq!(
+                at(component, "maximum"),
+                Some(json!(1_000_000)),
+                "{setting} {component}"
+            );
+            assert_eq!(at(component, "x-restart"), None, "{setting} {component}");
+        }
+        assert_eq!(at("Server", "default"), Some(json!(default)), "{setting}");
+        assert_eq!(at("ServerPatch", "default"), None, "{setting}");
+        let description = at("Server", "description");
+        let description = description
+            .as_ref()
+            .and_then(|text| text.as_str())
+            .unwrap_or_default();
+        for named in ["plain UDP", "Zero turns", "allow_recursion", "TC bit"] {
+            assert!(
+                description.contains(named),
+                "{setting}: {named} in {description}"
+            );
+        }
+    }
+}
+
 /// `rate_udp_queries_per_minute` of `GET` and `PATCH /api/server` holds 0 to 1000000, with no
 /// default in the read or in a body, because without it UDP takes `rate_queries_per_minute`. It
 /// waits for no restart, and its description says which transports each bar holds. Breaks: a

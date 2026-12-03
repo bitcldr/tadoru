@@ -135,9 +135,10 @@ pub const REFUSED_REBINDING: &str = "rebinding";
 /// the update is refused whatever the header says.
 pub const REFUSED_PROXY_DATAGRAM: &str = "proxy_datagram";
 
-/// Queries a rate limit refused, by `limit` and by `scope`, which is `address` or `prefix`.
-/// Over UDP such a query gets no answer, so this
-/// counter is the only place an operator sees it.
+/// Queries a rate limit refused, by `limit` and by `scope`, which is `address`, `prefix` or
+/// `network`, the IPv6 `/48` of the open connections, or `server` for the budget of every client
+/// outside the recursion list over UDP together. Over UDP such a query gets no answer, or the
+/// empty answer with TC set, so this counter is the only place an operator sees it.
 pub const RATE_LIMITED: &str = "dns_rate_limited_total";
 
 /// Resolutions running right now, across every client.

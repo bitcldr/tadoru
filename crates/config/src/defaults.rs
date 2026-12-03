@@ -784,6 +784,31 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: bar of 1000. Between 0 and 1000000, and zero turns this bar off. No default
 #: of its own: without it, UDP takes rate_queries_per_minute, as before.
 
+#: How many answers of your zones one client address outside allow_recursion
+#: gets in a minute over plain UDP, and that many times rate_window_minutes in
+#: its window. A UDP source can be forged, and the answer goes to the address
+#: it names. Past this bar such a client gets an empty answer with the TC bit
+#: set, and a real resolver asks again over TCP. An answer with no record in
+#: it, such as a bare REFUSED, is not counted. The subnet of rate_prefix is
+#: allowed eight times as many. A client in rate_bypass is not held to it, and
+#: neither is a client over TCP, DoT, DoH, DoQ or DoH over HTTP/3. Zero turns
+#: this bar off.
+#:
+#: Between 0 and 1000000.
+
+# rate_stranger_answers_per_minute = 60
+
+#: How many answers of your zones every client outside allow_recursion gets
+#: together in one second over plain UDP. Past it, each such client gets the
+#: empty answer with the TC bit set until the second ends. 500 answers of 1232
+#: bytes are about 5 Mbit/s, which bounds what forged queries can make this
+#: server send to other addresses. A client of allow_recursion and a client in
+#: rate_bypass never spend it. Zero turns this budget off.
+#:
+#: Between 0 and 1000000.
+
+# rate_stranger_answers_per_second = 500
+
 #: How many resolutions one client address can start in a minute, and that
 #: many times rate_window_minutes in its window. A resolution is a question the
 #: cache could not answer, which costs a forward or a walk from the root. Past it, this server drops that client's questions the cache
@@ -2060,15 +2085,15 @@ mod tests {
         // buffers are not among the 59, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 59);
-        // `root_hints` is not among the 53 of the server. Its default is the list built into the server, which
+        // `root_hints` is not among the 55 of the server. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
-        // `raw::the_manual_names_every_setting`. `zones` is one of the 53, a table, and its own
+        // `raw::the_manual_names_every_setting`. `zones` is one of the 55, a table, and its own
         // keys are counted next: fifteen, without `name_server` and `ns_ttl`, which have no
         // default either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            53
+            55
         );
         let written: toml::Table =
             toml::from_str(&uncomment(ConfigFile::Server.default_text())).expect("valid TOML");

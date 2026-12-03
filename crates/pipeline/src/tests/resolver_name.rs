@@ -108,7 +108,7 @@ async fn a_client_outside_the_plain_list_gets_nodata_and_counts_as_a_stranger() 
         Revision::new(3),
         Settings {
             recursion: listing(&["10.0.0.0/8"]),
-            rates: tadoru_core::RateLimits::new(1, Vec::new()),
+            rates: tadoru_core::RateLimits::new(1, Vec::new()).with_strangers(1, 0),
             ..settings_of(&service)
         },
     );

@@ -43,6 +43,8 @@ pub struct Server {
     /// `None` where the file names none: UDP then takes `rate_queries_per_minute`, and a change of
     /// that setting reaches it.
     rate_udp_queries_per_minute: Option<u32>,
+    rate_stranger_answers_per_minute: u32,
+    rate_stranger_answers_per_second: u32,
     rate_resolutions_per_minute: u32,
     rate_resolutions_in_flight: u16,
     rate_connections: u16,
@@ -253,45 +255,6 @@ impl Server {
     /// (RFC 4697 section 2.2.1).
     pub fn lame_interval(&self) -> Duration {
         self.lame_interval
-    }
-
-    /// How many queries one client address can send in a minute, where zero turns the limit off.
-    pub fn rate_queries_per_minute(&self) -> u32 {
-        self.rate_queries_per_minute
-    }
-
-    /// How many queries over plain UDP one client address can send in a minute, on the same count
-    /// as `rate_queries_per_minute`, where zero turns this bar off:
-    /// `rate_udp_queries_per_minute`, or `rate_queries_per_minute` where the file names none.
-    pub fn rate_udp_queries_per_minute(&self) -> u32 {
-        self.rate_udp_queries_per_minute
-            .unwrap_or(self.rate_queries_per_minute)
-    }
-
-    /// How many resolutions one client address can start in a minute, where zero is off.
-    pub fn rate_resolutions_per_minute(&self) -> u32 {
-        self.rate_resolutions_per_minute
-    }
-
-    /// How many resolutions one client address can have running at once, where zero is off.
-    pub fn rate_resolutions_in_flight(&self) -> u16 {
-        self.rate_resolutions_in_flight
-    }
-
-    /// How many TCP connections one client address can hold open at once, where zero is off.
-    pub fn rate_connections(&self) -> u16 {
-        self.rate_connections
-    }
-
-    /// How many minutes one count of a client runs over, from 1 to 60. Each limit of a minute
-    /// counts that many times over it.
-    pub fn rate_window_minutes(&self) -> u8 {
-        self.rate_window_minutes
-    }
-
-    /// The two prefix lengths that group the clients of the rate limits.
-    pub fn rate_prefix(&self) -> RatePrefix {
-        self.rate_prefix
     }
 
     /// The largest answer over UDP that this server sends to a client, and the size that the OPT
@@ -562,6 +525,8 @@ impl Server {
     /// Queries a minute. Zero turns the limit off. A million is a query every 60 microseconds
     /// from one address, past which a number is a typo rather than a limit.
     const RATE_QUERIES: (u32, u32) = (0, 1_000_000);
+    /// Answers a second to every stranger together, the bound of a typo as for queries a minute.
+    const RATE_STRANGER_SECOND: (u32, u32) = (0, 1_000_000);
     /// Resolutions a minute. A tenth of the query ceiling, because each one costs a forward or a
     /// walk.
     const RATE_RESOLUTIONS: (u32, u32) = (0, 100_000);
@@ -723,6 +688,14 @@ impl Server {
         Rule::of(
             "rate_udp_queries_per_minute",
             &[between(Self::RATE_QUERIES)],
+        ),
+        Rule::of(
+            "rate_stranger_answers_per_minute",
+            &[between(Self::RATE_QUERIES)],
+        ),
+        Rule::of(
+            "rate_stranger_answers_per_second",
+            &[between(Self::RATE_STRANGER_SECOND)],
         ),
         Rule::of(
             "rate_resolutions_per_minute",
@@ -1612,6 +1585,26 @@ impl Server {
                     "",
                 )?),
             },
+            rate_stranger_answers_per_minute: match raw.rate_stranger_answers_per_minute {
+                None => defaults.rate_stranger_answers_per_minute,
+                Some(rate) => check::in_range(
+                    file,
+                    "rate_stranger_answers_per_minute",
+                    rate,
+                    Self::RATE_QUERIES,
+                    "",
+                )?,
+            },
+            rate_stranger_answers_per_second: match raw.rate_stranger_answers_per_second {
+                None => defaults.rate_stranger_answers_per_second,
+                Some(rate) => check::in_range(
+                    file,
+                    "rate_stranger_answers_per_second",
+                    rate,
+                    Self::RATE_STRANGER_SECOND,
+                    "",
+                )?,
+            },
             rate_resolutions_per_minute: match raw.rate_resolutions_per_minute {
                 None => defaults.rate_resolutions_per_minute,
                 Some(rate) => check::in_range(
@@ -2488,6 +2481,10 @@ impl Default for Server {
             recursion_parallel: RecursionParallel::One,
             rate_queries_per_minute: tadoru_core::RateLimits::DEFAULT_QUERIES_PER_MINUTE,
             rate_udp_queries_per_minute: None,
+            rate_stranger_answers_per_minute:
+                tadoru_core::RateLimits::DEFAULT_STRANGER_ANSWERS_PER_MINUTE,
+            rate_stranger_answers_per_second:
+                tadoru_core::RateLimits::DEFAULT_STRANGER_ANSWERS_PER_SECOND,
             rate_resolutions_per_minute: tadoru_core::RateLimits::DEFAULT_RESOLUTIONS_PER_MINUTE,
             rate_resolutions_in_flight: tadoru_core::RateLimits::DEFAULT_RESOLUTIONS_IN_FLIGHT,
             rate_connections: tadoru_core::RateLimits::DEFAULT_CONNECTIONS,
@@ -2876,6 +2873,8 @@ impl From<&Server> for raw::Server {
             recursion_parallel: Some(server.recursion_parallel.count()),
             rate_queries_per_minute: Some(server.rate_queries_per_minute),
             rate_udp_queries_per_minute: server.rate_udp_queries_per_minute,
+            rate_stranger_answers_per_minute: Some(server.rate_stranger_answers_per_minute),
+            rate_stranger_answers_per_second: Some(server.rate_stranger_answers_per_second),
             rate_resolutions_per_minute: Some(server.rate_resolutions_per_minute),
             rate_resolutions_in_flight: Some(u32::from(server.rate_resolutions_in_flight)),
             rate_connections: Some(u32::from(server.rate_connections)),
@@ -3040,6 +3039,7 @@ impl From<&tadoru_core::NegativeAnchor> for raw::NegativeTrustAnchor {
 }
 
 mod log_settings;
+mod rate_settings;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

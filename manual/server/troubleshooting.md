@@ -4989,19 +4989,31 @@ $ dig +ignore @192.0.2.53 nas.home.arpa
 ;; flags: qr aa tc rd; QUERY: 1, ANSWER: 0, AUTHORITY: 0, ADDITIONAL: 1
 ```
 
-A resolver does the same as `dig`. The bar is the one of
-[A client that stops getting answers](#a-client-that-stops-getting-answers-with-no-error), counted
-apart from the clients of your network. A client over TCP, DoT, DoH, DoQ or DoH over HTTP/3 is not
-held to it. The log names the client once a window:
+A resolver does the same as `dig`. The bar is `rate_stranger_answers_per_minute` in `server.toml`,
+60 answers a minute by default, times `rate_window_minutes`. The subnet of `rate_prefix` around the
+address gets eight times that. It is counted apart from the clients of your network, and their bars
+do not change it. A client over TCP, DoT, DoH, DoQ or DoH over HTTP/3 is not held to it. The log
+names the client once a window:
 
 ```
 a client outside allow_recursion reached a rate limit, and this server answers what goes past it empty with TC set, so a real client asks again over TCP
 ```
 
-`dns_rate_limited_total` counts each such answer, with `limit="queries"`. Many such lines for
-addresses you do not know mean that somebody sends queries with forged sources, and the empty
-answers are what keeps your server from flooding the addresses they name. If the client is one you
-trust, add it to `allow_recursion`, or to `rate_bypass` in `node.toml`.
+All such clients together also share `rate_stranger_answers_per_second`, 500 answers a second by
+default. Past it, each client outside `allow_recursion` gets the empty answer for the rest of that
+second, even one that asked nothing before. The log says so once a minute at most, and names no
+client:
+
+```
+the clients outside allow_recursion together reached rate_stranger_answers_per_second, and this server answers what goes past it empty with TC set until the second ends, so a real client asks again over TCP
+```
+
+`dns_rate_limited_total` counts each such answer, with `limit="queries"`, and with `scope="server"`
+for the budget of the server. Many such lines for addresses you do not know mean that somebody sends
+queries with forged sources, and the empty answers are what keeps your server from flooding the
+addresses they name. If the client is one you trust, add it to `allow_recursion`, or to
+`rate_bypass` in `node.toml`. If your zones answer the internet and real resolvers meet a limit,
+raise it, or write 0 to turn it off.
 
 ## A content network answers from the wrong continent
 

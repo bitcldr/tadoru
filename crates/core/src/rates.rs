@@ -13,6 +13,11 @@ use dns_proto::IpNet;
 /// [`RateLimits::udp_queries_per_minute`], and a query over any other transport under
 /// [`RateLimits::queries_per_minute`].
 ///
+/// A client outside the recursion list over plain UDP, a stranger, is held to a bar of its own on
+/// what a zone answers it, [`RateLimits::stranger_answers_per_minute`], and all strangers together
+/// to one budget of the server, [`RateLimits::stranger_answers_per_second`]. Its source can be
+/// forged, so each answer is one that a forger can aim at somebody else.
+///
 /// In `core` for the reason [`crate::Recursion`] is: `config` reads the numbers from `server.toml`
 /// and the bypass list from `node.toml`, `pipeline` holds a client to them, and neither crate can
 /// depend on the other.
@@ -32,6 +37,12 @@ pub struct RateLimits {
     /// TCP connections open at once, per client address. Five times as many can be accepted in
     /// one minute. Zero turns both limits off.
     connections: u16,
+    /// Answers of a zone in one minute, per address of a stranger over plain UDP. Zero turns this
+    /// bar off.
+    stranger_answers_per_minute: u32,
+    /// Answers of a zone in one second, to every stranger over plain UDP together. Zero turns this
+    /// budget off.
+    stranger_answers_per_second: u32,
     /// The clients no limit applies to.
     bypass: Vec<IpNet>,
 }
@@ -57,8 +68,18 @@ impl RateLimits {
     /// in a loop never reaches the open cap, and it costs an accept each time.
     pub const ACCEPTED_FACTOR: u32 = 5;
 
-    /// These query limits, with the default resolution limits, and `bypass` exempt from them. The
-    /// bar of UDP is the same as the bar of the other transports, which counts as one bar does.
+    /// Answers a minute to one stranger where nobody says otherwise. A real resolver asks a zone
+    /// for a name and then keeps the answer for its time to live, so it seldom asks one name twice
+    /// in a minute, and past the bar it asks again over TCP.
+    pub const DEFAULT_STRANGER_ANSWERS_PER_MINUTE: u32 = 60;
+
+    /// Answers a second to every stranger together where nobody says otherwise. 500 answers of
+    /// 1232 octets are about 5 Mbit/s, which bounds what a forger can make this server send.
+    pub const DEFAULT_STRANGER_ANSWERS_PER_SECOND: u32 = 500;
+
+    /// These query limits, with the default resolution limits and the default limits of
+    /// strangers, and `bypass` exempt from them. The bar of UDP is the same as the bar of the
+    /// other transports, which counts as one bar does.
     #[must_use]
     pub fn new(queries_per_minute: u32, bypass: Vec<IpNet>) -> Self {
         Self {
@@ -67,6 +88,8 @@ impl RateLimits {
             resolutions_per_minute: Self::DEFAULT_RESOLUTIONS_PER_MINUTE,
             resolutions_in_flight: Self::DEFAULT_RESOLUTIONS_IN_FLIGHT,
             connections: Self::DEFAULT_CONNECTIONS,
+            stranger_answers_per_minute: Self::DEFAULT_STRANGER_ANSWERS_PER_MINUTE,
+            stranger_answers_per_second: Self::DEFAULT_STRANGER_ANSWERS_PER_SECOND,
             bypass,
         }
     }
@@ -93,12 +116,21 @@ impl RateLimits {
         self
     }
 
+    /// The same, with this bar of one stranger and this budget of every stranger together.
+    #[must_use]
+    pub fn with_strangers(mut self, per_minute: u32, per_second: u32) -> Self {
+        self.stranger_answers_per_minute = per_minute;
+        self.stranger_answers_per_second = per_second;
+        self
+    }
+
     /// No limit for anybody, for a test that is not about limits.
     #[must_use]
     pub fn off() -> Self {
         Self::new(0, Vec::new())
             .with_resolutions(0, 0)
             .with_connections(0)
+            .with_strangers(0, 0)
     }
 
     /// The bar of queries in one minute, per client address, for a query over any transport but
@@ -140,6 +172,20 @@ impl RateLimits {
             .map(|open| u32::from(open).saturating_mul(Self::ACCEPTED_FACTOR))
     }
 
+    /// Answers of a zone in one minute, per address of a stranger over plain UDP, or `None` where
+    /// the bar is off. Its prefix is allowed eight times as many, as for every limit of a client.
+    #[must_use]
+    pub fn stranger_answers_per_minute(&self) -> Option<u32> {
+        (self.stranger_answers_per_minute > 0).then_some(self.stranger_answers_per_minute)
+    }
+
+    /// Answers of a zone in one second, to every stranger over plain UDP together, or `None` where
+    /// the budget is off.
+    #[must_use]
+    pub fn stranger_answers_per_second(&self) -> Option<u32> {
+        (self.stranger_answers_per_second > 0).then_some(self.stranger_answers_per_second)
+    }
+
     /// Whether `client` is exempt from every limit.
     #[must_use]
     pub fn bypasses(&self, client: IpAddr) -> bool {
@@ -172,6 +218,8 @@ mod tests {
         assert_eq!(off.resolutions_per_minute(), None);
         assert_eq!(off.resolutions_in_flight(), None);
         assert_eq!(off.connections_open(), None);
+        assert_eq!(off.stranger_answers_per_minute(), None);
+        assert_eq!(off.stranger_answers_per_second(), None);
         let on = RateLimits::default();
         assert_eq!(on.queries_per_minute(), Some(1000));
         assert_eq!(on.udp_queries_per_minute(), Some(1000));
@@ -179,6 +227,24 @@ mod tests {
         assert_eq!(on.resolutions_in_flight(), Some(100));
         assert_eq!(on.connections_open(), Some(20));
         assert_eq!(on.connections_accepted(), Some(100));
+        assert_eq!(on.stranger_answers_per_minute(), Some(60));
+        assert_eq!(on.stranger_answers_per_second(), Some(500));
+    }
+
+    /// `with_strangers` sets the bar of a stranger and the budget of the server alone, and zero
+    /// turns each off by itself. Break: one field behind both getters.
+    #[test]
+    fn the_limits_of_strangers_are_set_and_turned_off_apart() {
+        let set = RateLimits::default().with_strangers(7, 11);
+        assert_eq!(set.stranger_answers_per_minute(), Some(7));
+        assert_eq!(set.stranger_answers_per_second(), Some(11));
+        assert_eq!(set.queries_per_minute(), Some(1000));
+        let no_bar = RateLimits::default().with_strangers(0, 11);
+        assert_eq!(no_bar.stranger_answers_per_minute(), None);
+        assert_eq!(no_bar.stranger_answers_per_second(), Some(11));
+        let no_budget = RateLimits::default().with_strangers(7, 0);
+        assert_eq!(no_budget.stranger_answers_per_minute(), Some(7));
+        assert_eq!(no_budget.stranger_answers_per_second(), None);
     }
 
     /// `new` gives the bar of UDP the value of the other bar, and `with_udp_queries` sets it
