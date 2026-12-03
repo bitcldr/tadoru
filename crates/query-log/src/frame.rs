@@ -20,16 +20,21 @@
 //! tail, and no rule of this module ever calls an unsupported frame or a frame before an intact
 //! one torn.
 //!
-//! Each kind has its body in its own file. `small` holds the head, the gap, the run and the
-//! mark. The bodies of the other kinds come with their own files, and until then a frame of such a
-//! kind reads as unsupported. `wire` holds the bytes under them, and `header` the header.
+//! Each kind has its body in its own file: `rows`, and `small` (head, gap, run and mark). The
+//! bodies of the other kinds come with their own files, and until then a frame of such a kind
+//! reads as unsupported. `wire` holds the bytes under them, `codes` the codes of the words, and `header` the
+//! header.
 
+mod codes;
 mod header;
+mod rows;
 mod small;
 mod wire;
 
 #[cfg(test)]
 mod body_tests;
+#[cfg(test)]
+mod rows_tests;
 #[cfg(test)]
 mod seeds;
 #[cfg(test)]
@@ -37,7 +42,9 @@ mod state_tests;
 #[cfg(test)]
 mod tests;
 
+pub use codes::Dnssec;
 pub use header::{BLOOM_BYTES, CRC_AT, Envelope, Header, crc_for};
+pub use rows::{Client, MAX_ID, Row};
 pub use small::{Gap, GapCause, Head, Mark, Run};
 
 /// The version of the form that this build writes, and the latest that it reads.
@@ -160,6 +167,7 @@ impl Kind {
     /// The streams of a body of this kind in version 1.
     const fn streams(self) -> u16 {
         match self {
+            Self::Rows => rows::STREAMS,
             Self::Head | Self::Gap | Self::Run | Self::Mark => 1,
             _ => 0,
         }
@@ -168,17 +176,19 @@ impl Kind {
 
 /// The body of a frame, decoded. A text borrows the unpacked body.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Body {
+pub enum Body<'u> {
     Head(Head),
+    Rows(Vec<Row<'u>>),
     Gap(Gap),
     Run(Run),
     Mark(Mark),
 }
 
-impl Body {
+impl Body<'_> {
     pub const fn kind(&self) -> Kind {
         match self {
             Self::Head(_) => Kind::Head,
+            Self::Rows(_) => Kind::Rows,
             Self::Gap(_) => Kind::Gap,
             Self::Run(_) => Kind::Run,
             Self::Mark(_) => Kind::Mark,
@@ -272,10 +282,10 @@ pub enum Fault {
 
 /// A frame that reads: valid, or of a later version.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Read {
+pub enum Read<'u> {
     Valid {
         header: Header,
-        body: Body,
+        body: Body<'u>,
     },
     /// The magic, the lengths and the CRC hold, and the version is later than this build reads.
     Unsupported(Envelope),
@@ -283,10 +293,10 @@ pub enum Read {
 
 /// The state of the frame at a place of a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum State {
+pub enum State<'u> {
     Valid {
         header: Header,
-        body: Body,
+        body: Body<'u>,
     },
     Unsupported(Envelope),
     /// An append that did not finish: the frame runs past the end of the file, or it and every
@@ -316,25 +326,25 @@ pub enum After {
 /// The envelope comes first: the bounds of every version, the frame inside the file, and the
 /// CRC. A later version is then unsupported, whatever its kind and its header. The rules of
 /// version 1 come after.
-pub fn read(
+pub fn read<'u>(
     file: &[u8],
     at: usize,
     before: Before,
-    unpacked: &mut Vec<u8>,
-) -> Result<Read, Refusal> {
+    unpacked: &'u mut Vec<u8>,
+) -> Result<Read<'u>, Refusal> {
     read_within(file, at, before, unpacked, &mut Budget::unlimited())
 }
 
 /// [`read`], with the bytes that it checks charged to `budget`: the frame for its CRC, and its
 /// unpacked length for its unpack. A frame that the budget cannot pay for is refused as
 /// [`Refusal::Budget`] before its check.
-fn read_within(
+fn read_within<'u>(
     file: &[u8],
     at: usize,
     before: Before,
-    unpacked: &mut Vec<u8>,
+    unpacked: &'u mut Vec<u8>,
     budget: &mut Budget,
-) -> Result<Read, Refusal> {
+) -> Result<Read<'u>, Refusal> {
     let bytes = file.get(at..).ok_or(Refusal::PastEnd)?;
     let envelope = Envelope::parse(bytes)?;
     let frame = bytes.get(..envelope.frame_len()).ok_or(Refusal::PastEnd)?;
@@ -362,6 +372,14 @@ fn read_within(
         unpacked,
     )?;
     let body = decode_body(&header, unpacked)?;
+    if let (Body::Rows(_), Some(last)) = (&body, before.last_id)
+        && header.first_id <= last
+    {
+        return Err(Refusal::FirstId {
+            first: header.first_id,
+            before: last,
+        });
+    }
     Ok(Read::Valid { header, body })
 }
 
@@ -370,12 +388,15 @@ fn read_within(
 /// of a later version is: it reads as unsupported, so no scan cuts across it. A code that names no
 /// kind is still refused.
 const fn decoded(kind: Kind) -> bool {
-    matches!(kind, Kind::Head | Kind::Gap | Kind::Run | Kind::Mark)
+    matches!(
+        kind,
+        Kind::Head | Kind::Gap | Kind::Run | Kind::Mark | Kind::Rows
+    )
 }
 
 /// The body of `header` from its unpacked bytes, with no CRC and no zstd: every rule of the body
 /// of its kind, and of the body against the header.
-pub fn decode_body(header: &Header, unpacked: &[u8]) -> Result<Body, Refusal> {
+pub fn decode_body<'u>(header: &Header, unpacked: &'u [u8]) -> Result<Body<'u>, Refusal> {
     if header.unpacked_len as usize > MAX_UNPACKED {
         return Err(Refusal::UnpackedLength(header.unpacked_len));
     }
@@ -405,12 +426,17 @@ pub fn decode_body(header: &Header, unpacked: &[u8]) -> Result<Body, Refusal> {
         return Err(Refusal::Kind(kind.code()));
     }
     let mut streams = wire::split(unpacked, kind.streams())?;
-    let stream = streams.pop().ok_or(Refusal::Table)?;
     Ok(match kind {
-        Kind::Head => Body::Head(small::decode_head(stream)?),
-        Kind::Gap => Body::Gap(small::decode_gap(stream)?),
-        Kind::Run => Body::Run(small::decode_run(stream)?),
-        _ => Body::Mark(small::decode_mark(stream)?),
+        Kind::Rows => Body::Rows(rows::decode(header, streams)?),
+        _ => {
+            let stream = streams.pop().ok_or(Refusal::Table)?;
+            match kind {
+                Kind::Head => Body::Head(small::decode_head(stream)?),
+                Kind::Gap => Body::Gap(small::decode_gap(stream)?),
+                Kind::Run => Body::Run(small::decode_run(stream)?),
+                _ => Body::Mark(small::decode_mark(stream)?),
+            }
+        }
     })
 }
 
@@ -432,8 +458,9 @@ pub enum Unwritable {
 /// a frame that does not read, or that reads as another body: a body past a bound, rows with ids
 /// that do not rise by one, a list out of its order, or a value that its column cannot hold is
 /// refused here.
-pub fn write(number: u32, body: &Body) -> Result<Vec<u8>, Unwritable> {
+pub fn write(number: u32, body: &Body<'_>) -> Result<Vec<u8>, Unwritable> {
     let (streams, mut header) = match body {
+        Body::Rows(rows) => rows::encode(rows),
         Body::Head(head) => (vec![small::encode_head(head)], Header::empty(Kind::Head)),
         Body::Gap(gap) => (vec![small::encode_gap(gap)], Header::empty(Kind::Gap)),
         Body::Run(run) => (vec![small::encode_run(run)], Header::empty(Kind::Run)),
@@ -465,6 +492,11 @@ pub fn write(number: u32, body: &Body) -> Result<Vec<u8>, Unwritable> {
 }
 
 impl Header {
+    /// Whether a row of the client `address` can be in the frame. A false answer is certain.
+    pub fn client_holds(&self, address: std::net::IpAddr) -> bool {
+        rows::bloom_holds(&self.client_bloom, address)
+    }
+
     /// The header of a kind that holds no row: every field of the rows at zero.
     const fn empty(kind: Kind) -> Self {
         Self {
@@ -549,13 +581,13 @@ impl Budget {
 /// holds: it runs past the end of the file, it and every byte after it are zeros, or it is of its
 /// full length with a CRC that fails and only zeros after it. An append that the power cut in
 /// its middle leaves each of them.
-pub fn state(
+pub fn state<'u>(
     file: &[u8],
     at: usize,
     before: Before,
-    unpacked: &mut Vec<u8>,
+    unpacked: &'u mut Vec<u8>,
     budget: &mut Budget,
-) -> State {
+) -> State<'u> {
     let mut work = Budget::unlimited();
     let refusal = match read_within(file, at, before, unpacked, &mut work) {
         Ok(Read::Valid { header, body }) => return State::Valid { header, body },

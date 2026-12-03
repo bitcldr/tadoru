@@ -11,12 +11,25 @@ use super::wire::{Crc, In, Out};
 use super::*;
 use crate::OneIn;
 
+/// A text of exactly `bytes` bytes, with letters of two bytes among those of one, so a bound
+/// counts bytes and not letters.
+pub(super) fn text_of(rng: &mut StdRng, bytes: usize) -> String {
+    let mut text = String::with_capacity(bytes);
+    while text.len() < bytes {
+        match bytes - text.len() >= 2 && rng.random_bool(0.2) {
+            true => text.push('é'),
+            false => text.push(char::from(b'a' + rng.random_range(0..26))),
+        }
+    }
+    text
+}
+
 pub(super) fn pick<T: Copy>(rng: &mut StdRng, from: &[T]) -> T {
     from[rng.random_range(0..from.len())]
 }
 
 /// The body read back from `frame`, written from `body` as number `number`.
-pub(super) fn round_trip(number: u32, body: &Body) {
+pub(super) fn round_trip(number: u32, body: &Body<'_>) {
     let frame = write(number, body).unwrap();
     let mut unpacked = Vec::new();
     match read(&frame, 0, Before::default(), &mut unpacked).unwrap() {

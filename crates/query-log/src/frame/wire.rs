@@ -1,6 +1,8 @@
 //! The bytes under every body: the CRC, the varints, the texts and addresses of a stream, the table
 //! of streams, and the zstd of the body.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
 use zstd::zstd_safe::{self, DCtx, DParameter, FrameHeaderStatus, FrameType};
 
 use super::{Fault, MAX_UNPACKED, MAX_WINDOW, Refusal};
@@ -85,6 +87,36 @@ impl Out {
     pub(super) fn bytes(&mut self, value: &[u8]) {
         self.0.extend_from_slice(value);
     }
+
+    pub(super) fn text(&mut self, text: &str) {
+        self.varint(text.len() as u64);
+        self.bytes(text.as_bytes());
+    }
+
+    pub(super) fn some_text(&mut self, text: Option<&str>) {
+        match text {
+            None => self.varint(0),
+            Some(text) => {
+                self.varint(text.len() as u64 + 1);
+                self.bytes(text.as_bytes());
+            }
+        }
+    }
+
+    /// 0 for none, 4 and four bytes, or 6 and sixteen bytes.
+    pub(super) fn address(&mut self, address: Option<IpAddr>) {
+        match address {
+            None => self.byte(0),
+            Some(IpAddr::V4(v4)) => {
+                self.byte(4);
+                self.bytes(&v4.octets());
+            }
+            Some(IpAddr::V6(v6)) => {
+                self.byte(6);
+                self.bytes(&v6.octets());
+            }
+        }
+    }
 }
 
 /// The reader of one stream. Every fault names the stream, so a refusal says where it is.
@@ -103,6 +135,12 @@ impl<'u> In<'u> {
             stream: self.stream,
             fault,
         }
+    }
+
+    /// The bytes not read yet. A count of values is held to it before anything is allocated,
+    /// because each value takes one byte at least.
+    pub(super) const fn left(&self) -> usize {
+        self.bytes.len()
     }
 
     pub(super) fn varint(&mut self) -> Result<u64, Refusal> {
@@ -141,6 +179,15 @@ impl<'u> In<'u> {
         }
     }
 
+    /// A count of values that each take a byte at least, held to the bytes left and to `most`.
+    pub(super) fn count(&mut self, most: usize) -> Result<usize, Refusal> {
+        let count = self.bounded(most as u64)? as usize;
+        match count <= self.left() {
+            true => Ok(count),
+            false => Err(self.fault(Fault::Short)),
+        }
+    }
+
     /// 0 for none, else the value and 1, with the value at most `most`.
     pub(super) fn some(&mut self, most: u64) -> Result<Option<u64>, Refusal> {
         match self.varint()? {
@@ -168,6 +215,36 @@ impl<'u> In<'u> {
         let mut array = [0; N];
         array.copy_from_slice(self.take(N)?);
         Ok(array)
+    }
+
+    fn utf8(&self, bytes: &'u [u8]) -> Result<&'u str, Refusal> {
+        std::str::from_utf8(bytes).map_err(|_| self.fault(Fault::Text))
+    }
+
+    /// A text of at most `most` bytes, borrowed from the body.
+    pub(super) fn text(&mut self, most: usize) -> Result<&'u str, Refusal> {
+        let length = self.bounded(most as u64)? as usize;
+        let bytes = self.take(length)?;
+        self.utf8(bytes)
+    }
+
+    pub(super) fn some_text(&mut self, most: usize) -> Result<Option<&'u str>, Refusal> {
+        match self.some(most as u64)? {
+            None => Ok(None),
+            Some(length) => {
+                let bytes = self.take(length as usize)?;
+                self.utf8(bytes).map(Some)
+            }
+        }
+    }
+
+    pub(super) fn address(&mut self) -> Result<Option<IpAddr>, Refusal> {
+        match self.byte()? {
+            0 => Ok(None),
+            4 => Ok(Some(IpAddr::V4(Ipv4Addr::from(self.array::<4>()?)))),
+            6 => Ok(Some(IpAddr::V6(Ipv6Addr::from(self.array::<16>()?)))),
+            _ => Err(self.fault(Fault::Code)),
+        }
     }
 
     /// The end of the stream: a byte left over is a fault.

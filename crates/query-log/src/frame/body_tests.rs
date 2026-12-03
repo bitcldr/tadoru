@@ -5,7 +5,17 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use super::wire::Out;
 use super::*;
+
+/// The frame of `header` and `streams` packed, with its lengths and its CRC.
+pub(super) fn frame_of(mut header: Header, streams: &[Out]) -> Vec<u8> {
+    let unpacked = wire::join(streams);
+    let packed = wire::pack(&unpacked).unwrap();
+    header.unpacked_len = unpacked.len() as u32;
+    header.body_len = packed.len() as u32;
+    header.frame(&packed)
+}
 
 /// The frame of `header` with `packed` as its body as it is.
 fn frame_packed(mut header: Header, packed: &[u8], unpacked_len: usize) -> Vec<u8> {
@@ -30,6 +40,10 @@ pub(super) fn refusal(frame: &[u8], before: Before) -> Result<Kind, Refusal> {
 
 pub(super) fn of(frame: &[u8]) -> Result<Kind, Refusal> {
     refusal(frame, Before::default())
+}
+
+pub(super) fn stream(stream: u16, fault: Fault) -> Result<Kind, Refusal> {
+    Err(Refusal::Stream { stream, fault })
 }
 
 fn gap_frame() -> Vec<u8> {

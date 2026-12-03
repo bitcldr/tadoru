@@ -3,15 +3,21 @@
 //! - `log_frame_read`: a file of frames. One file of each kind, a segment of the kinds of the
 //!   log, the same segment with a torn tail, frames before and after zeros, a frame of a later
 //!   version.
+//! - `frame_body`: a header of version 1 and then an unpacked body, of each kind.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use rand::SeedableRng;
+use rand::rngs::StdRng;
 
 use super::*;
 use crate::OneIn;
 
 /// Each seed: its target, its file name and its bytes.
 pub(super) fn all() -> Vec<(&'static str, String, Vec<u8>)> {
-    let bodies = small_bodies();
+    let mut rng = StdRng::seed_from_u64(0x7365_6564);
+    let mut bodies = small_bodies();
+    bodies.extend(super::rows_tests::seed_bodies(&mut rng));
     let mut seeds = Vec::new();
     let mut segment = Vec::new();
     for (number, (label, body)) in bodies.iter().enumerate() {
@@ -20,6 +26,7 @@ pub(super) fn all() -> Vec<(&'static str, String, Vec<u8>)> {
             segment.extend_from_slice(&frame);
         }
         seeds.push(("log_frame_read", (*label).to_owned(), frame.clone()));
+        seeds.push(("frame_body", (*label).to_owned(), plain(&frame)));
     }
     let torn = segment[..segment.len() - 9].to_vec();
     seeds.push(("log_frame_read", "torn-tail".to_owned(), torn));
@@ -36,7 +43,7 @@ pub(super) fn all() -> Vec<(&'static str, String, Vec<u8>)> {
 }
 
 /// The head, a gap, a run and a mark.
-fn small_bodies() -> Vec<(&'static str, Body)> {
+fn small_bodies() -> Vec<(&'static str, Body<'static>)> {
     vec![
         (
             "head",
@@ -64,6 +71,22 @@ fn small_bodies() -> Vec<(&'static str, Body)> {
         ),
         ("mark", Body::Mark(Mark::Day(1_764_633_600_000))),
     ]
+}
+
+/// The header of `frame` and its body unpacked: the input of `frame_body` and of the parts of
+/// `trailer_read`.
+pub(super) fn plain(frame: &[u8]) -> Vec<u8> {
+    let header = Header::parse(frame).unwrap();
+    let mut unpacked = Vec::new();
+    wire::unpack(
+        &frame[HEADER_BYTES..],
+        header.unpacked_len as usize,
+        &mut unpacked,
+    )
+    .unwrap();
+    let mut plain = frame[..HEADER_BYTES].to_vec();
+    plain.extend_from_slice(&unpacked);
+    plain
 }
 
 /// What a seed of `target` reads as, in words: the state of each frame of a scan, the body of a
@@ -104,6 +127,10 @@ pub(super) fn meaning(target: &str, bytes: &[u8]) -> String {
             }
             words.join("\n")
         }
+        "frame_body" => match Header::parse(bytes) {
+            Ok(header) => format!("{:?}", decode_body(&header, &bytes[HEADER_BYTES..])),
+            Err(refusal) => format!("{refusal:?}"),
+        },
         _ => panic!("no seeds of {target}"),
     }
 }

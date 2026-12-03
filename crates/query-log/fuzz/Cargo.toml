@@ -30,3 +30,10 @@ path = "fuzz_targets/log_frame_read.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "frame_body"
+path = "fuzz_targets/frame_body.rs"
+test = false
+doc = false
+bench = false

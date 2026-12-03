@@ -24,13 +24,16 @@
 
 use libfuzzer_sys::{fuzz_mutator, fuzz_target, fuzzer_mutate};
 use query_log::frame::{
-    self, After, Before, Budget, CRC_AT, Envelope, Kind, Read, Refusal, State, Unwritable,
+    self, After, Before, Body, Budget, CRC_AT, Envelope, Kind, Read, Refusal, State, Unwritable,
 };
 
 /// Whether this build decodes the body of `kind`: a frame of a kind that it does not decode yet is
 /// unsupported, as a frame of a later version is.
 const fn decoded(kind: Kind) -> bool {
-    matches!(kind, Kind::Head | Kind::Gap | Kind::Run | Kind::Mark)
+    matches!(
+        kind,
+        Kind::Head | Kind::Gap | Kind::Run | Kind::Mark | Kind::Rows
+    )
 }
 
 /// Whether any place of `file` from `from` up to `to` holds a frame that reads alone.
@@ -64,6 +67,9 @@ fuzz_target!(|data: &[u8]| {
                     Err(error) => panic!("a valid body does not write again: {error}"),
                 }
                 before.number = Some(header.number);
+                if let Body::Rows(_) = body {
+                    before.last_id = Some(header.last_id);
+                }
                 at += header.frame_len();
             }
             State::Unsupported(envelope) => {
