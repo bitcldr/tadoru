@@ -2571,8 +2571,8 @@ fn the_image_builds_the_console_and_embeds_it() {
         .expect("a tag");
     assert_eq!(
         major,
-        tool("node"),
-        "the Node of the image is not that of mise.toml"
+        tool("node").split('.').next().expect("a version"),
+        "the Node of the image is not the major of mise.toml"
     );
     assert!(from.ends_with(" AS console"), "{from}");
 
@@ -5279,4 +5279,117 @@ mod install_script {
         assert_eq!(lines[uses[0]].trim(), "remove_step");
         assert_eq!(lines[stop + 1].trim(), "exit \"$first_failure\"");
     }
+}
+
+/// Every `mise install` of the release workflow runs locked, so mise refuses a download that
+/// `mise.lock` lacks or that differs from it. A second install with no lock would take the tools
+/// that the first one left out from the network unchecked.
+#[test]
+fn each_mise_install_of_the_release_runs_locked() {
+    let workflow = release_workflow();
+    let mut installs = 0;
+    for line in live(&workflow) {
+        if !line.contains("mise install") {
+            continue;
+        }
+        installs += 1;
+        let words: Vec<&str> = line.split_whitespace().collect();
+        for setting in ["MISE_LOCKFILE=true", "MISE_LOCKED=true"] {
+            assert!(
+                words
+                    .iter()
+                    .take_while(|word| **word != "mise")
+                    .any(|word| *word == setting),
+                "a `mise install` of release.yml runs without {setting}: {line}"
+            );
+        }
+    }
+    assert_eq!(installs, 2, "release.yml runs mise install twice");
+}
+
+/// The console job of `ci.yml` installs Node and pnpm locked too: its runner is linux-x64, which
+/// `mise.lock` covers.
+#[test]
+fn the_console_install_of_ci_runs_locked() {
+    let ci = workflow("ci.yml");
+    let installs: Vec<&str> = live(&ci)
+        .into_iter()
+        .filter(|line| line.contains("mise install"))
+        .collect();
+    assert_eq!(
+        installs.len(),
+        1,
+        "ci.yml runs mise install once: {installs:?}"
+    );
+    for setting in ["MISE_LOCKFILE=true", "MISE_LOCKED=true"] {
+        assert!(
+            installs[0].split_whitespace().any(|word| word == setting),
+            "the `mise install` of ci.yml runs without {setting}: {}",
+            installs[0]
+        );
+    }
+}
+
+/// The platforms that the release builds on, as `mise.lock` names them.
+const LOCKED_PLATFORMS: [&str; 2] = ["linux-x64", "macos-arm64"];
+
+/// Each tool of `mise.toml` has an exact version and a checksum in `mise.lock` for each platform.
+/// A pin by major, as Node had, has no entry in the lock, so its install never runs locked.
+#[test]
+fn each_tool_of_mise_toml_is_exact_and_locked_for_each_platform() {
+    let manifest = std::fs::read_to_string(root().join("mise.toml")).expect("mise.toml");
+    let lock = std::fs::read_to_string(root().join("mise.lock")).expect("mise.lock");
+    let blocks: Vec<&str> = lock.split("\n\n").collect();
+    let mut tools = 0;
+    let mut in_tools = false;
+    for line in live(&manifest) {
+        if line.starts_with('[') {
+            in_tools = line == "[tools]";
+            continue;
+        }
+        if !in_tools {
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .expect("a tool is `name = \"version\"`");
+        let (key, version) = (key.trim(), value.trim().trim_matches('"'));
+        tools += 1;
+        let numbers: Vec<&str> = version.split('.').collect();
+        assert!(
+            numbers.len() == 3
+                && numbers
+                    .iter()
+                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())),
+            "{key} is pinned to {version:?}, not to an exact version"
+        );
+        let header = format!("[[tools.{key}]]");
+        assert!(
+            blocks.iter().any(|block| {
+                block.lines().next() == Some(header.as_str())
+                    && block
+                        .lines()
+                        .any(|line| line == format!("version = \"{version}\""))
+            }),
+            "mise.lock has no entry of {key} {version}"
+        );
+        for platform in LOCKED_PLATFORMS {
+            let header = format!("[tools.{key}.\"platforms.{platform}\"]");
+            let block = blocks
+                .iter()
+                .find(|block| block.lines().next() == Some(header.as_str()))
+                .unwrap_or_else(|| panic!("mise.lock has no {platform} entry of {key}"));
+            assert!(
+                block.lines().any(|line| {
+                    line.strip_prefix("checksum = \"sha256:")
+                        .and_then(|rest| rest.strip_suffix('"'))
+                        .is_some_and(|sum| {
+                            sum.len() == 64 && sum.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        })
+                }),
+                "the {platform} entry of {key} has no sha256 checksum"
+            );
+        }
+    }
+    assert_eq!(tools, 5, "mise.toml names five tools");
 }

@@ -89,8 +89,8 @@ impl Mise {
     }
 
     /// The variables of the console build: the allowlist and the configuration of the checkout
-    /// alone. Not `MISE_LOCKED`: mise.lock cannot lock Node, which has only its major in
-    /// mise.toml, so locked mise would take node and pnpm from PATH instead.
+    /// alone. Not `MISE_LOCKED`: mise.lock holds linux-x64 and macos-arm64 only, so a local build
+    /// on another platform has no entry, and a locked install would fail there.
     pub fn console_vars(&self) -> Vec<(&'static str, OsString)> {
         let mut vars = passed(&CONSOLE_VARIABLES);
         vars.extend(self.vars());

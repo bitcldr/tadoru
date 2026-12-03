@@ -349,7 +349,7 @@ jobs:
           export MISE_CEILING_PATHS="$ceiling"
           export RUSTUP_TOOLCHAIN="$CHANNEL"
           MISE_LOCKFILE=true MISE_LOCKED=true mise install zig aqua:rust-cross/cargo-zigbuild
-          mise install
+          MISE_LOCKFILE=true MISE_LOCKED=true mise install
 
       # Steps 1 to 4: the console once, both binaries, readelf of each, the archives, the install
       # script of the commit, SHA256SUMS of the archives and the script, and the copy of the plan.

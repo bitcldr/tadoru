@@ -204,9 +204,9 @@ jobs:
 
   # The checks of the console in console/, as manual/console/building.md lists them. mise itself is
   # the release binary of its pinned version, checked against its published sha256, the same one as
-  # in the build of a release. It installs the Node and the pnpm of mise.toml. pnpm has an exact
-  # version there, but Node has only its major, so two runs can take different releases of Node 26,
-  # and no checksum holds either one. mise reads the configuration of the checkout alone, as the build of a release does:
+  # in the build of a release. It installs the Node and the pnpm of mise.toml, each by an exact
+  # version, and the install runs locked: mise.lock holds the checksum of each download for this
+  # runner, and mise refuses a download that differs. mise reads the configuration of the checkout alone, as the build of a release does:
   # it reads no file of mise above the checkout, and no global one. Each check runs even where the
   # one before it failed, so one failure hides no other.
   console:
@@ -250,7 +250,7 @@ jobs:
       - name: Install Node and pnpm
         run: |
           set -euo pipefail
-          mise install node pnpm
+          MISE_LOCKFILE=true MISE_LOCKED=true mise install node pnpm
           mise exec -- node --version
           mise exec -- pnpm --version
 
