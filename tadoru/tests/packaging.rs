@@ -966,6 +966,140 @@ fn every_job_runs_on_a_hosted_runner_by_version() {
     );
 }
 
+/// `unit` installs, starts and removes through the install script of the checkout, with the
+/// payload as its release. The install and the start name the payload with `--from` and the
+/// version of the plan, the start adds `--start` and checks the line of the served binary, and
+/// `--uninstall` runs last, before the journal. The removal step asserts that the binary and the
+/// unit are gone, and that the roots, what the server wrote in them, and the account stay. It
+/// removes nothing itself: the hosted runner is gone after the job. Break: start the service with
+/// `systemctl start` again, or drop the check of the account after the removal.
+#[test]
+fn unit_installs_starts_and_removes_through_the_install_script() {
+    let (_, unit) = test_jobs()
+        .into_iter()
+        .find(|(name, _)| name == "unit")
+        .expect("release.yml has a job unit");
+    let steps = steps(&unit);
+    let named = |name: &str| {
+        steps
+            .iter()
+            .position(|step| step.starts_with(&format!("name: {name}\n")))
+            .unwrap_or_else(|| panic!("unit has no step {name}"))
+    };
+    let lines_of = |at: usize| -> Vec<&str> { steps[at].lines().map(str::trim).collect() };
+    let script = "TMPDIR=\"$RUNNER_TEMP\" sh packaging/tadoru-install.sh";
+    let from = "--from \"$RUNNER_TEMP/release-payload\" --version \"$VERSION\"";
+    let install = named("Install it");
+    let start = named("Start the service");
+    let remove = named("The script removes the service and keeps the roots");
+    let journal = named("Show the journal");
+    assert!(
+        install < start && start < remove,
+        "unit installs, starts and removes in this order"
+    );
+    assert_eq!(
+        (remove + 1, journal),
+        (journal, steps.len() - 1),
+        "the removal is the last step before the journal"
+    );
+    // The first line of any step that runs an installer is the install of "Install it", and it is
+    // the script with `--from`. A comparison with `cmp` runs nothing. "Running it twice is safe"
+    // comes after, so no `install.sh` runs before the script.
+    let first = steps
+        .iter()
+        .enumerate()
+        .flat_map(|(at, step)| step.lines().map(str::trim).map(move |line| (at, line)))
+        .find(|(_, line)| line.contains("install.sh") && !line.starts_with("cmp "))
+        .expect("unit runs an installer");
+    assert_eq!(
+        first.0, install,
+        "an installer runs before the install step: {first:?}"
+    );
+    assert!(
+        first.1.starts_with(&format!("{script} {from}")),
+        "the first installer is not the script with --from: {}",
+        first.1
+    );
+    assert!(
+        install < named("Running it twice is safe"),
+        "the second run of install.sh comes before the install step"
+    );
+    assert!(
+        lines_of(install).contains(&format!("{script} {from}").as_str()),
+        "the install step: {:?}",
+        lines_of(install)
+    );
+    let start_lines = lines_of(start);
+    assert!(
+        start_lines.contains(&format!("{script} {from} --start \\").as_str())
+            && start_lines.contains(&"| tee \"$RUNNER_TEMP/start.out\""),
+        "the start step: {start_lines:?}"
+    );
+    assert!(
+        start_lines.contains(
+            &"served=\"tadoru-install: served: the process [0-9]* runs /usr/bin/tadoru, tadoru $VERSION\""
+        ) && start_lines.contains(&"grep -qx \"$served\" \"$RUNNER_TEMP/start.out\" || {"),
+        "the start step does not read the line of the served binary: {start_lines:?}"
+    );
+    assert!(
+        !steps[start].contains("systemctl start") && !steps[start].contains("tadoru health"),
+        "the start step starts or waits without the script"
+    );
+    let remove_lines = lines_of(remove);
+    assert!(
+        remove_lines.contains(
+            &format!("{script} --uninstall | tee \"$RUNNER_TEMP/uninstall.out\"").as_str()
+        ),
+        "the removal step: {remove_lines:?}"
+    );
+    for line in [
+        "for line in '  sudo rm -rf /etc/tadoru /var/lib/tadoru' '  sudo userdel tadoru'; do",
+        "grep -qxF -- \"$line\" \"$RUNNER_TEMP/uninstall.out\" || {",
+        "for path in /usr/bin/tadoru /etc/systemd/system/tadoru.service; do",
+        "if [ -e \"$path\" ] || [ -L \"$path\" ]; then",
+        "[ \"$state\" = \"inactive\" ] || {",
+        "for file in /etc/tadoru/node.toml /var/lib/tadoru/control.sqlite; do",
+        "sudo test -f \"$file\" || {",
+        "getent passwd tadoru >/dev/null || {",
+        "getent group tadoru >/dev/null || {",
+    ] {
+        assert!(
+            remove_lines.contains(&line),
+            "the removal step lacks `{line}`"
+        );
+    }
+    for word in [
+        "rm ",
+        "userdel",
+        "groupdel",
+        "systemctl stop",
+        "systemctl disable",
+    ] {
+        assert!(
+            !remove_lines
+                .iter()
+                .any(|line| line.starts_with(word) || line.starts_with(&format!("sudo {word}"))),
+            "the removal step runs {word} itself"
+        );
+    }
+    assert!(
+        unit.contains("VERSION: ${{ needs.plan.outputs.version }}"),
+        "unit does not take the version of the plan, which the script runs with"
+    );
+    // Three runs of the script, all of the checkout. Until the payload carries the script, no
+    // step runs a copy of it.
+    let runs: Vec<&str> = steps
+        .iter()
+        .flat_map(|step| step.lines().map(str::trim))
+        .filter(|line| line.contains("tadoru-install.sh"))
+        .collect();
+    assert_eq!(runs.len(), 3, "unit runs the script three times: {runs:?}");
+    assert!(
+        runs.iter().all(|line| line.starts_with(script)),
+        "a run of another script: {runs:?}"
+    );
+}
+
 /// `root-tests` of scheduled.yml builds the binary from source, then installs it. Its runner is a
 /// machine of this job alone, so the service test makes the marker of a disposable host right
 /// before it runs, and runs as root. The two tmpfs tests mount their tmpfs of 96 MB, give it to the
@@ -4639,5 +4773,216 @@ mod install_script {
             "the second call comes after the install step"
         );
         assert_eq!(lines[uses[1]].trim(), "start_step restart");
+    }
+
+    /// Check 6 looks up the tools that root alone runs with the directories of the programs of
+    /// root added, in a subshell, so the path of the script never changes: no line sets `PATH`
+    /// outside that subshell, and no line puts `PATH=` in front of a command. Break: set `PATH`
+    /// for the rest of the run, or look up `useradd` on the path of the user alone.
+    #[test]
+    fn check_6_looks_up_the_tools_of_root_in_a_subshell() {
+        let text = script();
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        let sets: Vec<(usize, &str)> = lines
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, line)| !line.starts_with('#') && line.contains("PATH="))
+            .filter(|(_, line)| !line.contains("CDPATH=''"))
+            .collect();
+        assert_eq!(
+            sets.iter().map(|(_, line)| *line).collect::<Vec<_>>(),
+            ["PATH=\"$PATH:$root_path\""],
+            "the one change of PATH"
+        );
+        let at = sets[0].0;
+        assert_eq!(lines[at - 1], "(", "the change of PATH opens a subshell");
+        assert_eq!(lines[at + 1], "command -v \"$tool\"");
+        assert!(
+            lines[at + 2].starts_with(") >/dev/null 2>&1 || missing="),
+            "the subshell ends after the lookup"
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.starts_with("root_path="))
+                .collect::<Vec<_>>(),
+            [&"root_path=\"/usr/local/sbin:/usr/sbin:/sbin\""],
+            "the directories of root"
+        );
+        for call in [
+            "need_tools soft_fail \"of the install and the start\" systemctl journalctl sleep --root install useradd",
+            "need_tools soft_fail \"of the install\" systemctl --root install useradd",
+        ] {
+            assert!(lines.contains(&call), "check 6 lacks `{call}`");
+        }
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.starts_with("need_tools ") && line.contains("--root"))
+                .count(),
+            2,
+            "only install and useradd are tools of root"
+        );
+    }
+
+    /// The removal runs as root through one helper of `remove_step`, `remove_as_root`, which holds
+    /// the `sudo` of the step. Its commands are this list: the service, the binary and the unit,
+    /// each a constant that the head of the body sets once. No line of the step names a root or
+    /// the account. Outside the step, the commands that remove the roots and the account are
+    /// printed and never run. The body calls the step once, in the branch of `--uninstall`, after
+    /// the read of the existing install and the stop of `--check-only`, and before the temporary
+    /// directory. Break: add `rm -rf "$state_root"` to the step, run `userdel tadoru` after it, or
+    /// call it before the stop of `--check-only`.
+    #[test]
+    fn the_removal_names_no_root_and_no_account() {
+        let text = script();
+        let lines: Vec<&str> = text.lines().collect();
+        let functions = functions(&lines);
+        let (_, range) = functions
+            .iter()
+            .find(|(name, _)| name == "remove_step")
+            .expect("the function remove_step");
+        let inside: Vec<&str> = lines[range.clone()]
+            .iter()
+            .map(|line| line.trim())
+            .filter(|line| !line.starts_with('#'))
+            .collect();
+        for line in &inside {
+            for word in [
+                "config_root",
+                "state_root",
+                "/etc/tadoru",
+                "/var/lib/tadoru",
+                "/run/tadoru",
+                "userdel",
+                "groupdel",
+                "deluser",
+                "delgroup",
+                "rm -r",
+                "-rf",
+                "-R",
+                "eval",
+            ] {
+                assert!(!line.contains(word), "remove_step names {word}: {line}");
+            }
+        }
+        let sudo: Vec<&&str> = inside
+            .iter()
+            .filter(|line| has_word(line, "sudo"))
+            .collect();
+        assert_eq!(
+            sudo,
+            [&"remove_sudo=\"sudo \"", &"sudo \"$@\""],
+            "the sudo of the removal"
+        );
+        let helper: Vec<&&str> = inside
+            .iter()
+            .filter(|line| has_word(line, "remove_as_root") && **line != "remove_as_root() {")
+            .collect();
+        assert_eq!(
+            helper,
+            [
+                &"remove_as_root \"$@\" </dev/null || remove_code=$?",
+                &"remove_as_root timeout 300 systemctl reset-failed \"$unit_name\" </dev/null 2>/dev/null || reset_code=$?"
+            ],
+            "the two calls of the helper"
+        );
+        let runs: Vec<&str> = inside
+            .iter()
+            .copied()
+            .filter(|line| has_word(line, "remove_run") && *line != "remove_run() {")
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                "remove_run timeout 300 systemctl disable --now \"$unit_name\"",
+                "remove_run rm -f -- \"$binary_dir/tadoru\"",
+                "remove_run rm -f -- \"$unit_file\"",
+                "remove_run timeout 300 systemctl daemon-reload",
+            ],
+            "the commands of the removal"
+        );
+        // Each name in those commands is a constant: one line sets it, and no line reads into it.
+        for (name, value) in [
+            ("binary_dir", "/usr/bin"),
+            ("unit_file", "/etc/systemd/system/tadoru.service"),
+            ("unit_name", "tadoru"),
+        ] {
+            let sets: Vec<&str> = lines
+                .iter()
+                .map(|line| line.trim())
+                .filter(|line| {
+                    line.contains(&format!("{name}="))
+                        || (line.starts_with("read ") && has_word(line, name))
+                        || line.starts_with(&format!("for {name} "))
+                })
+                .collect();
+            assert_eq!(sets, [format!("{name}=\"{value}\"")], "the constant {name}");
+        }
+        // Outside the step, a removal of a root or of the account is a printed text alone. The
+        // one other `rm -rf` is the trap that deletes the temporary directory.
+        let trap = "trap 'if [ -n \"$work\" ]; then rm -rf -- \"$work\"; fi' EXIT";
+        let mut printed = 0;
+        for (at, line) in lines.iter().enumerate() {
+            let code = line.trim();
+            if code.starts_with('#') || range.contains(&at) {
+                continue;
+            }
+            let removes = ["userdel", "groupdel", "deluser", "delgroup"]
+                .iter()
+                .any(|word| has_word(code, word))
+                || code.contains("rm -r");
+            if removes {
+                assert!(
+                    code.starts_with("say_command \"") || code == trap,
+                    "line {}: {code}",
+                    at + 1
+                );
+                printed += usize::from(code != trap);
+            }
+        }
+        assert_eq!(
+            printed, 2,
+            "the two printed commands of the roots and the account"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.trim() == "say_command \"rm -rf $config_root $state_root\"")
+                && lines
+                    .iter()
+                    .any(|line| line.trim() == "say_command \"userdel tadoru\""),
+            "the printed commands"
+        );
+        // One call of the step, after the read of the install and the stop of --check-only, and
+        // before the temporary directory.
+        let uses: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(at, line)| has_word(line, "remove_step") && !range.contains(at))
+            .filter(|(_, line)| !line.trim().starts_with('#'))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(uses.len(), 1, "one call of remove_step: {uses:?}");
+        let at = |text: &str| {
+            lines
+                .iter()
+                .position(|line| line.trim() == text)
+                .unwrap_or_else(|| panic!("no line {text}"))
+        };
+        let read = at("if statp \"$binary_dir/tadoru\"; then");
+        let stop =
+            at("[ \"$first_failure\" != 0 ] || say \"every check passed. Nothing was removed.\"");
+        let temporary = lines
+            .iter()
+            .position(|line| line.trim().starts_with("work=$(mktemp -d "))
+            .expect("the temporary directory");
+        assert!(
+            read < stop && stop < uses[0] && uses[0] < temporary,
+            "the removal comes after the read of the install and the stop of --check-only, and before the temporary directory"
+        );
+        assert_eq!(lines[uses[0]].trim(), "remove_step");
+        assert_eq!(lines[stop + 1].trim(), "exit \"$first_failure\"");
     }
 }

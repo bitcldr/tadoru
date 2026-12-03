@@ -180,19 +180,13 @@ const COMMANDS: &[&str] = &[
     "journalctl",
     "sleep",
     "true",
+    "userdel",
+    "groupdel",
 ];
 
-/// The commands whose shim runs the real tool, after it logs the call.
-const PASSED_ON: &[&str] = &[
-    "tar",
-    "gzip",
-    "sha256sum",
-    "mktemp",
-    "rm",
-    "sh",
-    "cat",
-    "dirname",
-];
+/// The commands whose shim runs the real tool, after it logs the call. The shim of `rm` runs the
+/// real one only inside the scratch tree.
+const PASSED_ON: &[&str] = &["tar", "gzip", "sha256sum", "mktemp", "sh", "cat", "dirname"];
 
 /// The commands that change a machine, fetch from one, or read what is installed. A refusal of a
 /// check of the machine comes before every one of them.
@@ -213,6 +207,8 @@ const ACTING: &[&str] = &[
     "timeout",
     "journalctl",
     "sleep",
+    "userdel",
+    "groupdel",
 ];
 
 /// The commands of the install, which only the install step calls, and the installer of the
@@ -232,6 +228,9 @@ const INSTALLING: &[&str] = &[
 
 /// The two reads of the state of the service, which the check of an existing install makes.
 const SERVICE_READS: &[&str] = &["systemctl is-active tadoru", "systemctl is-enabled tadoru"];
+
+/// The line of the script that names the directories of the programs of root.
+const ROOT_PATH: &str = "root_path=\"/usr/local/sbin:/usr/sbin:/sbin\"";
 
 /// The address of the releases, which the script holds as a constant.
 const RELEASES: &str = "https://github.com/bitcldr/tadoru/releases";
@@ -513,6 +512,14 @@ struct Machine {
     timeout_secs: Option<&'static str>,
     /// What the standard input of the script holds, or None for no input.
     stdin: Option<&'static str>,
+    /// A path of the system whose removal by `rm` fails, as for a file system mounted read-only.
+    /// The rig keeps it in a file, which a test can empty between two runs.
+    rm_fails: Option<&'static str>,
+    /// `rm` exits 0 and leaves each path of the system where it is.
+    rm_keeps: bool,
+    /// Commands whose shim is in the directory of the programs of root alone, which is not on
+    /// the path of the user, as `useradd` is in `/usr/sbin` on Debian 12.
+    in_sbin: Vec<&'static str>,
 }
 
 /// A scratch tree with the shims, the script and the fixture release of one machine, which can run
@@ -562,6 +569,9 @@ impl Machine {
             sudo_kept_until: None,
             timeout_secs: None,
             stdin: None,
+            rm_fails: None,
+            rm_keeps: false,
+            in_sbin: Vec::new(),
         }
     }
 
@@ -647,7 +657,8 @@ impl Machine {
         let tmp = root.join("tmp");
         let release = root.join("release");
         let stage = root.join("stage");
-        for made in [&bin, &work, &tmp, &release, &stage] {
+        let sbin = root.join("sbin");
+        for made in [&bin, &work, &tmp, &release, &stage, &sbin] {
             std::fs::create_dir(made).expect("a directory of the scratch tree");
         }
         let log = root.join("calls.log");
@@ -655,6 +666,11 @@ impl Machine {
         // The clock of the wait, and the state of the service, which the shims change.
         std::fs::write(root.join("pauses"), "0\n").expect("the pauses");
         std::fs::write(root.join("shows"), "0\n").expect("the shows");
+        std::fs::write(
+            root.join("rm.fails"),
+            format!("{}\n", self.rm_fails.unwrap_or("")),
+        )
+        .expect("the path that rm cannot remove");
         std::fs::write(
             root.join("service.active"),
             format!("{}\n", self.installed.active),
@@ -742,17 +758,31 @@ impl Machine {
                 continue;
             }
             let body = self.shim(command, &root);
-            let file = bin.join(command);
+            let dir = if self.in_sbin.contains(command) {
+                &sbin
+            } else {
+                &bin
+            };
+            let file = dir.join(command);
             std::fs::write(&file, body).expect("a shim");
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
                 .expect("the mode of a shim");
         }
         drop(guard);
 
+        // The copy looks for the programs of root in the scratch tree, not in the directories
+        // of this machine, which can hold a real `useradd`.
         let script = work.join("tadoru-install.sh");
         let source = script_path();
-        std::fs::copy(&source, &script)
+        let text = std::fs::read_to_string(&source)
             .unwrap_or_else(|error| panic!("{}: {error}", source.display()));
+        let line = format!("\t{ROOT_PATH}\n");
+        assert_eq!(text.matches(&line).count(), 1, "the line {ROOT_PATH}");
+        std::fs::write(
+            &script,
+            text.replace(&line, &format!("\troot_path=\"{}\"\n", sbin.display())),
+        )
+        .expect("the copy of the script");
         let stdin = self.stdin.map(|text| {
             let file = root.join("stdin");
             std::fs::write(&file, text).expect("the input");
@@ -1026,7 +1056,8 @@ impl Machine {
                 };
                 format!(
                     "if [ \"$1\" = -n ]; then\n{kept}\tshift\nfi\n\
-                     SUDO_USER=tester TADORU_TEST_ROOT=1 exec \"$@\"\n"
+                     PATH=\"$PATH:{sbin}\" SUDO_USER=tester TADORU_TEST_ROOT=1 exec \"$@\"\n",
+                    sbin = root.join("sbin").display()
                 )
             }
             "env" => {
@@ -1103,6 +1134,17 @@ impl Machine {
                      \t\tcase $state in inactive | failed) echo {after} > '{active}' ;; esac\n\
                      \tfi ;;\n\
                      restart) {restart}echo {after} > '{active}' ;;\n\
+                     disable)\n\
+                     \t{disable}echo disabled > '{enabled}'\n\
+                     \tif [ \"$2\" = --now ]; then\n\
+                     \t\tread -r state < '{active}'\n\
+                     \t\t[ \"$state\" = failed ] || echo inactive > '{active}'\n\
+                     \tfi ;;\n\
+                     reset-failed)\n\
+                     \t{reset}read -r state < '{active}'\n\
+                     \tif [ \"$state\" = failed ]; then echo inactive > '{active}'; exit 0; fi\n\
+                     \techo 'Failed to reset failed state of unit tadoru.service: Unit tadoru.service not loaded.' >&2; exit 1 ;;\n\
+                     is-failed) read -r state < '{active}'; [ \"$state\" = failed ] ;;\n\
                      show)\n\
                      \tcase \"$*\" in\n\
                      \t'show -p MainPID --value tadoru') echo '{pid}' ;;\n\
@@ -1116,6 +1158,8 @@ impl Machine {
                      esac\n",
                     enable = fails("enable"),
                     restart = fails("restart"),
+                    disable = fails("disable"),
+                    reset = fails("reset-failed"),
                     reload = fails("daemon-reload"),
                     after = self.service.after_start,
                     pid = self.service.main_pid,
@@ -1197,6 +1241,39 @@ impl Machine {
             "sleep" => format!(
                 "read -r pauses < '{pauses}'\necho $((pauses + 1)) > '{pauses}'\n",
                 pauses = root.join("pauses").display()
+            ),
+            // The real `rm` runs only where every path is inside the scratch tree, as the
+            // temporary directory of the fetch is. A path of the system is never touched: the
+            // removal takes its line out of the table of `stat`, so a later read finds it gone.
+            "rm" => format!(
+                "system=0\n\
+                 for arg; do\n\
+                 \tcase $arg in\n\
+                 \t-*) ;;\n\
+                 \t'{root}'/*) ;;\n\
+                 \t*) system=1 ;;\n\
+                 \tesac\n\
+                 done\n\
+                 if [ \"$system\" = 0 ]; then exec '{real}' \"$@\"; fi\n\
+                 fails=''\n\
+                 read -r fails < '{fails}' || :\n\
+                 for arg; do\n\
+                 \tcase $arg in -*) continue ;; esac\n\
+                 \tif [ \"$arg\" = \"$fails\" ]; then echo \"rm: cannot remove '$arg': Read-only file system\" >&2; exit 1; fi\n\
+                 \t{keeps}\n\
+                 \t: > '{table}.new'\n\
+                 \twhile IFS= read -r line; do\n\
+                 \t\tcase $line in \"$arg|\"*) ;; *) printf '%s\\n' \"$line\" >> '{table}.new' ;; esac\n\
+                 \tdone < '{table}'\n\
+                 \t'{mv}' '{table}.new' '{table}'\n\
+                 done\n\
+                 exit 0\n",
+                root = root.display(),
+                real = real("rm"),
+                mv = real("mv"),
+                table = root.join("stat.table").display(),
+                fails = root.join("rm.fails").display(),
+                keeps = if self.rm_keeps { "continue" } else { ":" },
             ),
             tool if PASSED_ON.contains(&tool) => format!("exec '{}' \"$@\"\n", real(tool)),
             _ => String::new(),
@@ -1527,7 +1604,10 @@ fn service_writes(run: &Run) -> Vec<&str> {
         .filter(|call| {
             let mut words = call.split(' ');
             words.next() == Some("systemctl")
-                && !matches!(words.next(), Some("is-active" | "is-enabled" | "show"))
+                && !matches!(
+                    words.next(),
+                    Some("is-active" | "is-enabled" | "is-failed" | "show")
+                )
         })
         .collect()
 }
@@ -3047,18 +3127,6 @@ fn require_signature_fails_where_no_signature_can_be_checked() {
             "{shell}"
         );
         assert!(run.calls_of("tar").is_empty(), "{shell}");
-    });
-}
-
-#[test]
-fn uninstall_fetches_nothing() {
-    each_shell(&Machine::new(), &["--uninstall"], |shell, run| {
-        assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
-        assert!(
-            run.said("every check passed. This version of the script removes nothing yet."),
-            "{shell}"
-        );
-        assert_acted_not(shell, run);
     });
 }
 
@@ -6441,4 +6509,594 @@ fn the_patterns_of_the_wait_read_the_lines_of_the_real_server() {
             }
         }
     }
+}
+
+/// The commands of a whole removal, in their order, as root runs them.
+const REMOVAL: [&str; 5] = [
+    "timeout 300 systemctl disable --now tadoru",
+    "rm -f -- /usr/bin/tadoru",
+    "rm -f -- /etc/systemd/system/tadoru.service",
+    "timeout 300 systemctl daemon-reload",
+    "timeout 300 systemctl reset-failed tadoru",
+];
+
+/// The commands that the removal ran as root: each call of `sudo` without it, or for root the
+/// calls of `rm` and the calls of `timeout 300`, in their order.
+fn removal_calls(run: &Run, root: bool) -> Vec<&str> {
+    run.calls
+        .iter()
+        .map(String::as_str)
+        .filter_map(|call| {
+            if root {
+                (call.starts_with("rm ") || call.starts_with("timeout 300 ")).then_some(call)
+            } else {
+                call.strip_prefix("sudo ")
+            }
+        })
+        .collect()
+}
+
+/// The commands of the removal ran, as root, through `sudo` for another user and with none for
+/// root, and nothing else changed the machine: nothing fetched, unpacked or installed, no
+/// temporary directory, and no command that names a root or the account.
+fn assert_removed(shell: &str, run: &Run, root: bool, removal: &[&str]) {
+    assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+    assert_eq!(run.stderr, "", "{shell}");
+    assert_eq!(
+        removal_calls(run, root),
+        removal,
+        "{shell}: the commands of the removal"
+    );
+    if root {
+        assert!(run.calls_of("sudo").is_empty(), "{shell}: root ran sudo");
+    }
+    // Each command ran once, under its own name too, so the shim of each logged it.
+    let rm: Vec<&str> = removal
+        .iter()
+        .copied()
+        .filter(|call| call.starts_with("rm "))
+        .collect();
+    assert_eq!(run.calls_of("rm"), rm, "{shell}");
+    let writes: Vec<&str> = removal
+        .iter()
+        .filter_map(|call| call.strip_prefix("timeout 300 "))
+        .collect();
+    assert_eq!(service_writes(run), writes, "{shell}");
+    for command in [
+        "curl",
+        "tar",
+        "gzip",
+        "sha256sum",
+        "mktemp",
+        "install",
+        "install.sh",
+        "useradd",
+        "userdel",
+        "groupdel",
+        "journalctl",
+        "sleep",
+        "tadoru",
+    ] {
+        assert!(
+            run.calls_of(command).is_empty(),
+            "{shell}: the removal called {command}: {:?}",
+            run.calls
+        );
+    }
+    for call in &run.calls {
+        for root_or_account in [
+            "/etc/tadoru",
+            "/var/lib/tadoru",
+            "/run/tadoru",
+            "userdel",
+            "groupdel",
+        ] {
+            assert!(
+                !call.contains(root_or_account),
+                "{shell}: a call names {root_or_account}: {call}"
+            );
+        }
+    }
+    assert!(run.leftover.is_empty(), "{shell}: {:?}", run.leftover);
+    assert!(
+        !run.stdout.contains("disk: "),
+        "{shell}: the removal measured the disk"
+    );
+    let sudo = if root { "" } else { "sudo " };
+    assert!(
+        run.stdout.ends_with(&format!(
+            "tadoru-install: the configuration in /etc/tadoru, the state in /var/lib/tadoru and the account tadoru stay. These commands remove them, and nothing brings them back:\n  \
+             {sudo}rm -rf /etc/tadoru /var/lib/tadoru\n  {sudo}userdel tadoru\n"
+        )),
+        "{shell}: {:?}",
+        run.stdout
+    );
+}
+
+/// The removal stopped with exit 5: the last two lines of standard error are the two lines of the
+/// script, the first with `what`, and the lines above them are the errors of the command that
+/// failed, which the script lets through.
+fn removal_failed(shell: &str, run: &Run, what: &str) {
+    assert_eq!(run.code, 5, "{shell}: {what}: {:?}", run.stderr);
+    let lines = run.errors();
+    let ours: Vec<&&str> = lines
+        .iter()
+        .filter(|line| line.starts_with("tadoru-install: "))
+        .collect();
+    assert_eq!(ours.len(), 2, "{shell}: {what}: {lines:?}");
+    assert!(
+        lines.len() >= 2
+            && lines[lines.len() - 2..]
+                .iter()
+                .all(|line| line.starts_with("tadoru-install: ")),
+        "{shell}: {what}: the two lines come last: {lines:?}"
+    );
+    assert!(
+        ours[0].contains(what),
+        "{shell}: {what} is not in {:?}",
+        ours[0]
+    );
+}
+
+/// A machine with `tadoru 0.2.0` and its unit, enabled and running.
+fn running_install() -> Machine {
+    Machine::new().installed("0.2.0").having(|installed| {
+        installed.active = "active";
+        installed.enabled = "enabled";
+    })
+}
+
+/// `--uninstall` stops and disables the service, removes the binary and the unit, and reloads
+/// systemd, as root, in that order. It reads what is installed with the checks of an install,
+/// downloads nothing and keeps the roots and the account, whose commands it prints and never
+/// runs. A second run finds nothing to remove. Break: remove the unit before the stop, or run
+/// `rm -rf` of the roots.
+#[test]
+fn uninstall_stops_the_service_and_removes_the_binary_and_the_unit() {
+    let mut root = running_install().without("sudo");
+    root.uid = 0;
+    for (machine, is_root) in [(running_install(), false), (root, true)] {
+        for runner in shells().unwrap_or_default() {
+            let rig = machine.rig();
+            let run = rig.run(&runner, &["--uninstall"], None, Duration::from_secs(120));
+            let shell = runner.name;
+            assert_removed(shell, &run, is_root, &REMOVAL);
+            for line in [
+                "existing install: tadoru 0.2.0 and its unit, active and enabled",
+                "every check passed. The removal runs as root next",
+                "remove: systemctl disable --now tadoru, which stops the service",
+                "remove: /usr/bin/tadoru",
+                "remove: /etc/systemd/system/tadoru.service, then systemctl daemon-reload",
+                "remove: systemctl reset-failed tadoru, so no failed state of the service stays",
+                "removed: /usr/bin/tadoru and /etc/systemd/system/tadoru.service, so tadoru 0.2.0 is no longer installed",
+            ] {
+                assert!(run.said(line), "{shell}: no `{line}` in {:?}", run.stdout);
+            }
+            // The stop comes first, and the reload of systemd last.
+            let at = |call: &str| position(shell, &run, call);
+            assert!(
+                at("systemctl disable --now tadoru") < at("rm -f -- /usr/bin/tadoru")
+                    && at("rm -f -- /etc/systemd/system/tadoru.service")
+                        < at("systemctl daemon-reload"),
+                "{shell}: {:?}",
+                run.calls
+            );
+            // The binary of the install was read before anything was removed.
+            assert!(
+                at("env -i /usr/bin/tadoru --version") < at("rm -f -- /usr/bin/tadoru"),
+                "{shell}"
+            );
+            let state = |name: &str| {
+                std::fs::read_to_string(rig.log.with_file_name(name)).expect("the service state")
+            };
+            assert_eq!(state("service.active"), "inactive\n", "{shell}");
+            assert_eq!(state("service.enabled"), "disabled\n", "{shell}");
+            // The paths are gone for stat, so a second run removes nothing.
+            let again = rig.run(&runner, &["--uninstall"], None, Duration::from_secs(120));
+            assert_eq!(again.code, 0, "{shell}: {:?}", again.stderr);
+            assert!(
+                again.said("existing install: none")
+                    && again
+                        .said("every check passed. Nothing is installed, so nothing is removed."),
+                "{shell}: {:?}",
+                again.stdout
+            );
+            assert!(removal_calls(&again, is_root).is_empty(), "{shell}");
+            assert!(again.calls_of("rm").is_empty(), "{shell}");
+        }
+    }
+}
+
+/// A half install loses what it has: a unit with no binary loses the unit and its service, and a
+/// binary with no unit loses the binary alone, with no command of systemctl. Break: drop the
+/// condition on the unit, and systemctl disables a service that has no unit.
+#[test]
+fn uninstall_removes_what_a_half_install_left() {
+    let unit_only = Machine::new().having(|installed| installed.unit = true);
+    each_shell(&unit_only, &["--uninstall"], |shell, run| {
+        assert_removed(
+            shell,
+            run,
+            false,
+            &[
+                "timeout 300 systemctl disable --now tadoru",
+                "rm -f -- /etc/systemd/system/tadoru.service",
+                "timeout 300 systemctl daemon-reload",
+                "timeout 300 systemctl reset-failed tadoru",
+            ],
+        );
+        assert!(
+            run.said("removed: /etc/systemd/system/tadoru.service"),
+            "{shell}: {:?}",
+            run.stdout
+        );
+    });
+    let binary_only = Machine::new()
+        .installed("0.2.0")
+        .having(|installed| installed.unit = false);
+    each_shell(&binary_only, &["--uninstall"], |shell, run| {
+        assert_removed(shell, run, false, &["rm -f -- /usr/bin/tadoru"]);
+        assert!(
+            run.said("removed: /usr/bin/tadoru, so tadoru 0.2.0 is no longer installed"),
+            "{shell}: {:?}",
+            run.stdout
+        );
+        assert!(run.calls_of("systemctl").is_empty(), "{shell}");
+    });
+}
+
+/// Where nothing is installed, the removal runs no command as root and exits 0.
+#[test]
+fn uninstall_of_nothing_removes_nothing() {
+    each_shell(&Machine::new(), &["--uninstall"], |shell, run| {
+        assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+        assert!(
+            run.said("every check passed. Nothing is installed, so nothing is removed."),
+            "{shell}: {:?}",
+            run.stdout
+        );
+        assert!(run.calls_of("sudo").is_empty(), "{shell}");
+        assert!(run.calls_of("rm").is_empty(), "{shell}");
+        assert!(service_writes(run).is_empty(), "{shell}");
+        assert!(run.leftover.is_empty(), "{shell}");
+    });
+}
+
+/// `--check-only` with `--uninstall` makes every check, reads the install, names what the removal
+/// would remove, and removes nothing. Break: drop the stop of `--check-only` in the removal.
+#[test]
+fn uninstall_with_check_only_removes_nothing() {
+    for (machine, line) in [
+        (
+            running_install(),
+            "check only: the removal stops and disables the service tadoru, and removes /usr/bin/tadoru and /etc/systemd/system/tadoru.service",
+        ),
+        (
+            Machine::new()
+                .installed("0.2.0")
+                .having(|installed| installed.unit = false),
+            "check only: the removal removes /usr/bin/tadoru",
+        ),
+    ] {
+        each_shell(&machine, &["--uninstall", "--check-only"], |shell, run| {
+            assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+            assert!(run.said(line), "{shell}: {:?}", run.stdout);
+            assert!(
+                run.said("every check passed. Nothing was removed."),
+                "{shell}"
+            );
+            assert!(run.calls_of("sudo").is_empty(), "{shell}");
+            assert!(run.calls_of("rm").is_empty(), "{shell}");
+            assert!(service_writes(run).is_empty(), "{shell}");
+        });
+    }
+}
+
+/// The removal refuses a binary that is not a build of this project, that a package owns, or that
+/// root does not own alone, before any command as root. `--check-only` prints the same refusal
+/// and exits 1. Break: skip the read of the existing install for `--uninstall`.
+#[test]
+fn uninstall_refuses_a_binary_that_is_not_of_this_project() {
+    let mut other_owner = running_install();
+    other_owner
+        .paths
+        .insert("/usr/bin/tadoru".to_string(), ("regular file", 1000, "755"));
+    for (machine, what) in [
+        (
+            running_install().having(|installed| {
+                installed.binary = Some(("other 1.0".to_string(), 0));
+            }),
+            "/usr/bin/tadoru prints \"other 1.0\" and exits 0",
+        ),
+        (
+            running_install().having(|installed| installed.package = Some("tadoru-deb")),
+            "/usr/bin/tadoru belongs to the package tadoru-deb.",
+        ),
+        (
+            other_owner,
+            "/usr/bin/tadoru is a regular file that belongs to uid 1000 and has mode 755.",
+        ),
+    ] {
+        for args in [&["--uninstall"][..], &["--uninstall", "--check-only"]] {
+            each_shell(&machine, args, |shell, run| {
+                two_lines(shell, run, 1, what);
+                assert!(run.calls_of("sudo").is_empty(), "{shell}: {what}");
+                assert!(run.calls_of("rm").is_empty(), "{shell}: {what}");
+                assert!(service_writes(run).is_empty(), "{shell}: {what}");
+                assert!(!run.stdout.contains("Nothing was removed"), "{shell}");
+                assert!(
+                    !run.stdout.contains("check only: the removal"),
+                    "{shell}: {what}: {:?}",
+                    run.stdout
+                );
+            });
+        }
+    }
+}
+
+/// A command of the removal that fails, or that does not end in time, is exit 5 with two lines,
+/// and nothing after it runs. A second run removes what is left. Break: drop the check of the
+/// code of a command, and the removal goes on past a stop that failed.
+#[test]
+fn a_failed_removal_exits_5_and_a_second_run_finishes_it() {
+    let cases: [(Machine, &str, usize); 5] = [
+        (
+            running_install().serving(|service| service.fails = Some("disable")),
+            "the removal stopped: sudo timeout 300 systemctl disable --now tadoru exited 1.",
+            1,
+        ),
+        (
+            {
+                let mut machine = running_install();
+                machine.rm_fails = Some("/usr/bin/tadoru");
+                machine
+            },
+            "the removal stopped: sudo rm -f -- /usr/bin/tadoru exited 1.",
+            2,
+        ),
+        (
+            running_install().serving(|service| service.fails = Some("daemon-reload")),
+            "the removal stopped: sudo timeout 300 systemctl daemon-reload exited 1.",
+            4,
+        ),
+        (
+            {
+                let mut machine = running_install().serving(|service| service.fails = Some("hang"));
+                machine.timeout_secs = Some("1");
+                machine
+            },
+            "the removal stopped: sudo timeout 300 systemctl disable --now tadoru did not finish in 300 seconds.",
+            1,
+        ),
+        (
+            {
+                let mut machine = running_install();
+                machine.sudo_fails = true;
+                machine
+            },
+            "the removal stopped: sudo timeout 300 systemctl disable --now tadoru exited 1.",
+            1,
+        ),
+    ];
+    for (machine, what, ran) in &cases {
+        each_shell(machine, &["--uninstall"], |shell, run| {
+            removal_failed(shell, run, what);
+            let second = if what.ends_with("did not finish in 300 seconds.") {
+                "systemd can still be at the job. Check with sudo systemctl status tadoru, then run this again with --uninstall"
+            } else {
+                "the roots and the account stay, and so does what the removal did not reach yet."
+            };
+            assert!(
+                run.errors()[run.errors().len() - 1].contains(second),
+                "{shell}: {:?}",
+                run.errors()
+            );
+            assert_eq!(
+                removal_calls(run, false),
+                REMOVAL[..*ran],
+                "{shell}: {what}: the commands up to the one that failed"
+            );
+        });
+    }
+    // The unit cannot go at first: the binary is gone, and a second run, where rm works, removes
+    // the unit and its service.
+    let mut stuck = running_install();
+    stuck.rm_fails = Some("/etc/systemd/system/tadoru.service");
+    for shell in shells().unwrap_or_default() {
+        let rig = stuck.rig();
+        let run = rig.run(&shell, &["--uninstall"], None, Duration::from_secs(120));
+        removal_failed(
+            shell.name,
+            &run,
+            "the removal stopped: sudo rm -f -- /etc/systemd/system/tadoru.service exited 1.",
+        );
+        std::fs::write(rig.log.with_file_name("rm.fails"), "\n").expect("rm works again");
+        let again = rig.run(&shell, &["--uninstall"], None, Duration::from_secs(120));
+        assert_removed(
+            shell.name,
+            &again,
+            false,
+            &[
+                "timeout 300 systemctl disable --now tadoru",
+                "rm -f -- /etc/systemd/system/tadoru.service",
+                "timeout 300 systemctl daemon-reload",
+                "timeout 300 systemctl reset-failed tadoru",
+            ],
+        );
+        assert!(
+            again.said("existing install: the unit /etc/systemd/system/tadoru.service, and no binary /usr/bin/tadoru"),
+            "{}: {:?}",
+            shell.name,
+            again.stdout
+        );
+    }
+}
+
+/// A path that is still there after its removal is exit 5. Break: drop the read of the paths
+/// after the removal.
+#[test]
+fn a_path_that_stays_after_the_removal_is_exit_5() {
+    let mut machine = running_install();
+    machine.rm_keeps = true;
+    each_shell(&machine, &["--uninstall"], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            5,
+            "/usr/bin/tadoru is still there after the removal.",
+        );
+        assert_eq!(removal_calls(run, false), REMOVAL, "{shell}");
+        assert!(!run.stdout.contains("removed: "), "{shell}");
+    });
+}
+
+/// `--uninstall` takes no argument of an install, so a line that mixes them removes nothing.
+/// Break: drop the check of the arguments of the removal.
+#[test]
+fn uninstall_takes_no_argument_of_an_install() {
+    // A machine that would be refused at the first check, so a late argument check would show.
+    let mut darwin = Machine::new();
+    darwin.os = "Darwin";
+    for args in [
+        &["--uninstall", "--start"][..],
+        &["--start", "--uninstall"],
+        &["--uninstall", "--upgrade"],
+        &["--uninstall", "--version", "0.2.0"],
+        &["--uninstall", "--from", "@release", "--version", "0.2.0"],
+        &["--uninstall", "--require-signature"],
+    ] {
+        refused(
+            &darwin,
+            args,
+            2,
+            "--uninstall takes no --version, --from, --start, --upgrade or --require-signature.",
+        );
+    }
+}
+
+/// The removal fetches nothing, so it needs no tool of the fetch and no room on the disk. It
+/// needs `systemctl` and `rm`, systemd and sudo, and `--check-only` goes past their refusals.
+/// Break: ask for the tools of the fetch in a removal.
+#[test]
+fn uninstall_needs_the_tools_of_the_removal_alone() {
+    let mut bare = running_install();
+    for tool in [
+        "curl",
+        "tar",
+        "gzip",
+        "sha256sum",
+        "mktemp",
+        "install",
+        "useradd",
+    ] {
+        bare = bare.without(tool);
+    }
+    bare.free.insert("*".to_string(), 1);
+    each_shell(&bare, &["--uninstall"], |shell, run| {
+        assert_removed(shell, run, false, &REMOVAL);
+        assert!(run.said("tools: present"), "{shell}: {:?}", run.stdout);
+    });
+    let mut no_systemd = running_install();
+    no_systemd.systemd = false;
+    for (machine, what) in [
+        (
+            running_install().without("systemctl"),
+            "systemctl (systemd)",
+        ),
+        (running_install().without("rm"), "rm (coreutils)"),
+        (running_install().without("sudo"), "sudo is not installed"),
+        (no_systemd, "systemd does not run as the init system"),
+    ] {
+        refused(&machine, &["--uninstall"], 1, what);
+        each_shell(&machine, &["--uninstall", "--check-only"], |shell, run| {
+            two_lines(shell, run, 1, what);
+            assert!(
+                run.stdout.contains("check only: the removal "),
+                "{shell}: {what}: {:?}",
+                run.stdout
+            );
+            assert!(run.calls_of("sudo").is_empty(), "{shell}");
+            assert!(service_writes(run).is_empty(), "{shell}");
+        });
+    }
+}
+
+/// A service that a kill left failed loses its failed state after the removal, and a reset that
+/// fails while systemd still lists it as failed is exit 5. A reset of a unit that is not loaded,
+/// as for a service that stopped cleanly, is no failure. Break: drop the reset, or fail on every
+/// code of it.
+#[test]
+fn the_removal_resets_a_failed_state_of_the_service() {
+    let failed = Machine::new().installed("0.2.0").having(|installed| {
+        installed.active = "failed";
+        installed.enabled = "enabled";
+    });
+    for shell in shells().unwrap_or_default() {
+        let rig = failed.rig();
+        let run = rig.run(&shell, &["--uninstall"], None, Duration::from_secs(120));
+        assert_removed(shell.name, &run, false, &REMOVAL);
+        let state =
+            std::fs::read_to_string(rig.log.with_file_name("service.active")).expect("the state");
+        assert_eq!(state, "inactive\n", "{}", shell.name);
+        assert!(
+            run.calls_of("timeout")
+                .iter()
+                .all(|call| !call.contains("is-failed")),
+            "{}: a reset that passed reads no failed state",
+            shell.name
+        );
+    }
+    // A clean stop: the reset finds no loaded unit, and the run reads that nothing failed.
+    each_shell(&running_install(), &["--uninstall"], |shell, run| {
+        assert_removed(shell, run, false, &REMOVAL);
+        assert!(
+            run.calls
+                .iter()
+                .any(|call| call == "timeout 30 systemctl is-failed --quiet tadoru"),
+            "{shell}: {:?}",
+            run.calls
+        );
+    });
+    let stays = failed
+        .clone()
+        .serving(|service| service.fails = Some("reset-failed"));
+    each_shell(&stays, &["--uninstall"], |shell, run| {
+        removal_failed(
+            shell,
+            run,
+            "the removal stopped: sudo timeout 300 systemctl reset-failed tadoru exited 1, and systemd still lists the service as failed.",
+        );
+        assert_eq!(removal_calls(run, false), REMOVAL, "{shell}");
+    });
+}
+
+/// The tools that root alone runs, `install` and `useradd`, count where they are in a directory
+/// of the programs of root that the path of the user lacks, as `/usr/sbin` on Debian 12. A tool
+/// that is nowhere is still refused, and the path of the script does not change: the other tools
+/// are still looked up on the path of the user alone. Break: look up `useradd` on the path of the
+/// user alone.
+#[test]
+fn a_tool_of_root_in_sbin_alone_passes_check_6() {
+    let mut sbin = Machine::new();
+    sbin.in_sbin = vec!["useradd", "install"];
+    passes(&sbin, &[]);
+    each_shell(&sbin, &[], |shell, run| {
+        assert!(run.said("tools: present"), "{shell}: {:?}", run.stdout);
+    });
+    // Nowhere at all.
+    refused(
+        &Machine::new().without("useradd"),
+        &[],
+        1,
+        "useradd (passwd)",
+    );
+    // A tool that the user runs too counts on the path of the user alone.
+    let mut systemctl = Machine::new();
+    systemctl.in_sbin = vec!["systemctl"];
+    refused(&systemctl, &[], 1, "systemctl (systemd)");
+    // The path of the script stays as it was after the lookup: `sudo`, which the check of root
+    // looks for later, is not found where it is only in sbin.
+    let mut late = Machine::new();
+    late.in_sbin = vec!["useradd", "sudo"];
+    refused(&late, &[], 1, "sudo is not installed");
 }

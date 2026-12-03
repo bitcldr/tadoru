@@ -692,6 +692,7 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
       SHA: ${{ needs.plan.outputs.sha }}
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -719,9 +720,13 @@ jobs:
           packaging/release/unpack-payload.sh "$RUNNER_TEMP/release-payload" "$SHA" "$ARCH" \
             "$RUNNER_TEMP/release-archive" >> "$GITHUB_ENV"
 
-      # The installer and the binary of the archive.
+      # The install script of the checkout, with the payload as its release: its checks, then the
+      # installer and the binary of the archive, through sudo. The temporary directory of the script
+      # is the one of the runner, which runs programs.
       - name: Install it
-        run: sudo "$ARCHIVE_DIR/install.sh" --binary "$ARCHIVE_DIR/tadoru"
+        run: |
+          set -euo pipefail
+          TMPDIR="$RUNNER_TEMP" sh packaging/tadoru-install.sh --from "$RUNNER_TEMP/release-payload" --version "$VERSION"
 
       - name: Running it twice is safe
         run: sudo "$ARCHIVE_DIR/install.sh" --binary "$ARCHIVE_DIR/tadoru"
@@ -769,19 +774,19 @@ jobs:
             }
           done
 
+      # The script again, with --start. The same version is installed, so it installs nothing: it
+      # enables and starts the service, waits for tadoru health as root, and checks that the
+      # process runs the installed binary, all on a real systemd. A failure prints the log.
       - name: Start the service
         run: |
-          sudo systemctl start tadoru
-          for _ in $(seq 1 30); do
-            if sudo /usr/bin/tadoru health >/dev/null 2>&1; then
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "the service did not answer its socket in 30 seconds" >&2
-          sudo systemctl status tadoru --no-pager || true
-          sudo journalctl -u tadoru --no-pager -n 50
-          exit 1
+          set -euo pipefail
+          TMPDIR="$RUNNER_TEMP" sh packaging/tadoru-install.sh --from "$RUNNER_TEMP/release-payload" --version "$VERSION" --start \
+            | tee "$RUNNER_TEMP/start.out"
+          served="tadoru-install: served: the process [0-9]* runs /usr/bin/tadoru, tadoru $VERSION"
+          grep -qx "$served" "$RUNNER_TEMP/start.out" || {
+            echo "the script did not check the served binary" >&2
+            exit 1
+          }
 
       - name: health exits zero
         run: sudo /usr/bin/tadoru health
@@ -974,6 +979,45 @@ jobs:
             exit 1
           fi
           echo "resolution works without the family, which is why the unit refuses it"
+
+      # The removal by the script: the service stops, the binary and the unit go, and the roots,
+      # what the server wrote in them, and the account stay. Nothing removes those: the runner is
+      # new for each job and gone after it.
+      - name: The script removes the service and keeps the roots
+        run: |
+          set -euo pipefail
+          TMPDIR="$RUNNER_TEMP" sh packaging/tadoru-install.sh --uninstall | tee "$RUNNER_TEMP/uninstall.out"
+          for line in '  sudo rm -rf /etc/tadoru /var/lib/tadoru' '  sudo userdel tadoru'; do
+            grep -qxF -- "$line" "$RUNNER_TEMP/uninstall.out" || {
+              echo "the removal did not print \`$line\`" >&2
+              exit 1
+            }
+          done
+          for path in /usr/bin/tadoru /etc/systemd/system/tadoru.service; do
+            if [ -e "$path" ] || [ -L "$path" ]; then
+              echo "$path is still there after --uninstall" >&2
+              exit 1
+            fi
+          done
+          state=$(systemctl is-active tadoru || true)
+          [ "$state" = "inactive" ] || {
+            echo "after --uninstall the service is '$state'" >&2
+            exit 1
+          }
+          for file in /etc/tadoru/node.toml /var/lib/tadoru/control.sqlite; do
+            sudo test -f "$file" || {
+              echo "$file is gone, and the removal keeps the roots" >&2
+              exit 1
+            }
+          done
+          getent passwd tadoru >/dev/null || {
+            echo "the account tadoru is gone, and the removal keeps it" >&2
+            exit 1
+          }
+          getent group tadoru >/dev/null || {
+            echo "the group tadoru is gone, and the removal keeps it" >&2
+            exit 1
+          }
 
       - name: Show the journal
         if: always()

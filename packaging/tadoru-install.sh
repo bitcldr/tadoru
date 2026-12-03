@@ -17,6 +17,10 @@
 # asks for the password at most for the install and for the commands of the service: the wait
 # runs sudo -n, and ends where sudo would ask again.
 #
+# --uninstall downloads nothing. It reads what is installed with the same checks. Then, as root, it
+# stops and disables the service, and removes the binary and the unit. It keeps the roots and the
+# account, which hold the configuration and the state, and prints the commands that remove them.
+#
 # The body is one function that the last line calls. A shell that reads this file from a pipe
 # runs nothing until that last line has arrived, so a download that stops part of the way runs
 # no part of the script.
@@ -37,6 +41,8 @@ tadoru_install() {
 	unit_name="tadoru"
 	config_root="/etc/tadoru"
 	state_root="/var/lib/tadoru"
+	# The directories of the programs of root, which the path of another user can lack.
+	root_path="/usr/local/sbin:/usr/sbin:/sbin"
 	# The room that the checks ask for, in KiB: 256 MiB of temporary space, 128 MiB for the binary.
 	need_tmp_kib=262144
 	need_bin_kib=131072
@@ -105,7 +111,7 @@ tadoru_install() {
 			'  --version V          The version to install, such as 0.2.0 or 0.2.0-dev.42' \
 			'  --start              After the install, enable the service, start or restart it, and wait for it' \
 			'  --upgrade            Replace an install of an older version, after a backup' \
-			'  --uninstall          Remove the service and the binary. Keeps the roots and the account. Not in this version yet' \
+			'  --uninstall          Remove the service and the binary. Keeps the roots and the account' \
 			'  --from DIR           Take SHA256SUMS and the archive from DIR. Needs --version' \
 			'  --check-only         Make every check, then stop before root' \
 			'  --require-signature  Fail where the signature of the archive cannot be checked' \
@@ -301,14 +307,29 @@ tadoru_install() {
 	}
 
 	# need_tools HOW WHAT TOOL...: call HOW, fail or soft_fail, with the list of the tools that are
-	# not on the path. need_ok is 1 where none is missing.
+	# not on the path. A tool after the word --root is one that only root runs. The path of
+	# another user often lacks the directories of such a tool, as on Debian 12, and root has
+	# them, so its lookup adds root_path, in a subshell, so that the path of the script stays as
+	# it is. need_ok is 1 where none is missing.
 	need_tools() {
 		need_how=$1
 		need_what=$2
 		shift 2
 		missing=""
+		need_root=0
 		for tool in "$@"; do
-			command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool ($(package_of "$tool"))"
+			if [ "$tool" = --root ]; then
+				need_root=1
+				continue
+			fi
+			if [ "$need_root" = 1 ]; then
+				(
+					PATH="$PATH:$root_path"
+					command -v "$tool"
+				) >/dev/null 2>&1 || missing="$missing $tool ($(package_of "$tool"))"
+			else
+				command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool ($(package_of "$tool"))"
+			fi
 		done
 		need_ok=1
 		if [ -n "$missing" ]; then
@@ -717,6 +738,64 @@ tadoru_install() {
 		say "served: the process $main_pid runs $binary_dir/tadoru, tadoru $version"
 	}
 
+	# remove_step: the removal as root, of what the read of the existing install found. The
+	# service stops and is disabled, then the binary and the unit go, and systemd reloads its
+	# units. Each command names the binary, the unit or the service, all fixed by this script,
+	# and none names a root or the account, so the configuration, the state and the account
+	# stay. Each command that waits has a time limit. A failure is exit 5, and a second run
+	# removes what is left.
+	remove_step() {
+		remove_sudo="sudo "
+		[ "$uid" != 0 ] || remove_sudo=""
+
+		# remove_as_root COMMAND...: one command of the removal as root. Only this step calls
+		# it, and only with words and paths of this script.
+		remove_as_root() {
+			if [ "$uid" = 0 ]; then
+				"$@"
+			else
+				sudo "$@"
+			fi
+		}
+
+		# remove_run COMMAND...: one command of the removal, with no input. A failure, or no end
+		# in time, is exit 5.
+		remove_run() {
+			remove_code=0
+			remove_as_root "$@" </dev/null || remove_code=$?
+			[ "$remove_code" != 0 ] || return 0
+			if [ "$remove_code" = 124 ]; then
+				fail 5 "the removal stopped: $remove_sudo$* did not finish in 300 seconds." \
+					"systemd can still be at the job. Check with ${remove_sudo}systemctl status $unit_name, then run this again with --uninstall: it removes what is left. The roots and the account stay."
+			fi
+			fail 5 "the removal stopped: $remove_sudo$* exited $remove_code." \
+				"the roots and the account stay, and so does what the removal did not reach yet. Fix what the lines above name, then run this again with --uninstall: it removes what is left."
+		}
+
+		if [ "$have_unit" = 1 ]; then
+			say "remove: systemctl disable --now $unit_name, which stops the service"
+			remove_run timeout 300 systemctl disable --now "$unit_name"
+		fi
+		if [ "$have_binary" = 1 ]; then
+			say "remove: $binary_dir/tadoru"
+			remove_run rm -f -- "$binary_dir/tadoru"
+		fi
+		if [ "$have_unit" = 1 ]; then
+			say "remove: $unit_file, then systemctl daemon-reload"
+			remove_run rm -f -- "$unit_file"
+			remove_run timeout 300 systemctl daemon-reload
+			# A service that a kill left failed stays listed as failed until this. For one that
+			# is not failed, systemd says that the unit is not loaded, which is the aim.
+			say "remove: systemctl reset-failed $unit_name, so no failed state of the service stays"
+			reset_code=0
+			remove_as_root timeout 300 systemctl reset-failed "$unit_name" </dev/null 2>/dev/null || reset_code=$?
+			if [ "$reset_code" != 0 ] && timeout 30 systemctl is-failed --quiet "$unit_name" </dev/null 2>/dev/null; then
+				fail 5 "the removal stopped: ${remove_sudo}timeout 300 systemctl reset-failed $unit_name exited $reset_code, and systemd still lists the service as failed." \
+					"the binary and the unit are gone, and the roots and the account stay. Run ${remove_sudo}systemctl reset-failed $unit_name, or reboot."
+			fi
+		fi
+	}
+
 	# The arguments.
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -761,6 +840,11 @@ tadoru_install() {
 		shown "$version"
 		fail 2 "--version $shown_text is not a version of a release." \
 			"give MAJOR.MINOR.PATCH and an optional pre-release part, such as 0.2.0 or 0.2.0-dev.42, with no v."
+	fi
+	# The removal takes no argument of an install, so a mistyped line never removes.
+	if [ "$uninstall" = 1 ] && { [ -n "$version" ] || [ -n "$from" ] || [ "$start" = 1 ] || [ "$upgrade" = 1 ] || [ "$require_signature" = 1 ]; }; then
+		fail 2 "--uninstall takes no --version, --from, --start, --upgrade or --require-signature." \
+			"run sh tadoru-install.sh --uninstall alone, or with --check-only."
 	fi
 	[ -z "$from" ] || [ -n "$version" ] ||
 		fail 2 "--from needs --version." "name the version of the files in the directory, such as --version 0.2.0."
@@ -847,16 +931,20 @@ tadoru_install() {
 	fi
 
 	# Check 6: the tools of the fetch, which every run needs, and the tools of the install, which
-	# --check-only goes on without.
-	if [ -n "$from" ]; then
-		need_tools fail "of the fetch" tar gzip sha256sum mktemp rm
+	# --check-only goes on without. The removal fetches nothing, and needs its own two.
+	if [ "$uninstall" = 1 ]; then
+		need_tools soft_fail "of the removal" systemctl rm
 	else
-		need_tools fail "of the fetch" curl tar gzip sha256sum mktemp rm
-	fi
-	if [ "$start" = 1 ]; then
-		need_tools soft_fail "of the install and the start" install useradd systemctl journalctl sleep
-	else
-		need_tools soft_fail "of the install" install useradd systemctl
+		if [ -n "$from" ]; then
+			need_tools fail "of the fetch" tar gzip sha256sum mktemp rm
+		else
+			need_tools fail "of the fetch" curl tar gzip sha256sum mktemp rm
+		fi
+		if [ "$start" = 1 ]; then
+			need_tools soft_fail "of the install and the start" systemctl journalctl sleep --root install useradd
+		else
+			need_tools soft_fail "of the install" systemctl --root install useradd
+		fi
 	fi
 	[ "$need_ok" = 0 ] || say "tools: present"
 
@@ -872,13 +960,16 @@ tadoru_install() {
 		soft_fail 1 "this script runs as uid $uid, and sudo is not installed." "run it as root, or install the Debian package sudo."
 	fi
 
-	# Check 8: the room, in the temporary directory and in the file system of the binary.
+	# Check 8: the room, in the temporary directory and in the file system of the binary. The
+	# removal writes nothing, so it needs no room.
 	tmp_dir=${TMPDIR:-/tmp}
-	need_room "$tmp_dir" "$need_tmp_kib" "the temporary directory" \
-		"free some room there, or set TMPDIR to a directory with more room, then run this again."
-	need_room "$binary_dir" "$need_bin_kib" "the directory of the binary" \
-		"free some room on that file system, then run this again."
-	say "disk: enough room"
+	if [ "$uninstall" = 0 ]; then
+		need_room "$tmp_dir" "$need_tmp_kib" "the temporary directory" \
+			"free some room there, or set TMPDIR to a directory with more room, then run this again."
+		need_room "$binary_dir" "$need_bin_kib" "the directory of the binary" \
+			"free some room on that file system, then run this again."
+		say "disk: enough room"
+	fi
 
 	# Check 9: the owners of the paths. Each directory from / down to the directory of the binary,
 	# and down to the parent of each root, belongs to root and is not writable by its group or by others.
@@ -887,12 +978,6 @@ tadoru_install() {
 	walk_owners "${state_root%/*}"
 	walk_owners "${unit_file%/*}"
 	say "paths: owned by root"
-
-	# The removal downloads nothing.
-	if [ "$uninstall" = 1 ]; then
-		[ "$first_failure" != 0 ] || say "every check passed. This version of the script removes nothing yet."
-		exit "$first_failure"
-	fi
 
 	# Check 10: what is installed already, read before anything is downloaded. A binary that a
 	# package owns, or that is not a build of this project, is refused here. The comparison of
@@ -971,16 +1056,60 @@ tadoru_install() {
 		case $service_active in *[!a-z-]*) service_active="" ;; esac
 		case $service_enabled in *[!a-z-]*) service_enabled="" ;; esac
 	fi
+	# A half install: an install puts the other half in place, and a removal says what it found.
+	puts_the_unit=". The install puts the unit in place"
+	puts_the_binary=". The install puts the binary in place"
+	if [ "$uninstall" = 1 ]; then
+		puts_the_unit=""
+		puts_the_binary=""
+	fi
 	if [ "$existing_ok" = 1 ]; then
 		if [ -n "$installed" ] && [ "$have_unit" = 1 ]; then
 			say "existing install: tadoru $installed and its unit, ${service_active:-state unknown} and ${service_enabled:-state unknown}"
 		elif [ -n "$installed" ]; then
-			say "existing install: tadoru $installed, and no unit $unit_file. The install puts the unit in place"
+			say "existing install: tadoru $installed, and no unit $unit_file$puts_the_unit"
 		elif [ "$have_unit" = 1 ]; then
-			say "existing install: the unit $unit_file, and no binary $binary_dir/tadoru. The install puts the binary in place"
+			say "existing install: the unit $unit_file, and no binary $binary_dir/tadoru$puts_the_binary"
 		else
 			say "existing install: none"
 		fi
+	fi
+
+	# The removal, of what the read above found. It downloads nothing and makes no temporary
+	# directory. --check-only stops before root, and names what the removal would remove.
+	if [ "$uninstall" = 1 ]; then
+		removing=""
+		[ "$have_binary" = 0 ] || removing="$binary_dir/tadoru"
+		[ "$have_unit" = 0 ] || removing="${removing:+$removing and }$unit_file"
+		if [ -z "$removing" ]; then
+			[ "$first_failure" != 0 ] || say "every check passed. Nothing is installed, so nothing is removed."
+			exit "$first_failure"
+		fi
+		if [ "$check_only" = 1 ]; then
+			# A refused binary is no install that the removal takes.
+			if [ "$existing_ok" = 0 ]; then
+				:
+			elif [ "$have_unit" = 1 ]; then
+				say "check only: the removal stops and disables the service $unit_name, and removes $removing"
+			else
+				say "check only: the removal removes $removing"
+			fi
+			[ "$first_failure" != 0 ] || say "every check passed. Nothing was removed."
+			exit "$first_failure"
+		fi
+		say "every check passed. The removal runs as root next"
+		remove_step
+		for removed in "$binary_dir/tadoru" "$unit_file"; do
+			if statp "$removed"; then
+				fail 5 "$removed is still there after the removal." \
+					"the roots and the account stay. Check $removed with ls -l, then run this again with --uninstall."
+			fi
+		done
+		say "removed: $removing${installed:+, so tadoru $installed is no longer installed}"
+		say "the configuration in $config_root, the state in $state_root and the account tadoru stay. These commands remove them, and nothing brings them back:"
+		say_command "rm -rf $config_root $state_root"
+		say_command "userdel tadoru"
+		exit 0
 	fi
 
 	# The fetch runs as the user, in a directory of its own that every way out deletes. A signal
