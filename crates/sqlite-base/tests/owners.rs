@@ -37,6 +37,71 @@ enum Role {
     /// A database in memory, which is no store: each open of the function is
     /// `Connection::open_in_memory`.
     InMemory,
+    /// The open of a part of the one state file, by the name of the part (`Part::name`), from the
+    /// module of that part ([`PART_MODULES`]). It opens a part of a file that stands with
+    /// `open_part`, and never makes the file or migrates a part: those two are the work of an
+    /// administrator ([`ADMINISTRATORS`]).
+    Part(&'static str),
+}
+
+/// The files that may be an administrator: the backup, the restore and the rewrite of `state`, and
+/// the attach of the source of a copy. An administrator may take a raw connection apart (the
+/// authorizer, the online backup) and may name the state file. Each entry is the start of the path
+/// of an `Administrator` row of `SITES`, and a test fails on an entry that no row uses. The
+/// publication of a new state file joins when its code lands.
+const ADMINISTRATORS: [&str; 3] = [
+    "crates/state/src/backup",
+    "crates/state/src/rewrite",
+    "crates/state/src/part_copy/attach.rs",
+];
+
+/// The files of the administrators that may make the state file (`part::make`) or run the steps of
+/// a part (`migrate_part`). No production code calls either yet, so the list is empty: a file joins
+/// it with the code that calls them, and the test fails on an entry that holds no such function.
+const MAKERS: [&str; 0] = [];
+
+/// The module of each part of the one state file whose owner type opens it with `open_part`: the
+/// function of a `Part` row of that part is in a file of the module. A part adds one row here, and
+/// takes its name out of [`NOT_OPENED_YET`], when its owner type opens it.
+const PART_MODULES: [(&str, &str); 4] = [
+    ("auth", "crates/state/src/auth"),
+    ("control", "crates/state/src/control"),
+    ("serials", "crates/state/src/witness"),
+    ("record_times", "crates/state/src/record_times"),
+];
+
+/// The parts whose owner type opens no part of the one file yet, so they have no row of
+/// [`PART_MODULES`]. Each of them is one of `Part::ALL`.
+const NOT_OPENED_YET: [&str; 1] = ["query_log"];
+
+/// The names that no file but an administrator may import from `sqlite_base::part` by name, and no
+/// import may rename, because a bare call of each is then no `part::` path to find.
+const PART_ITEMS: [&str; 3] = ["make", "migrate_part", "open_part"];
+
+/// The names that the publication gives its staged files: the new file of a start and of a
+/// restore. Each names the state file, so they are held like `part::FILE`.
+const STAGED_NAMES: [&str; 3] = ["NEW_FILE", "RESTORE_FILE", "new_file"];
+
+/// The one call of `restore` that is no SQLite: the saved settings of a connection, put back by
+/// `copy`. By the file and the function.
+const SETTINGS_RESTORE: (&str, &str) = ("crates/state/src/part_copy.rs", "copy");
+
+/// The files that may import the name of the state file (`FILE`) alone: the publication moves the
+/// file by its name, and holds no connection while it does. Every other file writes `part::FILE`,
+/// so the scan finds it.
+const FILE_NAMERS: [&str; 1] = ["crates/state/src/publish"];
+
+/// Whether `file` is in `module`: the file `<module>.rs` or a file below `<module>/`, so the
+/// module `auth` does not take `auth_lock.rs`. A module that ends in `.rs` is that one file, and a
+/// module that ends in a slash is a directory.
+fn in_module(file: &str, module: &str) -> bool {
+    if module.ends_with(".rs") {
+        file == module
+    } else if module.ends_with('/') {
+        file.starts_with(module)
+    } else {
+        file == format!("{module}.rs") || file.starts_with(&format!("{module}/"))
+    }
 }
 
 /// Each production site that opens a connection, by its file, the function that holds it, and
@@ -216,7 +281,7 @@ const MODULES: [(&str, &str); 5] = [
 
 /// The calls that open a SQLite connection: those of `rusqlite`, and the open functions of this
 /// crate. An attach of a database in the text of a statement opens one too ([`attaches`]).
-const OPENS: [&str; 7] = [
+const OPENS: [&str; 10] = [
     "Connection::open",
     "open_as(",
     "open_versioned(",
@@ -224,6 +289,9 @@ const OPENS: [&str; 7] = [
     "open_committing_within(",
     "online_backup(",
     "open::open(",
+    "open_part(",
+    "part::make(",
+    "migrate_part(",
 ];
 
 /// The offsets in `text` of each word `attach`, in any case, that a white space follows inside a
@@ -638,6 +706,536 @@ fn only_the_hooks_of_the_tests_hand_out_a_connection() {
     assert!(problems.is_empty(), "{problems:#?}");
 }
 
+/// The fault of the row `(file, function, role)` of `SITES`, if the role does not fit the file:
+/// an owner outside the module of its store, a part outside the module of its part or of a part
+/// that the table does not know, and an administrator that is none of [`ADMINISTRATORS`].
+fn role_problem(file: &str, function: &str, role: Role) -> Option<String> {
+    match role {
+        Role::Owner(store) => {
+            let Some((_, module)) = MODULES.iter().find(|(name, _)| *name == store) else {
+                return Some(format!(
+                    "{file}: {function} opens {store}, which MODULES does not list"
+                ));
+            };
+            (!in_module(file, module))
+                .then(|| format!("{file}: {function} opens {store} outside {module}"))
+        }
+        Role::Part(part) => match PART_MODULES.iter().find(|(name, _)| *name == part) {
+            None => Some(format!(
+                "{file}: {function} opens the part {part}, which PART_MODULES does not list"
+            )),
+            Some((_, module)) => (!in_module(file, module))
+                .then(|| format!("{file}: {function} opens the part {part} outside {module}")),
+        },
+        Role::Administrator => {
+            (!ADMINISTRATORS.iter().any(|admin| in_module(file, admin))).then(|| {
+                format!(
+                    "{file}: {function} is no backup, no restore, no rewrite and no attach of \
+                     the source of a copy"
+                )
+            })
+        }
+        Role::InMemory => None,
+    }
+}
+
+/// `text` with each comment and the text of each literal replaced by spaces, newlines and the
+/// length in bytes kept, so an offset of the result is an offset of `text`. With `keep_strings`
+/// the text of a string literal stays.
+fn blank(text: &str, keep_strings: bool) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let pad = |out: &mut String, c: char| {
+        if c == '\n' {
+            out.push('\n');
+        } else {
+            out.extend(std::iter::repeat_n(' ', c.len_utf8()));
+        }
+    };
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut at = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        let next = chars.get(at + 1).copied();
+        if c == '/' && next == Some('/') {
+            while at < chars.len() && chars[at] != '\n' {
+                pad(&mut out, chars[at]);
+                at += 1;
+            }
+        } else if c == '/' && next == Some('*') {
+            let mut depth = 0;
+            while at < chars.len() {
+                if chars[at] == '/' && chars.get(at + 1) == Some(&'*') {
+                    depth += 1;
+                    pad(&mut out, '/');
+                    pad(&mut out, '*');
+                    at += 2;
+                } else if chars[at] == '*' && chars.get(at + 1) == Some(&'/') {
+                    depth -= 1;
+                    pad(&mut out, '*');
+                    pad(&mut out, '/');
+                    at += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    pad(&mut out, chars[at]);
+                    at += 1;
+                }
+            }
+        } else if c == 'r'
+            && (at == 0 || !ident(chars[at - 1]))
+            && matches!(next, Some('"' | '#'))
+            && {
+                let hashes = chars[at + 1..].iter().take_while(|c| **c == '#').count();
+                chars.get(at + 1 + hashes) == Some(&'"')
+            }
+        {
+            let hashes = chars[at + 1..].iter().take_while(|c| **c == '#').count();
+            let close: Vec<char> = std::iter::once('"')
+                .chain(std::iter::repeat_n('#', hashes))
+                .collect();
+            out.push('r');
+            out.extend(std::iter::repeat_n('#', hashes));
+            out.push('"');
+            at += 2 + hashes;
+            while at < chars.len() && chars[at..].iter().take(close.len()).ne(close.iter()) {
+                if keep_strings {
+                    out.push(chars[at]);
+                } else {
+                    pad(&mut out, chars[at]);
+                }
+                at += 1;
+            }
+            out.push_str(&close.iter().collect::<String>());
+            at += close.len();
+        } else if c == '"' {
+            out.push('"');
+            at += 1;
+            while at < chars.len() && chars[at] != '"' {
+                let step = if chars[at] == '\\' { 2 } else { 1 };
+                for c in chars[at..(at + step).min(chars.len())].iter() {
+                    if keep_strings {
+                        out.push(*c);
+                    } else {
+                        pad(&mut out, *c);
+                    }
+                }
+                at += step;
+            }
+            out.push('"');
+            at += 1;
+        } else if c == '\'' && (next == Some('\\') || chars.get(at + 2) == Some(&'\'')) {
+            let end = chars[at + 2..]
+                .iter()
+                .position(|c| *c == '\'')
+                .map_or(chars.len(), |end| at + 2 + end + 1);
+            for c in &chars[at..end.min(chars.len())] {
+                pad(&mut out, *c);
+            }
+            at = end;
+        } else {
+            out.push(c);
+            at += 1;
+        }
+    }
+    out
+}
+
+/// The offsets in `code` of each call of `needle` that is no definition and lies outside
+/// `tests`. A needle that starts with a letter must start a word.
+fn calls_of(code: &str, tests: &[(usize, usize)], needle: &str) -> Vec<usize> {
+    code.match_indices(needle)
+        .map(|(at, _)| at)
+        .filter(|at| {
+            let before = &code[..*at];
+            let word = needle.starts_with(|c: char| c.is_alphabetic());
+            let whole = !needle.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                || !code[*at + needle.len()..]
+                    .starts_with(|c: char| c.is_alphanumeric() || c == '_');
+            whole
+                && !(word && before.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+                && !before.trim_end().ends_with("fn")
+                && !tests.iter().any(|(from, to)| (*from..*to).contains(at))
+        })
+        .collect()
+}
+
+/// The name of the function that holds the byte `at` of `code`, or a note that none does.
+fn function_at(code: &str, at: usize) -> String {
+    code[..at]
+        .rmatch_indices("fn ")
+        .find_map(|(start, _)| {
+            let name: String = code[start + 3..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            (!name.is_empty()).then_some(name)
+        })
+        .unwrap_or_else(|| String::from("a site outside any function"))
+}
+
+/// The tokens of a `use` tree: words, `::`, and the marks `{ } , *`.
+fn use_tokens(tree: &str) -> Vec<String> {
+    let chars: Vec<char> = tree.chars().collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        if c.is_alphanumeric() || c == '_' {
+            let start = at;
+            while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
+                at += 1;
+            }
+            found.push(chars[start..at].iter().collect());
+        } else if c == ':' && chars.get(at + 1) == Some(&':') {
+            found.push("::".to_owned());
+            at += 2;
+        } else {
+            if "{},*".contains(c) {
+                found.push(c.to_string());
+            }
+            at += 1;
+        }
+    }
+    found
+}
+
+/// The paths of the use tree in `tokens` from `at`, braces expanded, each with the name after its
+/// `as`, below `prefix`.
+fn use_paths(
+    tokens: &[String],
+    at: &mut usize,
+    prefix: &[String],
+) -> Vec<(Vec<String>, Option<String>)> {
+    let mut path = prefix.to_vec();
+    while let Some(token) = tokens.get(*at) {
+        match token.as_str() {
+            "," | "}" => break,
+            "::" => *at += 1,
+            "*" => {
+                *at += 1;
+                path.push("*".to_owned());
+                return vec![(path, None)];
+            }
+            "{" => {
+                *at += 1;
+                let mut found = Vec::new();
+                loop {
+                    found.extend(use_paths(tokens, at, &path));
+                    match tokens.get(*at).map(String::as_str) {
+                        Some(",") => *at += 1,
+                        Some("}") => {
+                            *at += 1;
+                            break;
+                        }
+                        _ => break,
+                    }
+                    if tokens.get(*at).map(String::as_str) == Some("}") {
+                        *at += 1;
+                        break;
+                    }
+                }
+                return found;
+            }
+            "as" => {
+                *at += 1;
+                let alias = tokens.get(*at).cloned();
+                *at += 1;
+                return vec![(path, alias)];
+            }
+            word => {
+                path.push(word.to_owned());
+                *at += 1;
+            }
+        }
+    }
+    vec![(path, None)]
+}
+
+/// The faults of the `use` items of `code` that are rooted at `sqlite_base`, braces expanded: a
+/// rename with `as` of the crate, of `part` or of an item of it, a name of [`PART_ITEMS`] imported
+/// alone, and a glob of `part`. Each hides a call that the scans read as `part::name(`.
+fn import_problems(file: &str, code: &str) -> Vec<String> {
+    let mut bad = Vec::new();
+    for (at, _) in code.match_indices("use ") {
+        if code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let statement = code[at + 4..].split(';').next().unwrap_or_default();
+        let tokens = use_tokens(statement);
+        let mut position = 0;
+        let mut paths = Vec::new();
+        while position < tokens.len() {
+            paths.extend(use_paths(&tokens, &mut position, &[]));
+            position += 1;
+        }
+        let namer = FILE_NAMERS.iter().any(|namer| in_module(file, namer));
+        for (path, alias) in paths {
+            let shown = path.join("::");
+            let last = path.last().map(String::as_str).unwrap_or_default();
+            // `part` or `publish` before the last segment, whatever the root: a re-export, a chained
+            // import and `use sqlite_base::part;` then `use part::make;` all end so.
+            let below = |name: &str| {
+                path.iter()
+                    .position(|word| word == name)
+                    .is_some_and(|at| at + 1 < path.len())
+            };
+            let is = |name: &str| path.iter().any(|word| word == name);
+            let crate_renamed = path.first().map(String::as_str) == Some("sqlite_base")
+                && (path.len() == 1 || last == "self");
+            let raw_renamed = matches!(last, "Backup" | "Connection")
+                && (file.starts_with("crates/state/") || file.starts_with("crates/query-log/"));
+            if alias.is_some()
+                && (crate_renamed || raw_renamed || is("part") || (is("publish") && !namer))
+            {
+                bad.push(format!(
+                    "renames `{shown}` with `as`, which hides its calls"
+                ));
+            } else if below("part") && PART_ITEMS.contains(&last) {
+                bad.push(format!(
+                    "imports `{shown}` as a single name. Call `part::{last}`"
+                ));
+            } else if below("part") && last == "FILE" && !namer {
+                bad.push(format!(
+                    "imports `{shown}` as a single name. Write `part::FILE`"
+                ));
+            } else if below("publish") && STAGED_NAMES.contains(&last) && !namer {
+                bad.push(format!(
+                    "imports `{shown}` as a single name, which names the state file"
+                ));
+            } else if (below("part") || (below("publish") && !namer)) && last == "*" {
+                bad.push(format!(
+                    "imports `{shown}` with a glob, which hides its calls"
+                ));
+            }
+        }
+    }
+    bad
+}
+
+/// The `Part::Name` arguments of the call whose name starts at `at`, as the names of the parts, or
+/// the reason that one cannot be read.
+fn part_arguments(code: &str, at: usize, name: &str) -> Vec<Result<String, String>> {
+    let open = at
+        + name.len()
+        + (code[at + name.len()..].len() - code[at + name.len()..].trim_start().len());
+    if code.as_bytes().get(open) != Some(&b'(') {
+        return vec![Err("it is used as a value, not called".to_owned())];
+    }
+    let end = after_closing(code, open, b'(', b')');
+    let arguments = &code[open..end];
+    let found: Vec<Result<String, String>> = arguments
+        .match_indices("Part::")
+        .map(|(position, _)| {
+            let word: String = arguments[position + 6..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            sqlite_base::part::Part::ALL
+                .iter()
+                .find(|part| format!("{part:?}") == word)
+                .map(|part| part.name().to_owned())
+                .ok_or(format!("the part `{word}` is none"))
+        })
+        .collect();
+    if found.is_empty() {
+        vec![Err("its part is not written as `Part::Name`".to_owned())]
+    } else {
+        found
+    }
+}
+
+/// The offsets in `code` that take a raw connection apart, outside `tests`, with a name for each: the
+/// authorizer, an online backup or restore, the handle of SQLite, and `Backup::new`. A method is
+/// found after a dot or after `Connection::` (so the method used as a function too), followed by a
+/// call or a turbofish. Every `restore` counts, except the one call that is no SQLite: `restore` of
+/// the saved settings in `copy` of `part_copy.rs`. `handle` counts after an `unsafe` of its
+/// function. `Backup` counts before `::new` and `::new_with_names`.
+fn raw_uses(file: &str, code: &str, tests: &[(usize, usize)]) -> Vec<(usize, &'static str)> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut found = Vec::new();
+    for name in ["authorizer", "backup", "restore", "handle"] {
+        for (at, _) in code.match_indices(name) {
+            let before = &code[..at];
+            let after = &code[at + name.len()..];
+            let reached = before.trim_end().ends_with('.') || before.ends_with("Connection::");
+            let rest = after.trim_start();
+            if before.ends_with(word)
+                || after.starts_with(word)
+                || !reached
+                || !(rest.starts_with('(') || rest.starts_with("::<"))
+                || tests.iter().any(|(from, to)| (*from..*to).contains(&at))
+            {
+                continue;
+            }
+            let held = match name {
+                "restore" => {
+                    !(file == SETTINGS_RESTORE.0 && function_at(code, at) == SETTINGS_RESTORE.1)
+                }
+                "handle" => {
+                    let start = before.rfind("fn ").unwrap_or(0);
+                    before[start..].contains("unsafe")
+                }
+                _ => true,
+            };
+            if held {
+                found.push((at, name));
+            }
+        }
+    }
+    for needle in ["Backup::new", "Backup::new_with_names"] {
+        found.extend(
+            calls_of(code, tests, needle)
+                .into_iter()
+                .map(|at| (at, needle)),
+        );
+    }
+    found
+}
+
+/// The entries of `makers` that no file of `found` (the files with a function that names
+/// `part::make` or `migrate_part`) is in, so the list grants no right that no code uses.
+fn maker_problems(makers: &[&str], found: &[String]) -> Vec<String> {
+    makers
+        .iter()
+        .filter(|entry| !found.iter().any(|file| in_module(file, entry)))
+        .map(|entry| {
+            format!("{entry} is in MAKERS and no function of it names part::make or migrate_part")
+        })
+        .collect()
+}
+
+/// What [`site_problems`] finds: the faults, the functions that a scan found, and the functions that
+/// call `part::make` or `migrate_part`.
+type SiteScan = (Vec<String>, BTreeSet<String>, BTreeSet<String>);
+
+/// What the scans of the one state file find in the file `file` with text `text`: the faults, the
+/// functions of the file that a scan found (so a row of `SITES` for each of them is used), against
+/// the rows `sites`. The rules:
+/// - A function that calls `open_part` is a `Part` row, and each `Part::Name` that it passes is the
+///   part of its row. A `Part` row calls `open_part`.
+/// - A function that names `part::make` or `migrate_part`, called or used as a value, is an
+///   administrator row in a file of `makers`.
+/// - A function that takes a raw connection apart ([`raw_uses`]), or names the state file
+///   (`part::FILE`, a staged name of the publication, or a string that starts with its name) is an
+///   administrator row. A file of [`FILE_NAMERS`] is the publication, and names its files freely.
+/// - The imports follow [`import_problems`].
+fn site_problems(
+    file: &str,
+    text: &str,
+    sites: &[(&str, &str, Role)],
+    makers: &[&str],
+) -> SiteScan {
+    let code = blank(text, false);
+    let with_strings = blank(text, true);
+    let tests = test_items(text);
+    let role_of = |function: &str| {
+        sites
+            .iter()
+            .find(|(path, name, _)| *path == file && *name == function)
+            .map(|(_, _, role)| *role)
+    };
+    let mut bad = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut opens_part = BTreeSet::new();
+    let mut made = BTreeSet::new();
+    for at in calls_of(&code, &tests, "open_part") {
+        let function = function_at(&code, at);
+        seen.insert(function.clone());
+        opens_part.insert(function.clone());
+        match role_of(&function) {
+            Some(Role::Part(part)) => {
+                for argument in part_arguments(&code, at, "open_part") {
+                    match argument {
+                        Ok(name) if name == part => {}
+                        Ok(name) => bad.push(format!(
+                            "{file}: {function} opens the part {name}, and its row says {part}"
+                        )),
+                        Err(reason) => {
+                            bad.push(format!("{file}: {function} calls open_part, and {reason}"))
+                        }
+                    }
+                }
+            }
+            _ => bad.push(format!(
+                "{file}: {function} calls open_part and is no `Part` row of SITES"
+            )),
+        }
+    }
+    for (path, name, role) in sites {
+        if *path == file && matches!(role, Role::Part(_)) && !opens_part.contains(*name) {
+            bad.push(format!(
+                "{file}: {name} is a `Part` row and calls no open_part"
+            ));
+        }
+    }
+    for needle in ["part::make", "migrate_part"] {
+        for at in calls_of(&code, &tests, needle) {
+            let function = function_at(&code, at);
+            seen.insert(function.clone());
+            made.insert(function.clone());
+            let held = role_of(&function) == Some(Role::Administrator)
+                && makers.iter().any(|maker| in_module(file, maker));
+            if !held {
+                bad.push(format!(
+                    "{file}: {function} names {needle} and is no administrator row of a file of \
+                     MAKERS"
+                ));
+            }
+        }
+    }
+    let namer = FILE_NAMERS.iter().any(|namer| in_module(file, namer));
+    let mut uses: Vec<(usize, String, &str)> = raw_uses(file, &code, &tests)
+        .into_iter()
+        .map(|(at, name)| (at, name.to_owned(), "takes a raw connection apart with"))
+        .collect();
+    if !namer {
+        for needle in [
+            "part::FILE",
+            "publish::NEW_FILE",
+            "publish::RESTORE_FILE",
+            "RESTORE_FILE",
+            ".new_file",
+            "::new_file(",
+        ] {
+            uses.extend(
+                calls_of(&code, &tests, needle)
+                    .into_iter()
+                    .map(|at| (at, needle.to_owned(), "names the state file with")),
+            );
+        }
+        uses.extend(
+            calls_of(&with_strings, &tests, "\"state.sqlite")
+                .into_iter()
+                .map(|at| {
+                    (
+                        at,
+                        "a string that starts with state.sqlite".to_owned(),
+                        "names the state file with",
+                    )
+                }),
+        );
+    }
+    for (at, needle, what) in uses {
+        let function = function_at(&code, at);
+        seen.insert(function.clone());
+        if role_of(&function) != Some(Role::Administrator) {
+            bad.push(format!(
+                "{file}: {function} {what} `{needle}` and is no administrator row of SITES"
+            ));
+        }
+    }
+    bad.extend(
+        import_problems(file, &code)
+            .into_iter()
+            .map(|line| format!("{file}: {line}")),
+    );
+    bad.sort();
+    bad.dedup();
+    (bad, seen, made)
+}
+
 /// Each site that opens a connection is a row of `SITES`, each row matches a site, and an owner
 /// opens only from the module of its store. Break: a `Connection::open` of `control.sqlite` in
 /// `state::witness`, and this fails.
@@ -645,52 +1243,58 @@ fn only_the_hooks_of_the_tests_hand_out_a_connection() {
 fn each_store_is_opened_by_its_owner_or_an_administrator() {
     let mut problems = Vec::new();
     let mut matched = vec![false; SITES.len()];
+    let mut makers_found: Vec<String> = Vec::new();
+    let mut mark = |path: &str, function: &str| {
+        if let Some(index) = SITES
+            .iter()
+            .position(|(file, name, _)| path == *file && function == *name)
+        {
+            matched[index] = true;
+            true
+        } else {
+            false
+        }
+    };
     for (path, text) in production_files() {
         for function in opening_sites(&text) {
-            match SITES
-                .iter()
-                .position(|(file, name, _)| path == *file && function == *name)
-            {
-                Some(index) => matched[index] = true,
-                None => problems.push(format!(
+            if !mark(&path, &function) {
+                problems.push(format!(
                     "{path}: {function} opens a store and is not listed"
-                )),
+                ));
             }
+        }
+        let (found, seen, made) = site_problems(&path, &text, SITES, &MAKERS);
+        problems.extend(found);
+        for function in seen {
+            mark(&path, &function);
+        }
+        if !made.is_empty() {
+            makers_found.push(path.clone());
         }
     }
     for (index, (file, function, role)) in SITES.iter().enumerate() {
         if !matched[index] {
             problems.push(format!("{file}: {function} is listed and opens nothing"));
         }
-        if let Role::Owner(store) = role {
-            let module = MODULES
-                .iter()
-                .find(|(name, _)| name == store)
-                .map(|(_, module)| *module)
-                .unwrap();
-            if !file.starts_with(module) {
-                problems.push(format!("{file}: {function} opens {store} outside {module}"));
-            }
-        }
-        if *role == Role::Administrator
-            && ![
-                "crates/state/src/backup",
-                "crates/state/src/rewrite",
-                "crates/state/src/part_copy/attach.rs",
-            ]
-            .iter()
-            .any(|admin| file.starts_with(admin))
-        {
-            problems.push(format!(
-                "{file}: {function} is no backup, no restore, no rewrite and no attach of the \
-                 source of a copy"
-            ));
-        }
+        problems.extend(role_problem(file, function, *role));
         if *role == Role::InMemory {
             let text = std::fs::read_to_string(root().join(file)).unwrap();
             if !opens_in_memory_alone(&text, function) {
                 problems.push(format!(
                     "{file}: {function} opens more than a database in memory"
+                ));
+            }
+        }
+    }
+    problems.extend(maker_problems(&MAKERS, &makers_found));
+    for list in [&ADMINISTRATORS[..], &MAKERS[..]] {
+        for entry in list {
+            if !SITES
+                .iter()
+                .any(|(file, _, role)| *role == Role::Administrator && in_module(file, entry))
+            {
+                problems.push(format!(
+                    "{entry} is listed and no administrator row uses it"
                 ));
             }
         }
@@ -791,4 +1395,357 @@ fn the_scans_find_each_forbidden_form() {
             .iter()
             .any(|(file, name, _)| *file == "crates/state/src/witness.rs" && *name == "record")
     );
+}
+
+/// Each part is in `PART_MODULES` or in `NOT_OPENED_YET`, once, and the row of each site that opens
+/// a part names a part that exists.
+#[test]
+fn each_part_has_one_module() {
+    let mut named: Vec<&str> = PART_MODULES.iter().map(|(name, _)| *name).collect();
+    named.extend(NOT_OPENED_YET);
+    named.sort_unstable();
+    let mut parts: Vec<&str> = sqlite_base::part::Part::ALL
+        .iter()
+        .map(|part| part.name())
+        .collect();
+    parts.sort_unstable();
+    assert_eq!(
+        named, parts,
+        "PART_MODULES and NOT_OPENED_YET differ from Part::ALL"
+    );
+    for (_, _, role) in SITES {
+        if let Role::Part(name) = role {
+            assert!(
+                parts.contains(name),
+                "a site opens the part {name}, which is none"
+            );
+        }
+    }
+}
+
+/// The rules of the parts of the one state file fail on a site that breaks them, and pass on one
+/// that keeps them. Breaks: a part opened outside its module, and in a sibling file of the module;
+/// a part that the table does not know; an administrator outside the list; a call of `part::make`
+/// or `migrate_part` outside a maker; the wrong part in the right module; `open_part` under an
+/// owner row, under no row, and a `Part` row that does not call it; a raw connection taken apart;
+/// the state file named by a path, by its name and by an owner; every form of import that hides a
+/// call.
+#[test]
+fn a_site_that_breaks_a_rule_of_the_parts_fails() {
+    let found = |file: &str, role| role_problem(file, "open", role);
+    assert!(found("crates/state/src/auth.rs", Role::Part("auth")).is_none());
+    assert!(found("crates/state/src/auth/steps.rs", Role::Part("auth")).is_none());
+    assert!(
+        found("crates/state/src/auth_lock.rs", Role::Part("auth"))
+            .is_some_and(|line| line.contains("outside"))
+    );
+    assert!(
+        found("crates/state/src/auth_lock.rs", Role::Owner("auth.sqlite"))
+            .is_some_and(|line| line.contains("outside"))
+    );
+    assert!(
+        found("crates/state/src/control.rs", Role::Part("auth"))
+            .is_some_and(|line| line.contains("opens the part auth outside"))
+    );
+    assert!(found("crates/state/src/witness.rs", Role::Part("serials")).is_none());
+    assert!(
+        found("crates/state/src/auth.rs", Role::Part("nothing"))
+            .is_some_and(|line| line.contains("does not list"))
+    );
+    assert!(found("crates/state/src/backup.rs", Role::Administrator).is_none());
+    assert!(
+        found("crates/state/src/publish/recovery.rs", Role::Administrator)
+            .is_some_and(|line| line.contains("no backup"))
+    );
+    assert!(
+        found("crates/state/src/auth.rs", Role::Administrator)
+            .is_some_and(|line| line.contains("no backup"))
+    );
+    assert!(
+        found("crates/state/src/witness.rs", Role::Owner("control.sqlite"))
+            .is_some_and(|line| line.contains("outside"))
+    );
+    assert!(in_module(
+        "crates/state/src/part_copy/attach.rs",
+        "crates/state/src/part_copy/attach.rs"
+    ));
+    assert!(!in_module(
+        "crates/state/src/part_copy/attach_more.rs",
+        "crates/state/src/part_copy/attach.rs"
+    ));
+    assert!(in_module(
+        "crates/query-log/src/part.rs",
+        "crates/query-log/src/"
+    ));
+
+    let rows: &[(&str, &str, Role)] = &[
+        ("crates/state/src/auth.rs", "open", Role::Part("auth")),
+        (
+            "crates/state/src/auth.rs",
+            "old",
+            Role::Owner("auth.sqlite"),
+        ),
+        ("crates/state/src/backup.rs", "copy", Role::Administrator),
+        ("crates/state/src/rewrite.rs", "start", Role::Administrator),
+        (
+            "crates/state/src/part_copy/attach.rs",
+            "attach",
+            Role::Administrator,
+        ),
+    ];
+    let makers = ["crates/state/src/backup", "crates/state/src/rewrite"];
+    let fails = |file: &str, text: &str, reason: &str| {
+        let (found, _, _) = site_problems(file, text, rows, &makers);
+        assert!(
+            found.iter().any(|line| line.contains(reason)),
+            "{file}: {text}: {found:?}"
+        );
+    };
+    let passes = |file: &str, text: &str| {
+        let (found, _, _) = site_problems(file, text, rows, &makers);
+        assert!(found.is_empty(), "{file}: {text}: {found:?}");
+    };
+    let auth = "crates/state/src/auth.rs";
+    // A file of the module with no row, for the rules that need none.
+    let other = "crates/state/src/auth/steps.rs";
+    // `open_part` and the part of the row.
+    passes(
+        auth,
+        "fn open(r: &Path) {\n    part::open_part(r, Part::Auth, M, Busy::Handled);\n}\n",
+    );
+    fails(
+        auth,
+        "fn open(r: &Path) {\n    part::open_part(r, Part::Control, M, Busy::Handled);\n}\n",
+        "opens the part control, and its row says auth",
+    );
+    fails(
+        auth,
+        "fn open(r: &Path, p: Part) {\n    part::open_part(r, p, M, Busy::Handled);\n}\n",
+        "not written as `Part::Name`",
+    );
+    fails(
+        auth,
+        "fn old(r: &Path) {\n    part::open_part(r, Part::Auth, M, Busy::Handled);\n}\n",
+        "no `Part` row",
+    );
+    fails(
+        auth,
+        "fn other(r: &Path) {\n    part::open_part(r, Part::Auth, M, Busy::Handled);\n}\n",
+        "no `Part` row",
+    );
+    fails(
+        auth,
+        "fn open(r: &Path) {\n    let a = 1;\n}\n",
+        "calls no open_part",
+    );
+    passes(
+        auth,
+        "fn open(r: &Path) {\n    // part::open_part(r, Part::Control)\n    part::open_part(r, Part::Auth, M, B);\n}\n",
+    );
+    // `part::make` and `migrate_part`.
+    let makes = "fn copy(path: &Path) {\n    let c = part::make(path);\n}\n";
+    passes("crates/state/src/backup.rs", makes);
+    fails(
+        "crates/state/src/part_copy/attach.rs",
+        &makes.replace("copy", "attach"),
+        "MAKERS",
+    );
+    fails(auth, &makes.replace("copy", "old"), "MAKERS");
+    fails(
+        "crates/state/src/rewrite.rs",
+        "fn other(c: &Connection) {\n    migrate_part(c, p, part, m);\n}\n",
+        "no administrator row",
+    );
+    passes(
+        "crates/state/src/rewrite.rs",
+        "fn start(c: &Connection) {\n    sqlite_base::part::migrate_part(c, p, part, m);\n}\n",
+    );
+    // A raw connection, and the state file.
+    for raw in [
+        "c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)",
+        "c.authorizer(Some(allow))",
+        "source.backup(&mut out)",
+        "Backup::new(&a, &mut b)",
+        "Backup::new_with_names(&a, MAIN_DB, &mut b, MAIN_DB)",
+        "rusqlite::backup::Backup::new_with_names(&a, MAIN_DB, &mut b, \"main\")",
+        "c.restore(\"main\", path, None::<fn(Progress)>)",
+        "rusqlite::backup::Backup::new(&a, &mut b)",
+        "c.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)",
+        "Connection::authorizer(&c, None::<fn(AuthContext<'_>) -> Authorization>)",
+        "Connection::backup(&c, MAIN_DB, path, None)",
+        "c.restore(MAIN_DB, path, None::<fn(Progress)>)",
+        "Connection::restore(&c, MAIN_DB, path, None::<fn(Progress)>)",
+        "unsafe { c.handle() }",
+    ] {
+        let text = format!("fn old(c: &Connection) {{\n    {raw};\n}}\n");
+        fails(auth, &text, "takes a raw connection apart");
+        passes("crates/state/src/backup.rs", &text.replace("old", "copy"));
+    }
+    // The same words on a value that is no raw connection pass.
+    passes(
+        other,
+        "fn old(root: &Path) {\n    let h = root.handle();\n}\n",
+    );
+    for staged in [
+        "Connection::open(root.join(state::publish::NEW_FILE))",
+        "Connection::open(root.join(publish::RESTORE_FILE))",
+        "Connection::open(root.join(RESTORE_FILE))",
+        "Connection::open(root.join(kind.new_file()))",
+        "Connection::open(root.join(Kind::new_file(&kind)))",
+        "Connection::open(root.join(\"state.sqlite.new\"))",
+        "Connection::open(root.join(\"state.sqlite.restore\"))",
+    ] {
+        let text = format!("fn old(root: &Path) {{\n    let c = {staged};\n}}\n");
+        fails(auth, &text, "names the state file");
+        passes("crates/state/src/backup.rs", &text.replace("old", "copy"));
+        passes("crates/state/src/publish/recovery.rs", &text);
+    }
+    for staged in [
+        "use crate::publish::NEW_FILE;",
+        "use crate::publish::{RESTORE_FILE, Kind};",
+        "use crate::publish::Kind::new_file;",
+    ] {
+        fails(other, &format!("{staged}\n"), "state file");
+    }
+    for glob in ["use crate::publish::*;", "use crate::publish::Kind::*;"] {
+        fails(other, &format!("{glob}\n"), "with a glob");
+    }
+    fails(other, "use crate::publish as p;\n", "with `as`");
+    for renamed in [
+        "use rusqlite::backup::Backup as Copy;",
+        "use rusqlite::{Connection as Db, Result};",
+        "use rusqlite::Connection as Db;",
+    ] {
+        for file in [other, "crates/query-log/src/open.rs"] {
+            fails(file, &format!("{renamed}\n"), "with `as`");
+        }
+    }
+    fails(
+        other,
+        "use rusqlite::backup::Backup as Copy;\nfn old() {\n    Copy::new(&a, &mut b);\n}\n",
+        "with `as`",
+    );
+    passes(other, "use rusqlite::{Connection, backup::Backup};\n");
+    passes("crates/state/src/publish.rs", "use crate::publish::*;\n");
+    passes(
+        "crates/state/src/part_copy.rs",
+        "fn copy() {\n    let r = saved.restore(connection);\n}\n",
+    );
+    fails(
+        "crates/state/src/part_copy.rs",
+        "fn other() {\n    let r = saved.restore(connection);\n}\n",
+        "takes a raw connection apart",
+    );
+    passes(other, "use crate::publish::{AtStart, Kind};\n");
+    passes(
+        "crates/state/src/publish/recovery.rs",
+        "use super::{NEW_FILE, RESTORE_FILE};\n",
+    );
+    // A function used as a value, and the maker rule with no maker.
+    for value in [
+        "let f = part::make;",
+        "let f = migrate_part;",
+        "c.map(part::make)",
+        "let f = sqlite_base::part::migrate_part;",
+    ] {
+        let text = format!("fn old() {{\n    {value}\n}}\n");
+        fails(auth, &text, "names");
+        fails("crates/state/src/part_copy/attach.rs", &text, "MAKERS");
+    }
+    fails(
+        auth,
+        "fn open() {\n    let f = part::open_part;\n}\n",
+        "used as a value",
+    );
+    let (found, _, made) = site_problems(
+        "crates/state/src/backup.rs",
+        "fn copy(p: &Path) {\n    part::make(p);\n}\n",
+        rows,
+        &[],
+    );
+    assert!(
+        found.iter().any(|line| line.contains("MAKERS")),
+        "{found:?}"
+    );
+    assert!(made.contains("copy"));
+    let files = vec!["crates/state/src/backup.rs".to_owned()];
+    assert!(maker_problems(&["crates/state/src/backup"], &files).is_empty());
+    assert!(maker_problems(&[], &files).is_empty());
+    assert!(maker_problems(&["crates/state/src/rewrite"], &files)[0].contains("is in MAKERS"));
+    assert!(maker_problems(&["crates/state/src/backup"], &[])[0].contains("is in MAKERS"));
+    let named = "fn old(root: &Path) {\n    let c = Connection::open(root.join(part::FILE));\n}\n";
+    fails(auth, named, "names the state file");
+    passes("crates/state/src/backup.rs", &named.replace("old", "copy"));
+    fails(
+        auth,
+        "fn old(root: &Path) {\n    let c = Connection::open(root.join(\"state.sqlite\"));\n}\n",
+        "names the state file",
+    );
+    passes(
+        other,
+        "fn old(root: &Path) {\n    // part::FILE and \"state.sqlite\" in a comment\n    let n = \"state.sqlitex\";\n}\n",
+    );
+    passes(
+        other,
+        &"#[CFG(test)]\nmod tests {\n    fn t() {\n        part::make(p);\n        c.authorizer(None);\n    }\n}\n"
+            .replace("CFG", "cfg"),
+    );
+    // The imports, grouped and renamed.
+    for hidden in [
+        "use sqlite_base::part::make;",
+        "use sqlite_base::part::{Busy, make};",
+        "use sqlite_base::{part::make, open};",
+        "use sqlite_base::{open, part::{self, Busy, make}};",
+        "use sqlite_base::part::{self as p};",
+        "use sqlite_base::part as p;",
+        "use sqlite_base::{part as p, open};",
+        "use sqlite_base::part::migrate_part as steps;",
+        "use sqlite_base::part::{open_part as op, Part};",
+        "use sqlite_base::part::open_part;",
+        "use sqlite_base::part::*;",
+        "use sqlite_base as sb;",
+        "use sqlite_base::{self as sb};",
+        "use sqlite_base::part;\nuse part::make;",
+        "use sqlite_base::part;\nuse part::{open_part, Part};",
+        "use crate::part::make;",
+        "use crate::part::{migrate_part};",
+        "use other::part::make;",
+        "use other::{part::make};",
+        "use super::part::open_part as op;",
+        "pub use sqlite_base::part::{migrate_part};",
+    ] {
+        let (problems, _, _) = site_problems(other, &format!("{hidden}\n"), rows, &makers);
+        assert!(
+            problems.iter().any(|line| line.contains("as`")
+                || line.contains("single name")
+                || line.contains("glob")),
+            "{hidden}: {problems:?}"
+        );
+    }
+    for harmless in [
+        "use sqlite_base::part::{self, Busy, Part};",
+        "use sqlite_base::part::{Busy, Part, SCHEMA_PARTS};",
+        "use sqlite_base::{open, part};",
+        "use sqlite_base::open::Migration;",
+        "use other::parts::make;",
+        "/// use sqlite_base::part::make;",
+    ] {
+        passes(other, &format!("{harmless}\n"));
+    }
+    passes(
+        "crates/state/src/publish.rs",
+        "use sqlite_base::part::{FILE, Part};\n",
+    );
+    fails(
+        other,
+        "use sqlite_base::part::{FILE, Part};\n",
+        "Write `part::FILE`",
+    );
+    // The table of today holds each rule.
+    for (file, function, role) in SITES {
+        assert!(
+            role_problem(file, function, *role).is_none(),
+            "{file}: {function}"
+        );
+    }
 }

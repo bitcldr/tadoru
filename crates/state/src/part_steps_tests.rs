@@ -254,6 +254,74 @@ fn each_real_step_changes_only_its_own_part() {
     }
 }
 
+/// The tables of a new one-file state, made by `part::make` and the real steps of each store: each
+/// table is a table of one of those parts, or `schema_parts`, and each table of each part stands,
+/// bar a name that a step makes and renames within itself. A part of another crate has no steps
+/// here, so a table of its list in the file fails the first rule.
+fn faults_of_the_one_file(connection: &Connection) -> Vec<String> {
+    let mut statement = connection
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'")
+        .unwrap();
+    let standing: Vec<String> = statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let mine: Vec<Part> = stores().iter().map(|(part, _)| *part).collect();
+    let mut bad = Vec::new();
+    for table in &standing {
+        if table != part::SCHEMA_PARTS
+            && !Part::of_table(table).is_some_and(|part| mine.contains(&part))
+        {
+            bad.push(format!(
+                "the table `{table}` is no table of a part with steps here"
+            ));
+        }
+    }
+    for part in &mine {
+        for table in part.tables() {
+            let within = *table == "witness_commands_next";
+            if !within && !standing.iter().any(|name| name == table) {
+                bad.push(format!("the table `{table}` of {part} does not stand"));
+            }
+            if within && standing.iter().any(|name| name == table) {
+                bad.push(format!("the table `{table}` stands after the steps"));
+            }
+        }
+    }
+    bad
+}
+
+/// A new state file with every part migrated holds the tables of the parts and `schema_parts`, and
+/// nothing else, and each rule fails on a file that breaks it: a stray table, a missing one, and a
+/// name of a step that stands.
+#[test]
+fn the_one_file_holds_the_tables_of_its_parts_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(part::FILE);
+    let connection = part::make(&path).unwrap();
+    for (part, steps) in stores() {
+        part::migrate_part(&connection, &path, part, steps).unwrap();
+    }
+    assert_eq!(faults_of_the_one_file(&connection), Vec::<String>::new());
+    connection
+        .execute_batch("CREATE TABLE stray (a INTEGER)")
+        .unwrap();
+    assert!(faults_of_the_one_file(&connection)[0].contains("`stray` is no table of a part"));
+    connection
+        .execute_batch("DROP TABLE stray; CREATE TABLE witness_commands_next (a INTEGER)")
+        .unwrap();
+    assert!(faults_of_the_one_file(&connection)[0].contains("`witness_commands_next` stands"));
+    connection
+        .execute_batch(
+            "DROP TABLE witness_commands_next; PRAGMA foreign_keys = OFF; DROP TABLE points",
+        )
+        .unwrap();
+    assert!(
+        faults_of_the_one_file(&connection)[0].contains("`points` of record_times does not stand")
+    );
+}
+
 /// A step of the ledger that writes or deletes a row of another part, by a name in any quotes, is
 /// the error of [`stays_inside`], so the test above can fail. Break: compare the objects alone,
 /// and each of these steps passes.

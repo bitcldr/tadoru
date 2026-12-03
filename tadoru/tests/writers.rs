@@ -1550,3 +1550,1296 @@ fn a_prefixed_raw_string_is_blanked_whole() {
     );
     assert!(faults("crates/state/src/x.rs", c, &mut BTreeSet::new()).is_empty());
 }
+
+/// The crates whose files name no owner type of a part. `state` holds the owner types, and
+/// `sqlite-base` names the parts as values, not the types of `state`.
+const PART_OWNERS: [&str; 2] = ["crates/state/", "crates/sqlite-base/"];
+
+/// An owner type of a part, the name of its part (`Part::name`), and each place that may name it
+/// as a path of a file, with its reason. The path of a place is a file, or ends with a directory
+/// slash, which only the one write path of the configuration uses. A type that a
+/// file names can call each write of its part, so the table lists the file, and the review reads
+/// the row. A part that has an owner type adds one row here, and takes its name out of
+/// [`PARTS_PENDING`].
+type PartWrite = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
+/// The parts that no owner type holds a part lock for yet. Each is a part of `sqlite-base`.
+const PARTS_PENDING: [&str; 1] = ["query_log"];
+
+/// A field outside `state` whose type holds an owner type: the struct, the field, the owner type,
+/// its reach, whether the scan follows its name, and why. A field whose name is too common to
+/// follow (`store`, `copy`) is listed and not followed: its files are in the one write path of the
+/// configuration, which a directory place covers. Such a field lets a file write a part through `.field` and never name the type, so a
+/// file that names `.field` needs a place of the owner type, as one that names the type does. A
+/// field of this kind that is not here fails the scan.
+const CARRIERS: &[(&str, &str, &str, Reach, bool, &str)] = &[
+    (
+        "ApiState",
+        "auth",
+        "AuthStore",
+        Reach::Public,
+        true,
+        "the state that the routes share holds the accounts store for the handlers",
+    ),
+    (
+        "OpenedWitness",
+        "store",
+        "SerialWitness",
+        Reach::Public,
+        false,
+        "the witness that a command of the applier opened, in the one write path",
+    ),
+    (
+        "WitnessRestore",
+        "copy",
+        "SerialWitness",
+        Reach::Public,
+        false,
+        "the copy of the witness of a restore, in the one write path",
+    ),
+    (
+        "WitnessRestore",
+        "ledger",
+        "ControlStore",
+        Reach::Public,
+        false,
+        "the ledger that a restore of the witness reads, in the one write path",
+    ),
+    (
+        "ToDrain",
+        "store",
+        "RecordTimes",
+        Reach::Crate,
+        false,
+        "the times that the journal book drains, in the one write path",
+    ),
+    (
+        "Mode",
+        "variant",
+        "RecordTimes",
+        Reach::Crate,
+        false,
+        "the mode of the times of records in the one write path",
+    ),
+    (
+        "Held",
+        "store",
+        "SerialWitness",
+        Reach::Children,
+        false,
+        "the hold of the witness in the one write path",
+    ),
+    (
+        "LandStep",
+        "variant",
+        "SerialWitness",
+        Reach::Crate,
+        false,
+        "a step of the landing of a settle in the one write path",
+    ),
+    (
+        "ConfigManager",
+        "control",
+        "ControlStore",
+        Reach::Children,
+        false,
+        "the one writer holds the ledger",
+    ),
+    (
+        "RewriteStore",
+        "variant",
+        "RecordTimes",
+        Reach::Public,
+        false,
+        "the stores that the rewrite walks",
+    ),
+    (
+        "Opened",
+        "auth",
+        "AuthStore",
+        Reach::Children,
+        false,
+        "what the start opened, for the server",
+    ),
+    (
+        "Parts",
+        "auth",
+        "AuthStore",
+        Reach::Children,
+        false,
+        "the parts of the server that the start wires",
+    ),
+    (
+        "Reload",
+        "auth",
+        "AuthStore",
+        Reach::Children,
+        false,
+        "what a reload of the server holds",
+    ),
+];
+
+/// A `type` alias of an owner type outside `state`: the file, the alias, and why. An alias hides
+/// the type from every file that names the alias, so none is free.
+const ALIASES: &[(&str, &str, &str)] = &[
+    (
+        "tadoru/src/accounts.rs",
+        "Job",
+        "a closure that takes the store, used in the file alone",
+    ),
+    (
+        "crates/api/src/setup.rs",
+        "Break",
+        "a function pointer inside one test, which takes the store",
+    ),
+];
+
+/// The owner types of the parts of the one state file, and the files that name each. The scan
+/// reads names, and the names of the fields of [`CARRIERS`]: a write through a value that a
+/// function gave back has no name to find, so the types that a function gives back are named
+/// where the function is.
+const PART_WRITES: &[PartWrite] = &[
+    (
+        "AuthStore",
+        "auth",
+        &[
+            ("crates/api/src/auth.rs", "through ApiState::auth"),
+            (
+                "crates/api/src/auth/reads.rs",
+                "the reads of the accounts on blocking threads",
+            ),
+            (
+                "crates/api/src/auth/reads/tests.rs",
+                "a test that builds the store",
+            ),
+            (
+                "crates/api/src/blocking_refresh.rs",
+                "through ApiState::auth",
+            ),
+            (
+                "crates/api/src/dns_client/route/tests.rs",
+                "through ApiState::auth",
+            ),
+            ("crates/api/src/guard/tests.rs", "through ApiState::auth"),
+            (
+                "crates/api/src/lib.rs",
+                "the state that the routes share holds the store",
+            ),
+            (
+                "crates/api/src/list_import/tests.rs",
+                "through ApiState::auth",
+            ),
+            (
+                "crates/api/src/node_secrets/tests.rs",
+                "through ApiState::auth",
+            ),
+            (
+                "crates/api/src/routes/account_failures_tests.rs",
+                "a test that builds the store",
+            ),
+            (
+                "crates/api/src/routes/accounts.rs",
+                "through ApiState::auth",
+            ),
+            (
+                "crates/api/src/routes/accounts_tests.rs",
+                "a test that builds the store",
+            ),
+            (
+                "crates/api/src/routes/first_admin.rs",
+                "through ApiState::auth",
+            ),
+            (
+                "crates/api/src/routes/first_admin_tests.rs",
+                "through ApiState::auth",
+            ),
+            (
+                "crates/api/src/routes/patch_blocking_tests.rs",
+                "through ApiState::auth",
+            ),
+            (
+                "crates/api/src/routes/secret_bodies_tests.rs",
+                "through ApiState::auth",
+            ),
+            ("crates/api/src/routes/session.rs", "through ApiState::auth"),
+            (
+                "crates/api/src/routes/session_tests.rs",
+                "through ApiState::auth",
+            ),
+            ("crates/api/src/routes/tests.rs", "through ApiState::auth"),
+            ("crates/api/src/routes/tokens.rs", "through ApiState::auth"),
+            (
+                "crates/api/src/routes/tokens_tests.rs",
+                "through ApiState::auth",
+            ),
+            (
+                "crates/api/src/routes/write_charge_tests.rs",
+                "through ApiState::auth",
+            ),
+            (
+                "crates/api/src/setup.rs",
+                "the one-time token that makes the first administrator",
+            ),
+            (
+                "crates/api/src/setup/settle_tests.rs",
+                "through ApiState::auth",
+            ),
+            (
+                "crates/api/src/socket_browser_tests.rs",
+                "through ApiState::auth",
+            ),
+            (
+                "crates/api/src/zone_clock_resume/tests.rs",
+                "through ApiState::auth",
+            ),
+            (
+                "crates/api/src/zone_records/tests/guarded.rs",
+                "through ApiState::auth",
+            ),
+            (
+                "crates/front/src/listeners/testing.rs",
+                "a fixture of the listeners that builds a store for a login",
+            ),
+            (
+                "crates/front/src/listeners/tests.rs",
+                "through ApiState::auth",
+            ),
+            (
+                "crates/front/src/listeners/tests/console_http3/alt_svc.rs",
+                "through ApiState::auth",
+            ),
+            (
+                "crates/front/src/secrets/routes/tests.rs",
+                "a test of the routes of the secrets that builds a store for a login",
+            ),
+            (
+                "crates/tasks/src/auth_log.rs",
+                "the retry of the cut of the log of the store",
+            ),
+            (
+                "tadoru/src/accounts.rs",
+                "the command `accounts`, which changes an account with the server stopped",
+            ),
+            ("tadoru/src/accounts_tests.rs", "the tests of that command"),
+            (
+                "tadoru/src/cli/restore.rs",
+                "the restore puts the files of an archive back",
+            ),
+            (
+                "tadoru/src/cli/restore_usable.rs",
+                "the restore opens the staged stores to check that the server can run on them",
+            ),
+            (
+                "tadoru/src/cli/rewrite.rs",
+                "the rewrite of each store with the server stopped",
+            ),
+            (
+                "tadoru/src/cli/tests/restore.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/restore_accounts.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/restore_credentials.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/restore_era.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/restore_mac.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/restore_order.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/dns_client_route/tests/route.rs",
+                "a test of the route that makes the accounts it needs",
+            ),
+            (
+                "tadoru/src/main.rs",
+                "the start opens the store and hands it to the server",
+            ),
+            ("tadoru/src/tests/held_read.rs", "through ApiState::auth"),
+            (
+                "tadoru/tests/rewrite.rs",
+                "the test of the command `rewrite` on the binary",
+            ),
+        ],
+    ),
+    (
+        "ControlStore",
+        "control",
+        &[
+            (
+                "crates/config/src/lib.rs",
+                "the crate re-exports the types of the one write path that carry the ledger",
+            ),
+            (
+                "crates/api/src/entity_tag.rs",
+                "a test that makes a ledger for the tag of a revision",
+            ),
+            (
+                "crates/api/src/routes/revisions_tests.rs",
+                "a test of the route of the revisions that fills a ledger",
+            ),
+            (
+                "crates/api/src/zone_convert/tests.rs",
+                "a test that builds the store",
+            ),
+            (
+                "crates/api/src/zone_records/tests/behavior.rs",
+                "a test of the records of a zone that makes a ledger",
+            ),
+            (
+                "crates/config/src/command.rs",
+                "the one write path of the configuration holds the store",
+            ),
+            (
+                "crates/config/src/command/",
+                "the steps of each command that the applier runs, in the one write path of the configuration, and their tests",
+            ),
+            (
+                "crates/front/src/renewal.rs",
+                "a test of the renewal task that makes a ledger",
+            ),
+            (
+                "crates/tasks/src/record_prune/tests/rounds.rs",
+                "a test of the prune of records that fills a ledger",
+            ),
+            (
+                "crates/tasks/src/updates.rs",
+                "a test of the channel of updates that makes the store",
+            ),
+            (
+                "crates/zone-store/src/journal/chain.rs",
+                "a test of the chain of a journal that reads the journals of a ledger",
+            ),
+            (
+                "tadoru/src/challenges.rs",
+                "the end of the restore that holds the challenges to the ledger",
+            ),
+            (
+                "tadoru/src/cli/restore.rs",
+                "the restore puts the files of an archive back",
+            ),
+            (
+                "tadoru/src/cli/restore_usable.rs",
+                "the restore opens the staged stores to check that the server can run on them",
+            ),
+            (
+                "tadoru/src/cli/restore_witness.rs",
+                "the restore reads the ledger and copies the witness of an archive",
+            ),
+            (
+                "tadoru/src/cli/rewrite.rs",
+                "the rewrite of each store with the server stopped",
+            ),
+            (
+                "tadoru/src/cli/tests/config.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/restore.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/restore_era.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/restore_ledger.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/restore_runs.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/restore_stub.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/restore_witness.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/witness_commands.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/witness_crashes.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/zone.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/tests.rs",
+                "the tests of the start of the binary",
+            ),
+            (
+                "tadoru/tests/downgrade.rs",
+                "a test of the binary that builds the store",
+            ),
+            (
+                "tadoru/tests/restore_mark.rs",
+                "the test of the mark of a restore",
+            ),
+            (
+                "tadoru/tests/rewrite.rs",
+                "the test of the command `rewrite` on the binary",
+            ),
+            (
+                "tadoru/tests/start_prune.rs",
+                "the test of the prune at a start",
+            ),
+            (
+                "tadoru/tests/start_refusals.rs",
+                "the test of the refusals of a start",
+            ),
+            (
+                "tadoru/tests/witness_commands.rs",
+                "the test of the commands of the witness on the binary",
+            ),
+        ],
+    ),
+    (
+        "RecordTimes",
+        "record_times",
+        &[
+            (
+                "tadoru/src/cli.rs",
+                "the command line runs the command `rewrite`, which walks the stores",
+            ),
+            (
+                "tadoru/src/main.rs",
+                "the start walks the stores of the command `rewrite`",
+            ),
+            (
+                "crates/config/src/command/",
+                "the steps of the commands that change the times of records, in the one write path of the configuration, and their tests",
+            ),
+            (
+                "tadoru/src/cli/rewrite.rs",
+                "the rewrite of each store with the server stopped",
+            ),
+            (
+                "tadoru/src/cli/tests/restore_times.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+        ],
+    ),
+    (
+        "SerialWitness",
+        "serials",
+        &[
+            (
+                "crates/config/src/lib.rs",
+                "the crate re-exports the types of the one write path that carry the witness",
+            ),
+            (
+                "crates/config/src/command.rs",
+                "the one write path of the configuration holds the witness in its carriers",
+            ),
+            (
+                "crates/api/src/zones/tests.rs",
+                "a test that builds the store",
+            ),
+            (
+                "crates/config/src/command/",
+                "the steps of each command that the applier runs, in the one write path of the configuration, and their tests",
+            ),
+            (
+                "crates/config/tests/witness_rules.rs",
+                "the test of the rules of the witness through the applier",
+            ),
+            (
+                "crates/tasks/src/updates.rs",
+                "a test of the channel of updates that makes the store",
+            ),
+            (
+                "tadoru/src/cli/restore.rs",
+                "the restore puts the files of an archive back",
+            ),
+            (
+                "tadoru/src/cli/restore_witness.rs",
+                "the copy, the dry run and the merge of the witness of a restore",
+            ),
+            (
+                "tadoru/src/cli/tests/restore_frozen.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/restore_runs.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/restore_unjudged.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/witness_commands.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/src/cli/tests/witness_crashes.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
+                "tadoru/tests/witness_commands.rs",
+                "the test of the commands of the witness on the binary",
+            ),
+            (
+                "tadoru/tests/witness_restore.rs",
+                "the test of the restore of a witness",
+            ),
+            (
+                "tadoru/tests/zone_ixfr.rs",
+                "a test of the binary that builds the store",
+            ),
+        ],
+    ),
+];
+
+/// Whether `place` of `PART_WRITES` lets the file `shown`.
+fn place_lets(place: &str, shown: &str) -> bool {
+    if place.ends_with('/') {
+        shown.starts_with(place)
+    } else {
+        shown == place
+    }
+}
+
+/// Mark the place of row `row` of `PART_WRITES` that lets `shown`, or say that none does.
+fn let_place(
+    shown: &str,
+    row: usize,
+    what: &str,
+    used: &mut BTreeSet<(usize, usize)>,
+    bad: &mut Vec<String>,
+) {
+    match PART_WRITES[row]
+        .2
+        .iter()
+        .position(|(place, _)| place_lets(place, shown))
+    {
+        Some(place) => {
+            used.insert((row, place));
+        }
+        None => bad.push(format!(
+            "{shown}: names {what}, and no place of PART_WRITES for `{}` lets it",
+            PART_WRITES[row].0
+        )),
+    }
+}
+
+/// How far a field reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// Its own module alone.
+    Private,
+    /// Private, in a file with child modules (a crate root, a `mod.rs` or a file with `mod x;`):
+    /// the files below it reach it too, and no file elsewhere does.
+    Children,
+    /// `pub(crate)`, `pub(super)` or `pub(in ..)`: the files of its crate.
+    Crate,
+    /// `pub`: every crate that names the struct.
+    Public,
+}
+
+/// The reach of the field whose tokens before its colon are `before`.
+fn reach_of(before: &[Token]) -> Reach {
+    match before
+        .iter()
+        .position(|token| token == &Token::Word("pub".to_owned()))
+    {
+        None => Reach::Private,
+        Some(at) if before.get(at + 1) == Some(&Token::Mark('~')) => Reach::Crate,
+        Some(_) => Reach::Public,
+    }
+}
+
+/// Each field of each struct of `tokens`, as the name of the struct, the name of the field and the
+/// tokens of its type, and how far it reaches. A tuple struct has the field `0` with all its
+/// tokens, and an enum the field `variant` with the tokens of its body.
+fn struct_fields(tokens: &[Token]) -> Vec<(String, String, Vec<Token>, Reach)> {
+    let mut found = Vec::new();
+    // An enum is one field, `variant`, with the tokens of its whole body, and the reach of the enum.
+    for (at, token) in tokens.iter().enumerate() {
+        if token != &Token::Word("enum".to_owned()) {
+            continue;
+        }
+        let Some(Token::Word(name)) = tokens.get(at + 1) else {
+            continue;
+        };
+        let Some(open) = tokens[at + 2..]
+            .iter()
+            .position(|token| token == &Token::Mark('{'))
+            .map(|offset| at + 2 + offset)
+        else {
+            continue;
+        };
+        let (mut depth, mut end) = (0, open);
+        for (offset, token) in tokens[open..].iter().enumerate() {
+            match token {
+                Token::Mark('{') => depth += 1,
+                Token::Mark('}') => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                end = open + offset;
+                break;
+            }
+        }
+        let start = tokens[..at]
+            .iter()
+            .rposition(|token| matches!(token, Token::Mark(';' | '{' | '}')))
+            .map_or(0, |at| at + 1);
+        found.push((
+            name.clone(),
+            "variant".to_owned(),
+            tokens[open + 1..end].to_vec(),
+            reach_of(&tokens[start..at]),
+        ));
+    }
+    for (at, token) in tokens.iter().enumerate() {
+        if token != &Token::Word("struct".to_owned()) {
+            continue;
+        }
+        let Some(Token::Word(name)) = tokens.get(at + 1) else {
+            continue;
+        };
+        let Some(open) = tokens[at + 2..]
+            .iter()
+            .position(|token| matches!(token, Token::Mark('{' | ';')))
+            .map(|offset| at + 2 + offset)
+        else {
+            continue;
+        };
+        if tokens[open] == Token::Mark(';') {
+            let public = reach_of(&tokens[at + 2..open]);
+            found.push((
+                name.clone(),
+                "0".to_owned(),
+                tokens[at + 2..open].to_vec(),
+                public,
+            ));
+            continue;
+        }
+        let (mut depth, mut field) = (1, Vec::new());
+        let mut fields = Vec::new();
+        for token in &tokens[open + 1..] {
+            match token {
+                Token::Mark('{') => depth += 1,
+                Token::Mark('}') => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 || (depth == 1 && token == &Token::Mark(',')) {
+                fields.push(std::mem::take(&mut field));
+                if depth == 0 {
+                    break;
+                }
+            } else {
+                field.push(token.clone());
+            }
+        }
+        for field in fields {
+            let colon = (0..field.len()).find(|at| {
+                field[*at] == Token::Mark(':')
+                    && field.get(at + 1) != Some(&Token::Mark(':'))
+                    && (*at == 0 || field[at - 1] != Token::Mark(':'))
+            });
+            if let Some(colon) = colon
+                && let Some(Token::Word(label)) = colon.checked_sub(1).and_then(|at| field.get(at))
+            {
+                let public = reach_of(&field[..colon]);
+                found.push((
+                    name.clone(),
+                    label.clone(),
+                    field[colon + 1..].to_vec(),
+                    public,
+                ));
+            }
+        }
+    }
+    found
+}
+
+/// The faults of the file `shown` with text `source` against `PART_WRITES`, each as a line of
+/// words, and what it uses: `(row, place)` of a place that lets it, `(CARRIED, row)` of a row of
+/// `CARRIERS` and `(ALIASED, row)` of a row of `ALIASES` that it holds. A file names an owner type
+/// if one word of its code is the type. A file fails where
+/// - it names a type, or a field of `CARRIERS`, and no place lets it;
+/// - it renames a type (`as`), or makes a `type` alias that `ALIASES` does not list;
+/// - it has a field whose type holds an owner type and `CARRIERS` does not list it;
+/// - a `use` of `state` has a glob anywhere in its tree, which lets a later line name a type that
+///   the scan cannot see.
+fn part_faults(shown: &str, source: &str, used: &mut BTreeSet<(usize, usize)>) -> Vec<String> {
+    if PART_OWNERS.iter().any(|owner| shown.starts_with(owner)) {
+        return Vec::new();
+    }
+    let code = code(source);
+    let tokens = tokens(&code);
+    let mut bad = Vec::new();
+    let word = |at: usize, text: &str| tokens.get(at) == Some(&Token::Word(text.to_owned()));
+    let row_of = |name: &str| PART_WRITES.iter().position(|(owner, _, _)| *owner == name);
+    for (at, token) in tokens.iter().enumerate() {
+        let Token::Word(name) = token else { continue };
+        if name == "state"
+            && tokens.get(at + 1) == Some(&Token::Mark(':'))
+            && tokens.get(at + 2) == Some(&Token::Mark(':'))
+        {
+            // A `use` item: its `use` word comes after the last `;` before this word, whatever
+            // stands before it (an attribute, a visibility, the start of a module).
+            let in_use = tokens[..at]
+                .iter()
+                .rposition(|token| token == &Token::Word("use".to_owned()))
+                .is_some_and(|u| !tokens[u..at].contains(&Token::Mark(';')));
+            let mut depth = 0;
+            let mut globbed = false;
+            for token in &tokens[at + 3..] {
+                match token {
+                    Token::Mark('*') => globbed = true,
+                    Token::Mark('{') => depth += 1,
+                    Token::Mark('}') => depth -= 1,
+                    Token::Mark(';') => break,
+                    Token::Mark(',') if depth == 0 => break,
+                    _ => {}
+                }
+                if depth < 0 || globbed {
+                    break;
+                }
+            }
+            if in_use && globbed {
+                bad.push(format!(
+                    "{shown}: a `use` of `state` has a glob in its tree, so a later line can \
+                     name an owner type that the scan cannot see. Name each item"
+                ));
+            }
+            continue;
+        }
+        let Some(row) = row_of(name) else { continue };
+        if word(at + 1, "as") {
+            bad.push(format!(
+                "{shown}: renames `{name}` with `as`, which the scan cannot follow"
+            ));
+        }
+        let mut back = at;
+        let mut equal = false;
+        while back > 0 {
+            back -= 1;
+            match &tokens[back] {
+                Token::Mark(';' | '{' | '}') => break,
+                Token::Mark('=') => equal = true,
+                Token::Word(text) if text == "type" && equal => {
+                    let alias = match tokens.get(back + 1) {
+                        Some(Token::Word(alias)) => alias.as_str(),
+                        _ => "",
+                    };
+                    match ALIASES
+                        .iter()
+                        .position(|(file, held, _)| *file == shown && *held == alias)
+                    {
+                        Some(index) => {
+                            used.insert((ALIASED, index));
+                        }
+                        None => bad.push(format!(
+                            "{shown}: a `type` alias `{alias}` of `{name}`, which hides the type \
+                             from the files that name the alias"
+                        )),
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let_place(shown, row, &format!("`{name}`"), used, &mut bad);
+    }
+    let children = shown.ends_with("/lib.rs")
+        || shown.ends_with("/main.rs")
+        || shown.ends_with("/mod.rs")
+        || tokens.windows(3).any(|three| {
+            matches!(
+                three,
+                [Token::Word(first), Token::Word(_), Token::Mark(';')] if first == "mod"
+            )
+        });
+    for (holder, field, kind, reach) in struct_fields(&tokens) {
+        let reach = match reach {
+            Reach::Private if children => Reach::Children,
+            reach => reach,
+        };
+        if reach == Reach::Private {
+            continue;
+        }
+        let Some(owner) = kind.iter().find_map(|token| match token {
+            Token::Word(word) if row_of(word).is_some() => Some(word.clone()),
+            _ => None,
+        }) else {
+            continue;
+        };
+        match CARRIERS.iter().position(|(held, label, kept, _, _, _)| {
+            *held == holder && *label == field && *kept == owner
+        }) {
+            Some(index) if CARRIERS[index].3 != reach => bad.push(format!(
+                "{shown}: the field `{field}` of `{holder}` reaches {reach:?}, and CARRIERS says {:?}",
+                CARRIERS[index].3
+            )),
+            Some(index) => {
+                used.insert((CARRIED, index));
+            }
+            None => bad.push(format!(
+                "{shown}: the field `{field}` of `{holder}` holds `{owner}`, so a file writes the \
+                 part through it and names no type. Add it to CARRIERS"
+            )),
+        }
+    }
+    for (index, (holder, label, owner, reach, followed, _)) in CARRIERS.iter().enumerate() {
+        let needle = format!(".{label}");
+        let destructured = tokens.iter().enumerate().any(|(at, token)| {
+            token == &Token::Word((*holder).to_owned())
+                && tokens.get(at + 1) == Some(&Token::Mark('{'))
+                && {
+                    let mut depth = 0;
+                    let mut found = false;
+                    for token in &tokens[at + 1..] {
+                        match token {
+                            Token::Mark('{') => depth += 1,
+                            Token::Mark('}') => depth -= 1,
+                            Token::Word(word) if depth == 1 && word == label => found = true,
+                            _ => {}
+                        }
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    found
+                }
+        });
+        // A field that the scan follows by its name is named with a dot, or in a pattern or a
+        // literal of its struct. Any other public field is followed by the name of its struct. A field
+        // that only its crate or the files below its own reach is not followed by a name: a
+        // struct of a common name, such as `Mode`, would name files with nothing to do with it.
+        let named = if *followed {
+            destructured
+                || code.match_indices(&needle).any(|(at, _)| {
+                    !code[at + needle.len()..]
+                        .starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                })
+        } else {
+            *reach == Reach::Public && tokens.contains(&Token::Word((*holder).to_owned()))
+        };
+        if named && let Some(row) = row_of(owner) {
+            let before = bad.len();
+            let_place(
+                shown,
+                row,
+                &format!("the carrier `{holder}::{label}` of `{owner}`"),
+                used,
+                &mut bad,
+            );
+            if bad.len() == before {
+                used.insert((CARRIED, index));
+            }
+        }
+    }
+    bad.sort();
+    bad.dedup();
+    bad
+}
+
+/// The key in `used` of a row of `CARRIERS`, and of `ALIASES`.
+const CARRIED: usize = usize::MAX - 1;
+const ALIASED: usize = usize::MAX - 2;
+
+/// The types of `state` that name a `PartLock` and are no owner type: the guard of a take, which
+/// borrows the lock of its owner.
+const BORROWERS: [&str; 1] = ["Taken"];
+
+/// The owner types that hold a `PartLock` in the files of `crates/state/src`: the name of each
+/// `struct` that has a field whose type has the word `PartLock`.
+fn lock_holders(source: &str) -> Vec<String> {
+    let tokens = tokens(&code(source));
+    let mut found: Vec<String> = struct_fields(&tokens)
+        .into_iter()
+        .filter(|(_, _, kind, _)| kind.contains(&Token::Word("PartLock".to_owned())))
+        .map(|(holder, _, _, _)| holder)
+        .filter(|holder| !BORROWERS.contains(&holder.as_str()))
+        .collect();
+    found.dedup();
+    found
+}
+
+/// The names of the parts in `crates/sqlite-base/src/part.rs`: the strings of `Part::name`.
+fn part_names(part_source: &str) -> BTreeSet<String> {
+    let body = part_source
+        .split("pub fn name(self)")
+        .nth(1)
+        .and_then(|rest| rest.split("pub fn ").next())
+        .unwrap_or_default();
+    body.lines()
+        .filter(|line| line.contains("=>"))
+        .filter_map(|line| line.split('"').nth(1))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Each owner type of a part is a row of `PART_WRITES`, and no row is for a type that holds no
+/// lock; each row has its part, and the rows with `PARTS_PENDING` are the parts of `sqlite-base`;
+/// every file that names a type has a place that lets it; each place, carrier and alias is used.
+#[test]
+fn only_the_listed_files_name_the_owner_types_of_the_parts() {
+    let files = files(&root());
+    let mut holders = BTreeSet::new();
+    for (shown, source) in &files {
+        if shown.starts_with("crates/state/src/") {
+            holders.extend(lock_holders(source));
+        }
+    }
+    let rows: BTreeSet<String> = PART_WRITES
+        .iter()
+        .map(|(owner, _, _)| (*owner).to_owned())
+        .collect();
+    assert_eq!(
+        holders, rows,
+        "the types of `state` that hold a part lock and the rows of PART_WRITES differ"
+    );
+    let named = part_names(
+        &files
+            .iter()
+            .find(|(shown, _)| shown == "crates/sqlite-base/src/part.rs")
+            .expect("the file of the parts")
+            .1,
+    );
+    let mut listed: Vec<&str> = PART_WRITES.iter().map(|(_, part, _)| *part).collect();
+    listed.extend(PARTS_PENDING);
+    listed.sort_unstable();
+    assert_eq!(
+        listed,
+        named.iter().map(String::as_str).collect::<Vec<_>>(),
+        "the parts of PART_WRITES and PARTS_PENDING differ from the parts of sqlite-base"
+    );
+    let mut used = BTreeSet::new();
+    let mut bad = Vec::new();
+    for (shown, source) in &files {
+        bad.extend(part_faults(shown, source, &mut used));
+    }
+    assert!(
+        bad.is_empty(),
+        "a file names an owner type of a part, and PART_WRITES does not let it:\n{}",
+        bad.join("\n")
+    );
+    let mut idle = Vec::new();
+    for (row, (owner, _, places)) in PART_WRITES.iter().enumerate() {
+        for (place, (path, reason)) in places.iter().enumerate() {
+            if !used.contains(&(row, place)) {
+                idle.push(format!("`{path}` names `{owner}` ({reason})"));
+            }
+        }
+    }
+    for (index, (holder, field, owner, _, _, reason)) in CARRIERS.iter().enumerate() {
+        if !used.contains(&(CARRIED, index)) {
+            idle.push(format!(
+                "no field `{field}` of `{holder}` holds `{owner}` ({reason})"
+            ));
+        }
+    }
+    for (index, (file, alias, reason)) in ALIASES.iter().enumerate() {
+        if !used.contains(&(ALIASED, index)) {
+            idle.push(format!("`{file}` has no alias `{alias}` ({reason})"));
+        }
+    }
+    assert!(
+        idle.is_empty(),
+        "PART_WRITES, CARRIERS or ALIASES lists what no file has:\n{}",
+        idle.join("\n")
+    );
+}
+
+/// A source that breaks a rule of `PART_WRITES` fails, each for its own reason, and a source that
+/// keeps the rules passes. Breaks: a file with no place; a place of another type; a place read as
+/// a part of a path; a rename with `as`; a `type` alias, public or private, at the root of a
+/// module or not; a glob of `state` in every place of a `use` tree; a field that holds a type and
+/// is no carrier (a private field is no carrier); a use of a carrier in a file with no place. A name in a comment or a string is
+/// no name, and a word that holds a type as a part, such as `AuthStoreError`, is another name.
+#[test]
+fn a_source_that_names_an_owner_type_without_a_place_fails() {
+    let nowhere = "crates/zone-store/src/new.rs";
+    let setup = "crates/api/src/setup.rs";
+    let fails: [(&str, &str, &str, &str); 30] = [
+        (
+            "a file with no place",
+            nowhere,
+            "fn f(store: &state::AuthStore) {}",
+            "no place of PART_WRITES for `AuthStore`",
+        ),
+        (
+            "a place of another type",
+            setup,
+            "fn f(store: &state::ControlStore) {}",
+            "no place of PART_WRITES for `ControlStore`",
+        ),
+        (
+            "a file next to a place that is a file",
+            "crates/api/src/setup_more.rs",
+            "use state::AuthStore;",
+            "no place of PART_WRITES for `AuthStore`",
+        ),
+        (
+            "a record times store",
+            nowhere,
+            "fn f(store: RecordTimes) {}",
+            "no place of PART_WRITES for `RecordTimes`",
+        ),
+        (
+            "a witness",
+            nowhere,
+            "fn f(store: SerialWitness) {}",
+            "no place of PART_WRITES for `SerialWitness`",
+        ),
+        (
+            "a rename with as",
+            setup,
+            "use state::AuthStore as Accounts;",
+            "renames `AuthStore`",
+        ),
+        (
+            "a public type alias",
+            setup,
+            "pub type Accounts = std::sync::Arc<state::AuthStore>;",
+            "a `type` alias `Accounts` of `AuthStore`",
+        ),
+        (
+            "a private type alias at the root of a module",
+            setup,
+            "type Accounts = std::sync::Arc<state::AuthStore>;",
+            "a `type` alias `Accounts` of `AuthStore`",
+        ),
+        (
+            "an alias with generics",
+            "tadoru/src/accounts.rs",
+            "type Other<'a> = Box<dyn Fn(&AuthStore) + 'a>;",
+            "a `type` alias `Other` of `AuthStore`",
+        ),
+        (
+            "a glob of state",
+            setup,
+            "use state::*;",
+            "has a glob in its tree",
+        ),
+        (
+            "a glob of state in a group",
+            setup,
+            "use state::{StoreError, control::*};",
+            "has a glob in its tree",
+        ),
+        (
+            "a glob below a module of state",
+            setup,
+            "use state::control::*;",
+            "has a glob in its tree",
+        ),
+        (
+            "a glob below state in a nested group",
+            setup,
+            "pub use crate::{other, state::{auth::*, StoreError}};",
+            "has a glob in its tree",
+        ),
+        (
+            "a field that holds a type, and no carrier",
+            setup,
+            "pub struct Held { pub store: std::sync::Arc<state::AuthStore> }",
+            "the field `store` of `Held` holds `AuthStore`",
+        ),
+        (
+            "a tuple struct that holds a type",
+            setup,
+            "pub struct Held(pub state::SerialWitness);",
+            "the field `0` of `Held` holds `SerialWitness`",
+        ),
+        (
+            "a carrier of another type",
+            setup,
+            "pub struct ApiState { pub auth: state::ControlStore }",
+            "the field `auth` of `ApiState` holds `ControlStore`",
+        ),
+        (
+            "a use of a carrier in a file with no place",
+            nowhere,
+            "fn f(state: &ApiState) { state.auth.start(); }",
+            "names the carrier `ApiState::auth` of `AuthStore`, and no place of PART_WRITES for `AuthStore`",
+        ),
+        (
+            "a use of a carrier on the next line",
+            nowhere,
+            "fn f(state: &ApiState) { state\n    .auth\n    .start(); }",
+            "names the carrier `ApiState::auth` of `AuthStore`, and no place of PART_WRITES for `AuthStore`",
+        ),
+        (
+            "a use of a carrier in a file of another type",
+            "crates/api/src/entity_tag.rs",
+            "fn f(state: &ApiState) { state.auth.start(); }",
+            "names the carrier `ApiState::auth` of `AuthStore`, and no place of PART_WRITES for `AuthStore`",
+        ),
+        (
+            "a glob under pub(crate)",
+            setup,
+            "pub(crate) use state::control::*;",
+            "has a glob in its tree",
+        ),
+        (
+            "a glob under an attribute",
+            setup,
+            "#[allow(unused_imports)] use state::auth::*;",
+            "has a glob in its tree",
+        ),
+        (
+            "a glob in the first use of a module",
+            setup,
+            "mod inner { use state::auth::*; }",
+            "has a glob in its tree",
+        ),
+        (
+            "a glob in a use after other items",
+            setup,
+            "fn f() {} struct A; pub use state::{auth::Account, control::*};",
+            "has a glob in its tree",
+        ),
+        (
+            "the name of the struct of a carrier that is not followed by field",
+            "tadoru/src/cli/new.rs",
+            "fn f(restore: &config::WitnessRestore) {}",
+            "names the carrier `WitnessRestore::copy` of `SerialWitness`, and no place",
+        ),
+        (
+            "a destructuring pattern of a followed carrier",
+            nowhere,
+            "fn f(ApiState { auth, .. }: ApiState) {}",
+            "names the carrier `ApiState::auth` of `AuthStore`, and no place",
+        ),
+        (
+            "a literal of a followed carrier",
+            nowhere,
+            "fn f() -> ApiState { ApiState { auth: make(), other: 1 } }",
+            "names the carrier `ApiState::auth` of `AuthStore`, and no place",
+        ),
+        (
+            "an enum that holds a type in a variant",
+            setup,
+            "pub enum Held { Own(std::sync::Arc<state::AuthStore>), None }",
+            "the field `variant` of `Held` holds `AuthStore`",
+        ),
+        (
+            "a struct variant of an enum",
+            setup,
+            "pub(crate) enum Held { Own { store: state::AuthStore } }",
+            "the field `variant` of `Held` holds `AuthStore`",
+        ),
+        (
+            "a private field in a file with child modules",
+            "crates/api/src/zones/tests.rs",
+            "mod inner;\nstruct Kept { store: state::SerialWitness }",
+            "the field `store` of `Kept` holds `SerialWitness`",
+        ),
+        (
+            "a private field in a crate root",
+            "crates/api/src/lib.rs",
+            "struct Kept { store: state::AuthStore }",
+            "the field `store` of `Kept` holds `AuthStore`",
+        ),
+    ];
+    for (what, shown, source, reason) in fails {
+        let found = part_faults(shown, source, &mut BTreeSet::new());
+        assert!(
+            found.iter().any(|line| line.contains(reason)),
+            "{what}: {shown}: {source}: {found:?}"
+        );
+    }
+    let passes = [
+        (setup, "use state::AuthStore;"),
+        (
+            "crates/api/src/routes/accounts_tests.rs",
+            "use state::AuthStore;",
+        ),
+        (setup, "// state::ControlStore\nfn f() {}"),
+        (setup, "const A: &str = \"state::ControlStore\";"),
+        (setup, "use state::AuthStoreError;"),
+        (setup, "use state::{StoreError, Token};"),
+        (setup, "use state::{StoreError, Token}; use other::*;"),
+        (setup, "use std::{state::A, io::*};"),
+        (setup, "fn f() { let a = state::count() * 2; }"),
+        (setup, "struct Job { id: u32, name: String }"),
+        (
+            "crates/api/src/zones/tests.rs",
+            "struct Kept { store: state::SerialWitness }",
+        ),
+        (setup, "mod inner { use state::{AuthStore, StoreError}; }"),
+        (
+            setup,
+            "#[allow(unused)] pub(crate) use state::{StoreError, Token};",
+        ),
+        (setup, "enum Kind { A, B(u8) }"),
+        (
+            "crates/config/src/command/new.rs",
+            "fn f(restore: &WitnessRestore, t: ToDrain) {}",
+        ),
+        (
+            "tadoru/src/accounts.rs",
+            "type Job<'a> = Box<dyn FnOnce(&AuthStore) -> Result<(), String> + 'a>;",
+        ),
+        (
+            "crates/api/src/routes/session.rs",
+            "fn f(state: &ApiState) { state.auth.start(); }",
+        ),
+        (setup, "fn f(state: &ApiState) { state.authority.start(); }"),
+        ("crates/state/src/auth.rs", "pub struct AuthStore;"),
+        ("crates/sqlite-base/src/part.rs", "Self::RecordTimes => 1,"),
+    ];
+    for (shown, source) in passes {
+        let found = part_faults(shown, source, &mut BTreeSet::new());
+        assert!(found.is_empty(), "{shown}: {source}: {found:?}");
+    }
+    let mut used = BTreeSet::new();
+    part_faults(
+        "crates/api/src/lib.rs",
+        "pub struct ApiState { pub auth: Arc<state::AuthStore> }",
+        &mut used,
+    );
+    assert!(used.contains(&(CARRIED, 0)), "a carrier is marked used");
+}
+
+/// A struct with any field whose type has `PartLock` holds a lock, as a plain field, a wrapped one,
+/// and a tuple field do; a struct with none, and a name in a comment, do not. The names of the
+/// parts are read from the source of `sqlite-base`.
+#[test]
+fn a_lock_holder_without_a_row_is_found() {
+    let source = "pub struct QueryLog { connection: PartLock, path: PathBuf }\n\
+                  pub struct Other { connection: Mutex<Connection> }\n\
+                  pub struct Wrapped { lock: Arc<PartLock>, n: u8 }\n\
+                  pub struct Named { lock: PartLock }\n\
+                  pub struct Pair(PartLock, u8);\n\
+                  pub struct Taken<'a> { lock: &'a PartLock }\n\
+                  // pub struct Gone { connection: PartLock }\n";
+    assert_eq!(
+        lock_holders(source),
+        ["QueryLog", "Wrapped", "Named", "Pair"]
+    );
+    assert!(lock_holders("struct A { lock: Mutex<u8> }").is_empty());
+    let parts = "pub fn name(self) -> &'static str {\n match self {\n  Self::Auth => \"auth\",\n \
+                 Self::Control => \"control\",\n }\n}\npub fn tables(self) {\n x => \"no\",\n}\n";
+    assert_eq!(
+        part_names(parts).into_iter().collect::<Vec<_>>(),
+        ["auth", "control"]
+    );
+}
