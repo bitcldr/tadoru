@@ -234,6 +234,12 @@ has the address of the proxy. So one stranger behind it can lock out every user.
 address that the proxy saw. A proxy in `api_trust` that sends no such address gets 400. A header
 from any other peer changes nothing. A change to either setting counts from the next request.
 
+Put the reverse proxies in `api_trust` and no other machine. The doors believe the header of each
+machine in the list, so such a machine chooses the address that its failed logins count under. It
+can count them under the address of a user, and so lock that user out, or spread them over many
+addresses, and so keep clear of the limit. A list that holds a whole network trusts every machine
+of it. Name each proxy by its own address.
+
 ### The waits of a TCP connection
 
 Three settings say how long a connection over TCP waits for its client. Each applies to plain TCP

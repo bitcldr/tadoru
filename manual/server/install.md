@@ -311,6 +311,14 @@ earlier releases, a revision that replaces busy listening addresses can run out,
 refuses it. [A listener that cannot read or
 accept](troubleshooting.md#a-listener-that-cannot-read-or-accept) says how the number is made.
 
+The group `tadoru` is the group of the service account. Both roots are at mode 0750, so a member
+of the group reads and enters `/etc/tadoru` and `/var/lib/tadoru`, and reads the files there that
+have mode 0640 or 0644. It also connects to the two sockets of mode 0660, the management socket
+`api.sock` and `doh.sock`. A call on `api.sock` still needs a credential, as
+[the API page](api.md) says. A member cannot read the databases or the secrets, which have mode
+0600, and cannot write in either root. Add a user to the group only if you trust that user with
+the config and the sockets.
+
 One file inside the config root stays read-only even to the service: `bootstrap.toml`, which
 names the other two roots. It belongs to root, and only you change it.
 
@@ -689,6 +697,13 @@ directory of systemd-timesyncd. With `docker run`, add this flag:
 On a host with chrony, mount `/run/tadoru-clock` in the same way. A file created later in the
 mounted directory appears inside the container. A directory that is deleted and made again does
 not. If the file never appears inside the container, restart the container.
+
+The file says only that a time client reported a set clock. It proves nothing about the time.
+The unit of chrony asks chronyd on `127.0.0.1:323`, and it trusts the answer. While chronyd does
+not run, a local process can bind that port and answer in its place, and the file then appears
+with a wrong clock. That needs root, or the right to bind a low port, or a lower
+`net.ipv4.ip_unprivileged_port_start`. Give no such right to a user that you do not trust. The
+unit holds no capability, and the file lives in `/run`, which a reboot empties.
 
 Every name that your time client asks for must be in `clock_grace_names`. Read the names from
 `/etc/systemd/timesyncd.conf` or `/etc/chrony/chrony.conf`. The default holds the NTP Pool, which
