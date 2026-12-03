@@ -1,5 +1,7 @@
 //! What every SQLite store of the state root shares: how a database file opens and migrates, the
-//! modes of its files, the copy of a live database, and `StoreError`.
+//! modes of its files, the copy of a live database, and `StoreError`. Also the one state file,
+//! `state.sqlite`: the list of its parts and their tables, and the authorizer that keeps each part
+//! to its own tables.
 //!
 //! The open hands out a raw `rusqlite::Connection`, so only the store crates, `state` and
 //! `query-log`, depend on this crate. Each store keeps its own open function, which says
@@ -7,5 +9,6 @@
 
 pub mod error;
 pub mod open;
+pub mod part;
 
 pub use error::{Left, StoreError};
