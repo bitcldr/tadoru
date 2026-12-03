@@ -290,9 +290,14 @@ pub fn stage(src: &Path, dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// The assets of a release from the payload in `dir` after its full check: each archive with
-/// the sum that `SHA256SUMS` gives it, and `SHA256SUMS` with `sums_sha256`, the SHA-256 that the
-/// build job handed on. `SHA256SUMS` is read again and held to that digest, so every digest comes
+/// The number of assets that `expected` returns: the archives, the install script and `SHA256SUMS`.
+/// The test of the time of the publish step in `tadoru/tests/packaging.rs` reads this line, so a
+/// release that carries one asset more fails until the time of its step counts it.
+pub const ASSET_COUNT: usize = 4;
+
+/// The assets of a release from the payload in `dir` after its full check, in the order of their
+/// upload: each archive and the install script with the sum that `SHA256SUMS` gives it, and
+/// `SHA256SUMS` last with `sums_sha256`, the SHA-256 that the build job handed on. `SHA256SUMS` is read again and held to that digest, so every digest comes
 /// from the build and none from a file read after the check.
 pub fn expected(
     dir: &Path,
@@ -310,8 +315,12 @@ pub fn expected(
     }
     let text = String::from_utf8_lossy(&sums);
     let digest = |hex: &str| Digest256::try_from(format!("sha256:{hex}"));
-    let mut assets = Vec::new();
-    for name in Arch::ALL.map(|arch| arch.archive(version)) {
+    let mut assets = Vec::with_capacity(ASSET_COUNT);
+    let listed = Arch::ALL
+        .map(|arch| arch.archive(version))
+        .into_iter()
+        .chain([build::SCRIPT.to_owned()]);
+    for name in listed {
         let mut lines = text
             .lines()
             .filter_map(|line| line.split_once("  "))
@@ -816,13 +825,22 @@ mod tests {
                 let digest = format!("sha256:{:x}", Sha256::digest(bytes));
                 (arch.archive(VERSION), digest)
             })
-            .chain([(SUMS.to_owned(), format!("sha256:{sums_hex}"))])
+            .chain([
+                (
+                    build::SCRIPT.to_owned(),
+                    format!("sha256:{:x}", Sha256::digest(SCRIPT)),
+                ),
+                (SUMS.to_owned(), format!("sha256:{sums_hex}")),
+            ])
             .collect();
         let found = expected(&out, VERSION, &sums_hex, image.clone()).expect("expected");
         assert_eq!(listed(&found), wanted);
         assert_eq!(found.image(), &image);
-        // An archive changed after the check: the digests stay those of the checked sums.
+        assert_eq!(found.assets().len(), ASSET_COUNT);
+        // An archive or the script changed after the check: the digests stay those of the
+        // checked sums.
         std::fs::write(out.join(Arch::Arm64.archive(VERSION)), b"changed").expect("change");
+        std::fs::write(out.join(build::SCRIPT), b"changed").expect("change");
         let found = expected(&out, VERSION, &sums_hex, image.clone()).expect("expected");
         assert_eq!(listed(&found), wanted);
         // Sums of other bytes than the build handed on are refused.
@@ -840,11 +858,30 @@ mod tests {
             .collect();
         std::fs::write(out.join(SUMS), &cut).expect("cut");
         let cut_hex = format!("{:x}", Sha256::digest(cut.as_bytes()));
-        let found = expected(&out, VERSION, &cut_hex, image);
+        let found = expected(&out, VERSION, &cut_hex, image.clone());
         assert!(
             matches!(found, Err(Error::ExpectedAssets { .. })),
             "{found:?}"
         );
+        // Sums that do not list the script, or list it twice, with their own digest, are refused.
+        let script_line = text
+            .lines()
+            .find(|line| line.ends_with(build::SCRIPT))
+            .expect("the line of the script");
+        let archives_alone: String = text
+            .lines()
+            .filter(|line| *line != script_line)
+            .map(|line| format!("{line}\n"))
+            .collect();
+        for sums in [archives_alone.clone(), format!("{text}{script_line}\n")] {
+            std::fs::write(out.join(SUMS), &sums).expect("sums");
+            let hex = format!("{:x}", Sha256::digest(sums.as_bytes()));
+            let found = expected(&out, VERSION, &hex, image.clone());
+            assert!(
+                matches!(&found, Err(Error::ExpectedAssets { detail }) if detail == "SHA256SUMS does not list tadoru-install.sh once"),
+                "{found:?}"
+            );
+        }
     }
 
     #[test]

@@ -3582,8 +3582,22 @@ mod publish_job {
         }
     }
 
+    /// The assets of a release that the draft stage can delete and upload, as `ASSET_COUNT` of
+    /// `xtask/src/payload.rs` says, which a test of xtask holds to what `expected` returns.
+    fn assets() -> u64 {
+        let text = std::fs::read_to_string(root().join("xtask/src/payload.rs"))
+            .expect("xtask/src/payload.rs");
+        let line = text
+            .lines()
+            .find_map(|line| line.strip_prefix("pub const ASSET_COUNT: usize = "))
+            .expect("payload.rs has no ASSET_COUNT");
+        line.trim_end_matches(';').parse().expect("a count")
+    }
+
     /// Each helper step outlasts the phases of the helper, and the job outlasts its steps, so the
-    /// helper names its own failure and the cleanup has its time.
+    /// helper names its own failure and the cleanup has its time. The draft stage has the time to
+    /// delete and to upload each asset, and the limit of its step is the sum to the minute, so
+    /// the sum of the comment beside the step is the one of the code.
     #[test]
     fn publish_gives_the_helper_the_time_of_its_phases() {
         let job = job();
@@ -3594,14 +3608,20 @@ mod publish_job {
         let upload = seconds("publish/write.rs", "const UPLOAD:");
         let push = seconds("publish/write.rs", "const PUSH:");
         let payload = 15 * 60;
+        let assets = assets();
         // The first read, two comparisons, and per write its guard read, its wait, the write and
         // the read after it.
         let start = 3 * first;
         let draft = start
             + (settle + first + settle + json + settle)
-            + 3 * (3 * settle + json)
-            + 3 * (3 * settle + upload)
+            + assets * (3 * settle + json)
+            + assets * (3 * settle + upload)
             + (2 * settle + push);
+        let said = format!("(120 + 1200 + 120): {draft} s, and 15 minutes");
+        assert!(
+            release_workflow().contains(&said),
+            "the comment beside Publish the draft does not give the sum {draft} s"
+        );
         let release = start + (3 * settle + json) + settle;
         // Pruning: the owner, the package and its versions, then its own time. A version starts
         // only where its worst case is left: the read of its release, and per object a read, a
@@ -3609,7 +3629,11 @@ mod publish_job {
         let version = settle + 3 * (3 * settle + json) + settle;
         assert!(prune >= version, "pruning has no time for one version");
         let pruning = 3 * first + prune;
-        assert!(minutes(&step(&job, "Publish the draft")) * 60 >= draft + payload);
+        assert_eq!(
+            minutes(&step(&job, "Publish the draft")) * 60,
+            (draft + payload).div_ceil(60) * 60,
+            "the limit of Publish the draft is not the sum of its phases"
+        );
         assert!(minutes(&step(&job, "Publish the release")) * 60 >= release + pruning + payload);
         let total: u64 = steps(&job).iter().map(|step| minutes(step)).sum();
         let limit: u64 = job

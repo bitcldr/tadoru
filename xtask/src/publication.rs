@@ -156,8 +156,8 @@ pub enum ImageTag {
 }
 
 /// The bytes of this run, from a payload that passed the full check. The assets are the two
-/// archives and `SHA256SUMS`: the image archive goes to the registry, and `plan.json` stays in
-/// the run, so neither is uploaded.
+/// archives, the install script and `SHA256SUMS`: the image archive goes to the registry, and
+/// `plan.json` stays in the run, so neither is uploaded.
 #[derive(Debug, Clone)]
 pub struct Expected {
     assets: Vec<ExpectedAsset>,
@@ -684,16 +684,28 @@ mod tests {
         ]
     }
 
-    /// The names of the assets of `version`: the two archives and `SHA256SUMS`.
-    fn names(version: &str) -> [String; 3] {
+    /// The names of the assets of `version`, in the order of their upload: the two archives, the
+    /// install script and `SHA256SUMS`.
+    fn names(version: &str) -> [String; 4] {
         let archive = |arch| format!("tadoru-{version}-linux-{arch}.tar.gz");
-        [archive("amd64"), archive("arm64"), "SHA256SUMS".to_owned()]
+        [
+            archive("amd64"),
+            archive("arm64"),
+            "tadoru-install.sh".to_owned(),
+            "SHA256SUMS".to_owned(),
+        ]
+    }
+
+    /// The steps of a publication from nothing where the image is there: the draft, an upload of
+    /// each asset, and the publication.
+    fn fresh() -> usize {
+        names(DEV).len() + 2
     }
 
     fn expected_of(version: &str) -> Expected {
         let assets = names(version)
             .into_iter()
-            .zip(['a', 'b', 'c'])
+            .zip(['a', 'b', 'd', 'c'])
             .map(|(name, c)| ExpectedAsset {
                 name,
                 digest: Digest::try_from(digest(c)).expect("digest"),
@@ -724,12 +736,15 @@ mod tests {
         serde_json::from_value(asset).expect("asset")
     }
 
+    /// The assets of a complete release of `version`: the archives with the IDs 1 and 2,
+    /// `SHA256SUMS` with 3, and the install script with 8.
     fn uploaded_of(version: &str) -> Vec<Asset> {
-        let [amd, arm, sums] = names(version);
+        let [amd, arm, script, sums] = names(version);
         vec![
             asset(1, &amd, "uploaded", Some('a')),
             asset(2, &arm, "uploaded", Some('b')),
             asset(3, &sums, "uploaded", Some('c')),
+            asset(8, &script, "uploaded", Some('d')),
         ]
     }
 
@@ -800,11 +815,11 @@ mod tests {
 
     #[test]
     fn with_nothing_on_github_a_draft_is_made_with_every_write() {
-        let [amd, arm, sums] = names(DEV);
+        let [amd, arm, script, sums] = names(DEV);
         let mut all = vec![Step::CreateDraft {
             marks: Marks::Prerelease,
         }];
-        all.extend([&amd, &arm, &sums].map(|name| up(On::Created, name)));
+        all.extend([&amd, &arm, &script, &sums].map(|name| up(On::Created, name)));
         all.extend([
             Step::PushImage,
             Step::Publish {
@@ -828,7 +843,7 @@ mod tests {
                 marks,
             };
             assert_eq!(found.last(), Some(&publish), "{version}");
-            assert_eq!(found.len(), 5, "{version}: the image is there");
+            assert_eq!(found.len(), 6, "{version}: the image is there");
         }
     }
 
@@ -849,18 +864,20 @@ mod tests {
 
     #[test]
     fn an_unfinished_asset_is_deleted_and_uploaded_again() {
-        let [amd, arm, sums] = names(DEV);
+        let [amd, arm, script, sums] = names(DEV);
         let draft = release(true, true, SHA);
         let delete = |asset: u64, name: &str| Step::DeleteAsset {
             release: ReleaseId(5),
             asset: AssetId(asset),
             name: name.to_owned(),
         };
-        // A starter with no digest, an open upload, and a starter that holds an older digest.
+        // A starter with no digest, an open upload, and a starter of the script that holds an
+        // older digest.
         let assets = [
             asset(1, &amd, "uploaded", Some('a')),
             asset(2, &arm, "starter", None),
             asset(3, &sums, "open", Some('c')),
+            asset(8, &script, "starter", Some('f')),
         ];
         let found = run(&main(), Some((&draft, &assets)), &[], &image(Some('e')));
         let publish = Step::Publish {
@@ -870,7 +887,9 @@ mod tests {
         let all = vec![
             delete(2, &arm),
             delete(3, &sums),
+            delete(8, &script),
             up(ON, &arm),
+            up(ON, &script),
             up(ON, &sums),
             publish,
         ];
@@ -883,18 +902,27 @@ mod tests {
     #[test]
     fn a_deleted_asset_is_uploaded_again() {
         // The crash came after the deletion of the asset of arm64 and before its upload.
-        let [amd, arm, sums] = names(DEV);
+        let [amd, arm, script, sums] = names(DEV);
         let draft = release(true, true, SHA);
         let assets = [
             asset(1, &amd, "uploaded", Some('a')),
             asset(3, &sums, "uploaded", Some('c')),
+            asset(8, &script, "uploaded", Some('d')),
         ];
         let found = run(&main(), Some((&draft, &assets)), &[], &image(Some('e')));
         let publish = Step::Publish {
             on: ON,
             marks: Marks::Prerelease,
         };
-        assert_eq!(steps(found), vec![up(ON, &arm), publish]);
+        assert_eq!(steps(found), vec![up(ON, &arm), publish.clone()]);
+        // The same after the deletion of the script.
+        let assets = [
+            asset(1, &amd, "uploaded", Some('a')),
+            asset(2, &arm, "uploaded", Some('b')),
+            asset(3, &sums, "uploaded", Some('c')),
+        ];
+        let found = run(&main(), Some((&draft, &assets)), &[], &image(Some('e')));
+        assert_eq!(steps(found), vec![up(ON, &script), publish]);
     }
 
     #[test]
@@ -945,7 +973,7 @@ mod tests {
         for (version, marks) in [("0.2.0", Marks::Latest), ("0.2.0-rc.1", Marks::Prerelease)] {
             let tagged = plan(Kind::Tag, version);
             let tags = tag_at(&tagged.tag, SHA);
-            let [amd, arm, sums] = names(version);
+            let [amd, arm, script, sums] = names(version);
             let assets = [
                 asset(1, &amd, "uploaded", Some('a')),
                 asset(2, &arm, "starter", None),
@@ -960,6 +988,7 @@ mod tests {
                         name: arm.clone(),
                     },
                     up(ON, &arm),
+                    up(ON, &script),
                     up(ON, &sums),
                     Step::PushImage,
                     Step::Publish { on: ON, marks },
@@ -1032,8 +1061,15 @@ mod tests {
         unknown.push(asset(4, "notes.txt", "starter", None));
         let mut twice = uploaded();
         twice.push(asset(4, &amd, "uploaded", Some('a')));
+        let [.., script, _] = names(DEV);
+        let mut script_other = uploaded();
+        script_other[3] = asset(8, &script, "uploaded", Some('f'));
+        let mut script_twice = uploaded();
+        script_twice.push(asset(9, &script, "uploaded", Some('d')));
         for (case, assets, name) in [
-            ("other digest", other, amd.as_str()),
+            ("a script of other bytes", script_other, script.as_str()),
+            ("the script twice", script_twice, &script),
+            ("other digest", other, &amd),
             ("no digest", no_digest, &amd),
             ("unknown name", unknown, "notes.txt"),
             ("twice", twice, &amd),
@@ -1247,7 +1283,7 @@ mod tests {
     #[test]
     fn a_published_release_whose_assets_differ_is_refused() {
         for (plan, prerelease) in kinds() {
-            let [_, arm, sums] = names(&plan.version);
+            let [_, arm, script, sums] = names(&plan.version);
             let published = release_of(&plan.tag, false, prerelease, SHA);
             let tags = tag_at(&plan.tag, SHA);
             let changed = |replace: Asset| {
@@ -1260,7 +1296,17 @@ mod tests {
                 assets.push(extra);
                 assets
             };
-            let missing = uploaded_of(&plan.version)[..2].to_vec();
+            // A release of the archives and the sums alone, as every release before the script.
+            let without_script = uploaded_of(&plan.version)[..3].to_vec();
+            let without_sums: Vec<Asset> = uploaded_of(&plan.version)
+                .into_iter()
+                .filter(|asset| asset.name != sums)
+                .collect();
+            let script_changed = |replace: Asset| {
+                let mut assets = uploaded_of(&plan.version);
+                assets[3] = replace;
+                assets
+            };
             for (case, assets, name) in [
                 (
                     "other digest",
@@ -1279,7 +1325,23 @@ mod tests {
                     "notes.txt",
                 ),
                 ("twice", added(asset(4, &arm, "uploaded", Some('b'))), &arm),
-                ("missing", missing, &sums),
+                ("missing", without_sums, &sums),
+                ("no script", without_script, &script),
+                (
+                    "a script of other bytes",
+                    script_changed(asset(8, &script, "uploaded", Some('f'))),
+                    &script,
+                ),
+                (
+                    "a script not uploaded",
+                    script_changed(asset(8, &script, "starter", Some('d'))),
+                    &script,
+                ),
+                (
+                    "the script twice",
+                    added(asset(9, &script, "uploaded", Some('d'))),
+                    &script,
+                ),
             ] {
                 let found = run(&plan, Some((&published, &assets)), &tags, &image(Some('e')));
                 assert!(
@@ -1337,7 +1399,10 @@ mod tests {
             ));
         }
         // A build of main makes its tag at publication.
-        assert_eq!(steps(run(&main(), None, &[], &image(Some('e')))).len(), 5);
+        assert_eq!(
+            steps(run(&main(), None, &[], &image(Some('e')))).len(),
+            fresh()
+        );
     }
 
     // The floor rule, the order rule and the rule against an older build again.
@@ -1495,7 +1560,7 @@ mod tests {
             &image(Some('e')),
             history(&releases, None),
         );
-        assert_eq!(steps(found).len(), 5);
+        assert_eq!(steps(found).len(), fresh());
     }
 
     #[test]
@@ -1529,7 +1594,7 @@ mod tests {
             &image(Some('e')),
             history(&releases, Some(&after)),
         );
-        assert_eq!(steps(found).len(), 5);
+        assert_eq!(steps(found).len(), fresh());
     }
 
     #[test]
@@ -1650,7 +1715,7 @@ mod tests {
         }
         for relation in [Relation::Descendant, Relation::Diverged] {
             let found = decide_with(&listed, Some(&ancestry(OTHER, relation)));
-            assert_eq!(steps(found).len(), 5, "{relation:?}");
+            assert_eq!(steps(found).len(), fresh(), "{relation:?}");
         }
         // The newest dev release at the planned commit needs no relation.
         let same = tag_at("v0.1.0-dev.50", SHA);
@@ -1676,7 +1741,7 @@ mod tests {
             &image(Some('e')),
             history(&releases, None),
         );
-        assert_eq!(steps(found).len(), 5);
+        assert_eq!(steps(found).len(), fresh());
         // The status of a comparison, as GitHub writes it.
         for (status, relation) in [
             ("identical", Relation::Same),

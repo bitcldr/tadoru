@@ -24,6 +24,7 @@ which `SHA256SUMS` does not list.
 | ------------------------------------- | --------------------------------------------------------------------------------- |
 | `tadoru-<version>-linux-amd64.tar.gz` | The binary for 64-bit x86, `install.sh`, its unit `tadoru.service`, and `LICENSE` |
 | `tadoru-<version>-linux-arm64.tar.gz` | The same for 64-bit ARM, such as a Raspberry Pi with a 64-bit system              |
+| `tadoru-install.sh`                   | The install script of the release. A release made before it has none              |
 | `SHA256SUMS`                          | The SHA-256 of each archive, and of the install script `tadoru-install.sh`        |
 
 The binary of a release holds the web console. You turn the console on with a setting, and

@@ -493,14 +493,15 @@ mod tests {
         BASE, Fault, Hub, REPO, SHA, VERSION, plan, release, run_in, tag, words,
     };
 
-    /// A payload copy in a new directory: the two archives, the sums, and the image archive, with
-    /// bytes of their own, and the bytes that this run expects of them.
+    /// A payload copy in a new directory: the two archives, the install script, the sums, and the
+    /// image archive, with bytes of their own, and the bytes that this run expects of them.
     fn payload(version: &str) -> (tempfile::TempDir, Expected) {
         let dir = tempfile::tempdir().expect("temporary directory");
         std::fs::create_dir(dir.path().join("requests")).expect("requests");
         let names = [
             format!("tadoru-{version}-linux-amd64.tar.gz"),
             format!("tadoru-{version}-linux-arm64.tar.gz"),
+            "tadoru-install.sh".to_owned(),
             "SHA256SUMS".to_owned(),
         ];
         let digest = |bytes: &[u8]| {
@@ -632,6 +633,7 @@ mod tests {
                 ),
                 upload("tadoru-0.1.0-dev.42-linux-amd64.tar.gz"),
                 upload("tadoru-0.1.0-dev.42-linux-arm64.tar.gz"),
+                upload("tadoru-install.sh"),
                 upload("SHA256SUMS"),
                 format!(
                     "copy --all --preserve-digests oci-archive:{d}/tadoru-0.1.0-dev.42-image.tar docker://ghcr.io/bitcldr/tadoru:0.1.0-dev.42"
@@ -704,7 +706,7 @@ mod tests {
         let starts = write_starts(&hub);
         assert_eq!(
             starts.len(),
-            6,
+            7,
             "the publication of the final stage included"
         );
         // The end of a write to the start of the next, and the publication, in a new run, too.
@@ -721,6 +723,7 @@ mod tests {
             "releases --input",
             "amd64",
             "arm64",
+            "tadoru-install.sh --jq",
             "SHA256SUMS --jq",
             "copy",
             "-X PATCH",
@@ -735,7 +738,7 @@ mod tests {
             assert!(found.is_none(), "{key}: the job died");
             let (found, hub) = both(hub, &plan(), &dir, &expected);
             verified(found);
-            assert_eq!(counts(&hub), [1, 0, 3, 1, 1], "{key}: {:#?}", writes(&hub));
+            assert_eq!(counts(&hub), [1, 0, 4, 1, 1], "{key}: {:#?}", writes(&hub));
         }
     }
 
@@ -745,6 +748,7 @@ mod tests {
             "releases --input",
             "amd64",
             "arm64",
+            "tadoru-install.sh --jq",
             "SHA256SUMS --jq",
             "copy",
             "-X PATCH",
@@ -769,7 +773,7 @@ mod tests {
             verified(found);
             assert_eq!(
                 writes(&hub).len(),
-                at + 1 + 6 - at,
+                at + 1 + 7 - at,
                 "{key}: the rerun writes the rest"
             );
         }
@@ -781,6 +785,7 @@ mod tests {
             "releases --input",
             "amd64",
             "arm64",
+            "tadoru-install.sh --jq",
             "SHA256SUMS --jq",
             "copy",
             "-X PATCH",
@@ -798,7 +803,7 @@ mod tests {
             );
             let (found, hub) = both(hub, &plan(), &dir, &expected);
             verified(found);
-            assert_eq!(counts(&hub), [1, 0, 3, 1, 1], "{key}: {:#?}", writes(&hub));
+            assert_eq!(counts(&hub), [1, 0, 4, 1, 1], "{key}: {:#?}", writes(&hub));
         }
         // An upload that stops in the middle leaves an unfinished asset: the rerun deletes it,
         // after it reads the draft again by its ID, and uploads it again.
@@ -814,7 +819,7 @@ mod tests {
         );
         let (found, hub) = both(hub, &plan(), &dir, &expected);
         verified(found);
-        assert_eq!(counts(&hub), [1, 1, 4, 1, 1], "{:#?}", writes(&hub));
+        assert_eq!(counts(&hub), [1, 1, 5, 1, 1], "{:#?}", writes(&hub));
     }
 
     #[test]
@@ -826,7 +831,7 @@ mod tests {
         };
         let (found, hub) = both(hub, &plan(), &dir, &expected);
         verified(found);
-        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
         // Missing past the time to settle: the run stops and pushes nothing more.
         let hub = Hub {
             image_lag: 1000,
@@ -837,7 +842,7 @@ mod tests {
             matches!(&found, Some(Err(Error::WriteUnseen { .. }))),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 3, 1, 0]);
+        assert_eq!(counts(&hub), [1, 0, 4, 1, 0]);
         // A rerun that still reads it missing pushes the same bytes again, which replace nothing.
         let hub = Hub {
             image_lag: 2,
@@ -845,7 +850,7 @@ mod tests {
         };
         let (found, hub) = both(hub, &plan(), &dir, &expected);
         verified(found);
-        assert_eq!(counts(&hub), [1, 0, 3, 2, 1]);
+        assert_eq!(counts(&hub), [1, 0, 4, 2, 1]);
     }
 
     #[test]
@@ -870,7 +875,7 @@ mod tests {
             matches!(&found, Some(Err(Error::StaleDraft { .. }))),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
         let hub = Hub {
             stale: Some((100, draft, hub.assets.clone())),
             hidden_tag: hidden,
@@ -881,7 +886,7 @@ mod tests {
             matches!(&found, Some(Err(Error::StaleDraft { .. }))),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
     }
 
     #[test]
@@ -902,7 +907,7 @@ mod tests {
             matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail == "it is published"),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
     }
 
     #[test]
@@ -946,7 +951,14 @@ mod tests {
                 .position(|(_, asset)| asset["name"] == "SHA256SUMS");
             at.expect("the sums")
         }
-        let cases: [(&str, &Change); 8] = [
+        fn script(hub: &Hub) -> usize {
+            let at = hub
+                .assets
+                .iter()
+                .position(|(_, asset)| asset["name"] == "tadoru-install.sh");
+            at.expect("the script")
+        }
+        let cases: [(&str, &Change); 10] = [
             ("of the tag v9.9.9", &|hub| {
                 hub.releases[1]["tag_name"] = Value::from("v9.9.9")
             }),
@@ -968,6 +980,14 @@ mod tests {
             ("its asset SHA256SUMS is not the one", &|hub| {
                 let at = sums(hub);
                 hub.assets[at].1["state"] = Value::from("starter");
+            }),
+            ("it lacks the asset tadoru-install.sh", &|hub| {
+                hub.assets
+                    .retain(|(_, asset)| asset["name"] != "tadoru-install.sh");
+            }),
+            ("its asset tadoru-install.sh is not the one", &|hub| {
+                let at = script(hub);
+                hub.assets[at].1["digest"] = Value::from(format!("sha256:{}", "f".repeat(64)));
             }),
             ("it holds extra.txt", &|hub| {
                 let mut extra = hub.assets[0].clone();
@@ -991,7 +1011,7 @@ mod tests {
                 matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail.contains(words)),
                 "{words}: {found:?}"
             );
-            assert_eq!(counts(&hub), [1, 0, 3, 1, 0], "{words}: no publication");
+            assert_eq!(counts(&hub), [1, 0, 4, 1, 0], "{words}: no publication");
         }
     }
 
@@ -1012,7 +1032,7 @@ mod tests {
             matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail == "it is published"),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
         // A draft whose list misses an asset that the read by its ID shows.
         let mut hub = drafted(&dir, &expected);
         hub.stale = Some((100, hub.releases.clone(), hub.assets[1..].to_vec()));
@@ -1021,7 +1041,7 @@ mod tests {
             matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail.contains("already holds")),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 3, 1, 0]);
+        assert_eq!(counts(&hub), [1, 0, 4, 1, 0]);
         // A draft whose list shows an unfinished asset that the read by its ID shows uploaded.
         let mut hub = drafted(&dir, &expected);
         let mut assets = hub.assets.clone();
@@ -1032,7 +1052,7 @@ mod tests {
             matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail.contains("no longer an unfinished")),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 3, 1, 0]);
+        assert_eq!(counts(&hub), [1, 0, 4, 1, 0]);
     }
 
     #[test]
@@ -1073,7 +1093,7 @@ mod tests {
         );
         let (found, hub) = both(hub, &plan(), &dir, &expected);
         verified(found);
-        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
     }
 
     #[test]
@@ -1128,7 +1148,7 @@ mod tests {
             matches!(&found, Some(Err(Error::StoppedAfterUpload))),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 3, 0, 0]);
+        assert_eq!(counts(&hub), [1, 0, 4, 0, 0]);
         // The same stop where the next step is the publication, and where nothing is left.
         let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, false);
         assert!(
@@ -1140,17 +1160,17 @@ mod tests {
             matches!(&found, Some(Err(Error::StoppedAfterUpload))),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 3, 1, 0]);
+        assert_eq!(counts(&hub), [1, 0, 4, 1, 0]);
         // Attempt 2, the same payload: the push already made, the publication and the check.
         let (found, hub) = both(hub, &plan(), &dir, &expected);
         verified(found);
-        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
         let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft, true);
         assert!(
             matches!(&found, Some(Err(Error::StoppedAfterUpload))),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
     }
 
     #[test]
@@ -1193,6 +1213,94 @@ mod tests {
         }
     }
 
+    /// The asset of the install script on GitHub, as the fake holds it.
+    fn script_asset(hub: &mut Hub) -> &mut Value {
+        let at = hub
+            .assets
+            .iter()
+            .position(|(_, asset)| asset["name"] == "tadoru-install.sh")
+            .expect("the script");
+        &mut hub.assets[at].1
+    }
+
+    /// C3 for the script: its upload stops in the middle and leaves an unfinished asset. The
+    /// rerun deletes that asset, after it reads the draft again by its ID, and uploads the script
+    /// again, and the release is complete.
+    #[test]
+    fn an_unfinished_upload_of_the_script_is_deleted_and_uploaded_again() {
+        let (dir, expected) = payload(VERSION);
+        let hub = Hub {
+            faults: [("tadoru-install.sh --jq", Fault::LoseStarter)].into(),
+            ..history()
+        };
+        let (found, mut hub) = both(hub, &plan(), &dir, &expected);
+        assert!(
+            matches!(&found, Some(Err(Error::WriteFailed { .. }))),
+            "{found:?}"
+        );
+        let id = script_asset(&mut hub)["id"].clone();
+        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        verified(found);
+        assert_eq!(counts(&hub), [1, 1, 5, 1, 1], "{:#?}", writes(&hub));
+        let all = writes(&hub);
+        let deleted = all
+            .iter()
+            .position(|call| call.contains("-X DELETE") && call.ends_with(&format!("assets/{id}")));
+        let uploads: Vec<usize> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, call)| call.contains("assets?name=tadoru-install.sh "))
+            .map(|(at, _)| at)
+            .collect();
+        assert!(
+            matches!((deleted, uploads.as_slice()), (Some(deleted), [first, again]) if first < &deleted && deleted < *again),
+            "{all:#?}"
+        );
+    }
+
+    /// C2 for the script: a draft whose script holds other bytes stops the run, and nothing is
+    /// deleted, uploaded or published.
+    #[test]
+    fn a_draft_whose_script_holds_other_bytes_stops_the_run() {
+        let (dir, expected) = payload(VERSION);
+        for stage_of in [Stage::Draft, Stage::Final] {
+            let mut hub = drafted(&dir, &expected);
+            script_asset(&mut hub)["digest"] = Value::from(format!("sha256:{}", "f".repeat(64)));
+            let before = counts(&hub);
+            let (found, after) = stage(hub, &plan(), &dir, &expected, stage_of, false);
+            assert!(
+                matches!(&found, Some(Err(Error::DraftDiffers { asset, .. })) if asset == "tadoru-install.sh"),
+                "{found:?}"
+            );
+            assert_eq!(counts(&after), before, "{stage_of:?} wrote");
+        }
+    }
+
+    /// C1 for the script: a published release without the script, as every release before it,
+    /// or with a script of other bytes, stops a rerun of this payload, which writes nothing.
+    #[test]
+    fn a_published_release_without_the_script_or_with_another_stops_the_run() {
+        let without: &Change = &|hub| {
+            hub.assets
+                .retain(|(_, asset)| asset["name"] != "tadoru-install.sh")
+        };
+        let other: &Change =
+            &|hub| script_asset(hub)["digest"] = Value::from(format!("sha256:{}", "f".repeat(64)));
+        for (case, change) in [("without", without), ("other", other)] {
+            let (dir, expected) = payload(VERSION);
+            let (found, mut hub) = both(history(), &plan(), &dir, &expected);
+            verified(found);
+            change(&mut hub);
+            let before = counts(&hub);
+            let (found, after) = both(hub, &plan(), &dir, &expected);
+            assert!(
+                matches!(&found, Some(Err(Error::PublishedDiffers { asset, .. })) if asset == "tadoru-install.sh"),
+                "{case}: {found:?}"
+            );
+            assert_eq!(counts(&after), before, "{case}: a write");
+        }
+    }
+
     #[test]
     fn c0_and_an_image_only_rerun_reach_the_check_on_fresh_reads() {
         let (dir, expected) = payload(VERSION);
@@ -1203,7 +1311,7 @@ mod tests {
         let reads = hub.calls.len();
         let (found, hub) = both(hub, &plan(), &dir, &expected);
         verified(found);
-        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
         let fresh: Vec<String> = words(&hub)[reads..].to_vec();
         // The draft stage reads once; the final stage reads, decides, and reads again to check.
         assert_eq!(fresh.len(), 14, "{fresh:#?}");
@@ -1231,7 +1339,7 @@ mod tests {
         );
         let (found, hub) = both(hub, &plan(), &dir, &expected);
         verified(found);
-        assert_eq!(counts(&hub), [1, 0, 3, 2, 1]);
+        assert_eq!(counts(&hub), [1, 0, 4, 2, 1]);
     }
 
     #[test]
@@ -1243,7 +1351,7 @@ mod tests {
         };
         let (found, hub) = both(hub, &plan(), &dir, &expected);
         verified(found);
-        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
         // A tag that never shows after the publication: its witness waits for it, and stops.
         let hub = Hub {
             tag_lag: 1000,
@@ -1254,7 +1362,7 @@ mod tests {
             matches!(&found, Some(Err(Error::WriteUnseen { .. }))),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
         // A tag that shows to the witness and then drops out of the lists: the check reads again,
         // and passes once it is back, or stops where it never comes back. No write follows.
         for (hide, passes) in [(2, true), (1000, false)] {
@@ -1273,7 +1381,7 @@ mod tests {
                     "{found:?}"
                 );
             }
-            assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+            assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
         }
     }
 
@@ -1318,7 +1426,7 @@ mod tests {
                 matches!(found, Some(Ok(Done::Verified(_)))),
                 "{target:?}: {found:?}"
             );
-            assert_eq!(counts(&hub), [1, 0, 3, 1, 1]);
+            assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
             let publish: Value = serde_json::from_slice(
                 &std::fs::read(dir.path().join("requests/publish.json")).expect("publish"),
             )

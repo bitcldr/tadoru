@@ -1092,9 +1092,9 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'workflow_run' || inputs.publish == true
     # A hosted runner, with the write token there.
     runs-on: ubuntu-24.04
-    # Above the sum of the step limits below (288), so each step, and the cleanup last, has its
+    # Above the sum of the step limits below (311), so each step, and the cleanup last, has its
     # time.
-    timeout-minutes: 295
+    timeout-minutes: 318
     # The release, its assets and its tag, and the image. No OIDC token: the attestation steps
     # stay off while the repository is private.
     permissions:
@@ -1278,11 +1278,12 @@ jobs:
       # The draft, its missing assets and the image. The limit is the sum of the phases of the
       # helper (xtask/src/publish.rs BUDGET, xtask/src/publish/write.rs): the first read 300 s,
       # two comparisons of 300 s, the draft (a read by tag 120, the notes 300, a wait 120, the
-      # write 60, a read 120), three deletions (120 + 120 + 60 + 120 each), three uploads
-      # (120 + 120 + 600 + 120 each) and the push (120 + 1200 + 120): 7200 s, and 15 minutes for
-      # the copy and the check of the payload. tadoru/tests/packaging.rs holds this sum.
+      # write 60, a read 120), four deletions (120 + 120 + 60 + 120 each), four uploads
+      # (120 + 120 + 600 + 120 each), one for each asset of the two archives, the install script
+      # and SHA256SUMS, and the push (120 + 1200 + 120): 8580 s, and 15 minutes for the copy and
+      # the check of the payload. tadoru/tests/packaging.rs holds this sum.
       - name: Publish the draft
-        timeout-minutes: 135
+        timeout-minutes: 158
         env:
           HOME: ${{ runner.temp }}/release-home
           GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
