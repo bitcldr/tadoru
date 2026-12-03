@@ -23,6 +23,7 @@ use tadoru_core::RecordSet;
 use tadoru_core::cached::{BelowNames, Cut, CutServer, CutTotals, Flush};
 
 use crate::delegation::{Delegation, Known, Signer, Source};
+use crate::local_root::CopyGeneration;
 
 /// How many entries an eviction looks at before choosing one. The answer cache uses the same
 /// number for the same reason: close to the true choice, at a constant cost, and without the
@@ -300,6 +301,17 @@ impl Delegations {
     pub fn forget_signer(&self, apex: &Name<'_>, failed: &Signer) {
         let apex = apex.clone().into_owned();
         self.write(&apex).forget_signer(&apex, failed);
+    }
+
+    /// Drop the DS evidence of each cut that the local copy of the root of `generation` gave, and
+    /// say how many cuts lost it. The walk withdrew that copy. The servers of each cut stay, and
+    /// so does evidence that a server gave, so the next chase of such a cut asks the root servers
+    /// for its DS set.
+    pub fn forget_copy_evidence(&self, generation: CopyGeneration) -> usize {
+        self.shards
+            .iter()
+            .map(|shard| lock_write(shard).forget_copy_evidence(generation))
+            .sum()
     }
 
     /// Whether the store holds a zone cut at `name`, live or not.
@@ -595,6 +607,18 @@ struct Held {
     repeats: AtomicU32,
 }
 
+impl Held {
+    /// Drop the DS evidence of the zone at `apex`, and give the bytes that it held. The servers
+    /// stay.
+    fn forget_signer(&mut self, apex: &Name<'static>) -> usize {
+        self.delegation = self.delegation.clone().without_signer();
+        let bytes = self.delegation.heap_size() + apex.wire_len();
+        let freed = self.bytes.saturating_sub(bytes);
+        self.bytes = bytes;
+        freed
+    }
+}
+
 impl Shard {
     fn new(budget: usize) -> Self {
         Self {
@@ -710,10 +734,20 @@ impl Shard {
         if held.delegation.signer() != failed {
             return;
         }
-        held.delegation = held.delegation.clone().without_signer();
-        let bytes = held.delegation.heap_size() + apex.wire_len();
-        self.bytes = self.bytes - held.bytes + bytes;
-        held.bytes = bytes;
+        self.bytes -= held.forget_signer(apex);
+    }
+
+    /// The DS evidence of each zone that the copy of `generation` gave, dropped, and how many
+    /// zones lost it.
+    fn forget_copy_evidence(&mut self, generation: CopyGeneration) -> usize {
+        let mut forgotten = 0;
+        for (apex, held) in &mut self.zones {
+            if held.delegation.signer().copy() == Some(generation) {
+                self.bytes -= held.forget_signer(apex);
+                forgotten += 1;
+            }
+        }
+        forgotten
     }
 
     /// Merge one address set into the delegation held for `apex`, under the same bounds as a whole

@@ -581,6 +581,60 @@ pub(crate) fn joined_path(
     }
 }
 
+/// Withdraw the local copy of the root through the walk of the root, where a set that the root
+/// signs failed from it in `chase` and the verdict is Bogus. The chain questions of a forward that
+/// the root zone answers go to that walk, and the copy gave their replies. The walk drops what the
+/// copy proved in its own stores and, through its [`ChainFlush`], in the chain stores of the other
+/// routes, this forward's among them. The forwarded answer keeps its verdict: nothing is asked
+/// again here, and the next question meets no copy.
+fn withdraw_copy(policy: &Policy, chase: &resolver::Chase, verdict: &resolver::Verdict) {
+    let Some(failure) = chase.copy_failure() else {
+        return;
+    };
+    let question = Question {
+        name: failure.owner.clone(),
+        qtype: failure.rtype,
+        qclass: Class::IN,
+    };
+    if let ChainRoute::Ask(route) = policy.chain_route(&question)
+        && let Some(RouteWalk::Root(walk)) = &route.walk
+    {
+        walk.withdraw_copy(failure, verdict.validation);
+    }
+}
+
+/// The flush of the chain store of the walk of the root and of every other route of the policy in
+/// force, under one mark, which the walk calls where it withdrew the local copy of the root. A forward keeps its links in
+/// a store of its own, and a Bogus link of a TLD there would hold the answers under it Bogus. The
+/// cell of the policy is bound after the policy is built, and held weakly, because the policy holds
+/// the walk that holds this.
+#[derive(Debug, Default)]
+pub(crate) struct ChainFlush {
+    policy: std::sync::OnceLock<std::sync::Weak<arc_swap::ArcSwap<Policy>>>,
+}
+
+impl ChainFlush {
+    /// Read the policy in force from `policy` at each flush. The first binding stays.
+    pub(crate) fn bind(&self, policy: &Arc<arc_swap::ArcSwap<Policy>>) {
+        let _ = self.policy.set(Arc::downgrade(policy));
+    }
+}
+
+impl resolver::WithdrawFlush for ChainFlush {
+    fn flush_beside(&self, own: &resolver::Chain) {
+        let all = tadoru_core::cached::Flush::All;
+        let Some(cell) = self.policy.get().and_then(std::sync::Weak::upgrade) else {
+            resolver::Chain::flush_all([own], &all);
+            return;
+        };
+        let policy = cell.load();
+        let beside = policy
+            .chain_stores()
+            .filter(|store| !std::ptr::eq(*store, own));
+        resolver::Chain::flush_all(std::iter::once(own).chain(beside), &all);
+    }
+}
+
 impl Forwarder {
     /// The same route with `walk` as its walk, its trust epoch and chain store kept.
     pub(crate) fn with_walk(&self, walk: RouteWalk) -> Self {
@@ -764,7 +818,10 @@ impl Forwarder {
             };
             let question = match next {
                 Chased::Ask(question) => question,
-                Chased::Done(verdict) => return (Ok(verdict), Some(chase)),
+                Chased::Done(verdict) => {
+                    withdraw_copy(policy, &chase, &verdict);
+                    return (Ok(verdict), Some(chase));
+                }
                 Chased::Unresolvable => {
                     let why = match unheard_in_time {
                         true => Unjudged::Late,
@@ -921,15 +978,21 @@ impl Forwarder {
     /// or from the walk. `None` where no usable reply came. Nothing here judges it, because the
     /// chase checks the sets it asked for itself. It reads no cache and writes none.
     ///
-    /// With the reply comes the generation of the local copy of the root that gave it, where the
-    /// walk of the route took it from one.
+    /// With the reply comes the local copy of the root that gave it, where the walk of the route
+    /// took it from one.
     async fn ask_chain(
         &self,
         question: &Question<'static>,
         deadline: tokio::time::Instant,
         offer: &resolver::Offer,
         path: &mut resolver::Path,
-    ) -> Result<(Message<'static>, Option<resolver::CopyGeneration>), Unjudged> {
+    ) -> Result<
+        (
+            Message<'static>,
+            Option<Arc<resolver::local_root::Installed>>,
+        ),
+        Unjudged,
+    > {
         let kind = match question.qtype {
             RecordType::DS => "ds",
             RecordType::DNSKEY => "dnskey",
@@ -1011,8 +1074,8 @@ impl Forwarder {
             .map(|(message, _)| message)
     }
 
-    /// [`Self::ask_unjudged`], with the generation of the local copy of the root that gave the
-    /// records of the reply, where the walk of the root took them from one. The walk of a stub and
+    /// [`Self::ask_unjudged`], with the local copy of the root that gave the records of the
+    /// reply, where the walk of the root took them from one. The walk of a stub and
     /// the upstreams never read the copy, so they give none.
     async fn ask_unjudged_tagged(
         &self,
@@ -1020,7 +1083,13 @@ impl Forwarder {
         until: tokio::time::Instant,
         offer: &resolver::Offer,
         path: &mut resolver::Path,
-    ) -> Result<(Message<'static>, Option<resolver::CopyGeneration>), Unjudged> {
+    ) -> Result<
+        (
+            Message<'static>,
+            Option<Arc<resolver::local_root::Installed>>,
+        ),
+        Unjudged,
+    > {
         let request = Request {
             dnssec_ok: true,
             checking_disabled: true,

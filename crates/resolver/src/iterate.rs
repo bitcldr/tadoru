@@ -25,7 +25,7 @@ use crate::client::{Ask, Exchange, OnMismatch, Sends, UpstreamClient};
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
-use crate::local_root::CopyGeneration;
+use crate::local_root::Installed;
 use crate::minimise::{Disbelieved, Minimiser, Mode};
 use crate::offer::Offer;
 use crate::path::{Outcome, Path, Purpose};
@@ -51,6 +51,9 @@ mod ask;
 mod chases;
 mod copy;
 mod group;
+mod withdraw;
+
+pub use withdraw::{Withdraw, WithdrawFlush};
 
 use ask::{Entry, Fetched, Next, Round, Start, Then};
 use chases::{
@@ -115,6 +118,8 @@ pub struct Iteration {
     /// The local copy of the root, where the revision of this walk holds one that is on and not
     /// idle. The walk reads it in place of the root servers while it is in force (`copy`).
     local_root: Option<Arc<crate::local_root::LocalRoot>>,
+    /// What flushes the chain stores of the routes beside this walk where it withdraws the copy.
+    withdraw_flush: Option<Arc<dyn withdraw::WithdrawFlush>>,
     /// The start of the stub zone that this walk serves, where it serves one. Such a walk starts at
     /// the servers of the stub and never goes above its apex: where its store holds no zone for a
     /// name inside the stub, it takes the start itself, and it never primes the root. Nothing it
@@ -386,6 +391,10 @@ struct Judging {
     seen: Option<tadoru_core::Seen>,
     /// Each set the answer holds so far, by owner, class and type.
     held: std::collections::HashMap<(Name<'static>, Class, RecordType), RecordSet>,
+    /// The sets of each Bogus verdict of this resolution in which a set that the root signs
+    /// failed from the local copy of the root. Where the answer holds one, its question is asked
+    /// again once from the start.
+    copy_failed: Vec<Judged>,
 }
 
 impl Judging {
@@ -401,6 +410,7 @@ impl Judging {
             budget: CryptoBudget::default(),
             asked: None,
             held: std::collections::HashMap::new(),
+            copy_failed: Vec::new(),
         }
     }
 
@@ -506,6 +516,7 @@ impl Iteration {
             flushes: None,
             validator: None,
             local_root: None,
+            withdraw_flush: None,
             bound: None,
             outside: None,
             fence: None,
@@ -836,7 +847,7 @@ impl Iteration {
             .as_ref()
             .map(|validator| Judging::new(validator, &request.question.name, walk.seen()));
         let resolved = self
-            .walk(&mut walk, request, deadline, judging.as_mut())
+            .walk_judged(&mut walk, request, deadline, judging.as_mut())
             .await;
         path.absorb(walk.take_path(), Purpose::Answer);
         let resolved = resolved?;
@@ -885,7 +896,7 @@ impl Iteration {
         let mut judging =
             Judging::new(validator, &request.question.name, walk.seen()).sharing(share);
         let resolved = self
-            .walk(&mut walk, request, deadline, Some(&mut judging))
+            .walk_judged(&mut walk, request, deadline, Some(&mut judging))
             .await;
         path.absorb(walk.take_path(), Purpose::Answer);
         let back = Share {
@@ -919,15 +930,15 @@ impl Iteration {
     /// Each exchange of the walk is recorded in `path`, on an error too. Its datagrams offer what
     /// `offer`, the state of the client question of the chase, says.
     ///
-    /// With the reply comes the generation of the local copy of the root that gave records of its
-    /// answer, where one did, which the chain reply of the chase carries.
+    /// With the reply comes the local copy of the root that gave records of its answer, where one
+    /// did, which the chain reply of the chase carries.
     pub async fn resolve_unjudged(
         &self,
         request: &Request<'_>,
         deadline: Instant,
         offer: &Offer,
         path: &mut Path,
-    ) -> Result<(Message<'static>, Option<CopyGeneration>), IterationError> {
+    ) -> Result<(Message<'static>, Option<Arc<Installed>>), IterationError> {
         let seen = self.flushes.as_ref().map(|flushes| flushes.seen());
         let mut walk = Walk::new(self.limits)
             .offering(offer)
@@ -1385,6 +1396,7 @@ impl Iteration {
                         // What the answer held before this reply, for a second reply that
                         // replaces it.
                         let held = judging.held.clone();
+                        let chase = chase.with_copy(copy.clone());
                         let mut verdict = Some(
                             self.validate(walk, judging, chase, step_records(&step), deadline)
                                 .await?,
@@ -1418,7 +1430,7 @@ impl Iteration {
                     // and never less. The tag of the copy is that of the reply that holds them.
                     if !matches!(step, Step::Referred(_)) {
                         walk.note_arrived(arrived);
-                        walk.note_copy(copy);
+                        walk.note_copy(copy.as_ref());
                     }
                     match step {
                         Step::Answered { records, evidence } => {
@@ -1589,6 +1601,7 @@ impl Iteration {
                 let verdict = match judging {
                     Some(judging) => {
                         let chase = chase_of_denial(&shortened, &denial, &[], zone.apex());
+                        let chase = chase.with_copy(copy.clone());
                         match self.validate(walk, judging, chase, &[], deadline).await {
                             Ok(verdict) => Some(verdict),
                             Err(error) if ends_the_walk(&error) => return Err(error),
@@ -1613,7 +1626,7 @@ impl Iteration {
                         Short::Stop => Short::Stop,
                         short => {
                             walk.note_arrived(arrived);
-                            walk.note_copy(copy);
+                            walk.note_copy(copy.as_ref());
                             short
                         }
                     },
@@ -1622,7 +1635,7 @@ impl Iteration {
             }
             Step::TooLong { records } => {
                 walk.note_arrived(arrived);
-                walk.note_copy(copy);
+                walk.note_copy(copy.as_ref());
                 Short::TooLong(records)
             }
             Step::Denied { mut denial, .. } => {
@@ -1633,6 +1646,7 @@ impl Iteration {
                 if let Some(judging) = judging.as_deref_mut() {
                     let held = judging.held.clone();
                     let chase = chase_of_denial(&shortened, &denial, &[], zone.apex());
+                    let chase = chase.with_copy(copy.clone());
                     verdict = Some(self.validate(walk, judging, chase, &[], deadline).await?);
                     if verdict.as_ref().is_some_and(lacks_records) {
                         let first = std::mem::replace(&mut judging.held, held);
@@ -1681,7 +1695,7 @@ impl Iteration {
                     judging.sets.extend(verdict.sets);
                 }
                 walk.note_arrived(arrived);
-                walk.note_copy(copy);
+                walk.note_copy(copy.as_ref());
                 Short::Gone(denial)
             }
             // A shortened query gets none of these, and asking the real question is the safe
@@ -1838,7 +1852,7 @@ impl Iteration {
         query: Query,
         from: IpAddr,
         deadline: Instant,
-    ) -> Result<Option<(Step, Option<Verdict>, Option<CopyGeneration>)>, IterationError> {
+    ) -> Result<Option<(Step, Option<Verdict>, Option<Arc<Installed>>)>, IterationError> {
         tracing::debug!(
             zone = %zone.apex(),
             server = %from,
@@ -2961,6 +2975,11 @@ impl Iteration {
             None => chase,
         };
         let (chase, verdict) = self.drive(walk, judging, chase, deadline).await;
+        if let (Ok(verdict), Some(failure)) = (&verdict, chase.copy_failure())
+            && self.withdraw_copy(failure, verdict.validation).asks_again()
+        {
+            judging.copy_failed.extend(verdict.sets.iter().cloned());
+        }
         // Back on every exit, so a chase that fails leaves no fresh budget behind it.
         if let Some(asked) = judging.asked.as_mut() {
             *asked = chase.asked();
@@ -3076,7 +3095,7 @@ impl Iteration {
         seen: Option<tadoru_core::Seen>,
         deadline: Instant,
     ) -> Result<Flight, IterationError> {
-        // The reply keeps the generation of the copy of the root that gave it, and every waiter
+        // The reply keeps the copy of the root that gave it, and every waiter
         // of the flight hears it with that tag.
         let shared = |(message, copy), epoch| {
             let reply = crate::chain::ChainReply::new(message, StdInstant::now(), seen, epoch);
@@ -3123,14 +3142,14 @@ impl Iteration {
 
     /// The reply to one chain question, from a nested walk with DO and CD set. The walk judges
     /// nothing of it, because the chase checks the sets it asked for itself. With it comes the
-    /// generation of the local copy of the root that gave records of its answer, where one did. A
+    /// local copy of the root that gave records of its answer, where one did. A
     /// referral of the copy gives no tag, and neither does the walk that asks the chain question.
     async fn chain_reply(
         &self,
         walk: &mut Walk,
         question: &Question<'static>,
         deadline: Instant,
-    ) -> Result<(Message<'static>, Option<CopyGeneration>), IterationError> {
+    ) -> Result<(Message<'static>, Option<Arc<Installed>>), IterationError> {
         let request = Request {
             dnssec_ok: true,
             checking_disabled: true,
@@ -3566,12 +3585,12 @@ struct Hedge {
 }
 
 /// The step one server's reply gave, the address that server answered at, when the reply
-/// arrived, and the generation of the local copy of the root that gave it, where one did.
+/// arrived, and the local copy of the root that gave it, where one did.
 struct Heard {
     step: Step,
     from: IpAddr,
     arrived: StdInstant,
-    copy: Option<CopyGeneration>,
+    copy: Option<Arc<Installed>>,
 }
 
 /// The steps of one exchange of `ask` that wait for its reply to be read: the exchange, and each

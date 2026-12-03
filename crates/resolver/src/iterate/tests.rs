@@ -1234,6 +1234,7 @@ fn an_answer_refuses_a_second_copy_of_a_set() {
         budget: CryptoBudget::default(),
         asked: None,
         held: std::collections::HashMap::new(),
+        copy_failed: Vec::new(),
     };
     let first = vec![dname("d.example.com", "example.net")];
     assert!(judging.admit(&first));

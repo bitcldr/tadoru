@@ -15,11 +15,12 @@
 
 use std::cmp::Ordering;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use dns_proto::{RData, Serial};
+use tokio::sync::watch;
 
 use super::RootIndex;
 use crate::anchors::TrustAnchors;
@@ -40,6 +41,8 @@ pub struct LocalRoot {
     now: ArcSwap<Held>,
     /// What the writers keep beside it.
     book: Mutex<Book>,
+    /// The count of the copies that the walk withdrew, which moves at each one.
+    withdraws: watch::Sender<u64>,
 }
 
 /// The generation of the local root, which the applier moves at each load of a copy and at each
@@ -212,6 +215,16 @@ impl Installed {
     }
 }
 
+/// A copy in force at `generation`, for the tests of what carries the copy that a reply came from.
+#[cfg(test)]
+pub(crate) fn test_copy(generation: CopyGeneration) -> Arc<Installed> {
+    Arc::new(Installed {
+        index: tests::index(2_026_120_201, 1),
+        expiry: tests::far(),
+        generation,
+    })
+}
+
 impl fmt::Debug for Installed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Installed")
@@ -298,6 +311,20 @@ struct Book {
     revised: bool,
     /// The copy that the walk withdrew, where no copy was installed since.
     judged: Option<Judged>,
+    /// The last copy whose failure [`LocalRoot::withdraw_judged`] met, held weakly, so a later
+    /// failure of it drops nothing again.
+    failed: Option<Weak<RootIndex>>,
+}
+
+/// What [`LocalRoot::withdraw_judged`] met.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Met {
+    /// The copy in force, which it withdrew.
+    InForce,
+    /// A copy whose failure an earlier call met: another chase withdrew it, or dropped its links.
+    Judged,
+    /// A copy that an install or a revision took out of force, whose failure no call met before.
+    Left,
 }
 
 /// The copy that the walk withdrew, known by its serial and its ZONEMD records, which the copy of
@@ -349,7 +376,15 @@ impl LocalRoot {
         Arc::new(Self {
             now: ArcSwap::from_pointee(Held::Empty(Empty::Unloaded)),
             book: Mutex::new(Book::default()),
+            withdraws: watch::Sender::new(0),
         })
+    }
+
+    /// The count of the copies that the walk withdrew, which moves at each withdraw. Each move is
+    /// for the binary to flush the answer cache, as a change of the anchors does, so an answer that
+    /// a withdrawn copy proved does not outlive it.
+    pub fn withdraws(&self) -> watch::Receiver<u64> {
+        self.withdraws.subscribe()
     }
 
     /// Put `index` in force with `generation`, with `expiry` as its deadline.
@@ -417,27 +452,34 @@ impl LocalRoot {
             .store(Arc::new(Held::Empty(Empty::Revised(reason))));
     }
 
-    /// Take `judged` out of force, where it is still the copy in force. A copy installed since
-    /// stays, and the walk then asks again with it. Whether `judged` was withdrawn.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the walk calls it once it judges a reply of the copy"
-        )
-    )]
-    pub(crate) fn withdraw_judged(&self, judged: &Arc<RootIndex>, reason: Withdrawn) -> bool {
+    /// Take `judged` out of force, where it is still the copy in force, and move the count of
+    /// [`LocalRoot::withdraws`]. A copy installed since stays, and the walk then asks again with
+    /// it. What it met: the copy in force, which it withdrew; a copy whose failure an earlier call
+    /// met already; or a copy that left force by an install or a revision, met now for the first
+    /// time, whose links nobody dropped yet.
+    pub(crate) fn withdraw_judged(&self, judged: &Arc<RootIndex>, reason: Withdrawn) -> Met {
         let mut book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
         let held = self.now.load();
-        let Held::Installed(installed) = &**held else {
-            return false;
-        };
-        if !Arc::ptr_eq(&installed.index, judged) {
-            return false;
+        let in_force =
+            matches!(&**held, Held::Installed(installed) if Arc::ptr_eq(&installed.index, judged));
+        let met = book
+            .failed
+            .as_ref()
+            .is_some_and(|failed| std::ptr::eq(failed.as_ptr(), Arc::as_ptr(judged)));
+        book.failed = Some(Arc::downgrade(judged));
+        match (in_force, met) {
+            (true, _) => {}
+            (false, true) => return Met::Judged,
+            (false, false) => return Met::Left,
         }
         book.judged = Some(Judged::of(judged, reason));
         self.now.store(Arc::new(Held::Empty(Empty::Withdrawn)));
-        true
+        // The watch wakes its receivers, so it moves once the lock of the writers is free.
+        drop(held);
+        drop(book);
+        self.withdraws
+            .send_modify(|count| *count = count.wrapping_add(1));
+        Met::InForce
     }
 
     /// The copy in force at `at`, or the first condition of its use that fails: a copy is

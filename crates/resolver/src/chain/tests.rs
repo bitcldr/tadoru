@@ -822,7 +822,7 @@ async fn a_chain_reply_of_the_copy_carries_its_tag_to_a_waiter() {
     let plain = ChainReply::new(reply_with(&[300]), Instant::now(), None, chain.epoch());
     assert_eq!(plain.copy(), None);
     assert_eq!(plain.bound().copy(), None);
-    let reply = Arc::new(plain.with_copy(Some(generation)));
+    let reply = Arc::new(plain.with_copy(Some(crate::local_root::test_copy(generation))));
     assert_eq!(reply.bound().copy(), Some(generation));
     leader.finish(Some(reply));
     let heard = waiting

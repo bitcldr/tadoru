@@ -8,6 +8,8 @@ use tadoru_core::NegativeAnchor;
 
 use super::testing::{NOW, Signed};
 
+mod copy;
+
 const HOUR: Duration = Duration::from_secs(3_600);
 
 fn name(text: &str) -> Name<'static> {

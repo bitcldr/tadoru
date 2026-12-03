@@ -148,7 +148,7 @@ impl Iteration {
         zone: &Delegation,
         asking: &Request<'_>,
         query: Query,
-        copy: &Installed,
+        copy: &Arc<Installed>,
         deadline: Instant,
     ) -> Result<Option<Heard>, IterationError> {
         // No mark of a failed zone stops the copy, which sends nothing. The ask of a failed zone
@@ -199,7 +199,7 @@ impl Iteration {
             step,
             from: COPY,
             arrived,
-            copy: Some(copy.generation()),
+            copy: Some(Arc::clone(copy)),
         }))
     }
 
@@ -227,7 +227,7 @@ impl Iteration {
     /// its speaker, as [`Iteration::probe`] judges the reply of one server.
     async fn probe_of_copy(
         &self,
-        copy: &Installed,
+        copy: &Arc<Installed>,
         zone: &Delegation,
         request: &Request<'_>,
         deadline: Instant,
@@ -240,6 +240,7 @@ impl Iteration {
             .ask_copy(&mut walk, zone, request, Query::Whole, copy, deadline)
             .ok()??;
         let chase = chase_of_step(&step, &request.question, zone.apex())?;
+        let chase = chase.with_copy(Some(Arc::clone(copy)));
         let mut judging = Judging::new(validator, &request.question.name, walk.seen());
         self.validate(
             &mut walk,

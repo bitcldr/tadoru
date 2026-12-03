@@ -47,6 +47,9 @@ mod slot;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
 
+pub(crate) use slot::Met;
+#[cfg(test)]
+pub(crate) use slot::test_copy;
 pub use slot::{
     CopyExpiry, CopyGeneration, Installed, LocalRoot, LocalRootReport, Origin, Revised, Stale,
     Unused, Validating, Withdrawn,

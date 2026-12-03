@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use super::*;
 use crate::chase::testing::Signed;
 use crate::delegation::Signer;
-use crate::local_root::{CopyExpiry, CopyGeneration, LocalRoot, Origin, RootIndex};
+use crate::local_root::{CopyExpiry, CopyGeneration, LocalRoot, Origin, RootIndex, Unused};
 use dns_proto::{Nsec, TypeBitmap};
 use tadoru_core::Validation;
 
@@ -462,7 +462,7 @@ async fn the_chain_the_tracker_and_the_probe_read_the_copy() {
     let types: Vec<RecordType> = reply.answers.iter().map(Record::record_type).collect();
     assert_eq!(types, [RecordType::DNSKEY, RecordType::RRSIG]);
     // The chain reply of a chase of the pipeline takes the tag of the copy from here.
-    assert_eq!(copy, Some(GENERATION));
+    assert_eq!(copy.map(|copy| copy.generation()), Some(GENERATION));
     // The probe: an ordinary walk, then the copy alone.
     let states = namespace
         .iteration
@@ -562,7 +562,8 @@ async fn a_useless_reply_of_the_copy_asks_the_root_servers() {
 /// A reply of the copy that lacks records, here an NXDOMAIN whose NSEC is not signed, asks one more
 /// server, and that server is a root server, not the copy. `edu` sorts between `com` and `net`, so
 /// the NSEC of `com` covers it. The root server holds that NSEC signed, so the answer is Secure.
-/// Break: let the question asked again read the copy.
+/// The NSEC is a set of the root that failed from the copy, so the copy is withdrawn, and the keys
+/// of the root come from the root server too. Break: let the question asked again read the copy.
 #[tokio::test]
 async fn a_reply_of_the_copy_that_lacks_records_asks_a_root_server() {
     let scratch = Scratch::new().await;
@@ -571,7 +572,13 @@ async fn a_reply_of_the_copy_that_lacks_records_asks_a_root_server() {
     let walked = walk(&namespace, "edu", RecordType::A).await.unwrap();
     assert_eq!(walked.reply.rcode(), Rcode::NXDOMAIN);
     assert_eq!(validation(&walked), Validation::Secure);
-    assert_eq!(scratch.root.queries(), 1);
+    let heard = scratch.root_heard();
+    let expected = [
+        ("edu".to_owned(), RecordType::A),
+        (String::new(), RecordType::DNSKEY),
+    ];
+    assert_eq!(heard, expected);
+    assert_eq!(unused(&slot), Some(Unused::Withdrawn));
 }
 
 /// A walk holds only the slot it was given. `keeping` carries none from the walk before: an
@@ -966,7 +973,7 @@ async fn a_chain_reply_that_read_the_copy_carries_its_tag_also_to_a_waiter() {
     assert_eq!(scratch.root.queries(), 0);
 
     let mut walk = Walk::new(Limits::default());
-    walk.note_copy(Some(CopyGeneration::new(9)));
+    walk.note_copy(Some(&crate::local_root::test_copy(CopyGeneration::new(9))));
     let com_keys = chain_question("com", RecordType::DNSKEY);
     let Flight::Led(_, reply) = iteration
         .chain_flight(&mut walk, &anchors, &com_keys, None, until)
@@ -976,7 +983,8 @@ async fn a_chain_reply_that_read_the_copy_carries_its_tag_also_to_a_waiter() {
         panic!("the walk leads the flight");
     };
     assert_eq!(reply.copy(), None);
-    assert_eq!(walk.replace_copy(None), Some(CopyGeneration::new(9)));
+    let held = walk.replace_copy(None).map(|copy| copy.generation());
+    assert_eq!(held, Some(CopyGeneration::new(9)));
     assert_eq!(scratch.root.queries(), 0);
 
     deadline.0.store(true, Ordering::SeqCst);
@@ -1042,28 +1050,36 @@ async fn walk_copy(namespace: &Namespace, qname: &str) -> Option<CopyGeneration>
         .walk(&mut walk, &request, until, Some(&mut judging))
         .await
         .expect("an answer");
-    walk.replace_copy(None)
+    walk.replace_copy(None).map(|copy| copy.generation())
 }
 
 /// A reply of the copy that lacks records, an NXDOMAIN whose NSEC is not signed, is replaced by
 /// the reply of a root server, and the tag of the walk is the tag of the reply that holds the
 /// records, which is none. So it is for the whole name, and for a shortened one under the
-/// minimiser. Beside them, a denial that the copy proves keeps its tag. Breaks: keep the tag of
-/// the first reply where `ask_again` replaced it, in the walk, and in `shortened`.
+/// minimiser. The denial that failed withdraws the copy in each case. Beside them, a denial that
+/// the copy proves keeps its tag. Breaks: keep the tag of the first reply where `ask_again`
+/// replaced it, in the walk, and in `shortened`. Mark no chase of a reply of the copy, in the
+/// walk, and in `shortened`.
 #[tokio::test]
 async fn a_reply_asked_again_of_a_root_server_takes_the_place_of_the_tag_of_the_copy() {
     let scratch = Scratch::new().await;
-    let (slot, _) = scratch.slot(false);
     let anchors = validator(scratch.root_zone.anchor());
     for (mode, denied) in [(Mode::Off, "edu"), (Mode::Strict, "www.edu")] {
-        let mut namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
-        namespace.iteration = namespace.iteration.with_minimiser(Minimiser::new(mode));
+        // The denial that fails withdraws the copy, so each walk has a slot of its own.
+        let namespace = |slot: &Arc<LocalRoot>| {
+            let mut namespace = scratch.primed(slot, Some(Arc::clone(&anchors)));
+            namespace.iteration = namespace.iteration.with_minimiser(Minimiser::new(mode));
+            namespace
+        };
         let before = scratch.root.queries();
-        assert_eq!(walk_copy(&namespace, denied).await, None, "{denied}");
+        let (slot, _) = scratch.slot(false);
+        assert_eq!(walk_copy(&namespace(&slot), denied).await, None, "{denied}");
         assert!(
             scratch.root.queries() > before,
             "{denied}: a root server answered"
         );
+        assert_eq!(unused(&slot), Some(Unused::Withdrawn), "{denied}");
+        let namespace = namespace(&scratch.slot(false).0);
         let before = scratch.root.queries();
         let proven = walk_copy(&namespace, "no-such-tld").await;
         assert_eq!(proven, Some(GENERATION), "{mode:?}");
@@ -1116,12 +1132,324 @@ async fn a_link_takes_no_tag_from_the_link_above_it() {
 
 /// The records of the scratch root with the signature over the DS set of `com` broken.
 fn with_broken_ds(records: Vec<Record<'static>>) -> Vec<Record<'static>> {
-    let mut broken = 0;
-    let records = records
+    let broken = broken_over(records.clone(), RecordType::DS);
+    let changed = records.iter().zip(&broken).filter(|(was, is)| was != is);
+    assert_eq!(changed.count(), 1, "one signature over the DS set of com");
+    broken
+}
+
+/// Why the walk does not read the copy of `slot` now, as the read of the zone gives it.
+fn unused(slot: &LocalRoot) -> Option<Unused> {
+    let checked = Wall::Checked(crate::serial_time::SerialTime::from_unix(0));
+    let anchors = Scratch::anchors();
+    let validating = crate::local_root::Validating {
+        anchors: &anchors,
+        wall: checked,
+    };
+    slot.report(std::time::SystemTime::now(), Some(validating))
+        .unused
+}
+
+impl Scratch {
+    /// Anchors that hold a key, for the read of a slot: the read asks only that one is there.
+    fn anchors() -> crate::anchors::TrustAnchors {
+        Signed::around_now(".").anchor()
+    }
+
+    /// A slot with `records` in force as the copy of [`GENERATION`].
+    fn slot_of(records: &[Record<'static>]) -> Arc<LocalRoot> {
+        let slot = LocalRoot::new();
+        let expiry = Arc::new(Deadline::default()) as Arc<dyn CopyExpiry>;
+        let index = Arc::new(RootIndex::build(records).unwrap());
+        slot.install(index, expiry, GENERATION, Origin::Load)
+            .unwrap();
+        slot
+    }
+
+    /// A slot whose copy breaks the signature over the DS set of `com`. The fake root server
+    /// holds the true zone.
+    fn broken_slot(&self) -> Arc<LocalRoot> {
+        let records = records_of(&self.root_zone, &self.com_zone, true);
+        Self::slot_of(&with_broken_ds(records))
+    }
+}
+
+/// A copy whose signature over the DS set of `com` is broken stands for a copy whose digest
+/// matches the broken record: the walk reads no ZONEMD. The walk of `www.com` finds the DS set of
+/// the copy Bogus, withdraws the copy, and asks again of the fake root server, which holds the
+/// true zone, so the answer is Secure. The read of the zone says why, the log line names the set,
+/// and the watch of the slot moves once. Breaks: withdraw nothing. Withdraw and ask nothing again.
+/// Move no watch. Write no line.
+#[tokio::test]
+async fn a_ds_set_that_fails_from_the_copy_withdraws_it_and_the_root_server_answers() {
+    let scratch = Scratch::new().await;
+    let slot = scratch.broken_slot();
+    let mut withdraws = slot.withdraws();
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    let mut walked = None;
+    let log = crate::scripted::logged(tracing::Level::WARN, async {
+        walked = Some(walk(&namespace, "www.com", RecordType::A).await.unwrap());
+    })
+    .await;
+    let walked = walked.unwrap();
+    let line = "a reply of the local root failed validation name=com. type=DS fault=signature \
+                serial=1";
+    assert_eq!(log.matches(line).count(), 1, "{log}");
+    assert_eq!(validation(&walked), Validation::Secure);
+    assert_eq!(
+        walked.reply.answers.len(),
+        2,
+        "the address and its signature, once"
+    );
+    assert!(scratch.root.queries() > 0);
+    assert_eq!(unused(&slot), Some(Unused::Withdrawn));
+    let report = slot.report(std::time::SystemTime::now(), None);
+    let withdrawn = report.withdrawn.expect("the walk withdrew the copy");
+    assert_eq!(withdrawn.detail(), "com. DS failed validation: signature");
+    assert!(withdraws.has_changed().unwrap());
+    assert_eq!(*withdraws.borrow_and_update(), 1);
+}
+
+/// After that withdraw, the question asked again starts at the stored cut of `com`, whose servers
+/// stayed, and asks the fake root server for the DS set of `com` and the keys of the root, and
+/// nothing else. The links of the chain store hold what the root server proved, with no tag. A
+/// later walk under `com` is Secure from those links and asks the root server nothing. Breaks:
+/// keep the Bogus link of `com` that the copy left, so the walk asks no root server and stays
+/// Bogus. Drop the cut of `com` with the evidence of the copy.
+#[tokio::test]
+async fn the_question_asked_again_starts_at_the_stored_cut_and_asks_the_root_server_for_its_ds() {
+    let scratch = Scratch::new().await;
+    let slot = scratch.broken_slot();
+    let anchors = validator(scratch.root_zone.anchor());
+    let namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+    let walked = walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert_eq!(validation(&walked), Validation::Secure);
+    let mut heard = scratch.root_heard();
+    heard.sort();
+    let expected = [
+        (String::new(), RecordType::DNSKEY),
+        ("com".to_owned(), RecordType::DS),
+    ];
+    assert_eq!(heard, expected);
+    assert_eq!(link_copy(&anchors, "com"), None);
+    assert_eq!(link_copy(&anchors, "."), None);
+    let link = anchors.chain.get(&name("com"), std::time::Instant::now());
+    assert!(matches!(
+        link.unwrap().link(),
+        crate::chain::Link::Secure { .. }
+    ));
+    assert_eq!(stored_com(&namespace).servers().copy(), Some(GENERATION));
+
+    let again = walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert_eq!(validation(&again), Validation::Secure);
+    assert_eq!(scratch.root.queries(), 2);
+}
+
+/// The control: the copy of the true zone answers the same walk, Secure, with nothing sent to a
+/// root address, and stays in force with no move of its watch. Break: withdraw the copy on a
+/// Secure verdict.
+#[tokio::test]
+async fn the_control_answers_from_the_copy_and_keeps_it() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let withdraws = slot.withdraws();
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    let walked = walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert_eq!(validation(&walked), Validation::Secure);
+    assert_eq!(scratch.root.queries(), 0);
+    assert_eq!(unused(&slot), None);
+    assert!(!withdraws.has_changed().unwrap());
+}
+
+/// A fake server of `com` with `keys` as its key set and `www` as the answer for `www.com`.
+async fn com_with(keys: Vec<Record<'static>>, www: Vec<Record<'static>>) -> FakeServer {
+    FakeServer::serve(Box::new(move |query| {
+        Some(match asked(query) {
+            (qname, RecordType::DNSKEY) if qname == "com" => answer(query, keys.clone()),
+            (qname, RecordType::A) if qname == "www.com" => answer(query, www.clone()),
+            _ => nxdomain(query, "com"),
+        })
+    }))
+    .await
+}
+
+/// A Bogus answer of the zone below a TLD, a signature of `com` over `www.com` that fails, keeps
+/// the copy, and so does a TLD whose key set does not match the good DS set that the copy gave
+/// it. A remote root gives the same DS set, so neither is the fault of the copy. Neither walk is
+/// asked again, so the root server hears nothing. Breaks: withdraw on any Bogus verdict while
+/// the copy is in force. Take a fault of the keys of `com` for a failure of its DS set.
+#[tokio::test]
+async fn a_bogus_answer_below_a_tld_or_a_tld_whose_keys_fail_its_ds_set_withdraws_nothing() {
+    let scratch = Scratch::new().await;
+    let com = &scratch.com_zone;
+    let www = || com.sign(vec![a("www.com", ip(9))]);
+    let other = Signed::around_now("com");
+    let cases = [
+        (com.key_set(), broken_over(www(), RecordType::A)),
+        (other.key_set(), other.sign(vec![a("www.com", ip(9))])),
+    ];
+    for (keys, www) in cases {
+        let server = com_with(keys, www).await;
+        let (slot, _) = scratch.slot(true);
+        let withdraws = slot.withdraws();
+        let mut namespace = Namespace::new(
+            &[(ip(1), &scratch.root), (ip(2), &server)],
+            Limits::default(),
+        );
+        let validator = validator(scratch.root_zone.anchor());
+        namespace.iteration = with(namespace.iteration, &slot, Some(validator));
+        let walked = walk(&namespace, "www.com", RecordType::A).await.unwrap();
+        assert!(matches!(validation(&walked), Validation::Bogus(_)));
+        assert_eq!(unused(&slot), None);
+        assert!(!withdraws.has_changed().unwrap());
+        assert_eq!(scratch.root.queries(), 0);
+    }
+}
+
+/// A spent crypto budget makes the walk on a broken copy Bogus with the fault of the budget, which
+/// is the resolution's and not the copy's, so the copy stays. Break: withdraw on a spent budget.
+#[tokio::test]
+async fn a_spent_budget_withdraws_nothing() {
+    let scratch = Scratch::new().await;
+    let slot = scratch.broken_slot();
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    let request = Request::new(chain_question("www.com", RecordType::A));
+    let share = crate::chase::Share {
+        asked: 0,
+        budget: CryptoBudget::spent(),
+    };
+    let until = Instant::now() + Duration::from_secs(3);
+    let (walked, _) = namespace
+        .iteration
+        .resolve_sharing(&request, until, share, &Offer::default(), &mut Path::off())
+        .await;
+    let state = validation(&walked.unwrap());
+    assert!(
+        matches!(state, Validation::Bogus(tadoru_core::Fault::Budget(_))),
+        "{state:?}"
+    );
+    assert_eq!(unused(&slot), None);
+    assert_eq!(scratch.root.queries(), 0);
+}
+
+/// The rule of the verdict and the compare of the index: a failure of the copy in force withdraws
+/// it where the verdict is Bogus with any fault but a spent budget. A verdict of the clock gate,
+/// a spent budget and a Secure verdict keep it. A failure read from copy A, after copy B took its
+/// place at the same generation, withdraws nothing, and B stays in force. It is the first failure
+/// of A, so it drops what A proved, and the question is asked again. A second failure of A drops
+/// nothing more. A failure of B withdraws B. Breaks: withdraw on a verdict of the clock gate, or on
+/// a spent budget. Withdraw the copy in force whatever index the failure read. Flush nothing for
+/// the first failure of a copy that left force. Flush again for a second failure of it.
+#[tokio::test]
+async fn only_a_bogus_verdict_of_the_copy_that_the_walk_read_withdraws_it() {
+    use crate::iterate::Withdraw;
+    use tadoru_core::{CryptoLimit, Fault, Undecided};
+    let scratch = Scratch::new().await;
+    let anchors = validator(scratch.root_zone.anchor());
+    let kept = [
+        Validation::Indeterminate(Undecided::Clock),
+        Validation::Bogus(Fault::Budget(CryptoLimit::Failures)),
+        Validation::Secure,
+    ];
+    for verdict in kept {
+        let (slot, _) = scratch.slot(true);
+        let namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+        let read = namespace.iteration.copy_in_force().unwrap();
+        let done = namespace
+            .iteration
+            .withdraw_copy(&ds_failure(read), verdict);
+        assert_eq!(done, Withdraw::Kept, "{verdict:?}");
+        assert_eq!(unused(&slot), None, "{verdict:?}");
+    }
+    let (slot, _) = scratch.slot(true);
+    let namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+    walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert!(link_copy(&anchors, "com").is_some());
+    let first = namespace.iteration.copy_in_force().unwrap();
+    let expiry = Arc::new(Deadline::default()) as Arc<dyn CopyExpiry>;
+    let other = scratch.index(true);
+    slot.install(Arc::clone(&other), expiry, GENERATION, Origin::Load)
+        .unwrap();
+    let bogus = Validation::Bogus(Fault::Signature);
+    let done = namespace
+        .iteration
+        .withdraw_copy(&ds_failure(Arc::clone(&first)), bogus);
+    assert_eq!(done, Withdraw::Left);
+    assert_eq!(unused(&slot), None, "the copy of the same generation stays");
+    let held = namespace.iteration.copy_in_force().unwrap();
+    assert!(Arc::ptr_eq(held.index(), &other));
+    let link = anchors.chain.get(&name("com"), std::time::Instant::now());
+    assert!(link.is_none(), "what the first copy proved is gone");
+    walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert!(
+        link_copy(&anchors, "com").is_some(),
+        "the walk on B proved com again"
+    );
+    let done = namespace.iteration.withdraw_copy(&ds_failure(first), bogus);
+    assert_eq!(done, Withdraw::Late);
+    assert!(
+        link_copy(&anchors, "com").is_some(),
+        "a second failure of A flushes nothing"
+    );
+    let done = namespace.iteration.withdraw_copy(&ds_failure(held), bogus);
+    assert_eq!(done, Withdraw::Withdrawn);
+    assert_eq!(unused(&slot), Some(Unused::Withdrawn));
+    assert!(
+        anchors
+            .chain
+            .get(&name("com"), std::time::Instant::now())
+            .is_none()
+    );
+}
+
+/// A failure of the DS set of `com` read from `copy`.
+fn ds_failure(copy: Arc<crate::local_root::Installed>) -> crate::chase::CopyFailure {
+    crate::chase::CopyFailure {
+        owner: name("com"),
+        rtype: RecordType::DS,
+        fault: tadoru_core::Fault::Signature,
+        copy,
+    }
+}
+
+/// Several chases read the broken copy before its withdraw. The first failure withdraws it and
+/// flushes once. The walk then rebuilds healthy links from the root server. The failures of the
+/// other chases come late: each asks again, flushes nothing, and the rebuilt links and the epoch
+/// of the chain store stay. The chases are their failures, handed to `withdraw_copy` in turn, as
+/// each chase hands its own when it ends. Break: flush on a late failure.
+#[tokio::test]
+async fn late_failures_of_a_withdrawn_copy_flush_nothing() {
+    use crate::iterate::Withdraw;
+    let scratch = Scratch::new().await;
+    let slot = scratch.broken_slot();
+    let anchors = validator(scratch.root_zone.anchor());
+    let namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+    let read = namespace.iteration.copy_in_force().unwrap();
+    let failures: Vec<_> = (0..3).map(|_| ds_failure(Arc::clone(&read))).collect();
+    let bogus = Validation::Bogus(tadoru_core::Fault::Signature);
+    let first = namespace.iteration.withdraw_copy(&failures[0], bogus);
+    assert_eq!(first, Withdraw::Withdrawn);
+    let walked = walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert_eq!(validation(&walked), Validation::Secure);
+    let epoch = anchors.chain.epoch();
+    let rebuilt = |apex: &str| anchors.chain.get(&name(apex), std::time::Instant::now());
+    assert!(rebuilt(".").is_some() && rebuilt("com").is_some());
+    for failure in &failures[1..] {
+        assert_eq!(
+            namespace.iteration.withdraw_copy(failure, bogus),
+            Withdraw::Late
+        );
+    }
+    assert!(epoch.holds(), "no flush since the links were rebuilt");
+    assert!(rebuilt(".").is_some() && rebuilt("com").is_some());
+}
+
+/// `records` with the signature over each set of `covered` broken.
+fn broken_over(records: Vec<Record<'static>>, covered: RecordType) -> Vec<Record<'static>> {
+    records
         .into_iter()
         .map(|record| match &record.rdata {
-            RData::Rrsig(rrsig) if rrsig.type_covered() == RecordType::DS => {
-                broken += 1;
+            RData::Rrsig(rrsig) if rrsig.type_covered() == covered => {
                 let mut signature = rrsig.signature().to_vec();
                 signature[0] ^= 0xff;
                 let rdata = RData::Rrsig(dns_proto::Rrsig::new(
@@ -1139,32 +1467,122 @@ fn with_broken_ds(records: Vec<Record<'static>>) -> Vec<Record<'static>> {
             }
             _ => record,
         })
-        .collect();
-    assert_eq!(broken, 1, "one signature over the DS set of com");
-    records
+        .collect()
 }
 
-/// A copy whose signature over the DS set of `com` is broken makes the answer under `com` Bogus.
-/// The chase drops the DS evidence of the referral of the copy, with its tag, from the cut, and
-/// asks `com DS` of the copy, and the Bogus link of `com` keeps the tag of that reply. Breaks:
-/// store no tag on a Bogus link. Leave the evidence of the copy on the cut where it failed.
+/// A Bogus link of `.` that a root server left before the copy, with no tag, makes the answers of
+/// the copy for `. SOA` and `com DS` Bogus, but their own signatures passed nothing to judge: they
+/// took the state of `.`. So the copy stays, and its watch does not move. Break: note a Bogus set
+/// of a reply of the copy whatever the state of `.`.
 #[tokio::test]
-async fn a_bogus_link_from_the_copy_keeps_its_tag_and_the_cut_drops_the_evidence() {
+async fn a_bogus_root_from_before_the_copy_withdraws_nothing() {
+    use crate::chain::{Above, Grounds, Link};
     let scratch = Scratch::new().await;
-    let records = records_of(&scratch.root_zone, &scratch.com_zone, true);
-    let index = RootIndex::build(&with_broken_ds(records)).unwrap();
+    let (slot, _) = scratch.slot(true);
+    let withdraws = slot.withdraws();
+    let anchors = validator(scratch.root_zone.anchor());
+    let link = Link::Bogus(tadoru_core::Fault::Signature);
+    let (lives, now) = (Duration::from_secs(60), std::time::Instant::now());
+    let held = anchors
+        .chain
+        .insert(Name::root(), link, lives, Above::Anchor, Grounds::NONE, now);
+    assert!(held);
+    let namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+    for (qname, qtype) in [(".", RecordType::SOA), ("com", RecordType::DS)] {
+        let walked = walk(&namespace, qname, qtype).await.unwrap();
+        let state = validation(&walked);
+        assert!(matches!(state, Validation::Bogus(_)), "{qname}: {state:?}");
+        assert_eq!(unused(&slot), None, "{qname}");
+    }
+    assert!(!withdraws.has_changed().unwrap());
+    assert_eq!(scratch.root.queries(), 0);
+}
+
+/// After a walk withdraws the copy, the copy of the book with the same serial and ZONEMD is
+/// refused, and a load of the same copy, as a full transfer that an operator asks for, goes in.
+/// The scratch root holds no ZONEMD, so the mark of the withdrawn copy is its serial and no
+/// ZONEMD. Breaks: let the book put the withdrawn copy back. Refuse the load.
+#[tokio::test]
+async fn the_book_cannot_put_back_a_copy_that_the_walk_withdrew() {
+    use crate::local_root::Stale;
+    let scratch = Scratch::new().await;
+    let records = with_broken_ds(records_of(&scratch.root_zone, &scratch.com_zone, true));
+    let index = Arc::new(RootIndex::build(&records).unwrap());
     let slot = LocalRoot::new();
-    let expiry = Arc::new(Deadline::default()) as Arc<dyn CopyExpiry>;
-    slot.install(Arc::new(index), expiry, GENERATION, Origin::Load)
+    let expiry = || Arc::new(Deadline::default()) as Arc<dyn CopyExpiry>;
+    slot.install(Arc::clone(&index), expiry(), GENERATION, Origin::Load)
         .unwrap();
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert_eq!(unused(&slot), Some(Unused::Withdrawn));
+    let next = CopyGeneration::new(2);
+    let book = slot.install(Arc::clone(&index), expiry(), next, Origin::Book);
+    assert!(matches!(book, Err(Stale::Withdrawn { .. })), "{book:?}");
+    assert_eq!(unused(&slot), Some(Unused::Withdrawn));
+    slot.install(index, expiry(), next, Origin::Load).unwrap();
+    assert_eq!(unused(&slot), None);
+}
+
+/// The question is asked again only where a Bogus set of the answer is one that a failure of the
+/// copy made Bogus. A failure in a step that left nothing in the answer, such as the denial of a
+/// shortened name that the walk went past, does not ask it again where another set of the answer
+/// is Bogus. Break: ask again on any Bogus set once the copy failed.
+#[test]
+fn only_a_bogus_set_of_the_answer_from_the_copy_asks_again() {
+    use crate::chase::Judged;
+    use tadoru_core::Fault;
+    let judged = |owner: &str, validation| Judged {
+        owner: name(owner),
+        class: Class::IN,
+        rtype: Some(RecordType::A),
+        validation,
+        ttl: None,
+        negative: None,
+        proof: tadoru_core::Evidence::default(),
+        spans: None,
+    };
+    let bogus = Validation::Bogus(Fault::Signature);
+    let anchors = Signed::around_now(".").anchor();
+    let mut judging = Judging::new(&validator(anchors), &name("www.com"), None);
+    judging.copy_failed = vec![judged("passed.com", bogus)];
+    judging.sets = vec![judged("www.com", bogus)];
+    assert!(!super::withdraw::asks_again(&judging));
+    judging.sets.push(judged("passed.com", bogus));
+    assert!(super::withdraw::asks_again(&judging));
+    judging.sets = vec![judged("passed.com", Validation::Secure)];
+    assert!(!super::withdraw::asks_again(&judging));
+}
+
+/// Copy B takes the place of the broken copy A before the failure of A is judged. A left a Bogus
+/// link of `com`. The failure of A then withdraws nothing, but drops that link, and the question
+/// asked again is Secure from B, with nothing sent to a root address. Break: flush nothing for a
+/// copy that left force.
+#[tokio::test]
+async fn a_copy_replaced_before_its_failure_drops_what_it_left() {
+    use crate::chain::{Above, Grounds, Link};
+    use crate::iterate::Withdraw;
+    let scratch = Scratch::new().await;
+    let slot = scratch.broken_slot();
     let anchors = validator(scratch.root_zone.anchor());
     let namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+    let broken = namespace.iteration.copy_in_force().unwrap();
+    let link = Link::Bogus(tadoru_core::Fault::Signature);
+    let (lives, now) = (Duration::from_secs(60), std::time::Instant::now());
+    let held = anchors
+        .chain
+        .insert(name("com"), link, lives, Above::Anchor, Grounds::NONE, now);
+    assert!(held, "the Bogus link that A left");
+    let expiry = Arc::new(Deadline::default()) as Arc<dyn CopyExpiry>;
+    let next = CopyGeneration::new(2);
+    slot.install(scratch.index(true), expiry, next, Origin::Load)
+        .unwrap();
+    let bogus = Validation::Bogus(tadoru_core::Fault::Signature);
+    let done = namespace
+        .iteration
+        .withdraw_copy(&ds_failure(broken), bogus);
+    assert_eq!(done, Withdraw::Left);
+    assert_eq!(unused(&slot), None, "B stays in force");
     let walked = walk(&namespace, "www.com", RecordType::A).await.unwrap();
-    assert!(matches!(validation(&walked), Validation::Bogus(_)));
+    assert_eq!(validation(&walked), Validation::Secure);
     assert_eq!(scratch.root.queries(), 0);
-    let link = anchors.chain.get(&name("com"), std::time::Instant::now());
-    let link = link.expect("a link of com");
-    assert!(matches!(link.link(), crate::chain::Link::Bogus(_)));
-    assert_eq!(link.copy(), Some(GENERATION));
-    assert_eq!(stored_com(&namespace).signer(), &Signer::Unknown);
 }

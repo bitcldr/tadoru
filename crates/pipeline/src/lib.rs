@@ -81,7 +81,7 @@ pub use update::{
 use answer::{Answer, Cost};
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 use chase::upstream_of;
-use chase::{ChaseHolds, Spend, chain_exit_outside};
+use chase::{ChainFlush, ChaseHolds, Spend, chain_exit_outside};
 use forward::{Forwarder, build_ordinary, offer_of};
 use policy::{Blocked, BuiltIn, Hit, Judged, Policy, built_in, judged};
 use relayed::admit_under;
@@ -804,7 +804,12 @@ impl DnsService {
     /// walk the table of servers that lost a large datagram. A size of `edns_upstream_payload`
     /// other than the one the marks were made under clears them: the binary builds both clients
     /// from that one setting, and the forwarding client says it.
-    fn marking(&self, mut settings: Settings) -> Settings {
+    ///
+    /// The walk from the root gets a [`ChainFlush`] too, for the chain stores of the other routes
+    /// where it withdraws the local copy of the root. The caller binds it to the cell of the policy
+    /// that it puts in force.
+    fn marking(&self, mut settings: Settings) -> (Settings, Arc<ChainFlush>) {
+        let flush = Arc::new(ChainFlush::default());
         self.inner
             .payload_marks
             .follow(settings.forwarding.resolution.client().payload_size());
@@ -814,14 +819,15 @@ impl DnsService {
             .with_edns_marks(Arc::clone(&self.inner.edns_marks))
             .with_payload_marks(Arc::clone(&self.inner.payload_marks));
         settings.walk = settings.walk.map(|walk| match walk {
-            WalkBase::Root(walk) => {
-                WalkBase::Root(walk.with_payload_marks(Arc::clone(&self.inner.payload_marks)))
-            }
+            WalkBase::Root(walk) => WalkBase::Root(
+                walk.with_payload_marks(Arc::clone(&self.inner.payload_marks))
+                    .with_withdraw_flush(Arc::clone(&flush) as Arc<dyn resolver::WithdrawFlush>),
+            ),
             WalkBase::Stubs(walk) => {
                 WalkBase::Stubs(walk.with_payload_marks(Arc::clone(&self.inner.payload_marks)))
             }
         });
-        settings
+        (settings, flush)
     }
 
     /// The servers that lost a large datagram, which the clients of every policy of this service
@@ -1623,7 +1629,7 @@ impl DnsService {
     /// [`DnsService::built_with`], where `apart` builds the policy under a generation that the
     /// cache gives anew ([`Epochs`]). A build that finds the cache out of epochs is built apart.
     fn built_as(mut self, settings: Settings, apart: bool) -> Self {
-        let settings = self.marking(settings);
+        let (settings, flush) = self.marking(settings);
         let running = self.inner.policy.load();
         // The cache and the names it may keep are shared with the clone, and a fetch under the
         // policy replaced here can still store an answer asked with `store_names` off. So a builder
@@ -1700,6 +1706,7 @@ impl DnsService {
         inner.stranger_budget = Arc::default();
         inner.suppressed = Arc::new(rate::Suppressed::grouped(policy.settings.rate_prefix));
         inner.policy = Arc::new(ArcSwap::from_pointee(policy));
+        flush.bind(&inner.policy);
         self
     }
 
@@ -1740,7 +1747,8 @@ impl DnsService {
     /// [`DnsService::reload`], where `apart` builds the policy under a generation that the cache
     /// gives anew ([`Epochs`]). A build that finds the cache out of epochs is built apart.
     fn reload_as(&self, revision: Revision, settings: Settings, apart: bool) {
-        let settings = self.marking(settings);
+        let (settings, flush) = self.marking(settings);
+        flush.bind(&self.inner.policy);
         let mut names = self
             .inner
             .names

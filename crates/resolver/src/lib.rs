@@ -86,7 +86,8 @@ pub use cacheable::{Cacheable, cacheable};
 pub use case::CaseMarks;
 pub use chain::{Above, Chain, ChainReply, Epoch, Heard, KeptBytes, Link, Proved, ReplyBound};
 pub use chase::{
-    Chase, Chased, DenialSets, Judged, MOST_QUESTIONS, Share, Speaker, Trust, Validator, Verdict,
+    Chase, Chased, CopyFailure, DenialSets, Judged, MOST_QUESTIONS, Share, Speaker, Trust,
+    Validator, Verdict,
 };
 pub use check_soa::{CheckFailed, Checked};
 pub use client::{Ask, Encrypted, Exchange, UpstreamClient};
@@ -97,7 +98,7 @@ pub use edns_marks::EdnsMarks;
 pub use error::UpstreamError;
 pub use health::{DEFAULT_ALPHA_PERCENT, UpstreamHealth};
 pub use inflight::{Admitted, Answered, InFlight, Joined, Leader, Waiting};
-pub use iterate::{Iteration, IterationError, Parallel, Walked};
+pub use iterate::{Iteration, IterationError, Parallel, Walked, Withdraw, WithdrawFlush};
 pub use keys::{
     CandidateKeys, DsMatch, EntryKeys, Sha1, Support, Unmatched, UnsupportedWhy, Unusable, ZoneKeys,
 };

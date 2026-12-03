@@ -1306,3 +1306,52 @@ fn the_store_keeps_the_tag_of_the_copy_on_the_evidence_it_keeps() {
     assert!(put(&store, from_server, now));
     assert_eq!(held().signer(), &denial(later));
 }
+
+/// A withdraw of the local copy of the root drops the DS evidence that the copy of its generation
+/// gave, and gives its bytes back. The servers of the cut stay, and so does the evidence of
+/// another copy and of a server. Breaks: keep the evidence of the withdrawn copy. Drop the
+/// evidence of another generation. Keep the bytes of the evidence.
+#[test]
+fn a_withdraw_drops_the_ds_evidence_of_its_copy_and_keeps_the_servers() {
+    use crate::delegation::Signer;
+    use crate::local_root::CopyGeneration;
+    let now = Instant::now();
+    let store = Delegations::single(Delegations::DEFAULT_BYTES);
+    let (withdrawn, other) = (CopyGeneration::new(3), CopyGeneration::new(4));
+    let signed = |apex: &str| {
+        let ds = dns_proto::Ds::new(
+            1,
+            dns_proto::Algorithm::ED25519,
+            dns_proto::DigestType::SHA256,
+            vec![7; 32],
+        );
+        let record = Record::new(name(apex), Class::IN, Ttl::new(300).unwrap(), RData::Ds(ds));
+        let ds = Known::new(
+            RecordSet::new(vec![record]).unwrap(),
+            now + HOUR,
+            Source::Parent,
+        );
+        inside(apex, now)
+            .with_signer(Signer::Signed { ds })
+            .unwrap()
+    };
+    assert!(put(&store, signed("example").with_copy(withdrawn), now));
+    assert!(put(&store, signed("org").with_copy(other), now));
+    assert!(put(&store, signed("net"), now));
+    let before = store.accounted_bytes();
+    assert_eq!(store.forget_copy_evidence(withdrawn), 1);
+    let held = |apex: &str| {
+        store
+            .closest(&name(&format!("www.{apex}")), RecordType::A, now)
+            .unwrap()
+    };
+    assert_eq!(held("example").signer(), &Signer::Unknown);
+    assert_eq!(held("example").servers().copy(), Some(withdrawn));
+    assert_eq!(held("org").signer().copy(), Some(other));
+    assert!(matches!(held("net").signer(), Signer::Signed { .. }));
+    assert!(
+        store.accounted_bytes() < before,
+        "the evidence gave its bytes back"
+    );
+    assert_eq!(store.forget_copy_evidence(withdrawn), 0);
+}

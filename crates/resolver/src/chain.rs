@@ -19,7 +19,7 @@ use tadoru_core::cached::Running;
 use tadoru_core::{Fault, Flushes, RecordSet, Seen, Unsigned};
 
 use crate::inflight::{InFlight, Joined};
-use crate::local_root::CopyGeneration;
+use crate::local_root::{CopyGeneration, Installed};
 use crate::request::Request;
 
 /// How many entries an eviction looks at before choosing one, for the reason
@@ -213,13 +213,13 @@ impl Grounds<'_> {
 
 /// What bounds the use of a chain reply: when its TTL runs out, from its receipt, and the epoch of
 /// the store it came through. A chase that heard it stores no link from it past either. It also
-/// carries the generation of the local copy of the root that gave the reply, where one gave it,
-/// which the link proved from the reply keeps.
+/// carries the local copy of the root that gave the reply, where one gave it: the link proved from
+/// the reply keeps its generation, and a withdraw names its index.
 #[derive(Debug, Clone)]
 pub struct ReplyBound {
     expires_at: Instant,
     epoch: Epoch,
-    copy: Option<CopyGeneration>,
+    copy: Option<Arc<Installed>>,
 }
 
 impl ReplyBound {
@@ -250,7 +250,12 @@ impl ReplyBound {
     /// The generation of the local copy of the root that gave the reply, or `None` where a server
     /// gave it.
     pub fn copy(&self) -> Option<CopyGeneration> {
-        self.copy
+        self.copy.as_ref().map(|copy| copy.generation())
+    }
+
+    /// The local copy of the root that gave the reply, with the index that the walk read.
+    pub fn copy_read(&self) -> Option<&Arc<Installed>> {
+        self.copy.as_ref()
     }
 }
 
@@ -328,9 +333,9 @@ impl ChainReply {
         self
     }
 
-    /// The same reply, given by the local copy of the root of `copy`, where that is `Some`.
+    /// The same reply, given by the local copy of the root `copy`, where that is `Some`.
     #[must_use]
-    pub fn with_copy(mut self, copy: Option<CopyGeneration>) -> Self {
+    pub fn with_copy(mut self, copy: Option<Arc<Installed>>) -> Self {
         self.bound.copy = copy;
         self
     }
@@ -338,7 +343,7 @@ impl ChainReply {
     /// The generation of the local copy of the root that gave the reply, or `None` where a server
     /// gave it.
     pub fn copy(&self) -> Option<CopyGeneration> {
-        self.bound.copy
+        self.bound.copy()
     }
 
     /// Whether the reply is charged, so its leader may keep its flight open until its chase ends.

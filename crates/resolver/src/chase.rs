@@ -26,7 +26,7 @@ use crate::delegations::Delegations;
 use crate::denial::{self, Claim, Failure, Proof, Unproven};
 use crate::evidence::{Found, denial_evidence};
 use crate::keys::{CandidateKeys, DsMatch, Support, Unmatched, UnsupportedWhy, ZoneKeys};
-use crate::local_root::CopyGeneration;
+use crate::local_root::{CopyGeneration, Installed};
 use crate::serial_time::SerialTime;
 use crate::signature::{CryptoBudget, Expansion, Unverified};
 use crate::step::dname_target;
@@ -204,6 +204,29 @@ pub struct DenialSets {
     pub wall: u32,
 }
 
+/// A set that the root signs whose own check failed, read from the local copy of the root `copy`:
+/// the DNSKEY set of `.` against the anchors, a set of the root zone in a reply of the copy with
+/// the keys of `.` Secure, or the DS evidence of a TLD, its DS set or the NSEC that denies one,
+/// checked by the keys of `.`. A state that a set takes from a zone above it gives none: so do a
+/// fault of the keys of a TLD against a DS set that passed, and a spent budget.
+#[derive(Debug, Clone)]
+pub struct CopyFailure {
+    pub owner: Name<'static>,
+    pub rtype: RecordType,
+    pub fault: Fault,
+    /// The copy that gave the set, with the index that the walk read.
+    pub copy: Arc<Installed>,
+}
+
+impl PartialEq for CopyFailure {
+    fn eq(&self, other: &Self) -> bool {
+        (self.owner == other.owner && self.rtype == other.rtype && self.fault == other.fault)
+            && Arc::ptr_eq(&self.copy, &other.copy)
+    }
+}
+
+impl Eq for CopyFailure {}
+
 /// The chain questions spent and the crypto budget that the chases of one client question share,
 /// where its aliases cross routes. A driver lends it to each chase in turn, with
 /// [`Chase::with_asked`] and [`Chase::with_budget`], and takes it back after.
@@ -248,6 +271,10 @@ pub struct Chase {
     /// The proof that decides the item under judgement. It counts when `judge` stores the item.
     /// A Need before that drops it, so a chase that goes on counts each item once.
     tally: Option<Tally>,
+    /// The local copy of the root that gave the reply under judgement, where one gave it.
+    copy: Option<Arc<Installed>>,
+    /// The first set that the root signs which failed from a copy, where one did.
+    failed_copy: Option<CopyFailure>,
 }
 
 /// A reply that a chase heard, with its bound where the driver gave one.
@@ -333,6 +360,9 @@ struct Established {
     /// The generation of the local copy of the root that gave the DS evidence of the walk's cut
     /// that decided the state, where a copy gave it. The replies of the chase carry their own.
     copy: Option<CopyGeneration>,
+    /// Whether the state is the failure of DS evidence that the root signed, a DS set of a TLD or
+    /// the NSEC that denies one, rather than of the keys of the zone.
+    root_signed: bool,
 }
 
 impl Established {
@@ -344,6 +374,7 @@ impl Established {
             parent: None,
             above: Basis::default(),
             copy: None,
+            root_signed: false,
         }
     }
 
@@ -379,7 +410,15 @@ impl Established {
             parent: Some(parent),
             above,
             copy: None,
+            root_signed: false,
         }
+    }
+
+    /// The same state, the failure of DS evidence that `signer` signed, which marks it where
+    /// `signer` is the root.
+    fn signed_by(mut self, signer: &Name<'_>) -> Self {
+        self.root_signed = signer.is_root();
+        self
     }
 }
 
@@ -497,6 +536,53 @@ impl Chase {
             pending: None,
             budget: CryptoBudget::default(),
             tally: None,
+            copy: None,
+            failed_copy: None,
+        }
+    }
+
+    /// The same chase, of a reply that the local copy of the root `copy` gave, where that is
+    /// `Some`. A copy answers for the root zone alone, so each set of such a reply is the root's.
+    #[must_use]
+    pub fn with_copy(self, copy: Option<Arc<Installed>>) -> Self {
+        Self { copy, ..self }
+    }
+
+    /// The first set that the root signs which failed from a copy in this chase, where one did.
+    /// The walk withdraws that copy where it is still in force and the verdict is Bogus.
+    pub fn copy_failure(&self) -> Option<&CopyFailure> {
+        self.failed_copy.as_ref()
+    }
+
+    /// Note that `owner rtype`, a set that the root signs, came from the copy `copy` and failed its
+    /// own check with `zone`. A spent budget is the resolution's, so it notes nothing, nor does a
+    /// set that no copy gave.
+    fn note_copy(
+        &mut self,
+        owner: &Name<'static>,
+        rtype: RecordType,
+        zone: &Zone,
+        copy: Option<&Arc<Installed>>,
+    ) {
+        let (Zone::Bogus(fault), Some(copy)) = (zone, copy) else {
+            return;
+        };
+        if matches!(fault, Fault::Budget(_)) || self.failed_copy.is_some() {
+            return;
+        }
+        self.failed_copy = Some(CopyFailure {
+            owner: owner.clone(),
+            rtype,
+            fault: *fault,
+            copy: Arc::clone(copy),
+        });
+    }
+
+    /// The copy that gave the reply to `name rtype`, where a copy gave it.
+    fn copy_of(&self, name: &Name<'static>, rtype: RecordType) -> Option<Arc<Installed>> {
+        match self.heard.get(&(name.clone(), rtype)) {
+            Some(Some((_, Some(bound)))) => bound.copy_read().cloned(),
+            _ => None,
         }
     }
 
@@ -695,6 +781,28 @@ impl Chase {
                 }
             }
         };
+        // Each set of a reply of the copy is the root's, which the keys of `.` sign. With those
+        // keys Secure, a Bogus set failed its own check. Else it took the state of `.`, which says
+        // nothing of the copy. A denial names the owner of its first NSEC set, a name of the root
+        // zone, and not the name that the client asked, which the log line and the read show.
+        let root_secure = matches!(
+            self.zones.get(&Name::root()),
+            Some(Kept {
+                zone: Zone::Secure { .. },
+                ..
+            })
+        );
+        if let (Validation::Bogus(fault), true) = (validation, root_secure) {
+            let (at, covered) = match &item {
+                Item::Set(set) => (set.name().clone(), set.rtype()),
+                Item::Denial { evidence, .. } => (
+                    (evidence.sets().first()).map_or_else(Name::root, |set| set.name().clone()),
+                    RecordType::NSEC,
+                ),
+            };
+            let copy = self.copy.clone();
+            self.note_copy(&at, covered, &Zone::Bogus(fault), copy.as_ref());
+        }
         let judged = Judged {
             owner,
             class,
@@ -1225,6 +1333,7 @@ impl Chase {
             parent,
             above: rests,
             copy,
+            root_signed,
         } = match established {
             Err(Need::Local) => return Ok(Kept::unproved(Zone::Insecure(Unsigned::Operator), now)),
             other => other?,
@@ -1299,6 +1408,18 @@ impl Chase {
         let copy = (self.evidence(zone).filter_map(ReplyBound::copy))
             .chain(copy)
             .min();
+        // The keys of the root against the anchors, or DS evidence that the root signed, each with
+        // the copy that gave its reply. A link that the store held notes nothing: what failed
+        // there is a state that a chase decided before.
+        let rtype = match (zone.is_root(), root_signed) {
+            (true, _) => Some(RecordType::DNSKEY),
+            (false, true) => Some(RecordType::DS),
+            (false, false) => None,
+        };
+        if let Some(rtype) = rtype {
+            let read = self.copy_of(zone, rtype);
+            self.note_copy(zone, rtype, &state, read.as_ref());
+        }
         if let Some(link) = link {
             // The parent's link from the store of the route that holds the parent, where that is
             // another store than this zone's.
@@ -1493,14 +1614,18 @@ impl Chase {
             .cloned();
         let Some(parent) = parent else {
             let (apex, kept) = self.parent_state(zone, None, trust, now)?;
-            let state = match kept.zone {
+            let (state, failed) = match kept.zone {
                 Zone::Secure { .. } if ds.signatures().is_empty() => {
-                    Zone::Bogus(Fault::RrsigsMissing)
+                    (Zone::Bogus(Fault::RrsigsMissing), true)
                 }
-                Zone::Secure { .. } => Zone::Bogus(Fault::SignerOutside),
-                other => other,
+                Zone::Secure { .. } => (Zone::Bogus(Fault::SignerOutside), true),
+                other => (other, false),
             };
-            return Ok(Established::under(state, None, apex, kept.basis));
+            let established = Established::under(state, None, apex.clone(), kept.basis);
+            return Ok(match failed {
+                true => established.signed_by(&apex),
+                false => established,
+            });
         };
         if let Some(fence) = self.crosses_a_cut(zone, &parent, trust, now) {
             return Ok(Established::across(fence));
@@ -1520,11 +1645,18 @@ impl Chase {
         // class takes the path below, where the DS match fails closed.
         let own = *ds.name() == *zone && ds.rtype() == RecordType::DS && ds.class() == Class::IN;
         if let Some(why) = own.then(|| trust.support.unsupported_ds(ds)).flatten() {
-            let (state, lives) = match keys.verify(ds, serial_of(trust.wall), &mut self.budget) {
-                Ok(checked) => (Zone::Insecure(unsigned_by(why)), Some(seconds(checked.ttl))),
-                Err(unverified) => (zone_fault(unverified, trust.wall), None),
-            };
-            return Ok(Established::under(state, lives, parent, basis));
+            return Ok(
+                match keys.verify(ds, serial_of(trust.wall), &mut self.budget) {
+                    Ok(checked) => {
+                        let lives = Some(seconds(checked.ttl));
+                        Established::under(Zone::Insecure(unsigned_by(why)), lives, parent, basis)
+                    }
+                    Err(unverified) => {
+                        let state = zone_fault(unverified, trust.wall);
+                        Established::under(state, None, parent.clone(), basis).signed_by(&parent)
+                    }
+                },
+            );
         }
         // The key set is asked for before the DS set is checked, so a chase that goes on after
         // the question checks the DS signature once.
@@ -1533,7 +1665,8 @@ impl Chase {
             Ok(verified) => verified,
             Err(unverified) => {
                 let state = zone_fault(unverified, trust.wall);
-                return Ok(Established::under(state, None, parent, basis));
+                let failed = Established::under(state, None, parent.clone(), basis);
+                return Ok(failed.signed_by(&parent));
             }
         };
         let ds_lives = seconds(checked.ttl);
@@ -1586,12 +1719,16 @@ impl Chase {
             if matches!(state, Zone::Secure { .. }) {
                 count(tally_missing(&claim, evidence));
             }
-            let state = match state {
-                Zone::Secure { .. } if own_side => Zone::Bogus(Fault::NsecMissing),
-                Zone::Secure { .. } => Zone::Bogus(Fault::RrsigsMissing),
-                other => other,
+            let (state, failed) = match state {
+                Zone::Secure { .. } if own_side => (Zone::Bogus(Fault::NsecMissing), true),
+                Zone::Secure { .. } => (Zone::Bogus(Fault::RrsigsMissing), true),
+                other => (other, false),
             };
-            return Ok(Established::under(state, None, apex, basis));
+            let established = Established::under(state, None, apex.clone(), basis);
+            return Ok(match failed {
+                true => established.signed_by(&apex),
+                false => established,
+            });
         };
         if let Some(fence) = self.crosses_a_cut(zone, &parent, trust, now) {
             return Ok(Established::across(fence));
@@ -1638,13 +1775,14 @@ impl Chase {
                     Ok(proof) => proved(proof, parent),
                     Err(failure) => {
                         let state = state_zone(failed(failure, trust.wall));
-                        Established::under(state, None, parent, basis.clone())
+                        Established::under(state, None, parent.clone(), basis.clone())
+                            .signed_by(&parent)
                     }
                 }
             }
             Err(failure) => {
                 let state = state_zone(failed(failure, trust.wall));
-                Established::under(state, None, parent, basis.clone())
+                Established::under(state, None, parent.clone(), basis.clone()).signed_by(&parent)
             }
         })
     }

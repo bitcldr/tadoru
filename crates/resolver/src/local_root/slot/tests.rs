@@ -66,7 +66,7 @@ fn root(serial: u32, digest: u8) -> Vec<Record<'static>> {
     ]
 }
 
-fn index(serial: u32, digest: u8) -> Arc<RootIndex> {
+pub(super) fn index(serial: u32, digest: u8) -> Arc<RootIndex> {
     Arc::new(RootIndex::build(&root(serial, digest)).unwrap())
 }
 
@@ -80,7 +80,7 @@ impl CopyExpiry for Deadline {
 }
 
 /// A deadline that never passes in these tests.
-fn far() -> Arc<dyn CopyExpiry> {
+pub(super) fn far() -> Arc<dyn CopyExpiry> {
     Arc::new(Deadline(at(NOW + 365 * 86_400)))
 }
 
@@ -191,18 +191,85 @@ fn withdraw_judged_with_an_index_no_longer_in_force_withdraws_nothing() {
     slot.install(Arc::clone(&newer), far(), generation(2), Origin::Load)
         .unwrap();
     let detail = "com. DS: the RRSIG does not verify";
-    assert!(!slot.withdraw_judged(&judged, Withdrawn::new(at(NOW), detail)));
+    assert_ne!(
+        slot.withdraw_judged(&judged, Withdrawn::new(at(NOW), detail)),
+        Met::InForce
+    );
     assert_eq!(in_force(&slot), Ok((11, generation(2))));
     assert_eq!(slot.report(at(NOW), None).withdrawn, None);
 
     // An index of the same records, but another `Arc`, is not the index that the walk read.
-    assert!(!slot.withdraw_judged(&index(11, 2), Withdrawn::new(at(NOW), detail)));
+    assert_ne!(
+        slot.withdraw_judged(&index(11, 2), Withdrawn::new(at(NOW), detail)),
+        Met::InForce
+    );
     assert_eq!(in_force(&slot), Ok((11, generation(2))));
 
-    assert!(slot.withdraw_judged(&newer, Withdrawn::new(at(NOW), detail)));
+    assert_eq!(
+        slot.withdraw_judged(&newer, Withdrawn::new(at(NOW), detail)),
+        Met::InForce
+    );
     assert_eq!(in_force(&slot), Err(Unused::Withdrawn));
     // Nothing is in force, so a second withdraw of the same index withdraws nothing.
-    assert!(!slot.withdraw_judged(&newer, Withdrawn::new(at(NOW), detail)));
+    assert_ne!(
+        slot.withdraw_judged(&newer, Withdrawn::new(at(NOW), detail)),
+        Met::InForce
+    );
+}
+
+/// The watch of the withdraws moves by one for each withdraw of the walk, and for nothing else: a
+/// refused `withdraw_judged`, an install and a withdraw of a revision leave it. Breaks: move no
+/// watch. Move it on a refused withdraw, or on a withdraw of a revision.
+#[test]
+fn the_watch_moves_once_for_each_withdraw_of_the_walk() {
+    let slot = LocalRoot::new();
+    let mut withdraws = slot.withdraws();
+    let judged = index(10, 1);
+    slot.install(Arc::clone(&judged), far(), generation(1), Origin::Load)
+        .unwrap();
+    let detail = "com. DS failed validation: signature";
+    assert_ne!(
+        slot.withdraw_judged(&index(10, 1), Withdrawn::new(at(NOW), detail)),
+        Met::InForce
+    );
+    assert!(!withdraws.has_changed().unwrap(), "a refused withdraw");
+    assert_eq!(
+        slot.withdraw_judged(&judged, Withdrawn::new(at(NOW), detail)),
+        Met::InForce
+    );
+    assert!(withdraws.has_changed().unwrap());
+    assert_eq!(*withdraws.borrow_and_update(), 1);
+    slot.withdraw_for(generation(2), Revised::Off);
+    let newer = index(11, 2);
+    slot.install(Arc::clone(&newer), far(), generation(3), Origin::Load)
+        .unwrap();
+    slot.withdraw_for(generation(4), Revised::Deleted);
+    assert!(!withdraws.has_changed().unwrap(), "revisions and installs");
+    assert_ne!(
+        slot.withdraw_judged(&newer, Withdrawn::new(at(NOW), detail)),
+        Met::InForce
+    );
+    assert!(!withdraws.has_changed().unwrap(), "nothing in force");
+}
+
+/// What `withdraw_judged` meets: the copy in force, which it withdraws, and then the same index
+/// as met already. An index that an install took out of force is met as left the first time, and
+/// as met already after. Breaks: meet a left copy as left each time. Meet a withdrawn copy as left.
+#[test]
+fn withdraw_judged_says_what_it_met() {
+    let slot = LocalRoot::new();
+    let reason = || Withdrawn::new(at(NOW), "com. DS failed validation: signature");
+    let first = index(10, 1);
+    slot.install(Arc::clone(&first), far(), generation(1), Origin::Load)
+        .unwrap();
+    let second = index(11, 2);
+    slot.install(Arc::clone(&second), far(), generation(2), Origin::Load)
+        .unwrap();
+    assert_eq!(slot.withdraw_judged(&first, reason()), Met::Left);
+    assert_eq!(slot.withdraw_judged(&first, reason()), Met::Judged);
+    assert_eq!(slot.withdraw_judged(&second, reason()), Met::InForce);
+    assert_eq!(slot.withdraw_judged(&second, reason()), Met::Judged);
+    assert_eq!(in_force(&slot), Err(Unused::Withdrawn));
 }
 
 /// The copy that the walk withdrew is refused from the book, also after a revision takes the zone
@@ -213,7 +280,10 @@ fn the_withdrawn_copy_is_refused_from_the_book_and_taken_after_a_load() {
     let judged = index(10, 1);
     slot.install(Arc::clone(&judged), far(), generation(1), Origin::Load)
         .unwrap();
-    assert!(slot.withdraw_judged(&judged, Withdrawn::new(at(NOW), "bogus")));
+    assert_eq!(
+        slot.withdraw_judged(&judged, Withdrawn::new(at(NOW), "bogus")),
+        Met::InForce
+    );
     assert_eq!(
         slot.install(index(10, 1), far(), generation(2), Origin::Book),
         Err(Stale::Withdrawn {
@@ -246,7 +316,10 @@ fn the_book_takes_a_copy_that_is_not_the_withdrawn_pair() {
         let judged = index(10, 1);
         slot.install(Arc::clone(&judged), far(), generation(1), Origin::Load)
             .unwrap();
-        assert!(slot.withdraw_judged(&judged, Withdrawn::new(at(NOW), "bogus")));
+        assert_eq!(
+            slot.withdraw_judged(&judged, Withdrawn::new(at(NOW), "bogus")),
+            Met::InForce
+        );
         slot.install(index(serial, digest), far(), generation(2), Origin::Book)
             .unwrap();
         assert_eq!(in_force(&slot), Ok((serial, generation(2))), "{serial}");
@@ -430,7 +503,10 @@ fn the_report_follows_each_state() {
     );
 
     let withdrawn = Withdrawn::new(at(NOW - 5), "com. DS: the RRSIG does not verify");
-    assert!(slot.withdraw_judged(&judged, withdrawn.clone()));
+    assert_eq!(
+        slot.withdraw_judged(&judged, withdrawn.clone()),
+        Met::InForce
+    );
     assert_eq!(
         report(&slot),
         LocalRootReport {
@@ -478,7 +554,10 @@ fn a_deleted_zone_forgets_the_withdrawn_copy() {
     let slot = LocalRoot::new();
     slot.install(Arc::clone(&judged), far(), generation(1), Origin::Load)
         .unwrap();
-    assert!(slot.withdraw_judged(&judged, Withdrawn::new(at(NOW), "bogus")));
+    assert_eq!(
+        slot.withdraw_judged(&judged, Withdrawn::new(at(NOW), "bogus")),
+        Met::InForce
+    );
     slot.withdraw_for(generation(2), Revised::Deleted);
     assert_eq!(slot.report(at(NOW), None), unloaded);
 
@@ -486,7 +565,10 @@ fn a_deleted_zone_forgets_the_withdrawn_copy() {
     let slot = LocalRoot::new();
     slot.install(Arc::clone(&judged), far(), generation(1), Origin::Load)
         .unwrap();
-    assert!(slot.withdraw_judged(&judged, Withdrawn::new(at(NOW), "bogus")));
+    assert_eq!(
+        slot.withdraw_judged(&judged, Withdrawn::new(at(NOW), "bogus")),
+        Met::InForce
+    );
     slot.withdraw_for(generation(2), Revised::Off);
     let report = slot.report(at(NOW), None);
     assert_eq!(report.unused, Some(Unused::Off));
@@ -669,8 +751,9 @@ fn check_sequence(copies: &[Arc<RootIndex>; 2], sequence: &[Step]) {
                 }
             }
             Step::Judge(copy) => {
-                let withdrew =
-                    slot.withdraw_judged(&copies[copy], Withdrawn::new(at(NOW), "bogus"));
+                let withdrew = slot
+                    .withdraw_judged(&copies[copy], Withdrawn::new(at(NOW), "bogus"))
+                    == Met::InForce;
                 let in_force = current.is_some_and(|(held, _)| held == copy);
                 assert_eq!(withdrew, in_force, "{sequence:?}");
                 if withdrew {

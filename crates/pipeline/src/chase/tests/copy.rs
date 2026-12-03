@@ -183,11 +183,13 @@ fn answering(query: &Message<'_>, answers: Vec<Record<'static>>) -> Message<'sta
 async fn com_server(com: &Signed, hold: bool) -> Fake {
     let keys = com.key_set();
     let www = com.sign(vec![record("www.com", RData::A(ip(9)))]);
+    let ftp = com.sign(vec![record("ftp.com", RData::A(ip(10)))]);
     let answer = move |query: &Message<'_>| {
         let question = query.questions.first()?;
         Some(match (question.name.to_string().as_str(), question.qtype) {
             ("com.", RecordType::DNSKEY) => answering(query, keys.clone()),
             ("www.com.", RecordType::A) => answering(query, www.clone()),
+            ("ftp.com.", RecordType::A) => answering(query, ftp.clone()),
             _ => answering(query, Vec::new()),
         })
     };
@@ -224,12 +226,26 @@ struct Scratch {
     com: Fake,
     validator: Arc<resolver::Validator>,
     service: DnsService,
+    /// The slot that holds the copy.
+    slot: Arc<LocalRoot>,
+    /// The one root server, at `ip(1)`, which serves the true zone where the copy is withdrawn.
+    root: Fake,
 }
 
 impl Scratch {
     async fn new(hold: bool) -> Self {
+        Self::copied(hold, |records| records).await
+    }
+
+    /// The same, with the copy of `copy` of the records of the scratch root.
+    async fn copied(
+        hold: bool,
+        copy: impl FnOnce(Vec<Record<'static>>) -> Vec<Record<'static>>,
+    ) -> Self {
         let (root, com) = (Signed::around_now("."), Signed::around_now("com"));
-        let records = root_records(&root, &com);
+        let truth = root_records(&root, &com);
+        let root_server = root_server(Arc::new(RootIndex::build(&truth).unwrap())).await;
+        let records = copy(truth);
         let index = RootIndex::build(&records).unwrap();
         let slot = LocalRoot::new();
         slot.install(Arc::new(index), Arc::new(Never), GENERATION, Origin::Load)
@@ -240,7 +256,9 @@ impl Scratch {
             resolver::Limits::default(),
         )
         .with_minimiser(resolver::Minimiser::new(resolver::Mode::Off))
-        .with_local_root(slot);
+        .with_hints(vec![std::net::IpAddr::V4(ip(1))])
+        .with_route(std::net::IpAddr::V4(ip(1)), root_server.socket)
+        .with_local_root(Arc::clone(&slot));
         let server = com_server(&com, hold).await;
         let validator = validating(&root);
         let open = ["0.0.0.0/0", "::/0"].map(|text| dns_proto::IpNet::parse(text).unwrap());
@@ -264,6 +282,8 @@ impl Scratch {
             com: server,
             validator,
             service,
+            slot,
+            root: root_server,
         }
     }
 
@@ -281,11 +301,16 @@ impl Scratch {
 
 /// The query of `www.com A`.
 fn www_com() -> Vec<u8> {
+    query_of("www.com")
+}
+
+/// The query of `qname A`.
+fn query_of(qname: &str) -> Vec<u8> {
     let mut query = Message::query(
         0x1234,
         dns_proto::Opcode::QUERY,
         Question {
-            name: name("www.com"),
+            name: name(qname),
             qtype: RecordType::A,
             qclass: Class::IN,
         },
@@ -391,4 +416,160 @@ async fn a_walk_that_waits_on_a_flight_of_a_chase_of_the_pipeline_hears_the_tag(
     scratch.com.release.notify_one();
     let answer = pipeline.await.unwrap();
     assert_eq!(answer.validation(), Validation::Secure);
+}
+
+/// A chase of a forwarded answer whose chain question `com DS` reads a copy with a broken signature
+/// over the DS set of `com` withdraws that copy through the walk of the root, which read it. The
+/// answer stays Bogus, because the chase of a forward asks nothing again. The withdraw flushes the
+/// chain store of the forward too, so the next name under `com` rebuilds its chain from the root
+/// server, and is Secure. Breaks: withdraw nothing from the chase of the pipeline. Flush the chain
+/// store of the walk of the root alone.
+#[tokio::test]
+async fn a_chase_of_a_forwarded_answer_withdraws_a_copy_whose_ds_set_fails() {
+    let broken = |records: Vec<Record<'static>>| {
+        let broken = records.into_iter().map(|record| match &record.rdata {
+            RData::Rrsig(rrsig) if rrsig.type_covered() == RecordType::DS => {
+                let mut signature = rrsig.signature().to_vec();
+                signature[0] ^= 0xff;
+                let rdata = RData::Rrsig(dns_proto::Rrsig::new(
+                    rrsig.type_covered(),
+                    rrsig.algorithm(),
+                    rrsig.labels(),
+                    rrsig.original_ttl(),
+                    rrsig.signature_expiration(),
+                    rrsig.signature_inception(),
+                    rrsig.key_tag(),
+                    rrsig.signer_name().clone().into_owned(),
+                    signature,
+                ));
+                Record { rdata, ..record }
+            }
+            _ => record,
+        });
+        broken.collect()
+    };
+    let scratch = Scratch::copied(false, broken).await;
+    let mut withdraws = scratch.slot.withdraws();
+    let answer = crate::tests::answer_inside(&scratch.service, &www_com()).await;
+    assert!(matches!(answer.validation(), Validation::Bogus(_)));
+    let report = scratch.slot.report(std::time::SystemTime::now(), None);
+    let withdrawn = report.withdrawn.expect("the chase withdrew the copy");
+    assert_eq!(withdrawn.detail(), "com. DS failed validation: signature");
+    assert_eq!(*withdraws.borrow_and_update(), 1);
+    assert_eq!(scratch.root.heard("com.", RecordType::DS), 0);
+
+    let next = crate::tests::answer_inside(&scratch.service, &query_of("ftp.com")).await;
+    assert_eq!(next.validation(), Validation::Secure);
+    assert_eq!(scratch.root.heard("com.", RecordType::DS), 1);
+}
+
+/// The records of the scratch root with the signature over the NSEC of `com` taken out, so the
+/// denial of `edu` fails from the copy.
+fn unsigned_nsec(records: Vec<Record<'static>>) -> Vec<Record<'static>> {
+    let of_com = |record: &Record<'_>| {
+        record.name == name("com")
+            && matches!(&record.rdata, RData::Rrsig(rrsig) if rrsig.type_covered() == RecordType::NSEC)
+    };
+    records
+        .into_iter()
+        .filter(|record| !of_com(record))
+        .collect()
+}
+
+/// A Bogus link of `com` for 60 seconds in `store`, as a chase of the forward that met the copy in
+/// a race would leave it.
+fn bogus_com(store: &resolver::Chain) {
+    let link = resolver::Link::Bogus(tadoru_core::Fault::Signature);
+    let (lives, now) = (Duration::from_secs(60), std::time::Instant::now());
+    let grounds = resolver::chain::Grounds::NONE;
+    assert!(store.insert(
+        name("com"),
+        link,
+        lives,
+        resolver::Above::Anchor,
+        grounds,
+        now
+    ));
+}
+
+/// The client walk of `edu` withdraws the copy of `scratch`, whose NSEC of `com` is unsigned, and
+/// the Bogus link of `com` in the chain store of the forward goes with it, so the next forwarded
+/// name under `com` is Secure from the root server. The link of `.` that the question asked again
+/// proved stays.
+async fn a_client_walk_flushes_the_store_of_the_forward(scratch: &Scratch) {
+    let policy = scratch.service.inner.policy.load_full();
+    let store = policy.chain_store(&name("com"), &scratch.validator.chain);
+    bogus_com(store);
+
+    let denied = crate::tests::answer_inside(&scratch.service, &query_of("edu")).await;
+    assert_eq!(denied.validation(), Validation::Secure);
+    let report = scratch.slot.report(std::time::SystemTime::now(), None);
+    assert!(report.withdrawn.is_some(), "the walk withdrew the copy");
+    assert!(store.get(&name("com"), std::time::Instant::now()).is_none());
+    // The flush came at the withdraw, so the link of `.` that the question asked again proved
+    // from the root server stays.
+    let ordinary = policy.chain_store(&Name::root(), &scratch.validator.chain);
+    let root = ordinary.get(&Name::root(), std::time::Instant::now());
+    assert_eq!(root.expect("the link of the root").copy(), None);
+
+    let next = crate::tests::answer_inside(&scratch.service, &query_of("ftp.com")).await;
+    assert_eq!(next.validation(), Validation::Secure);
+    assert_eq!(scratch.root.heard("com.", RecordType::DS), 1);
+}
+
+/// A client walk that withdraws the copy flushes the chain stores of every route too. The copy
+/// leaves the NSEC of `com` unsigned, so its denial of `edu` fails, and the walk withdraws it and
+/// asks the root server. The chain store of the forward to `com` held a Bogus link of `com`, as a
+/// chase of the forward that met the copy in a race would leave it. After the walk, the next name
+/// under `com` rebuilds its chain from the root server, and is Secure. The link of `.` that the
+/// question asked again proved stays, because the flush came at the withdraw. Breaks: flush no
+/// chain store of another route where a client walk withdrew the copy. Flush every store after the
+/// walk.
+#[tokio::test]
+async fn a_client_walk_that_withdraws_the_copy_flushes_the_store_of_a_forward() {
+    let scratch = Scratch::copied(false, unsigned_nsec).await;
+    a_client_walk_flushes_the_store_of_the_forward(&scratch).await;
+}
+
+/// The same after a reload of the service with a walk that holds the slot: the reload gives the
+/// walk a flush of its own, bound to the policy that it puts in force. Break: bind no policy to
+/// the flush of a reload.
+#[tokio::test]
+async fn a_reloaded_walk_flushes_the_store_of_a_forward() {
+    let scratch = Scratch::copied(false, unsigned_nsec).await;
+    let settings = scratch.service.settings();
+    assert!(matches!(settings.walk, Some(WalkBase::Root(_))));
+    scratch
+        .service
+        .reload(tadoru_core::Revision::new(2), settings);
+    assert_eq!(scratch.service.inner.policy.load().revision.value(), 2);
+    a_client_walk_flushes_the_store_of_the_forward(&scratch).await;
+}
+
+/// The flush of a withdraw takes the chain store of the walk with the stores of the other routes,
+/// under one mark, also where the store of the walk is none of the policy, and also where no
+/// policy is bound yet. Break: leave the store of the walk out of the flush.
+#[tokio::test]
+async fn the_flush_of_a_withdraw_takes_the_store_of_the_walk() {
+    use resolver::WithdrawFlush;
+    let own = resolver::Chain::default();
+    let unbound = ChainFlush::default();
+    bogus_com(&own);
+    unbound.flush_beside(&own);
+    assert!(own.get(&name("com"), std::time::Instant::now()).is_none());
+
+    let scratch = Scratch::new(false).await;
+    let bound = ChainFlush::default();
+    bound.bind(&scratch.service.inner.policy);
+    let policy = scratch.service.inner.policy.load_full();
+    let forward = policy.chain_store(&name("com"), &scratch.validator.chain);
+    bogus_com(&own);
+    bogus_com(forward);
+    bound.flush_beside(&own);
+    assert!(own.get(&name("com"), std::time::Instant::now()).is_none());
+    assert!(
+        forward
+            .get(&name("com"), std::time::Instant::now())
+            .is_none()
+    );
 }

@@ -6,12 +6,13 @@
 //! lookups then spends from one budget and cannot multiply the work.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Instant;
 
 use dns_proto::{Class, Name, Question, Record, RecordType};
 
 use crate::allowance::{Allowance, Budget, Used};
-use crate::local_root::CopyGeneration;
+use crate::local_root::Installed;
 use crate::offer::Offer;
 use crate::path::{Path, Purpose};
 
@@ -120,10 +121,10 @@ pub struct Walk {
     /// A time to live counts from the time a reply arrived (RFC 1035 section 3.2.1). The answer
     /// joins records from several replies, so the earliest one holds for all of them.
     arrived: Option<Instant>,
-    /// The generation of the local copy of the root whose reply holds records of the answer, or
-    /// `None` where no reply of a copy does. The earliest, where replies of two copies do, so the
-    /// tag never names the newer copy for records that the older one gave.
-    copy: Option<CopyGeneration>,
+    /// The local copy of the root whose reply holds records of the answer, or `None` where no
+    /// reply of a copy does. The one of the earliest generation, where replies of two copies do,
+    /// so the tag never names the newer copy for records that the older one gave.
+    copy: Option<Arc<Installed>>,
     /// The count of flushes this resolution started under, where the walk is given the count.
     /// A write the walk makes after the count moved is
     /// dropped.
@@ -239,19 +240,37 @@ impl Walk {
         self.arrived = held;
     }
 
-    /// Record the generation of the local copy of the root that gave a reply whose records go into
-    /// the answer, where a copy gave it. The chain reply of a chain question carries it.
-    pub(crate) fn note_copy(&mut self, copy: Option<CopyGeneration>) {
-        if let Some(copy) = copy {
-            self.copy = Some(self.copy.map_or(copy, |held| held.min(copy)));
+    /// Record the local copy of the root that gave a reply whose records go into the answer, where
+    /// a copy gave it. The chain reply of a chain question carries it.
+    pub(crate) fn note_copy(&mut self, copy: Option<&Arc<Installed>>) {
+        let Some(copy) = copy else {
+            return;
+        };
+        if self
+            .copy
+            .as_ref()
+            .is_none_or(|held| copy.generation() < held.generation())
+        {
+            self.copy = Some(Arc::clone(copy));
         }
     }
 
     /// Put `held` in place of the copy that gave records of the answer, and answer that one. A
     /// nested walk asks for the address of a server or for a set the chase needs, and its records
     /// do not go into the answer, so it starts with none and puts back the one before it.
-    pub(crate) fn replace_copy(&mut self, held: Option<CopyGeneration>) -> Option<CopyGeneration> {
+    pub(crate) fn replace_copy(&mut self, held: Option<Arc<Installed>>) -> Option<Arc<Installed>> {
         std::mem::replace(&mut self.copy, held)
+    }
+
+    /// Start the same question again from the start, after the walk withdrew the local copy of
+    /// the root. The answer of the first walk is dropped, with when it arrived and the copy that
+    /// gave it. Each address may receive each question once more, because the first replies were
+    /// judged by what the copy proved. The bounds, and what the walk spent of them, stay.
+    pub(crate) fn start_again(&mut self) {
+        self.arrived = None;
+        self.copy = None;
+        self.sent.clear();
+        self.allowances.clear();
     }
 
     pub fn spent(&self) -> Spent {
@@ -596,19 +615,32 @@ mod tests {
     /// generation noted. Let a reply of a server clear it.
     #[test]
     fn the_copy_of_the_answer_is_the_earliest_noted() {
-        use crate::local_root::CopyGeneration;
+        use crate::local_root::{CopyGeneration, test_copy};
+        let generation = |copy: Option<Arc<Installed>>| copy.map(|copy| copy.generation());
+        let (four, three, five, nine) = (
+            test_copy(CopyGeneration::new(4)),
+            test_copy(CopyGeneration::new(3)),
+            test_copy(CopyGeneration::new(5)),
+            test_copy(CopyGeneration::new(9)),
+        );
         let mut walk = Walk::new(Limits::default());
         walk.note_copy(None);
-        assert_eq!(walk.replace_copy(None), None);
-        walk.note_copy(Some(CopyGeneration::new(4)));
-        walk.note_copy(Some(CopyGeneration::new(3)));
+        assert!(walk.replace_copy(None).is_none());
+        walk.note_copy(Some(&four));
+        walk.note_copy(Some(&three));
         walk.note_copy(None);
-        walk.note_copy(Some(CopyGeneration::new(5)));
+        walk.note_copy(Some(&five));
         let held = walk.replace_copy(None);
-        assert_eq!(held, Some(CopyGeneration::new(3)));
-        walk.note_copy(Some(CopyGeneration::new(9)));
-        assert_eq!(walk.replace_copy(held), Some(CopyGeneration::new(9)));
-        assert_eq!(walk.replace_copy(None), held);
+        assert!(held.as_ref().is_some_and(|held| Arc::ptr_eq(held, &three)));
+        walk.note_copy(Some(&nine));
+        assert_eq!(
+            generation(walk.replace_copy(held)),
+            Some(CopyGeneration::new(9))
+        );
+        assert_eq!(
+            generation(walk.replace_copy(None)),
+            Some(CopyGeneration::new(3))
+        );
     }
 
     #[test]
