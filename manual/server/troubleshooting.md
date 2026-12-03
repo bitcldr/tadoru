@@ -64,6 +64,7 @@ lists the common cases first.
 - [A state root an older build wrote](#a-state-root-an-older-build-wrote)
 - [A certificate file the server will not take](#a-certificate-file-the-server-will-not-take)
 - [A log setting the server will not take](#a-log-setting-the-server-will-not-take)
+- [A command as root that refuses `bootstrap.toml`](#a-command-as-root-that-refuses-bootstraptoml)
 
 **A backup or a restore fails**
 
@@ -3540,6 +3541,57 @@ replayed zone stopped. An example is a `[[forward]]` inside a zone that has no j
 delegation there. No change of this build commits such a set. A generation that a build with
 fewer checks wrote can hold one. The message names the setting. Edit the file in the config root,
 then start again. The start takes the edit as a new revision before it serves.
+
+## A command as root that refuses `bootstrap.toml`
+
+A command that runs as root, such as `sudo tadoru health` or `sudo tadoru secret set`, reads
+`bootstrap.toml` only where it is a regular file of root with one name that its group and others
+cannot write. The server reads it the same way where you start it as root by hand. The file names
+the state root and the runtime root, so whoever can change it chooses where a command of root reads
+and writes. The account of the service owns the config root around the file, so the account could
+put a file of its own there.
+
+The refusal names the path, what is there, its owner, its mode and its number of names, quoted
+here as the binary prints it, on one line:
+
+```
+tadoru secret: /etc/tadoru/bootstrap.toml: a command that runs as root reads this file only where it is a regular file of root with one name that its group and others cannot write, because the file names the roots that the command reads and writes. It is a regular file, of uid 998 with mode 0644 and one name. Put a new file of root in its place, which passes: write the text that you checked to a new file in a directory of root on the same file system, give the new file to root with mode 0644, move it onto this path with mv -fT on Linux or mv -fh on macOS, then run the command again, which checks the file
+```
+
+Do not change the owner or the mode of the file where it is. A process that holds the file open
+for writing can still write it after `chown`, and `chown` or `chmod` by the path follows a link
+that the owner of the directory can put there in the meantime. Put a new file in its place:
+
+1. Read what the file says. A file that you did not write can name roots that you did not choose.
+   Keep only the text that you checked.
+2. Write that text to a new file in a directory of root on the same file system as the config
+   root, such as `/etc` for `/etc/tadoru`. Give the new file to root with mode 0644.
+3. Move the new file onto `bootstrap.toml` with `sudo mv -fT` on Linux, or `sudo mv -fh` on
+   macOS. A plain `mv -f` follows a link to a directory and drops the new file inside it, and the
+   account of the service can put such a link at the name. `-T` and `-h` make the move replace a
+   link at the name, as one rename.
+4. Run the command again. It checks the file that the move left at the name.
+
+```bash
+sudo sh -c 'umask 022 && cat > /etc/tadoru-bootstrap.toml.new' <<'EOF'
+state_dir = "/var/lib/tadoru"
+EOF
+sudo chown root /etc/tadoru-bootstrap.toml.new
+sudo chmod 0644 /etc/tadoru-bootstrap.toml.new
+sudo mv -fT /etc/tadoru-bootstrap.toml.new /etc/tadoru/bootstrap.toml
+```
+
+The `state_dir` line is an example: write the text that you checked. A link in the place of the
+file is refused even where it points to a file of root, and so is a file with a second name, a
+directory or a named pipe. The move does not replace a real directory at the name: `mv -fT` refuses
+it, and `mv -fh` on macOS puts the new file inside it. Move the directory aside, move the new file
+again, and run the command again.
+Where there is no `bootstrap.toml`, nothing is refused, and the command uses the flags and the
+built-in defaults.
+
+`tadoru health` keeps answering, as it does for a file that does not read. It writes the refusal
+and a second line, and asks a socket under the flags and the built-in defaults instead. A command
+that runs as any other user reads the file as before, whoever owns it.
 
 ## A rollback that is refused
 
