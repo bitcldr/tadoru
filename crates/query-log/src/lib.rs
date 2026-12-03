@@ -100,6 +100,7 @@ mod damage;
 mod damage_tests;
 #[cfg(test)]
 mod defer_tests;
+pub mod durable;
 mod filter;
 mod fold;
 #[cfg(all(test, target_os = "linux"))]
