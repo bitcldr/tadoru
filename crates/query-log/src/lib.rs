@@ -191,6 +191,7 @@ mod root_identity_tests;
 mod scrub;
 #[cfg(test)]
 pub(crate) mod scrub_tests;
+pub mod segment;
 mod share;
 #[cfg(test)]
 mod stall_tests;

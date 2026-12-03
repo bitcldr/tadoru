@@ -56,7 +56,8 @@ pub use lists::{DailyLists, Entry, HourlyLists, List, TopLists};
 pub use rows::{Client, MAX_ID, Row};
 pub use small::{Gap, GapCause, Head, Mark, Run};
 pub use trailer::{
-    FOOTER_BYTES, Footer, IndexEntry, MIN_FRAME, NAME_BLOOM_BYTES, Trailer, TrailerPart,
+    FOOTER_BYTES, Footer, IndexEntry, MAX_ENTRIES, MAX_NAME_BYTES, MAX_NAMES, MAX_PARTS, MIN_FRAME,
+    NAME_BLOOM_BYTES, Trailer, TrailerPart,
 };
 
 /// The version of the form that this build writes, and the latest that it reads.

@@ -51,7 +51,8 @@ pub struct IndexEntry {
     /// The rows that carry a name, and those that carry a client.
     pub with_name: u32,
     pub with_client: u32,
-    /// The bloom of the ids of the names of its rows in the dictionary of the segment.
+    /// The bloom of the names of its rows, four bits of 8,192 each from a hash of the bytes of the
+    /// name (`segment::name_bloom_add`).
     pub name_bloom: [u8; NAME_BLOOM_BYTES],
     /// The client bloom of its header, so a read of a client passes over a frame that holds
     /// none of its rows with no read of the frame.
