@@ -23,10 +23,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension, params};
+use sqlite_base::part::Part;
 use tadoru_core::{Role, UnixSeconds};
 
 use crate::error::StoreError;
 use crate::open::{Durability, Freed, Migration, open_as};
+use crate::part_lock::{PartLock, Taken};
 
 /// The file name inside the state root.
 pub const FILE: &str = "auth.sqlite";
@@ -498,7 +500,7 @@ impl AccountChange {
 /// its own `auth.sqlite`.
 #[derive(Debug)]
 pub struct AuthStore {
-    connection: Mutex<Connection>,
+    connection: PartLock,
     path: PathBuf,
     /// Why the write-ahead log holds frames that the last cut of this store could not take, or
     /// `None` after a cut. The gauge [`names::LOG_CUT_PENDING`] follows it.
@@ -604,7 +606,7 @@ impl AuthStore {
             }
         }
         Ok(Self {
-            connection: Mutex::new(connection),
+            connection: PartLock::new(Part::Auth, connection),
             path,
             pending: Mutex::new(None),
         })
@@ -1648,13 +1650,10 @@ impl AuthStore {
         Ok(pruned)
     }
 
-    /// The lock, taking it back from a panic rather than refusing every call
-    /// afterwards. What is inside is a connection, and a panic in the middle of a
-    /// statement leaves it usable: the statement is rolled back by SQLite.
-    fn locked(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.connection
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// The lock. A panic in the middle of a statement leaves the connection usable: SQLite rolls
+    /// the statement back, and the take puts the connection back as it unwinds.
+    fn locked(&self) -> Taken<'_> {
+        self.connection.take()
     }
 }
 
@@ -1987,7 +1986,7 @@ pub mod testing {
 
     /// The lock of a store, held by a test as a long write or a cut of the log holds it.
     #[derive(Debug)]
-    pub struct Held<'a>(#[allow(dead_code)] std::sync::MutexGuard<'a, super::Connection>);
+    pub struct Held<'a>(#[allow(dead_code)] crate::part_lock::Taken<'a>);
 
     /// Take the lock of `store` and hold it until the answer is dropped, so every call of the store
     /// waits, as it does behind a write that waits for the disk.
@@ -1997,7 +1996,7 @@ pub mod testing {
 
     /// Whether a call of `store` holds its lock now, such as a write that waits for another writer.
     pub fn busy(store: &super::AuthStore) -> bool {
-        store.connection.try_lock().is_err()
+        store.connection.try_take().is_none()
     }
 
     /// A connection of its own that holds the write lock of a file, as a `tadoru accounts` command

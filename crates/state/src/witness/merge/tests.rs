@@ -1235,3 +1235,71 @@ fn a_second_merge_changes_nothing() {
 
 mod expire;
 mod spent;
+
+/// Damage the audit row of `id` in `ledger`, so a read of it fails.
+fn damage_audit(ledger: &ControlStore, id: u128) {
+    let connection = ledger.lock_for_tests();
+    connection
+        .execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    let changed = connection
+        .execute(
+            "UPDATE witness_commands SET kind = 'damaged' WHERE command = ?1",
+            params![id.to_be_bytes().as_slice()],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    connection
+        .execute_batch("PRAGMA ignore_check_constraints = OFF")
+        .unwrap();
+}
+
+/// The audit rows are read before the transaction, and a read that fails counts only where the
+/// merge settles its entry. An open entry of the copy that this witness already holds settled
+/// merges whatever its audit row holds, as it did when the merge read the row inside its
+/// transaction. The control: the same damage on an entry that the merge settles fails the merge,
+/// and it changes nothing.
+#[test]
+fn a_damaged_audit_row_of_an_entry_that_the_merge_leaves_fails_nothing() {
+    let (dir, local) = store();
+    let (copy_dir, copy) = copy_of(&local);
+    let (_ledger_dir, ledger) = ledger();
+    let file = copy.file().unwrap();
+    entry(&dir, 0x44, plain(4), NOW - 20, ("applied", Some(NOW - 10)));
+    entry(&copy_dir, 0x44, plain(4), NOW - 20, ("open", None));
+    let audit = received(&ledger, 0x44, &file);
+    ledger
+        .settle_witness_command(
+            audit.command,
+            AuditState::Applied,
+            UnixSeconds::new(NOW - 5),
+        )
+        .unwrap();
+    damage_audit(&ledger, 0x44);
+    assert!(ledger.witness_command(0x44_u128.to_be_bytes()).is_err());
+
+    let merged = local.merge(&copy, &ledger, UnixSeconds::new(NOW)).unwrap();
+    assert_eq!(merged.settled, []);
+    assert_eq!(
+        settles(&local),
+        [(0x44, AppliedState::Applied, Some(NOW - 10))]
+    );
+
+    entry(&copy_dir, 0x55, proven_by(&file), NOW - 20, ("open", None));
+    let audit = received(&ledger, 0x55, &file);
+    ledger
+        .settle_witness_command(
+            audit.command,
+            AuditState::Applied,
+            UnixSeconds::new(NOW - 5),
+        )
+        .unwrap();
+    damage_audit(&ledger, 0x55);
+    local
+        .merge(&copy, &ledger, UnixSeconds::new(NOW))
+        .expect_err("the entry that the merge settles has a row that does not read");
+    assert_eq!(
+        settles(&local),
+        [(0x44, AppliedState::Applied, Some(NOW - 10))]
+    );
+}

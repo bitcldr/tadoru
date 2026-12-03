@@ -20,14 +20,15 @@
 //! One writer. `synchronous=FULL`, because a lost write here is a serial that can go back.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
+use sqlite_base::part::Part;
 
 use crate::error::StoreError;
 use crate::open::{Durability, Freed, Migration, open_versioned};
+use crate::part_lock::{PartLock, Taken};
 
 mod applied;
 mod audit;
@@ -451,8 +452,9 @@ enum Batch<'a> {
 /// The serial witness: one row per apex, and the store row.
 #[derive(Debug)]
 pub struct SerialWitness {
-    /// A `Mutex` rather than a pool, as for the other stores: one writer, short operations.
-    connection: Mutex<Connection>,
+    /// One connection behind its mutex rather than a pool, as for the other stores: one writer,
+    /// short operations.
+    connection: PartLock,
     path: PathBuf,
     /// The seam of a failed write: the next [`SerialWitness::record`] fails before its commit. A
     /// test of this crate and of `config` reaches the refusal of a failed write through it on every
@@ -497,7 +499,7 @@ impl SerialWitness {
     /// The store over `connection`, the database at `path`.
     fn of_connection(connection: Connection, path: PathBuf) -> Self {
         Self {
-            connection: Mutex::new(connection),
+            connection: PartLock::new(Part::Serials, connection),
             path,
             #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
             fail_next: std::sync::atomic::AtomicBool::new(false),
@@ -873,10 +875,14 @@ impl SerialWitness {
     /// The connection, for a test that has to write an entry of `applied` that this API cannot:
     /// a table filled to its limit, or an entry whose fingerprint another intent gave. It builds
     /// as [`SerialWitness::fail_next_write`] does.
+    ///
+    /// A test can hold it beside the connection of another store of the same part, such as a
+    /// second connection of the file that watches the writer lock, so it takes the mutex by the
+    /// way in of a copy. A second take of the same store still panics.
     #[doc(hidden)]
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    pub fn lock_for_tests(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.lock()
+    pub fn lock_for_tests(&self) -> impl std::ops::DerefMut<Target = Connection> + '_ {
+        self.connection.take_beside_a_copy()
     }
 
     /// The twin of [`SerialWitness::lock_for_tests`], as for the hook above.
@@ -884,11 +890,8 @@ impl SerialWitness {
     #[allow(dead_code)]
     fn lock_for_tests(&self) {}
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
-        // A poisoned lock means a thread panicked holding it, which leaves the database whole.
-        self.connection
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock(&self) -> Taken<'_> {
+        self.connection.take()
     }
 }
 

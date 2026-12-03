@@ -28,6 +28,7 @@ pub mod owner;
 mod page_tests;
 /// The copy of a part of the state file, for the backup, the restore and the salvage.
 pub mod part_copy;
+mod part_lock;
 #[cfg(test)]
 mod part_steps_tests;
 pub mod prune_lock;

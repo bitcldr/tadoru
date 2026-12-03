@@ -15,13 +15,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use rusqlite::{Connection, OpenFlags, params};
+use sqlite_base::part::Part;
 use tadoru_core::{Revision, UnixSeconds};
 
 use crate::error::StoreError;
 use crate::open::{Durability, Freed, Migration, flags, open_as, resolved};
+use crate::part_lock::{PartLock, Taken};
 
 /// The name of the store under the state root.
 pub const FILE: &str = "record_times.sqlite";
@@ -206,7 +207,7 @@ pub struct TimesStart {
 /// `record_times.sqlite`. Only the command applier writes it.
 #[derive(Debug)]
 pub struct RecordTimes {
-    connection: Mutex<Connection>,
+    connection: PartLock,
 }
 
 /// A step of the move aside and the remake, where a test stops a start as a crash does.
@@ -298,15 +299,12 @@ impl RecordTimes {
 
     fn wrap(connection: Connection) -> Self {
         Self {
-            connection: Mutex::new(connection),
+            connection: PartLock::new(Part::RecordTimes, connection),
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
-        // A poisoned lock means a thread panicked holding it, which leaves the database whole.
-        self.connection
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock(&self) -> Taken<'_> {
+        self.connection.take()
     }
 
     /// Write the rows of one change of `zone` and its new point, in one transaction.
@@ -319,7 +317,14 @@ impl RecordTimes {
         let point = stored_point(zone, point)?;
         let failed = |error: rusqlite::Error| StoreError::failed("writing the times", &error);
         let mut connection = self.lock();
-        let transaction = connection.transaction().map_err(failed)?;
+        // Immediate, so the write lock comes at the begin, through the wait for it. A deferred
+        // write that reads first can fail with no wait where another writer of the file commits
+        // between its read and its write.
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(failed)?;
+        #[cfg(test)]
+        tests::began(&transaction);
         transaction
             .execute(
                 // An upsert and not a replace: a replace deletes the point first, and the

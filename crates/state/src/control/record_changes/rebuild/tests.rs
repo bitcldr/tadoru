@@ -433,12 +433,12 @@ fn every_shape_of_today_comes_across() {
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
         .unwrap();
     assert_eq!(check, "ok");
+    // The ledger of a new state root, read while this thread holds no mutex of another ledger.
+    let upgraded = triggers_and_indexes(&connection);
+    drop(connection);
     let fresh = tempfile::tempdir().unwrap();
     let fresh = ControlStore::open(fresh.path()).unwrap();
-    assert_eq!(
-        triggers_and_indexes(&connection),
-        triggers_and_indexes(&fresh.lock_for_tests())
-    );
+    assert_eq!(upgraded, triggers_and_indexes(&fresh.lock_for_tests()));
 }
 
 /// After the rebuild, every trigger and index of migrations 10 and 11 stands with the text it had,
@@ -514,9 +514,12 @@ fn the_schema_after_the_rebuild_is_the_schema_before_it() {
         .collect();
     assert_eq!(order, remade);
 
+    // The ledger of a new state root, read while this thread holds no mutex of another ledger.
+    let upgraded = schema(&connection);
+    drop(connection);
     let fresh = tempfile::tempdir().unwrap();
     let fresh = ControlStore::open(fresh.path()).unwrap();
-    assert_eq!(schema(&connection), schema(&fresh.lock_for_tests()));
+    assert_eq!(upgraded, schema(&fresh.lock_for_tests()));
 }
 
 /// An update of a command of a pending row that breaks the prefix rule of migration 12 and the

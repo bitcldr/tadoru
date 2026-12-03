@@ -10,15 +10,16 @@
 //! meaning.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension, params};
+use sqlite_base::part::Part;
 use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState, Revision, UnixSeconds};
 
 use crate::error::StoreError;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 use crate::open::open;
 use crate::open::{Durability, Freed, Migration, open_versioned};
+use crate::part_lock::{PartLock, Taken};
 
 mod freeze_statements;
 mod journal_history;
@@ -480,10 +481,10 @@ pub struct Recorded {
 
 /// Revisions, commands, and the audit trail.
 pub struct ControlStore {
-    /// A `Mutex` rather than a pool. There is one writer by design, the
+    /// One connection behind its mutex rather than a pool. There is one writer by design, the
     /// operations are short, and a pool would add a way for two connections to
     /// hold two transactions against a database that permits one writer.
-    connection: Mutex<Connection>,
+    connection: PartLock,
     path: PathBuf,
 }
 
@@ -500,7 +501,7 @@ impl ControlStore {
             record_changes::give_back(&connection, &path);
         }
         Ok(Self {
-            connection: Mutex::new(connection),
+            connection: PartLock::new(Part::Control, connection),
             path,
         })
     }
@@ -527,7 +528,7 @@ impl ControlStore {
         let connection = self
             .connection
             .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .ok_or_else(|| failed(String::from("a take of the connection never ended")))?;
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if FAIL_NEXT_CLOSE.with(|fail| fail.replace(false)) {
             return Err(failed(String::from("a test failed the checkpoint")));
@@ -614,7 +615,7 @@ impl ControlStore {
             });
         }
         Ok(Self {
-            connection: Mutex::new(connection),
+            connection: PartLock::new(Part::Control, connection),
             path,
         })
     }
@@ -623,10 +624,14 @@ impl ControlStore {
     ///
     /// Recovery has to cope with rows an earlier version or an interrupted run
     /// left behind, and the only way to test that is to write one.
+    ///
+    /// A test can hold it beside the connection of another store of the same part, such as a
+    /// second connection of the file that watches the writer lock, so it takes the mutex by the
+    /// way in of a copy. A second take of the same store still panics.
     #[doc(hidden)]
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    pub fn lock_for_tests(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.lock()
+    pub fn lock_for_tests(&self) -> impl std::ops::DerefMut<Target = Connection> + '_ {
+        self.connection.take_beside_a_copy()
     }
 
     /// Stage `id` with `generation` whatever its record holds, for a test that forges a record.
@@ -658,13 +663,8 @@ impl ControlStore {
     #[allow(dead_code)]
     fn stage_again_for_tests(&self) {}
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
-        // A poisoned lock means a thread panicked holding it. The database is
-        // not damaged by that, and refusing every later write would turn one
-        // panic into a server that cannot record anything.
-        self.connection
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock(&self) -> Taken<'_> {
+        self.connection.take()
     }
 
     /// Record a command and allocate its revision, in one transaction, as

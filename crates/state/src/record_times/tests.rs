@@ -545,3 +545,48 @@ fn the_switch_of_a_row_is_the_off_flag_that_it_reads_back() {
     assert_eq!(Switch::from_off(true), Switch::Off);
     assert_ne!(on, off);
 }
+
+thread_local! {
+    /// The state of the transaction of each write of the times on this thread, right after its
+    /// begin and before its first statement.
+    static BEGAN: std::cell::RefCell<Vec<rusqlite::TransactionState>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The hook of [`RecordTimes::write`] right after its begin.
+pub(super) fn began(transaction: &rusqlite::Transaction<'_>) {
+    let state = transaction
+        .transaction_state(None::<&str>)
+        .expect("the state of the transaction");
+    BEGAN.with(|began| began.borrow_mut().push(state));
+}
+
+/// The write of the times holds the write lock of the file from its begin, before its first
+/// statement. A deferred begin holds no lock until a statement takes one, and a write that reads
+/// first then fails with no wait where another writer of the file commits between the two.
+#[test]
+fn a_write_holds_the_write_lock_from_its_begin() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = start(dir.path()).store;
+    BEGAN.with(|began| began.borrow_mut().clear());
+    let rows = [([1; 32], timed(300, false, 10))];
+    store
+        .write("a", TimesWrite::Whole { rows: &rows }, &point(1))
+        .unwrap();
+    store
+        .write(
+            "a",
+            TimesWrite::Delta {
+                set: &rows,
+                deleted: &[],
+            },
+            &point(2),
+        )
+        .unwrap();
+    let began = BEGAN.with(|began| began.borrow().clone());
+    assert_eq!(
+        began,
+        [rusqlite::TransactionState::Write; 2],
+        "each write holds the write lock from its begin"
+    );
+}

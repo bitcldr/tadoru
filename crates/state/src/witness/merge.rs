@@ -11,9 +11,12 @@
 //!
 //! The same transaction takes the union of the table `applied` by id, and settles for good each
 //! open entry of the copy, so no entry waits for an audit row of a ledger that the restore
-//! replaced. It takes the union of the quarantine rows by apex too, and each row keeps the larger
-//! EXPIRE of the two, so a deadline after a new history never comes in shorter than either side
-//! holds it.
+//! replaced. The audit rows of those entries are read from the ledger before the transaction, so
+//! the transaction of the witness takes no mutex of the ledger. It takes the union of the
+//! quarantine rows by apex too, and each row keeps the larger EXPIRE of the two, so a deadline
+//! after a new history never comes in shorter than either side holds it.
+
+use std::collections::HashMap;
 
 use dns_proto::Serial;
 use rusqlite::{OptionalExtension as _, Transaction, params};
@@ -175,6 +178,10 @@ impl SerialWitness {
         let copy_file = copy.file()?;
         let archive = copy.read_all()?;
         let entries = copy.entries()?;
+        // The audit rows that the settle of the copy reads, before this witness locks: a
+        // transaction of a part takes no mutex of another part, so a thread inside it never waits
+        // for a thread that holds the ledger and waits for the write lock of the file.
+        let audits = audits_of(&entries, ledger);
         if let Some(row) = archive.past_bound.first() {
             return Err(StoreError::WitnessCopyPastBound {
                 apex: apex_text(&row.apex).unwrap_or_default(),
@@ -232,7 +239,7 @@ impl SerialWitness {
             rows: Vec::new(),
             copy: copy_file,
             marked_lost,
-            settled: merge_entries(&transaction, &entries, &copy_file, ledger, (now, run))?,
+            settled: merge_entries(&transaction, &entries, &copy_file, audits, (now, run))?,
         };
         for (archived, local) in archive.rows.into_iter().zip(locals) {
             let local = local.map(inside_bound).transpose()?;
@@ -270,14 +277,30 @@ impl SerialWitness {
     }
 }
 
+/// The read in `ledger` of the audit row of each open entry of `archived`, the entries of the
+/// copy: the row, `None` where the ledger holds none, or the error of the read. An error counts
+/// only where the merge settles that entry, so a row that does not read fails no merge that
+/// leaves its entry alone, such as an entry that this witness already holds.
+fn audits_of(archived: &[AppliedEntry], ledger: &ControlStore) -> Audits {
+    archived
+        .iter()
+        .filter(|entry| entry.settled == AppliedState::Open)
+        .map(|entry| (entry.command, ledger.witness_command(entry.command)))
+        .collect()
+}
+
+/// The reads of the audit rows of the ledger by command, as [`audits_of`] reads them before the
+/// transaction.
+type Audits = HashMap<[u8; 16], Result<Option<WitnessAudit>, StoreError>>;
+
 /// The union of `applied` with the entries `archived` of the copy, whose store row is
 /// `copy_file`, in `transaction`, and the settle of each open entry of the copy for good against
-/// `ledger`, at `now`. It gives each settle.
+/// `audits`, the rows of the ledger that [`audits_of`] read, at `now`. It gives each settle.
 fn merge_entries(
     transaction: &Transaction<'_>,
     archived: &[AppliedEntry],
     copy_file: &WitnessFile,
-    ledger: &ControlStore,
+    mut audits: Audits,
     (now, run): (UnixSeconds, Run),
 ) -> Result<Vec<SettledCommand>, StoreError> {
     // An open entry of this witness waits for its audit row in the ledger that the restore
@@ -358,7 +381,15 @@ fn merge_entries(
         }
         let entry = entry_of(transaction, command)?
             .ok_or_else(|| StoreError::failed("reading applied", &"an open entry went"))?;
-        let (state, summary) = match ledger.witness_command(command)? {
+        // An open entry of the copy whose row was not read is a defect of this code, never a
+        // proof of `unknown`, so the merge fails and writes nothing.
+        let read = audits.remove(&command).ok_or_else(|| {
+            StoreError::failed(
+                "settling an entry of applied",
+                &"its audit row was not read before the merge",
+            )
+        })??;
+        let (state, summary) = match read {
             None => (AuditState::Unknown, None),
             Some(audit) => (proven(&audit, &entry, copy_file), Some(audit.summary)),
         };
