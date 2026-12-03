@@ -108,17 +108,6 @@ async fn a_try_that_panics_fails_and_the_retry_loads() {
     assert_eq!(running.state("copy.test"), CopyState::Fresh);
 }
 
-/// Wait for `done` with the clock stopped, through the yields of the runtime alone, at most 20
-/// seconds of real time: a load that waits on a lock stops the clock, so a sleep would never end.
-async fn until_stopped(what: &str, done: impl Fn() -> bool) {
-    let end = std::time::Instant::now() + Duration::from_secs(20);
-    while !done() {
-        assert!(std::time::Instant::now() < end, "waited for {what}");
-        tokio::task::yield_now().await;
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
 /// A try waits for a load that started to its end, past `TRY_LIMIT` too. The witness is held, so
 /// the load of the first copy waits under the lock of the applier. The clock passes the limit of
 /// the try, and the try still runs. Once the witness is let go, the load ends, and the try ends
@@ -139,6 +128,12 @@ async fn a_try_waits_for_its_load_past_its_limit() {
                 name.is_ok_and(|name| name.file_name().to_string_lossy().ends_with(".tmp"))
             })
         })
+    })
+    .await;
+    // The lock asks the try whether it holds once the load took it, before the wait on the
+    // witness.
+    until_stopped("the load under the lock", || {
+        running.shared.hooks.asked.load(Ordering::SeqCst) == 1
     })
     .await;
     tokio::time::advance(TRY_LIMIT + Duration::from_secs(60)).await;

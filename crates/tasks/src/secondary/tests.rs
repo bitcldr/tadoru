@@ -13,11 +13,14 @@ use dns_proto::RecordType;
 use zone::ZoneId;
 use zone::copy::{CopyOutcome, CopyState, CopyTransferKind, CopyTries, CopyTry};
 
-use super::{Hooks, Places, REMOVAL_PLACES, Shared, TRY_LIMIT, Wall, run};
+use super::{Hooks, Places, Shared, TRY_LIMIT, Wall, run};
 
 mod again;
+mod asked;
 mod flows;
 mod primary;
+mod retries;
+mod waits;
 
 use primary::{Ixfr, Primary, Served};
 
@@ -109,11 +112,22 @@ fn started_with(
         .submit(command("secondaries", Payload::Batch(files)), NOW)
         .unwrap();
     drop(writer);
+    boot(dir, NOW + 10, before)
+}
+
+/// A start over `dir` at `now`, with its witness, as the binary starts, and the refresh task of
+/// its secondaries, which `before` sets first.
+fn boot(
+    dir: tempfile::TempDir,
+    now: i64,
+    before: impl FnOnce(&Hooks, &std::path::Path),
+) -> Running {
+    let roots = roots(&dir);
     let live = Arc::new(Live::starting());
     let manager = config::take_secondaries_for_tests(ConfigManager::open(&roots).unwrap())
         .with_live(Arc::clone(&live));
-    manager.witness().open_witness(NOW + 10).unwrap();
-    manager.recover(NOW + 10).unwrap();
+    manager.witness().open_witness(now).unwrap();
+    manager.recover(now).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager
@@ -131,6 +145,7 @@ fn started_with(
         wall: Wall {
             paused: Some((wall_start(), tokio::time::Instant::now())),
         },
+        incarnations: std::sync::Mutex::default(),
         hooks: Hooks::default(),
     };
     before(&shared.hooks, &shared.state_root);
@@ -146,7 +161,8 @@ fn started_with(
         tries,
         ended,
         shared,
-        clock: AtomicUsize::new(100),
+        // The commands after the start come after it.
+        clock: AtomicUsize::new(usize::try_from(now - NOW + 90).unwrap()),
     }
 }
 
@@ -155,6 +171,31 @@ fn started(zones: &[(&str, String)]) -> Running {
 }
 
 impl Running {
+    /// A stop of this server and a start over its directory, with the refresh task again. The
+    /// start reads the copies on the disk.
+    async fn restarted(self) -> Self {
+        let Self {
+            _dir: dir,
+            manager,
+            live,
+            shared,
+            ..
+        } = self;
+        let weak = Arc::downgrade(&manager);
+        drop((manager, live, shared));
+        // The blocking threads of the task let the manager go once their work ends.
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while weak.strong_count() > 0 {
+            assert!(
+                std::time::Instant::now() < end,
+                "the manager outlives the stop"
+            );
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        boot(dir, NOW + 100_000, |_, _| {})
+    }
+
     /// A revision of `payload`, as an edit of the configuration root makes it.
     fn revise(&self, name: &str, payload: Payload) {
         let at = NOW + i64::try_from(self.clock.fetch_add(10, Ordering::SeqCst)).unwrap();
@@ -553,4 +594,15 @@ async fn an_ixfr_answer_of_the_soa_alone_counts_only_at_the_serial_of_the_copy()
     assert_eq!(running.served("copy.test"), (Some(10), None));
     let (axfr, ixfr) = (RecordType::AXFR, RecordType::IXFR);
     assert_eq!(primary.transfers(), vec![axfr, ixfr, ixfr]);
+}
+
+/// Wait for `done` with the clock stopped, through the yields of the runtime alone, at most 20
+/// seconds of real time: a load that waits on a lock stops the clock, so a sleep would never end.
+async fn until_stopped(what: &str, done: impl Fn() -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(std::time::Instant::now() < end, "waited for {what}");
+        tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }

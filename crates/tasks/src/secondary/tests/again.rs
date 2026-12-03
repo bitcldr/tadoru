@@ -33,13 +33,13 @@ copy.test. 300 IN NS ns.copy.test.\nns.copy.test. 300 IN A 192.0.2.250\n";
 }
 
 /// A try of a zone that a revision deletes and another makes again at the same apex runs on, and
-/// its load puts a copy in place for the zone made again. The deletion of the files of the zone
-/// made again comes after that load, and spares the copy that the applier holds, so the disk
-/// holds the copy wherever the applier holds one. The end of the old try counts for nothing: the
-/// zone made again holds no try of its own until its first one ends. Break: a deletion with no
-/// lock of the applier, or the end of a try matched by the apex of the zone alone.
+/// its load comes to the lock after the task followed the zone made again. The lock asks the try
+/// whether it holds, and the try started for the zone before, so nothing loads: the applier holds
+/// no copy, and the disk holds none. The end of the old try counts for nothing, and the zone made
+/// again asks for AXFR. Break: a lock that asks no incarnation, or the end of a try matched by the
+/// apex of the zone alone.
 #[tokio::test(start_paused = true)]
-async fn an_old_try_that_loads_for_a_zone_made_again_keeps_its_files() {
+async fn an_old_try_does_not_load_for_a_zone_made_again() {
     let primary = Primary::new(&[("copy.test", Served::at(10))]).await;
     let gate = Arc::clone(&primary.gate)
         .acquire_many_owned(primary::GATE)
@@ -65,13 +65,6 @@ async fn an_old_try_that_loads_for_a_zone_made_again_keeps_its_files() {
             |running| running.state("copy.test") == CopyState::Pending,
         )
         .await;
-    let held = running
-        .shared
-        .hooks
-        .removals
-        .acquire_many(REMOVAL_PLACES)
-        .await
-        .unwrap();
     running.revise(
         "again",
         Payload::CreateFile {
@@ -79,45 +72,75 @@ async fn an_old_try_that_loads_for_a_zone_made_again_keeps_its_files() {
             content: text,
         },
     );
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    drop(gate);
     running
         .until(
-            "the load of the old try",
+            "the task follows the zone again",
             Duration::from_secs(10),
-            |running| running.copy_file("copy.test").exists(),
+            |running| running.report("copy.test").is_some(),
         )
         .await;
-    assert!(disk_follows_book(&running, "copy.test"));
     primary.set("copy.test", |served| served.silent = true);
-    drop(held);
-    running.tries_end(1, Duration::from_secs(5)).await;
-    assert!(disk_follows_book(&running, "copy.test"));
-    assert!(
-        running
-            .manager
-            .zones()
-            .held_copy(&zone_id("copy.test"))
-            .is_some()
-    );
+    drop(gate);
+    running.tries_end(1, Duration::from_secs(10)).await;
     let tried = running.tried("copy.test");
     assert!(
         tried.last_try.is_none(),
         "the old try counts for nothing: {tried:?}"
     );
+    assert!(
+        running
+            .manager
+            .zones()
+            .held_copy(&zone_id("copy.test"))
+            .is_none()
+    );
+    assert!(!running.copy_file("copy.test").exists());
     running.tries_end(2, Duration::from_secs(30)).await;
     assert_eq!(running.last("copy.test").0, CopyOutcome::Failed);
-    assert!(disk_follows_book(&running, "copy.test"));
     primary.set("copy.test", |served| served.silent = false);
-    // The copy holds a retry of 600 seconds.
-    running.tries_end(3, Duration::from_secs(700)).await;
+    running.tries_end(3, Duration::from_secs(120)).await;
     let (outcome, transfer, _, _) = running.last("copy.test");
     assert_eq!(
         (outcome, transfer),
-        (CopyOutcome::Current, CopyTransferKind::None)
+        (CopyOutcome::Loaded, CopyTransferKind::Axfr)
     );
     assert!(disk_follows_book(&running, "copy.test"));
-    assert_eq!(primary.transfers(), vec![RecordType::AXFR]);
+    assert_eq!(
+        primary.transfers(),
+        vec![RecordType::AXFR, RecordType::AXFR]
+    );
+}
+
+/// The deletion of the files of a copy holds the lock of the applier and spares a copy that the
+/// applier holds: the files of a loaded copy stay. Once a revision takes the zone away, the
+/// applier holds no copy, and the files go. Break: a deletion that does not ask the book.
+#[tokio::test(start_paused = true)]
+async fn the_files_of_a_copy_that_the_applier_holds_stay() {
+    let (_primary, running) = one((300, 60, 7200)).await;
+    running.tries_end(1, Duration::from_secs(60)).await;
+    let zones = running.manager.zones();
+    assert_eq!(
+        zones.remove_copy_files(&zone_id("copy.test")).unwrap(),
+        config::CopyFiles::Held
+    );
+    assert!(running.copy_file("copy.test").exists());
+    running.revise(
+        "gone",
+        Payload::DeleteFile {
+            path: meta_path("copy.test"),
+        },
+    );
+    running
+        .until(
+            "the files of the copy go",
+            Duration::from_secs(10),
+            |running| !running.copy_file("copy.test").exists(),
+        )
+        .await;
+    assert!(matches!(
+        zones.remove_copy_files(&zone_id("copy.test")).unwrap(),
+        config::CopyFiles::Removed(_)
+    ));
 }
 
 /// A zone that a revision deletes and the next makes again, both before the task looks, left in

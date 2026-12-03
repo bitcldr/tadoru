@@ -104,6 +104,8 @@ pub use command::{
 pub use command::convert::{ConvertLists, ConvertZone, Target, convert_lists};
 // The deletion of the files of a copy, which the task of a secondary calls.
 pub use command::copies::CopyFiles;
+// The load and the check that the refresh task of a secondary asks for.
+pub use command::copies::{AskHolds, CheckAsk, CopyAsk, SecondaryBook};
 // The load of the copy of a secondary zone, which the task of a secondary calls.
 pub use command::copies::{
     CheckDone, CheckRefused, CopyExpired, CopyGone, CopyLoad, CopyLoaded, CopyTransfer, HeldCopy,

@@ -29,6 +29,7 @@ const BOOKS: [(&str, &[&str], &[&str]); 2] = [
             "thaw_problem",
             "start_stops",
             "times",
+            "generations",
         ],
         &[],
     ),

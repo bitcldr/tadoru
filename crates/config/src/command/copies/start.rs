@@ -375,7 +375,9 @@ fn holder_of(target: &dns_proto::Name<'static>, base: &Zones, read: &[Read]) -> 
 /// read it as the set serves it, and the book holds the copy. Where the set is refused, the copy
 /// that the refusal names is left out, and the rest go in again as one set. Where a refusal names
 /// no copy, the copies go in one at a time, in the order of their ids. A copy left out starts with
-/// no copy, with a warning, and its file stays for the next load to replace.
+/// no copy, with a warning. Its file stays for the start, and the refresh task of the secondaries
+/// deletes it at its first read, because the book holds no copy of the zone. The zone then takes a
+/// new copy from its primaries.
 fn taken_into(locked: &Locked<'_>, snapshot: &Snapshot, read: Vec<Read>) -> (Zones, Vec<Read>) {
     let with = |zones: &Zones, read: &[Read]| -> Result<Zones, Refusal> {
         let shared: Vec<Arc<zone::Zone>> = read

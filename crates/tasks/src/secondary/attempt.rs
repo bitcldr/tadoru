@@ -9,11 +9,15 @@
 //!    memory. A fault of the apply, and an answer of FORMERR, NOTIMP or REFUSED to IXFR, ask for
 //!    AXFR once from the same primary.
 //! 3. The load: the temporary file of the copy outside the lock, then the load under the lock of
-//!    the applier, which the try waits for to its end, past [`TRY_LIMIT`] too.
+//!    the applier, which the try waits for to its end, past [`TRY_LIMIT`] too. A check that works
+//!    waits for the lock the same way. Under the lock, the applier asks the try whether it still
+//!    holds: within its time, and for the incarnation and the generation of its zone. It also
+//!    refuses a zone that is turned off in the revision in force. A try that no longer holds, or
+//!    whose zone is off, changes nothing.
 //!
 //! A failure of the check, the transfer, the build or the load goes to the next primary. A load
-//! that the applier refuses as late, for a zone that a revision took away, or for a server that
-//! stops ends the try, as does a temporary file that does not write: the next primary would meet
+//! that the applier refuses as late, for a zone that left or that a revision took away, for a zone
+//! that is turned off, or for a server that stops ends the try, as does a temporary file that does not write: the next primary would meet
 //! the same.
 
 use std::collections::HashMap;
@@ -21,7 +25,10 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use config::{CheckRefused, CopyLoad, CopyLoaded, CopyTransfer, HeldCopy, LoadRefused};
+use config::{
+    AskHolds, CheckAsk, CheckRefused, CopyAsk, CopyLoad, CopyLoaded, CopyTransfer, HeldCopy,
+    LoadRefused,
+};
 use dns_proto::transfer::{Limits, TransferError, Transferred};
 use dns_proto::{RData, Rcode, Record, Serial};
 use resolver::{TransferAsk, TransferFailed};
@@ -30,7 +37,9 @@ use tokio::time::Instant;
 use zone::ZoneId;
 use zone::copy::{Copy, CopyMark, CopyOutcome, CopyTimers, CopyTransferKind};
 
-use super::{Definition, PER_PRIMARY, Seen, Shared, TARGET, TRY_LIMIT, on_manager, seconds};
+use super::{
+    BOOK_WAIT, Definition, PER_PRIMARY, Seen, Shared, TARGET, TRY_LIMIT, on_manager, seconds,
+};
 
 /// The places of the transfers from each primary address: at most [`PER_PRIMARY`] at once.
 #[derive(Debug, Default)]
@@ -217,9 +226,11 @@ fn spoken(id: &ZoneId, refused: &dyn fmt::Display, names_a_file: bool) -> String
 /// The stop of a try for a refusal of a load.
 fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
     match refused {
-        LoadRefused::Stopping | LoadRefused::Late | LoadRefused::Gone(_) => {
-            Stop::End(Why::Other(refused.to_string()))
-        }
+        LoadRefused::Stopping
+        | LoadRefused::Late
+        | LoadRefused::Left
+        | LoadRefused::Off
+        | LoadRefused::Gone(_) => Stop::End(Why::Other(refused.to_string())),
         LoadRefused::SameSerial { serial } => Stop::Next(Why::KeptSerial { serial: *serial }),
         LoadRefused::Behind { serial, witness } => Stop::Next(Why::Behind {
             serial: *serial,
@@ -242,6 +253,7 @@ pub(super) async fn attempt(
     shared: Arc<Shared>,
     client: resolver::UpstreamClient,
     id: ZoneId,
+    (incarnation, generation): (u64, u64),
     definition: Definition,
 ) -> Tried {
     let until = Instant::now() + TRY_LIMIT;
@@ -254,14 +266,20 @@ pub(super) async fn attempt(
     {
         panic!("a test panics this try");
     }
+    // The read of the book waits for the lock of the applier, within the time of the try.
     let looked = id.clone();
-    let held = match on_manager(&shared, move |manager, _| {
+    let read = on_manager(&shared, move |manager, _| {
         manager.zones().held_copy(&looked)
-    })
-    .await
-    {
-        Ok(held) => held,
-        Err(why) => return Tried::failed(vec![Failure { primary: None, why }]),
+    });
+    let held = match tokio::time::timeout_at(until, read).await {
+        Ok(Ok(held)) => held,
+        Ok(Err(why)) => return Tried::failed(vec![Failure { primary: None, why }]),
+        Err(_) => {
+            let why = Why::Other(String::from(
+                "the copy of the applier did not read within the time of the try",
+            ));
+            return Tried::failed(vec![Failure { primary: None, why }]);
+        }
     };
     let mut tried = Tried::failed(Vec::new());
     for &primary in &definition.primaries {
@@ -273,6 +291,8 @@ pub(super) async fn attempt(
             break;
         }
         let mut with = With {
+            incarnation,
+            generation,
             shared: &shared,
             client: &client,
             id: &id,
@@ -308,17 +328,25 @@ pub(super) async fn attempt(
             }
         }
     }
+    // The read of the book at the end waits no longer than a turn of the task, and the task
+    // keeps the copy that it saw where it does not end.
     let looked = id.clone();
-    tried.book = on_manager(&shared, move |manager, _| {
+    let read = on_manager(&shared, move |manager, _| {
         manager.zones().held_copy(&looked).as_ref().map(Seen::of)
-    })
-    .await
-    .ok();
+    });
+    tried.book = tokio::time::timeout(BOOK_WAIT, read)
+        .await
+        .ok()
+        .and_then(Result::ok);
     tried
 }
 
 /// The try of one zone with one primary.
 struct With<'a> {
+    /// The incarnation of the zone that the try started for.
+    incarnation: u64,
+    /// The generation of the zone in the applier that the try started for.
+    generation: u64,
     shared: &'a Arc<Shared>,
     client: &'a resolver::UpstreamClient,
     id: &'a ZoneId,
@@ -330,6 +358,32 @@ struct With<'a> {
 }
 
 impl With<'_> {
+    /// What the try asks of the lock of a load or a check: the EDNS EXPIRE of the answer, and
+    /// whether the try holds, on the clock of the try and by the incarnation of its zone.
+    fn copy_ask(&self, expire: Option<u32>) -> CopyAsk {
+        let (shared, id, incarnation) =
+            (Arc::clone(self.shared), self.id.clone(), self.incarnation);
+        let until = self.until;
+        CopyAsk {
+            expire,
+            generation: self.generation,
+            holds: Box::new(move || {
+                #[cfg(test)]
+                shared
+                    .hooks
+                    .asked
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if Instant::now() >= until {
+                    return AskHolds::Late;
+                }
+                match shared.incarnation_of(&id) == Some(incarnation) {
+                    true => AskHolds::Holds,
+                    false => AskHolds::Left,
+                }
+            }),
+        }
+    }
+
     /// The check, then the transfer where the serial moved ahead or the zone holds no copy.
     async fn ask(&mut self, held: Option<&HeldCopy>) -> Result<Done, Stop> {
         let checked = self
@@ -453,19 +507,40 @@ impl With<'_> {
     /// A check that worked at the serial of `held`, whose answer carried the EDNS EXPIRE
     /// `expire`: the applier writes it and moves the deadline.
     async fn checked(&self, held: &HeldCopy, expire: Option<u32>) -> Result<Done, Stop> {
-        let (id, primary, bounds) = (self.id.clone(), self.primary, self.definition.bounds);
-        let (soa, deadline) = (held.copy().zone().soa().clone(), held.deadline().clone());
-        let serial = soa.serial;
+        let (id, primary) = (self.id.clone(), self.primary);
+        let serial = held.copy().zone().soa().serial;
+        let ask = self.copy_ask(expire);
         let done = on_manager(self.shared, move |manager, shared| {
-            let now = shared.wall.now();
-            let expires = CopyTimers::of(&soa, bounds).after_check(now, expire, deadline.at());
-            let checked = zone_store::secondary_copies::Checked::new(serial, now, expires, primary);
-            manager.zones().checked(&id, &checked, seconds(now))
+            #[cfg(test)]
+            let _held = shared.hooks.before_check();
+            let at = shared.wall.now();
+            // The lock decides the deadline, from the bounds in force then.
+            let checked = CheckAsk {
+                serial,
+                from: primary,
+                at,
+                ask,
+            };
+            manager.zones().checked_asked(&id, &checked, seconds(at))
         })
         .await
         .map_err(Stop::End)?;
         match done {
             Ok(_) => Ok(Done::Current { serial }),
+            // The words of a check, not of a load, where the try no longer holds.
+            Err(CheckRefused::Refused(LoadRefused::Late)) => {
+                Err(Stop::End(Why::Other(String::from(
+                    "the check waited for the lock past the deadline of its try, so it is not taken",
+                ))))
+            }
+            Err(CheckRefused::Refused(LoadRefused::Left)) => {
+                Err(Stop::End(Why::Other(String::from(
+                    "the zone left and came back while the check came, so it is not taken",
+                ))))
+            }
+            Err(CheckRefused::Refused(LoadRefused::Off)) => Err(Stop::End(Why::Other(
+                String::from("the zone is turned off, so the check is not taken"),
+            ))),
             Err(CheckRefused::Refused(refused)) => Err(load_stop(self.id, &refused)),
             Err(refused @ CheckRefused::Stopping) => {
                 Err(Stop::End(Why::Other(refused.to_string())))
@@ -489,8 +564,11 @@ impl With<'_> {
     ) -> Result<Done, Stop> {
         let (id, primary, bounds) = (self.id.clone(), self.primary, self.definition.bounds);
         let deadline = self.until.into_std();
+        let ask = self.copy_ask(expire);
         let loaded = on_manager(self.shared, move |manager, shared| {
             let now = shared.wall.now();
+            // The deadline of the bounds of the start of the try, which the load puts right in
+            // the header under the lock, from the bounds in force then.
             let expires = CopyTimers::of(copy.zone().soa(), bounds).after_load(now, expire);
             // The mark of ZONEMD is off until the copy is verified before its load.
             let staged = zone_store::secondary_copies::stage(
@@ -515,7 +593,7 @@ impl With<'_> {
             };
             manager
                 .zones()
-                .load_copy(load, seconds(now))
+                .load_copy_asked(load, &ask, seconds(now))
                 .map_err(|refused| load_stop(&id, &refused))
         })
         .await

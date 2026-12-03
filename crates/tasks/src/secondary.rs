@@ -6,7 +6,8 @@
 //! try that runs and the start of the last one. A try asks the primaries in the order of
 //! `zone.toml` ([`attempt`]): the SOA check, then IXFR from the copy, or AXFR where the zone holds
 //! none, then the build of the copy and its load under the lock of the applier. A try ends within
-//! [`TRY_LIMIT`], but for a load that started, which runs to its end.
+//! [`TRY_LIMIT`], but for a load or a check that started, which waits for the lock to its end:
+//! the lock then refuses it where the try ended, and nothing changes.
 //!
 //! - **The timers.** After a load or a check that worked, the next try comes after the refresh of
 //!   the copy, held to the bounds of the zone (`zone::copy::CopyTimers`). After a try that failed
@@ -20,13 +21,16 @@
 //! - **The files.** A revision that takes a secondary away, or gives its id another apex, hands
 //!   its files to the task, which deletes them, and tries again after [`REMOVAL_RETRY`] where that
 //!   fails. A zone that the task begins to follow where the applier holds no copy has any copy
-//!   left at its id deleted before its first try. So does a zone whose copy the applier no longer
-//!   holds in the cell that the task saw: it left and came back in a revision that the task did
-//!   not see. Each deletion holds the lock of the applier, and spares a copy that the applier
-//!   holds, which a load put in place. So a zone made again at an id never takes a stale copy,
-//!   and the disk holds the copy of each zone that serves one.
-//! - **The incarnation.** Each time the task begins to follow a zone, the zone takes a new count.
-//!   The end of a try of the zone before counts for nothing.
+//!   left at its id deleted before its first try. So does a zone, on or off, whose generation in
+//!   the applier changed: it left and came back in a revision that the task did not see. Each
+//!   deletion holds the lock of the applier, and spares a copy that the applier holds, which a
+//!   load put in place. So a zone made again at an id never takes a stale copy, and the disk holds
+//!   the copy of each zone that serves one.
+//! - **The incarnation and the generation.** Each time the task begins to follow a zone, the zone
+//!   takes a new count, and the end of a try of the zone before counts for nothing. Each load and
+//!   check of a try carries that count and the generation of the zone in the applier, the
+//!   revision since which it has been a secondary at its apex. The lock refuses a try of another
+//!   incarnation or generation.
 //! - **The report.** The task publishes `zone::copy::CopyTries` at the start and the end of each
 //!   try, and at each turn where a state changed.
 //!
@@ -38,7 +42,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
 use config::{ConfigManager, CopyExpired, HeldCopy};
@@ -75,6 +79,10 @@ const PER_PRIMARY: usize = 2;
 /// The longest the task sleeps before it reads the wall clock again, so a clock that jumps
 /// forward wakes it within this.
 const LONGEST_SLEEP: Duration = Duration::from_secs(300);
+
+/// The longest wait of a read of the book of the applier, which waits for its lock behind a
+/// load: in a turn of the task, and at the end of a try.
+const BOOK_WAIT: Duration = Duration::from_secs(60);
 
 /// How long the task waits before it tries again to delete the files of a zone, or to read the
 /// secondaries of a revision.
@@ -152,21 +160,107 @@ fn seconds(at: SystemTime) -> i64 {
 struct Hooks {
     /// The next try panics at its start.
     panic_next: std::sync::atomic::AtomicBool,
-    /// Each deletion of files waits for a place of this, so a test can hold the deletions.
-    removals: tokio::sync::Semaphore,
+    /// The checks that reached their call of the applier.
+    checks: std::sync::atomic::AtomicUsize,
+    /// Each check holds this before its call of the applier, so a test can hold the checks.
+    before_check: std::sync::Mutex<()>,
+    /// The times that the lock of the applier asked a try whether it holds: a load or a check took
+    /// the lock.
+    asked: std::sync::atomic::AtomicUsize,
+    /// Each read of a revision holds this first, so a test can hold the task before it follows.
+    before_read: std::sync::Mutex<()>,
+    /// The reads of a revision that reached [`Hooks::before_read`].
+    reads: std::sync::atomic::AtomicUsize,
+    /// Each deletion of files holds this first, so a test can hold the task before it deletes.
+    before_remove: std::sync::Mutex<()>,
+    /// The deletions of files that reached [`Hooks::before_remove`].
+    removes: std::sync::atomic::AtomicUsize,
+    /// The deletion of the files of this zone fails, each time.
+    fail_remove: std::sync::Mutex<Option<ZoneId>>,
+    /// The next deletion of files panics.
+    panic_remove: std::sync::atomic::AtomicBool,
+    /// Each read of a revision from this count on, counted from 1, fails: 0 for none.
+    fail_reads_from: std::sync::atomic::AtomicUsize,
+    /// The turns of the loop of the task.
+    turns: std::sync::atomic::AtomicUsize,
 }
-
-/// The places of [`Hooks::removals`], which a test takes all of to hold the deletions.
-#[cfg(test)]
-const REMOVAL_PLACES: u32 = 1024;
 
 #[cfg(test)]
 impl Default for Hooks {
     fn default() -> Self {
         Self {
             panic_next: std::sync::atomic::AtomicBool::new(false),
-            removals: tokio::sync::Semaphore::new(REMOVAL_PLACES as usize),
+            checks: std::sync::atomic::AtomicUsize::new(0),
+            before_check: std::sync::Mutex::new(()),
+            asked: std::sync::atomic::AtomicUsize::new(0),
+            before_read: std::sync::Mutex::new(()),
+            reads: std::sync::atomic::AtomicUsize::new(0),
+            before_remove: std::sync::Mutex::new(()),
+            removes: std::sync::atomic::AtomicUsize::new(0),
+            fail_remove: std::sync::Mutex::new(None),
+            panic_remove: std::sync::atomic::AtomicBool::new(false),
+            fail_reads_from: std::sync::atomic::AtomicUsize::new(0),
+            turns: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+}
+
+#[cfg(test)]
+impl Hooks {
+    /// Count a read of a revision that reached its call of the applier, and wait for the test to
+    /// let it go. Whether the read fails ([`Hooks::fail_reads_from`]).
+    fn before_read(&self) -> bool {
+        let at = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        drop(
+            self.before_read
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        let from = self
+            .fail_reads_from
+            .load(std::sync::atomic::Ordering::SeqCst);
+        from != 0 && at >= from
+    }
+
+    /// What a test makes of the deletion of the files of `id`: a panic, or a failure.
+    #[allow(clippy::panic)]
+    fn at_remove(&self, id: &ZoneId) -> Result<(), zone_store::secondary_copies::PlaceError> {
+        if self
+            .panic_remove
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            panic!("a test panics this deletion");
+        }
+        let fails = self
+            .fail_remove
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match fails.as_ref() == Some(id) {
+            true => Err(zone_store::secondary_copies::PlaceError::Io {
+                path: PathBuf::from(id.as_str()),
+                source: std::io::Error::other("a test fails this deletion"),
+            }),
+            false => Ok(()),
+        }
+    }
+
+    /// Count a deletion of files that reached its call of the applier, and wait for the test to
+    /// let it go.
+    fn before_remove(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.removes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.before_remove
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Count a check that reached its call of the applier, and wait for the test to let it go.
+    fn before_check(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.checks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.before_check
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -178,8 +272,21 @@ struct Shared {
     state_root: PathBuf,
     places: Places,
     wall: Wall,
+    /// The incarnation of each zone that the task follows, which the lock of the applier asks
+    /// through each load and check ([`config::CopyAsk`]).
+    incarnations: Mutex<HashMap<ZoneId, u64>>,
     #[cfg(test)]
     hooks: Hooks,
+}
+
+impl Shared {
+    fn incarnation_of(&self, id: &ZoneId) -> Option<u64> {
+        self.incarnations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .copied()
+    }
 }
 
 /// Run `work` with the manager on a blocking thread, where the applier takes its lock, and give
@@ -226,6 +333,8 @@ struct Followed {
     /// comes back at its id is followed anew with another one, so the end of a try of the zone
     /// before counts for nothing.
     incarnation: u64,
+    /// The generation of the zone in the applier, which each load and check of a try presents.
+    generation: u64,
     definition: Definition,
     /// The copy that the applier held at the last look, or `None` where it held none.
     seen: Option<Seen>,
@@ -248,19 +357,20 @@ struct Followed {
 
 impl Followed {
     /// A zone that the task begins to follow at `now`, with the copy `seen` that the applier
-    /// holds, and the zone of the revision in force. A copy that serves within its deadline waits
-    /// for its refresh, counted from the earliest moment that its deadline allows, so the check is
-    /// never late. Any other zone is due at once.
+    /// holds, and the zone of the revision in force. In the first revision that the task follows,
+    /// `at_start`, a copy that serves within its deadline waits for its refresh, counted from the
+    /// earliest moment that its deadline allows, so the check is never late. Any other zone is due
+    /// at once: one that a revision adds or turns on again can have missed changes of its primary.
     fn first(
         incarnation: u64,
         definition: Definition,
         seen: Option<Seen>,
         zone: Option<&zone::Zone>,
-        now: SystemTime,
+        (now, at_start): (SystemTime, bool),
     ) -> Self {
         let serves = zone.is_some_and(|zone| zone.stopped().is_none() && zone.held_soa().is_some());
         let worked = match &seen {
-            Some(seen) if serves && !seen.deadline.expired(now) => {
+            Some(seen) if at_start && serves && !seen.deadline.expired(now) => {
                 let expire = seen.timers(definition.bounds).expire();
                 let from = seen.deadline.at().checked_sub(expire);
                 Some(from.unwrap_or(SystemTime::UNIX_EPOCH).min(now))
@@ -270,6 +380,7 @@ impl Followed {
         let backoff = definition.bounds.min_retry();
         Self {
             incarnation,
+            generation: 0,
             definition,
             again: worked.is_none(),
             seen,
@@ -342,26 +453,55 @@ fn zone_of<'s>(snapshot: &'s config::Snapshot, id: &ZoneId) -> Option<&'s zone::
 struct Read {
     secondaries: Vec<config::zones::SecondaryZone>,
     book: BTreeMap<ZoneId, Option<Seen>>,
+    /// The generation of each secondary, on or off: the revision since which the applier has held
+    /// it as a secondary at its apex.
+    generations: BTreeMap<ZoneId, u64>,
 }
 
-/// Read the secondaries of `snapshot`, and the copy that the applier holds for each that is on.
+/// Read the secondaries of `snapshot`, and for each, on or off, the copy that the applier holds
+/// and its generation.
 async fn read(shared: &Arc<Shared>, snapshot: Arc<config::Snapshot>) -> Result<Read, Why> {
-    on_manager(shared, move |manager, _| {
+    on_manager(shared, move |manager, shared| {
+        #[cfg(test)]
+        if shared.hooks.before_read() {
+            return Err(Why::Other(String::from("a test fails this read")));
+        }
+        #[cfg(not(test))]
+        let _ = shared;
         let secondaries = manager
             .zones()
             .secondaries(&snapshot)
             .map_err(|refused| Why::Other(refused.to_string()))?;
-        let mut book = BTreeMap::new();
+        let (mut book, mut generations) = (BTreeMap::new(), BTreeMap::new());
         for secondary in &secondaries {
             let id = secondary.id();
-            if zone_of(&snapshot, id).is_some_and(zone::Zone::enabled) {
-                let held = manager.zones().held_copy(id);
-                book.insert(id.clone(), held.as_ref().map(Seen::of));
-            }
+            let Some(held) = manager.zones().secondary_book(&snapshot, id) else {
+                continue;
+            };
+            generations.insert(id.clone(), held.generation);
+            book.insert(id.clone(), held.copy.as_ref().map(Seen::of));
         }
-        Ok(Read { secondaries, book })
+        Ok(Read {
+            secondaries,
+            book,
+            generations,
+        })
     })
     .await?
+}
+
+/// The deletion of the files of the copy of `id`, under the lock of the applier, which a test can
+/// make fail or panic.
+fn remove_copy_files(
+    manager: &ConfigManager,
+    shared: &Shared,
+    id: &ZoneId,
+) -> Result<config::CopyFiles, zone_store::secondary_copies::PlaceError> {
+    #[cfg(test)]
+    shared.hooks.at_remove(id)?;
+    #[cfg(not(test))]
+    let _ = shared;
+    manager.zones().remove_copy_files(id)
 }
 
 /// What a job of the task gave.
@@ -370,19 +510,23 @@ enum Job {
     Tried(ZoneId, u64, Box<Tried>),
     /// The expiry of the zone at a deadline.
     Expired(ZoneId, SystemTime, CopyExpired),
+    /// The deletion of the files of these zones, and those whose files stay, or `None` where the
+    /// server stops.
+    Removed(BTreeSet<ZoneId>, Option<BTreeSet<ZoneId>>),
 }
 
 /// What runs for each task of the set of jobs, so a job that panicked is known.
 enum Flight {
     Try(ZoneId, u64),
     Expiry(ZoneId),
+    Removal(BTreeSet<ZoneId>),
 }
 
 /// The state of the refresh task between two of its turns.
 #[derive(Default)]
 struct Task {
-    /// Each secondary of the revision in force, on or off, with its apex.
-    known: BTreeMap<ZoneId, Name<'static>>,
+    /// Each secondary of the revision in force, on or off, with its generation in the applier.
+    known: BTreeMap<ZoneId, Option<u64>>,
     /// Each of those that is on.
     followed: BTreeMap<ZoneId, Followed>,
     /// The zones whose files are to be deleted. No try of such a zone starts until they are.
@@ -397,18 +541,21 @@ struct Task {
     unread: bool,
     /// The count of the zones that the task began to follow, which gives each its incarnation.
     incarnations: u64,
+    /// When the last deletion of the files of each zone failed: the next deletion of that zone
+    /// waits for [`REMOVAL_RETRY`]. The deletion of the other zones does not wait.
+    removal_failed: BTreeMap<ZoneId, tokio::time::Instant>,
 }
 
 impl Task {
-    /// Follow the revision of `snapshot`, whose secondaries and book `read` holds. A secondary
-    /// that left it, or holds another apex, is to have its files deleted. So is each zone that the
-    /// task begins to follow where the applier holds no copy, one that a revision adds among
-    /// them: any file at its id is left from before, as after a revision between the start and
-    /// the first read. A followed zone whose copy the applier no longer holds, or holds in another cell,
-    /// left and came back in a revision that the task did not see: its files are to be deleted,
-    /// and it is followed anew. Each deletion holds the lock of the applier and spares a copy that
-    /// it holds.
+    /// Follow the revision of `snapshot`, whose secondaries, book and generations `read` holds. A
+    /// secondary whose generation in the applier changed, because it left, took another apex, or
+    /// left and came back in a revision that the task did not see, is to have its files deleted,
+    /// on or off, and is followed anew. So is each zone that the task begins to follow where the
+    /// applier holds no copy, one that a revision adds among them: any file at its id is left from
+    /// before, as after a revision between the start and the first read. Each deletion holds the
+    /// lock of the applier and spares a copy that it holds.
     fn follow(&mut self, snapshot: &config::Snapshot, read: Read, now: SystemTime) {
+        let at_start = self.revision.is_none();
         let configured: BTreeMap<ZoneId, (Definition, bool)> = read
             .secondaries
             .iter()
@@ -418,28 +565,29 @@ impl Task {
                 (id, (Definition::of(secondary), on))
             })
             .collect();
-        for (id, apex) in &self.known {
-            if configured
-                .get(id)
-                .is_none_or(|(definition, _)| definition.apex != *apex)
-            {
+        // A zone whose generation in the applier is another, or that has none: it left, took
+        // another apex, or left and came back, on or off, in a revision that the task saw or not.
+        let generations = &read.generations;
+        for (id, generation) in &self.known {
+            if generations.get(id) != generation.as_ref() {
                 self.removals.insert(id.clone());
             }
         }
         self.followed.retain(|id, followed| {
             configured
                 .get(id)
-                .is_some_and(|(definition, on)| *on && definition.apex == followed.definition.apex)
+                .is_some_and(|(_, on)| *on && generations.get(id) == Some(&followed.generation))
         });
         let mut book = read.book;
-        // A zone whose cell of the deadline the applier no longer holds left in between.
-        self.followed.retain(|id, followed| {
-            let held = book.get(id).and_then(Option::as_ref);
-            let left = followed.seen.as_ref().is_some_and(|seen| {
-                held.is_none_or(|held| !held.deadline.shares_cell(&seen.deadline))
-            });
-            !left
-        });
+        // A zone that the task meets for the first time, on or off, where the applier holds no
+        // copy: any file at its id is left from before, as from a zone that left and came back
+        // before the first read. The deletion spares a copy that the applier holds.
+        for id in configured.keys() {
+            let held = book.get(id).is_some_and(Option::is_some);
+            if !self.known.contains_key(id) && !held {
+                self.removals.insert(id.clone());
+            }
+        }
         for (id, (definition, on)) in &configured {
             if !on {
                 continue;
@@ -458,35 +606,76 @@ impl Task {
                     followed.definition = definition.clone();
                 }
                 None => {
+                    // A zone of no generation in the revision in force, as where it left since
+                    // the snapshot: it is not followed, and the task reads again.
+                    let Some(&generation) = generations.get(id) else {
+                        self.removals.insert(id.clone());
+                        self.unread = true;
+                        continue;
+                    };
                     let seen = book.remove(id).flatten();
                     if seen.is_none() {
                         self.removals.insert(id.clone());
                     }
                     self.incarnations += 1;
-                    let followed =
-                        Followed::first(self.incarnations, definition.clone(), seen, zone, now);
+                    let mut followed = Followed::first(
+                        self.incarnations,
+                        definition.clone(),
+                        seen,
+                        zone,
+                        (now, at_start),
+                    );
+                    followed.generation = generation;
                     self.followed.insert(id.clone(), followed);
                 }
             }
         }
         self.known = configured
-            .into_iter()
-            .map(|(id, (definition, _))| (id, definition.apex))
+            .into_keys()
+            .map(|id| {
+                let generation = generations.get(&id).copied();
+                (id, generation)
+            })
             .collect();
         self.revision = Some(snapshot.revision);
     }
 
-    /// Delete the files of each zone to be removed, under the lock of the applier, and keep those
-    /// whose delete failed. The files of a copy that the applier holds stay.
-    async fn remove(&mut self, shared: &Arc<Shared>) {
-        #[cfg(test)]
-        let _paused = shared.hooks.removals.acquire().await;
-        let removals = std::mem::take(&mut self.removals);
-        let kept = on_manager(shared, move |manager, _| {
-            removals
-                .into_iter()
-                .filter(|id| {
-                    match manager.zones().remove_copy_files(id) {
+    /// Start the deletion of the files of the zones to be removed, under the lock of the applier,
+    /// as a job of the task, where none runs. The deletion waits for the lock behind a load, and
+    /// the task goes on meanwhile. Its zones stay to be removed until it ends, so no try of them
+    /// starts, and no second deletion of them can run beside it and delete the temporary file of
+    /// a later try. The files of a copy that the applier holds stay. A zone whose deletion
+    /// failed waits for [`REMOVAL_RETRY`] from that failure, and the deletion of the others goes
+    /// on without it.
+    fn start_removal(&mut self, shared: &Arc<Shared>) {
+        if self.removing() {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        let taken: BTreeSet<ZoneId> = self
+            .removals
+            .iter()
+            .filter(|id| {
+                self.removal_failed
+                    .get(*id)
+                    .is_none_or(|failed| now >= *failed + REMOVAL_RETRY)
+            })
+            .cloned()
+            .collect();
+        if taken.is_empty() {
+            return;
+        }
+        let (deleting, taken_kept) = (taken.clone(), taken.clone());
+        let shared = Arc::clone(shared);
+        let handle = self.jobs.spawn(async move {
+            let deleted = on_manager(&shared, move |manager, shared| {
+                #[cfg(test)]
+                let _held = shared.hooks.before_remove();
+                #[cfg(not(test))]
+                let _ = shared;
+                deleting
+                    .into_iter()
+                    .filter(|id| match remove_copy_files(manager, shared, id) {
                         Ok(_) => false,
                         Err(error) => {
                             tracing::warn!(
@@ -497,16 +686,29 @@ impl Task {
                             );
                             true
                         }
-                    }
-                })
-                .collect::<BTreeSet<_>>()
-        })
-        .await;
-        // Where the server stops, nothing is deleted, and the next start deletes the files of
-        // each zone that is not a secondary.
-        if let Ok(kept) = kept {
-            self.removals.extend(kept);
-        }
+                    })
+                    .collect::<BTreeSet<_>>()
+            })
+            .await;
+            let kept = match deleted {
+                Ok(kept) => Some(kept),
+                // The manager is gone, as the server stops.
+                Err(_) if shared.manager.strong_count() == 0 => None,
+                // The deletion panicked: each of its zones stays, and the task tries again.
+                Err(_) => Some(taken.clone()),
+            };
+            Job::Removed(taken, kept)
+        });
+        self.flights
+            .insert(handle.id(), Flight::Removal(taken_kept));
+    }
+
+    /// The incarnation of each zone that the task follows.
+    fn incarnations_in_force(&self) -> HashMap<ZoneId, u64> {
+        self.followed
+            .iter()
+            .map(|(id, followed)| (id.clone(), followed.incarnation))
+            .collect()
     }
 
     /// Whether a try of `id` runs.
@@ -521,6 +723,12 @@ impl Task {
             .values()
             .filter(|flight| matches!(flight, Flight::Try(..)))
             .count()
+    }
+
+    fn removing(&self) -> bool {
+        self.flights
+            .values()
+            .any(|flight| matches!(flight, Flight::Removal(_)))
     }
 
     fn expiring(&self, id: &ZoneId) -> bool {
@@ -582,11 +790,18 @@ impl Task {
             followed.started = Some(now);
             followed.again = false;
             let (definition, incarnation) = (followed.definition.clone(), followed.incarnation);
+            let generation = followed.generation;
             let (shared, client) = (Arc::clone(shared), client.clone());
             let zone = id.clone();
             let handle = self.jobs.spawn(async move {
-                let tried =
-                    attempt::attempt(shared, client, zone.clone(), definition.clone()).await;
+                let tried = attempt::attempt(
+                    shared,
+                    client,
+                    zone.clone(),
+                    (incarnation, generation),
+                    definition.clone(),
+                )
+                .await;
                 Job::Tried(zone, incarnation, Box::new(tried))
             });
             self.flights
@@ -636,10 +851,21 @@ impl Task {
         let wait = due.chain(deadlines).min().map_or(LONGEST_SLEEP, |at| {
             at.duration_since(now).unwrap_or_default()
         });
-        match self.removals.is_empty() && !self.unread {
+        let wait = match self.removals.is_empty() && !self.unread {
             true => wait.min(LONGEST_SLEEP),
             false => wait.min(REMOVAL_RETRY),
+        };
+        // A zone whose deletion failed lets the next one start at the end of its retry, whatever
+        // turn came between. While a deletion runs, its end wakes the task.
+        if self.removing() {
+            return wait;
         }
+        let now = tokio::time::Instant::now();
+        self.removals
+            .iter()
+            .filter_map(|id| self.removal_failed.get(id))
+            .map(|failed| (*failed + REMOVAL_RETRY).saturating_duration_since(now))
+            .fold(wait, Duration::min)
     }
 
     /// Take the end of a job as the join of the set gives it, at `now`. Whether a try ended. A try
@@ -658,6 +884,26 @@ impl Task {
                         self.ended(&id, incarnation, *tried, now);
                         true
                     }
+                    Job::Removed(taken, kept) => {
+                        // A zone whose files went leaves the removals. One whose delete failed
+                        // stays, and the task tries again. Where the server stops, nothing is
+                        // deleted, and the next start deletes the files of each zone that is
+                        // not a secondary.
+                        // A zone whose delete failed waits for the retry before its next one.
+                        let at = tokio::time::Instant::now();
+                        for id in taken {
+                            match kept.as_ref().is_some_and(|kept| kept.contains(&id)) {
+                                true => {
+                                    self.removal_failed.insert(id, at);
+                                }
+                                false => {
+                                    self.removals.remove(&id);
+                                    self.removal_failed.remove(&id);
+                                }
+                            }
+                        }
+                        false
+                    }
                     Job::Expired(id, at, done) => {
                         if done != CopyExpired::Moved
                             && let Some(followed) = self.followed.get_mut(&id)
@@ -674,6 +920,14 @@ impl Task {
                     let tried = Tried::stopped("the try stopped without an answer");
                     self.ended(&id, incarnation, tried, now);
                     true
+                }
+                // The zones of a deletion that panicked stay, and wait for the retry.
+                Some(Flight::Removal(taken)) => {
+                    let at = tokio::time::Instant::now();
+                    for id in taken {
+                        self.removal_failed.insert(id, at);
+                    }
+                    false
                 }
                 Some(Flight::Expiry(_)) | None => false,
             },
@@ -781,6 +1035,7 @@ pub fn watch(
         state_root,
         places: Places::default(),
         wall: Wall::default(),
+        incarnations: Mutex::default(),
         #[cfg(test)]
         hooks: Hooks::default(),
     };
@@ -801,6 +1056,11 @@ fn run(
     tokio::spawn(async move {
         let mut task = Task::default();
         loop {
+            #[cfg(test)]
+            shared
+                .hooks
+                .turns
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             // Held for this read alone, so the task never keeps `Live`.
             let Some(owner) = live.upgrade() else {
                 tracing::info!(target: TARGET, "the refresh task of the secondary zones stopped: the revisions are gone");
@@ -808,13 +1068,24 @@ fn run(
             };
             let snapshot = owner.snapshot();
             drop(owner);
-            if task.revision != Some(snapshot.revision) {
+            if task.revision != Some(snapshot.revision) || task.unread {
                 let client = client_of(&snapshot);
                 task.client = Some((snapshot.revision, client));
-                match read(&shared, Arc::clone(&snapshot)).await {
+                let read = tokio::time::timeout(BOOK_WAIT, read(&shared, Arc::clone(&snapshot)))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(Why::Other(String::from(
+                            "the copies of the applier did not read in time",
+                        )))
+                    });
+                match read {
                     Ok(read) => {
                         task.unread = false;
                         task.follow(&snapshot, read, shared.wall.now());
+                        *shared
+                            .incarnations
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner) = task.incarnations_in_force();
                     }
                     Err(why) => {
                         task.unread = true;
@@ -822,9 +1093,7 @@ fn run(
                     }
                 }
             }
-            if !task.removals.is_empty() {
-                task.remove(&shared).await;
-            }
+            task.start_removal(&shared);
             let now = shared.wall.now();
             task.start_expiries(&shared, now);
             task.start_due(&shared, now);

@@ -82,13 +82,31 @@ impl ZonesHandle<'_> {
         checked: &Checked,
         now: i64,
     ) -> Result<CheckDone, CheckRefused> {
+        self.checked_by(id, checked.serial(), checked.from(), None, now, |_, _| {
+            checked.clone()
+        })
+    }
+
+    /// The steps of a check of the copy of zone `id` at `serial` from the primary `from`, where
+    /// `make` gives the check under the lock, from the copy that the book holds and the secondary
+    /// of the revision in force. Where `ask` is some, the lock asks it first whether the try
+    /// holds.
+    pub(super) fn checked_by(
+        self,
+        id: &ZoneId,
+        serial: Serial,
+        from: std::net::SocketAddr,
+        ask: Option<&super::CopyAsk>,
+        now: i64,
+        make: impl FnOnce(&super::HeldCopy, &crate::zones::SecondaryZone) -> Checked,
+    ) -> Result<CheckDone, CheckRefused> {
         let manager = self.manager;
         // Before the lock, the digest of the zone in force at the serial of the check, which costs
         // a pass over the zone.
         let early = manager.live.as_ref().map(|live| live.snapshot());
         let early_serving = early
             .as_deref()
-            .and_then(|early| answering_at(early, id, checked.serial()))
+            .and_then(|early| answering_at(early, id, serial))
             .map(zone::Zone::digest);
         #[cfg(test)]
         super::hooks::before_lock(manager);
@@ -96,22 +114,29 @@ impl ZonesHandle<'_> {
             .hold_applying()
             .map_err(|_| CheckRefused::Stopping)?;
         let locked = applying.locked();
+        if let Some(ask) = ask {
+            ask.refusal().map_err(CheckRefused::Refused)?;
+        }
         let not_held = || CheckRefused::NotHeld {
             id: id.clone(),
-            serial: checked.serial(),
+            serial,
         };
         let (Some(held), Some(live)) = (locked.held_copy(id), manager.live.as_ref()) else {
             return Err(not_held());
         };
-        let serial = held.copy.zone().soa().serial;
-        if serial != checked.serial() {
+        if held.copy.zone().soa().serial != serial {
             return Err(not_held());
         }
         let published = live.snapshot();
+        if let Some(ask) = ask {
+            ask.generation_refusal(&locked, &published, id)
+                .map_err(CheckRefused::Refused)?;
+        }
         let copy = held.copy.zone();
         let secondary = locked
-            .asks(&published, id, copy.apex(), checked.from())
+            .asks(&published, id, copy.apex(), from)
             .map_err(CheckRefused::Refused)?;
+        let checked = &make(&held, &secondary);
         let expire =
             expire_of(&secondary, copy).max(seconds_until(checked.checked(), checked.expires()));
         let judged = locked

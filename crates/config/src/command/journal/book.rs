@@ -44,6 +44,47 @@ pub(in crate::command) struct ZoneBook {
     /// where it serves, and the zone stopped where it expired, so an incremental transfer and a
     /// check read the copy here.
     copies: Mutex<std::collections::HashMap<zone::ZoneId, HeldCopy>>,
+    /// The generation of each secondary zone of the revisions in force, by its zone, with its
+    /// apex: the revision since which the zone has been a secondary at that apex
+    /// (`command/copies/asked.rs`). A zone that leaves and comes back, or comes back at another
+    /// apex, takes the revision in which it comes back, so a try that started for the zone before
+    /// is refused. Only the revision in force writes it: the first read after a start seeds it from
+    /// that revision, where no revision was published since the start, and each revision that is
+    /// published then notes its own. So the generation of each secondary at a start is the
+    /// revision in force, because no try of a past process survives a start. A read writes no
+    /// generation of the snapshot that it is given.
+    generations: Mutex<Generations>,
+}
+
+/// The generations of the secondary zones, and whether a revision wrote them since the start.
+#[derive(Default)]
+struct Generations {
+    written: bool,
+    held: std::collections::HashMap<zone::ZoneId, (dns_proto::Name<'static>, u64)>,
+}
+
+impl Generations {
+    /// Note the generation of each secondary zone of `snapshot`: a zone held at the same apex keeps
+    /// its generation, a new one, or one at another apex, takes the revision of `snapshot`, and a
+    /// zone that `snapshot` holds as no secondary goes.
+    fn note(&mut self, snapshot: &crate::live::Snapshot) {
+        self.written = true;
+        self.held.retain(|id, _| snapshot.secondaries.contains(id));
+        for id in snapshot.secondaries.iter() {
+            let Some(apex) = apex_in(snapshot, id) else {
+                self.held.remove(id);
+                continue;
+            };
+            let same = self
+                .held
+                .get(id)
+                .is_some_and(|(held, _)| held.wire().eq_ignore_ascii_case(apex.wire()));
+            if !same {
+                self.held
+                    .insert(id.clone(), (apex.clone(), snapshot.revision));
+            }
+        }
+    }
 }
 
 /// The zones that a process holds stopped, or stopped for a difference, with the reason.
@@ -246,6 +287,34 @@ impl ZoneBook {
             .fold(0, usize::saturating_add)
     }
 
+    /// Note the generation of each secondary zone of `snapshot`, a revision just published
+    /// ([`Generations::note`]).
+    pub(in crate::command) fn note_generations(&self, snapshot: &crate::live::Snapshot) {
+        self.generations_held().note(snapshot);
+    }
+
+    /// The generation of the secondary zone `id` in `published`, the revision in force under the
+    /// lock of the applier, with its apex, or `None` where it holds no such zone. It writes
+    /// nothing, but seeds the generations from `published` where no revision noted them since the
+    /// start: the caller gives the revision in force, never an older one.
+    pub(in crate::command) fn generation_of(
+        &self,
+        published: &crate::live::Snapshot,
+        id: &zone::ZoneId,
+    ) -> Option<(dns_proto::Name<'static>, u64)> {
+        let mut generations = self.generations_held();
+        if !generations.written {
+            generations.note(published);
+        }
+        generations.held.get(id).cloned()
+    }
+
+    fn generations_held(&self) -> std::sync::MutexGuard<'_, Generations> {
+        self.generations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn held_copies(
         &self,
     ) -> std::sync::MutexGuard<'_, std::collections::HashMap<zone::ZoneId, HeldCopy>> {
@@ -253,6 +322,18 @@ impl ZoneBook {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
+
+/// The apex of the zone `id` of the operator in `snapshot`.
+fn apex_in<'s>(
+    snapshot: &'s crate::live::Snapshot,
+    id: &zone::ZoneId,
+) -> Option<&'s dns_proto::Name<'static>> {
+    snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id)
+        .map(zone::Zone::apex)
 }
 
 #[cfg(test)]

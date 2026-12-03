@@ -242,12 +242,6 @@ impl CopyDeadline {
     pub fn expired(&self, now: SystemTime) -> bool {
         self.left(now).is_zero()
     }
-
-    /// Whether `other` is this very cell, a clone of it, and not another cell that holds the same
-    /// deadline: the refresh task knows by it that the copy it saw is the copy the applier holds.
-    pub fn shares_cell(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
 }
 
 impl core::fmt::Debug for CopyDeadline {

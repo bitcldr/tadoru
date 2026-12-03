@@ -198,6 +198,16 @@ impl Primary {
             .collect()
     }
 
+    /// How many queries for `apex` came over TCP.
+    pub(super) fn transfers_of(&self, apex: &str) -> usize {
+        self.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(over, _, asked)| *over == "tcp" && asked == apex)
+            .count()
+    }
+
     /// How many queries came, over both transports.
     pub(super) fn queries(&self) -> usize {
         self.asked.lock().unwrap().len()

@@ -45,6 +45,7 @@ use crate::command::{ConfigManager, Locked, ZonesHandle};
 use crate::error::ConfigError;
 use crate::live::Snapshot;
 
+mod asked;
 mod check;
 #[cfg(test)]
 pub(in crate::command) mod hooks;
@@ -52,6 +53,7 @@ pub(in crate::command) mod kept;
 mod removal;
 pub(in crate::command) mod start;
 
+pub use asked::{AskHolds, CheckAsk, CopyAsk, SecondaryBook};
 pub use check::{CheckDone, CheckRefused, CopyExpired};
 pub use removal::CopyFiles;
 
@@ -158,6 +160,14 @@ pub enum LoadRefused {
     /// The load took the lock of the applier after the deadline of its try.
     #[error("the load waited for the lock past the deadline of its try, so the copy does not load")]
     Late,
+    /// The zone of the try left the refresh task and came back as another zone at the same id
+    /// while the copy came.
+    #[error("the zone left and came back while the copy came, so the copy does not load")]
+    Left,
+    /// The zone of the try is turned off in the revision in force: it takes no copy and no check
+    /// until it is on again.
+    #[error("the zone is turned off, so the copy does not load")]
+    Off,
     /// A revision took the zone away, or changed it, while the copy came.
     #[error("{0}, so the copy does not load")]
     Gone(CopyGone),
@@ -302,6 +312,17 @@ impl ConfigManager {
         load: CopyLoad,
         now: i64,
     ) -> Result<CopyLoaded, Ended> {
+        self.load_copy_ended_with(load, None, now)
+    }
+
+    /// The steps of a load, with what the refresh task asks under the lock where `ask` is some
+    /// ([`ZonesHandle::load_copy_asked`]).
+    pub(in crate::command) fn load_copy_ended_with(
+        &self,
+        mut load: CopyLoad,
+        ask: Option<&CopyAsk>,
+        now: i64,
+    ) -> Result<CopyLoaded, Ended> {
         let id = &load.id;
         // Before the lock, the digest of the zone of the copy, which costs a pass over the copy. No
         // value of `zone.toml` is part of it, so the values that the copy takes under the lock,
@@ -321,11 +342,26 @@ impl ConfigManager {
         if Instant::now() >= load.deadline {
             return Err(LoadRefused::Late.into());
         }
+        if let Some(ask) = ask {
+            ask.refusal()?;
+        }
         let Some(live) = &self.live else {
             return Err(LoadRefused::Gone(CopyGone::Zone(id.clone())).into());
         };
         let published = live.snapshot();
+        if let Some(ask) = ask {
+            ask.generation_refusal(&locked, &published, id)?;
+        }
         let secondary = locked.asks(&published, id, load.copy.zone().apex(), load.from)?;
+        // The deadline of the copy from the bounds in force now, and the header of the staged copy
+        // with it, before anything is written.
+        if let Some(ask) = ask {
+            let timers = CopyTimers::of(load.copy.zone().soa(), secondary.bounds());
+            load.expires = timers.after_load(load.transferred, ask.expire);
+            load.staged
+                .set_expires(load.expires)
+                .map_err(LoadRefused::Source)?;
+        }
         // The values of the revision in force, which a revision that landed since the read above
         // changed. The copy of a transfer holds its zone alone, so the zone takes them in place.
         let copy = Arc::new(with_served_values(&published, id, load.copy));
@@ -505,6 +541,7 @@ impl Locked<'_> {
     /// Drop the copy of each secondary that `snapshot`, a revision just published, no longer
     /// holds, or holds at another apex, so a zone made again at the id never takes it.
     pub(in crate::command) fn forget_gone_copies(&self, snapshot: &Snapshot) {
+        self.zone_book().note_generations(snapshot);
         self.zone_book()
             .retain_copies(|id, held| still_held(snapshot, id, held));
     }
