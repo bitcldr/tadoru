@@ -41,10 +41,31 @@ pub enum StoreError {
         known: u32,
     },
 
+    /// A part of the state file is at a version this build does not know. The other parts of the
+    /// file open as they are.
+    #[error(
+        "{path}: the part {part} is at schema version {found} and this build knows {known}. An \
+         older build must not run against a newer database"
+    )]
+    PartFromTheFuture {
+        path: PathBuf,
+        part: &'static str,
+        found: u32,
+        known: u32,
+    },
+
     /// The open of a part found no state file. Only a start of the server and a restore make it,
     /// so no other opener makes one, which would hide a lost file.
     #[error("{path} does not exist: no server made it yet. Start the server once, then try again")]
     NoStateFile { path: PathBuf },
+
+    /// The open of a part found the marker of a publication of a new state file. The file that the
+    /// publication stages can replace whatever this open would write, so nothing was opened.
+    #[error(
+        "{marker} stands: a new state file is being put in place. Start the server to finish it, \
+         or run the same restore again, then try again"
+    )]
+    PublicationPending { marker: PathBuf },
 
     /// The name of the state file holds a file that is not the state file of this server: no
     /// database, or a database of another program by its application id. The problem says what the

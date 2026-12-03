@@ -569,8 +569,8 @@ pub mod seen {
     use rusqlite::Connection;
 
     thread_local! {
-        /// The file name, `PRAGMA synchronous` and `PRAGMA secure_delete` of each open on this
-        /// thread, in order.
+        /// The file name, or the name of the part, `PRAGMA synchronous` and `PRAGMA secure_delete`
+        /// of each open on this thread, in order.
         pub static OPENED: RefCell<Vec<(String, i64, i64)>> = const { RefCell::new(Vec::new()) };
     }
 
@@ -579,6 +579,11 @@ pub mod seen {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        record_named(name, connection);
+    }
+
+    /// [`record`] under `name`: the name of a part of the state file, which all share one file.
+    pub(crate) fn record_named(name: String, connection: &Connection) {
         let read = |pragma: &str| -> i64 {
             connection
                 .query_row(&format!("PRAGMA {pragma}"), [], |row| row.get(0))

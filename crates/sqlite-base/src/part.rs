@@ -7,12 +7,18 @@
 //! The authorizer is a wall in SQL alone: a holder of the raw connection can take it off, or copy
 //! the whole file through the backup of SQLite. So only the owner type of each part and the
 //! administrators may hold a connection.
+//!
+//! Only the start of the server and a restore make the file ([`make`]), and they reach every part
+//! as administrators ([`migrate_part`]). Every other opener opens a part of a file that stands
+//! ([`open_part`]), and never makes one.
 
 mod authorizer;
 #[cfg(test)]
 mod authorizer_tests;
-#[allow(dead_code, reason = "the open of a part calls it, and comes after it")]
+mod file;
 mod header;
+
+pub use file::{Busy, make, migrate_part, open_part, version_of};
 
 use crate::open::Durability;
 

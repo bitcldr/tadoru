@@ -26,6 +26,8 @@ use sqlite_base::open;
 pub mod owner;
 #[cfg(test)]
 mod page_tests;
+#[cfg(test)]
+mod part_steps_tests;
 pub mod prune_lock;
 pub mod record_times;
 /// The rewrite of each state store with the server stopped.
