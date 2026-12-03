@@ -20,10 +20,10 @@
 //! tail, and no rule of this module ever calls an unsupported frame or a frame before an intact
 //! one torn.
 //!
-//! Each kind has its body in its own file: `rows`, `counts` (counts and seals), `lists`, and
-//! `small` (head, gap, run and mark). The trailer comes with its own file, and until then a frame
-//! of a trailer part reads as unsupported. `wire` holds the bytes under them, `codes` the codes of the
-//! words, and `header` the header.
+//! Each kind has its body in its own file: `rows`, `counts` (counts and seals), `lists`,
+//! `trailer` (the trailer parts and the footer of a sealed segment), and `small` (head, gap, run
+//! and mark). `wire` holds the bytes under them, `codes` the codes of the words, and `header` the
+//! header.
 
 mod codes;
 mod counts;
@@ -31,6 +31,7 @@ mod header;
 mod lists;
 mod rows;
 mod small;
+mod trailer;
 mod wire;
 
 #[cfg(test)]
@@ -45,6 +46,8 @@ mod seeds;
 mod state_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trailer_tests;
 
 pub use codes::Dnssec;
 pub use counts::{Correction, CountGroup, Counters, Position, Seal};
@@ -52,6 +55,9 @@ pub use header::{BLOOM_BYTES, CRC_AT, Envelope, Header, crc_for};
 pub use lists::{DailyLists, Entry, HourlyLists, List, TopLists};
 pub use rows::{Client, MAX_ID, Row};
 pub use small::{Gap, GapCause, Head, Mark, Run};
+pub use trailer::{
+    FOOTER_BYTES, Footer, IndexEntry, MIN_FRAME, NAME_BLOOM_BYTES, Trailer, TrailerPart,
+};
 
 /// The version of the form that this build writes, and the latest that it reads.
 pub const VERSION: u16 = 1;
@@ -177,8 +183,8 @@ impl Kind {
             Self::Counts => counts::GROUP_STREAMS,
             Self::Seal => counts::SEAL_STREAMS,
             Self::HourlyLists | Self::DailyLists => lists::STREAMS,
+            Self::TrailerPart => trailer::STREAMS,
             Self::Head | Self::Gap | Self::Run | Self::Mark => 1,
-            _ => 0,
         }
     }
 }
@@ -192,6 +198,7 @@ pub enum Body<'u> {
     Gap(Gap),
     Run(Run),
     HourlyLists(Box<HourlyLists<'u>>),
+    TrailerPart(TrailerPart<'u>),
     Seal(Box<Seal>),
     DailyLists(Box<DailyLists<'u>>),
     Mark(Mark),
@@ -206,6 +213,7 @@ impl Body<'_> {
             Self::Gap(_) => Kind::Gap,
             Self::Run(_) => Kind::Run,
             Self::HourlyLists(_) => Kind::HourlyLists,
+            Self::TrailerPart(_) => Kind::TrailerPart,
             Self::Seal(_) => Kind::Seal,
             Self::DailyLists(_) => Kind::DailyLists,
             Self::Mark(_) => Kind::Mark,
@@ -369,8 +377,7 @@ fn read_within<'u>(
     if header::crc_of(frame, envelope.header_len as usize) != envelope.crc {
         return Err(Refusal::Crc);
     }
-    if envelope.version > VERSION || Kind::of_code(envelope.kind).is_some_and(|kind| !decoded(kind))
-    {
+    if envelope.version > VERSION {
         return Ok(Read::Unsupported(envelope));
     }
     let header = Header::parse(frame)?;
@@ -398,25 +405,6 @@ fn read_within<'u>(
         });
     }
     Ok(Read::Valid { header, body })
-}
-
-/// Whether this build decodes the body of `kind`. The bodies of the other kinds come with their
-/// own files. Until then a frame of such a kind whose envelope and CRC hold is intact, as a frame
-/// of a later version is: it reads as unsupported, so no scan cuts across it. A code that names no
-/// kind is still refused.
-const fn decoded(kind: Kind) -> bool {
-    matches!(
-        kind,
-        Kind::Head
-            | Kind::Gap
-            | Kind::Run
-            | Kind::Mark
-            | Kind::Rows
-            | Kind::Counts
-            | Kind::Seal
-            | Kind::HourlyLists
-            | Kind::DailyLists
-    )
 }
 
 /// The body of `header` from its unpacked bytes, with no CRC and no zstd: every rule of the body
@@ -447,9 +435,6 @@ pub fn decode_body<'u>(header: &Header, unpacked: &'u [u8]) -> Result<Body<'u>, 
         }
         (_, _) => return Err(Refusal::Rows(header.rows)),
     }
-    if !decoded(kind) {
-        return Err(Refusal::Kind(kind.code()));
-    }
     let mut streams = wire::split(unpacked, kind.streams())?;
     Ok(match kind {
         Kind::Rows => Body::Rows(rows::decode(header, streams)?),
@@ -457,7 +442,8 @@ pub fn decode_body<'u>(header: &Header, unpacked: &'u [u8]) -> Result<Body<'u>, 
         Kind::Seal => Body::Seal(Box::new(counts::decode_seal(streams)?)),
         Kind::HourlyLists => Body::HourlyLists(Box::new(lists::decode_hourly(streams)?)),
         Kind::DailyLists => Body::DailyLists(Box::new(lists::decode_daily(streams)?)),
-        _ => {
+        Kind::TrailerPart => Body::TrailerPart(trailer::decode_part(streams)?),
+        Kind::Head | Kind::Gap | Kind::Run | Kind::Mark => {
             let stream = streams.pop().ok_or(Refusal::Table)?;
             match kind {
                 Kind::Head => Body::Head(small::decode_head(stream)?),
@@ -497,6 +483,7 @@ pub fn write(number: u32, body: &Body<'_>) -> Result<Vec<u8>, Unwritable> {
             Header::empty(Kind::HourlyLists),
         ),
         Body::DailyLists(lists) => (lists::encode_daily(lists), Header::empty(Kind::DailyLists)),
+        Body::TrailerPart(part) => (trailer::encode_part(part), Header::empty(Kind::TrailerPart)),
         Body::Head(head) => (vec![small::encode_head(head)], Header::empty(Kind::Head)),
         Body::Gap(gap) => (vec![small::encode_gap(gap)], Header::empty(Kind::Gap)),
         Body::Run(run) => (vec![small::encode_run(run)], Header::empty(Kind::Run)),

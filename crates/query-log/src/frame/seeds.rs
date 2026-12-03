@@ -2,8 +2,10 @@
 //!
 //! - `log_frame_read`: a file of frames. One file of each kind, a segment of the kinds of the
 //!   log, the same segment with a torn tail, frames before and after zeros, a frame of a later
-//!   version.
+//!   version, and a sealed segment with its trailer and its footer.
 //! - `frame_body`: a header of version 1 and then an unpacked body, of each kind.
+//! - `trailer_read`: the tail of a segment with plain bodies: bytes of frames, the trailer parts
+//!   each as a header and its unpacked body, and the footer.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -19,6 +21,7 @@ pub(super) fn all() -> Vec<(&'static str, String, Vec<u8>)> {
     let mut bodies = small_bodies();
     bodies.extend(super::rows_tests::seed_bodies(&mut rng));
     bodies.extend(super::counts_tests::seed_bodies(&mut rng));
+    bodies.extend(super::trailer_tests::seed_bodies(&mut rng));
     let mut seeds = Vec::new();
     let mut segment = Vec::new();
     for (number, (label, body)) in bodies.iter().enumerate() {
@@ -40,6 +43,7 @@ pub(super) fn all() -> Vec<(&'static str, String, Vec<u8>)> {
     let crc = crc_for(&later).unwrap();
     later[CRC_AT..CRC_AT + 4].copy_from_slice(&crc.to_le_bytes());
     seeds.push(("log_frame_read", "a-later-version".to_owned(), later));
+    seeds.extend(super::trailer_tests::seed_segments(&mut rng, &segment));
     seeds
 }
 
@@ -132,6 +136,6 @@ pub(super) fn meaning(target: &str, bytes: &[u8]) -> String {
             Ok(header) => format!("{:?}", decode_body(&header, &bytes[HEADER_BYTES..])),
             Err(refusal) => format!("{refusal:?}"),
         },
-        _ => panic!("no seeds of {target}"),
+        _ => super::trailer_tests::meaning_of_a_tail(bytes),
     }
 }

@@ -276,7 +276,7 @@ jobs:
               archive_head
           - crate: query-log
             targets: >-
-              bands_decode log_frame_read frame_body
+              bands_decode log_frame_read frame_body trailer_read
           - crate: outbound
             targets: >-
               proxy_head proxy_reply

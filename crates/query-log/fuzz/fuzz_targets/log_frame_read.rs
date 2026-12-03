@@ -24,25 +24,8 @@
 
 use libfuzzer_sys::{fuzz_mutator, fuzz_target, fuzzer_mutate};
 use query_log::frame::{
-    self, After, Before, Body, Budget, CRC_AT, Envelope, Kind, Read, Refusal, State, Unwritable,
+    self, After, Before, Body, Budget, CRC_AT, Envelope, Read, Refusal, State, Unwritable,
 };
-
-/// Whether this build decodes the body of `kind`: a frame of a kind that it does not decode yet is
-/// unsupported, as a frame of a later version is.
-const fn decoded(kind: Kind) -> bool {
-    matches!(
-        kind,
-        Kind::Head
-            | Kind::Gap
-            | Kind::Run
-            | Kind::Mark
-            | Kind::Rows
-            | Kind::Counts
-            | Kind::Seal
-            | Kind::HourlyLists
-            | Kind::DailyLists
-    )
-}
 
 /// Whether any place of `file` from `from` up to `to` holds a frame that reads alone.
 fn reads_between(file: &[u8], from: usize, to: usize) -> Option<usize> {
@@ -81,10 +64,7 @@ fuzz_target!(|data: &[u8]| {
                 at += header.frame_len();
             }
             State::Unsupported(envelope) => {
-                assert!(
-                    envelope.version > frame::VERSION
-                        || Kind::of_code(envelope.kind).is_some_and(|kind| !decoded(kind))
-                );
+                assert!(envelope.version > frame::VERSION);
                 break;
             }
             State::TornTail

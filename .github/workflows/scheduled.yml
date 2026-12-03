@@ -404,7 +404,7 @@ jobs:
               archive_head
           - crate: query-log
             targets: >-
-              bands_decode log_frame_read frame_body
+              bands_decode log_frame_read frame_body trailer_read
           - crate: outbound
             targets: >-
               proxy_head proxy_reply
@@ -620,7 +620,7 @@ jobs:
         crates/blocklist:read_line crates/blocklist:artifact_decode crates/blocklist:list_compile
         crates/cache:snapshot_decode
         crates/query-log:bands_decode crates/query-log:log_frame_read crates/query-log:frame_body
-        crates/state:archive_head
+        crates/query-log:trailer_read crates/state:archive_head
         crates/outbound:proxy_head crates/outbound:proxy_reply
         crates/zone:zone_read crates/zone:zone_update crates/zone:journal_read crates/zone:zone_rewrite
         crates/zone:stub_learn crates/zone:replay_fold crates/zone:zone_edit crates/zone:edit_line

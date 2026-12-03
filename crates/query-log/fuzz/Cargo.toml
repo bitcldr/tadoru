@@ -37,3 +37,10 @@ path = "fuzz_targets/frame_body.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "trailer_read"
+path = "fuzz_targets/trailer_read.rs"
+test = false
+doc = false
+bench = false

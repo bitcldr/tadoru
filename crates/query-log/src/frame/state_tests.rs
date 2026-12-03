@@ -306,9 +306,12 @@ fn a_frame_that_reads_costs_the_budget_nothing() {
 /// intact, as a frame of a later version is.
 #[test]
 fn a_frame_of_each_kind_after_a_damaged_frame_is_found() {
-    for fixture in [
-        &include_bytes!("fixtures/counts.frame")[..],
-        &include_bytes!("fixtures/trailer-part.frame")[..],
+    for (fixture, kind) in [
+        (&include_bytes!("fixtures/counts.frame")[..], Kind::Counts),
+        (
+            &include_bytes!("fixtures/trailer-part.frame")[..],
+            Kind::TrailerPart,
+        ),
     ] {
         let mut file = gap(0);
         let next = file.len();
@@ -319,10 +322,7 @@ fn a_frame_of_each_kind_after_a_damaged_frame_is_found() {
             seen(&file, 0),
             Seen::Corrupt(Refusal::Crc, After::Frame(next))
         );
-        assert!(matches!(
-            seen(&file, next),
-            Seen::Valid(_) | Seen::Unsupported(1)
-        ));
+        assert_eq!(seen(&file, next), Seen::Valid(kind));
     }
 }
 
