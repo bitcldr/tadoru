@@ -1,4 +1,5 @@
-//! The kinds of one stream: the head of a segment, a gap, a run of sampling and a mark.
+//! The kinds of one stream: the head of a segment, a gap, a run of sampling, a mark, and the start
+//! of a run of the process.
 
 use super::wire::{In, Out};
 use super::{Fault, Refusal};
@@ -135,6 +136,34 @@ pub(super) fn decode_run(mut stream: In<'_>) -> Result<Run, Refusal> {
     };
     stream.end()?;
     Ok(Run { first_id, one_in })
+}
+
+/// The start of a run of the process: the first id that the run can give, and when it started.
+/// The writer puts it on the disk before the run gives any id, so a start that finds it knows that
+/// the ids from `first_id` on may have been given, also where no row of them reached the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Begin {
+    pub first_id: u64,
+    /// In milliseconds since the Unix epoch.
+    pub at: i64,
+}
+
+pub(super) fn encode_begin(begin: &Begin) -> Out {
+    let mut out = Out::default();
+    out.varint(begin.first_id);
+    out.signed(begin.at);
+    out
+}
+
+/// The start of a run, whose first id is an id that a row can take: 1 or more, and below 2^53.
+pub(super) fn decode_begin(mut stream: In<'_>) -> Result<Begin, Refusal> {
+    let first_id = stream.varint()?;
+    if first_id == 0 || first_id >= super::rows::MAX_ID {
+        return Err(stream.fault(Fault::Bound));
+    }
+    let at = stream.signed()?;
+    stream.end()?;
+    Ok(Begin { first_id, at })
 }
 
 pub(super) fn encode_mark(mark: &Mark) -> Out {

@@ -21,8 +21,8 @@
 //! one torn.
 //!
 //! Each kind has its body in its own file: `rows`, `counts` (counts and seals), `lists`,
-//! `trailer` (the trailer parts and the footer of a sealed segment), and `small` (head, gap, run
-//! and mark). `wire` holds the bytes under them, `codes` the codes of the words, and `header` the
+//! `trailer` (the trailer parts and the footer of a sealed segment), and `small` (head, gap, run,
+//! mark and start). `wire` holds the bytes under them, `codes` the codes of the words, and `header` the
 //! header.
 
 mod codes;
@@ -54,7 +54,7 @@ pub use counts::{Correction, CountGroup, Counters, Position, Seal};
 pub use header::{BLOOM_BYTES, CRC_AT, Envelope, Header, crc_for};
 pub use lists::{DailyLists, Entry, HourlyLists, List, TopLists};
 pub use rows::{Client, MAX_ID, Row};
-pub use small::{Gap, GapCause, Head, Mark, Run};
+pub use small::{Begin, Gap, GapCause, Head, Mark, Run};
 pub use trailer::{
     FOOTER_BYTES, Footer, IndexEntry, MAX_ENTRIES, MAX_NAME_BYTES, MAX_NAMES, MAX_PARTS, MIN_FRAME,
     NAME_BLOOM_BYTES, Trailer, TrailerPart,
@@ -129,10 +129,13 @@ pub enum Kind {
     DailyLists,
     /// A day or a whole month that is not exact, as a late question or a damaged frame leaves it.
     Mark,
+    /// The start of a run of the process: the first id that it can give, written before it gives
+    /// any.
+    Start,
 }
 
 impl Kind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Head,
         Self::Rows,
         Self::Counts,
@@ -143,6 +146,7 @@ impl Kind {
         Self::Seal,
         Self::DailyLists,
         Self::Mark,
+        Self::Start,
     ];
 
     pub const fn magic(self) -> Magic {
@@ -153,7 +157,8 @@ impl Kind {
             | Self::Gap
             | Self::Run
             | Self::HourlyLists
-            | Self::TrailerPart => Magic::Log,
+            | Self::TrailerPart
+            | Self::Start => Magic::Log,
             Self::Seal | Self::DailyLists | Self::Mark => Magic::Rollups,
         }
     }
@@ -170,6 +175,7 @@ impl Kind {
             Self::Seal => 8,
             Self::DailyLists => 9,
             Self::Mark => 10,
+            Self::Start => 11,
         }
     }
 
@@ -185,7 +191,7 @@ impl Kind {
             Self::Seal => counts::SEAL_STREAMS,
             Self::HourlyLists | Self::DailyLists => lists::STREAMS,
             Self::TrailerPart => trailer::STREAMS,
-            Self::Head | Self::Gap | Self::Run | Self::Mark => 1,
+            Self::Head | Self::Gap | Self::Run | Self::Mark | Self::Start => 1,
         }
     }
 }
@@ -203,6 +209,7 @@ pub enum Body<'u> {
     Seal(Box<Seal>),
     DailyLists(Box<DailyLists<'u>>),
     Mark(Mark),
+    Start(Begin),
 }
 
 impl Body<'_> {
@@ -218,6 +225,7 @@ impl Body<'_> {
             Self::Seal(_) => Kind::Seal,
             Self::DailyLists(_) => Kind::DailyLists,
             Self::Mark(_) => Kind::Mark,
+            Self::Start(_) => Kind::Start,
         }
     }
 }
@@ -444,12 +452,13 @@ pub fn decode_body<'u>(header: &Header, unpacked: &'u [u8]) -> Result<Body<'u>, 
         Kind::HourlyLists => Body::HourlyLists(Box::new(lists::decode_hourly(streams)?)),
         Kind::DailyLists => Body::DailyLists(Box::new(lists::decode_daily(streams)?)),
         Kind::TrailerPart => Body::TrailerPart(trailer::decode_part(streams)?),
-        Kind::Head | Kind::Gap | Kind::Run | Kind::Mark => {
+        Kind::Head | Kind::Gap | Kind::Run | Kind::Mark | Kind::Start => {
             let stream = streams.pop().ok_or(Refusal::Table)?;
             match kind {
                 Kind::Head => Body::Head(small::decode_head(stream)?),
                 Kind::Gap => Body::Gap(small::decode_gap(stream)?),
                 Kind::Run => Body::Run(small::decode_run(stream)?),
+                Kind::Start => Body::Start(small::decode_begin(stream)?),
                 _ => Body::Mark(small::decode_mark(stream)?),
             }
         }
@@ -489,6 +498,7 @@ pub fn write(number: u32, body: &Body<'_>) -> Result<Vec<u8>, Unwritable> {
         Body::Gap(gap) => (vec![small::encode_gap(gap)], Header::empty(Kind::Gap)),
         Body::Run(run) => (vec![small::encode_run(run)], Header::empty(Kind::Run)),
         Body::Mark(mark) => (vec![small::encode_mark(mark)], Header::empty(Kind::Mark)),
+        Body::Start(begin) => (vec![small::encode_begin(begin)], Header::empty(Kind::Start)),
     };
     let unpacked = wire::join(&streams);
     if unpacked.len() > MAX_UNPACKED {

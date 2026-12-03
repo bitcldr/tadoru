@@ -111,8 +111,20 @@ pub struct Report {
     pub gaps: Vec<Gap>,
     /// The last id of the rows of the newest frame of rows that reads.
     pub last_id: Option<u64>,
+    /// The largest first id of a start of a run that reads.
+    pub start_id: Option<u64>,
     /// The store of the newest head that reads.
     pub store: Option<[u8; 16]>,
+}
+
+impl Report {
+    /// The newest id that the log names: the larger of the last id of its rows and the first id
+    /// of its newest start of a run. A run that crashed before any of its rows reached the disk
+    /// still gave ids from that first id on.
+    #[must_use]
+    pub fn newest(&self) -> Option<u64> {
+        self.last_id.max(self.start_id)
+    }
 }
 
 /// The log after a start.
@@ -499,6 +511,9 @@ pub(super) fn settle(
         }
         Read::Sealed(entries) => {
             let lost_gap = read::lost_gap(&read::gaps(&found.reading, &entries)?);
+            report.start_id = report
+                .start_id
+                .max(read::start_id(&found.reading, &entries)?);
             (Shape::Sealed, entries, Vec::new(), lost_gap)
         }
         Read::Kept(kept, scan) => {
@@ -506,6 +521,7 @@ pub(super) fn settle(
             match scan {
                 Some(scan) => {
                     let lost_gap = read::lost_gap(&scan.gaps);
+                    report.start_id = report.start_id.max(scan.start_id);
                     (Shape::Kept(kept), scan.entries, scan.damaged, lost_gap)
                 }
                 None => (Shape::Kept(kept), Vec::new(), Vec::new(), None),
@@ -518,6 +534,7 @@ pub(super) fn settle(
             }
             let shape = reseal_shape(tree, start, found, &bytes, &scan, report)?;
             let lost_gap = read::lost_gap(&scan.gaps);
+            report.start_id = report.start_id.max(scan.start_id);
             (shape, scan.entries, scan.damaged, lost_gap)
         }
     };

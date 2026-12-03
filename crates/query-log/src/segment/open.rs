@@ -12,7 +12,7 @@ use super::{MAX_INDEX_BYTES, MAX_SPAN_MS, Place, ROOM_STEP, Rule, name_bloom_add
 use crate::bands::{BANDS, band_of};
 use crate::durable::{Appending, DurableError, Room, Tree};
 use crate::frame::{
-    self, Body, Head, IndexEntry, Kind, MAX_ENTRIES, MAX_NAME_BYTES, MAX_NAMES, MAX_PARTS,
+    self, Begin, Body, Head, IndexEntry, Kind, MAX_ENTRIES, MAX_NAME_BYTES, MAX_NAMES, MAX_PARTS,
     NAME_BLOOM_BYTES, Position, Read, Unwritable,
 };
 
@@ -470,6 +470,20 @@ impl OpenSegment {
             self.room_end = Some(self.written_end);
         }
         self.sync()
+    }
+
+    /// Append the start of a run of the process, whose first id is `first_id`, at `at`, and sync
+    /// it, so that it is on the disk before this returns. The writer calls it before the intake
+    /// gives the first id of a run, so a start finds the ids of a run that crashed before any of
+    /// its rows reached the disk.
+    ///
+    /// # Errors
+    ///
+    /// As [`OpenSegment::append`] and [`OpenSegment::sync`].
+    pub fn append_start(&mut self, first_id: u64, at: i64) -> Result<Position, AppendError> {
+        let position = self.append(&Body::Start(Begin { first_id, at }))?;
+        self.sync()?;
+        Ok(position)
     }
 
     /// Put every frame written so far on the disk, with `fdatasync`: the end of form 3.

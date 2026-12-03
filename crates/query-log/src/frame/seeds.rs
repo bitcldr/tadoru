@@ -47,7 +47,7 @@ pub(super) fn all() -> Vec<(&'static str, String, Vec<u8>)> {
     seeds
 }
 
-/// The head, a gap, a run and a mark.
+/// The head, a gap, a run, a mark and a start.
 fn small_bodies() -> Vec<(&'static str, Body<'static>)> {
     vec![
         (
@@ -75,6 +75,13 @@ fn small_bodies() -> Vec<(&'static str, Body<'static>)> {
             }),
         ),
         ("mark", Body::Mark(Mark::Day(1_764_633_600_000))),
+        (
+            "start",
+            Body::Start(Begin {
+                first_id: 1_806_000_000_000 << 10,
+                at: 1_764_633_600_000,
+            }),
+        ),
     ]
 }
 

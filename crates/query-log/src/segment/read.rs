@@ -299,6 +299,8 @@ pub(crate) struct Scan {
     pub(crate) trailer_start: Option<u64>,
     /// Each valid gap frame, with its number.
     pub(crate) gaps: Vec<(u32, Gap)>,
+    /// The largest first id of a valid start of a run.
+    pub(crate) start_id: Option<u64>,
     /// Whether an intact frame was found: valid or of a later version.
     pub(crate) intact: bool,
     /// The damaged bytes between valid frames, from and to.
@@ -321,6 +323,7 @@ pub(crate) fn scan(file: &[u8]) -> Scan {
         valid_end: 0,
         trailer_start: None,
         gaps: Vec::new(),
+        start_id: None,
         intact: false,
         damaged: Vec::new(),
         past_bounds: false,
@@ -342,8 +345,12 @@ pub(crate) fn scan(file: &[u8]) -> Scan {
                 } else {
                     scan.trailer_start = None;
                     scan.keep_end = end;
-                    if let Body::Gap(gap) = &body {
-                        scan.gaps.push((header.number, *gap));
+                    match &body {
+                        Body::Gap(gap) => scan.gaps.push((header.number, *gap)),
+                        Body::Start(begin) => {
+                            scan.start_id = scan.start_id.max(Some(begin.first_id));
+                        }
+                        _ => {}
                     }
                     scan.add(entry(at as u64, &header, &body), &body);
                     if header.kind == Kind::Rows {
@@ -478,4 +485,31 @@ pub(crate) fn lost_gap(gaps: &[(u32, Gap)]) -> Option<u32> {
         .filter(|(_, gap)| gap.cause == GapCause::Lost)
         .map(|(number, _)| *number)
         .max()
+}
+
+/// The largest first id of a valid start of a run among the frames `entries` of `reading`.
+pub(crate) fn start_id(
+    reading: &Reading,
+    entries: &[IndexEntry],
+) -> Result<Option<u64>, SegmentError> {
+    let mut found = None;
+    for entry in entries.iter().filter(|entry| entry.kind == Kind::Start) {
+        let inside = entry
+            .offset
+            .checked_add(entry.length.into())
+            .is_some_and(|end| end <= reading.size());
+        if !inside {
+            continue;
+        }
+        let bytes = reading.read(entry.offset, entry.length as usize)?;
+        let mut unpacked = Vec::new();
+        if let Ok(Read::Valid {
+            body: Body::Start(begin),
+            ..
+        }) = frame::read(&bytes, 0, Before::default(), &mut unpacked)
+        {
+            found = found.max(Some(begin.first_id));
+        }
+    }
+    Ok(found)
 }

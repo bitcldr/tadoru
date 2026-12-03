@@ -43,7 +43,7 @@ pub(super) fn round_trip(number: u32, body: &Body<'_>) {
     }
 }
 
-/// A random head, gap, run and mark write and read back to themselves.
+/// A random head, gap, run, mark and start write and read back to themselves.
 #[test]
 fn random_small_bodies_read_back_to_themselves() {
     let mut rng = StdRng::seed_from_u64(0x6b69_6e64);
@@ -86,6 +86,31 @@ fn random_small_bodies_read_back_to_themselves() {
             },
         };
         round_trip(rng.random(), &Body::Mark(mark));
+        round_trip(
+            rng.random(),
+            &Body::Start(Begin {
+                first_id: rng.random_range(1..MAX_ID),
+                at: rng.random(),
+            }),
+        );
+    }
+}
+
+/// The first id of a start is an id that a row can take: 1 or more, and below 2^53.
+/// Break: drop the test of the bound in `decode_begin`.
+#[test]
+fn a_start_whose_first_id_no_row_can_take_is_refused() {
+    let start = |first_id| write(0, &Body::Start(Begin { first_id, at: 7 }));
+    assert!(start(1).is_ok());
+    assert!(start(MAX_ID - 1).is_ok());
+    for first_id in [0, MAX_ID, u64::MAX] {
+        assert!(
+            matches!(
+                start(first_id),
+                Err(Unwritable::Refused(Refusal::Stream { .. }))
+            ),
+            "{first_id}"
+        );
     }
 }
 

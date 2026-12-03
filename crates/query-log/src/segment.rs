@@ -30,6 +30,8 @@ mod newest_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
+mod run_tests;
+#[cfg(test)]
 mod seal_tests;
 #[cfg(test)]
 mod start_tests;

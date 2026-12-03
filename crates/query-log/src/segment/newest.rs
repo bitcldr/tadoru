@@ -46,12 +46,16 @@ pub(super) fn newest_segment(
             file.sync_data()?;
             let mut known = known(newest.place, newest.first, Shape::Sealed, &entries);
             known.lost_gap = read::lost_gap(&read::gaps(&newest.reading, &entries)?);
+            report.start_id = report
+                .start_id
+                .max(read::start_id(&newest.reading, &entries)?);
             return none(settled(tree, start, known, next_number, segments, report)?);
         }
         Read::Broken(scan, bytes) => {
             let shape = reseal_shape(tree, start, &newest, &bytes, &scan, report)?;
             let mut known = known(newest.place, newest.first, shape, &scan.entries);
             known.lost_gap = read::lost_gap(&scan.gaps);
+            report.start_id = report.start_id.max(scan.start_id);
             return none(settled(tree, start, known, next_number, segments, report)?);
         }
         other => {
@@ -62,6 +66,7 @@ pub(super) fn newest_segment(
         }
     };
     report.last_id = report.last_id.max(scan.rows.last_id);
+    report.start_id = report.start_id.max(scan.start_id);
     report.damaged.extend(
         scan.damaged
             .iter()
