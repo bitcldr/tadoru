@@ -382,7 +382,7 @@ pub enum Error {
     BinaryVersionLine { found: String, expected: String },
 
     #[error(
-        "the payload lacks {missing:?} and holds {extra:?}; it must hold the two archives, SHA256SUMS, plan.json and the image alone"
+        "the payload lacks {missing:?} and holds {extra:?}; it must hold the two archives, tadoru-install.sh, SHA256SUMS, plan.json and the image alone"
     )]
     PayloadFiles {
         missing: Vec<String>,
@@ -398,7 +398,9 @@ pub enum Error {
         source: std::io::Error,
     },
 
-    #[error("SHA256SUMS of the payload is not the list of the sums of its two archives")]
+    #[error(
+        "SHA256SUMS of the payload is not the list of the sums of its two archives and its install script"
+    )]
     PayloadSums,
 
     #[error(
@@ -413,6 +415,14 @@ pub enum Error {
         arch: &'static str,
         name: &'static str,
         path: String,
+    },
+
+    #[error(
+        "{name} of the payload differs from {path} of the planned commit; the payload is not the one that the build wrote"
+    )]
+    PayloadFileChanged {
+        name: &'static str,
+        path: &'static str,
     },
 
     #[error("cannot read the archive {archive}: {source}")]

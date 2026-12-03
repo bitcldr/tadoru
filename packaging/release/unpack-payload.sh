@@ -7,10 +7,11 @@
 #
 # PAYLOAD is the downloaded payload, SHA the planned commit, ARCH `amd64` or `arm64`, and OUT a
 # directory to make. It refuses a runner of another machine, a checkout of another commit, a plan of
-# another commit, a sum that does not match, and an archive binary of another machine. A runner with
-# an emulator could still run a binary of the wrong machine, so the check reads the ELF header
-# rather than waiting for the start to fail. On success it prints the lines that the job appends to
-# `$GITHUB_ENV`.
+# another commit, a file of the payload that is a link or not a regular file, a sum that does not
+# match, an install script that is not the one of the commit, and an archive binary of another
+# machine. A runner with an emulator could still run a binary of the wrong machine, so the check
+# reads the ELF header rather than waiting for the start to fail. On success it prints the lines
+# that the job appends to `$GITHUB_ENV`.
 
 set -eu
 
@@ -39,6 +40,19 @@ runner=$(uname -m)
 head=$(git rev-parse HEAD)
 [ "$head" = "$sha" ] || fail "the checkout is $head, and the plan is $sha"
 
+# A file of the payload that this step reads is a regular file, not a link, before anything opens
+# it. A link could name a file outside the payload, and a read of a FIFO waits for a writer.
+plain() {
+	case "$1" in
+	'' | */* | . | ..) fail "SHA256SUMS names '$1', which is no file of the payload" ;;
+	esac
+	if [ -L "$payload/$1" ] || [ ! -f "$payload/$1" ]; then
+		fail "$1 of the payload is not a regular file"
+	fi
+}
+plain plan.json
+plain SHA256SUMS
+
 # The plan is pretty JSON, one field on each line, as the helper writes it: `{`, then lines of
 # exactly two spaces, a name and a plain value, then `}`. Anything else, such as a nested object
 # whose own `sha` could stand in for the top one, is refused before a field is read. So the
@@ -65,9 +79,24 @@ planned=$(field sha '[0-9a-f]\{40\}')
 version=$(field version '[0-9A-Za-z.-]\{1,\}')
 
 archive="tadoru-$version-linux-$arch.tar.gz"
+script=tadoru-install.sh
+# Every name that SHA256SUMS lists, the archive and the script, before any sha256sum reads them.
+while IFS= read -r line || [ -n "$line" ]; do
+	plain "${line#*  }"
+done <"$payload/SHA256SUMS"
+plain "$archive"
+plain "$script"
 grep -qxF "$(sha256sum "$payload/$archive" | cut -d ' ' -f 1)  $archive" "$payload/SHA256SUMS" \
 	|| fail "SHA256SUMS does not list $archive with its digest"
 (cd "$payload" && sha256sum --check --strict SHA256SUMS >&2) || fail "SHA256SUMS does not match"
+
+# The install script beside the archives, a regular file as checked above: SHA256SUMS lists it
+# with its digest, which is the SHA-256 of the file of the planned commit.
+found=$(sha256sum <"$payload/$script" | cut -d ' ' -f 1)
+grep -qxF "$found  $script" "$payload/SHA256SUMS" || fail "SHA256SUMS does not list $script with its digest"
+git cat-file -e "$sha:packaging/$script" 2>/dev/null || fail "the commit $sha holds no packaging/$script"
+want=$(git cat-file blob "$sha:packaging/$script" | sha256sum | cut -d ' ' -f 1)
+[ "$found" = "$want" ] || fail "$script of the payload is not packaging/$script of the commit $sha"
 
 # The archive is flat and holds these four regular files alone, as the helper writes it: no
 # directory, no link, no other name. A link could point the tests at a file of the checkout.

@@ -351,8 +351,9 @@ jobs:
           MISE_LOCKFILE=true MISE_LOCKED=true mise install zig aqua:rust-cross/cargo-zigbuild
           mise install
 
-      # Steps 1 to 4: the console once, both binaries, readelf of each, the archives, SHA256SUMS
-      # and the copy of the plan. As `just release-build` runs it.
+      # Steps 1 to 4: the console once, both binaries, readelf of each, the archives, the install
+      # script of the commit, SHA256SUMS of the archives and the script, and the copy of the plan.
+      # As `just release-build` runs it.
       - name: Build the payload
         run: |
           set -euo pipefail
@@ -714,19 +715,22 @@ jobs:
           path: ${{ runner.temp }}/release-payload
           merge-multiple: true
 
+      # The job runs the install script of the payload. unpack-payload.sh held it to the file of
+      # the commit, and this holds it to the file of the checkout, byte for byte.
       - name: Check and unpack the payload
         run: |
           set -euo pipefail
           packaging/release/unpack-payload.sh "$RUNNER_TEMP/release-payload" "$SHA" "$ARCH" \
             "$RUNNER_TEMP/release-archive" >> "$GITHUB_ENV"
+          cmp -- packaging/tadoru-install.sh "$RUNNER_TEMP/release-payload/tadoru-install.sh"
 
-      # The install script of the checkout, with the payload as its release: its checks, then the
+      # The install script of the payload, with the payload as its release: its checks, then the
       # installer and the binary of the archive, through sudo. The temporary directory of the script
       # is the one of the runner, which runs programs.
       - name: Install it
         run: |
           set -euo pipefail
-          TMPDIR="$RUNNER_TEMP" sh packaging/tadoru-install.sh --from "$RUNNER_TEMP/release-payload" --version "$VERSION"
+          TMPDIR="$RUNNER_TEMP" sh "$RUNNER_TEMP/release-payload/tadoru-install.sh" --from "$RUNNER_TEMP/release-payload" --version "$VERSION"
 
       - name: Running it twice is safe
         run: sudo "$ARCHIVE_DIR/install.sh" --binary "$ARCHIVE_DIR/tadoru"
@@ -774,13 +778,14 @@ jobs:
             }
           done
 
-      # The script again, with --start. The same version is installed, so it installs nothing: it
-      # enables and starts the service, waits for tadoru health as root, and checks that the
-      # process runs the installed binary, all on a real systemd. A failure prints the log.
+      # The script of the payload again, with --start. The same version is installed, so it
+      # installs nothing: it enables and starts the service, waits for tadoru health as root, and
+      # checks that the process runs the installed binary, all on a real systemd. A failure prints
+      # the log.
       - name: Start the service
         run: |
           set -euo pipefail
-          TMPDIR="$RUNNER_TEMP" sh packaging/tadoru-install.sh --from "$RUNNER_TEMP/release-payload" --version "$VERSION" --start \
+          TMPDIR="$RUNNER_TEMP" sh "$RUNNER_TEMP/release-payload/tadoru-install.sh" --from "$RUNNER_TEMP/release-payload" --version "$VERSION" --start \
             | tee "$RUNNER_TEMP/start.out"
           served="tadoru-install: served: the process [0-9]* runs /usr/bin/tadoru, tadoru $VERSION"
           grep -qx "$served" "$RUNNER_TEMP/start.out" || {
@@ -986,7 +991,7 @@ jobs:
       - name: The script removes the service and keeps the roots
         run: |
           set -euo pipefail
-          TMPDIR="$RUNNER_TEMP" sh packaging/tadoru-install.sh --uninstall | tee "$RUNNER_TEMP/uninstall.out"
+          TMPDIR="$RUNNER_TEMP" sh "$RUNNER_TEMP/release-payload/tadoru-install.sh" --uninstall | tee "$RUNNER_TEMP/uninstall.out"
           for line in '  sudo rm -rf /etc/tadoru /var/lib/tadoru' '  sudo userdel tadoru'; do
             grep -qxF -- "$line" "$RUNNER_TEMP/uninstall.out" || {
               echo "the removal did not print \`$line\`" >&2

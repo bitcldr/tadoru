@@ -87,9 +87,10 @@ enum Release {
     /// directory: the checks of check-plan --checkout first, then the console once, both Linux
     /// binaries with `cargo zigbuild`, `readelf` of each (the machine, and no GLIBC_ version
     /// above 2.31) and the --version line where this host runs the amd64 binary, and into --out
-    /// the two archives, SHA256SUMS, and plan.json byte for byte. It takes zig and cargo-zigbuild
-    /// from `mise which` with the lock of mise.lock required and refuses any tool of another
-    /// version than its pin. The builds start with an empty environment and an allowlist of variables.
+    /// the two archives, tadoru-install.sh of the commit, SHA256SUMS of those three, and plan.json
+    /// byte for byte. It takes zig and cargo-zigbuild from `mise which` with the lock of mise.lock
+    /// required and refuses any tool of another version than its pin. The builds start with an
+    /// empty environment and an allowlist of variables.
     Build {
         /// The plan.json of the plan job.
         #[arg(long)]
@@ -99,15 +100,16 @@ enum Release {
         out: PathBuf,
     },
     /// Check the payload that release build wrote, after check-plan of this run: exactly the two
-    /// archives, SHA256SUMS of both, plan.json byte for byte, and the image. Each archive holds
-    /// exactly the files of a release, with their modes and owner 0, and is the archive that
-    /// release build writes of them. The image, tadoru-<version>-image.tar, is the OCI archive
-    /// that BuildKit exports: one image index of linux/amd64 and linux/arm64, each with the binary
-    /// of its archive and cap_net_bind_service=+ep. It prints `image_digest=<digest>`, the digest
-    /// of that index, which GHCR must report. Without --checkout or --sums the check of the
-    /// archives is of the shape alone: a payload made again with other files and new sums passes
-    /// it. Without --image-digest the image is checked for its form and its binaries alone: an
-    /// image made again of the same binaries on another base passes it.
+    /// archives, tadoru-install.sh, SHA256SUMS of those three, plan.json byte for byte, and the
+    /// image. Each archive holds exactly the files of a release, with their modes and owner 0, and
+    /// is the archive that release build writes of them. The image, tadoru-<version>-image.tar, is
+    /// the OCI archive that BuildKit exports: one image index of linux/amd64 and linux/arm64, each
+    /// with the binary of its archive and cap_net_bind_service=+ep. It prints
+    /// `image_digest=<digest>`, the digest of that index, which GHCR must report. Without
+    /// --checkout or --sums the check of the archives and the script is of the shape alone: a
+    /// payload made again with other files and new sums passes it. Without --image-digest the
+    /// image is checked for its form and its binaries alone: an image made again of the same
+    /// binaries on another base passes it.
     CheckPayload {
         /// The plan.json of the plan job.
         #[arg(long)]
@@ -115,8 +117,8 @@ enum Release {
         /// The payload directory.
         #[arg(long)]
         payload: PathBuf,
-        /// The checkout of the planned commit: each file of the archives but the binary must be
-        /// that file of the commit.
+        /// The checkout of the planned commit: each file of the archives but the binary, and
+        /// tadoru-install.sh, must be that file of the commit.
         #[arg(long)]
         checkout: Option<PathBuf>,
         /// The SHA-256 of SHA256SUMS that the build job gave as a job output.
@@ -329,12 +331,13 @@ fn check_payload(
     image_digest: Option<&str>,
 ) -> Result<(), Error> {
     let (planned, bytes) = check_plan(path, None, None)?;
-    let archives = payload::check(dir, &planned.version, &bytes, path, sums)?;
-    let image_digest = payload::check_image(dir, &planned.version, &archives, image_digest)?;
+    let checked = payload::check(dir, &planned.version, &bytes, path, sums)?;
+    let image_digest =
+        payload::check_image(dir, &planned.version, &checked.archives, image_digest)?;
     if let Some(checkout) = checkout {
         at_planned_commit(&planned, checkout)?;
         let sha = planned.sha.as_str();
-        payload::check_sources(&archives, |file| tools::file_at(checkout, sha, file))?;
+        payload::check_sources(&checked, |file| tools::file_at(checkout, sha, file))?;
     }
     println!("payload={}", dir.display());
     println!("image_digest={image_digest}");
@@ -375,8 +378,8 @@ fn release_publish(
         })?;
     let (planned, bytes) = check_plan(path, None, Some(&copy))?;
     let version = &planned.version;
-    let archives = payload::check(&copy, version, &bytes, path, Some(sums))?;
-    let found = payload::check_image(&copy, version, &archives, Some(image_digest))?;
+    let checked = payload::check(&copy, version, &bytes, path, Some(sums))?;
+    let found = payload::check_image(&copy, version, &checked.archives, Some(image_digest))?;
     let image = publication::Digest::try_from(found)?;
     let expected = payload::expected(&copy, version, sums, image)?;
     let programs = publish::Programs {

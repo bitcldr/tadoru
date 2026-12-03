@@ -17,14 +17,14 @@ For a house with one router, [A home network, start to end](home-network.md) is 
 ## A release
 
 The [releases page](https://github.com/bitcldr/tadoru/releases) of the repository lists each
-release. A release holds three files of its own. GitHub adds two archives of the source, which
-`SHA256SUMS` does not list.
+release. A release holds the files of the table below. GitHub adds two archives of the source,
+which `SHA256SUMS` does not list.
 
 | File                                  | What it holds                                                                     |
 | ------------------------------------- | --------------------------------------------------------------------------------- |
 | `tadoru-<version>-linux-amd64.tar.gz` | The binary for 64-bit x86, `install.sh`, its unit `tadoru.service`, and `LICENSE` |
 | `tadoru-<version>-linux-arm64.tar.gz` | The same for 64-bit ARM, such as a Raspberry Pi with a 64-bit system              |
-| `SHA256SUMS`                          | The SHA-256 of each archive                                                       |
+| `SHA256SUMS`                          | The SHA-256 of each archive, and of the install script `tadoru-install.sh`        |
 
 The binary of a release holds the web console. You turn the console on with a setting, and
 [Console and remote API](console.md) says how. The image of the release is

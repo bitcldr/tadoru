@@ -1,7 +1,8 @@
 //! `release build`: in the checkout of the planned commit, after `check-plan` proved it. The
-//! console once, the server once for both targets with `cargo zigbuild`, then the archives,
-//! `SHA256SUMS` and the copy of the plan in the output directory. The archives take every file but
-//! the binary from the commit, not from the work tree that the build steps ran in.
+//! console once, the server once for both targets with `cargo zigbuild`, then the archives, the
+//! install script, `SHA256SUMS` and the copy of the plan in the output directory. The archives take
+//! every file but the binary from the commit, and so does the script, not from the work tree that
+//! the build steps ran in.
 
 use std::path::{Path, PathBuf};
 
@@ -75,6 +76,10 @@ pub fn archive_files() -> Vec<(&'static str, Mode)> {
 
 /// The name of the binary in the archive.
 pub const BINARY: &str = "tadoru";
+
+/// The name of the install script in the payload, beside the archives, and its path in the commit.
+pub const SCRIPT: &str = "tadoru-install.sh";
+pub const SCRIPT_SOURCE: &str = "packaging/tadoru-install.sh";
 
 /// The path in the commit of a file of the archive, and none for the binary, which the build
 /// makes.
@@ -166,7 +171,8 @@ pub fn binaries(dir: &Path, server: &Server) -> Result<(), Error> {
     run::inherit(dir, &program, &args, &server.vars)
 }
 
-/// The archive of each target, `SHA256SUMS`, and the plan byte for byte, into `out`.
+/// The archive of each target, the install script, `SHA256SUMS` of those three, and the plan byte
+/// for byte, into `out`.
 pub fn payload(
     dir: &Path,
     version: &str,
@@ -192,6 +198,9 @@ pub fn payload(
         write_new(&out.join(&name), &bytes)?;
         archives.push((name, bytes));
     }
+    let script = tools::file_at_head(dir, SCRIPT_SOURCE)?;
+    write_new(&out.join(SCRIPT), &script)?;
+    archives.push((SCRIPT.to_owned(), script));
     write_new(&out.join("SHA256SUMS"), archive::sums(&archives).as_bytes())?;
     write_new(&out.join(PAYLOAD_COPY), plan_bytes)
 }
