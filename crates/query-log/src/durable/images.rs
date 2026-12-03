@@ -6,10 +6,15 @@
 //! - A write or a cut of a file is on the disk once the first sync of that file after it ended
 //!   well. Where that first sync failed, the op stays in doubt for good, since after a failed sync
 //!   the state of its pages is not known and a later sync can report nothing of them.
-//! - A new name is on the disk once a sync of its folder after it ended well, as a journal writes
-//!   the entries of a folder as they stand. A failed sync of the folder leaves it in doubt until
-//!   then.
-//! - Each name of one file names one inode, in the model as on the disk.
+//! - A new name, a removed name and a rename in one folder are on the disk once a sync of that
+//!   folder after them ended well, as a journal writes the entries of a folder as they stand. A
+//!   failed sync of the folder leaves them in doubt until then.
+//! - A rename in one folder is whole: the old name or the new one.
+//! - A rename across two folders has two halves: the new name, which the sync of its new folder
+//!   puts on the disk, and the loss of the old name, which the sync of its old folder does. Before
+//!   both syncs, either half can reach the disk without the other, so the file can lose both names.
+//! - Each name of one file names one inode, in the model as on the disk. A rename from one of its
+//!   names to another does nothing, as rename(2) says, so the recorder records no rename for it.
 //! - An `fallocate` with `FALLOC_FL_KEEP_SIZE` changes no byte that a read sees.
 //!
 //! Each op that is not on the disk at the cut takes one choice. A name op is kept or lost. A write
@@ -88,6 +93,26 @@ pub(crate) enum Event {
         name: String,
         id: Id,
     },
+    Rename {
+        from: Id,
+        from_name: String,
+        to: Id,
+        to_name: String,
+    },
+    Link {
+        from: Id,
+        from_name: String,
+        to: Id,
+        to_name: String,
+    },
+    Unlink {
+        parent: Id,
+        name: String,
+    },
+    RemoveFolder {
+        parent: Id,
+        name: String,
+    },
     Write {
         id: Id,
         at: u64,
@@ -122,6 +147,11 @@ pub(crate) enum Choice {
     SizeAlone,
     /// Each page of 4 KiB of the write, from the first, kept or lost.
     Pages(Vec<bool>),
+    /// The two halves of a rename across two folders.
+    Halves {
+        new_name: bool,
+        old_name_gone: bool,
+    },
 }
 
 /// An entry of a tree as a reader sees it.
@@ -245,6 +275,12 @@ impl Model {
         }
     }
 
+    fn unlink(&mut self, parent: Id, name: &str) {
+        if let Some(Node::Folder(entries)) = self.nodes.get_mut(&parent) {
+            entries.remove(name);
+        }
+    }
+
     fn is_folder(&self, id: Id) -> bool {
         matches!(self.nodes.get(&id), Some(Node::Folder(_)))
     }
@@ -330,6 +366,58 @@ impl Model {
                     self.link(*parent, name, *id);
                 }
             }
+            Event::Rename {
+                from,
+                from_name,
+                to,
+                to_name,
+            } => {
+                let (new_name, old_name_gone) = match choice {
+                    Choice::Halves {
+                        new_name,
+                        old_name_gone,
+                    } => (*new_name, *old_name_gone),
+                    _ => (true, true),
+                };
+                let Some(id) = self.entry(*from, from_name) else {
+                    return;
+                };
+                if !self.is_folder(*to) {
+                    return;
+                }
+                if old_name_gone {
+                    self.unlink(*from, from_name);
+                }
+                if new_name {
+                    self.link(*to, to_name, id);
+                }
+            }
+            Event::Link {
+                from,
+                from_name,
+                to,
+                to_name,
+            } => {
+                if let Some(id) = self.entry(*from, from_name)
+                    && self.entry(*to, to_name).is_none()
+                {
+                    self.link(*to, to_name, id);
+                }
+            }
+            Event::Unlink { parent, name } => {
+                if let Some(id) = self.entry(*parent, name)
+                    && !self.is_folder(id)
+                {
+                    self.unlink(*parent, name);
+                }
+            }
+            Event::RemoveFolder { parent, name } => {
+                if let Some(id) = self.entry(*parent, name)
+                    && matches!(self.nodes.get(&id), Some(Node::Folder(entries)) if entries.is_empty())
+                {
+                    self.unlink(*parent, name);
+                }
+            }
             Event::Write { id, at, bytes } => write(self.data(*id), *at, bytes, choice),
             Event::Cut { id, len } => {
                 self.data(*id).resize(usize::try_from(*len).unwrap(), 0);
@@ -358,7 +446,7 @@ fn write(data: &mut Vec<u8>, at: u64, bytes: &[u8], choice: &Choice) {
     };
     let sector = usize::try_from(SECTOR).unwrap();
     match choice {
-        Choice::Kept => keep(data, &|_| true),
+        Choice::Kept | Choice::Halves { .. } => keep(data, &|_| true),
         Choice::Lost => {}
         Choice::Prefix(len) => {
             grow(data, at + len);
@@ -422,10 +510,35 @@ fn stand_of_name(events: &[Event], n: usize, id: Id) -> Stand {
 fn choices(events: &[Event], n: usize) -> Vec<Choice> {
     let two = || vec![Choice::Kept, Choice::Lost];
     match &events[n] {
-        Event::MakeFolder { parent, .. } | Event::Create { parent, .. } => {
-            match stand_of_name(events, n, *parent) {
-                Stand::OnDisk => Vec::new(),
-                Stand::Open | Stand::InDoubt => two(),
+        Event::MakeFolder { parent, .. }
+        | Event::Create { parent, .. }
+        | Event::Unlink { parent, .. }
+        | Event::RemoveFolder { parent, .. }
+        | Event::Link { to: parent, .. } => match stand_of_name(events, n, *parent) {
+            Stand::OnDisk => Vec::new(),
+            Stand::Open | Stand::InDoubt => two(),
+        },
+        Event::Rename { from, to, .. } if from == to => match stand_of_name(events, n, *from) {
+            Stand::OnDisk => Vec::new(),
+            Stand::Open | Stand::InDoubt => two(),
+        },
+        Event::Rename { from, to, .. } => {
+            let new_name = stand_of_name(events, n, *to) == Stand::OnDisk;
+            let old_name_gone = stand_of_name(events, n, *from) == Stand::OnDisk;
+            let halves = |new_name, old_name_gone| Choice::Halves {
+                new_name,
+                old_name_gone,
+            };
+            match (new_name, old_name_gone) {
+                (true, true) => Vec::new(),
+                (true, false) => vec![Choice::Kept, halves(true, false)],
+                (false, true) => vec![Choice::Kept, halves(false, true)],
+                (false, false) => vec![
+                    Choice::Kept,
+                    Choice::Lost,
+                    halves(true, false),
+                    halves(false, true),
+                ],
             }
         }
         Event::Cut { id, .. } => match stand(events, n, *id) {
@@ -598,7 +711,19 @@ fn sets(open: &[Vec<Choice>]) -> Vec<Vec<Choice>> {
             );
         }
     }
-    sets
+    // A choice that the op does not have, as `Lost` for the second half of a rename, becomes
+    // its nearest one.
+    sets.into_iter()
+        .map(|set| {
+            set.into_iter()
+                .zip(open)
+                .map(|(choice, choices)| match choices.contains(&choice) {
+                    true => choice,
+                    false => choices[choices.len() - 1].clone(),
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Visit each image of `events` over `baseline`, at each cut from `from` on. Equal images of one

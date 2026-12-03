@@ -14,11 +14,16 @@ use std::os::fd::AsFd;
 
 use super::hooks::{Hooks, Recorder};
 use super::images::{Entry, Image};
-use super::{At, DurableError, Hold, KeepBackupsOut, Op, Step, Tree};
+use super::{At, BackupsOut, DurableError, Hold, KeepBackupsOut, Op, Step, Tree};
 
 /// A hold of `prune.lock` that no backup ever holds.
 pub(super) fn free() -> Arc<dyn KeepBackupsOut> {
     Arc::new(|| Ok(Some(Box::new(()) as Hold)))
+}
+
+/// The hold of a step that moves or removes a file of `tree`.
+pub(super) fn out(tree: &Tree) -> BackupsOut<'_> {
+    tree.backups_out().unwrap().unwrap()
 }
 
 /// A state root with a recorder on it and the tree of the store in it.
@@ -47,11 +52,21 @@ fn with_every_op_synced_one_image_is_left_and_it_is_the_disk() {
     let segment = tree.create("log/2026/12/02/001.seg").unwrap();
     segment.write_at(0, b"frame one").unwrap();
     segment.sync_data().unwrap();
+    tree.replace(&out(&tree), "redaction.pending", b"job")
+        .unwrap();
     let month = tree.create("rollups/2026-12.rollup").unwrap();
     month.write_at(0, b"seal").unwrap();
-    month.cut(2).unwrap();
     month.sync_data().unwrap();
-    tree.make_folders("log/2026/12/03").unwrap();
+    tree.set_aside(
+        &out(&tree),
+        "rollups/2026-12.rollup",
+        "set-aside/rollups-2026-12.rollup.damaged",
+    )
+    .unwrap();
+    let doomed = tree.create("log/2026/12/03/001.seg").unwrap();
+    drop(doomed);
+    tree.remove(&out(&tree), "log/2026/12/03/001.seg").unwrap();
+    tree.remove_folder(&out(&tree), "log/2026/12/03").unwrap();
     let images = recorder.images(recorder.mark());
     assert_eq!(images.len(), 1);
     assert_eq!(images[0].tree(), &recorder.on_disk());
@@ -60,13 +75,10 @@ fn with_every_op_synced_one_image_is_left_and_it_is_the_disk() {
         images[0].file("telemetry/log/2026/12/02/001.seg"),
         Some(&b"frame one"[..])
     );
-    assert_eq!(read(root.path(), "telemetry/rollups/2026-12.rollup"), b"se");
-    assert_eq!(
-        images[0].file("telemetry/rollups/2026-12.rollup"),
-        Some(&b"se"[..])
-    );
-    assert!(images[0].is_folder("telemetry/log/2026/12/03"));
-    assert_eq!(images[0].names("telemetry/log/2026/12"), ["02", "03"]);
+    assert_eq!(read(root.path(), "telemetry/redaction.pending"), b"job");
+    assert!(images[0].file("telemetry/rollups/2026-12.rollup").is_none());
+    assert!(!images[0].is_folder("telemetry/log/2026/12/03"));
+    assert_eq!(images[0].names("telemetry/log/2026/12"), ["02"]);
 }
 
 #[test]
@@ -177,6 +189,41 @@ fn a_write_past_a_page_gives_its_boundaries_its_ends_its_half_and_samples() {
 }
 
 #[test]
+fn a_rename_can_stay_while_a_write_before_it_is_lost() {
+    let (_root, recorder, tree) = store();
+    tree.replace(&out(&tree), "redaction.pending", b"old")
+        .unwrap();
+    let mut rewrite = tree.rewrite("redaction.pending").unwrap();
+    rewrite.write(b"new").unwrap();
+    drop(rewrite);
+    // The rename, with no sync of the new file before it: the order that form 1 forbids.
+    let file = rustix::fs::open(
+        tree.path(),
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY,
+        rustix::fs::Mode::empty(),
+    )
+    .unwrap();
+    let start = recorder.mark();
+    let folder = file.as_fd();
+    let (old, new) = (
+        At(folder, "redaction.pending.new"),
+        At(folder, "redaction.pending"),
+    );
+    Hooks::of(tree.path())
+        .run(Op::Rename(old, new, true))
+        .unwrap();
+    assert_eq!(
+        recorder.lines(start),
+        ["rename telemetry/redaction.pending.new telemetry/redaction.pending"]
+    );
+    let seen = contents(
+        &recorder.images(recorder.mark()),
+        "telemetry/redaction.pending",
+    );
+    assert!(seen.contains(&Some(Vec::new())), "{seen:?}");
+}
+
+#[test]
 fn a_create_can_be_lost_while_a_later_synced_write_stays_and_its_folder_sync_keeps_it() {
     let (_root, recorder, tree) = store();
     tree.make_folders("log").unwrap();
@@ -263,6 +310,61 @@ fn a_write_in_doubt_past_sixteen_pages_keeps_and_loses_each_page_alone() {
 }
 
 #[test]
+fn a_rename_from_one_name_of_a_file_to_another_changes_nothing() {
+    let (root, recorder, tree) = store();
+    let segment = tree.create("log/2026/12/02/001.seg").unwrap();
+    segment.write_at(0, b"frames").unwrap();
+    segment.sync_data().unwrap();
+    drop((tree, recorder, segment));
+    let day = root.path().join("telemetry/log/2026/12/02");
+    std::fs::hard_link(day.join("001.seg"), day.join("002.seg")).unwrap();
+    let recorder = Recorder::attach(root.path());
+    let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
+    let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY;
+    let folder = rustix::fs::open(&day, flags, rustix::fs::Mode::empty()).unwrap();
+    let (one, two) = (At(folder.as_fd(), "001.seg"), At(folder.as_fd(), "002.seg"));
+    let hooks = Hooks::of(tree.path());
+    hooks.run(Op::Rename(one, two, true)).unwrap();
+    hooks.run(Op::Sync(folder.as_fd())).unwrap();
+    let images = recorder.images(recorder.mark());
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].tree(), &recorder.on_disk());
+    let (one, two) = (
+        "telemetry/log/2026/12/02/001.seg",
+        "telemetry/log/2026/12/02/002.seg",
+    );
+    assert_eq!(images[0].file(one), Some(&b"frames"[..]));
+    assert!(images[0].same_file(one, two));
+}
+
+#[test]
+fn a_rename_over_a_name_of_the_same_file_is_no_move_in_any_image() {
+    let (root, recorder, tree) = store();
+    let segment = tree.create("log/2026/12/02/001.seg").unwrap();
+    segment.write_at(0, b"frames").unwrap();
+    segment.sync_data().unwrap();
+    let day = root.path().join("telemetry/log/2026/12/02");
+    let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY;
+    let folder = rustix::fs::open(&day, flags, rustix::fs::Mode::empty()).unwrap();
+    let (one, two) = (At(folder.as_fd(), "001.seg"), At(folder.as_fd(), "002.seg"));
+    let hooks = Hooks::of(tree.path());
+    let start = recorder.mark();
+    hooks.run(Op::Link(one, two)).unwrap();
+    hooks.run(Op::Rename(one, two, true)).unwrap();
+    assert_eq!(
+        recorder.lines(start),
+        [
+            "link telemetry/log/2026/12/02/001.seg telemetry/log/2026/12/02/002.seg",
+            "rename telemetry/log/2026/12/02/001.seg telemetry/log/2026/12/02/002.seg (one file)",
+        ]
+    );
+    for image in recorder.images(start) {
+        let kept = image.file("telemetry/log/2026/12/02/001.seg");
+        assert_eq!(kept, Some(&b"frames"[..]), "{}", image.describe());
+    }
+}
+
+#[test]
 fn a_longer_write_in_doubt_keeps_each_page_alone_loses_each_alone_and_every_other() {
     let seen = kept_pages(10);
     for page in 0..10 {
@@ -281,6 +383,39 @@ fn a_longer_write_in_doubt_keeps_each_page_alone_loses_each_alone_and_every_othe
     assert!(!seen.contains(&vec![
         true, true, false, false, true, true, false, false, true, true
     ]));
+}
+
+#[test]
+fn a_rename_across_two_folders_with_no_sync_can_lose_both_names() {
+    let (_root, recorder, tree) = store();
+    let segment = tree.create("log/2026/12/02/001.seg").unwrap();
+    segment.write_at(0, b"frames").unwrap();
+    segment.sync_data().unwrap();
+    tree.make_folders("set-aside").unwrap();
+    let open = |path: &str| {
+        let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY;
+        rustix::fs::open(tree.path().join(path), flags, rustix::fs::Mode::empty()).unwrap()
+    };
+    let (day, aside) = (open("log/2026/12/02"), open("set-aside"));
+    let (old, new) = (At(day.as_fd(), "001.seg"), At(aside.as_fd(), "001.seg"));
+    Hooks::of(tree.path())
+        .run(Op::Rename(old, new, false))
+        .unwrap();
+    let places: BTreeSet<(bool, bool)> = recorder
+        .images(recorder.mark())
+        .iter()
+        .map(|image| {
+            let has = |path| image.file(path).is_some();
+            (
+                has("telemetry/log/2026/12/02/001.seg"),
+                has("telemetry/set-aside/001.seg"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        places,
+        BTreeSet::from([(true, false), (false, true), (true, true), (false, false)])
+    );
 }
 
 #[test]

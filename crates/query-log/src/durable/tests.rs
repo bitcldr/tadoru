@@ -8,8 +8,126 @@ use std::collections::BTreeSet;
 use rustix::io::Errno;
 
 use super::hooks::Recorder;
-use super::image_tests::{contents, free, store};
-use super::{DurableError, Room, Step, Tree, Untrusted};
+use super::image_tests::{contents, free, out, store};
+use super::images::Image;
+use super::{DurableError, Removal, Room, SetAside, Step, Tree, Untrusted};
+
+/// Each image from `start` on holds `path` as one of `allowed`, and the last cut holds `last`.
+fn old_or_new(images: &[Image], path: &str, allowed: &[Option<&[u8]>], last: Option<&[u8]>) {
+    let end = images.iter().map(|image| image.cut).max().unwrap();
+    for image in images {
+        let seen = image.file(path);
+        assert!(allowed.contains(&seen), "{seen:?} in {}", image.describe());
+        if image.cut == end {
+            assert_eq!(seen, last, "{}", image.describe());
+        }
+    }
+}
+
+#[test]
+fn a_small_file_is_old_or_new_whole_and_new_once_its_folder_is_synced() {
+    let (_root, recorder, tree) = store();
+    let path = "telemetry/redaction.pending";
+    let start = recorder.mark();
+    tree.replace(&out(&tree), "redaction.pending", b"old")
+        .unwrap();
+    old_or_new(
+        &recorder.images(start),
+        path,
+        &[None, Some(b"old")],
+        Some(b"old"),
+    );
+    let start = recorder.mark();
+    tree.replace(&out(&tree), "redaction.pending", b"new job")
+        .unwrap();
+    assert_eq!(
+        recorder.lines(start),
+        [
+            "create telemetry/redaction.pending.new",
+            "write telemetry/redaction.pending.new 0+7",
+            "fsync telemetry/redaction.pending.new",
+            "rename telemetry/redaction.pending.new telemetry/redaction.pending",
+            "fsync telemetry",
+        ]
+    );
+    old_or_new(
+        &recorder.images(start),
+        path,
+        &[Some(b"old"), Some(b"new job")],
+        Some(b"new job"),
+    );
+}
+
+#[test]
+fn a_new_file_that_a_cut_left_is_cut_to_nothing_and_written_again() {
+    let (root, recorder, tree) = store();
+    tree.replace(&out(&tree), "redaction.pending", b"old")
+        .unwrap();
+    let mut left = tree.rewrite("redaction.pending").unwrap();
+    left.write(b"a longer job that a cut left").unwrap();
+    drop(left);
+    let start = recorder.mark();
+    tree.replace(&out(&tree), "redaction.pending", b"job")
+        .unwrap();
+    assert_eq!(
+        recorder.lines(start)[..3],
+        [
+            "open telemetry/redaction.pending.new",
+            "ftruncate telemetry/redaction.pending.new 0",
+            "write telemetry/redaction.pending.new 0+3",
+        ]
+    );
+    old_or_new(
+        &recorder.images(start),
+        "telemetry/redaction.pending",
+        &[Some(b"old"), Some(b"job")],
+        Some(b"job"),
+    );
+    assert!(!root.path().join("telemetry/redaction.pending.new").exists());
+}
+
+#[test]
+fn a_segment_written_again_in_many_writes_is_old_or_new_whole() {
+    let (_root, recorder, tree) = store();
+    let segment = tree.create("log/2026/12/02/001.seg").unwrap();
+    segment
+        .write_at(0, b"frame 0 with a name, frame 1")
+        .unwrap();
+    segment.sync_data().unwrap();
+    drop(segment);
+    let start = recorder.mark();
+    let mut rewrite = tree.rewrite("log/2026/12/02/001.seg").unwrap();
+    for frame in [&b"frame 0 cleared, "[..], b"frame 1, ", b"trailer"] {
+        rewrite.write(frame).unwrap();
+    }
+    rewrite.finish(&out(&tree)).unwrap();
+    let lines = recorder.lines(start);
+    assert_eq!(
+        lines,
+        [
+            "fsync telemetry",
+            "fsync telemetry/log",
+            "fsync telemetry/log/2026",
+            "fsync telemetry/log/2026/12",
+            "create telemetry/log/2026/12/02/001.seg.new",
+            "write telemetry/log/2026/12/02/001.seg.new 0+17",
+            "write telemetry/log/2026/12/02/001.seg.new 17+9",
+            "write telemetry/log/2026/12/02/001.seg.new 26+7",
+            "fsync telemetry/log/2026/12/02/001.seg.new",
+            "rename telemetry/log/2026/12/02/001.seg.new telemetry/log/2026/12/02/001.seg",
+            "fsync telemetry/log/2026/12/02",
+        ]
+    );
+    old_or_new(
+        &recorder.images(start),
+        "telemetry/log/2026/12/02/001.seg",
+        &[
+            Some(b"frame 0 with a name, frame 1"),
+            Some(b"frame 0 cleared, frame 1, trailer"),
+        ],
+        Some(b"frame 0 cleared, frame 1, trailer"),
+    );
+}
 
 #[test]
 fn each_synced_append_stays_in_every_image_after_its_sync() {
@@ -446,6 +564,211 @@ fn a_stop_holds_for_its_root_and_never_for_a_new_folder_in_its_place() {
 }
 
 #[test]
+fn a_removed_file_is_whole_or_gone_and_gone_once_its_folder_is_synced() {
+    let (_root, recorder, tree) = store();
+    tree.replace(&out(&tree), "redaction.pending", b"job")
+        .unwrap();
+    let start = recorder.mark();
+    tree.remove(&out(&tree), "redaction.pending").unwrap();
+    tree.remove(&out(&tree), "redaction.pending").unwrap();
+    assert_eq!(
+        recorder.lines(start),
+        [
+            "unlink telemetry/redaction.pending",
+            "fsync telemetry",
+            "fsync telemetry"
+        ]
+    );
+    old_or_new(
+        &recorder.images(start),
+        "telemetry/redaction.pending",
+        &[Some(b"job"), None],
+        None,
+    );
+}
+
+/// A sealed segment of a day, synced.
+fn sealed(tree: &Tree) {
+    let segment = tree.create("log/2026/12/02/001.seg").unwrap();
+    segment.write_at(0, b"frames").unwrap();
+    segment.sync_data().unwrap();
+}
+
+const ASIDE: &str = "set-aside/log-2026-12-02-001.seg.damaged-20261202T101500Z";
+
+/// Each image holds the segment in one place at least, and the last cut holds it at `to` alone.
+fn never_lost(images: &[Image], to: &str) {
+    let end = images.iter().map(|image| image.cut).max().unwrap();
+    let (from, to) = (
+        "telemetry/log/2026/12/02/001.seg",
+        format!("telemetry/{to}"),
+    );
+    for image in images {
+        let places = [image.file(from), image.file(&to)];
+        let whole = |place: &Option<&[u8]>| place.is_none_or(|bytes| bytes == b"frames");
+        assert!(places.iter().all(whole), "{}", image.describe());
+        assert!(places.iter().any(Option::is_some), "{}", image.describe());
+        if image.cut == end {
+            assert_eq!(places, [None, Some(&b"frames"[..])], "{}", image.describe());
+        }
+    }
+}
+
+#[test]
+fn a_segment_set_aside_in_another_folder_is_linked_and_never_lost() {
+    let (_root, recorder, tree) = store();
+    sealed(&tree);
+    let start = recorder.mark();
+    let moved = tree
+        .set_aside(&out(&tree), "log/2026/12/02/001.seg", ASIDE)
+        .unwrap();
+    assert_eq!(moved, SetAside::Moved);
+    let to = format!("telemetry/{ASIDE}");
+    assert_eq!(
+        recorder.lines(start),
+        [
+            String::from("mkdir telemetry/set-aside"),
+            String::from("fsync telemetry"),
+            format!("link telemetry/log/2026/12/02/001.seg {to}"),
+            String::from("fsync telemetry/set-aside"),
+            String::from("unlink telemetry/log/2026/12/02/001.seg"),
+            String::from("fsync telemetry/log/2026/12/02"),
+        ]
+    );
+    never_lost(&recorder.images(start), ASIDE);
+}
+
+#[test]
+fn a_set_aside_in_one_folder_renames_or_links_where_the_flag_is_refused() {
+    let to = "log/2026/12/02/001.seg.damaged-20261202T101500Z";
+    for no_flag in [false, true] {
+        let (_root, recorder, tree) = store();
+        sealed(&tree);
+        let start = recorder.mark();
+        let from = "telemetry/log/2026/12/02/001.seg";
+        if no_flag {
+            recorder.fail(Step::Rename, from, Errno::INVAL);
+        }
+        let moved = tree
+            .set_aside(&out(&tree), "log/2026/12/02/001.seg", to)
+            .unwrap();
+        assert_eq!(moved, SetAside::Moved);
+        let chain = [
+            "telemetry",
+            "telemetry/log",
+            "telemetry/log/2026",
+            "telemetry/log/2026/12",
+        ];
+        let mut lines: Vec<String> = chain
+            .iter()
+            .map(|folder| format!("fsync {folder}"))
+            .collect();
+        lines.extend(match no_flag {
+            false => vec![
+                format!("rename-noreplace {from} telemetry/{to}"),
+                String::from("fsync telemetry/log/2026/12/02"),
+            ],
+            true => vec![
+                format!("rename {from} failed"),
+                format!("link {from} telemetry/{to}"),
+                String::from("fsync telemetry/log/2026/12/02"),
+                format!("unlink {from}"),
+                String::from("fsync telemetry/log/2026/12/02"),
+            ],
+        });
+        assert_eq!(recorder.lines(start), lines);
+        never_lost(&recorder.images(start), to);
+    }
+}
+
+#[test]
+fn a_name_that_is_taken_changes_nothing() {
+    let (root, recorder, tree) = store();
+    sealed(&tree);
+    tree.make_folders("set-aside").unwrap();
+    let taken = tree.create(ASIDE).unwrap();
+    taken.write_at(0, b"another").unwrap();
+    let start = recorder.mark();
+    let moved = tree
+        .set_aside(&out(&tree), "log/2026/12/02/001.seg", ASIDE)
+        .unwrap();
+    assert_eq!(moved, SetAside::Taken);
+    let read = |path: &str| std::fs::read(root.path().join("telemetry").join(path)).unwrap();
+    assert_eq!(read("log/2026/12/02/001.seg"), b"frames");
+    assert_eq!(read(ASIDE), b"another");
+    assert_eq!(recorder.lines(start), [] as [&str; 0]);
+}
+
+#[test]
+fn empty_folders_go_from_the_day_up_and_each_can_come_back_until_its_parent_is_synced() {
+    let (_root, recorder, tree) = store();
+    tree.create("log/2027/01/01/001.seg").unwrap();
+    sealed(&tree);
+    let start = recorder.mark();
+    tree.remove(&out(&tree), "log/2026/12/02/001.seg").unwrap();
+    let mut gone = Vec::new();
+    for folder in ["log/2026/12/02", "log/2026/12", "log/2026"] {
+        assert_eq!(
+            tree.remove_folder(&out(&tree), folder).unwrap(),
+            Removal::Removed
+        );
+        gone.push((recorder.mark(), format!("telemetry/{folder}")));
+    }
+    assert_eq!(
+        recorder.lines(start),
+        [
+            "unlink telemetry/log/2026/12/02/001.seg",
+            "fsync telemetry/log/2026/12/02",
+            "rmdir telemetry/log/2026/12/02",
+            "fsync telemetry/log/2026/12",
+            "rmdir telemetry/log/2026/12",
+            "fsync telemetry/log/2026",
+            "rmdir telemetry/log/2026",
+            "fsync telemetry/log",
+        ]
+    );
+    let mut came_back = BTreeSet::new();
+    for image in recorder.images(start) {
+        for (synced, folder) in &gone {
+            match image.cut >= *synced {
+                true => assert!(!image.is_folder(folder), "{folder} in {}", image.describe()),
+                // Between the `rmdir` and the sync of its parent.
+                false => {
+                    if image.is_folder(folder) && image.cut + 1 == *synced {
+                        came_back.insert(folder.clone());
+                    }
+                }
+            }
+        }
+        assert!(image.file("telemetry/log/2027/01/01/001.seg").is_some());
+    }
+    let all: BTreeSet<String> = gone.into_iter().map(|(_, folder)| folder).collect();
+    assert_eq!(came_back, all);
+}
+
+#[test]
+fn a_folder_that_holds_a_file_stays_with_its_file() {
+    let (root, recorder, tree) = store();
+    sealed(&tree);
+    let start = recorder.mark();
+    assert_eq!(
+        tree.remove_folder(&out(&tree), "log/2026/12/02").unwrap(),
+        Removal::NotEmpty
+    );
+    assert_eq!(recorder.lines(start), [] as [&str; 0]);
+    assert!(
+        root.path()
+            .join("telemetry/log/2026/12/02/001.seg")
+            .is_file()
+    );
+    assert_eq!(
+        tree.remove_folder(&out(&tree), "log/2026/12/09").unwrap(),
+        Removal::Removed
+    );
+    assert_eq!(recorder.lines(start), ["fsync telemetry/log/2026/12"]);
+}
+
+#[test]
 fn a_path_that_no_file_of_the_store_has_is_refused_with_its_words() {
     let (_root, recorder, tree) = store();
     let start = recorder.mark();
@@ -491,10 +814,140 @@ fn a_syscall_that_fails_names_its_step_and_its_path() {
     );
 }
 
+/// A walk of random steps of every form, with what each step that ended well promises, checked on
+/// each image. The steps come from a fixed seed, so each run takes the same walks.
+#[test]
+fn random_walks_of_the_forms_keep_each_promise_on_every_image() {
+    #[derive(Clone)]
+    enum Promise {
+        /// The file starts with these bytes.
+        Starts(Vec<u8>),
+        /// The file is one of these, or missing for `None`.
+        OneOf(Vec<Option<Vec<u8>>>),
+    }
+    let files = [
+        "log/2026/12/02/001.seg",
+        "log/2026/12/03/001.seg",
+        "rollups/2026-12.rollup",
+    ];
+    for seed in 1..=24u64 {
+        let (_root, recorder, tree) = store();
+        let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut next = |bound: u64| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng % bound
+        };
+        // Each promise holds from a cut on, until a later step on the same path starts.
+        let mut promises: Vec<(usize, usize, String, Promise)> = Vec::new();
+        let mut open: Vec<Option<(super::Appending, Vec<u8>, usize)>> = vec![None, None, None];
+        let mut small: Option<Vec<u8>> = None;
+        let end_of =
+            |promises: &mut Vec<(usize, usize, String, Promise)>, path: &str, at: usize| {
+                for promise in promises.iter_mut().filter(|promise| promise.2 == path) {
+                    promise.1 = promise.1.min(at);
+                }
+            };
+        for _ in 0..10 {
+            let which = usize::try_from(next(3)).unwrap();
+            let path = format!("telemetry/{}", files[which]);
+            match next(4) {
+                0 | 1 => {
+                    let (file, bytes, _) = match open[which].take() {
+                        Some(held) => held,
+                        None => {
+                            end_of(&mut promises, &path, recorder.mark());
+                            let made = tree.create(files[which]).unwrap();
+                            (made, Vec::new(), 0)
+                        }
+                    };
+                    let mut bytes = bytes;
+                    let frame: Vec<u8> = (0..1 + next(24)).map(|n| (seed + n) as u8).collect();
+                    let at = bytes.len() as u64;
+                    file.write_at(at, &frame).unwrap();
+                    bytes.extend(&frame);
+                    let synced = match next(3) {
+                        0 => 0,
+                        _ => {
+                            file.sync_data().unwrap();
+                            let mark = recorder.mark();
+                            promises.push((
+                                mark,
+                                usize::MAX,
+                                path.clone(),
+                                Promise::Starts(bytes.clone()),
+                            ));
+                            mark
+                        }
+                    };
+                    open[which] = Some((file, bytes, synced));
+                }
+                2 => {
+                    let job: Vec<u8> = (0..next(30)).map(|n| (seed * 7 + n) as u8).collect();
+                    let path = String::from("telemetry/redaction.pending");
+                    let start = recorder.mark();
+                    end_of(&mut promises, &path, start);
+                    tree.replace(&out(&tree), "redaction.pending", &job)
+                        .unwrap();
+                    let before = small.replace(job.clone());
+                    promises.push((
+                        start,
+                        recorder.mark(),
+                        path.clone(),
+                        Promise::OneOf(vec![before, Some(job.clone())]),
+                    ));
+                    promises.push((
+                        recorder.mark(),
+                        usize::MAX,
+                        path,
+                        Promise::OneOf(vec![Some(job)]),
+                    ));
+                }
+                _ => {
+                    if open[which].take().is_some() || tree.reopen(files[which]).is_ok() {
+                        let start = recorder.mark();
+                        end_of(&mut promises, &path, start);
+                        tree.remove(&out(&tree), files[which]).unwrap();
+                        promises.push((
+                            recorder.mark(),
+                            usize::MAX,
+                            path,
+                            Promise::OneOf(vec![None]),
+                        ));
+                    }
+                }
+            }
+        }
+        let mut checked = 0;
+        recorder.each_image(0, &mut |image| {
+            for (from, until, path, promise) in &promises {
+                if image.cut < *from || image.cut >= *until {
+                    continue;
+                }
+                let seen = image.file(path);
+                let kept = match promise {
+                    Promise::Starts(bytes) => seen.is_some_and(|file| file.starts_with(bytes)),
+                    Promise::OneOf(allowed) => allowed.iter().any(|one| one.as_deref() == seen),
+                };
+                assert!(
+                    kept,
+                    "seed {seed}: {path} is {seen:?} in {}",
+                    image.describe()
+                );
+                checked += 1;
+            }
+        });
+        assert!(promises.is_empty() || checked > 0, "seed {seed}");
+    }
+}
+
 #[test]
 fn a_failed_sync_of_a_folder_stops_the_root_and_each_file_that_it_opened() {
     let (root, recorder, tree) = store();
     let segment = tree.create("log/2026/12/02/001.seg").unwrap();
+    tree.make_folders("set-aside").unwrap();
+    tree.create(ASIDE).unwrap();
     recorder.fail(Step::Sync, "telemetry/log/2026/12", Errno::IO);
     assert!(matches!(
         tree.create("log/2026/12/03/001.seg"),
@@ -525,9 +978,13 @@ fn a_failed_sync_of_a_folder_stops_the_root_and_each_file_that_it_opened() {
         tree.make_folders("rollups"),
         Err(DurableError::Stopped { .. })
     ));
+    let refused = tree.replace(&out(&tree), "redaction.pending", b"job");
+    assert!(matches!(refused, Err(DurableError::Stopped { .. })));
     assert!(matches!(segment.size(), Err(DurableError::Stopped { .. })));
     let nothing = segment.write_at(0, b"");
     assert!(matches!(nothing, Err(DurableError::Stopped { .. })));
+    let taken = tree.set_aside(&out(&tree), "log/2026/12/02/001.seg", ASIDE);
+    assert!(matches!(taken, Err(DurableError::Stopped { .. })));
     // Another tree of the same root, in the same process.
     let anew = Tree::make(root.path(), "telemetry", free());
     assert!(matches!(anew, Err(DurableError::Stopped { .. })));
@@ -536,12 +993,20 @@ fn a_failed_sync_of_a_folder_stops_the_root_and_each_file_that_it_opened() {
 
 #[test]
 fn the_hold_of_a_backup_comes_from_the_tree_alone() {
+    let (_root, _recorder, tree) = store();
     let busy: std::sync::Arc<dyn super::KeepBackupsOut> = std::sync::Arc::new(|| Ok(None));
     let other = tempfile::tempdir().unwrap();
     let held = Tree::make(other.path(), "telemetry", busy).unwrap();
     assert!(held.backups_out().unwrap().is_none());
     let free_one = Tree::make(other.path(), "telemetry", free()).unwrap();
-    assert!(free_one.backups_out().unwrap().is_some());
+    let foreign = free_one.backups_out().unwrap().unwrap();
+    assert!(matches!(
+        tree.replace(&foreign, "redaction.pending", b"job"),
+        Err(DurableError::OtherTree { .. })
+    ));
+    assert!(!tree.path().join("redaction.pending.new").exists());
+    tree.replace(&out(&tree), "redaction.pending", b"job")
+        .unwrap();
 }
 
 #[test]
@@ -646,7 +1111,17 @@ fn a_symbolic_link_in_the_tree_is_never_followed_and_changes_nothing() {
     for segment in [through, named] {
         assert!(tree.create(segment).is_err(), "{segment}");
         assert!(tree.reopen(segment).is_err(), "{segment}");
+        assert!(tree.rewrite(segment).is_err(), "{segment}");
+        assert!(tree.remove(&out(&tree), segment).is_err(), "{segment}");
+        let aside = tree.set_aside(&out(&tree), segment, "set-aside/x");
+        assert!(aside.is_err(), "{segment}");
+        assert!(
+            tree.remove_folder(&out(&tree), segment).is_err(),
+            "{segment}"
+        );
     }
+    assert!(tree.remove_folder(&out(&tree), "log/2026/12").is_err());
+    assert!(tree.remove_folder(&out(&tree), "log/2026").is_err());
     assert_eq!(recorder.lines(start), [] as [&str; 0]);
     let left: Vec<_> = std::fs::read_dir(outside.path())
         .unwrap()
@@ -680,16 +1155,21 @@ fn a_name_that_is_not_a_regular_file_is_refused_and_never_waited_on() {
     )
     .unwrap();
     let start = recorder.mark();
-    let refused = tree.reopen("log/2026/12/02/001.seg");
-    assert!(
-        matches!(
-            refused,
-            Err(DurableError::Untrusted {
-                why: Untrusted::NotAFile,
-                ..
-            })
-        ),
-        "{refused:?}"
-    );
+    for refused in [
+        tree.reopen("log/2026/12/02/001.seg").map(drop),
+        tree.rewrite("log/2026/12/02/001.seg").map(drop),
+        tree.remove(&out(&tree), "log/2026/12/02/001.seg"),
+    ] {
+        assert!(
+            matches!(
+                refused,
+                Err(DurableError::Untrusted {
+                    why: Untrusted::NotAFile,
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
+    }
     assert_eq!(recorder.lines(start), [] as [&str; 0]);
 }

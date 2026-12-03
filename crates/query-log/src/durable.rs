@@ -1,15 +1,26 @@
-//! The layer of files that every write of the segment log goes through, and the durable forms of
-//! a new file, a new folder and an append.
+//! The layer of files that every write of the segment log goes through, and the five durable forms
+//! of a change.
 //!
-//! A change of a folder is on the disk only after an `fsync` of that folder: a new file and a new
-//! folder. A write is on the disk only after an `fsync` or an `fdatasync` of its file. Before that,
-//! a power cut can keep any part of the writes, in any order. So:
+//! A change of a folder is on the disk only after an `fsync` of that folder: a rename, a new file,
+//! a new folder and a removed one. A write is on the disk only after an `fsync` or an `fdatasync`
+//! of its file. Before that, a power cut can keep any part of the writes, in any order. So each
+//! change of a file of the log takes one of five forms:
 //!
-//! - An append writes whole frames at the end of the data of a file, then syncs it with
-//!   `fdatasync` ([`Appending`]).
-//! - A new file or folder is made, then the folder that holds it is synced ([`Tree::make_folders`],
-//!   [`Tree::create`]). Each sync runs also where the folder stands already, because a process
-//!   that was cut can have made it and not synced it.
+//! 1. A small file: write `<name>.new`, sync it, rename it over `<name>`, sync the folder
+//!    ([`Tree::replace`]).
+//! 2. A file written again: the same steps, in many writes ([`Tree::rewrite`]).
+//! 3. An append: whole frames at the end of the data of a file, then `fdatasync` ([`Appending`]).
+//! 4. A new file or folder: make it, then sync the folder that holds it ([`Tree::make_folders`],
+//!    [`Tree::create`]). Each sync runs also where the folder stands already, because a process
+//!    that was cut can have made it and not synced it.
+//! 5. A delete, a set aside, or an empty folder: one `unlink`, one move that replaces nothing, or
+//!    one `rmdir`, then a sync of each folder that changed ([`Tree::remove`], [`Tree::set_aside`],
+//!    [`Tree::remove_folder`]). A move across two folders is a hard link, a sync of the new folder,
+//!    an unlink and a sync of the old folder, so a cut leaves the file in one place or in both, and
+//!    never in neither.
+//!
+//! A rename within one folder is taken to be whole after a cut: the old name or the new one, as
+//! every rename over a file must take it.
 //!
 //! After an `fsync` of a folder fails, the state of its names is not known. So the root stops: each
 //! later op of each tree of it in the process, and of each file that such a tree opened, refuses
@@ -24,7 +35,9 @@
 //! and the folder that holds the root, belongs to the user of the server and lets no group or other
 //! user write, and each file that it opens is a regular file. It checks a path before its first op,
 //! so a refusal changes nothing. A rename of a folder that it holds open, by another process of the
-//! same user, is not checked: such a process can change any file of the state root already.
+//! same user, is not checked: such a process can change any file of the state root already. A
+//! rename over a file, a delete, a set aside and an `rmdir` each take a [`BackupsOut`] of the tree,
+//! so none runs while a backup copies it.
 
 use std::fmt;
 use std::io;
@@ -33,7 +46,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, RenameFlags};
 use rustix::io::Errno;
 
 use crate::StoreError;
@@ -48,6 +61,9 @@ pub(crate) mod images;
 mod image_tests;
 #[cfg(test)]
 mod tests;
+
+/// The end of the name of a file that is written whole before its rename over the file.
+pub const NEW: &str = ".new";
 
 /// The longest path that the layer takes, in bytes.
 const MAX_PATH: usize = 255;
@@ -65,6 +81,10 @@ pub enum Step {
     SyncAll,
     Cut,
     Allocate,
+    Rename,
+    Link,
+    Unlink,
+    RemoveFolder,
 }
 
 impl fmt::Display for Step {
@@ -80,6 +100,10 @@ impl fmt::Display for Step {
             Self::SyncAll => "syncfs",
             Self::Cut => "ftruncate",
             Self::Allocate => "fallocate",
+            Self::Rename => "rename",
+            Self::Link => "link",
+            Self::Unlink => "unlink",
+            Self::RemoveFolder => "rmdir",
         })
     }
 }
@@ -129,6 +153,9 @@ pub enum DurableError {
     /// A sync of a folder of the root failed before, so the root takes no write until a restart.
     #[error("the query log writes nothing more under {} until a restart, because an fsync of a folder failed", path.display())]
     Stopped { path: PathBuf },
+    /// A [`BackupsOut`] of another tree.
+    #[error("the hold that keeps a backup out of {} was taken for another tree", path.display())]
+    OtherTree { path: PathBuf },
 }
 
 /// The proof that no backup copies the tree now: `prune.lock` held exclusive, until it drops. Only
@@ -155,6 +182,23 @@ pub enum Room {
     Unsupported,
 }
 
+/// What a set aside did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetAside {
+    Moved,
+    /// Another entry has the name. Nothing changed, and the caller tries the next name.
+    Taken,
+}
+
+/// What a removal of a folder did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Removal {
+    /// The folder is gone, or it was gone already.
+    Removed,
+    /// The folder holds an entry. Nothing changed.
+    NotEmpty,
+}
+
 /// A name in a folder.
 #[derive(Clone, Copy)]
 struct At<'a>(BorrowedFd<'a>, &'a str);
@@ -172,6 +216,12 @@ enum Op<'a> {
     SyncAll(BorrowedFd<'a>),
     Cut(BorrowedFd<'a>, u64),
     Allocate(BorrowedFd<'a>, u64, u64),
+    /// A rename over the file that stands where the flag is set, and else one that replaces none.
+    Rename(At<'a>, At<'a>, bool),
+    /// A second name for a file, which replaces none.
+    Link(At<'a>, At<'a>),
+    Unlink(At<'a>),
+    RemoveFolder(At<'a>),
 }
 
 impl Op<'_> {
@@ -186,6 +236,10 @@ impl Op<'_> {
             Self::SyncAll(_) => Step::SyncAll,
             Self::Cut(..) => Step::Cut,
             Self::Allocate(..) => Step::Allocate,
+            Self::Rename(..) => Step::Rename,
+            Self::Link(..) => Step::Link,
+            Self::Unlink(_) => Step::Unlink,
+            Self::RemoveFolder(_) => Step::RemoveFolder,
         }
     }
 }
@@ -227,6 +281,19 @@ fn perform(op: Op<'_>) -> io::Result<Done> {
         Op::SyncAll(folder) => sync_all(folder).map(nothing),
         Op::Cut(file, len) => fs::ftruncate(file, len).map(nothing),
         Op::Allocate(file, at, len) => allocate(file, at, len).map(nothing),
+        Op::Rename(At(from, old), At(to, new), true) => {
+            fs::renameat(from, old, to, new).map(nothing)
+        }
+        Op::Rename(At(from, old), At(to, new), false) => {
+            fs::renameat_with(from, old, to, new, RenameFlags::NOREPLACE).map(nothing)
+        }
+        Op::Link(At(from, old), At(to, new)) => {
+            fs::linkat(from, old, to, new, AtFlags::empty()).map(nothing)
+        }
+        Op::Unlink(At(folder, name)) => fs::unlinkat(folder, name, AtFlags::empty()).map(nothing),
+        Op::RemoveFolder(At(folder, name)) => {
+            fs::unlinkat(folder, name, AtFlags::REMOVEDIR).map(nothing)
+        }
     };
     done.map_err(io::Error::from)
 }
@@ -657,6 +724,15 @@ impl Tree {
         }))
     }
 
+    fn ours(&self, out: &BackupsOut<'_>) -> Result<(), DurableError> {
+        match std::ptr::eq(out.tree, self) {
+            true => Ok(()),
+            false => Err(DurableError::OtherTree {
+                path: self.shared.path.clone(),
+            }),
+        }
+    }
+
     fn under(&self, at: &[&str]) -> PathBuf {
         at.iter()
             .fold(self.shared.path.clone(), |path, part| path.join(part))
@@ -849,6 +925,176 @@ impl Tree {
             }),
         }
     }
+
+    /// Forms 1 and 2: start to write `file` again, as `<file>.new` in the same folder. A `.new`
+    /// that a cut left is cut to nothing and written again.
+    ///
+    /// # Errors
+    ///
+    /// A path that is not one of the store, a folder that is missing, an entry that the layer
+    /// does not trust, a stopped tree, or the syscall that failed.
+    pub fn rewrite(&self, file: &str) -> Result<Rewrite<'_>, DurableError> {
+        self.shared.live()?;
+        let (above, name) = split(file)?;
+        let new_name = format!("{name}{NEW}");
+        parts(&new_name)?;
+        self.check_file(&above, name)?;
+        let stands = matches!(self.check_file(&above, &new_name)?, Found::File);
+        let folder = self.walk(&above, Walk::Sync)?;
+        let at = [&above[..], &[new_name.as_str()]].concat();
+        let made = match stands {
+            true => {
+                let opened = self.file_of(&at, Op::Open(At(folder.as_fd(), &new_name)))?;
+                self.run(&at, Op::Cut(opened.as_fd(), 0))?;
+                opened
+            }
+            false => self.file_of(&at, Op::Create(At(folder.as_fd(), &new_name)))?,
+        };
+        Ok(Rewrite {
+            tree: self,
+            folder,
+            above: above.iter().map(|part| (*part).to_owned()).collect(),
+            name: name.to_owned(),
+            new_name: new_name.clone(),
+            written: Appending {
+                file: made,
+                path: self.under(&at),
+                shared: Arc::clone(&self.shared),
+            },
+            at: 0,
+        })
+    }
+
+    /// Form 1: write the small file `file` whole, in place of the one that stands.
+    ///
+    /// # Errors
+    ///
+    /// As [`Tree::rewrite`] and [`Rewrite::finish`].
+    pub fn replace(
+        &self,
+        out: &BackupsOut<'_>,
+        file: &str,
+        bytes: &[u8],
+    ) -> Result<(), DurableError> {
+        self.shared.live()?;
+        self.ours(out)?;
+        let mut rewrite = self.rewrite(file)?;
+        rewrite.write(bytes)?;
+        rewrite.finish(out)
+    }
+
+    /// Form 5 for a file: unlink it, then sync its folder. A file that is gone already counts as
+    /// removed, and the folder is still synced.
+    ///
+    /// # Errors
+    ///
+    /// A path that is not one of the store, a folder that is missing, an entry that the layer
+    /// does not trust, a stopped tree, or the syscall that failed.
+    pub fn remove(&self, out: &BackupsOut<'_>, file: &str) -> Result<(), DurableError> {
+        self.shared.live()?;
+        self.ours(out)?;
+        let (above, name) = split(file)?;
+        self.check_file(&above, name)?;
+        let folder = self.walk(&above, Walk::Open)?;
+        let at = [&above[..], &[name]].concat();
+        let unlink = Op::Unlink(At(folder.as_fd(), name));
+        self.run_but(&at, unlink, |error| error.kind() == io::ErrorKind::NotFound)?;
+        self.sync(&above, &folder)
+    }
+
+    /// Form 5 for a set aside: move the file `from` to the name `to`, which no entry may hold, and
+    /// make the folders of `to` by form 4 first. Across two folders the move is a hard link, a sync
+    /// of the folder of `to`, an unlink of `from` and a sync of its folder, so the new name is on
+    /// the disk before the old one can go. In one folder it is one rename that replaces nothing,
+    /// then a sync, or the same link and unlink where the file system refuses the flag of that
+    /// rename, as NFS, some FUSE file systems and older ZFS do.
+    ///
+    /// # Errors
+    ///
+    /// A path that is not one of the store, a file that is missing, an entry that the layer does
+    /// not trust, a stopped tree, or the syscall that failed. After an error, the file can have
+    /// both names.
+    pub fn set_aside(
+        &self,
+        out: &BackupsOut<'_>,
+        from: &str,
+        to: &str,
+    ) -> Result<SetAside, DurableError> {
+        self.shared.live()?;
+        self.ours(out)?;
+        let (from_above, from_name) = split(from)?;
+        let (to_above, to_name) = split(to)?;
+        let at = [&from_above[..], &[from_name]].concat();
+        if !matches!(self.check_file(&from_above, from_name)?, Found::File) {
+            let source = io::Error::from(io::ErrorKind::NotFound);
+            return Err(self.failed(&at, Step::Link)(source));
+        }
+        match self.check(&to_above, Some(to_name))? {
+            Found::Missing => {}
+            Found::File | Found::Folder | Found::Other => return Ok(SetAside::Taken),
+        }
+        let from_folder = self.walk(&from_above, Walk::Open)?;
+        let to_folder = self.walk(&to_above, Walk::Make)?;
+        let (old, new) = (
+            At(from_folder.as_fd(), from_name),
+            At(to_folder.as_fd(), to_name),
+        );
+        let taken = |error: &io::Error| error.kind() == io::ErrorKind::AlreadyExists;
+        if from_above == to_above {
+            match self.shared.run(Op::Rename(old, new, false))? {
+                Ok(_) => return self.sync(&to_above, &to_folder).map(|()| SetAside::Moved),
+                Err(error) if taken(&error) => return Ok(SetAside::Taken),
+                Err(error) if is(&error, &[Errno::INVAL, Errno::NOSYS]) => {}
+                Err(error) => return Err(self.failed(&at, Step::Rename)(error)),
+            }
+        }
+        if self.run_but(&at, Op::Link(old, new), taken)? {
+            return Ok(SetAside::Taken);
+        }
+        self.sync(&to_above, &to_folder)?;
+        self.run(&at, Op::Unlink(old))?;
+        self.sync(&from_above, &from_folder)?;
+        Ok(SetAside::Moved)
+    }
+
+    /// Form 5 for a folder: `rmdir`, then a sync of the folder above it. A folder that is gone
+    /// already counts as removed, and the folder above is still synced. The root never goes.
+    ///
+    /// # Errors
+    ///
+    /// A path that is not one of the store, an entry that the layer does not trust, a stopped
+    /// tree, or the syscall that failed.
+    pub fn remove_folder(
+        &self,
+        out: &BackupsOut<'_>,
+        folder: &str,
+    ) -> Result<Removal, DurableError> {
+        self.shared.live()?;
+        self.ours(out)?;
+        let (above, name) = split(folder)?;
+        let at = [&above[..], &[name]].concat();
+        if let Found::File | Found::Other = self.check(&above, Some(name))? {
+            let why = Untrusted::NotAFolder;
+            return Err(DurableError::Untrusted {
+                path: self.under(&at),
+                why,
+            });
+        }
+        let holder = self.walk(&above, Walk::Open)?;
+        let not_empty = [Errno::NOTEMPTY, Errno::EXIST];
+        match self
+            .shared
+            .run(Op::RemoveFolder(At(holder.as_fd(), name)))?
+        {
+            Err(error) if is(&error, &not_empty) => return Ok(Removal::NotEmpty),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(self.failed(&at, Step::RemoveFolder)(error));
+            }
+            Ok(_) | Err(_) => {}
+        }
+        self.sync(&above, &holder)?;
+        Ok(Removal::Removed)
+    }
 }
 
 /// Why the folder `name` in `parent` is not one that the layer trusts, where it stands.
@@ -995,6 +1241,60 @@ impl Appending {
             Err(error) if unsupported(&error) => Ok(Room::Unsupported),
             Err(error) => Err(self.failed(Step::Allocate)(error)),
         }
+    }
+}
+
+/// A file written again as `<name>.new`, renamed over `<name>` at its end (forms 1 and 2). One
+/// that is dropped before its end leaves the `.new`, which the start deletes.
+pub struct Rewrite<'t> {
+    tree: &'t Tree,
+    folder: OwnedFd,
+    above: Vec<String>,
+    name: String,
+    new_name: String,
+    written: Appending,
+    at: u64,
+}
+
+impl fmt::Debug for Rewrite<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Rewrite")
+            .field("path", &self.written.path)
+            .finish()
+    }
+}
+
+impl Rewrite<'_> {
+    /// Write `bytes` after the bytes before them.
+    ///
+    /// # Errors
+    ///
+    /// A stopped tree, or the write that failed.
+    pub fn write(&mut self, bytes: &[u8]) -> Result<(), DurableError> {
+        self.written.write_at(self.at, bytes)?;
+        self.at = self
+            .at
+            .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        Ok(())
+    }
+
+    /// Sync the new file, rename it over the file, and sync the folder. After an error, the file
+    /// on the disk is the old one or the new one, whole.
+    ///
+    /// # Errors
+    ///
+    /// A hold of another tree, a stopped tree, or the syscall that failed.
+    pub fn finish(self, out: &BackupsOut<'_>) -> Result<(), DurableError> {
+        self.tree.ours(out)?;
+        self.written.run(Op::Sync(self.written.file.as_fd()))?;
+        let above: Vec<&str> = self.above.iter().map(String::as_str).collect();
+        let at = [&above[..], &[self.name.as_str()]].concat();
+        let (old, new) = (
+            At(self.folder.as_fd(), &self.new_name),
+            At(self.folder.as_fd(), &self.name),
+        );
+        self.tree.run(&at, Op::Rename(old, new, true))?;
+        self.tree.sync(&above, &self.folder)
     }
 }
 

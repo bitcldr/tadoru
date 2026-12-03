@@ -224,7 +224,13 @@ impl State {
     /// The path that a fault of the op matches: the path that it makes, removes, opens or moves.
     fn target(&mut self, op: &Op<'_>) -> String {
         match *op {
-            Op::MakeFolder(at) | Op::Create(at) | Op::Open(at) => self.named(at),
+            Op::MakeFolder(at)
+            | Op::Create(at)
+            | Op::Open(at)
+            | Op::Unlink(at)
+            | Op::RemoveFolder(at)
+            | Op::Rename(at, ..)
+            | Op::Link(at, _) => self.named(at),
             Op::Write(file, ..)
             | Op::SyncData(file)
             | Op::Sync(file)
@@ -246,6 +252,10 @@ impl State {
         let id = self.live.fresh(node);
         self.ids.insert(key(&stat), id);
         (above, name.to_owned(), id)
+    }
+
+    fn name(&mut self, At(parent, name): At<'_>) -> (Id, String) {
+        (self.id_of(parent), name.to_owned())
     }
 
     /// Record the op that ran and ended well.
@@ -291,6 +301,57 @@ impl State {
                 (format!("ftruncate {target} {len}"), Event::Cut { id, len })
             }
             Op::Allocate(_, at, len) => (format!("fallocate {target} {at}+{len}"), Event::Seen),
+            Op::Rename(old, new, over) => {
+                let to_path = self.named(new);
+                // Two names of one file: the rename did nothing, as rename(2) says, so no cut can
+                // make a move of it.
+                let one_file = match (
+                    rustix::fs::statat(old.0, old.1, AtFlags::SYMLINK_NOFOLLOW),
+                    rustix::fs::statat(new.0, new.1, AtFlags::SYMLINK_NOFOLLOW),
+                ) {
+                    (Ok(one), Ok(two)) => key(&one) == key(&two),
+                    _ => false,
+                };
+                let ((from, from_name), (to, to_name)) = (self.name(old), self.name(new));
+                let word = match over {
+                    true => "rename",
+                    false => "rename-noreplace",
+                };
+                match one_file {
+                    true => (format!("{word} {target} {to_path} (one file)"), Event::Seen),
+                    false => {
+                        let event = Event::Rename {
+                            from,
+                            from_name,
+                            to,
+                            to_name,
+                        };
+                        (format!("{word} {target} {to_path}"), event)
+                    }
+                }
+            }
+            Op::Link(old, new) => {
+                let to_path = self.named(new);
+                let ((from, from_name), (to, to_name)) = (self.name(old), self.name(new));
+                let event = Event::Link {
+                    from,
+                    from_name,
+                    to,
+                    to_name,
+                };
+                (format!("link {target} {to_path}"), event)
+            }
+            Op::Unlink(at) => {
+                let (parent, name) = self.name(at);
+                (format!("unlink {target}"), Event::Unlink { parent, name })
+            }
+            Op::RemoveFolder(at) => {
+                let (parent, name) = self.name(at);
+                (
+                    format!("rmdir {target}"),
+                    Event::RemoveFolder { parent, name },
+                )
+            }
         };
         self.push(line, event);
     }
