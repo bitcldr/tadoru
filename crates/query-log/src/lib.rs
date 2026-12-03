@@ -150,6 +150,7 @@ mod page;
 mod pages;
 #[cfg(test)]
 mod pages_tests;
+pub mod part;
 mod place;
 pub mod place_file;
 #[cfg(all(test, target_os = "linux"))]
