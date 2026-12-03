@@ -187,6 +187,17 @@ impl Word for Dnssec {
     }
 }
 
+/// Every transport, each at the place of its code less one: the order of the counts of the
+/// transports in a set of counters.
+pub(super) const TRANSPORTS: [Transport; 6] = [
+    Transport::Udp,
+    Transport::Tcp,
+    Transport::Tls,
+    Transport::Https,
+    Transport::Quic,
+    Transport::Http3,
+];
+
 impl Word for Transport {
     fn code(self) -> u8 {
         match self {

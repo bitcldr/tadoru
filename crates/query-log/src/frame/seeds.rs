@@ -18,6 +18,7 @@ pub(super) fn all() -> Vec<(&'static str, String, Vec<u8>)> {
     let mut rng = StdRng::seed_from_u64(0x7365_6564);
     let mut bodies = small_bodies();
     bodies.extend(super::rows_tests::seed_bodies(&mut rng));
+    bodies.extend(super::counts_tests::seed_bodies(&mut rng));
     let mut seeds = Vec::new();
     let mut segment = Vec::new();
     for (number, (label, body)) in bodies.iter().enumerate() {

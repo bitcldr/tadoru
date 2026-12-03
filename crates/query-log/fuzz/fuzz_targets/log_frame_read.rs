@@ -32,7 +32,15 @@ use query_log::frame::{
 const fn decoded(kind: Kind) -> bool {
     matches!(
         kind,
-        Kind::Head | Kind::Gap | Kind::Run | Kind::Mark | Kind::Rows
+        Kind::Head
+            | Kind::Gap
+            | Kind::Run
+            | Kind::Mark
+            | Kind::Rows
+            | Kind::Counts
+            | Kind::Seal
+            | Kind::HourlyLists
+            | Kind::DailyLists
     )
 }
 

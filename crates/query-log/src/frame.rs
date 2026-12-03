@@ -20,19 +20,23 @@
 //! tail, and no rule of this module ever calls an unsupported frame or a frame before an intact
 //! one torn.
 //!
-//! Each kind has its body in its own file: `rows`, and `small` (head, gap, run and mark). The
-//! bodies of the other kinds come with their own files, and until then a frame of such a kind
-//! reads as unsupported. `wire` holds the bytes under them, `codes` the codes of the words, and `header` the
-//! header.
+//! Each kind has its body in its own file: `rows`, `counts` (counts and seals), `lists`, and
+//! `small` (head, gap, run and mark). The trailer comes with its own file, and until then a frame
+//! of a trailer part reads as unsupported. `wire` holds the bytes under them, `codes` the codes of the
+//! words, and `header` the header.
 
 mod codes;
+mod counts;
 mod header;
+mod lists;
 mod rows;
 mod small;
 mod wire;
 
 #[cfg(test)]
 mod body_tests;
+#[cfg(test)]
+mod counts_tests;
 #[cfg(test)]
 mod rows_tests;
 #[cfg(test)]
@@ -43,7 +47,9 @@ mod state_tests;
 mod tests;
 
 pub use codes::Dnssec;
+pub use counts::{Correction, CountGroup, Counters, Position, Seal};
 pub use header::{BLOOM_BYTES, CRC_AT, Envelope, Header, crc_for};
+pub use lists::{DailyLists, Entry, HourlyLists, List, TopLists};
 pub use rows::{Client, MAX_ID, Row};
 pub use small::{Gap, GapCause, Head, Mark, Run};
 
@@ -168,6 +174,9 @@ impl Kind {
     const fn streams(self) -> u16 {
         match self {
             Self::Rows => rows::STREAMS,
+            Self::Counts => counts::GROUP_STREAMS,
+            Self::Seal => counts::SEAL_STREAMS,
+            Self::HourlyLists | Self::DailyLists => lists::STREAMS,
             Self::Head | Self::Gap | Self::Run | Self::Mark => 1,
             _ => 0,
         }
@@ -179,8 +188,12 @@ impl Kind {
 pub enum Body<'u> {
     Head(Head),
     Rows(Vec<Row<'u>>),
+    Counts(Vec<CountGroup>),
     Gap(Gap),
     Run(Run),
+    HourlyLists(Box<HourlyLists<'u>>),
+    Seal(Box<Seal>),
+    DailyLists(Box<DailyLists<'u>>),
     Mark(Mark),
 }
 
@@ -189,8 +202,12 @@ impl Body<'_> {
         match self {
             Self::Head(_) => Kind::Head,
             Self::Rows(_) => Kind::Rows,
+            Self::Counts(_) => Kind::Counts,
             Self::Gap(_) => Kind::Gap,
             Self::Run(_) => Kind::Run,
+            Self::HourlyLists(_) => Kind::HourlyLists,
+            Self::Seal(_) => Kind::Seal,
+            Self::DailyLists(_) => Kind::DailyLists,
             Self::Mark(_) => Kind::Mark,
         }
     }
@@ -390,7 +407,15 @@ fn read_within<'u>(
 const fn decoded(kind: Kind) -> bool {
     matches!(
         kind,
-        Kind::Head | Kind::Gap | Kind::Run | Kind::Mark | Kind::Rows
+        Kind::Head
+            | Kind::Gap
+            | Kind::Run
+            | Kind::Mark
+            | Kind::Rows
+            | Kind::Counts
+            | Kind::Seal
+            | Kind::HourlyLists
+            | Kind::DailyLists
     )
 }
 
@@ -428,6 +453,10 @@ pub fn decode_body<'u>(header: &Header, unpacked: &'u [u8]) -> Result<Body<'u>, 
     let mut streams = wire::split(unpacked, kind.streams())?;
     Ok(match kind {
         Kind::Rows => Body::Rows(rows::decode(header, streams)?),
+        Kind::Counts => Body::Counts(counts::decode_groups(streams)?),
+        Kind::Seal => Body::Seal(Box::new(counts::decode_seal(streams)?)),
+        Kind::HourlyLists => Body::HourlyLists(Box::new(lists::decode_hourly(streams)?)),
+        Kind::DailyLists => Body::DailyLists(Box::new(lists::decode_daily(streams)?)),
         _ => {
             let stream = streams.pop().ok_or(Refusal::Table)?;
             match kind {
@@ -461,6 +490,13 @@ pub enum Unwritable {
 pub fn write(number: u32, body: &Body<'_>) -> Result<Vec<u8>, Unwritable> {
     let (streams, mut header) = match body {
         Body::Rows(rows) => rows::encode(rows),
+        Body::Counts(groups) => (counts::encode_groups(groups), Header::empty(Kind::Counts)),
+        Body::Seal(seal) => (counts::encode_seal(seal), Header::empty(Kind::Seal)),
+        Body::HourlyLists(lists) => (
+            lists::encode_hourly(lists),
+            Header::empty(Kind::HourlyLists),
+        ),
+        Body::DailyLists(lists) => (lists::encode_daily(lists), Header::empty(Kind::DailyLists)),
         Body::Head(head) => (vec![small::encode_head(head)], Header::empty(Kind::Head)),
         Body::Gap(gap) => (vec![small::encode_gap(gap)], Header::empty(Kind::Gap)),
         Body::Run(run) => (vec![small::encode_run(run)], Header::empty(Kind::Run)),
