@@ -1234,11 +1234,11 @@ tadoru_install() {
 		if [ "$uid" != 0 ]; then
 			step_text="sudo sh install.sh"
 		fi
-		# After the rename of the binary, a rerun of the same version sees it installed and
-		# changes nothing, so an upgrade that stopped is finished by hand.
+		# The installer writes the unit before it renames the binary, so a stop leaves the new unit
+		# with the old binary, and a run with --upgrade installs again.
 		if [ -n "$installed" ] && [ "$installed" != "$version" ]; then
 			fail 5 "the install step ($step_text) of $archive exited $install_code, during the upgrade from $installed." \
-				"it can have left the new $binary_dir/tadoru with the old unit, and a rerun with the same version then changes nothing. Fix what the lines above name, unpack $archive, and run sudo sh install.sh --binary ./tadoru in its directory, or put its tadoru.service in $unit_file and run sudo systemctl daemon-reload."
+				"it can have left the new unit in $unit_file with the old $binary_dir/tadoru. Fix what the lines above name, then run this again with --upgrade, which installs again while the binary is the old one."
 		fi
 		fail 5 "the install step ($step_text) of $archive exited $install_code." \
 			"it can have left a part of the install: the account, the roots, $binary_dir/tadoru or the unit. Fix what the lines above name, then run this again: the installer is safe to run twice."

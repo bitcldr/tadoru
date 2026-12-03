@@ -944,8 +944,11 @@ impl Machine {
                      \tesac\n\
                      \techo \"stat: cannot stat '$last'\" >&2; exit 1\n\
                      fi\n\
-                     while IFS='|' read -r path kind uid mode; do\n\
-                     \tif [ \"$path\" = \"$last\" ]; then echo \"$kind|{uid}|{mode}\"; exit 0; fi\n\
+                     while IFS='|' read -r path kind uid mode gid; do\n\
+                     \tif [ \"$path\" != \"$last\" ]; then continue; fi\n\
+                     \tcase \"$*\" in *'%F|%u|%g|%a'*) gid_format=1 ;; *) gid_format='' ;; esac\n\
+                     \tif [ -n \"$gid_format\" ]; then echo \"$kind|{uid}|${{gid:-0}}|{mode}\"; else echo \"$kind|{uid}|{mode}\"; fi\n\
+                     \texit 0\n\
                      done < '{}'\n\
                      exit 1\n",
                     root.join("stat.table").display(),
@@ -4155,8 +4158,7 @@ fn a_failed_install_step_exits_5() {
         );
         assert!(run.calls_of("install.sh").is_empty(), "{shell}");
     });
-    // A failed upgrade says that a rerun of the same version changes nothing, and names the
-    // steps by hand. Break: keep the text of a new install for an upgrade.
+    // A failed upgrade says that a run with --upgrade installs again. Break: keep the text of a new install for an upgrade.
     let upgrade = Machine::new()
         .installed("0.1.4")
         .with(|release| release.install_exit = 3);
@@ -4169,8 +4171,9 @@ fn a_failed_install_step_exits_5() {
         );
         let todo = run.errors()[1];
         assert!(
-            todo.contains("a rerun with the same version then changes nothing")
-                && todo.contains("put its tadoru.service in /etc/systemd/system/tadoru.service and run sudo systemctl daemon-reload")
+            todo.contains("left the new unit in /etc/systemd/system/tadoru.service with the old /usr/bin/tadoru")
+                && todo.contains("with --upgrade, which installs again while the binary is the old one")
+                && !todo.contains("changes nothing")
                 && !todo.contains("safe to run twice"),
             "{shell}: {todo}"
         );
@@ -4800,6 +4803,555 @@ fn the_installer_names_the_restart_of_a_service_that_runs() {
             run.calls_of("sudo")
                 .iter()
                 .any(|call| call.ends_with("/tadoru")),
+            "{shell}: {:?}",
+            run.calls
+        );
+    });
+}
+
+/// An existing account and two existing roots, for a run of `install.sh` under the shims.
+struct Existing {
+    uid: u32,
+    gid: u32,
+    login_shell: &'static str,
+    /// The text of `login.defs`, or None for no file.
+    login_defs: Option<&'static str>,
+    /// The owner and the mode of both roots, which are directories of the scratch tree.
+    root: (u32, &'static str),
+    /// The group ID of both roots.
+    root_gid: u32,
+    /// The roots are symbolic links.
+    link: bool,
+    /// The shim of `mv` fails.
+    mv_fails: bool,
+    /// `getent group tadoru` finds no group.
+    no_group: bool,
+    /// The group ID that `getent group tadoru` gives, or None for the primary group ID.
+    group_gid: Option<u32>,
+    /// What `id -G tadoru` prints, or None for the primary group ID.
+    groups: Option<&'static str>,
+    /// What `stat` prints for a root, in place of the table.
+    stat_says: Option<&'static str>,
+    /// The links point at nothing.
+    dangling: bool,
+}
+
+impl Existing {
+    /// A system account of uid 999, whose roots are 0750 and owned by it.
+    fn system() -> Self {
+        Self {
+            uid: 999,
+            gid: 999,
+            login_shell: "/usr/sbin/nologin",
+            login_defs: None,
+            root: (999, "750"),
+            root_gid: 999,
+            link: false,
+            mv_fails: false,
+            no_group: false,
+            group_gid: None,
+            groups: None,
+            stat_says: None,
+            dangling: false,
+        }
+    }
+
+    /// Runs `install.sh` as root, with the account and the roots of this description.
+    fn run(&self, shell: &Shell) -> Run {
+        let rig = Machine::new().rig();
+        let bin = &rig.bin;
+        let log = rig.log.display();
+        let write = |name: &str, body: String| {
+            // A shim is written while no other test forks, or the fork keeps it open for writing and
+            // its run fails with `Text file busy`.
+            let _guard = SPAWN.write().unwrap_or_else(PoisonError::into_inner);
+            let file = bin.join(name);
+            std::fs::write(
+                &file,
+                format!("#!/bin/sh\necho \"{name} $*\" >> '{log}'\n{body}"),
+            )
+            .expect("a shim");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+                .expect("the mode of a shim");
+        };
+        let (uid, gid, login_shell) = (self.uid, self.gid, self.login_shell);
+        let group_gid = self.group_gid.unwrap_or(gid);
+        let group_line = if self.no_group {
+            "exit 2".to_string()
+        } else {
+            format!("echo 'tadoru:x:{group_gid}:'")
+        };
+        let groups = self.groups.map_or_else(|| gid.to_string(), str::to_string);
+        write(
+            "id",
+            format!(
+                "case \"$*\" in\n-u) echo 0 ;;\n'-u tadoru') echo {uid} ;;\n'-g tadoru') echo {gid} ;;\n'-G tadoru') echo {groups} ;;\ntadoru) ;;\n*) exit 64 ;;\nesac\n"
+            ),
+        );
+        write(
+            "getent",
+            format!(
+                "case \"$*\" in\n'passwd tadoru') echo 'tadoru:x:{uid}:{gid}::/nonexistent:{login_shell}' ;;\n'group tadoru') {group_line} ;;\n*) exit 2 ;;\nesac\n"
+            ),
+        );
+        if self.mv_fails {
+            write("mv", "echo 'mv: cannot move' >&2\nexit 1\n".to_string());
+        }
+        if let Some(says) = self.stat_says {
+            write("stat", format!("echo '{says}'\n"));
+        }
+        // The roots are directories of the scratch tree, and `stat` answers from its table.
+        let config = rig.work.join("config");
+        let state = rig.work.join("state");
+        let table = rig.log.with_file_name("stat.table");
+        let mut stat = std::fs::read_to_string(&table).expect("the stat table");
+        for root in [&config, &state] {
+            if self.link {
+                let target = rig.work.join("elsewhere");
+                if !self.dangling {
+                    std::fs::create_dir_all(&target).expect("a target");
+                }
+                std::os::unix::fs::symlink(&target, root).expect("a link");
+            } else {
+                std::fs::create_dir(root).expect("a root");
+            }
+            writeln!(
+                stat,
+                "{}|directory|{}|{}|{}",
+                root.display(),
+                self.root.0,
+                self.root.1,
+                self.root_gid
+            )
+            .unwrap();
+        }
+        std::fs::write(&table, stat).expect("the stat table");
+        let defs = rig.work.join("login.defs");
+        let defs_path = match self.login_defs {
+            Some(text) => {
+                std::fs::write(&defs, text).expect("login.defs");
+                defs.display().to_string()
+            }
+            None => rig.work.join("no-login.defs").display().to_string(),
+        };
+        let text = installer_on_shims()
+            .replacen(
+                "CONFIG_ROOT=\"/etc/tadoru\"",
+                &format!("CONFIG_ROOT=\"{}\"", config.display()),
+                1,
+            )
+            .replacen(
+                "STATE_ROOT=\"/var/lib/tadoru\"",
+                &format!("STATE_ROOT=\"{}\"", state.display()),
+                1,
+            )
+            .replacen(
+                "LOGIN_DEFS=\"/etc/login.defs\"",
+                &format!("LOGIN_DEFS=\"{defs_path}\""),
+                1,
+            );
+        assert!(
+            text.contains(&config.display().to_string()),
+            "the roots moved"
+        );
+        assert!(text.contains(&defs_path), "login.defs moved");
+        let binary = rig.work.join("tadoru");
+        std::fs::write(&binary, "#!/bin/sh\nexit 0\n").expect("a binary");
+        let script = rig.work.join("install.sh");
+        std::fs::write(&script, text).expect("the script");
+        std::fs::copy(
+            installer_path().with_file_name("tadoru.service"),
+            rig.work.join("tadoru.service"),
+        )
+        .expect("the unit");
+        rig.run_file(
+            shell,
+            &script,
+            &["--binary".to_string(), binary.display().to_string()],
+            &[],
+            None,
+            Duration::from_secs(60),
+        )
+    }
+}
+
+/// A refusal of `install.sh` changes nothing: no account, no root, no unit and no binary.
+fn assert_changed_nothing(shell: &str, run: &Run) {
+    for command in ["useradd", "install", "mv", "systemctl"] {
+        assert!(
+            run.calls_of(command).is_empty(),
+            "{shell}: {command} ran: {:?}",
+            run.calls
+        );
+    }
+}
+
+/// An existing account of uid 0, or of primary group 0, is refused before anything is written.
+/// Break: drop the test of the uid, or of the group.
+#[test]
+fn an_account_of_root_is_refused() {
+    for shell in shells().unwrap_or_default() {
+        for (uid, gid) in [(0, 0), (0, 999), (999, 0)] {
+            let run = Existing {
+                uid,
+                gid,
+                ..Existing::system()
+            }
+            .run(&shell);
+            assert_eq!(run.code, 1, "{}: {uid}/{gid}: {:?}", shell.name, run.stderr);
+            assert!(
+                run.stderr.contains("with the rights of root"),
+                "{}: {:?}",
+                shell.name,
+                run.stderr
+            );
+            assert_changed_nothing(shell.name, &run);
+        }
+    }
+}
+
+/// The unit runs with `Group=tadoru`, so a group of that name with the ID 0, or an account that is
+/// in the group of root, is refused too. Break: drop the read of `getent group`, or of `id -G`.
+#[test]
+fn a_group_of_root_is_refused() {
+    for shell in shells().unwrap_or_default() {
+        for (group_gid, groups) in [
+            (Some(0), None),
+            (None, Some("999 0")),
+            (None, Some("0 999")),
+        ] {
+            let run = Existing {
+                group_gid,
+                groups,
+                ..Existing::system()
+            }
+            .run(&shell);
+            let what = format!("{}: {group_gid:?} {groups:?}: {:?}", shell.name, run.stderr);
+            assert_eq!(run.code, 1, "{what}");
+            assert!(run.stderr.contains("rights of root"), "{what}");
+            assert_changed_nothing(shell.name, &run);
+        }
+        // Groups that only contain a 0 in a longer number pass.
+        let run = Existing {
+            groups: Some("999 100 1000"),
+            ..Existing::system()
+        }
+        .run(&shell);
+        assert_eq!(run.code, 0, "{}: {:?}", shell.name, run.stderr);
+    }
+}
+
+/// A group `tadoru` that is not there is refused with its own text. Break: drop the refusal.
+#[test]
+fn an_account_with_no_group_of_its_name_is_refused() {
+    for shell in shells().unwrap_or_default() {
+        let run = Existing {
+            no_group: true,
+            ..Existing::system()
+        }
+        .run(&shell);
+        assert_eq!(run.code, 1, "{}: {:?}", shell.name, run.stderr);
+        assert!(
+            run.stderr
+                .contains("the tadoru account is there and the tadoru group is not"),
+            "{}: {:?}",
+            shell.name,
+            run.stderr
+        );
+        assert_changed_nothing(shell.name, &run);
+    }
+}
+
+/// The unit runs with the group `tadoru`, which can differ from the primary group of the account,
+/// so a root is judged by the group of that name. Break: compare with `id -g`.
+#[test]
+fn a_root_is_judged_by_the_group_the_unit_names() {
+    for shell in shells().unwrap_or_default() {
+        for (root_gid, refused) in [(100, true), (999, false)] {
+            let run = Existing {
+                gid: 100,
+                group_gid: Some(999),
+                root_gid,
+                root: (999, "750"),
+                ..Existing::system()
+            }
+            .run(&shell);
+            let what = format!("{}: {root_gid}: {:?}", shell.name, run.stderr);
+            if refused {
+                assert_eq!(run.code, 1, "{what}");
+                assert!(run.stderr.contains("chgrp tadoru"), "{what}");
+                assert_changed_nothing(shell.name, &run);
+            } else {
+                assert_eq!(run.code, 0, "{what}");
+            }
+        }
+    }
+}
+
+/// An existing account at or above `UID_MIN` is the account of a person, and it is refused. The
+/// limit is 1000 where `login.defs` says nothing, and the file's own where it does.
+/// Break: drop the comparison, or read no `login.defs`.
+#[test]
+fn an_account_of_a_person_is_refused() {
+    for shell in shells().unwrap_or_default() {
+        for (uid, defs, refused) in [
+            (1000, None, true),
+            (1001, None, true),
+            (999, None, false),
+            (
+                600,
+                Some("# UID_MIN 100\nUID_MIN\t500\nUID_MAX 60000\n"),
+                true,
+            ),
+            (500, Some("UID_MIN 500\n"), true),
+            (1500, Some("UID_MIN 2000\n"), false),
+            (1500, Some("#UID_MIN 100\n"), true),
+            // The last line has no newline.
+            (600, Some("UID_MIN 500"), true),
+        ] {
+            let run = Existing {
+                uid,
+                gid: 999,
+                login_defs: defs,
+                root: (uid, "750"),
+                ..Existing::system()
+            }
+            .run(&shell);
+            let what = format!("{}: uid {uid}, {defs:?}: {:?}", shell.name, run.stderr);
+            if refused {
+                assert_eq!(run.code, 1, "{what}");
+                assert!(run.stderr.contains("account of a person"), "{what}");
+                assert_changed_nothing(shell.name, &run);
+            } else {
+                assert_eq!(run.code, 0, "{what}");
+            }
+        }
+    }
+}
+
+/// A shell that allows a login is a warning, and the run goes on. Break: drop the warning, or warn
+/// for `nologin` or `false` too.
+#[test]
+fn a_shell_that_allows_a_login_warns() {
+    for shell in shells().unwrap_or_default() {
+        for (login_shell, warns) in [
+            ("/bin/bash", true),
+            ("/bin/sh", true),
+            ("", true),
+            ("/usr/sbin/nologin", false),
+            ("/sbin/nologin", false),
+            ("/bin/false", false),
+            ("/usr/bin/false", false),
+        ] {
+            let run = Existing {
+                login_shell,
+                ..Existing::system()
+            }
+            .run(&shell);
+            let what = format!("{}: {login_shell:?}: {:?}", shell.name, run.stderr);
+            assert_eq!(run.code, 0, "{what}");
+            assert_eq!(run.stderr.contains("warning: the shell"), warns, "{what}");
+            if warns {
+                assert!(run.stderr.contains("not nologin or false"), "{what}");
+            }
+        }
+    }
+}
+
+/// A root that others can read or write, that the group can write, that a stranger owns, or that is
+/// a link, is refused before anything is written. Break: drop one of the four tests.
+#[test]
+fn a_root_that_others_can_reach_is_refused() {
+    for shell in shells().unwrap_or_default() {
+        for (owner, mode, link) in [
+            (999, "777", false),
+            (0, "777", false),
+            (0, "700", false),
+            (0, "750", false),
+            (1000, "750", false),
+            (1000, "700", false),
+            (999, "770", false),
+            (999, "720", false),
+            (999, "755", false),
+            (999, "754", false),
+            (999, "752", false),
+            (999, "2775", false),
+            (999, "1777", false),
+            (999, "7", false),
+            (999, "750", true),
+        ] {
+            let run = Existing {
+                root: (owner, mode),
+                link,
+                ..Existing::system()
+            }
+            .run(&shell);
+            let what = format!("{}: {owner} {mode} {link}: {:?}", shell.name, run.stderr);
+            assert_eq!(run.code, 1, "{what}");
+            assert_eq!(run.stderr.contains("symbolic link"), link, "{what}");
+            if owner == 0 && mode == "750" {
+                assert!(run.stderr.contains("chown tadoru:tadoru"), "{what}");
+            }
+            assert!(run.stderr.contains("install.sh: "), "{what}");
+            assert_changed_nothing(shell.name, &run);
+        }
+    }
+}
+
+/// A root whose group is another group is refused where its mode gives that group a right, and
+/// passes where the group is root or the account, or the mode gives the group nothing.
+/// Break: drop the test of the group, or test it where the group digit is 0.
+#[test]
+fn a_root_of_another_group_is_refused() {
+    for shell in shells().unwrap_or_default() {
+        for (gid, mode, refused) in [
+            (100, "750", true),
+            (100, "710", true),
+            (999, "750", false),
+            (100, "700", false),
+            (0, "750", false),
+        ] {
+            let run = Existing {
+                root_gid: gid,
+                root: (999, mode),
+                ..Existing::system()
+            }
+            .run(&shell);
+            let what = format!("{}: {gid} {mode}: {:?}", shell.name, run.stderr);
+            if refused {
+                assert_eq!(run.code, 1, "{what}");
+                assert!(
+                    run.stderr.contains("chgrp tadoru") && run.stderr.contains("chmod 700"),
+                    "{what}"
+                );
+                assert_changed_nothing(shell.name, &run);
+            } else {
+                assert_eq!(run.code, 0, "{what}");
+            }
+        }
+    }
+}
+
+/// A root whose owner or mode `stat` does not give as numbers is refused, and so is a link that
+/// points at nothing. Break: let junk pass, or test `-d` before `-L`.
+#[test]
+fn a_root_that_cannot_be_read_or_leads_nowhere_is_refused() {
+    for shell in shells().unwrap_or_default() {
+        for says in [
+            "directory|root|0|750",
+            "directory|999|0|rwx",
+            "directory|999||750",
+            "directory|||",
+            "",
+        ] {
+            let run = Existing {
+                stat_says: Some(says),
+                ..Existing::system()
+            }
+            .run(&shell);
+            let what = format!("{}: {says:?}: {:?}", shell.name, run.stderr);
+            assert_eq!(run.code, 1, "{what}");
+            assert!(
+                run.stderr.contains("cannot read the owner and the mode"),
+                "{what}"
+            );
+            assert_changed_nothing(shell.name, &run);
+        }
+        let run = Existing {
+            link: true,
+            dangling: true,
+            ..Existing::system()
+        }
+        .run(&shell);
+        assert_eq!(run.code, 1, "{}: {:?}", shell.name, run.stderr);
+        assert!(
+            run.stderr.contains("symbolic link"),
+            "{}: {:?}",
+            shell.name,
+            run.stderr
+        );
+        assert_changed_nothing(shell.name, &run);
+    }
+}
+
+/// A root that an operator narrowed to 0700, or that has the setgid bit, passes.
+/// Break: demand 0750.
+#[test]
+fn a_root_of_mode_0700_passes() {
+    for shell in shells().unwrap_or_default() {
+        for (owner, mode) in [
+            (999, "700"),
+            (999, "750"),
+            (999, "710"),
+            (999, "2750"),
+            (999, "500"),
+            (999, "1750"),
+        ] {
+            let run = Existing {
+                root: (owner, mode),
+                ..Existing::system()
+            }
+            .run(&shell);
+            let what = format!("{}: {owner} {mode}: {:?}", shell.name, run.stderr);
+            assert_eq!(run.code, 0, "{what}");
+            assert!(
+                run.stdout.contains("keeps its own owner and mode"),
+                "{what}"
+            );
+            assert!(run.stderr.is_empty(), "{what}");
+        }
+    }
+}
+
+/// The unit and `daemon-reload` come before the rename of the binary, so a stop of `mv` leaves the
+/// new unit with the old binary, and the next run with `--upgrade` installs again.
+/// Break: put the rename back before the unit.
+#[test]
+fn a_stop_at_the_rename_leaves_the_new_unit_and_the_old_binary() {
+    for shell in shells().unwrap_or_default() {
+        let run = Existing {
+            mv_fails: true,
+            ..Existing::system()
+        }
+        .run(&shell);
+        assert_eq!(run.code, 1, "{}: {:?}", shell.name, run.stderr);
+        let at = |prefix: &str| {
+            run.calls
+                .iter()
+                .position(|call| call.starts_with(prefix))
+                .unwrap_or_else(|| panic!("{}: no {prefix}: {:?}", shell.name, run.calls))
+        };
+        let unit = at("install -o root -g root -m 0644 ");
+        let reload = at("systemctl daemon-reload");
+        let binary = at("install -o root -g root -m 0755 ");
+        let rename = at("mv -f /usr/bin/tadoru.new /usr/bin/tadoru");
+        assert!(
+            unit < reload && reload < binary && binary < rename,
+            "{}: {:?}",
+            shell.name,
+            run.calls
+        );
+        assert!(
+            run.stdout
+                .contains("installed /etc/systemd/system/tadoru.service")
+                && !run.stdout.contains("installed /usr/bin/tadoru"),
+            "{}: {:?}",
+            shell.name,
+            run.stdout
+        );
+    }
+    // The old binary is still the old version, so the script installs again, and it does not say
+    // that nothing changed.
+    let stopped = Machine::new()
+        .installed("0.1.4")
+        .with(|release| release.real_installer = true);
+    each_shell(&stopped, &["--upgrade"], |shell, run| {
+        assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+        assert!(!run.stdout.contains("Nothing changed"), "{shell}");
+        assert!(
+            run.calls
+                .iter()
+                .any(|call| call == "mv -f /usr/bin/tadoru.new /usr/bin/tadoru"),
             "{shell}: {:?}",
             run.calls
         );

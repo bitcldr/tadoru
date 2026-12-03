@@ -30,6 +30,7 @@ CONFIG_ROOT="/etc/tadoru"
 STATE_ROOT="/var/lib/tadoru"
 UNIT="/etc/systemd/system/tadoru.service"
 ACCOUNT="tadoru"
+LOGIN_DEFS="/etc/login.defs"
 
 usage() {
 	cat <<'EOF'
@@ -87,20 +88,125 @@ if ! command -v useradd >/dev/null 2>&1; then
 	exit 1
 fi
 
+# The first user ID of a login account, from login.defs, and 1000 where the file does not say.
+uid_min=1000
+if [ -r "$LOGIN_DEFS" ]; then
+	while read -r key value _ || [ -n "$key" ]; do
+		if [ "$key" = UID_MIN ]; then
+			case "$value" in
+			'' | *[!0-9]*) ;;
+			*) uid_min=$value ;;
+			esac
+		fi
+	done <"$LOGIN_DEFS"
+fi
+
 if id "$ACCOUNT" >/dev/null 2>&1; then
 	echo "the $ACCOUNT account is already there"
+	# The service runs as this account and it owns both roots, so an account that somebody else made
+	# must be a system account of its own: not root, not in the group of root, and not the account of
+	# a person. The server would run with their rights, or their files would be its files.
+	account_uid=$(id -u "$ACCOUNT")
+	account_gid=$(id -g "$ACCOUNT")
+	if [ "$account_uid" = 0 ] || [ "$account_gid" = 0 ]; then
+		echo "install.sh: the $ACCOUNT account has the user ID $account_uid and the primary group ID $account_gid." >&2
+		echo "install.sh: the service would run with the rights of root. Remove the account, or rename it, and run this again." >&2
+		exit 1
+	fi
+	if [ "$account_uid" -ge "$uid_min" ]; then
+		echo "install.sh: the $ACCOUNT account has the user ID $account_uid, which is $uid_min or more, so it is the account of a person." >&2
+		echo "install.sh: the service needs a system account. Remove the account, or rename it, and run this again." >&2
+		exit 1
+	fi
+	# The unit says Group=tadoru, so the service gets the group of that name and the groups of the
+	# account, and not the group of the passwd line alone. None of them may be the group of root.
 	# An account somebody else made can have no group of the same name, and every `install -g` below
 	# then fails with a message about a group rather than about this. Say it here instead.
-	if ! getent group "$ACCOUNT" >/dev/null 2>&1; then
+	if ! group_entry=$(getent group "$ACCOUNT" 2>/dev/null) || [ -z "$group_entry" ]; then
 		echo "install.sh: the $ACCOUNT account is there and the $ACCOUNT group is not." >&2
 		echo "install.sh: make that group and add the account to it, or remove the account." >&2
 		exit 1
 	fi
+	IFS=: read -r _ _ group_gid _ <<EOF
+$group_entry
+EOF
+	if [ "$group_gid" = 0 ]; then
+		echo "install.sh: the $ACCOUNT group has the group ID 0. The service would run with the rights of root. Remove the group, or rename it, and run this again." >&2
+		exit 1
+	fi
+	for member_gid in $(id -G "$ACCOUNT" 2>/dev/null); do
+		if [ "$member_gid" = 0 ]; then
+			echo "install.sh: the $ACCOUNT account is in the group of root. The service would run with the rights of root. Remove the account from it, and run this again." >&2
+			exit 1
+		fi
+	done
+	account_shell=""
+	if entry=$(getent passwd "$ACCOUNT" 2>/dev/null); then
+		IFS=: read -r _ _ _ _ _ _ account_shell <<EOF
+$entry
+EOF
+	fi
+	case "$account_shell" in
+	*/nologin | */false) ;;
+	*)
+		echo "install.sh: warning: the shell of the $ACCOUNT account is '$account_shell', not nologin or false. The account should allow no login." >&2
+		;;
+	esac
 else
 	useradd --system --no-create-home --home-dir /nonexistent \
 		--shell /usr/sbin/nologin --user-group "$ACCOUNT"
 	echo "created the $ACCOUNT system account"
 fi
+
+# The unit says Group=tadoru, so the service runs with the group of that name, which is not always
+# the primary group of the account. A root is judged by that group.
+tadoru_gid=""
+if group_entry=$(getent group "$ACCOUNT" 2>/dev/null); then
+	IFS=: read -r _ _ tadoru_gid _ <<EOF
+$group_entry
+EOF
+fi
+
+# A root that is there already must be one that only the service account and root can reach: not a
+# link that sends the installer elsewhere, owned by the account, and with no write for the
+# group and no read or write for others. The mode is read as its last three digits.
+check_root() {
+	if [ -L "$1" ]; then
+		echo "install.sh: $1 is a symbolic link. Replace it with a directory, and run this again." >&2
+		exit 1
+	fi
+	root_stat=$(stat -c '%F|%u|%g|%a' "$1" 2>/dev/null) || root_stat=""
+	IFS='|' read -r _ root_uid root_gid root_mode <<EOF
+$root_stat
+EOF
+	case "$root_uid:$root_gid:$root_mode" in
+	*[!0-9:]* | :* | *::* | *:)
+		echo "install.sh: cannot read the owner and the mode of $1." >&2
+		exit 1
+		;;
+	esac
+	if [ "$root_uid" != "$(id -u "$ACCOUNT")" ]; then
+		echo "install.sh: $1 belongs to the user ID $root_uid, and not to $ACCOUNT. Run chown $ACCOUNT:$ACCOUNT $1, and run this again." >&2
+		exit 1
+	fi
+	root_mode="000$root_mode"
+	root_perm=${root_mode#"${root_mode%???}"}
+	root_group=${root_perm#?}
+	root_group=${root_group%?}
+	root_other=${root_perm#??}
+	case "$root_group:$root_other" in
+	[2367]:* | *:[2-7])
+		echo "install.sh: the mode of $1 lets the group write it, or others read or write it. Run chmod 750 $1, and run this again." >&2
+		exit 1
+		;;
+	esac
+	# A group digit that is not 0 gives the group of the directory a right, so that group must be root
+	# or the group of that name that the unit gives the service.
+	if [ "$root_group" != 0 ] && [ "$root_gid" != 0 ] && [ "$root_gid" != "$tadoru_gid" ]; then
+		echo "install.sh: the group ID of $1 is $root_gid, and its mode gives that group a right. Run chgrp $ACCOUNT $1, or chmod 700 $1, and run this again." >&2
+		exit 1
+	fi
+}
 
 # 0750 on both roots, owned by the service account. The server writes the config root as well as
 # reading it: it projects the running configuration into it and picks a hand edit up from it.
@@ -108,7 +214,8 @@ fi
 # A directory that is there already keeps its own mode. `install -d` would set 0750 on it, and an
 # operator who narrowed a root to 0700 did that on purpose.
 for root in "$CONFIG_ROOT" "$STATE_ROOT"; do
-	if [ -d "$root" ]; then
+	if [ -d "$root" ] || [ -L "$root" ]; then
+		check_root "$root"
 		echo "$root is already there, and keeps its own owner and mode"
 	else
 		install -d -o "$ACCOUNT" -g "$ACCOUNT" -m 0750 "$root"
@@ -121,6 +228,14 @@ done
 # memory survives a restart. A start takes over the socket that a stopped server left, and a reboot
 # empties the directory.
 
+# The unit goes first, and `daemon-reload` with it. A stop between the two steps then leaves the new
+# unit with the old binary, and the next run with `--upgrade` still sees the older version and
+# installs again. The other order leaves the new binary with the old unit, and the next run then
+# reports that nothing changed.
+install -o root -g root -m 0644 "$script_dir/tadoru.service" "$UNIT"
+systemctl daemon-reload
+echo "installed $UNIT"
+
 # Beside the target and then renamed onto it, rather than written in place. A running kernel refuses
 # a write to the file of a running process with `Text file busy`, so installing over a live service
 # fails halfway. A rename swaps the name instead, and the running process keeps the old file until
@@ -128,10 +243,6 @@ done
 install -o root -g root -m 0755 "$BINARY" /usr/bin/tadoru.new
 mv -f /usr/bin/tadoru.new /usr/bin/tadoru
 echo "installed /usr/bin/tadoru"
-
-install -o root -g root -m 0644 "$script_dir/tadoru.service" "$UNIT"
-systemctl daemon-reload
-echo "installed $UNIT"
 
 # A service that runs keeps the old binary until a restart, so then the restart is the next step.
 # Any state but inactive, failed or none counts as running, such as activating or reloading.

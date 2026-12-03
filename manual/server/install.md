@@ -288,8 +288,19 @@ names the other two roots. It belongs to root, and only you change it.
 
 Running the script twice is safe, and it is not a no-op. It makes the account and the two roots
 only where they are absent, and an existing root keeps its own owner and mode. It always replaces
-the binary and the unit, which is what makes it the upgrade path. After an upgrade, run `sudo
-systemctl restart tadoru`. A running service keeps the old binary until it stops. Where the old
+the unit and then the binary, which is what makes it the upgrade path.
+
+It refuses an existing `tadoru` account in five cases: the user ID is 0, the primary group ID is 0, the
+user ID is `UID_MIN` of `/etc/login.defs` (1000 by default) or more, the group `tadoru` has the group ID
+0 or is absent, or the account is in group 0. It warns where the shell
+of the account allows a login.
+
+It refuses an existing root in five cases: the root is a symbolic link, the `tadoru` account does not
+own it (a root that root owns is refused too, and `chown tadoru:tadoru` mends it), the group can write
+it, or others can read or write it. The fifth is a group that is neither root nor the group `tadoru` while the
+mode gives that group a right. `chgrp tadoru` or `chmod 700` mends it. A root of mode 0700 passes.
+
+After an upgrade, run `sudo systemctl restart tadoru`. A running service keeps the old binary until it stops. Where the old
 build lets a command change the files of a dynamic zone, stop that server cleanly before you start
 the new binary. A crash of the old build can leave a change staged, and the new build then finishes
 it at its start.
