@@ -87,8 +87,8 @@ pub struct Known {
     pub damaged: Vec<(u64, u64)>,
     /// The number after the largest number of a frame of its index, where it has one.
     pub next_frame: Option<u32>,
-    /// Each valid gap frame that it holds, with its number: so a start writes no gap twice, though
-    /// the segment that holds it is no longer the newest.
+    /// Each valid gap frame that it holds, with its number: so a start writes no gap of a lost seal
+    /// twice, though the segment that holds it is no longer the newest.
     pub(crate) gaps: Vec<(u32, Gap)>,
 }
 
@@ -434,62 +434,33 @@ pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
     let largest = newest.map_or(0, |(number, _)| number);
     let covered = start.covered.map_or(0, |covered| covered.segment);
     let next_number = largest.max(covered) + 1 + headless;
-    let (mut open, own) = match newest_found {
+    let mut open = match newest_found {
         None => {
             let gap = lost(start.covered, &segments, None)
                 .then(|| gap_of(GapCause::Lost, last_at(&segments, None), start.now));
-            (
-                open_with(tree, start, next_number, gap, &mut report)?,
-                Vec::new(),
-            )
+            // No segment with a number stands, so the gap is the one record of the loss.
+            open_with(tree, start, next_number, gap.as_slice(), true, &mut report)?
         }
         Some(newest) => {
             newest_segment(tree, start, newest, next_number, &mut segments, &mut report)?
         }
     };
-    // Each gap that the log holds, with the number and the place of its segment, so that no gap of
-    // a torn tail goes twice, though its segment is no longer the newest.
-    let mut held = Vec::new();
-    for known in &segments {
-        if let Some(number) = known.number {
-            held.extend(
-                known
-                    .gaps
-                    .iter()
-                    .map(|(_, gap)| (number, known.place, *gap)),
-            );
-        }
-    }
-    let here = (open.number(), open.place());
-    held.extend(
-        own.iter()
-            .chain(&report.gaps)
-            .map(|gap| (here.0, here.1, *gap)),
-    );
+    // A gap names no segment, so a gap that a segment holds cannot say which tear it is of. Each
+    // torn tail gets its gap again, though an earlier start wrote it before a cut stopped its
+    // reseal: a second record of a loss is better than none.
     for (at, one) in torn {
         let read = read_one(&one)?;
         if let Some(scan) = torn_scan(&read) {
             let gap = gap_of(GapCause::Torn, own_last(scan, one.first), start.now);
-            let segment = number(&one).unwrap_or(0);
-            // Only a start after the tear wrote a gap of it, into a later segment.
-            let written = |(number, place, held): &(u64, Place, Gap)| {
-                *number >= segment
-                    && *place != one.place
-                    && held.cause == GapCause::Torn
-                    && held.from_at == gap.from_at
-            };
-            if !held.iter().any(written) {
-                put_gap(
-                    tree,
-                    start,
-                    &mut open,
-                    &gap,
-                    next_number,
-                    &mut segments,
-                    &mut report,
-                )?;
-                held.push((open.number(), open.place(), gap));
-            }
+            put_gap(
+                tree,
+                start,
+                &mut open,
+                &gap,
+                next_number,
+                &mut segments,
+                &mut report,
+            )?;
         }
         if let Some(known) = settle(tree, start, &one, read, &mut report)? {
             segments[at] = known;
@@ -604,12 +575,8 @@ pub(super) fn warn_kept(path: &str, kept: Kept) {
     );
 }
 
-/// Open a new segment of number `number` in the folder of the day of the clock.
-pub(super) fn open_new(
-    tree: &Tree,
-    start: &Start,
-    number: u64,
-) -> Result<OpenSegment, SegmentError> {
+/// The place of a new segment: the next number in the folder of the day of the clock.
+pub(super) fn new_place(tree: &Tree, start: &Start) -> Result<Place, SegmentError> {
     let day = Place::of_day(start.now, 1).ok_or(SegmentError::Clock(start.now))?;
     let taken = files::list(tree, &day.folder())?
         .into_iter()
@@ -622,10 +589,19 @@ pub(super) fn open_new(
         })
         .max()
         .unwrap_or(0);
-    let place = Place {
+    Ok(Place {
         number: taken + 1,
         ..day
-    };
+    })
+}
+
+/// Open a new segment of number `number` in the folder of the day of the clock.
+pub(super) fn open_new(
+    tree: &Tree,
+    start: &Start,
+    number: u64,
+) -> Result<OpenSegment, SegmentError> {
+    let place = new_place(tree, start)?;
     OpenSegment::open(
         tree,
         place,

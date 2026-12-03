@@ -270,3 +270,111 @@ fn a_gap_of_an_earlier_tear_in_the_torn_segment_itself_does_not_stand_for_the_ne
     assert_eq!(log.report.resealed, [OLD]);
     assert_eq!(ids(&tree), (1..=3).collect());
 }
+
+#[test]
+fn a_gap_of_another_tear_with_the_same_start_does_not_stand_for_a_torn_tail() {
+    // Segment 1 holds rows up to its last row and a torn frame after them. Sealed segment 2 holds
+    // a gap of a torn tail of another tear, from the same time to an hour later. Segment 3 is the
+    // newest. A gap names no segment, so the start writes the gap of the tail of 1 again before
+    // it seals 1.
+    let (root, _recorder, tree) = store();
+    let day = DAY - 48 * HOUR;
+    let mut old = opened(&tree, day, 1);
+    old.append(&rows(1, 3, day)).unwrap();
+    old.sync().unwrap();
+    let old_path = old.place().path();
+    drop(old);
+    let torn = frame::write(2, &rows(4, 2, day)).unwrap();
+    append_raw(root.path(), &old_path, &torn[..torn.len() / 2]);
+    let last = day + 2_000;
+    let mut other = opened(&tree, DAY - 24 * HOUR, 2);
+    other
+        .append(&Body::Gap(frame::Gap {
+            from_at: last,
+            to_at: last + HOUR,
+            rows: None,
+            cause: GapCause::Torn,
+        }))
+        .unwrap();
+    other.seal(Rule::Day).unwrap();
+    opened(&tree, DAY, 3);
+    let log = begin(&tree, DAY + HOUR, None);
+    assert_eq!(
+        log.report.gaps,
+        [frame::Gap {
+            from_at: last,
+            to_at: DAY + HOUR,
+            rows: None,
+            cause: GapCause::Torn,
+        }]
+    );
+    assert_eq!(log.report.resealed, [old_path]);
+    assert_eq!(log.open.number(), 3);
+    assert_eq!(ids(&tree), (1..=3).collect());
+}
+
+#[test]
+fn a_gap_that_no_other_segment_records_waits_for_the_lock_of_the_backups() {
+    // A seal covers segment 6, and `log/` holds nothing: the gap is the one record of the loss.
+    let (root, _recorder, tree) = store();
+    let covered = Some(frame::Position {
+        segment: 6,
+        frame: 0,
+    });
+    let busy = Tree::make(root.path(), "telemetry", super::tests::held()).unwrap();
+    let refused = start(
+        &busy,
+        &Start {
+            store: super::tests::STORE,
+            now: DAY + HOUR,
+            covered,
+            size_bound: segment_bytes(1024),
+        },
+    );
+    assert!(
+        matches!(refused, Err(SegmentError::Broken(_))),
+        "{refused:?}"
+    );
+    assert_eq!(super::start_tests::segment_paths(&tree), [] as [String; 0]);
+    // With the lock free, the segment opens whole with its gap.
+    let log = begin(&tree, DAY + HOUR, covered);
+    assert_eq!(
+        log.report
+            .gaps
+            .iter()
+            .map(|gap| gap.cause)
+            .collect::<Vec<_>>(),
+        [GapCause::Lost]
+    );
+    assert_eq!(log.open.number(), 7);
+    let kinds: Vec<Kind> = log.open.entries().iter().map(|entry| entry.kind).collect();
+    assert_eq!(kinds, [Kind::Head, Kind::Gap]);
+    assert_eq!(log.open.durable_end(), log.open.written_end);
+    drop(log);
+    let again = begin(&tree, DAY + 2 * HOUR, covered);
+    assert_eq!(again.report.gaps, []);
+}
+
+#[test]
+fn a_torn_segment_that_waits_for_its_reseal_counts_for_a_lost_seal() {
+    // Segment 1 holds frames 0 and 1 and a torn tail, and a seal covers its frame 5. Segment 2
+    // holds its head alone, as a start that a backup kept from writing it whole leaves it after a
+    // cut. Segment 1 waits for its gap before its reseal, and still tells of the frames that the
+    // seal covered and the log no longer holds.
+    let (root, _recorder, tree) = store();
+    torn_old(root.path(), &tree);
+    opened(&tree, DAY, 2);
+    let covered = Some(frame::Position {
+        segment: 1,
+        frame: 5,
+    });
+    let log = begin(&tree, DAY + HOUR, covered);
+    let causes: Vec<GapCause> = log.report.gaps.iter().map(|gap| gap.cause).collect();
+    assert_eq!(causes, [GapCause::Lost, GapCause::Torn]);
+    let lost = log.report.gaps[0];
+    assert_eq!(lost.from_at, DAY - 24 * HOUR + 2_000);
+    assert_eq!(log.report.resealed, [OLD]);
+    drop(log);
+    let again = begin(&tree, DAY + 2 * HOUR, covered);
+    assert_eq!(again.report.gaps, []);
+}

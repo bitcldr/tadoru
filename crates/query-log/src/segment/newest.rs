@@ -11,19 +11,18 @@
 use super::open::{AppendError, OpenSegment};
 use super::read::{self, First, Reading, Scan};
 use super::start::{
-    Found, Kept, Known, Read, Report, Shape, Start, floor_of, known, open_new, read_one, reseal,
-    settle, warn_kept,
+    Found, Kept, Known, Read, Report, Shape, Start, floor_of, known, new_place, open_new, read_one,
+    reseal, settle, warn_kept,
 };
 use super::{Rule, SegmentError};
 use crate::durable::Tree;
-use crate::frame::{Body, Gap, GapCause, Position};
+use crate::frame::{self, Body, Gap, GapCause, Head, Position};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.
 const TARGET: &str = "state::telemetry::segment::newest";
 
-/// The open segment that the writer goes on with, from the newest segment of the log, and the gaps
-/// that it held before the start.
+/// The open segment that the writer goes on with, from the newest segment of the log.
 pub(super) fn newest_segment(
     tree: &Tree,
     start: &Start,
@@ -31,13 +30,12 @@ pub(super) fn newest_segment(
     next_number: u64,
     segments: &mut Vec<Known>,
     report: &mut Report,
-) -> Result<(OpenSegment, Vec<Gap>), SegmentError> {
+) -> Result<OpenSegment, SegmentError> {
     let path = newest.place.path();
     let First::Head(head, _) = newest.first else {
-        return Ok((open_new(tree, start, next_number)?, Vec::new()));
+        return open_new(tree, start, next_number);
     };
     report.store = Some(head.store);
-    let none = |open| Ok((open, Vec::new()));
     let (scan, bytes) = match read_one(&newest)? {
         Read::Scanned(scan, bytes) => (scan, bytes),
         Read::Sealed(entries) => {
@@ -49,16 +47,16 @@ pub(super) fn newest_segment(
             report.start_id = report
                 .start_id
                 .max(read::start_id(&newest.reading, &entries)?);
-            return none(settled(tree, start, known, next_number, segments, report)?);
+            return settled(tree, start, known, next_number, segments, report);
         }
         // A damaged trailer, which a seal wrote after it synced each frame, so no tail is torn; or
         // a segment that takes no write. Each is sealed again by form 2 where it can be, as a
         // segment that is not the newest, and takes no append.
         other => {
             let Some(known) = settle(tree, start, &newest, other, report)? else {
-                return none(open_new(tree, start, next_number)?);
+                return open_new(tree, start, next_number);
             };
-            return none(settled(tree, start, known, next_number, segments, report)?);
+            return settled(tree, start, known, next_number, segments, report);
         }
     };
     report.last_id = report.last_id.max(scan.rows.last_id);
@@ -90,7 +88,7 @@ pub(super) fn newest_segment(
         );
         known.gaps = scan.gaps;
         known.damaged = scan.damaged;
-        return none(settled(tree, start, known, next_number, segments, report)?);
+        return settled(tree, start, known, next_number, segments, report);
     };
     let torn = scan.torn_rows();
     let stopped_seal = scan.trailer_start;
@@ -144,16 +142,12 @@ pub(super) fn newest_segment(
                 return Err(SegmentError::Broken(format!("{path}: a gap that it takes")));
             }
         }
-        let held = own_gaps.into_iter().map(|(_, gap)| gap).collect();
-        return Ok((open, held));
+        return Ok(open);
     }
     // The seal of a start: the next segment opens first and takes each gap, then this one is
     // sealed again by form 2, so a cut of the power never leaves a torn trailer, and never loses a
     // gap whose tail is gone.
-    let mut next = open_new(tree, start, next_number)?;
-    for gap in &gaps {
-        write_fresh(&mut next, gap, report)?;
-    }
+    let next = open_with(tree, start, next_number, &gaps, false, report)?;
     let entries = std::mem::take(&mut open.entries);
     let names = std::mem::take(&mut open.names);
     drop(open);
@@ -168,7 +162,7 @@ pub(super) fn newest_segment(
     known.gaps = own_gaps;
     known.damaged = damaged;
     segments.push(known);
-    Ok((next, Vec::new()))
+    Ok(next)
 }
 
 /// The last time of the rows of a scanned segment, or when it opened.
@@ -199,7 +193,7 @@ pub(super) fn settled(
         );
     segments.push(known);
     let gap = owed.then(|| gap_of(GapCause::Lost, at, start.now));
-    open_with(tree, start, next_number, gap, report)
+    open_with(tree, start, next_number, gap.as_slice(), false, report)
 }
 
 /// Whether the seal of `covered` counted a frame of the segment `number` at or past `next_frame`,
@@ -290,18 +284,70 @@ pub(super) fn gap_of(cause: GapCause, last: Option<i64>, now: i64) -> Gap {
     }
 }
 
-/// A new segment, with `gap` in it where one is owed.
+/// A new segment of number `number`, with `gaps` in it. A segment that owes gaps is written whole
+/// before it has its name, by form 1: its head and its gaps go into its `.new`, which is synced and
+/// then renamed, and its folder synced. So a cut of the power leaves it whole or not at all, and
+/// never a head whose gap is gone, which would read as a segment that a loss never touched.
+///
+/// The rename waits for the lock of the backups. Where a backup holds it, the head and the gaps go
+/// in the order of a normal open, as `alone` is false: another segment then still holds what tells
+/// the next start of the loss. Where `alone`, the gap is the one record of a loss, and the start
+/// fails rather than lose it; the next start tries again.
 pub(super) fn open_with(
     tree: &Tree,
     start: &Start,
     number: u64,
-    gap: Option<Gap>,
+    gaps: &[Gap],
+    alone: bool,
     report: &mut Report,
 ) -> Result<OpenSegment, SegmentError> {
-    let mut open = open_new(tree, start, number)?;
-    if let Some(gap) = gap {
-        write_fresh(&mut open, &gap, report)?;
+    if gaps.is_empty() {
+        return open_new(tree, start, number);
     }
+    let Some(out) = tree.backups_out()? else {
+        if alone {
+            return Err(SegmentError::Broken(format!(
+                "{}: a backup holds the lock, and the gap of a loss that no other segment records \
+                 goes only into a segment written whole",
+                new_place(tree, start)?.path()
+            )));
+        }
+        let mut open = open_new(tree, start, number)?;
+        for gap in gaps {
+            write_fresh(&mut open, gap, report)?;
+        }
+        return Ok(open);
+    };
+    let place = new_place(tree, start)?;
+    let path = place.path();
+    let head = Head {
+        store: start.store,
+        segment: number,
+        opened_at: start.now,
+    };
+    let mut bytes = frame::write(0, &Body::Head(head))?;
+    for (n, gap) in (1u32..).zip(gaps) {
+        bytes.extend_from_slice(&frame::write(n, &Body::Gap(*gap))?);
+    }
+    tree.make_folders(&place.folder())?;
+    let mut rewrite = tree.rewrite(&path)?;
+    rewrite.write(&bytes)?;
+    rewrite.finish(&out)?;
+    drop(out);
+    report.gaps.extend_from_slice(gaps);
+    tracing::debug!(target: TARGET, segment = %path, number, gaps = gaps.len(), "a segment opened whole with its gaps");
+    let scan = read::scan(&bytes);
+    let (end, next) = (scan.valid_end, scan.next_frame);
+    let mut open = OpenSegment::resume(
+        place,
+        head,
+        tree.reopen(&path)?,
+        end,
+        scan,
+        next,
+        start.size_bound,
+    );
+    open.sync()?;
     Ok(open)
 }
 
