@@ -12,14 +12,18 @@
 //! number in the head of each segment, not the order of the names.
 //!
 //! Every change of a file goes through the durable layer. `open` holds the open segment, `seal` its
-//! seal, `folders` the delete of a segment and the removal of empty folders, and `files` the reads
-//! of the folders.
+//! seal, `folders` the delete of a segment and the removal of empty folders. `files` and `read` read
+//! the folders and the segments.
 
 mod files;
 mod folders;
 mod open;
+#[allow(dead_code, reason = "the start of the next commit reads with it")]
+mod read;
 mod seal;
 
+#[cfg(test)]
+mod read_tests;
 #[cfg(test)]
 mod seal_tests;
 #[cfg(test)]

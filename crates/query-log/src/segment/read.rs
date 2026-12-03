@@ -1,0 +1,481 @@
+//! The reads of a segment at a start: its head, its footer and trailer where it is sealed, and the
+//! scan of its frames where it is not. Nothing here writes.
+//!
+//! The scan reads the frames in order, with one budget for the whole file. At a valid frame it
+//! goes on. At an unsupported frame it stops, and the rest of the file stays as it is. At a frame
+//! that is not valid it looks ahead to the end of the file for the next intact frame. Where it
+//! finds one, the bytes between are damaged, with an unknown count of rows, and it goes on there.
+//! Where it finds none, the frame is a torn tail, and the scan ends. Where the budget runs out,
+//! nothing past the frame is known, and the scan ends with nothing to cut.
+
+use std::fs::File;
+use std::io;
+use std::os::fd::AsFd;
+use std::os::unix::fs::FileExt;
+use std::path::PathBuf;
+
+use rustix::fs::{FileType, Mode, OFlags};
+use rustix::io::Errno;
+
+use super::open::{Names, Rows, entry};
+use super::{SegmentError, files};
+use crate::durable::{DurableError, Step, Tree, Untrusted};
+use crate::frame::{
+    self, After, Before, Body, Budget, Envelope, FIXED_BYTES, FOOTER_BYTES, Footer, Gap, GapCause,
+    Head, IndexEntry, Kind, MAX_ENTRIES, MAX_FRAME, Magic, Read, Refusal, State, Trailer,
+};
+
+/// A file of the log, open to read.
+#[derive(Debug)]
+pub(crate) struct Reading {
+    file: File,
+    path: PathBuf,
+    size: u64,
+}
+
+impl Reading {
+    /// Open the regular file at `path` below the root of `tree`, never through a symbolic link,
+    /// and with no wait, so a FIFO cannot hold it. `None` where it or a folder above it is
+    /// missing.
+    pub(crate) fn open(tree: &Tree, path: &str) -> Result<Option<Self>, DurableError> {
+        let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let Some(at) = files::walk(tree, above)? else {
+            return Ok(None);
+        };
+        let here = tree.path().join(path);
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let opened = match rustix::fs::openat(at.as_fd(), name, flags, Mode::empty()) {
+            Ok(opened) => opened,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(errno) => return Err(files::failed(here, Step::Open)(errno)),
+        };
+        let stat = rustix::fs::fstat(&opened).map_err(files::failed(here.clone(), Step::Stat))?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+            return Err(DurableError::Untrusted {
+                path: here,
+                why: Untrusted::NotAFile,
+            });
+        }
+        Ok(Some(Self {
+            file: File::from(opened),
+            path: here,
+            size: u64::try_from(stat.st_size).unwrap_or(0),
+        }))
+    }
+
+    /// The size of the file when it was opened.
+    pub(crate) const fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// The bytes from `at` for `len`, which must be inside the size of the file.
+    pub(crate) fn read(&self, at: u64, len: usize) -> Result<Vec<u8>, SegmentError> {
+        let mut bytes = vec![0; len];
+        self.file
+            .read_exact_at(&mut bytes, at)
+            .map_err(|source| SegmentError::Read {
+                path: self.path.clone(),
+                source,
+            })?;
+        Ok(bytes)
+    }
+
+    /// The whole file.
+    pub(crate) fn all(&self) -> Result<Vec<u8>, SegmentError> {
+        let len = usize::try_from(self.size).map_err(|_| SegmentError::Read {
+            path: self.path.clone(),
+            source: io::Error::from(io::ErrorKind::FileTooLarge),
+        })?;
+        self.read(0, len)
+    }
+}
+
+/// What the first frame of a segment is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum First {
+    /// A valid head, as frame 0, of this many bytes.
+    Head(Head, u64),
+    /// A frame of a later version.
+    Later,
+    /// No frame that reads as a head: an empty file, a torn head or a damaged one.
+    Nothing,
+}
+
+/// The first frame of `reading`, read alone.
+pub(crate) fn first(reading: &Reading) -> Result<First, SegmentError> {
+    if reading.size() < FIXED_BYTES as u64 {
+        return Ok(First::Nothing);
+    }
+    let fixed = reading.read(0, FIXED_BYTES)?;
+    let Ok(envelope) = Envelope::parse(&fixed) else {
+        return Ok(First::Nothing);
+    };
+    let len = envelope.frame_len().min(MAX_FRAME);
+    if len as u64 > reading.size() {
+        return Ok(First::Nothing);
+    }
+    let bytes = reading.read(0, len)?;
+    Ok(head_of(&bytes))
+}
+
+/// What the frame at the start of `bytes` is as a head.
+fn head_of(bytes: &[u8]) -> First {
+    let mut unpacked = Vec::new();
+    match frame::read(bytes, 0, Before::default(), &mut unpacked) {
+        Ok(Read::Valid {
+            header,
+            body: Body::Head(head),
+        }) if header.number == 0 => First::Head(head, header.frame_len() as u64),
+        Ok(Read::Unsupported(_)) => First::Later,
+        _ => First::Nothing,
+    }
+}
+
+/// What the footer of a segment says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Footing {
+    /// A footer that reads: its magic, its version, its zeros, its CRC, and its first part before
+    /// it.
+    Valid(Footer),
+    /// A footer of a later version: the file is of a later build.
+    Later,
+    /// No footer that reads.
+    None,
+}
+
+/// The footer of `reading`.
+///
+/// `Footer::read` checks the parse of the footer and then its CRC before the place of its first
+/// part. Given the 32 bytes alone, a footer that parses and whose CRC holds is refused only for
+/// that place, as [`Refusal::PastEnd`]. So that refusal says that the footer holds, and the place
+/// is checked here against the size of the file.
+pub(crate) fn footing(reading: &Reading) -> Result<Footing, SegmentError> {
+    let Some(start) = reading.size().checked_sub(FOOTER_BYTES as u64) else {
+        return Ok(Footing::None);
+    };
+    let bytes = reading.read(start, FOOTER_BYTES)?;
+    Ok(footing_of(&bytes, start))
+}
+
+/// The footer of 32 bytes `bytes`, which start at `start` in their file.
+pub(crate) fn footing_of(bytes: &[u8], start: u64) -> Footing {
+    let Ok(fixed) = <[u8; FOOTER_BYTES]>::try_from(bytes) else {
+        return Footing::None;
+    };
+    match (Footer::read(&fixed), Footer::parse(&fixed)) {
+        (Err(Refusal::PastEnd), Ok(footer)) if footer.offset < start => Footing::Valid(footer),
+        (Err(Refusal::Version(version)), _) if version > 1 => Footing::Later,
+        _ => Footing::None,
+    }
+}
+
+/// A sealed segment, as its head and its trailer give it.
+#[derive(Debug)]
+pub(crate) struct SealedRead {
+    pub(crate) entries: Vec<IndexEntry>,
+}
+
+/// What the trailer of a segment with a valid footer gives.
+#[derive(Debug)]
+pub(crate) enum Trailing {
+    /// Every part is valid, they follow each other up to the footer and hold together, and their
+    /// first entry is the head of the file.
+    Sealed(SealedRead),
+    /// A part, or the head, is of a later version.
+    Later,
+    /// A part does not read, or the parts do not hold together.
+    Broken,
+}
+
+/// The trailer of `reading` that `footer` names, and the head of `first`.
+pub(crate) fn trailing(
+    reading: &Reading,
+    footer: Footer,
+    first: First,
+) -> Result<Trailing, SegmentError> {
+    let end = reading.size() - FOOTER_BYTES as u64;
+    let Ok(len) = usize::try_from(end - footer.offset) else {
+        return Ok(Trailing::Broken);
+    };
+    let tail = reading.read(footer.offset, len)?;
+    let mut parts = Vec::new();
+    let mut unpacked: Vec<Vec<u8>> = Vec::new();
+    let mut at = 0;
+    let mut number: Option<u32> = None;
+    for _ in 0..footer.parts {
+        let mut body = Vec::new();
+        match frame::read(
+            &tail,
+            at,
+            Before {
+                number,
+                last_id: None,
+            },
+            &mut body,
+        ) {
+            Ok(Read::Valid {
+                header,
+                body: Body::TrailerPart(_),
+            }) => {
+                number = Some(header.number);
+                at += header.frame_len();
+                unpacked.push(body);
+            }
+            Ok(Read::Unsupported(_)) => return Ok(Trailing::Later),
+            _ => return Ok(Trailing::Broken),
+        }
+    }
+    if at != tail.len() {
+        return Ok(Trailing::Broken);
+    }
+    let mut at = 0;
+    for body in &unpacked {
+        let header = match frame::Header::parse(&tail[at..]) {
+            Ok(header) => header,
+            Err(_) => return Ok(Trailing::Broken),
+        };
+        at += header.frame_len();
+        match frame::decode_body(&header, body) {
+            Ok(Body::TrailerPart(part)) => parts.push(part),
+            _ => return Ok(Trailing::Broken),
+        }
+    }
+    let Ok(trailer) = Trailer::join(&footer, parts) else {
+        return Ok(Trailing::Broken);
+    };
+    let entries = trailer.entries;
+    let first_part = frame::Header::parse(&tail).map(|header| header.number);
+    let parts_follow = match (entries.last(), first_part) {
+        (Some(last), Ok(part)) => part > last.number,
+        _ => false,
+    };
+    let head_first = match (entries.first(), first) {
+        (Some(entry), First::Head(_, length)) => {
+            entry.kind == Kind::Head
+                && entry.number == 0
+                && entry.offset == 0
+                && u64::from(entry.length) == length
+        }
+        (_, First::Later) => return Ok(Trailing::Later),
+        // A head that does not read: the trailer still names the frames.
+        (Some(entry), First::Nothing) => entry.kind == Kind::Head && entry.offset == 0,
+        (None, _) => false,
+    };
+    match parts_follow && head_first {
+        true => Ok(Trailing::Sealed(SealedRead { entries })),
+        false => Ok(Trailing::Broken),
+    }
+}
+
+/// How a scan ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum End {
+    /// At the end of the file, after a whole frame or damaged bytes.
+    File,
+    /// At a torn tail at this place: no intact frame starts after it.
+    Torn(u64),
+    /// At a frame of a later version at this place: the rest of the file stays as it is.
+    Later(u64),
+    /// Where the budget of the scan ran out: nothing past this place is known.
+    Unknown(u64),
+}
+
+/// What a scan of a segment found.
+#[derive(Debug)]
+pub(crate) struct Scan {
+    /// The entry of each valid frame that is no trailer part.
+    pub(crate) entries: Vec<IndexEntry>,
+    pub(crate) names: Names,
+    pub(crate) rows: Rows,
+    /// The number after the largest number of a valid frame, trailer parts too.
+    pub(crate) next_frame: u32,
+    /// The end of the last valid frame that is no trailer part.
+    pub(crate) keep_end: u64,
+    /// The end of the last valid frame.
+    pub(crate) valid_end: u64,
+    /// Where a trailer starts after the last valid frame that is no trailer part: a valid trailer
+    /// part, or a frame that does not read whose envelope names that kind. The bytes from here on
+    /// are a seal that a cut stopped, or a damaged trailer: no rows are lost in them.
+    pub(crate) trailer_start: Option<u64>,
+    /// Each valid gap frame, with its number.
+    pub(crate) gaps: Vec<(u32, Gap)>,
+    /// Whether an intact frame was found: valid or of a later version.
+    pub(crate) intact: bool,
+    /// The damaged bytes between valid frames, from and to.
+    pub(crate) damaged: Vec<(u64, u64)>,
+    /// Whether the frames passed a bound of the index or of the dictionary, so no trailer of this
+    /// build can hold them.
+    pub(crate) past_bounds: bool,
+    pub(crate) end: End,
+}
+
+/// Scan the frames of `file` from the first.
+pub(crate) fn scan(file: &[u8]) -> Scan {
+    let mut budget = Budget::of_file(file);
+    let mut scan = Scan {
+        entries: Vec::new(),
+        names: Names::default(),
+        rows: Rows::default(),
+        next_frame: 0,
+        keep_end: 0,
+        valid_end: 0,
+        trailer_start: None,
+        gaps: Vec::new(),
+        intact: false,
+        damaged: Vec::new(),
+        past_bounds: false,
+        end: End::File,
+    };
+    let mut before = Before::default();
+    let mut at = 0;
+    while at < file.len() {
+        let mut unpacked = Vec::new();
+        match frame::state(file, at, before, &mut unpacked, &mut budget) {
+            State::Valid { header, body } => {
+                scan.intact = true;
+                before.number = Some(header.number);
+                scan.next_frame = header.number.saturating_add(1);
+                let end = (at + header.frame_len()) as u64;
+                scan.valid_end = end;
+                if header.kind == Kind::TrailerPart {
+                    scan.trailer_start.get_or_insert(at as u64);
+                } else {
+                    scan.trailer_start = None;
+                    scan.keep_end = end;
+                    if let Body::Gap(gap) = &body {
+                        scan.gaps.push((header.number, *gap));
+                    }
+                    scan.add(entry(at as u64, &header, &body), &body);
+                    if header.kind == Kind::Rows {
+                        before.last_id = Some(header.last_id);
+                    }
+                }
+                at += header.frame_len();
+            }
+            State::Unsupported(_) => {
+                scan.intact = true;
+                scan.end = End::Later(at as u64);
+                return scan.finished();
+            }
+            State::Corrupt {
+                after: After::Frame(next),
+                ..
+            } => {
+                if names_a_part(&file[at..]) {
+                    scan.trailer_start.get_or_insert(at as u64);
+                }
+                scan.damaged.push((at as u64, next as u64));
+                at = next;
+            }
+            State::Corrupt {
+                after: After::Unknown,
+                ..
+            } => {
+                scan.end = End::Unknown(at as u64);
+                return scan.finished();
+            }
+            State::TornTail
+            | State::Corrupt {
+                after: After::Nothing,
+                ..
+            } => {
+                if names_a_part(&file[at..]) {
+                    scan.trailer_start.get_or_insert(at as u64);
+                }
+                scan.end = End::Torn(at as u64);
+                return scan.finished();
+            }
+        }
+    }
+    scan.finished()
+}
+
+/// Whether the bytes at the start of `rest` begin a trailer part: the magic of the log and the
+/// kind of a part, whatever follows, as a write of a trailer cut short leaves them.
+fn names_a_part(rest: &[u8]) -> bool {
+    rest.get(..6).is_some_and(|start| {
+        start[..4] == Magic::Log.bytes() && start[4..6] == Kind::TrailerPart.code().to_le_bytes()
+    })
+}
+
+impl Scan {
+    /// The scan with no damage past the start of its trailer, whose bytes hold no rows.
+    fn finished(mut self) -> Self {
+        if let Some(start) = self.trailer_start {
+            self.damaged.retain(|(from, _)| *from < start);
+        }
+        self
+    }
+
+    /// Whether the scan ended at a torn tail of rows: torn bytes that no trailer holds.
+    pub(crate) fn torn_rows(&self) -> Option<u64> {
+        match (self.end, self.trailer_start) {
+            (End::Torn(at), None) => Some(at),
+            _ => None,
+        }
+    }
+
+    /// The end of the bytes that a reseal keeps: up to the trailer that a cut stopped, else up to
+    /// the end of the last valid frame that is no trailer part.
+    pub(crate) fn kept_end(&self) -> u64 {
+        self.trailer_start.unwrap_or(self.keep_end)
+    }
+
+    /// Count a valid frame into the scan, within the bounds of a trailer. Past them, the scan
+    /// still reads the frames, and keeps no more.
+    fn add(&mut self, entry: IndexEntry, body: &Body<'_>) {
+        if self.entries.len() >= MAX_ENTRIES {
+            self.past_bounds = true;
+            return;
+        }
+        if let Body::Rows(rows) = body {
+            for name in rows.iter().filter_map(|row| row.name) {
+                if !self.names.try_add(name) {
+                    self.past_bounds = true;
+                }
+            }
+            self.rows.span = Some(match self.rows.span {
+                None => (entry.min_at, entry.max_at),
+                Some((least, most)) => (least.min(entry.min_at), most.max(entry.max_at)),
+            });
+            self.rows.last_id = Some(entry.last_id);
+        }
+        self.entries.push(entry);
+    }
+}
+
+/// Each valid gap frame among the frames `entries` of `reading`, with its number.
+pub(crate) fn gaps(
+    reading: &Reading,
+    entries: &[IndexEntry],
+) -> Result<Vec<(u32, Gap)>, SegmentError> {
+    let mut found = Vec::new();
+    for entry in entries.iter().filter(|entry| entry.kind == Kind::Gap) {
+        let inside = entry
+            .offset
+            .checked_add(entry.length.into())
+            .is_some_and(|end| end <= reading.size());
+        if !inside {
+            continue;
+        }
+        let bytes = reading.read(entry.offset, entry.length as usize)?;
+        let mut unpacked = Vec::new();
+        if let Ok(Read::Valid {
+            body: Body::Gap(gap),
+            ..
+        }) = frame::read(&bytes, 0, Before::default(), &mut unpacked)
+        {
+            found.push((entry.number, gap));
+        }
+    }
+    Ok(found)
+}
+
+/// The largest number of a gap of the cause `Lost` among `gaps`: a gap that a start wrote for the
+/// frames that a seal counted and the log no longer holds.
+pub(crate) fn lost_gap(gaps: &[(u32, Gap)]) -> Option<u32> {
+    gaps.iter()
+        .filter(|(_, gap)| gap.cause == GapCause::Lost)
+        .map(|(number, _)| *number)
+        .max()
+}
