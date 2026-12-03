@@ -13,25 +13,28 @@
 //!
 //! Every change of a file goes through the durable layer. `open` holds the open segment, `seal` its
 //! seal, `folders` the delete of a segment and the removal of empty folders. `files` and `read` read
-//! the folders and the segments.
+//! the folders and the segments, and `start` gives the log after a start.
 
 mod files;
 mod folders;
 mod open;
-#[allow(dead_code, reason = "the start of the next commit reads with it")]
 mod read;
 mod seal;
+mod start;
 
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
 mod seal_tests;
 #[cfg(test)]
+mod start_tests;
+#[cfg(test)]
 mod tests;
 
 pub use folders::{remove_empty_folders, remove_segment};
 pub use open::{AppendError, OpenSegment, SegmentError};
 pub use seal::Sealed;
+pub use start::{Kept, Known, Log, Report, Shape, Start, start};
 
 use crate::frame::NAME_BLOOM_BYTES;
 

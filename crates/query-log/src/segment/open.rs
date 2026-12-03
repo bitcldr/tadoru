@@ -97,10 +97,6 @@ impl Names {
     }
 
     /// Add `name` where the names stay within the bounds of a trailer. Whether they do.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "the start of the next commit reads with it")
-    )]
     pub(crate) fn try_add(&mut self, name: &str) -> bool {
         let fits = self.set.contains(name)
             || (self.set.len() < MAX_NAMES && self.bytes + name.len() <= MAX_NAME_BYTES);

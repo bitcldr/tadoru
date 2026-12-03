@@ -1,0 +1,543 @@
+//! The start of the log: each segment read by the rules of a start, and the open segment that the
+//! writer goes on with.
+//!
+//! The start first deletes each `.new` of a segment that a cut left, and changes nothing else
+//! before it reads. Then it reads the head of each segment, and orders the segments by the number
+//! in their heads. A sealed segment gives its index from its trailer, and no other frame. A
+//! segment with no footer that reads is scanned, and one that is not the newest is then sealed
+//! again by form 2. The newest one takes the appends again after its torn tail is cut, unless a
+//! seal covers a frame past its end, or it is of a later build.
+//!
+//! The start never cuts a file at an unsupported frame, at a corrupt frame that an intact frame
+//! follows, or where the budget of its scan ran out. It never writes a file that holds a frame of a
+//! later version, and never writes a frame at a number that a seal covers.
+
+use super::open::{Names, OpenSegment};
+use super::read::{self, End, First, Footing, Reading, Scan, Trailing};
+use super::seal::trailer;
+use super::{Place, SegmentError, files, segment_number, two_digits, year_of};
+use crate::durable::Tree;
+use crate::frame::{BLOOM_BYTES, Gap, IndexEntry, Kind, Position};
+
+/// The target of the events here. It is fixed, so that a move of the module keeps it, and the
+/// tests of the targets hold it to the path of this file.
+const TARGET: &str = "state::telemetry::segment::start";
+
+/// What a start needs to know that the files of the log do not hold.
+#[derive(Debug, Clone, Copy)]
+pub struct Start {
+    /// The id of the store, for the head of a new segment.
+    pub store: [u8; 16],
+    /// The wall clock, in milliseconds since the Unix epoch.
+    pub now: i64,
+    /// The position that the last valid seal covers, if a seal holds one.
+    pub covered: Option<Position>,
+    /// The size at which a segment seals, in bytes.
+    pub size_bound: u64,
+}
+
+/// Why a segment stays as it is, and takes no write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    /// It holds a frame, a footer or a head of a later version.
+    Later,
+    /// The budget of its scan ran out: nothing past that place is known.
+    Unknown,
+    /// Its head does not read, so its number in the log is not known.
+    NoHead,
+    /// Its frames pass a bound of the index or of the names of a segment.
+    Bounds,
+    /// A seal covers frame numbers past any that it can still write.
+    Covered,
+}
+
+/// The shape of a segment after the start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    Sealed,
+    /// The segment that the writer goes on with.
+    Open,
+    /// Not sealed, because a backup held the lock of its rewrite. The next start seals it.
+    Unsealed,
+    Kept(Kept),
+}
+
+/// What the store keeps in memory of a segment: its place, its number, its ranges and its counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Known {
+    pub place: Place,
+    /// The number of the segment in the log, where its head reads.
+    pub number: Option<u64>,
+    pub store: Option<[u8; 16]>,
+    pub opened_at: Option<i64>,
+    pub shape: Shape,
+    pub first_id: Option<u64>,
+    pub last_id: Option<u64>,
+    pub min_at: Option<i64>,
+    pub max_at: Option<i64>,
+    pub min_elapsed_us: Option<u32>,
+    pub max_elapsed_us: Option<u32>,
+    /// The union of the client blooms of its frames.
+    pub client_bloom: [u8; BLOOM_BYTES],
+    pub rows: u64,
+    pub with_name: u64,
+    pub with_client: u64,
+    /// The damaged bytes between valid frames that its scan found, from and to.
+    pub damaged: Vec<(u64, u64)>,
+    /// The number after the largest number of a frame of its index, where it has one.
+    pub next_frame: Option<u32>,
+    /// The largest number of a gap of the frames that a seal counted and the log no longer holds.
+    pub(crate) lost_gap: Option<u32>,
+}
+
+/// What the start did to the files of the log.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// Each torn tail cut: the path, the place of the cut, and the bytes that went.
+    pub cut: Vec<(String, u64, u64)>,
+    /// The damaged bytes between valid frames that each scan found: the path, from and to.
+    pub damaged: Vec<(String, u64, u64)>,
+    /// Each segment sealed again by form 2.
+    pub resealed: Vec<String>,
+    /// Each `.new` deleted, and each left because a backup held the lock.
+    pub new_files_deleted: Vec<String>,
+    pub new_files_left: Vec<String>,
+    /// Each empty segment file deleted: a cut came before its head.
+    pub empty_deleted: Vec<String>,
+    /// The names under `log/` that are no segment, which the start never touches.
+    pub not_segments: Vec<String>,
+    /// The gaps that the start wrote, in their order.
+    pub gaps: Vec<Gap>,
+    /// The last id of the rows of the newest frame of rows that reads.
+    pub last_id: Option<u64>,
+    /// The store of the newest head that reads.
+    pub store: Option<[u8; 16]>,
+}
+
+/// The log after a start.
+#[derive(Debug)]
+pub struct Log {
+    /// Each segment but the open one, in the order of the log, those with no number last.
+    pub segments: Vec<Known>,
+    pub open: OpenSegment,
+    pub report: Report,
+}
+
+/// A segment file that the list found.
+pub(super) struct Found {
+    pub(super) place: Place,
+    pub(super) reading: Reading,
+    pub(super) first: First,
+}
+
+/// Each segment and each `.new` of a segment under `log/`, with the names that are no segment.
+fn list(tree: &Tree, report: &mut Report) -> Result<(Vec<Place>, Vec<Place>), SegmentError> {
+    let mut segments = Vec::new();
+    let mut news = Vec::new();
+    let mut odd = |path: String| report.not_segments.push(path);
+    for (year, kind) in files::list(tree, "log")? {
+        let at = format!("log/{year}");
+        if kind != files::Entry::Folder || year_of(&year).is_none() {
+            odd(at);
+            continue;
+        }
+        for (month, kind) in files::list(tree, &at)? {
+            let at = format!("{at}/{month}");
+            if kind != files::Entry::Folder || two_digits(&month).is_none() {
+                odd(at);
+                continue;
+            }
+            for (day, kind) in files::list(tree, &at)? {
+                let at = format!("{at}/{day}");
+                if kind != files::Entry::Folder || two_digits(&day).is_none() {
+                    odd(at);
+                    continue;
+                }
+                for (name, kind) in files::list(tree, &at)? {
+                    let path = format!("{at}/{name}");
+                    let new = path.strip_suffix(crate::durable::NEW);
+                    match (kind, Place::parse(new.unwrap_or(&path)), new) {
+                        (files::Entry::File, Some(place), None) => segments.push(place),
+                        (files::Entry::File, Some(place), Some(_)) => news.push(place),
+                        _ => odd(path),
+                    }
+                }
+            }
+        }
+    }
+    Ok((segments, news))
+}
+
+/// The summary of a segment from the entries of its frames.
+pub(super) fn known(place: Place, first: First, shape: Shape, entries: &[IndexEntry]) -> Known {
+    let (number, store, opened_at) = match first {
+        First::Head(head, _) => (Some(head.segment), Some(head.store), Some(head.opened_at)),
+        First::Later | First::Nothing => (None, None, None),
+    };
+    let mut known = Known {
+        place,
+        number,
+        store,
+        opened_at,
+        shape,
+        first_id: None,
+        last_id: None,
+        min_at: None,
+        max_at: None,
+        min_elapsed_us: None,
+        max_elapsed_us: None,
+        client_bloom: [0; BLOOM_BYTES],
+        rows: 0,
+        with_name: 0,
+        with_client: 0,
+        damaged: Vec::new(),
+        next_frame: entries
+            .iter()
+            .map(|entry| entry.number.saturating_add(1))
+            .max(),
+        lost_gap: None,
+    };
+    for entry in entries.iter().filter(|entry| entry.kind == Kind::Rows) {
+        known.first_id = least(known.first_id, entry.first_id);
+        known.last_id = most(known.last_id, entry.last_id);
+        known.min_at = least(known.min_at, entry.min_at);
+        known.max_at = most(known.max_at, entry.max_at);
+        known.min_elapsed_us = least(known.min_elapsed_us, entry.min_elapsed_us);
+        known.max_elapsed_us = most(known.max_elapsed_us, entry.max_elapsed_us);
+        for (bit, byte) in known.client_bloom.iter_mut().zip(entry.client_bloom) {
+            *bit |= byte;
+        }
+        known.rows += u64::from(entry.rows);
+        known.with_name += u64::from(entry.with_name);
+        known.with_client += u64::from(entry.with_client);
+    }
+    known
+}
+
+/// The least of `one`, where it is some, and `two`.
+fn least<T: Ord + Copy>(one: Option<T>, two: T) -> Option<T> {
+    Some(one.map_or(two, |one| one.min(two)))
+}
+
+/// The largest of `one`, where it is some, and `two`.
+fn most<T: Ord + Copy>(one: Option<T>, two: T) -> Option<T> {
+    Some(one.map_or(two, |one| one.max(two)))
+}
+
+/// What the read of one segment found.
+pub(super) enum Read {
+    Empty,
+    Sealed(Vec<IndexEntry>),
+    Kept(Kept, Option<Scan>),
+    /// No footer that reads: the open segment, or a seal that a cut stopped.
+    Scanned(Scan, Vec<u8>),
+    /// A footer that reads, with a trailer that does not: a sealed segment whose trailer is
+    /// damaged.
+    Broken(Scan, Vec<u8>),
+}
+
+/// Read the segment of `found`: its trailer where its footer and its trailer read, else a scan.
+pub(super) fn read_one(found: &Found) -> Result<Read, SegmentError> {
+    if found.reading.size() == 0 {
+        return Ok(Read::Empty);
+    }
+    let footing = read::footing(&found.reading)?;
+    if let Footing::Valid(footer) = footing {
+        match read::trailing(&found.reading, footer, found.first)? {
+            Trailing::Sealed(sealed) => return Ok(Read::Sealed(sealed.entries)),
+            Trailing::Later => return Ok(Read::Kept(Kept::Later, None)),
+            Trailing::Broken => {}
+        }
+    }
+    let bytes = found.reading.all()?;
+    let scan = read::scan(&bytes);
+    let kept = match (found.first, footing, scan.end) {
+        (First::Later, ..) | (_, Footing::Later, _) | (_, _, End::Later(_)) => Some(Kept::Later),
+        (_, _, End::Unknown(_)) => Some(Kept::Unknown),
+        (First::Nothing, ..) => Some(Kept::NoHead),
+        _ if scan.past_bounds => Some(Kept::Bounds),
+        _ => None,
+    };
+    Ok(match (kept, footing) {
+        (Some(kept), _) => Read::Kept(kept, Some(scan)),
+        (None, Footing::Valid(_)) => Read::Broken(scan, bytes),
+        (None, _) => Read::Scanned(scan, bytes),
+    })
+}
+
+/// The least number that a new frame of the segment `number` may take, past the frames that the
+/// seal of `covered` counted. `None` where no number is left for a gap and a trailer after it.
+pub(super) fn floor_of(covered: Option<Position>, number: u64, next_frame: u32) -> Option<u32> {
+    match covered {
+        Some(covered) if covered.segment == number => {
+            let floor = next_frame.max(covered.frame.checked_add(1)?);
+            // Room for a gap and the parts of a trailer after it.
+            floor.checked_add(1 + crate::frame::MAX_PARTS)?;
+            Some(floor)
+        }
+        _ => Some(next_frame),
+    }
+}
+
+/// Seal the segment at `path` again by form 2: its `bytes` up to `kept_end`, as they are, then a
+/// new trailer of `entries` and `names` whose parts take numbers from `floor`. `false` where a
+/// backup holds the lock, so the next start seals it.
+pub(super) fn reseal(
+    tree: &Tree,
+    path: &str,
+    bytes: &[u8],
+    entries: &[IndexEntry],
+    names: &Names,
+    kept_end: u64,
+    floor: u32,
+) -> Result<bool, SegmentError> {
+    let tail = trailer(path, entries, &names.sorted(), floor, kept_end)?;
+    let Some(out) = tree.backups_out()? else {
+        return Ok(false);
+    };
+    let mut rewrite = tree.rewrite(path)?;
+    rewrite.write(&bytes[..usize::try_from(kept_end).unwrap_or(bytes.len())])?;
+    rewrite.write(&tail)?;
+    rewrite.finish(&out)?;
+    tracing::info!(
+        target: TARGET,
+        segment = %path,
+        frames = entries.len(),
+        "a segment of the query log with no trailer that reads is sealed again"
+    );
+    Ok(true)
+}
+
+/// Seal `found` again by form 2 where a seal leaves it a number: sealed, or unsealed while a backup
+/// holds the lock, or kept where no number is left. Its bytes go up to the trailer that a cut
+/// stopped, or else up to its last valid frame that is no trailer part.
+pub(super) fn reseal_shape(
+    tree: &Tree,
+    start: &Start,
+    found: &Found,
+    bytes: &[u8],
+    scan: &Scan,
+    report: &mut Report,
+) -> Result<Shape, SegmentError> {
+    let number = match found.first {
+        First::Head(head, _) => head.segment,
+        First::Later | First::Nothing => 0,
+    };
+    let Some(floor) = floor_of(start.covered, number, scan.next_frame) else {
+        warn_kept(&found.place.path(), Kept::Covered);
+        return Ok(Shape::Kept(Kept::Covered));
+    };
+    let path = found.place.path();
+    let sealed = reseal(
+        tree,
+        &path,
+        bytes,
+        &scan.entries,
+        &scan.names,
+        scan.kept_end(),
+        floor,
+    )?;
+    Ok(match sealed {
+        true => {
+            report.resealed.push(path);
+            Shape::Sealed
+        }
+        false => Shape::Unsealed,
+    })
+}
+
+/// Start the log in `tree`, by each rule of a start.
+///
+/// # Errors
+///
+/// A folder or a file that the layer does not trust, or a read or a step of the durable layer
+/// that failed. The files that the start changed before the error are in their durable forms.
+pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
+    let mut report = Report::default();
+    let (places, news) = list(tree, &mut report)?;
+    if let Some(first) = report.not_segments.first() {
+        tracing::warn!(
+            target: TARGET,
+            count = report.not_segments.len(),
+            first = %first,
+            "names under log/ of the query log are no segment, and the store never touches them"
+        );
+    }
+    delete_new_files(tree, &news, &mut report)?;
+    let mut found = Vec::new();
+    for place in places {
+        if let Some(reading) = Reading::open(tree, &place.path())? {
+            let first = read::first(&reading)?;
+            found.push(Found {
+                place,
+                reading,
+                first,
+            });
+        }
+    }
+    let number = |found: &Found| match found.first {
+        First::Head(head, _) => Some(head.segment),
+        First::Later | First::Nothing => None,
+    };
+    found.sort_by_key(|found| (number(found).is_none(), number(found), found.place));
+    let newest = found
+        .iter()
+        .filter_map(|found| number(found).map(|number| (number, found.place)))
+        .max();
+    let mut segments = Vec::new();
+    let mut headless = 0u64;
+    let mut newest_found = None;
+    for one in found {
+        if newest.is_some_and(|(_, place)| place == one.place) {
+            newest_found = Some(one);
+            continue;
+        }
+        // A file with bytes and no number can be the newest segment with a damaged head, so the
+        // next number passes it too. A count past the true one only leaves numbers unused.
+        if number(&one).is_none() && one.reading.size() > 0 {
+            headless += 1;
+        }
+        let read = read_one(&one)?;
+        if let Some(known) = settle(tree, start, &one, read, &mut report)? {
+            segments.push(known);
+        }
+    }
+    let largest = newest.map_or(0, |(number, _)| number);
+    let covered = start.covered.map_or(0, |covered| covered.segment);
+    let next_number = largest.max(covered) + 1 + headless;
+    // The newest segment is read as any other here, and a new segment opens. The next commit lets
+    // the writer go on in it.
+    if let Some(newest) = newest_found {
+        if let First::Head(head, _) = newest.first {
+            report.store = Some(head.store);
+        }
+        let read = read_one(&newest)?;
+        if let Some(known) = settle(tree, start, &newest, read, &mut report)? {
+            segments.push(known);
+        }
+    }
+    let open = open_new(tree, start, next_number)?;
+    report.last_id = report.last_id.max(open.last_id());
+    segments.sort_by_key(|known| (known.number.is_none(), known.number, known.place));
+    Ok(Log {
+        segments,
+        open,
+        report,
+    })
+}
+
+/// Delete each `.new` of a segment by form 5, or leave each one where a backup holds the lock.
+fn delete_new_files(tree: &Tree, news: &[Place], report: &mut Report) -> Result<(), SegmentError> {
+    if news.is_empty() {
+        return Ok(());
+    }
+    let paths = news
+        .iter()
+        .map(|place| format!("{}{}", place.path(), crate::durable::NEW));
+    match tree.backups_out()? {
+        Some(out) => {
+            for path in paths {
+                tree.remove(&out, &path)?;
+                tracing::info!(target: TARGET, file = %path, "a file of a rewrite that a cut stopped is deleted");
+                report.new_files_deleted.push(path);
+            }
+        }
+        None => report.new_files_left.extend(paths),
+    }
+    Ok(())
+}
+
+/// The shape of a segment that is not the newest, with its reseal where it needs one. `None` for
+/// an empty file, which is deleted.
+pub(super) fn settle(
+    tree: &Tree,
+    start: &Start,
+    found: &Found,
+    read: Read,
+    report: &mut Report,
+) -> Result<Option<Known>, SegmentError> {
+    let path = found.place.path();
+    let (shape, entries, damaged, lost_gap) = match read {
+        Read::Empty => {
+            if let Some(out) = tree.backups_out()? {
+                tree.remove(&out, &path)?;
+                tracing::info!(target: TARGET, segment = %path, "an empty segment, cut before its head, is deleted");
+                report.empty_deleted.push(path);
+                return Ok(None);
+            }
+            (Shape::Kept(Kept::NoHead), Vec::new(), Vec::new(), None)
+        }
+        Read::Sealed(entries) => {
+            let lost_gap = read::lost_gap(&read::gaps(&found.reading, &entries)?);
+            (Shape::Sealed, entries, Vec::new(), lost_gap)
+        }
+        Read::Kept(kept, scan) => {
+            warn_kept(&path, kept);
+            match scan {
+                Some(scan) => {
+                    let lost_gap = read::lost_gap(&scan.gaps);
+                    (Shape::Kept(kept), scan.entries, scan.damaged, lost_gap)
+                }
+                None => (Shape::Kept(kept), Vec::new(), Vec::new(), None),
+            }
+        }
+        Read::Scanned(scan, bytes) | Read::Broken(scan, bytes) => {
+            if let Some(at) = scan.torn_rows() {
+                let dropped = found.reading.size().saturating_sub(at);
+                report.cut.push((path.clone(), at, dropped));
+            }
+            let shape = reseal_shape(tree, start, found, &bytes, &scan, report)?;
+            let lost_gap = read::lost_gap(&scan.gaps);
+            (shape, scan.entries, scan.damaged, lost_gap)
+        }
+    };
+    report
+        .damaged
+        .extend(damaged.iter().map(|(from, to)| (path.clone(), *from, *to)));
+    let mut known = known(found.place, found.first, shape, &entries);
+    known.damaged = damaged;
+    known.lost_gap = lost_gap;
+    report.last_id = report.last_id.max(known.last_id);
+    Ok(Some(known))
+}
+
+pub(super) fn warn_kept(path: &str, kept: Kept) {
+    tracing::warn!(
+        target: TARGET,
+        segment = %path,
+        why = ?kept,
+        "a segment of the query log stays as it is and takes no write"
+    );
+}
+
+/// Open a new segment of number `number` in the folder of the day of the clock.
+pub(super) fn open_new(
+    tree: &Tree,
+    start: &Start,
+    number: u64,
+) -> Result<OpenSegment, SegmentError> {
+    let day = Place::of_day(start.now, 1).ok_or(SegmentError::Clock(start.now))?;
+    let taken = files::list(tree, &day.folder())?
+        .into_iter()
+        .filter_map(|(name, _)| {
+            let name = name
+                .strip_suffix(crate::durable::NEW)
+                .unwrap_or(&name)
+                .to_owned();
+            segment_number(&name)
+        })
+        .max()
+        .unwrap_or(0);
+    let place = Place {
+        number: taken + 1,
+        ..day
+    };
+    OpenSegment::open(
+        tree,
+        place,
+        number,
+        start.store,
+        start.now,
+        start.size_bound,
+    )
+}

@@ -25,6 +25,11 @@ pub(super) fn free() -> Arc<dyn KeepBackupsOut> {
     Arc::new(|| Ok(Some(Box::new(()) as Hold)))
 }
 
+/// A hold of `prune.lock` that a backup always holds.
+pub(super) fn held() -> Arc<dyn KeepBackupsOut> {
+    Arc::new(|| Ok(None))
+}
+
 /// The hold of a step that moves or removes a file of `tree`.
 pub(super) fn out(tree: &Tree) -> BackupsOut<'_> {
     tree.backups_out().unwrap().unwrap()
