@@ -1,6 +1,6 @@
 # Tadoru
 
-[![CI](https://github.com/bitcldr/tadoru/actions/workflows/ci.yml/badge.svg)](https://github.com/bitcldr/tadoru/actions/workflows/ci.yml)
+[![CI](https://github.com/bitcldr/tadoru/actions/workflows/ci.yml/badge.svg)](https://github.com/bitcldr/tadoru/actions/workflows/ci.yml) [![Coverage Status](https://coveralls.io/repos/github/bitcldr/tadoru/badge.svg?branch=main)](https://coveralls.io/github/bitcldr/tadoru?branch=main)
 
 **[tadorudns.com](https://tadorudns.com)** · [Manual](manual/) · [Cookbook](cookbook/)
 
