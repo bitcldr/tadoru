@@ -54,6 +54,43 @@ RestrictSUIDSGID=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
 
+# The server calls only what an ordinary service calls: files, sockets, threads, timers and
+# memory. It asks for no module, no mount, no raw device and no trace of another process. This
+# filter lets that set through. A call outside the set fails with EPERM, so a fault in the code
+# gets an error and the process does not die by SIGSYS. SystemCallArchitectures=native refuses
+# the calls of a second ABI, which is a way around a filter written for the first one.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+
+# The server reads no kernel log, never sets the clock and never sets the host name. It only
+# reads the clock. The chrony unit is a separate unit and keeps its own rights. The host name
+# that GET /api/info shows is the one from the start, until the next restart.
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+
+# The process does not see the processes of other users in /proc. The server reads /proc/self,
+# /proc/meminfo, /proc/net/udp and a few files of /proc/sys, and all of them stay. Do not add
+# ProcSubset=pid: it hides those files, and the server needs them.
+ProtectProc=invisible
+
+# No real-time scheduling. The server needs none, and a thread that spins in that class can
+# freeze the host.
+RestrictRealtime=true
+
+# The server shares no System V or POSIX IPC object with another process. The unit has its own
+# IPC namespace, and the objects of its user go when the service stops.
+PrivateIPC=true
+RemoveIPC=true
+
+# A file that the server makes without a mode of its own gets no access for others, and the group
+# gets read at most. Most files set their own mode: the management socket and doh.sock are 0660,
+# and the lock files and the zone clock file are 0644. The copies of secondary zones and the
+# learned stubs follow the umask and are 0640. Both roots are 0750, so no other user reaches any of
+# them.
+UMask=0027
+
 # AF_INET and AF_INET6 for DNS, AF_UNIX for the management socket, and nothing else. A blocklist
 # fetch resolves the name of a list server through the system C library, which asks for a netlink
 # socket to sort what it returns. It resolves without one, and the packaging workflow holds that on

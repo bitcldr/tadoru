@@ -291,6 +291,73 @@ fn the_unit_allows_the_families_the_server_uses() {
     );
 }
 
+/// The eleven lines that take rights from a faulty process.
+const TAKEN_AWAY: [(&str, &str); 11] = [
+    ("SystemCallFilter", "@system-service"),
+    ("SystemCallErrorNumber", "EPERM"),
+    ("SystemCallArchitectures", "native"),
+    ("ProtectKernelLogs", "true"),
+    ("ProtectClock", "true"),
+    ("ProtectHostname", "true"),
+    ("ProtectProc", "invisible"),
+    ("RestrictRealtime", "true"),
+    ("PrivateIPC", "true"),
+    ("RemoveIPC", "true"),
+    ("UMask", "0027"),
+];
+
+/// What is wrong with the hardening lines of a unit text, or nothing. A key must have exactly one
+/// live line with its value: a second line of the key, such as an empty `SystemCallFilter=` that
+/// resets the filter or a later `UMask=0022`, wins in systemd. `ProcSubset` hides files of /proc
+/// that the server reads, and `DevicePolicy` adds nothing to `PrivateDevices`.
+fn hardening_faults(unit: &str) -> Vec<String> {
+    let mut faults = Vec::new();
+    for (name, value) in TAKEN_AWAY {
+        let lines: Vec<&str> = live(unit)
+            .into_iter()
+            .filter(|line| {
+                line.strip_prefix(name)
+                    .is_some_and(|rest| rest.trim_start().starts_with('='))
+            })
+            .collect();
+        if lines != [format!("{name}={value}")] {
+            faults.push(format!(
+                "{name} must be one line, {name}={value}, and is {lines:?}"
+            ));
+        }
+    }
+    for name in ["ProcSubset", "DevicePolicy"] {
+        if setting(unit, name).is_some() {
+            faults.push(format!("{name} is in the unit"));
+        }
+    }
+    faults
+}
+
+/// Each line is in the unit once, and `ProcSubset` is not. A lost line shows here.
+#[test]
+fn the_unit_takes_the_rights_the_server_does_not_use() {
+    let faults = hardening_faults(&packaged("tadoru.service"));
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+/// A line that resets a value, added after the right one, is caught.
+#[test]
+fn a_line_that_resets_a_hardening_value_is_caught() {
+    let unit = packaged("tadoru.service");
+    for reset in [
+        "SystemCallFilter=",
+        "UMask=0022",
+        "ProtectProc=default",
+        "ProcSubset=pid",
+    ] {
+        let faults = hardening_faults(&format!("{unit}\n{reset}\n"));
+        assert!(!faults.is_empty(), "the line `{reset}` passed");
+    }
+    let lost = unit.replace("RemoveIPC=true", "");
+    assert!(!hardening_faults(&lost).is_empty(), "a lost line passed");
+}
+
 /// The two images: the one of a developer and a pull request, and the one of a release, which
 /// copies the binaries of the release build into the same layout.
 const DOCKERFILES: [&str; 2] = ["Dockerfile", "release/Release.Dockerfile"];

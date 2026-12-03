@@ -768,6 +768,167 @@ jobs:
             exit 1
           }
 
+      # The detector of the next steps, tried on a call that it must see. A unit with SystemCallLog
+      # alone logs each call outside the set and lets it run. A call that a filter answers with EPERM
+      # is not logged at all, so a filtered run can show nothing even where a call was refused. So
+      # the log is read on a run with no filter, and this step proves first that the log of the
+      # kernel can be read here and shows a call outside the set. Where it does not, the job fails
+      # and says so.
+      - name: The log shows a call outside the set
+        run: |
+          sudo dmesg > /dev/null
+          sudo journalctl -k --no-pager > /dev/null
+          sudo systemd-run --quiet --wait --property=SystemCallLog='~@system-service' \
+            /usr/sbin/swapoff /nonexistent || echo "swapoff ended with $?, which is expected"
+          for _ in $(seq 1 10); do
+            if { sudo dmesg; sudo journalctl -k --no-pager; } | grep -E 'SECCOMP|type=1326' \
+              | grep -q 'comm="swapoff"'; then
+              echo "the log shows the call of swapoff"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the log of the kernel shows no line for a call outside the set, so this runner" >&2
+          echo "cannot tell a refused call from none, and the next steps would prove nothing" >&2
+          exit 1
+
+      # The two things the list fetch and the backup need, and the script that runs them once.
+      #
+      # The list is served over https from this runner, as a fetch takes https alone. rustls refuses
+      # a certificate that is a CA, so a test authority signs a leaf for `localhost` that is not one,
+      # and only the authority goes into the trust store. The source says `private = true` because
+      # its address is loopback, and the root on the socket counts as an admin that may say so.
+      #
+      # The files of the passphrase and the archives are in a directory of the account, outside the
+      # state root, which a backup refuses as its output, and outside /tmp, which a unit may hide.
+      - name: Prepare the list server and the exercise
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir list-server
+          printf 'blocked-by-the-unit-test.example\n' > list-server/list.txt
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=tadoru unit test authority' \
+            -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign' \
+            -keyout ca.key -out ca.crt
+          openssl req -newkey rsa:2048 -nodes -subj '/CN=localhost' -keyout leaf.key -out leaf.csr
+          printf 'basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' > leaf.ext
+          openssl x509 -req -in leaf.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 \
+            -extfile leaf.ext -out leaf.crt
+          sudo cp ca.crt /usr/local/share/ca-certificates/tadoru-unit-test.crt
+          sudo update-ca-certificates
+          sudo install -d -o tadoru -g tadoru -m 0700 /srv/tadoru-unit-test
+          printf 'a passphrase for the unit test\n' \
+            | sudo -u tadoru tee /srv/tadoru-unit-test/passphrase > /dev/null
+          cat > serve.py <<'EOF'
+          import functools, http.server, socket, ssl, sys
+          directory, crt, key = sys.argv[1:4]
+          handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=directory)
+          # Both families, because `localhost` can name either address first.
+          try:
+              class Server(http.server.ThreadingHTTPServer):
+                  address_family = socket.AF_INET6
+              server = Server(("::", 8443), handler)
+          except OSError:
+              server = http.server.ThreadingHTTPServer(("127.0.0.1", 8443), handler)
+          context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          context.load_cert_chain(crt, key)
+          server.socket = context.wrap_socket(server.socket, server_side=True)
+          server.serve_forever()
+          EOF
+          nohup python3 -I serve.py list-server leaf.crt leaf.key \
+            > "$RUNNER_TEMP/list-server.log" 2>&1 < /dev/null &
+          echo "$!" > list-server.pid
+          for _ in $(seq 1 20); do
+            curl -sf --cacert ca.crt https://localhost:8443/list.txt > /dev/null && break
+            sleep 1
+          done
+          curl -sf --cacert ca.crt https://localhost:8443/list.txt > /dev/null
+          # The script: MODE is `logged` or `filtered`, and ID names the source. It adds a source
+          # that is fetched from the list server, waits until it serves, and runs a backup as the
+          # account of the unit with the call properties of the mode, and one as root.
+          cat > exercise.sh <<'EOF'
+          set -euo pipefail
+          mode=$1
+          id=$2
+          dir=/srv/tadoru-unit-test
+          # The apply names the submission by the name of the file, so the copy is called
+          # blocking.toml, in a directory of its own.
+          mkdir -p "$RUNNER_TEMP/$id"
+          file="$RUNNER_TEMP/$id/blocking.toml"
+          if sudo test -f /etc/tadoru/blocking.toml; then
+            sudo cp /etc/tadoru/blocking.toml "$file"
+          else
+            sudo touch "$file"
+          fi
+          printf '\n[[source]]\nid = "%s"\nurl = "https://localhost:8443/list.txt"\nprivate = true\n' "$id" \
+            | sudo tee -a "$file" > /dev/null
+          sudo /usr/bin/tadoru config apply "$file"
+          # The apply starts the fetch of the new source, so a refresh now would meet it running.
+          served=no
+          for _ in $(seq 1 60); do
+            health=$(sudo /usr/bin/tadoru health || true)
+            if printf '%s' "$health" | grep -Eq '([0-9]+) of \1 blocklists serving'; then
+              served=yes
+              break
+            fi
+            sleep 1
+          done
+          if [ "$served" != yes ]; then
+            echo "the list $id did not serve within 60 s. Health said: $health" >&2
+            sudo /usr/bin/tadoru blocklist status "$id" >&2 || true
+            sudo journalctl -u tadoru --no-pager -n 50 >&2
+            cat "$RUNNER_TEMP/list-server.log" >&2
+            exit 1
+          fi
+          echo "$health"
+          if [ "$mode" = logged ]; then
+            call='--property=SystemCallLog=~@system-service'
+          else
+            call='--property=SystemCallFilter=@system-service --property=SystemCallErrorNumber=EPERM --property=SystemCallArchitectures=native'
+          fi
+          # shellcheck disable=SC2086
+          sudo systemd-run --quiet --wait --pipe --property=User=tadoru --property=Group=tadoru \
+            --property=UMask=0027 $call \
+            /usr/bin/tadoru backup --output "$dir/$id.tar.gz" --passphrase-file "$dir/passphrase"
+          sudo test -s "$dir/$id.tar.gz"
+          sudo /usr/bin/tadoru backup --output "$dir/$id-root.tar.gz" --passphrase-file "$dir/passphrase"
+          sudo test -s "$dir/$id-root.tar.gz"
+          EOF
+
+      # One run with no filter in force, which logs each call outside @system-service: a start, a
+      # query, a list fetch and a backup. The log of the kernel must show no call of tadoru. This is
+      # the detector. A filtered run cannot be the one, because it answers a call with EPERM and
+      # logs nothing. The drop-in goes away after it, so the steps below run with the filter.
+      - name: A logged run with no filter shows no call outside the set
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /etc/systemd/system/tadoru.service.d
+          printf '[Service]\nSystemCallFilter=\nSystemCallLog=~@system-service\nProtectClock=no\nProtectHostname=no\nProtectKernelLogs=no\nRestrictRealtime=no\n' \
+            | sudo tee /etc/systemd/system/tadoru.service.d/syscall-log.conf > /dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl start tadoru
+          for _ in $(seq 1 30); do
+            sudo /usr/bin/tadoru health > /dev/null 2>&1 && break
+            sleep 1
+          done
+          sudo /usr/bin/tadoru health
+          answer=$(dig +short @127.0.0.1 -p 5300 localhost A)
+          [ "$answer" = "127.0.0.1" ] || {
+            echo "localhost A answered '$answer', not 127.0.0.1" >&2
+            exit 1
+          }
+          bash "$RUNNER_TEMP/exercise.sh" logged unit-logged
+          sudo systemctl stop tadoru
+          sudo rm /etc/systemd/system/tadoru.service.d/syscall-log.conf
+          sudo rmdir /etc/systemd/system/tadoru.service.d
+          sudo systemctl daemon-reload
+          if { sudo dmesg; sudo journalctl -k --no-pager; } | grep -E 'SECCOMP|type=1326' \
+            | grep 'exe="/usr/bin/tadoru"'; then
+            echo "tadoru made the calls above outside @system-service, and the filter refuses them" >&2
+            exit 1
+          fi
+          echo "no call of tadoru outside @system-service in the log"
+
       - name: The roots are the service account's, at 0750
         run: |
           for dir in /etc/tadoru /var/lib/tadoru; do
@@ -830,6 +991,47 @@ jobs:
               echo "$root is not writable to the service" >&2
               exit 1
             }
+          done
+
+      # The lines that take rights from a faulty process, as systemd applied them. A line that it
+      # could not parse leaves the property at its default, and the service starts anyway. The
+      # filter is read by its content, because systemd prints the names of the calls and not the
+      # name of the set. A call of the set is in it, and two calls that the set leaves out are not.
+      - name: The new hardening lines are in force
+        run: |
+          shown=$(systemctl show tadoru -p SystemCallArchitectures -p SystemCallErrorNumber \
+            -p UMask -p ProtectProc -p ProtectClock -p ProtectHostname -p ProtectKernelLogs \
+            -p RestrictRealtime -p PrivateIPC -p RemoveIPC)
+          printf '%s\n' "$shown"
+          want() {
+            printf '%s\n' "$shown" | grep -qx -- "$1" || {
+              echo "systemd did not apply \`$1\`" >&2
+              exit 1
+            }
+          }
+          want 'SystemCallArchitectures=native'
+          want 'UMask=0027'
+          want 'ProtectProc=invisible'
+          want 'ProtectClock=yes'
+          want 'ProtectHostname=yes'
+          want 'ProtectKernelLogs=yes'
+          want 'RestrictRealtime=yes'
+          want 'PrivateIPC=yes'
+          want 'RemoveIPC=yes'
+          printf '%s\n' "$shown" | grep -Eqx 'SystemCallErrorNumber=(EPERM|1)' || {
+            echo "the call error number is not EPERM" >&2
+            exit 1
+          }
+          calls=$(systemctl show -p SystemCallFilter --value tadoru | tr -s ' \n' '\n\n')
+          printf '%s\n' "$calls" | grep -qx 'read' || {
+            echo "the call filter does not list read, so it is not the set of the unit" >&2
+            exit 1
+          }
+          for call in swapon init_module; do
+            if printf '%s\n' "$calls" | grep -qx "$call"; then
+              echo "the call filter lists $call, which the set leaves out" >&2
+              exit 1
+            fi
           done
 
       # The one capability, as the kernel sees it. `CapAmb` is a mask, and CAP_NET_BIND_SERVICE is
@@ -952,6 +1154,21 @@ jobs:
           echo "the server did not answer through /run/tadoru/api.sock within 30 s" >&2
           sudo journalctl -u tadoru --no-pager -n 50
           exit 1
+
+      # The same exercise as the logged run, now with the filter: the list fetch goes outbound
+      # through the system C library and rustls, and the backup runs under the call properties of
+      # the unit. A call that the filter refuses fails a step here, and the logged run above names
+      # the call.
+      - name: A list fetch and a backup run under the filter
+        run: |
+          set -euo pipefail
+          sudo systemctl restart tadoru
+          for _ in $(seq 1 30); do
+            sudo /usr/bin/tadoru health > /dev/null 2>&1 && break
+            sleep 1
+          done
+          bash "$RUNNER_TEMP/exercise.sh" filtered unit-filtered
+          kill "$(cat "$RUNNER_TEMP/list-server.pid")" || true
 
       # Why AF_NETLINK is in the unit, settled on the platform rather than argued about. A blocklist
       # fetch resolves a name through the system C library, and that library reads the local
