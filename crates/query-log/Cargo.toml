@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "The query log and its statistics in telemetry.sqlite. It holds the row of each query and the queue that the query path fills with no wait, the writer thread, the hourly folds and the reads of the console, and telemetry.place, which says where the store runs. It knows nothing of the other stores, the backup or the configuration files."
+description = "The query log and its statistics in telemetry.sqlite. It holds the row of each query and the queue that the query path fills with no wait, the writer thread, the hourly folds and the reads of the console, and telemetry.place, which says where the store runs. It also holds the frames of the segment log that is to replace that file: their header, their checks and their bodies. It knows nothing of the other stores, the backup or the configuration files."
 
 # Rule: the query log and nothing else. It never depends on `state`: the backup and the rewrite of
 # the state root reach the query log, and not the reverse. Of DNS it knows one thing: the filter
@@ -25,6 +25,8 @@ rusqlite = { workspace = true, features = ["hooks", "functions"] }
 thiserror.workspace = true
 tracing.workspace = true
 rustix.workspace = true
+# The body of a frame of the segment log, compressed at level 3 and unpacked within its bounds.
+zstd.workspace = true
 
 [features]
 # The gates that hold the open of the query log (`gate`): in process for the tests of other crates,

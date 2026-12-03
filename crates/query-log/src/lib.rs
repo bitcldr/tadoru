@@ -78,6 +78,7 @@ pub mod bands;
 mod bands_fold_tests;
 #[cfg(test)]
 mod bands_tests;
+pub mod frame;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod gate;
 mod row;

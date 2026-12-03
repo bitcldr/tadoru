@@ -88,6 +88,10 @@ subtle = "2"
 # library and every install runs one known version. `fallible_uint` keeps the `u64` and `usize`
 # conversions, which refuse a value past `i64::MAX` rather than wrap it.
 rusqlite = { version = "0.41", features = ["bundled", "backup", "fallible_uint"] }
+# The body of a frame of the query log is compressed with Zstandard (RFC 8878): the binding of the C
+# library, built from its bundled source through `cc`, so a deployment needs no system library. No
+# default features: the log needs no legacy format, no arrays and no threads of compression.
+zstd = { version = "0.14", default-features = false }
 # One archive per backup. `tar` writes the entries and `flate2` compresses the stream.
 tar = "0.4"
 flate2 = "1"
