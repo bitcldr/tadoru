@@ -128,6 +128,12 @@ const SITES: &[(&str, &str, Role)] = &[
         "reference",
         Role::InMemory,
     ),
+    // The attach of the source of a copy of a part, to read alone.
+    (
+        "crates/state/src/part_copy/attach.rs",
+        "attach",
+        Role::Administrator,
+    ),
     (
         "crates/query-log/src/lib.rs",
         "write_old_log",
@@ -667,9 +673,13 @@ fn each_store_is_opened_by_its_owner_or_an_administrator() {
             }
         }
         if *role == Role::Administrator
-            && !["crates/state/src/backup", "crates/state/src/rewrite"]
-                .iter()
-                .any(|admin| file.starts_with(admin))
+            && ![
+                "crates/state/src/backup",
+                "crates/state/src/rewrite",
+                "crates/state/src/part_copy/attach.rs",
+            ]
+            .iter()
+            .any(|admin| file.starts_with(admin))
         {
             problems.push(format!(
                 "{file}: {function} is no backup, no restore, no rewrite and no attach of the \

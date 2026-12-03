@@ -5,6 +5,8 @@ use rusqlite::Connection;
 use sqlite_base::open::Migration;
 use sqlite_base::part::{Part, SCHEMA_PARTS};
 
+use super::Source;
+
 /// The text that SQLite writes for `sqlite_sequence` when it makes it.
 const SEQUENCE_TEXT: &str = "CREATE TABLE sqlite_sequence(name,seq)";
 
@@ -107,6 +109,7 @@ pub(super) fn same(left: &[Object], right: &[Object]) -> bool {
 /// give the first difference. `schema_parts` is checked by the caller.
 pub(super) fn hold(
     part: Part,
+    source: Source,
     found: &[Object],
     wanted: &[Object],
     sequence: Option<&Object>,
@@ -132,7 +135,20 @@ pub(super) fn hold(
             own.push(object.clone());
             continue;
         }
-        return Err(format!("{object} is no object of the part"));
+        if source == Source::Alone {
+            return Err(format!("{object} is no object of the part"));
+        }
+        // A table of another part is held by the copy of that part. Every other object is read for
+        // a name of a table of this part: a trigger or a view that reaches it, or an index whose
+        // text puts it on a table of this part while its row names a table of another part.
+        if object.kind != "table"
+            && let Some(name) = object
+                .sql
+                .as_deref()
+                .and_then(|sql| super::scan::named(sql, part))
+        {
+            return Err(format!("{object} names {name}, a table of the part"));
+        }
     }
     if sequence.is_some() && !found.iter().any(|object| object.is("sqlite_sequence")) {
         return Err(String::from("the source holds no table sqlite_sequence"));

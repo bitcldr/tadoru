@@ -10,6 +10,7 @@ use super::{CheckError, Copied, CopyError, PartCopy, Source, copy};
 
 mod property;
 mod refusals;
+mod whole;
 
 /// The four parts of this crate.
 const PARTS: [Part; 4] = [Part::Auth, Part::Control, Part::Serials, Part::RecordTimes];

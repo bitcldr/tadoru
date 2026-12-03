@@ -14,11 +14,15 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension as _};
 use sqlite_base::open::Migration;
 use sqlite_base::part::{Part, SCHEMA_PARTS};
 
+mod attach;
 #[cfg(test)]
 mod hooks;
+mod scan;
 mod schema;
 #[cfg(test)]
 mod tests;
+
+pub use attach::attach;
 
 use schema::Object;
 
@@ -34,6 +38,10 @@ pub enum Source {
     /// A database of the part alone, as an archive carries it: every object of the source is an
     /// object of the part, `schema_parts` or `sqlite_sequence`.
     Alone,
+    /// A whole state file, with the other parts beside this one. An object of another part is held
+    /// to its reference by the copy of that part, and only a trigger or a view of another part that
+    /// names a table of this part refuses this one.
+    Whole,
 }
 
 /// One copy of a part: what is copied, from where, to where.
@@ -48,7 +56,7 @@ pub struct PartCopy<'a> {
     /// The name of the schema of the new file on the connection, made by
     /// `sqlite_base::part::make`, which holds no object of the part yet.
     pub into: &'a str,
-    /// What the source is.
+    /// Whether the source is a database of the part alone or a whole state file.
     pub source: Source,
 }
 
@@ -111,8 +119,11 @@ impl std::error::Error for CopyError {}
 /// connection of the caller, in the schema `plan.into`, inside the transaction of the copy: the copy
 /// hands out no connection.
 ///
-/// The connection reaches both as an administrator, with no authorizer, and holds no transaction:
-/// the copy is one transaction of its own. In order, the copy:
+/// The connection reaches both as an administrator, with no authorizer. Outside a transaction, the
+/// copy is one transaction of its own. Inside a transaction of the caller, as a backup holds one
+/// read of the file for several parts, it is a savepoint of it, and the caller turned
+/// `foreign_keys` off before its `BEGIN`, because the pragma does nothing inside a transaction. In
+/// order, the copy:
 ///
 /// 1. Reads the version of the part in `schema_parts` of the source, whose object must be the one
 ///    that `make` wrote, and builds the reference of the part at that version.
@@ -155,9 +166,14 @@ pub fn copy(
     }
     let outside = connection.is_autocommit();
     if !outside {
-        return Err(failed(String::from(
-            "the connection holds a transaction, and the copy runs one of its own",
-        )));
+        let keys: i64 = connection
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .map_err(|error| failed(error.to_string()))?;
+        if keys != 0 {
+            return Err(failed(String::from(
+                "the transaction of the caller runs with foreign keys on",
+            )));
+        }
     }
     let saved = Saved::set(connection, outside).map_err(|error| failed(error.to_string()))?;
     let copied = within(connection, plan, checks);
@@ -250,7 +266,7 @@ fn steps(
     let wanted = schema::objects(&reference, "main")
         .map_err(|error| failed(format!("reading the reference: {error}")))?;
     let (wanted, sequence) = schema::split_sequence(wanted);
-    schema::hold(part, &found, &wanted, sequence.as_ref()).map_err(unread)?;
+    schema::hold(part, plan.source, &found, &wanted, sequence.as_ref()).map_err(unread)?;
     #[cfg(test)]
     hooks::held();
 
