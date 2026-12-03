@@ -69,8 +69,14 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
 
+      # The gate of ci.yml holds the tests to pass. This job measures, so it runs every test binary
+      # to the end and still makes the report where a test fails. One test is skipped: it starts the
+      # server with no file descriptor left and reads an empty standard error, but an instrumented
+      # binary then cannot open its profile file and says so there.
       - name: cargo llvm-cov
-        run: cargo llvm-cov --all --lcov --output-path lcov.info
+        run: >-
+          cargo llvm-cov --all --ignore-run-fail --lcov --output-path lcov.info
+          -- --skip a_start_with_no_descriptor_left_fails
 
       # A failed upload, such as an outage of Coveralls, fails no check of the code.
       - uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
