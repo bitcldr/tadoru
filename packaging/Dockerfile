@@ -7,13 +7,14 @@
 
 # The web console, built from console/ and its lock file. The image never takes the console/out/ of
 # a checkout: .dockerignore keeps it out of the context, so the image embeds the build of this stage
-# alone. The major of Node is the one of mise.toml at the root, and the tag moves within that major,
-# as rust:1-bookworm moves within Rust 1. pnpm is the version that `packageManager` of
+# alone. Each base names its tag and the digest of its index of platforms. The tag of Node is the
+# exact version of mise.toml at the root, and the tag of Rust is the channel of rust-toolchain.toml.
+# A move of a pin moves the tag and the digest together. pnpm is the version that `packageManager` of
 # console/package.json names, through corepack. Node stopped shipping corepack in Node 25, so the
 # stage installs a pinned corepack with npm, and the pin moves by hand. tadoru/tests/packaging.rs
 # holds both to mise.toml. The stage runs on the platform of the build, so a build for amd64 and
 # arm64 builds the console once: its files are the same for both.
-FROM --platform=$BUILDPLATFORM node:26-bookworm-slim AS console
+FROM --platform=$BUILDPLATFORM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS console
 WORKDIR /src/console
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN npm install --global corepack@0.36.0
@@ -24,7 +25,7 @@ RUN pnpm install --frozen-lockfile
 COPY console/ ./
 RUN pnpm build
 
-FROM rust:1-bookworm AS build
+FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS build
 WORKDIR /src
 COPY . .
 # The console of the stage above, where build.rs of console-files reads it. .dockerignore keeps the
@@ -64,7 +65,7 @@ RUN apt-get update \
 # the image.
 RUN mkdir -p /seed/data /seed/run/tadoru
 
-FROM gcr.io/distroless/cc-debian12
+FROM gcr.io/distroless/cc-debian12@sha256:e5d81ddde149641e2a9ba55be4545bc125c67de07508b03ba4c22e6eb0ded5aa
 # `cc` rather than `scratch`, because the binary links the system C library for name resolution and
 # time. A static musl build fits `scratch` and changes how the allocator behaves, which is a
 # measurement for the benchmark harness rather than a default.

@@ -2537,8 +2537,91 @@ fn the_console_tools_have_one_pnpm() {
     );
 }
 
+/// The base image of each `FROM` of a Dockerfile, without its flags and its stage name.
+fn bases(text: &str) -> Vec<String> {
+    live(text)
+        .iter()
+        .filter_map(|line| line.strip_prefix("FROM "))
+        .filter_map(|rest| rest.split_whitespace().find(|word| !word.starts_with("--")))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Each base names the digest of its index of platforms, so a tag that a registry moves does not
+/// change what the build starts from.
+fn bases_with_digests(name: &str, text: &str) -> Result<usize, String> {
+    let all = bases(text);
+    for base in &all {
+        let digest = base
+            .split_once("@sha256:")
+            .map(|(_, hex)| hex)
+            .ok_or(format!("{name}: {base} names no digest"))?;
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        {
+            return Err(format!("{name}: the digest of {base} is not 64 hex digits"));
+        }
+    }
+    Ok(all.len())
+}
+
+#[test]
+fn each_base_of_the_images_names_its_digest() {
+    let release = std::fs::read_to_string(root().join("packaging/release/Release.Dockerfile"))
+        .expect("Release.Dockerfile");
+    for (name, text, count) in [
+        ("Dockerfile", packaged("Dockerfile"), 3),
+        ("Release.Dockerfile", release, 2),
+    ] {
+        assert_eq!(bases_with_digests(name, &text), Ok(count), "{name}");
+    }
+}
+
+#[test]
+fn a_base_by_tag_alone_is_caught() {
+    let file = "FROM node:26.14.0-bookworm-slim AS console\nFROM rust:1.100.0-bookworm@sha256:";
+    assert!(bases_with_digests("x", file).is_err());
+    let short = format!("FROM rust:1@sha256:{}", "a".repeat(63));
+    assert!(bases_with_digests("x", &short).is_err());
+}
+
+/// The tag of the node base is the exact version of `mise.toml`, and the tag of the rust base is
+/// the channel of `rust-toolchain.toml`, so a move of either pin moves the image with it.
+#[test]
+fn the_tags_of_the_source_image_match_the_pins() {
+    let file = packaged("Dockerfile");
+    let all = bases(&file);
+    let tag_of = |repo: &str| {
+        all.iter()
+            .find_map(|base| base.strip_prefix(repo)?.strip_prefix(':'))
+            .map(|rest| rest.split('@').next().unwrap_or(rest).to_owned())
+            .unwrap_or_else(|| panic!("the Dockerfile has no base {repo}"))
+    };
+    assert_eq!(
+        tag_of("node"),
+        format!("{}-bookworm-slim", tool("node")),
+        "the node tag is not the version of mise.toml"
+    );
+    let path = root().join("rust-toolchain.toml");
+    let toolchain = std::fs::read_to_string(&path).expect("rust-toolchain.toml");
+    let channel = live(&toolchain)
+        .iter()
+        .find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == "channel").then(|| value.trim().trim_matches('"').to_owned())
+        })
+        .expect("rust-toolchain.toml names a channel");
+    assert_eq!(
+        tag_of("rust"),
+        format!("{channel}-bookworm"),
+        "the rust tag is not the channel of rust-toolchain.toml"
+    );
+}
+
 /// The image builds the console from `console/` in a Node stage, and the server with the feature
-/// `console`, from the `console/out/` of that stage. The Node major is that of the root
+/// `console`, from the `console/out/` of that stage. The Node tag is that of the root
 /// `mise.toml`, and pnpm comes from `packageManager` through corepack, so the Dockerfile names no
 /// pnpm of its own. Node no longer ships corepack, so the stage installs a pinned one with npm, and
 /// that is the one npm line of the file. The stage runs on the platform of the build, so a build for two platforms builds
@@ -2563,16 +2646,6 @@ fn the_image_builds_the_console_and_embeds_it() {
             .and_then(|rest| rest.split_whitespace().next()),
         Some("--platform=$BUILDPLATFORM"),
         "{from}: the console stage runs on the platform of the build"
-    );
-    let major = from
-        .split(" node:")
-        .nth(1)
-        .and_then(|rest| rest.split(['-', '.', ' ']).next())
-        .expect("a tag");
-    assert_eq!(
-        major,
-        tool("node").split('.').next().expect("a version"),
-        "the Node of the image is not the major of mise.toml"
     );
     assert!(from.ends_with(" AS console"), "{from}");
 
