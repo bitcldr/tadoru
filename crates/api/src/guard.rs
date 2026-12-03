@@ -781,6 +781,9 @@ fn admit(request: &axum::extract::Request) -> Result<Admission, Problem> {
     let Some(door) = extensions.get::<Door>().copied() else {
         return Err(no_door());
     };
+    // Two values of the session cookie of the door are refused on every route, open or not, before
+    // any read of the store: the login, a bearer token beside them, and health on the socket too.
+    crate::auth::one_session_cookie(door, request.headers())?;
     let Some(route) = extensions
         .get::<axum::extract::MatchedPath>()
         .and_then(|matched| row(request.method(), matched.as_str()))
@@ -797,7 +800,7 @@ fn admit(request: &axum::extract::Request) -> Result<Admission, Problem> {
         && matches!(route.needs, Needs::Viewer | Needs::Operator | Needs::Admin)
         && door == Door::Socket
         && extensions.get::<crate::Local>().is_some()
-        && !crate::auth::presented(headers)
+        && !crate::auth::presented(door, headers)
     {
         // The kernel's word stands for an operator, so it serves a row that needs a viewer or an
         // operator. It serves a row of an admin only for the two changes of a secret of the node,

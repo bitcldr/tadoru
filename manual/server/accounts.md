@@ -163,6 +163,18 @@ The login answer and the read of the session send `Cache-Control: no-store` and 
 A proxy that keeps a copy of an answer despite `no-store` keeps one per cookie, and so stores
 forgery tokens. Do not put such a proxy in front of the server.
 
+On a TCP [door](glossary.md#door), `api_listen` and `console_listen`, the cookie of a session is
+`__Host-tadoru_session`, with `Path=/`, `Secure`, `HttpOnly` and `SameSite=Strict`. A browser keeps
+a cookie with the prefix `__Host-` only from its own host name over TLS, and only with `Path=/`. So a
+page of another host name, or of plain HTTP, cannot set it, and no page can set one with a longer path
+that the browser sends first. A browser does not keep cookies apart by port, though: a service of
+another port of the same host name, over TLS, can still replace it. Give the console a host name of
+its own. On the socket the cookie is `tadoru_session`, with `Path=/api` and no `Secure`. Each door reads its
+own name alone, so a `tadoru_session` cookie on a TCP door counts for nothing. A request that carries
+the cookie of its door twice gets 400 `two-session-cookies`, because only another page sets the second
+one. A login and a logout on a TCP door also end an old `tadoru_session` cookie. The upgrade to this
+release ends each session of a TCP door once, so each user of the console logs in again.
+
 The cookie of a session carries no `Secure` flag on the socket. So after a login, a bridge of plain
 HTTP on the same machine works in every browser. A bridge or a proxy in front of
 `api.sock` must pass `Host` on as the browser sent it. `socat` and Caddy do. With nginx, add
@@ -174,8 +186,13 @@ such a bridge to `127.0.0.1`, or run it as another user. If you put a TLS proxy 
 proxy add `Secure` to the cookie, or the browser sends it to any plain HTTP port of the same host
 name. With nginx 1.19.3 or later, that is `proxy_cookie_flags tadoru_session secure;`. With Caddy,
 it is `header_down Set-Cookie "^(tadoru_session=.*)$" "$1; Secure"` inside the `reverse_proxy`
-block. A proxy in front of `api_listen` or `console_listen` needs neither, because a TCP [door](glossary.md#door) sets
-`Secure` itself.
+block. Such a cookie still has no `__Host-` prefix, so a page of another port of the same host name
+can set a `tadoru_session` cookie that the browser sends first. Where other services share the host
+name or its parent domain, put the proxy in front of `api_listen` or `console_listen` instead. A proxy
+there needs neither line, because a TCP door sets `Secure` itself. It must pass the cookie on as the
+server wrote it: a browser refuses a `__Host-` cookie with a `Domain` or a path other than `/`. So
+add no `proxy_cookie_path` or `proxy_cookie_domain` for it in nginx, and no `header_down Set-Cookie`
+rewrite of `__Host-tadoru_session` in Caddy.
 
 A session stays on the server that issued it. A restore ends the sessions the archive
 carried, and a failover in a later release asks for the password again.

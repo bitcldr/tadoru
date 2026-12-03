@@ -211,7 +211,10 @@ async fn the_setup_state_is_open_on_every_door() {
         let bearer = format!("Bearer {}", crate::testing::TOKEN);
         let wrong = [
             ("authorization", bearer),
-            ("cookie", String::from("tadoru_session=gone.not-a-secret")),
+            (
+                "cookie",
+                format!("{}=gone.not-a-secret", crate::auth::cookie_name(door)),
+            ),
         ];
         for credential in wrong {
             let (body, _) = answer(read(Some(credential.clone()))).await;

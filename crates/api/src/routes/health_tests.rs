@@ -1008,7 +1008,7 @@ async fn health_on_a_tcp_door_reads_the_credential() {
         .clone()
         .oneshot(health(&[(
             "cookie",
-            String::from("tadoru_session=gone.not-a-secret"),
+            String::from("__Host-tadoru_session=gone.not-a-secret"),
         )]))
         .await
         .unwrap();
@@ -1020,7 +1020,7 @@ async fn health_on_a_tcp_door_reads_the_credential() {
         .unwrap_or_default();
     assert_eq!(
         cleared,
-        "tadoru_session=; Path=/api; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
+        "__Host-tadoru_session=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
     );
 
     let socket = crate::testing::router(state, crate::Door::Socket);

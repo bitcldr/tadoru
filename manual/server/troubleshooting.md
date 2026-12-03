@@ -48,6 +48,7 @@ lists the common cases first.
 - [A change of records that the API refuses](#a-change-of-records-that-the-api-refuses)
 - [An update that is refused](#an-update-that-is-refused)
 - [A change refused with `needs-admin`](#a-change-refused-with-needs-admin)
+- [Every request answers 400 `two-session-cookies`](#every-request-answers-400-two-session-cookies)
 - [A blocklist this server will not take](#a-blocklist-this-server-will-not-take)
 - [A rollback that is refused](#a-rollback-that-is-refused)
 - [A file that is too large](#a-file-that-is-too-large)
@@ -3269,6 +3270,21 @@ against the limits of its address, as a wrong password does. To log in now, use 
 `a login failed` for the clients that guess. Keep the console and the API off the internet where
 you can, or behind a proxy of `api_trust` that names each client. Make sure that the password of
 the account is long and used nowhere else, and change it if it is not.
+
+## Every request answers 400 `two-session-cookies`
+
+The browser sent the session cookie of the door more than once:
+
+```
+the browser sent __Host-tadoru_session more than once, so a page of another site or port set one. Clear the cookies of this site in the browser, and log in again
+```
+
+The name is `__Host-tadoru_session` on `api_listen` and `console_listen`, and `tadoru_session` on the
+socket. The server sets one cookie of that name, so another page set the second one. The server reads
+neither, because the first one the browser sends can be the cookie of that page. Clear the cookies of
+the host name of the console in the browser, and log in again. If it comes back, look for another
+service on the same host name or its parent domain that sets a cookie of that name, and move the
+console to a host name of its own.
 
 ## A log setting the server will not take
 

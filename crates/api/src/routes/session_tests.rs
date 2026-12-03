@@ -9,44 +9,67 @@ use tower::ServiceExt as _;
 
 use crate::routes::tests::{answered, call, log_in_through, redeem_as, signed};
 
-/// A login over a TCP door sets the cookie with `Secure`, and a logout clears it with the same
-/// flags and `Max-Age=0`. On the socket the cookie carries no `Secure`. The expected headers are
-/// written out, so they do not come from the code that writes them.
+/// The body of a login of `tester` with the password of the test accounts.
+fn login() -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri("/api/session")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::json!({"user": "tester", "password": "a long enough passphrase"})
+                .to_string(),
+        ))
+        .unwrap()
+}
+
+/// Every `Set-Cookie` of `answer`, in order.
+fn set_cookies(answer: &axum::http::HeaderMap) -> Vec<String> {
+    answer
+        .get_all("set-cookie")
+        .iter()
+        .map(|value| value.to_str().unwrap().to_string())
+        .collect()
+}
+
+/// A login over a TCP door sets `__Host-tadoru_session` with `Path=/` and `Secure`, which the
+/// prefix needs, and ends an old `tadoru_session` of `Path=/api` in a second `Set-Cookie`. A logout
+/// clears both. On the socket the cookie keeps `tadoru_session`, `Path=/api` and no `Secure`, alone.
+/// The expected headers are written out, so they do not come from the code that writes them.
+/// Break: the old name or path on a TCP door, the prefix on the socket, or no end of the old name.
 #[tokio::test]
-async fn the_cookie_is_secure_on_a_tcp_door_alone() {
+async fn each_door_sets_the_session_cookie_of_its_own_name() {
     let (_dir, state, _manager, _) = crate::testing::served_as(Role::Viewer);
-    for (door, secure) in [
-        (crate::Door::Api, true),
-        (crate::Door::Console, true),
-        (crate::Door::Socket, false),
+    let old = "tadoru_session=; Path=/api; Secure; HttpOnly; SameSite=Strict; Max-Age=0";
+    for (door, name, flags) in [
+        (
+            crate::Door::Api,
+            "__Host-tadoru_session",
+            " Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=",
+        ),
+        (
+            crate::Door::Console,
+            "__Host-tadoru_session",
+            " Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=",
+        ),
+        (
+            crate::Door::Socket,
+            "tadoru_session",
+            " Path=/api; HttpOnly; SameSite=Strict; Max-Age=",
+        ),
     ] {
+        let tcp = door != crate::Door::Socket;
         let router = crate::testing::router(state.clone(), door);
-        let login = router
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method("POST")
-                        .uri("/api/session")
-                        .header("content-type", "application/json")
-                        .body(Body::from(
-                            serde_json::json!({"user": "tester", "password": "a long enough passphrase"})
-                                .to_string(),
-                        ))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
+        let login = router.clone().oneshot(login()).await.unwrap();
         assert_eq!(login.status(), StatusCode::OK, "{door:?}");
-        let set = login.headers()["set-cookie"].to_str().unwrap().to_string();
-        let flags = if secure {
-            " Path=/api; Secure; HttpOnly; SameSite=Strict; Max-Age=28800"
-        } else {
-            " Path=/api; HttpOnly; SameSite=Strict; Max-Age=28800"
-        };
-        let (value, rest) = set.split_once(';').unwrap();
-        assert_eq!(rest, flags, "{door:?}: {set}");
+        let set = set_cookies(login.headers());
+        assert_eq!(set.len(), if tcp { 2 } else { 1 }, "{door:?}: {set:?}");
+        let (value, rest) = set[0].split_once(';').unwrap();
+        assert_eq!(rest, format!("{flags}28800"), "{door:?}: {set:?}");
+        if tcp {
+            assert_eq!(set[1], old, "{door:?}");
+        }
         let (id, secret) = value
-            .strip_prefix("tadoru_session=")
+            .strip_prefix(&format!("{name}="))
             .unwrap()
             .split_once('.')
             .unwrap();
@@ -54,7 +77,7 @@ async fn the_cookie_is_secure_on_a_tcp_door_alone() {
             id.len() == 12
                 && secret.len() == 64
                 && (id.bytes().chain(secret.bytes())).all(|byte| byte.is_ascii_hexdigit()),
-            "{set}"
+            "{set:?}"
         );
         let csrf = serde_json::from_slice::<serde_json::Value>(
             &axum::body::to_bytes(login.into_body(), 1 << 16)
@@ -65,14 +88,13 @@ async fn the_cookie_is_secure_on_a_tcp_door_alone() {
             .as_str()
             .unwrap()
             .to_string();
-        let cookie = set.split(';').next().unwrap().to_string();
         let out = router
             .clone()
             .oneshot(
                 Request::builder()
                     .method("DELETE")
                     .uri("/api/session")
-                    .header("cookie", &cookie)
+                    .header("cookie", value)
                     .header("x-csrf-token", &csrf)
                     .body(Body::empty())
                     .unwrap(),
@@ -80,13 +102,95 @@ async fn the_cookie_is_secure_on_a_tcp_door_alone() {
             .await
             .unwrap();
         assert_eq!(out.status(), StatusCode::NO_CONTENT, "{door:?}");
-        let cleared = if secure {
-            "tadoru_session=; Path=/api; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
-        } else {
-            "tadoru_session=; Path=/api; HttpOnly; SameSite=Strict; Max-Age=0"
-        };
-        assert_eq!(out.headers()["set-cookie"], cleared, "{door:?}");
+        let mut cleared = vec![format!("{name}=;{flags}0")];
+        if tcp {
+            cleared.push(old.to_string());
+        }
+        assert_eq!(set_cookies(out.headers()), cleared, "{door:?}");
     }
+}
+
+/// Two values of the session cookie of a door get 400 `two-session-cookies`, in one `Cookie`
+/// header or in two, on the read of the session, on a route behind the guard, and on the health
+/// route of a TCP door. One value answers 200. Break: the first value wins, as before.
+#[tokio::test]
+async fn two_session_cookies_get_400() {
+    let (_dir, state, _manager, _) = crate::testing::served();
+    for door in [crate::Door::Api, crate::Door::Socket] {
+        let router = crate::testing::router(state.clone(), door);
+        let login = router.clone().oneshot(login()).await.unwrap();
+        let mine = set_cookies(login.headers())[0]
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let name = auth::cookie_name(door);
+        let other = format!("{name}=feedfacecafe.{}", "0".repeat(64));
+        let read = |path: &str, cookies: &[&str]| {
+            let mut request = Request::builder().uri(path);
+            for cookie in cookies {
+                request = request.header("cookie", *cookie);
+            }
+            request.body(Body::empty()).unwrap()
+        };
+        let both = format!("{other}; {mine}");
+        let mut paths = vec!["/api/session", "/api/server"];
+        if door != crate::Door::Socket {
+            paths.push("/api/health");
+        }
+        for path in paths {
+            for cookies in [vec![both.as_str()], vec![other.as_str(), mine.as_str()]] {
+                let (status, _, body) = answered(&router, read(path, &cookies)).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{door:?} {path} {body}");
+                assert_eq!(body["type"], "/problems/two-session-cookies", "{body}");
+            }
+            let (status, _, body) = answered(&router, read(path, &[mine.as_str()])).await;
+            assert_eq!(status, StatusCode::OK, "{door:?} {path} {body}");
+        }
+    }
+}
+
+/// The session cookie of the other door counts for nothing. On a TCP door, a live session under
+/// `tadoru_session` reads no session and gets the liveness alone from the health route, and beside
+/// the cookie of the door it changes nothing. On the socket, the same session under
+/// `__Host-tadoru_session` reads no session. Break: a door that reads both names.
+#[tokio::test]
+async fn the_session_cookie_of_another_door_counts_for_nothing() {
+    let (_dir, state, _manager, _) = crate::testing::served();
+    let api = crate::testing::router(state.clone(), crate::Door::Api);
+    let socket = crate::testing::router(state, crate::Door::Socket);
+    let login = api.clone().oneshot(login()).await.unwrap();
+    let mine = set_cookies(login.headers())[0]
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let value = mine.strip_prefix("__Host-tadoru_session=").unwrap();
+    let read = |path: &str, cookie: &str| {
+        Request::builder()
+            .uri(path)
+            .header("cookie", cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let old = format!("tadoru_session={value}");
+    let (status, _, body) = answered(&api, read("/api/session", &old)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    let (status, _, body) = answered(&api, read("/api/health", &old)).await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, serde_json::json!({"live": true}))
+    );
+    let beside = format!("tadoru_session=feedfacecafe.not-a-secret; {mine}");
+    let (status, _, body) = answered(&api, read("/api/session", &beside)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let prefixed = format!("__Host-tadoru_session={value}");
+    let (status, _, body) = answered(&socket, read("/api/session", &prefixed)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    // The control: the session itself is live on the socket under the name of the socket.
+    let (status, _, body) = answered(&socket, read("/api/session", &old)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 /// A reload reads the session back, on every door: the read with the cookie alone answers what
@@ -125,7 +229,7 @@ async fn a_reload_reads_the_session_back() {
         let lifetime = back["expires_at"].as_i64().unwrap() - now_seconds();
         assert!((auth::SESSION_LIFETIME - 5..=auth::SESSION_LIFETIME).contains(&lifetime));
         // The answer names the account and its session, and no part of the cookie.
-        let session_id = cookie.trim_start_matches("tadoru_session=");
+        let session_id = cookie.split_once('=').unwrap().1;
         let session_id = session_id.split('.').next().unwrap();
         assert!(!back.to_string().contains(session_id), "{door:?} {back}");
         let (_, settings, _) = answered(
@@ -193,9 +297,11 @@ async fn the_session_read_takes_a_live_session_cookie_alone() {
     };
     let verifier = tester.verifier.clone().unwrap();
     assert!(state.auth.start_session(&row, &verifier).unwrap());
-    let ended = format!("tadoru_session={}", ended.expose());
     let bearer = format!("Bearer {}", crate::testing::TOKEN);
     for door in [crate::Door::Socket, crate::Door::Api, crate::Door::Console] {
+        let name = auth::cookie_name(door);
+        let gone = format!("{name}=gone.not-a-secret");
+        let ended = format!("{name}={}", ended.expose());
         let router = crate::testing::router(state.clone(), door);
         let read = |path: &str, credential: Option<(&str, &str)>| {
             let mut request = Request::builder().uri(path);
@@ -211,10 +317,7 @@ async fn the_session_read_takes_a_live_session_cookie_alone() {
         };
         for (credential, want) in [
             (None, StatusCode::UNAUTHORIZED),
-            (
-                Some(("cookie", "tadoru_session=gone.not-a-secret")),
-                StatusCode::UNAUTHORIZED,
-            ),
+            (Some(("cookie", gone.as_str())), StatusCode::UNAUTHORIZED),
             (Some(("cookie", ended.as_str())), StatusCode::UNAUTHORIZED),
             (
                 Some(("authorization", bearer.as_str())),
@@ -407,4 +510,172 @@ async fn a_viewer_can_log_out_and_keep_their_own_tokens() {
         .body(Body::empty())
         .unwrap();
     assert_eq!(call(&router, revoke).await.0, StatusCode::NO_CONTENT);
+}
+
+/// A session cookie of the name of `name` that no session has, so it reads as one.
+fn stranger(name: &str, id: &str) -> String {
+    format!("{name}={id}.{}", "0".repeat(64))
+}
+
+/// A request of the socket that the kernel names, with `cookie`.
+fn named_by_the_kernel(method: &str, uri: &str, body: &str, cookie: &str) -> Request<Body> {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("cookie", cookie)
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    request.extensions_mut().insert(crate::Local {
+        uid: 998,
+        pid: None,
+    });
+    request
+}
+
+/// On the socket, a session cookie of the name of a TCP door is no credential, so the kernel's
+/// word stands: for the guard, for a read and a change of the blocking switch, and for the whole
+/// health report, which lists an account past the count to the kernel's word alone. Break: the
+/// `presented` of the guard, of `reader_or_socket`, of `writer_or_socket` or of the health read
+/// the name of a TCP door, one at a time.
+#[tokio::test]
+async fn a_cookie_of_a_tcp_door_leaves_the_kernels_word_on_the_socket() {
+    let (_dir, state, _manager, _) = crate::testing::served_as(Role::Viewer);
+    let tester = state.auth.account_named("tester").unwrap().unwrap();
+    for _ in 0..100 {
+        state.attempts.account_failed(Some((&tester.id, "tester")));
+    }
+    let socket = crate::testing::router(state, crate::Door::Socket);
+    let cookie = stranger("__Host-tadoru_session", "feedfacecafe");
+    for (method, uri, body) in [
+        ("GET", "/api/server", ""),
+        ("GET", "/api/blocking/state", ""),
+        ("PUT", "/api/blocking/state", r#"{"disabled": true}"#),
+    ] {
+        let (status, _, answer) =
+            answered(&socket, named_by_the_kernel(method, uri, body, &cookie)).await;
+        assert_eq!(status, StatusCode::OK, "{method} {uri}: {answer}");
+    }
+    let (status, _, health) = answered(
+        &socket,
+        named_by_the_kernel("GET", "/api/health", "", &cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{health}");
+    assert_eq!(
+        health["guessed_accounts"],
+        serde_json::json!([{"account": "tester", "failures": 100}])
+    );
+}
+
+/// Two session cookies of the door get 400 on every route before any read of the store, and count
+/// no failure: the login, the open read of the setup, a good bearer token beside them, and health
+/// on the socket, with the kernel's word and without it. Two cookies of the name of the other door
+/// get no 400. Break: no check in the guard.
+#[tokio::test]
+async fn two_session_cookies_are_refused_before_anything_is_read() {
+    let (_dir, mut state, _manager, _) = crate::testing::served();
+    state.auth_reads = std::sync::Arc::new(crate::auth::Reads::inline());
+    let api = crate::testing::router(state.clone(), crate::Door::Api);
+    let socket = crate::testing::router(state.clone(), crate::Door::Socket);
+    let two = |name: &str| {
+        format!(
+            "{}; {}",
+            stranger(name, "feedfacecafe"),
+            stranger(name, "deadbeefcafe")
+        )
+    };
+    let (tcp, unix) = (two("__Host-tadoru_session"), two("tadoru_session"));
+    let bearer = format!("Bearer {}", crate::testing::TOKEN);
+    let reads = || {
+        state
+            .auth_reads
+            .started
+            .load(std::sync::atomic::Ordering::SeqCst)
+    };
+    let before = reads();
+    let mut login = login();
+    login.headers_mut().insert("cookie", tcp.parse().unwrap());
+    let setup = Request::builder()
+        .uri("/api/setup")
+        .header("cookie", &tcp)
+        .body(Body::empty())
+        .unwrap();
+    let beside = Request::builder()
+        .uri("/api/server")
+        .header("authorization", &bearer)
+        .header("cookie", &tcp)
+        .body(Body::empty())
+        .unwrap();
+    let health = |local: bool| {
+        if local {
+            named_by_the_kernel("GET", "/api/health", "", &unix)
+        } else {
+            Request::builder()
+                .uri("/api/health")
+                .header("cookie", &unix)
+                .body(Body::empty())
+                .unwrap()
+        }
+    };
+    for (router, request) in [
+        (&api, login),
+        (&api, setup),
+        (&api, beside),
+        (&socket, health(true)),
+        (&socket, health(false)),
+    ] {
+        let uri = request.uri().to_string();
+        let (status, _, body) = answered(router, request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        assert_eq!(body["type"], "/problems/two-session-cookies", "{uri}");
+    }
+    assert_eq!(reads(), before, "a store was read");
+    for key in [
+        "cred 192.0.2.9",
+        "login 192.0.2.9",
+        "id feedfacecafe",
+        "id testtoken",
+    ] {
+        assert_eq!(state.attempts.count(key), (0, 0), "{key}");
+    }
+    // The name of the other door, twice, is no session cookie of the door.
+    let other = Request::builder()
+        .uri("/api/server")
+        .header("authorization", &bearer)
+        .header("cookie", &unix)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(answered(&api, other).await.0, StatusCode::OK);
+    let other = Request::builder()
+        .uri("/api/server")
+        .header("authorization", &bearer)
+        .header("cookie", &tcp)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(answered(&socket, other).await.0, StatusCode::OK);
+}
+
+/// The proof itself refuses two session cookies beside a good bearer token, for a caller of a
+/// handler that no guard covers. Break: the proof reads the bearer token before the cookies.
+#[tokio::test]
+async fn the_proof_refuses_two_session_cookies_beside_a_token() {
+    let (_dir, state, _manager, _) = crate::testing::served();
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        "authorization",
+        format!("Bearer {}", crate::testing::TOKEN).parse().unwrap(),
+    );
+    let two = format!(
+        "{}; {}",
+        stranger("__Host-tadoru_session", "feedfacecafe"),
+        stranger("__Host-tadoru_session", "deadbeefcafe")
+    );
+    headers.insert("cookie", two.parse().unwrap());
+    let client = Some(std::net::IpAddr::from([192, 0, 2, 9]));
+    let refused = auth::prove(&state, &headers, client, now_seconds, auth::Changes::No)
+        .await
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(refused.status, 400, "{refused:?}");
 }

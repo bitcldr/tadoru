@@ -1286,7 +1286,7 @@ async fn health_clears_a_cookie_only_when_the_session_proved_nobody() {
             .headers()
             .get("set-cookie")
             .and_then(|value| value.to_str().ok())
-            == Some("tadoru_session=; Path=/api; Secure; HttpOnly; SameSite=Strict; Max-Age=0")
+            == Some("__Host-tadoru_session=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0")
     };
     let kept = |answer: &axum::response::Response| answer.headers().get("set-cookie").is_none();
 
@@ -1339,7 +1339,7 @@ async fn health_clears_a_cookie_only_when_the_session_proved_nobody() {
         .clone()
         .oneshot(health(
             "GET",
-            &[basic, ("cookie", "tadoru_session=gone.not-a-secret")],
+            &[basic, ("cookie", "__Host-tadoru_session=gone.not-a-secret")],
         ))
         .await
         .unwrap();
@@ -1371,9 +1371,9 @@ async fn health_clears_a_cookie_only_when_the_session_proved_nobody() {
     );
 
     for unreadable in [
-        "tadoru_session=garbage",
-        "tadoru_session=",
-        "tadoru_session",
+        "__Host-tadoru_session=garbage",
+        "__Host-tadoru_session=",
+        "__Host-tadoru_session",
     ] {
         let answer = tcp
             .clone()
@@ -1389,7 +1389,7 @@ async fn health_clears_a_cookie_only_when_the_session_proved_nobody() {
             .clone()
             .oneshot(health(
                 "GET",
-                &[("cookie", "tadoru_session=spent.not-a-secret")],
+                &[("cookie", "__Host-tadoru_session=spent.not-a-secret")],
             ))
             .await
             .unwrap();
@@ -1399,7 +1399,7 @@ async fn health_clears_a_cookie_only_when_the_session_proved_nobody() {
         .clone()
         .oneshot(health(
             "GET",
-            &[("cookie", "tadoru_session=spent.not-a-secret")],
+            &[("cookie", "__Host-tadoru_session=spent.not-a-secret")],
         ))
         .await
         .unwrap();
@@ -1410,7 +1410,7 @@ async fn health_clears_a_cookie_only_when_the_session_proved_nobody() {
         .clone()
         .oneshot(health(
             "HEAD",
-            &[("cookie", "tadoru_session=gone.other-secret")],
+            &[("cookie", "__Host-tadoru_session=gone.other-secret")],
         ))
         .await
         .unwrap();
@@ -1440,7 +1440,7 @@ async fn health_clears_a_cookie_only_when_the_session_proved_nobody() {
 async fn a_dead_cookie_stands_in_the_way_of_no_open_route() {
     let (_dir, state, _manager, _) = crate::testing::served_as(Role::Viewer);
     let router = crate::testing::router(state, crate::Door::Api);
-    let dead = "tadoru_session=gone.not-a-secret";
+    let dead = "__Host-tadoru_session=gone.not-a-secret";
     let with = |request: axum::http::request::Builder, cookie: bool| {
         if cookie {
             request.header("cookie", dead)
@@ -1494,7 +1494,8 @@ async fn a_dead_cookie_stands_in_the_way_of_no_open_route() {
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
     assert!(
-        session.starts_with("tadoru_session=") && !session.starts_with("tadoru_session=;"),
+        session.starts_with("__Host-tadoru_session=")
+            && !session.starts_with("__Host-tadoru_session=;"),
         "{session:?}"
     );
 }

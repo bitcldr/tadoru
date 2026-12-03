@@ -684,8 +684,8 @@ fn unread(headers: &[(&str, &str)]) -> (Request<Body>, Arc<std::sync::atomic::At
 }
 
 /// A session of the account `tester` that ends at `ends`, with the forgery token
-/// `the-forgery-token`, as the value of the cookie.
-fn session_until(state: &crate::ApiState, ends: i64) -> String {
+/// `the-forgery-token`, as the value of the cookie of `door`.
+fn session_until(state: &crate::ApiState, ends: i64, door: crate::Door) -> String {
     let now = crate::routes::now_seconds();
     let (presented, whole) = tadoru_core::Presented::generate();
     let tester = state.auth.account_named("tester").unwrap().unwrap();
@@ -706,7 +706,7 @@ fn session_until(state: &crate::ApiState, ends: i64) -> String {
             )
             .unwrap()
     );
-    format!("tadoru_session={}", whole.expose())
+    format!("{}={}", crate::auth::cookie_name(door), whole.expose())
 }
 
 /// The headers of a request.
@@ -728,8 +728,8 @@ async fn a_credential_on_the_socket_wins_over_the_kernels_word() {
     let server = server(Role::Operator, HOUSE);
     let base = current(&server);
     let now = crate::routes::now_seconds();
-    let live = session_until(&server.state, now + 600);
-    let dead = session_until(&server.state, now - 60);
+    let live = session_until(&server.state, now + 600, crate::Door::Socket);
+    let dead = session_until(&server.state, now - 60, crate::Door::Socket);
     let unknown =
         "Bearer testtoken.ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
     let second = [("cookie", "theme=dark"), ("cookie", live.as_str())];
@@ -823,7 +823,11 @@ async fn a_tcp_door_takes_no_word_of_the_kernel() {
         );
     }
     assert_eq!(current(&server), base);
-    let live = session_until(&server.state, crate::routes::now_seconds() + 600);
+    let live = session_until(
+        &server.state,
+        crate::routes::now_seconds() + 600,
+        crate::Door::Api,
+    );
     let answer = call(
         &server.api,
         bare("block", &[("cookie", live.as_str())], "tcp.example\n"),

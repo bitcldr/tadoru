@@ -198,8 +198,8 @@ fn kind(body: &str) -> String {
         .to_owned()
 }
 
-/// A session cookie of the tester, whose forgery token is `the-forgery-token`.
-fn session(state: &ApiState) -> String {
+/// A session cookie of the tester on `door`, whose forgery token is `the-forgery-token`.
+fn session(state: &ApiState, door: crate::Door) -> String {
     let now = crate::routes::now_seconds();
     let (presented, whole) = tadoru_core::Presented::generate();
     let tester = state.auth.account_named("tester").unwrap().unwrap();
@@ -220,7 +220,7 @@ fn session(state: &ApiState) -> String {
             )
             .unwrap()
     );
-    format!("tadoru_session={}", whole.expose())
+    format!("{}={}", crate::auth::cookie_name(door), whole.expose())
 }
 
 /// No credential is 401 on all three. A viewer gets 403 on all three, an operator reads the list
@@ -368,7 +368,7 @@ async fn on_the_socket_a_credential_decides_instead_of_the_user() {
         assert!(seen.iter().all(|seen| seen.actor == account), "{seen:?}");
     }
     let (_dir, state, _token, script) = served(Role::Admin);
-    let cookie = session(&state);
+    let cookie = session(&state, crate::Door::Socket);
     let account = state.auth.account_named("tester").unwrap().unwrap().id;
     let router = crate::testing::router(state, crate::Door::Socket);
     for request in [put(Proof::Nobody, &body_of("pass")), delete(Proof::Nobody)] {
@@ -407,7 +407,7 @@ async fn the_socket_with_no_word_of_the_kernel_proves_nobody() {
 #[tokio::test]
 async fn a_session_changes_with_its_forgery_token_and_reads_without_it() {
     let (_dir, state, _token, script) = served(Role::Admin);
-    let cookie = session(&state);
+    let cookie = session(&state, crate::Door::Api);
     let router = crate::testing::router(state, crate::Door::Api);
     for csrf in [None, Some("another-token")] {
         let proof = Proof::Session {
@@ -500,6 +500,31 @@ async fn each_handler_takes_the_word_of_the_kernel_on_the_socket_alone() {
     assert_eq!(script.seen().len(), 2);
 }
 
+/// With no guard, on the socket, a session cookie of the name of a TCP door is no credential, so
+/// each handler takes the kernel's word: it reads, writes and clears as `uid:998`. Break: the
+/// `presented` of `changer` reads the name of a TCP door.
+#[tokio::test]
+async fn a_cookie_of_a_tcp_door_leaves_the_kernels_word_in_each_handler() {
+    let (_dir, state, _token, script) = served(Role::Viewer);
+    let router = unguarded_at(state, crate::Door::Socket);
+    let cookie = format!("__Host-tadoru_session=feedfacecafe.{}", "0".repeat(64));
+    for request in [
+        get(Proof::Nobody),
+        put(Proof::Nobody, &body_of("pass")),
+        delete(Proof::Nobody),
+    ] {
+        let mut request = local(request);
+        request
+            .headers_mut()
+            .insert("cookie", cookie.parse().unwrap());
+        let (status, _, body) = call(&router, request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let seen = script.seen();
+    assert_eq!(seen.len(), 2);
+    assert!(seen.iter().all(|seen| seen.actor == "uid:998"), "{seen:?}");
+}
+
 /// With no guard, on the socket, a credential that arrived decides in each handler, and the
 /// kernel's word does not stand in for it: a bad token is 401, a viewer's token 403, and an admin
 /// session in a second `Cookie` header with no forgery token 403 on a change. Break: drop the check
@@ -529,7 +554,7 @@ async fn each_handler_lets_a_credential_on_the_socket_decide() {
     }
     assert!(script.seen().is_empty());
     let (_dir, state, _token, script) = served(Role::Admin);
-    let cookie = session(&state);
+    let cookie = session(&state, crate::Door::Socket);
     let router = unguarded_at(state, crate::Door::Socket);
     for request in [put(Proof::Nobody, &body_of("pass")), delete(Proof::Nobody)] {
         let (status, _, body) = call(&router, local(second_cookie(request, &cookie))).await;
@@ -557,7 +582,7 @@ async fn each_handler_checks_its_caller_on_its_own() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 
     let (_dir, state, token, script) = served(Role::Admin);
-    let cookie = session(&state);
+    let cookie = session(&state, crate::Door::Api);
     let router = unguarded(state);
     let proof = Proof::Session {
         cookie: &cookie,

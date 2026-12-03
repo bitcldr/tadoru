@@ -467,7 +467,7 @@ async fn changer(
     client: crate::guard::Client,
 ) -> Result<String, Problem> {
     if let Some(local) = local.0
-        && !auth::presented(headers)
+        && !auth::presented(crate::Door::Socket, headers)
     {
         return Ok(local.actor());
     }

@@ -1358,9 +1358,11 @@ impl utoipa::Modify for HowToAuthenticate {
         components.add_security_scheme(
             "session",
             SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
-                crate::auth::COOKIE,
-                "A session from `POST /api/session`. Every change also needs the \
-                 `x-csrf-token` header, because a browser sends a cookie whether or not \
+                crate::auth::TCP_COOKIE,
+                "A session from `POST /api/session`, as `__Host-tadoru_session` on a TCP door. \
+                 The socket names it `tadoru_session`. A request that carries the cookie of its \
+                 door more than once gets 400 `two-session-cookies`. Every change also needs \
+                 the `x-csrf-token` header, because a browser sends a cookie whether or not \
                  the page meant to.",
             ))),
         );

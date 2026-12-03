@@ -810,6 +810,7 @@ pub struct Liveness {
     tag = "health",
     security(),
     responses(
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "The request carries the session cookie of its door more than once (`two-session-cookies`)"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0`"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "On a TCP door, too many failed attempts with this credential, or too many attempts at once"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "On a TCP door, a credential whose read of the accounts did not end within 3 seconds (`accounts-busy`). The cookie is not cleared"),
@@ -827,7 +828,7 @@ pub(super) async fn health(
     // no credential and whom the kernel names, or to an admin that a credential proves.
     let mut sees = Sees::Coarse;
     if door == crate::Door::Socket {
-        sees = match auth::presented(&headers) {
+        sees = match auth::presented(door, &headers) {
             false if local.0.is_some() => Sees::Full,
             false => Sees::Coarse,
             true => auth::prove(&state, &headers, address, now_seconds, auth::Changes::No)
@@ -836,7 +837,7 @@ pub(super) async fn health(
         };
     }
     if door != crate::Door::Socket {
-        if !auth::presented(&headers) {
+        if !auth::presented(door, &headers) {
             return Json(Liveness { live: true }).into_response();
         }
         // The failures of a credential that health reads count under the client of the door too.
@@ -853,7 +854,7 @@ pub(super) async fn health(
             // front of it. A live session beside a wrong token, a 429 or an error of the store
             // proves nothing about the session. Found by review.
             if status == StatusCode::UNAUTHORIZED.as_u16()
-                && auth::judged_by_session(&headers)
+                && auth::judged_by_session(door, &headers)
                 && let Ok(cleared) =
                     axum::http::HeaderValue::from_str(&auth::session_cookie(door, "", 0))
             {

@@ -383,7 +383,15 @@ fn session_of_tester(state: &ApiState, ends: i64) -> String {
             .start_session(&row, tester.verifier.as_deref().unwrap())
             .unwrap()
     );
-    format!("{}={}", crate::auth::COOKIE, whole.expose())
+    whole.expose().to_string()
+}
+
+/// The `Cookie` value of `session` on the socket, where the proofs below read it with no client.
+fn on_the_socket(session: &str) -> String {
+    format!(
+        "{}={session}",
+        crate::auth::cookie_name(crate::Door::Socket)
+    )
 }
 
 /// The proof reads the clock after the read of the session. A session that ends at 1000 is read
@@ -396,7 +404,7 @@ fn session_of_tester(state: &ApiState, ends: i64) -> String {
 async fn a_session_that_ends_while_its_read_waits_is_refused() {
     use std::sync::atomic::AtomicI64;
     let (_dir, state, _manager, _token) = crate::testing::served();
-    let cookie = session_of_tester(&state, 1000);
+    let cookie = on_the_socket(&session_of_tester(&state, 1000));
     let asked = headers(&[("cookie", &cookie)]);
     let clock = Arc::new(AtomicI64::new(999));
     let proving = |state: &ApiState| {
@@ -447,7 +455,7 @@ async fn a_session_that_ends_while_its_read_waits_is_refused() {
 #[tokio::test]
 async fn a_refusal_of_the_credential_never_reads_the_account() {
     let (dir, state, _manager, _token) = crate::testing::served();
-    let cookie = session_of_tester(&state, 2000);
+    let cookie = on_the_socket(&session_of_tester(&state, 2000));
     state::auth::testing::break_table(&dir.path().join("state"), "accounts").unwrap();
     let proved = |asked: axum::http::HeaderMap, changes| {
         let state = state.clone();
@@ -559,7 +567,8 @@ async fn a_credential_past_its_limit_costs_no_read() {
 async fn health_answers_by_door_in_a_stall() {
     let (_dir, mut state, _manager, _token) = crate::testing::served();
     state.auth_reads = Arc::new(Reads::new(Reads::AT_ONCE, ms(200)));
-    let cookie = session_of_tester(&state, i64::MAX);
+    let session = session_of_tester(&state, i64::MAX);
+    let cookie_of = |door| format!("{}={session}", crate::auth::cookie_name(door));
     let tcp = crate::testing::router(state.clone(), crate::Door::Api);
     let socket = crate::testing::router(state.clone(), crate::Door::Socket);
     let held = holding(&state.auth);
@@ -590,11 +599,11 @@ async fn health_answers_by_door_in_a_stall() {
     assert_eq!((status, cleared), (200, false));
     assert_eq!(body, serde_json::json!({"live": true}));
 
-    let (status, cleared, body) = read(tcp, health(Some(&cookie))).await;
+    let (status, cleared, body) = read(tcp, health(Some(&cookie_of(crate::Door::Api)))).await;
     assert_eq!((status, cleared), (503, false), "{body}");
     assert_eq!(body["type"], "/problems/accounts-busy");
 
-    let (status, _, body) = read(socket, health(Some(&cookie))).await;
+    let (status, _, body) = read(socket, health(Some(&cookie_of(crate::Door::Socket)))).await;
     assert_eq!(status, 200, "{body}");
     assert!(body.get("upstreams").is_some(), "{body}");
     held.let_go();
@@ -717,7 +726,7 @@ fn a_held_store_holds_no_worker() {
 async fn a_session_that_ends_during_the_read_of_its_account_is_refused() {
     use std::sync::atomic::AtomicI64;
     let (_dir, state, _manager, _token) = crate::testing::served();
-    let cookie = session_of_tester(&state, 1000);
+    let cookie = on_the_socket(&session_of_tester(&state, 1000));
     let asked = headers(&[("cookie", &cookie)]);
     let clock = Arc::new(AtomicI64::new(999));
     for moves in [false, true] {

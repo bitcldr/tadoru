@@ -169,7 +169,7 @@ fn served(role: Role) -> (tempfile::TempDir, ApiState, String, Arc<Script>) {
     (dir, state, token, script)
 }
 
-/// A session cookie of the tester, whose forgery token is `the-forgery-token`.
+/// A session cookie of the tester for a TCP door, whose forgery token is `the-forgery-token`.
 fn session(state: &ApiState) -> String {
     let now = crate::routes::now_seconds();
     let (presented, whole) = tadoru_core::Presented::generate();
@@ -191,7 +191,7 @@ fn session(state: &ApiState) -> String {
             )
             .unwrap()
     );
-    format!("tadoru_session={}", whole.expose())
+    format!("{}={}", crate::auth::TCP_COOKIE, whole.expose())
 }
 
 /// How a request proves its caller.

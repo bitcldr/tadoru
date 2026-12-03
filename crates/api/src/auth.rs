@@ -32,8 +32,37 @@ pub(crate) use guessed::Named;
 pub use reads::Reads;
 pub(crate) use reads::{read, with_budget};
 
-/// The cookie a logged-in browser sends.
+/// The session cookie of the socket.
+///
+/// It carries no prefix: a browser on a bridge of plain HTTP refuses a `__Host-` cookie, which needs
+/// `Secure`, and the bridge would lose its login.
 pub const COOKIE: &str = "tadoru_session";
+
+/// The session cookie of a TCP door, `api_listen` and `console_listen`.
+///
+/// A browser stores a cookie whose name starts with `__Host-` only with `Secure` and `Path=/` and no
+/// `Domain`. So a page of another host name, or of plain HTTP, cannot set it, and a page of another
+/// port of the same host cannot set one with a longer path that the browser sends first.
+pub const TCP_COOKIE: &str = "__Host-tadoru_session";
+
+/// The name of the session cookie of `door`. Each door reads its own name alone.
+#[must_use]
+pub const fn cookie_name(door: crate::Door) -> &'static str {
+    match door {
+        crate::Door::Socket => COOKIE,
+        crate::Door::Api | crate::Door::Console => TCP_COOKIE,
+    }
+}
+
+/// The name of the session cookie of a request whose client is `client`: [`TCP_COOKIE`] where it
+/// has one, and [`COOKIE`] where it has none. [`crate::guard::Client`] holds a client on a
+/// TCP door alone, and answers 500 on a TCP door with none, so the client tells the door.
+fn cookie_name_of(client: Option<IpAddr>) -> &'static str {
+    match client {
+        Some(_) => TCP_COOKIE,
+        None => COOKIE,
+    }
+}
 
 /// The header a page echoes the session's forgery token in.
 pub const CSRF_HEADER: &str = "x-csrf-token";
@@ -287,7 +316,7 @@ pub async fn writer_or_socket(
     now: impl Fn() -> i64,
 ) -> Result<Caller, Problem> {
     match local.0 {
-        Some(local) if !presented(headers) => Ok(Caller {
+        Some(local) if !presented(crate::Door::Socket, headers) => Ok(Caller {
             id: local.actor(),
             name: local.actor(),
             role: Role::Operator,
@@ -306,7 +335,7 @@ pub async fn reader_or_socket(
     now: impl Fn() -> i64,
 ) -> Result<Caller, Problem> {
     match local.0 {
-        Some(local) if !presented(headers) => Ok(Caller {
+        Some(local) if !presented(crate::Door::Socket, headers) => Ok(Caller {
             id: local.actor(),
             name: local.actor(),
             role: Role::Operator,
@@ -324,11 +353,12 @@ pub async fn reader_or_socket(
 /// the credential path rather than passed over. Found by review.
 ///
 /// Every `Cookie` header counts, as [`cookie`] reads every one, and the name of the session
-/// cookie is matched whole, as there. A header that is not text counts too: it can hold the
-/// session, and the credential path then refuses it. Review found a session in a second `Cookie`
-/// header passed over for the kernel's word.
-pub(crate) fn presented(headers: &HeaderMap) -> bool {
-    headers.contains_key(axum::http::header::AUTHORIZATION) || carries_session(headers)
+/// cookie of `door` is matched whole, as there. A header that is not text counts too: it can hold
+/// the session, and the credential path then refuses it. Review found a session in a second
+/// `Cookie` header passed over for the kernel's word. The session cookie of another door is no
+/// credential here, as it is none for [`cookie`].
+pub(crate) fn presented(door: crate::Door, headers: &HeaderMap) -> bool {
+    headers.contains_key(axum::http::header::AUTHORIZATION) || carries_session(door, headers)
 }
 
 /// Whether this request carries a session cookie, live, dead or unreadable.
@@ -337,23 +367,23 @@ pub(crate) fn presented(headers: &HeaderMap) -> bool {
 /// and the credential path refuses it. Review found it passed over. It reads the header as bytes,
 /// as [`cookie`] does, so another cookie with a byte that is not ASCII neither hides the session
 /// nor stands for one. Found by review.
-pub fn carries_session(headers: &HeaderMap) -> bool {
-    session_values(headers).next().is_some()
+pub fn carries_session(door: crate::Door, headers: &HeaderMap) -> bool {
+    session_values(cookie_name(door), headers).next().is_some()
 }
 
-/// The value of each session cookie in the `Cookie` headers, as bytes, in order. A cookie with
-/// no `=` has an empty value.
-fn session_values(headers: &HeaderMap) -> impl Iterator<Item = &[u8]> {
+/// The value of each cookie named `name` in the `Cookie` headers, as bytes, in order. A cookie
+/// with no `=` has an empty value.
+fn session_values<'a>(name: &'a str, headers: &'a HeaderMap) -> impl Iterator<Item = &'a [u8]> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .flat_map(|value| value.as_bytes().split(|byte| *byte == b';'))
         .filter_map(|pair| {
-            let (name, value) = match pair.iter().position(|byte| *byte == b'=') {
+            let (named, value) = match pair.iter().position(|byte| *byte == b'=') {
                 Some(at) => (&pair[..at], &pair[at + 1..]),
                 None => (pair, &pair[pair.len()..]),
             };
-            (name.trim_ascii() == COOKIE.as_bytes()).then_some(value.trim_ascii())
+            (named.trim_ascii() == name.as_bytes()).then_some(value.trim_ascii())
         })
 }
 
@@ -361,8 +391,8 @@ fn session_values(headers: &HeaderMap) -> impl Iterator<Item = &[u8]> {
 /// and no bearer token that reads as one, which `caller` would judge first. An `Authorization`
 /// header that is not a bearer token is not in front of the cookie, because `caller` passes over
 /// it to the cookie as well.
-pub fn judged_by_session(headers: &HeaderMap) -> bool {
-    bearer(headers).is_none() && carries_session(headers)
+pub fn judged_by_session(door: crate::Door, headers: &HeaderMap) -> bool {
+    bearer(headers).is_none() && carries_session(door, headers)
 }
 
 /// Who is calling, for a request that reads. A failure counts under `client` as well, which a
@@ -486,9 +516,12 @@ pub(crate) async fn prove(
     now: impl Fn() -> i64,
     changes: Changes,
 ) -> Result<(Caller, Option<state::Session>), Problem> {
+    // The session cookies first, so two of them are refused beside a bearer token too, before any
+    // read of the store. The guard refuses them before this on every route.
+    let session = cookie(cookie_name_of(address), headers)?;
     let proof = if let Some(presented) = bearer(headers) {
         Proof::Token(token_of(state, &presented, address, &now).await?)
-    } else if let Some(presented) = cookie(headers) {
+    } else if let Some(presented) = session {
         Proof::Session(session_of(state, &presented, headers, address, &now, changes).await?)
     } else {
         return Err(no_credentials());
@@ -750,26 +783,63 @@ fn bearer(headers: &HeaderMap) -> Option<Presented> {
     Presented::parse(token.trim())
 }
 
-/// The session in the cookie, when there is one.
+/// The session in the cookie named `name`, when there is one, or 400 where the request carries more
+/// than one value of that name.
 ///
 /// Parsed by hand rather than with a cookie library: this reads one name out of
 /// one header, and the library would arrive with a middleware stack for it.
-fn cookie(headers: &HeaderMap) -> Option<Presented> {
-    let value = session_values(headers).next()?;
-    Presented::parse(std::str::from_utf8(value).ok()?)
+///
+/// A browser sends one cookie of a name for a host and path, and the one with the longer path first.
+/// So a second value says that another page set one, and the first value can be the cookie of that
+/// page. Neither is read: the request is refused before any read of the store, and counts no
+/// failure.
+fn cookie(name: &str, headers: &HeaderMap) -> Result<Option<Presented>, Problem> {
+    let mut values = session_values(name, headers);
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(two_sessions(name));
+    }
+    Ok(std::str::from_utf8(value).ok().and_then(Presented::parse))
 }
 
-/// The identifier of the session in the cookie, when there is one.
-pub fn session_id(headers: &HeaderMap) -> Option<String> {
-    cookie(headers).map(|presented| presented.id)
+/// Refuse with 400 a request of `door` that carries more than one value of the session cookie of
+/// its door, whatever else it carries. The guard asks it first on every route, open or not, so
+/// neither value acts, no store is read, and no failure is counted. A cookie of the name of another
+/// door counts for nothing here, as it does in the proof.
+pub(crate) fn one_session_cookie(door: crate::Door, headers: &HeaderMap) -> Result<(), Problem> {
+    cookie(cookie_name(door), headers).map(|_| ())
+}
+
+/// The answer to a request that carries more than one session cookie of its door.
+fn two_sessions(name: &str) -> Problem {
+    Problem::new(
+        StatusCode::BAD_REQUEST,
+        "two-session-cookies",
+        "This request carries two session cookies",
+        format!(
+            "the browser sent {name} more than once, so a page of another site or port set one. \
+             Clear the cookies of this site in the browser, and log in again"
+        ),
+    )
+}
+
+/// The identifier of the session in the cookie of `door`, when there is one alone.
+pub fn session_id(door: crate::Door, headers: &HeaderMap) -> Option<String> {
+    cookie(cookie_name(door), headers)
+        .ok()
+        .flatten()
+        .map(|presented| presented.id)
 }
 
 /// The `Set-Cookie` value of the session cookie on `door`: `value` for `max_age` seconds, or an
 /// empty value with a `max_age` of 0 to end it in the browser. Every form of the cookie comes from
 /// here, so no handler writes the flags itself.
 ///
-/// A TCP door adds `Secure`, so a browser sends the cookie over TLS alone. The socket keeps it
-/// without, for a bridge of plain HTTP on the same machine, where Safari sends no `Secure` cookie.
+/// A TCP door names it [`TCP_COOKIE`] with `Path=/` and `Secure`, which its prefix needs, so a
+/// browser sends it over TLS alone. The socket names it [`COOKIE`] with `Path=/api` and no
+/// `Secure`, for a bridge of plain HTTP on the same machine, where Safari sends no `Secure` cookie.
 /// A TLS proxy in front of the socket adds the flag itself (`manual/server/accounts.md`).
 ///
 /// `value` is a credential this server made, or empty. It holds the octets of a cookie value of
@@ -781,11 +851,26 @@ pub fn session_cookie(door: crate::Door, value: &str, max_age: i64) -> String {
             .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b',' | b';' | b'\\')),
         "a cookie value that would split its attributes"
     );
-    let secure = match door {
-        crate::Door::Socket => "",
-        crate::Door::Api | crate::Door::Console => " Secure;",
+    let place = match door {
+        crate::Door::Socket => "Path=/api;",
+        crate::Door::Api | crate::Door::Console => "Path=/; Secure;",
     };
-    format!("{COOKIE}={value}; Path=/api;{secure} HttpOnly; SameSite=Strict; Max-Age={max_age}")
+    let name = cookie_name(door);
+    format!("{name}={value}; {place} HttpOnly; SameSite=Strict; Max-Age={max_age}")
+}
+
+/// The `Set-Cookie` value that ends a session cookie of the socket's name in a browser of a TCP
+/// door, where a release before this one set it with `Path=/api` and `Secure`, or `None` on the
+/// socket, whose name it is. A login and a logout send it beside the cookie of the door, so the
+/// browser drops the old cookie, which counts for nothing there.
+#[must_use]
+pub fn old_cookie_ended(door: crate::Door) -> Option<String> {
+    match door {
+        crate::Door::Socket => None,
+        crate::Door::Api | crate::Door::Console => Some(format!(
+            "{COOKIE}=; Path=/api; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
+        )),
+    }
 }
 
 /// The one answer every failure to authenticate gives.
@@ -1697,19 +1782,29 @@ mod tests {
     }
 
     /// The session cookie is found among others, and a cookie header without it is
-    /// not mistaken for one.
+    /// not mistaken for one. A cookie of the name of another door is none either: the name of a
+    /// TCP door does not match the name of the socket inside it, nor the other way round.
     #[test]
     fn the_session_cookie_is_found_among_others() {
-        let read = cookie(&headers(&[(
-            "cookie",
-            "theme=dark; tadoru_session=sid.secret; other=1",
-        )]))
+        let read = cookie(
+            COOKIE,
+            &headers(&[("cookie", "theme=dark; tadoru_session=sid.secret; other=1")]),
+        )
+        .unwrap()
         .expect("a session");
         assert_eq!(read.id, "sid");
         assert_eq!(read.secret, Secret::new("secret"));
 
-        assert!(cookie(&headers(&[("cookie", "theme=dark")])).is_none());
-        assert!(cookie(&headers(&[("cookie", "tadoru_session=nodot")])).is_none());
+        let none = |name, value| cookie(name, &headers(&[("cookie", value)])).unwrap();
+        assert!(none(COOKIE, "theme=dark").is_none());
+        assert!(none(COOKIE, "tadoru_session=nodot").is_none());
+        assert!(none(TCP_COOKIE, "tadoru_session=sid.secret").is_none());
+        assert!(none(COOKIE, "__Host-tadoru_session=sid.secret").is_none());
+        let read = none(
+            TCP_COOKIE,
+            "tadoru_session=a.b; __Host-tadoru_session=sid.secret",
+        );
+        assert_eq!(read.expect("a session").id, "sid");
     }
 
     /// A role that cannot write is refused with 403, which says the caller is

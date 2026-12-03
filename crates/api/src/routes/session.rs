@@ -3,7 +3,7 @@
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::IntoResponse;
+use axum::response::{AppendHeaders, IntoResponse};
 use tadoru_core::UnixSeconds;
 
 use super::accounts::forgetting;
@@ -50,7 +50,7 @@ enum Checked {
     security(),
     request_body(content = Login, example = json!({"user": "alice", "password": "a long enough passphrase"})),
     responses(
-        (status = 200, body = Identity, description = "Logged in, with the cookie set. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
+        (status = 200, body = Identity, description = "Logged in, with the cookie set: `__Host-tadoru_session` with `Path=/` and `Secure` on a TCP door, where a second `Set-Cookie` ends an old `tadoru_session`, and `tadoru_session` with `Path=/api` on the socket. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "Those are not credentials this server knows"),
@@ -274,12 +274,18 @@ pub(super) async fn log_in(
         });
     }
 
-    let cookie = auth::session_cookie(door, whole.expose(), auth::SESSION_LIFETIME);
+    // On a TCP door the cookie of an older release, `tadoru_session`, goes too: it counts for
+    // nothing there, and the browser would keep sending it.
+    let cookies = std::iter::once(auth::session_cookie(
+        door,
+        whole.expose(),
+        auth::SESSION_LIFETIME,
+    ))
+    .chain(auth::old_cookie_ended(door))
+    .map(|cookie| (header::SET_COOKIE, cookie));
     (
-        [
-            (header::SET_COOKIE, cookie),
-            (header::VARY, String::from("Cookie")),
-        ],
+        AppendHeaders(cookies),
+        [(header::VARY, String::from("Cookie"))],
         Json(Identity {
             id: account.id,
             user: account.name,
@@ -342,11 +348,11 @@ fn check_password(
     tag = "session",
     security(("session" = [])),
     params(
-        ("cookie" = String, Header, description = "The session cookie, as `tadoru_session=<id>.<secret>`. This route is for a cookie only"),
+        ("cookie" = String, Header, description = "The session cookie, as `__Host-tadoru_session=<id>.<secret>` on a TCP door and `tadoru_session=<id>.<secret>` on the socket. Each door reads its own name alone. This route is for a cookie only"),
     ),
     responses(
         (status = 200, body = Identity, description = "The session of the cookie, with its forgery token and its end. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
-        (status = 400, body = Problem, content_type = "application/problem+json", description = "A bearer token was sent, and this route reads a cookie's session"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A bearer token was sent, and this route reads a cookie's session. Or: the request carries the session cookie of its door more than once (`two-session-cookies`)"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No session: no cookie, a cookie this server does not know, or a session that ended"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the store failed"),
@@ -385,12 +391,12 @@ pub(super) async fn read_session(
     tag = "session",
     security(("session" = [])),
     params(
-        ("cookie" = String, Header, description = "The session cookie, as `tadoru_session=<id>.<secret>`. This route is for a cookie only"),
+        ("cookie" = String, Header, description = "The session cookie, as `__Host-tadoru_session=<id>.<secret>` on a TCP door and `tadoru_session=<id>.<secret>` on the socket. Each door reads its own name alone. This route is for a cookie only"),
         ("x-csrf-token" = String, Header, description = "The forgery token the login answered with. Required here, because another site must not be able to log somebody out"),
     ),
     responses(
         (status = 204, description = "The session is over"),
-        (status = 400, body = Problem, content_type = "application/problem+json", description = "A bearer token was sent, and this route ends a cookie's session"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A bearer token was sent, and this route ends a cookie's session. Or: the request carries the session cookie of its door more than once (`two-session-cookies`)"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No session to end"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "The session's forgery token is missing or wrong"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Ending the session failed"),
@@ -415,17 +421,17 @@ pub(super) async fn log_out(
         return auth::not_a_session().into_response();
     }
 
-    if let Some(id) = auth::session_id(&headers)
+    if let Some(id) = auth::session_id(door, &headers)
         && let Err(error) = forgetting(&state, &id).await
     {
         return Problem::storage("Ending the session failed", error).into_response();
     }
-    // The cookie goes as well, or the browser keeps sending one that is dead.
-    (
-        StatusCode::NO_CONTENT,
-        [(header::SET_COOKIE, auth::session_cookie(door, "", 0))],
-    )
-        .into_response()
+    // The cookie goes as well, or the browser keeps sending one that is dead, and so does the
+    // cookie of an older release on a TCP door.
+    let cookies = std::iter::once(auth::session_cookie(door, "", 0))
+        .chain(auth::old_cookie_ended(door))
+        .map(|cookie| (header::SET_COOKIE, cookie));
+    (StatusCode::NO_CONTENT, AppendHeaders(cookies)).into_response()
 }
 
 #[cfg(test)]

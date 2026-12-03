@@ -62,7 +62,9 @@ async fn before_the_body(router: &axum::Router, request: Request<Body>) -> Statu
     answered.unwrap().status()
 }
 
-/// A session cookie of the tester, whose forgery token is `the-forgery-token`.
+/// A session of the tester, whose forgery token is `the-forgery-token`, as a `Cookie` header that
+/// carries it under the name of the socket and under the name of a TCP door. Each door reads its own
+/// name alone, so the one header serves the socket and a TCP door.
 pub(super) fn session(state: &crate::ApiState) -> String {
     let now = crate::routes::now_seconds();
     let (presented, whole) = tadoru_core::Presented::generate();
@@ -83,7 +85,12 @@ pub(super) fn session(state: &crate::ApiState) -> String {
         )
         .unwrap();
     assert!(started);
-    format!("tadoru_session={}", whole.expose())
+    let value = whole.expose();
+    format!(
+        "{}={value}; {}={value}",
+        crate::auth::COOKIE,
+        crate::auth::TCP_COOKIE
+    )
 }
 
 /// Every caller that the route refuses is refused before any byte of its body arrives: no

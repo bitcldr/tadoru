@@ -114,7 +114,7 @@ This takes no parameters and no body.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`Health`](#schema-health) or [`Liveness`](#schema-liveness) as `application/json` | The server is answering: the whole report, or `Liveness` alone on a TCP door with no credential |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The request carries the session cookie of its door more than once (`two-session-cookies`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0` |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, too many failed attempts with this credential, or too many attempts at once |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a credential whose read of the accounts did not end within 3 seconds (`accounts-busy`). The cookie is not cleared |
@@ -363,13 +363,13 @@ token.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| header | `cookie` | string | yes | The session cookie, as `tadoru_session=<id>.<secret>`. This route is for a cookie only |
+| header | `cookie` | string | yes | The session cookie, as `__Host-tadoru_session=<id>.<secret>` on a TCP door and `tadoru_session=<id>.<secret>` on the socket. Each door reads its own name alone. This route is for a cookie only |
 | header | `x-csrf-token` | string | yes | The forgery token the login answered with. Required here, because another site must not be able to log somebody out |
 
 | Answer | Body | Means |
 | --- | --- | --- |
 | 204 | none | The session is over |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A bearer token was sent, and this route ends a cookie's session. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A bearer token was sent, and this route ends a cookie's session. Or: the request carries the session cookie of its door more than once (`two-session-cookies`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No session to end. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | The session's forgery token is missing or wrong: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
@@ -392,12 +392,12 @@ token is refused, because it has no session, and the socket proves nobody here.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| header | `cookie` | string | yes | The session cookie, as `tadoru_session=<id>.<secret>`. This route is for a cookie only |
+| header | `cookie` | string | yes | The session cookie, as `__Host-tadoru_session=<id>.<secret>` on a TCP door and `tadoru_session=<id>.<secret>` on the socket. Each door reads its own name alone. This route is for a cookie only |
 
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`Identity`](#schema-identity) as `application/json` | The session of the cookie, with its forgery token and its end. The answer carries `Cache-Control: no-store` and `Vary: Cookie` |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A bearer token was sent, and this route reads a cookie's session. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A bearer token was sent, and this route reads a cookie's session. Or: the request carries the session cookie of its door more than once (`two-session-cookies`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No session: no cookie, a cookie this server does not know, or a session that ended. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the store failed |
@@ -431,7 +431,7 @@ Open: no credentials, because this is where credentials are presented.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`Identity`](#schema-identity) as `application/json` | Logged in, with the cookie set. The answer carries `Cache-Control: no-store` and `Vary: Cookie` |
+| 200 | [`Identity`](#schema-identity) as `application/json` | Logged in, with the cookie set: `__Host-tadoru_session` with `Path=/` and `Secure` on a TCP door, where a second `Set-Cookie` ends an old `tadoru_session`, and `tadoru_session` with `Path=/api` on the socket. The answer carries `Cache-Control: no-store` and `Vary: Cookie` |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | Those are not credentials this server knows |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
