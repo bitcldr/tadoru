@@ -24,6 +24,8 @@ mod seal;
 mod start;
 
 #[cfg(test)]
+mod gap_tests;
+#[cfg(test)]
 mod image_tests;
 #[cfg(test)]
 mod newest_tests;

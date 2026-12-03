@@ -422,6 +422,36 @@ impl Scan {
         }
     }
 
+    /// The scan of a file whose footer `footer` reads. A seal syncs every frame before a byte of
+    /// its trailer, so the bytes after the last valid frame that is no trailer part are the trailer,
+    /// or damage that came after the seal, and never a torn tail. The trailer starts where the
+    /// footer says, where that place is past those frames, and the bytes before it are damaged and
+    /// stay. Where the footer names a place before them, the trailer starts at the end of the
+    /// frames if a trailer part starts there, and else the bytes up to the footer are damaged.
+    pub(crate) fn sealed_by(&mut self, footer: Footer, file: &[u8]) {
+        let footer_at = file.len().saturating_sub(FOOTER_BYTES) as u64;
+        let frames_end = self.keep_end;
+        let rest = usize::try_from(frames_end)
+            .ok()
+            .and_then(|at| file.get(at..))
+            .unwrap_or_default();
+        let start = if (frames_end..footer_at).contains(&footer.offset) {
+            footer.offset
+        } else if frames_end >= footer_at || names_a_part(rest) {
+            frames_end
+        } else {
+            footer_at
+        };
+        self.damaged.retain(|(from, _)| *from < frames_end);
+        if start > frames_end {
+            self.damaged.push((frames_end, start));
+        }
+        self.trailer_start = Some(start);
+        if let End::Torn(_) = self.end {
+            self.end = End::File;
+        }
+    }
+
     /// The end of the bytes that a reseal keeps: up to the trailer that a cut stopped, else up to
     /// the end of the last valid frame that is no trailer part.
     pub(crate) fn kept_end(&self) -> u64 {

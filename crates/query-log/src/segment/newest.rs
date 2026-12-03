@@ -8,13 +8,13 @@
 //! form 2. So a cut of the power never leaves a torn trailer in a segment that is not the newest,
 //! and never loses a gap whose tail is gone.
 
-use super::SegmentError;
-use super::open::OpenSegment;
-use super::read::{self, First, Scan};
+use super::open::{AppendError, OpenSegment};
+use super::read::{self, First, Reading, Scan};
 use super::start::{
     Found, Kept, Known, Read, Report, Shape, Start, floor_of, known, open_new, read_one, reseal,
-    reseal_shape, settle, warn_kept,
+    settle, warn_kept,
 };
+use super::{Rule, SegmentError};
 use crate::durable::Tree;
 use crate::frame::{Body, Gap, GapCause, Position};
 
@@ -45,19 +45,15 @@ pub(super) fn newest_segment(
             file.cut(newest.reading.size())?;
             file.sync_data()?;
             let mut known = known(newest.place, newest.first, Shape::Sealed, &entries);
-            known.lost_gap = read::lost_gap(&read::gaps(&newest.reading, &entries)?);
+            known.gaps = read::gaps(&newest.reading, &entries)?;
             report.start_id = report
                 .start_id
                 .max(read::start_id(&newest.reading, &entries)?);
             return none(settled(tree, start, known, next_number, segments, report)?);
         }
-        Read::Broken(scan, bytes) => {
-            let shape = reseal_shape(tree, start, &newest, &bytes, &scan, report)?;
-            let mut known = known(newest.place, newest.first, shape, &scan.entries);
-            known.lost_gap = read::lost_gap(&scan.gaps);
-            report.start_id = report.start_id.max(scan.start_id);
-            return none(settled(tree, start, known, next_number, segments, report)?);
-        }
+        // A damaged trailer, which a seal wrote after it synced each frame, so no tail is torn; or
+        // a segment that takes no write. Each is sealed again by form 2 where it can be, as a
+        // segment that is not the newest, and takes no append.
         other => {
             let Some(known) = settle(tree, start, &newest, other, report)? else {
                 return none(open_new(tree, start, next_number)?);
@@ -75,19 +71,25 @@ pub(super) fn newest_segment(
     let own = scan.rows.span.map(|(_, most)| most);
     let at = last_at(segments, own).or(Some(head.opened_at));
     let covered_past = past(start.covered, head.segment, scan.next_frame);
+    let own_lost = read::lost_gap(&scan.gaps);
     let lost = lost(
         start.covered,
         segments,
         Some((head.segment, scan.next_frame)),
-    ) && !gap_written(start.covered, head.segment, read::lost_gap(&scan.gaps));
+    ) && !lost_written(
+        start.covered,
+        carriers(segments).chain([(head.segment, own_lost)]),
+    );
     let Some(floor) = floor_of(start.covered, head.segment, scan.next_frame) else {
         warn_kept(&path, Kept::Covered);
-        let known = known(
+        let mut known = known(
             newest.place,
             newest.first,
             Shape::Kept(Kept::Covered),
             &scan.entries,
         );
+        known.gaps = scan.gaps;
+        known.damaged = scan.damaged;
         return none(settled(tree, start, known, next_number, segments, report)?);
     };
     let torn = scan.torn_rows();
@@ -106,7 +108,8 @@ pub(super) fn newest_segment(
     if lost {
         gaps.push(gap_of(GapCause::Lost, at, start.now));
     }
-    let held: Vec<Gap> = scan.gaps.iter().map(|(_, gap)| *gap).collect();
+    let own_gaps = scan.gaps.clone();
+    let damaged = scan.damaged.clone();
     let file = tree.reopen(&path)?;
     let written = torn.unwrap_or(scan.valid_end);
     let mut open = OpenSegment::resume(
@@ -135,10 +138,13 @@ pub(super) fn newest_segment(
         // cut.
         open.sync()?;
         for (n, gap) in gaps.iter().enumerate() {
-            if !write_gap(&mut open, gap, n == 0 && torn.is_some(), report)? {
+            if let Written::Refused(_) =
+                write_gap(&mut open, gap, n == 0 && torn.is_some(), report)?
+            {
                 return Err(SegmentError::Broken(format!("{path}: a gap that it takes")));
             }
         }
+        let held = own_gaps.into_iter().map(|(_, gap)| gap).collect();
         return Ok((open, held));
     }
     // The seal of a start: the next segment opens first and takes each gap, then this one is
@@ -146,7 +152,7 @@ pub(super) fn newest_segment(
     // gap whose tail is gone.
     let mut next = open_new(tree, start, next_number)?;
     for gap in &gaps {
-        write_gap(&mut next, gap, false, report)?;
+        write_fresh(&mut next, gap, report)?;
     }
     let entries = std::mem::take(&mut open.entries);
     let names = std::mem::take(&mut open.names);
@@ -158,7 +164,10 @@ pub(super) fn newest_segment(
         }
         false => Shape::Unsealed,
     };
-    segments.push(known(newest.place, newest.first, shape, &entries));
+    let mut known = known(newest.place, newest.first, shape, &entries);
+    known.gaps = own_gaps;
+    known.damaged = damaged;
+    segments.push(known);
     Ok((next, Vec::new()))
 }
 
@@ -184,9 +193,10 @@ pub(super) fn settled(
     let at = last_at(segments, known.max_at).or(known.opened_at);
     let newest = known.number.zip(Some(known.next_frame.unwrap_or(0)));
     let owed = lost(start.covered, segments, newest)
-        && !known
-            .number
-            .is_some_and(|number| gap_written(start.covered, number, known.lost_gap));
+        && !lost_written(
+            start.covered,
+            carriers(segments).chain(carriers(std::slice::from_ref(&known))),
+        );
     segments.push(known);
     let gap = owed.then(|| gap_of(GapCause::Lost, at, start.now));
     open_with(tree, start, next_number, gap, report)
@@ -202,8 +212,11 @@ pub(super) fn past(covered: Option<Position>, number: u64, next_frame: u32) -> b
 
 /// Whether the seal of `covered` counted frames that the log no longer holds: frames past the end
 /// of the segment that it names, or a segment past the newest one. `newest` is the number of the
-/// newest segment and its next frame, and `segments` are the others. A segment that `covered`
-/// names and no file holds, before the newest one, went by retention, once a seal covered it.
+/// newest segment and its next frame, and `segments` are the others.
+///
+/// Retention removes the oldest segments first. So a segment that `covered` names and no file
+/// holds went by retention, once a seal covered it, only where no segment before it stands. Where
+/// one does, as after a restore of a part whose seal is newer than the files, its frames are lost.
 pub(super) fn lost(
     covered: Option<Position>,
     segments: &[Known],
@@ -216,22 +229,44 @@ pub(super) fn lost(
         None => true,
         Some((number, next)) if covered.segment == number => covered.frame >= next,
         Some((number, _)) if covered.segment > number => true,
-        Some(_) => segments
+        Some(_) => match segments
             .iter()
             .find(|known| known.number == Some(covered.segment))
-            .is_some_and(|known| known.next_frame.is_none_or(|next| covered.frame >= next)),
+        {
+            Some(known) => known.next_frame.is_none_or(|next| covered.frame >= next),
+            None => segments
+                .iter()
+                .any(|known| known.number.is_some_and(|number| number < covered.segment)),
+        },
     }
 }
 
-/// Whether the newest segment `number` holds a gap of the frames that `covered` counted already,
-/// as an earlier start wrote it: its largest such gap is `lost_gap`, and is past `covered`.
-pub(super) fn gap_written(covered: Option<Position>, number: u64, lost_gap: Option<u32>) -> bool {
-    match (covered, lost_gap) {
-        (Some(covered), Some(gap)) => {
+/// The number of each segment of `segments` that has one, with the largest number of a gap of the
+/// cause `Lost` that it holds.
+pub(super) fn carriers(segments: &[Known]) -> impl Iterator<Item = (u64, Option<u32>)> + '_ {
+    segments.iter().filter_map(|known| {
+        known
+            .number
+            .map(|number| (number, read::lost_gap(&known.gaps)))
+    })
+}
+
+/// Whether a segment of `carriers` holds a gap of the frames that `covered` counted already, as an
+/// earlier start wrote it: a gap of the cause `Lost` at a place past `covered`, which only a start
+/// after that seal wrote. Each carrier is the number of a segment and the largest number of such
+/// a gap in it, so the gap counts though its segment is no longer the newest.
+pub(super) fn lost_written(
+    covered: Option<Position>,
+    carriers: impl IntoIterator<Item = (u64, Option<u32>)>,
+) -> bool {
+    let Some(covered) = covered else {
+        return false;
+    };
+    carriers.into_iter().any(|(number, gap)| {
+        gap.is_some_and(|gap| {
             number > covered.segment || (number == covered.segment && gap > covered.frame)
-        }
-        _ => false,
-    }
+        })
+    })
 }
 
 /// The largest `at` of a row of `segments` and of `own`, the last row of the newest segment.
@@ -265,20 +300,26 @@ pub(super) fn open_with(
 ) -> Result<OpenSegment, SegmentError> {
     let mut open = open_new(tree, start, number)?;
     if let Some(gap) = gap {
-        write_gap(&mut open, &gap, false, report)?;
+        write_fresh(&mut open, &gap, report)?;
     }
     Ok(open)
 }
 
+/// Whether a gap went into the open segment.
+pub(super) enum Written {
+    Yes,
+    /// A rule of the seal refuses it, and nothing is written.
+    Refused(Rule),
+}
+
 /// Write `gap` into `open`, and sync it. `over_tail` writes it where the torn tail was, and cuts
-/// the file after it in the same sync. `false` where a rule of the seal refuses it, and nothing is
-/// written.
+/// the file after it in the same sync.
 pub(super) fn write_gap(
     open: &mut OpenSegment,
     gap: &Gap,
     over_tail: bool,
     report: &mut Report,
-) -> Result<bool, SegmentError> {
+) -> Result<Written, SegmentError> {
     let body = Body::Gap(*gap);
     let written = match over_tail {
         true => open.append_over_tail(&body).map(drop),
@@ -290,13 +331,61 @@ pub(super) fn write_gap(
     match written {
         Ok(()) => {
             report.gaps.push(*gap);
-            Ok(true)
+            Ok(Written::Yes)
         }
-        Err(super::AppendError::SealFirst(_)) => Ok(false),
-        Err(super::AppendError::Segment(error)) => Err(error),
+        Err(AppendError::SealFirst(rule)) => Ok(Written::Refused(rule)),
+        Err(AppendError::Segment(error)) => Err(error),
         Err(other) => Err(SegmentError::Broken(format!(
             "{}: {other}",
             open.place().path()
         ))),
     }
+}
+
+/// Write `gap` into `open`, a new segment that holds a few gaps after its head at most, which no
+/// rule of the seal refuses.
+fn write_fresh(open: &mut OpenSegment, gap: &Gap, report: &mut Report) -> Result<(), SegmentError> {
+    match write_gap(open, gap, false, report)? {
+        Written::Yes => Ok(()),
+        Written::Refused(rule) => Err(SegmentError::Broken(format!(
+            "{}: a new segment refuses a gap by {rule:?}",
+            open.place().path()
+        ))),
+    }
+}
+
+/// Write `gap` into `open`, and sync it, before the reseal that drops the torn tail of another
+/// segment. Where a rule of the seal refuses it, `open` is sealed, and the next segment, numbered
+/// from `next_number`, opens in its place and takes the gap. So the gap of a tail is always on the
+/// disk before the tail goes. The summary of the segment sealed goes into `segments`.
+pub(super) fn put_gap(
+    tree: &Tree,
+    start: &Start,
+    open: &mut OpenSegment,
+    gap: &Gap,
+    next_number: u64,
+    segments: &mut Vec<Known>,
+    report: &mut Report,
+) -> Result<(), SegmentError> {
+    let Written::Refused(rule) = write_gap(open, gap, false, report)? else {
+        return Ok(());
+    };
+    let number = next_number.max(open.number().saturating_add(1));
+    let next = open_new(tree, start, number)?;
+    let full = std::mem::replace(open, next);
+    let sealed = full.seal(rule)?;
+    let path = sealed.place.path();
+    tracing::info!(target: TARGET, segment = %path, rule = ?rule, "the open segment takes no gap of a torn tail, and is sealed");
+    let reading = Reading::open(tree, &path)?
+        .ok_or_else(|| SegmentError::Broken(format!("{path}: gone after its seal")))?;
+    let mut known = known(
+        sealed.place,
+        read::first(&reading)?,
+        Shape::Sealed,
+        &sealed.entries,
+    );
+    known.gaps = read::gaps(&reading, &sealed.entries)?;
+    report.last_id = report.last_id.max(known.last_id);
+    segments.push(known);
+    write_fresh(open, gap, report)
 }

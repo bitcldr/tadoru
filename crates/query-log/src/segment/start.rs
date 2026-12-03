@@ -12,7 +12,7 @@
 //! follows, or where the budget of its scan ran out. It never writes a file that holds a frame of a
 //! later version, and never writes a frame at a number that a seal covers.
 
-use super::newest::{gap_of, last_at, lost, newest_segment, open_with, own_last, write_gap};
+use super::newest::{gap_of, last_at, lost, newest_segment, open_with, own_last, put_gap};
 use super::open::{Names, OpenSegment};
 use super::read::{self, End, First, Footing, Reading, Scan, Trailing};
 use super::seal::trailer;
@@ -87,8 +87,9 @@ pub struct Known {
     pub damaged: Vec<(u64, u64)>,
     /// The number after the largest number of a frame of its index, where it has one.
     pub next_frame: Option<u32>,
-    /// The largest number of a gap of the frames that a seal counted and the log no longer holds.
-    pub(crate) lost_gap: Option<u32>,
+    /// Each valid gap frame that it holds, with its number: so a start writes no gap twice, though
+    /// the segment that holds it is no longer the newest.
+    pub(crate) gaps: Vec<(u32, Gap)>,
 }
 
 /// What the start did to the files of the log.
@@ -208,7 +209,7 @@ pub(super) fn known(place: Place, first: First, shape: Shape, entries: &[IndexEn
             .iter()
             .map(|entry| entry.number.saturating_add(1))
             .max(),
-        lost_gap: None,
+        gaps: Vec::new(),
     };
     for entry in entries.iter().filter(|entry| entry.kind == Kind::Rows) {
         known.first_id = least(known.first_id, entry.first_id);
@@ -245,7 +246,7 @@ pub(super) enum Read {
     /// No footer that reads: the open segment, or a seal that a cut stopped.
     Scanned(Scan, Vec<u8>),
     /// A footer that reads, with a trailer that does not: a sealed segment whose trailer is
-    /// damaged.
+    /// damaged. Its scan has no torn tail, as a seal synced each of its frames first.
     Broken(Scan, Vec<u8>),
 }
 
@@ -273,7 +274,11 @@ pub(super) fn read_one(found: &Found) -> Result<Read, SegmentError> {
     };
     Ok(match (kept, footing) {
         (Some(kept), _) => Read::Kept(kept, Some(scan)),
-        (None, Footing::Valid(_)) => Read::Broken(scan, bytes),
+        (None, Footing::Valid(footer)) => {
+            let mut scan = scan;
+            scan.sealed_by(footer, &bytes);
+            Read::Broken(scan, bytes)
+        }
         (None, _) => Read::Scanned(scan, bytes),
     })
 }
@@ -400,6 +405,9 @@ pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
     let mut segments = Vec::new();
     let mut headless = 0u64;
     let mut newest_found = None;
+    // Each segment that is not the newest and has a torn tail of rows, with the place of its
+    // summary in `segments`. The summary counts in the gaps that the newest owes, and the segment
+    // is sealed again only after the gap of its tail is on the disk.
     let mut torn = Vec::new();
     for one in found {
         if newest.is_some_and(|(_, place)| place == one.place) {
@@ -412,12 +420,11 @@ pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
             headless += 1;
         }
         let read = read_one(&one)?;
-        // A torn tail of rows in a segment that is not the newest: its gap goes into the open
-        // segment before the reseal drops the tail.
-        if let Read::Scanned(scan, _) | Read::Broken(scan, _) = &read
-            && scan.torn_rows().is_some()
-        {
-            torn.push(one);
+        if let Some(scan) = torn_scan(&read) {
+            let mut summary = known(one.place, one.first, Shape::Unsealed, &scan.entries);
+            summary.gaps.clone_from(&scan.gaps);
+            torn.push((segments.len(), one));
+            segments.push(summary);
             continue;
         }
         if let Some(known) = settle(tree, start, &one, read, &mut report)? {
@@ -427,7 +434,7 @@ pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
     let largest = newest.map_or(0, |(number, _)| number);
     let covered = start.covered.map_or(0, |covered| covered.segment);
     let next_number = largest.max(covered) + 1 + headless;
-    let (mut open, mut held) = match newest_found {
+    let (mut open, own) = match newest_found {
         None => {
             let gap = lost(start.covered, &segments, None)
                 .then(|| gap_of(GapCause::Lost, last_at(&segments, None), start.now));
@@ -440,23 +447,52 @@ pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
             newest_segment(tree, start, newest, next_number, &mut segments, &mut report)?
         }
     };
-    held.extend(report.gaps.iter().copied());
-    for one in torn {
+    // Each gap that the log holds, with the number and the place of its segment, so that no gap of
+    // a torn tail goes twice, though its segment is no longer the newest.
+    let mut held = Vec::new();
+    for known in &segments {
+        if let Some(number) = known.number {
+            held.extend(
+                known
+                    .gaps
+                    .iter()
+                    .map(|(_, gap)| (number, known.place, *gap)),
+            );
+        }
+    }
+    let here = (open.number(), open.place());
+    held.extend(
+        own.iter()
+            .chain(&report.gaps)
+            .map(|gap| (here.0, here.1, *gap)),
+    );
+    for (at, one) in torn {
         let read = read_one(&one)?;
-        if let Read::Scanned(scan, _) | Read::Broken(scan, _) = &read
-            && scan.torn_rows().is_some()
-        {
+        if let Some(scan) = torn_scan(&read) {
             let gap = gap_of(GapCause::Torn, own_last(scan, one.first), start.now);
-            let written = |held: &Gap| held.cause == GapCause::Torn && held.from_at == gap.from_at;
+            let segment = number(&one).unwrap_or(0);
+            // Only a start after the tear wrote a gap of it, into a later segment.
+            let written = |(number, place, held): &(u64, Place, Gap)| {
+                *number >= segment
+                    && *place != one.place
+                    && held.cause == GapCause::Torn
+                    && held.from_at == gap.from_at
+            };
             if !held.iter().any(written) {
-                if !write_gap(&mut open, &gap, false, &mut report)? {
-                    tracing::warn!(target: TARGET, segment = %one.place.path(), "the open segment takes no gap of a torn tail");
-                }
-                held.push(gap);
+                put_gap(
+                    tree,
+                    start,
+                    &mut open,
+                    &gap,
+                    next_number,
+                    &mut segments,
+                    &mut report,
+                )?;
+                held.push((open.number(), open.place(), gap));
             }
         }
         if let Some(known) = settle(tree, start, &one, read, &mut report)? {
-            segments.push(known);
+            segments[at] = known;
         }
     }
     report.last_id = report.last_id.max(open.last_id());
@@ -466,6 +502,14 @@ pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
         open,
         report,
     })
+}
+
+/// The scan of `read` where it ends at a torn tail of rows.
+fn torn_scan(read: &Read) -> Option<&Scan> {
+    match read {
+        Read::Scanned(scan, _) | Read::Broken(scan, _) if scan.torn_rows().is_some() => Some(scan),
+        _ => None,
+    }
 }
 
 /// Delete each `.new` of a segment by form 5, or leave each one where a backup holds the lock.
@@ -499,7 +543,7 @@ pub(super) fn settle(
     report: &mut Report,
 ) -> Result<Option<Known>, SegmentError> {
     let path = found.place.path();
-    let (shape, entries, damaged, lost_gap) = match read {
+    let (shape, entries, damaged, gaps) = match read {
         Read::Empty => {
             if let Some(out) = tree.backups_out()? {
                 tree.remove(&out, &path)?;
@@ -507,24 +551,28 @@ pub(super) fn settle(
                 report.empty_deleted.push(path);
                 return Ok(None);
             }
-            (Shape::Kept(Kept::NoHead), Vec::new(), Vec::new(), None)
+            (
+                Shape::Kept(Kept::NoHead),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
         }
         Read::Sealed(entries) => {
-            let lost_gap = read::lost_gap(&read::gaps(&found.reading, &entries)?);
+            let gaps = read::gaps(&found.reading, &entries)?;
             report.start_id = report
                 .start_id
                 .max(read::start_id(&found.reading, &entries)?);
-            (Shape::Sealed, entries, Vec::new(), lost_gap)
+            (Shape::Sealed, entries, Vec::new(), gaps)
         }
         Read::Kept(kept, scan) => {
             warn_kept(&path, kept);
             match scan {
                 Some(scan) => {
-                    let lost_gap = read::lost_gap(&scan.gaps);
                     report.start_id = report.start_id.max(scan.start_id);
-                    (Shape::Kept(kept), scan.entries, scan.damaged, lost_gap)
+                    (Shape::Kept(kept), scan.entries, scan.damaged, scan.gaps)
                 }
-                None => (Shape::Kept(kept), Vec::new(), Vec::new(), None),
+                None => (Shape::Kept(kept), Vec::new(), Vec::new(), Vec::new()),
             }
         }
         Read::Scanned(scan, bytes) | Read::Broken(scan, bytes) => {
@@ -533,9 +581,8 @@ pub(super) fn settle(
                 report.cut.push((path.clone(), at, dropped));
             }
             let shape = reseal_shape(tree, start, found, &bytes, &scan, report)?;
-            let lost_gap = read::lost_gap(&scan.gaps);
             report.start_id = report.start_id.max(scan.start_id);
-            (shape, scan.entries, scan.damaged, lost_gap)
+            (shape, scan.entries, scan.damaged, scan.gaps)
         }
     };
     report
@@ -543,7 +590,7 @@ pub(super) fn settle(
         .extend(damaged.iter().map(|(from, to)| (path.clone(), *from, *to)));
     let mut known = known(found.place, found.first, shape, &entries);
     known.damaged = damaged;
-    known.lost_gap = lost_gap;
+    known.gaps = gaps;
     report.last_id = report.last_id.max(known.last_id);
     Ok(Some(known))
 }

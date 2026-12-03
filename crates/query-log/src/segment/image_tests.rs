@@ -290,11 +290,38 @@ fn each_image_of_the_repair_of_a_torn_tail_keeps_the_tail_or_the_gap_and_each_sy
             .iter()
             .filter(|entry| entry.kind == Kind::Gap)
             .count();
-        assert!(gaps >= 1, "no gap in {}", image.describe());
+        assert_eq!(gaps, 1, "{}", image.describe());
         drop(log);
         count += 1;
     });
     assert!(count > 10, "{count} images");
+}
+
+/// A start of the log in a test of its crash images: its clock, and whether a backup holds the
+/// lock of the rewrites.
+#[derive(Clone, Copy)]
+struct Run {
+    now: i64,
+    held: bool,
+}
+
+/// A start at `now`, with the lock free.
+const fn at(now: i64) -> Run {
+    Run { now, held: false }
+}
+
+/// A start at `now`, while a backup holds the lock.
+const fn held_at(now: i64) -> Run {
+    Run { now, held: true }
+}
+
+/// The tree of `root` for `run`.
+fn tree_for(root: &std::path::Path, run: Run) -> Tree {
+    let lock = match run.held {
+        true => super::tests::held(),
+        false => free(),
+    };
+    Tree::make(root, "telemetry", lock).unwrap()
 }
 
 /// The crash images of the start itself, from the files that `setup` writes: a second start on
@@ -304,25 +331,76 @@ fn images_of_a_start(
     covered: Option<crate::frame::Position>,
     check: &mut dyn FnMut(&Image, &Tree, &Log),
 ) -> usize {
+    images_of_starts(
+        setup,
+        covered,
+        at(DAY + HOUR),
+        &[at(DAY + 2 * HOUR)],
+        &mut |image, tree, log, _| check(image, tree, log),
+    )
+}
+
+/// The crash images of the start `first` on the files that `setup` writes, each followed by the
+/// starts `then` in their order, with the same seal. `check` runs after each of them, with its
+/// place in `then`. The count of images.
+fn images_of_starts(
+    setup: impl FnOnce(&std::path::Path, &Tree),
+    covered: Option<crate::frame::Position>,
+    first: Run,
+    then: &[Run],
+    check: &mut dyn FnMut(&Image, &Tree, &Log, usize),
+) -> usize {
     let root = tempfile::tempdir().unwrap();
     {
         let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
         setup(root.path(), &tree);
     }
     let recorder = Recorder::attach(root.path());
-    let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
+    let tree = tree_for(root.path(), first);
     let from = recorder.mark();
-    drop(begin(&tree, DAY + HOUR, covered));
+    drop(begin(&tree, first.now, covered));
     let mut count = 0;
     recorder.each_image(from, &mut |image: &Image| {
         let copy = tempfile::tempdir().unwrap();
         image.write_to(copy.path()).unwrap();
-        let tree = Tree::make(copy.path(), "telemetry", free()).unwrap();
-        let log = begin(&tree, DAY + 2 * HOUR, covered);
-        check(image, &tree, &log);
+        for (n, run) in then.iter().enumerate() {
+            let tree = tree_for(copy.path(), *run);
+            let log = begin(&tree, run.now, covered);
+            check(image, &tree, &log, n);
+        }
         count += 1;
     });
     count
+}
+
+/// The count of the gaps of `cause` in `tree`.
+fn count(tree: &Tree, cause: GapCause) -> usize {
+    gaps(tree).iter().filter(|gap| gap.cause == cause).count()
+}
+
+/// The count of the gaps of a torn tail in `tree` whose last row is at `last`: the gaps of one
+/// tear. A cut that tears a gap frame itself leaves a torn tail of its own, whose gap starts at
+/// another time.
+fn torn_from(tree: &Tree, last: i64) -> usize {
+    gaps(tree)
+        .iter()
+        .filter(|gap| gap.cause == GapCause::Torn && gap.from_at == last)
+        .count()
+}
+
+/// No gap of a torn tail or of a lost seal is in `tree` twice: no two have one cause and one
+/// start.
+fn no_gap_twice(tree: &Tree, image: &Image) {
+    let mut seen = BTreeSet::new();
+    for gap in gaps(tree) {
+        if gap.cause != GapCause::Dropped {
+            assert!(
+                seen.insert((gap.from_at, gap.cause == GapCause::Torn)),
+                "{gap:?} twice in {}",
+                image.describe()
+            );
+        }
+    }
 }
 
 #[test]
@@ -365,11 +443,8 @@ fn each_image_of_a_gap_owed_to_the_next_segment_keeps_the_gap_where_the_tail_is_
         covered,
         &mut |image, tree, _| {
             assert_eq!(ids(tree), (1..=2).collect(), "{}", image.describe());
-            let torn = gaps(tree)
-                .iter()
-                .filter(|gap| gap.cause == GapCause::Torn)
-                .count();
-            assert!(torn >= 1, "no gap of the torn tail in {}", image.describe());
+            assert_eq!(torn_from(tree, DAY + 1_000), 1, "{}", image.describe());
+            no_gap_twice(tree, image);
         },
     );
     assert!(count > 10, "{count} images");
@@ -415,11 +490,176 @@ fn each_image_of_a_lost_gap_keeps_a_lost_gap() {
         covered,
         &mut |image, tree, _| {
             assert_eq!(ids(tree), (1..=2).collect(), "{}", image.describe());
-            let lost = gaps(tree)
-                .iter()
-                .filter(|gap| gap.cause == GapCause::Lost)
-                .count();
-            assert_eq!(lost, 1, "{}", image.describe());
+            assert_eq!(count(tree, GapCause::Lost), 1, "{}", image.describe());
+        },
+    );
+    assert!(count > 10, "{count} images");
+}
+
+/// The files of the round of tests below: segment 1 of `day`, with the rows 1 to 3 synced and a
+/// torn frame of rows after them.
+fn torn_segment(root: &std::path::Path, tree: &Tree, day: i64) {
+    let mut segment = opened(tree, day, 1);
+    segment.append(&rows(1, 3, day)).unwrap();
+    segment.sync().unwrap();
+    let path = segment.place().path();
+    drop(segment);
+    let torn = frame::write(2, &rows(4, 2, day)).unwrap();
+    append_raw(root, &path, &torn[..torn.len() / 2]);
+}
+
+#[test]
+fn each_image_of_a_torn_seal_keeps_one_torn_gap_though_its_segment_seals_on_the_next_day() {
+    // The first start is on the next day: segment 2 opens with the gap of the tail of 1, and 1 is
+    // sealed again. Each later start is on a day after: the segment that holds the gap seals, and
+    // the gap is not written again where 1 still holds its tail.
+    let count = images_of_starts(
+        |root, tree| torn_segment(root, tree, DAY),
+        None,
+        at(DAY + 25 * HOUR),
+        &[at(DAY + 49 * HOUR), at(DAY + 73 * HOUR)],
+        &mut |image, tree, _, n| {
+            assert_eq!(ids(tree), (1..=3).collect(), "{n} {}", image.describe());
+            assert_eq!(torn_from(tree, DAY + 2_000), 1, "{n} {}", image.describe());
+            assert_eq!(count(tree, GapCause::Lost), 0, "{n} {}", image.describe());
+            no_gap_twice(tree, image);
+        },
+    );
+    assert!(count > 10, "{count} images");
+}
+
+#[test]
+fn each_image_of_a_torn_seal_keeps_one_torn_gap_while_a_backup_holds_the_lock_across_two_starts() {
+    // No start can seal a segment again while a backup holds the lock, so each torn tail stays.
+    // The third start, with the lock free, seals each of them, and writes no gap again.
+    let count = images_of_starts(
+        |root, tree| torn_segment(root, tree, DAY),
+        None,
+        held_at(DAY + 25 * HOUR),
+        &[held_at(DAY + 49 * HOUR), at(DAY + 50 * HOUR)],
+        &mut |image, tree, log, n| {
+            assert_eq!(ids(tree), (1..=3).collect(), "{n} {}", image.describe());
+            assert_eq!(torn_from(tree, DAY + 2_000), 1, "{n} {}", image.describe());
+            no_gap_twice(tree, image);
+            if n == 1 {
+                let shapes: Vec<Shape> = log
+                    .segments
+                    .iter()
+                    .filter(|known| known.number.is_some())
+                    .map(|known| known.shape)
+                    .collect();
+                assert!(
+                    shapes.iter().all(|shape| *shape == Shape::Sealed),
+                    "{shapes:?} in {}",
+                    image.describe()
+                );
+            }
+        },
+    );
+    assert!(count > 10, "{count} images");
+}
+
+#[test]
+fn each_image_of_a_lost_gap_keeps_one_lost_gap_across_a_roll_of_its_segment() {
+    // A seal covers frame 5 of segment 1, which ends at frame 1. The first start writes the gap
+    // into segment 2. A start on the next day seals 2 and opens 3, and the start after it finds
+    // the gap in 2.
+    let covered = Some(crate::frame::Position {
+        segment: 1,
+        frame: 5,
+    });
+    let count = images_of_starts(
+        |_, tree| {
+            let mut old = opened(tree, DAY - 24 * HOUR, 1);
+            old.append(&rows(1, 2, DAY - 24 * HOUR)).unwrap();
+            old.seal(Rule::Day).unwrap();
+        },
+        covered,
+        at(DAY + HOUR),
+        &[at(DAY + 25 * HOUR), at(DAY + 26 * HOUR)],
+        &mut |image, tree, _, n| {
+            assert_eq!(ids(tree), (1..=2).collect(), "{n} {}", image.describe());
+            assert_eq!(count(tree, GapCause::Lost), 1, "{n} {}", image.describe());
+            no_gap_twice(tree, image);
+        },
+    );
+    assert!(count > 10, "{count} images");
+}
+
+#[test]
+fn each_image_of_a_seal_past_every_segment_keeps_one_lost_gap() {
+    // After a restore, the seal covers segment 6, and the files hold segment 1 alone. A cut after
+    // the head of segment 7 and before its gap leaves 1 and 7: segment 6 did not go by retention,
+    // as 1 before it stands.
+    let covered = Some(crate::frame::Position {
+        segment: 6,
+        frame: 0,
+    });
+    let count = images_of_starts(
+        |_, tree| {
+            let mut old = opened(tree, DAY - 24 * HOUR, 1);
+            old.append(&rows(1, 2, DAY - 24 * HOUR)).unwrap();
+            old.seal(Rule::Day).unwrap();
+        },
+        covered,
+        at(DAY + HOUR),
+        &[at(DAY + 2 * HOUR), at(DAY + 25 * HOUR), at(DAY + 26 * HOUR)],
+        &mut |image, tree, log, n| {
+            assert_eq!(ids(tree), (1..=2).collect(), "{n} {}", image.describe());
+            assert_eq!(count(tree, GapCause::Lost), 1, "{n} {}", image.describe());
+            no_gap_twice(tree, image);
+            assert!(log.open.number() >= 7, "{n} {}", image.describe());
+        },
+    );
+    assert!(count > 5, "{count} images");
+}
+
+#[test]
+fn each_image_of_a_torn_tail_and_a_lost_seal_keeps_one_gap_of_each() {
+    // Segment 1 holds frames 0 and 1 and a torn tail, and a seal covers its frame 5. The first
+    // start opens segment 2, which takes both gaps, and seals 1 again. A cut before both gaps, or
+    // between them, leaves 1 torn beside 2: the next start counts 1 when it finds the frames that
+    // the seal covered and the log no longer holds.
+    let covered = Some(crate::frame::Position {
+        segment: 1,
+        frame: 5,
+    });
+    let count = images_of_starts(
+        |root, tree| torn_segment(root, tree, DAY - 24 * HOUR),
+        covered,
+        at(DAY + HOUR),
+        &[at(DAY + 2 * HOUR), at(DAY + 25 * HOUR)],
+        &mut |image, tree, _, n| {
+            assert_eq!(ids(tree), (1..=3).collect(), "{n} {}", image.describe());
+            let last = DAY - 24 * HOUR + 2_000;
+            assert_eq!(torn_from(tree, last), 1, "{n} {}", image.describe());
+            assert_eq!(count(tree, GapCause::Lost), 1, "{n} {}", image.describe());
+            no_gap_twice(tree, image);
+        },
+    );
+    assert!(count > 10, "{count} images");
+}
+
+#[test]
+fn each_image_of_a_torn_tail_whose_gap_the_open_segment_refuses_keeps_the_tail_or_the_gap() {
+    // The newest segment takes the appends again, but its index is full: it is sealed, the next
+    // one takes the gap of the torn tail of segment 1, and only then is 1 sealed again.
+    let count = images_of_starts(
+        |root, tree| {
+            torn_segment(root, tree, DAY - 24 * HOUR);
+            let mut newest = opened(tree, DAY, 2);
+            newest.append(&rows(10, 1, DAY)).unwrap();
+            while newest.append(&super::tests::gap(DAY)).is_ok() {}
+            newest.sync().unwrap();
+        },
+        None,
+        at(DAY + HOUR),
+        &[at(DAY + 2 * HOUR), at(DAY + 3 * HOUR)],
+        &mut |image, tree, _, n| {
+            assert_eq!(ids(tree), [1, 2, 3, 10].into(), "{n} {}", image.describe());
+            let last = DAY - 24 * HOUR + 2_000;
+            assert_eq!(torn_from(tree, last), 1, "{n} {}", image.describe());
+            no_gap_twice(tree, image);
         },
     );
     assert!(count > 10, "{count} images");
