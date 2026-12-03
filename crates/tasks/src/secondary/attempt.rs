@@ -37,9 +37,11 @@ use tokio::time::Instant;
 use zone::ZoneId;
 use zone::copy::{Copy, CopyMark, CopyOutcome, CopyTimers, CopyTransferKind};
 
-use super::{
-    BOOK_WAIT, Definition, PER_PRIMARY, Seen, Shared, TARGET, TRY_LIMIT, on_manager, seconds,
-};
+use super::{BOOK_WAIT, Definition, PER_PRIMARY, Seen, Shared, TRY_LIMIT, on_manager, seconds};
+
+/// The target of the log events of this module: the path that it would have in the crate
+/// `tadoru`, as the other tasks name theirs.
+const TARGET: &str = "tadoru::secondary::attempt";
 
 /// The places of the transfers from each primary address: at most [`PER_PRIMARY`] at once.
 #[derive(Debug, Default)]
