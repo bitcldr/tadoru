@@ -55,7 +55,10 @@ fn frozen(kind: Kind, serial: u32) -> (tempfile::TempDir, Roots, PathBuf) {
     import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
     super::witness_commands::a_start(&roots);
     let archive = dir.path().join("node.tar.gz");
-    backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+    // Tried again while a forked child of another test holds the lock of the state root for a
+    // moment.
+    let backed_up = || backup(&roots, Some(archive.clone()), false, None, "0.1.0");
+    crate::cli::tests::retried(backed_up).unwrap();
     freeze_zone(&roots, "home-arpa").unwrap();
     let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
     match kind {
