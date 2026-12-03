@@ -65,6 +65,12 @@ tokio = { workspace = true, features = ["sync"] }
 # `unsafe_code = deny` stands.
 rustix.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The access control list of `bootstrap.toml`, which a command that runs as root refuses, because an
+# entry of it can let the account of the service write a file of root at 0644. It reads the list by
+# the path with no link followed, and the reader checks that the path still names the open file.
+exacl.workspace = true
+
 [features]
 # The hooks that let a test of the binary make a zone due for a checkpoint, and make the limits of
 # the triggers small, and that let a test of the API put a view of the zones in place. The hooks

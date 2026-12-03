@@ -3589,6 +3589,20 @@ again, and run the command again.
 Where there is no `bootstrap.toml`, nothing is refused, and the command uses the flags and the
 built-in defaults.
 
+On macOS, an access control list can let another user write a file of root at 0644. A command
+that runs as root refuses a `bootstrap.toml` that holds one, quoted here on one line:
+
+```
+tadoru secret: /usr/local/etc/tadoru/bootstrap.toml: a command that runs as root reads this file only where it holds no access control list, because an entry of the list can let another user write a file of root. It is a regular file of uid 0 with mode 0644 and an access control list of 1 entry, which ls -le shows. Put a new file of root in its place, which passes: write the text that you checked to a new file in a directory of root on the same file system, give the new file to root with mode 0644, remove any list from it with chmod -N, move it onto this path with mv -fh, then run the command again, which checks the file
+```
+
+`ls -le /usr/local/etc/tadoru/bootstrap.toml` shows the list. Make the new file as above, in a
+directory on the same file system that `ls -ld` shows root as the owner of. Run `sudo chmod -N` on
+the new file before the move, so that it holds no list: a new file can take one from its directory.
+Then move it with `sudo mv -fh`, and run the command again. The command reads the list twice, and
+it also refuses a file that it finds replaced or changed while it reads the list. Find what writes
+in the config root, then run the command again.
+
 `tadoru health` keeps answering, as it does for a file that does not read. It writes the refusal
 and a second line, and asks a socket under the flags and the built-in defaults instead. A command
 that runs as any other user reads the file as before, whoever owns it.

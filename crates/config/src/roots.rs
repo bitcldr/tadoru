@@ -128,11 +128,139 @@ fn read_of_root(path: &Path, root: u32) -> Result<Option<String>, ConfigError> {
     if !trusted(seen, root) {
         return Err(untrusted_file(path, seen));
     }
+    #[cfg(target_os = "macos")]
+    refuse_an_acl(path, &opened, &held, seen)?;
     let mut text = String::new();
     (&opened)
         .read_to_string(&mut text)
         .map_err(|error| ConfigError::unreadable(path, &error))?;
     Ok(Some(text))
+}
+
+/// Refuse a file that holds an access control list, on macOS, where an entry of
+/// the list can let another user write a file of root at 0644.
+#[cfg(target_os = "macos")]
+fn refuse_an_acl(
+    path: &Path,
+    opened: &std::fs::File,
+    held: &std::fs::Metadata,
+    seen: Seen,
+) -> Result<(), ConfigError> {
+    refuse_an_acl_with(path, opened, held, seen, |path| {
+        exacl::getfacl(path, exacl::AclOption::SYMLINK_ACL).map(|entries| entries.len())
+    })
+}
+
+/// [`refuse_an_acl`] with the reader of the list, which gives the number of its
+/// entries. A seam: the tests give a reader that fails or that swaps the name.
+///
+/// The list is read by the path, as no safe call reads it from a descriptor, and
+/// the read does not follow a link. So around each of two reads, the path and a
+/// new look at the descriptor must both show the device, the inode and the time of
+/// the last change of the open file as the open saw them. A rename changes that
+/// time on a file system that keeps it, so a swap of the name to another file and
+/// back shows. The reader of `exacl` also answers an empty list where the name was
+/// gone during its read and is there again after it, and the checks after the read
+/// catch that too.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn refuse_an_acl_with(
+    path: &Path,
+    opened: &std::fs::File,
+    held: &std::fs::Metadata,
+    seen: Seen,
+    read: impl Fn(&Path) -> std::io::Result<usize>,
+) -> Result<(), ConfigError> {
+    let opened_as = Identity::of(held);
+    let same_file = || -> Result<(), ConfigError> {
+        let named = std::fs::symlink_metadata(path)
+            .map_err(|error| ConfigError::unreadable(path, &error))?;
+        let again = opened
+            .metadata()
+            .map_err(|error| ConfigError::unreadable(path, &error))?;
+        if Identity::of(&named) == opened_as && Identity::of(&again) == opened_as {
+            Ok(())
+        } else {
+            Err(moved_file(path))
+        }
+    };
+    let mut entries = 0;
+    for _ in 0..2 {
+        same_file()?;
+        entries = entries.max(read(path).map_err(|error| ConfigError::unreadable(path, &error))?);
+        same_file()?;
+    }
+    if entries == 0 {
+        Ok(())
+    } else {
+        Err(file_with_an_acl(path, seen, entries))
+    }
+}
+
+/// What tells one file from another at a name: the device, the inode, and the
+/// time of the last change of the inode to the nanosecond.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    dev: u64,
+    ino: u64,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+impl Identity {
+    fn of(held: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+
+        Self {
+            dev: held.dev(),
+            ino: held.ino(),
+            ctime: held.ctime(),
+            ctime_nsec: held.ctime_nsec(),
+        }
+    }
+}
+
+/// The refusal of a file that holds an access control list. It names the number
+/// of its entries, `ls -le` that shows them, and `chmod -N` that removes them
+/// from the new file that passes.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn file_with_an_acl(path: &Path, seen: Seen, entries: usize) -> ConfigError {
+    ConfigError {
+        file: path.to_path_buf(),
+        setting: None,
+        line: None,
+        problem: format!(
+            "a command that runs as root reads this file only where it holds no access control \
+             list, because an entry of the list can let another user write a file of root. It is \
+             a regular file of uid {owner} with mode {mode:04o} and an access control list of \
+             {entries} {word}, which ls -le shows. Put a new file of root in its place, which \
+             passes: write the text that you checked to a new file in a directory of root on the \
+             same file system, give the new file to root with mode 0644, remove any list from it \
+             with chmod -N, move it onto this path with mv -fh, then run the command again, which \
+             checks the file",
+            owner = seen.owner,
+            mode = seen.mode & 0o7777,
+            word = if entries == 1 { "entry" } else { "entries" },
+        ),
+        rule: None,
+    }
+}
+
+/// The refusal of a path whose file changed while its access control list was
+/// read: something swaps the name.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn moved_file(path: &Path) -> ConfigError {
+    ConfigError {
+        file: path.to_path_buf(),
+        setting: None,
+        line: None,
+        problem: "a command that runs as root found another file at this path while it read the \
+                  access control list of the file, so something replaces the file as it is read. \
+                  Find what writes in the config root, then run the command again"
+            .to_owned(),
+        rule: None,
+    }
 }
 
 #[cfg(not(unix))]
@@ -731,6 +859,180 @@ mod tests {
         }
     }
 
+    /// On macOS, a file of root at 0644 with an entry of an access control list is
+    /// refused to root, and the refusal names `ls -le` and `chmod -N`. Break: the
+    /// list not read.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn root_refuses_a_file_with_an_access_control_list() {
+        let (_dir, path) = file_with_mode("", 0o644);
+        Bootstrap::read_as(&path, Some(me())).unwrap();
+        let entry = exacl::AclEntry::allow_group("everyone", exacl::Perm::WRITE, None);
+        exacl::setfacl(&[&path], &[entry], None).unwrap();
+        let error = Bootstrap::read_as(&path, Some(me())).expect_err("an access control list");
+        let said = error.to_string();
+        assert_eq!(error.file, path, "{said}");
+        assert!(
+            said.contains("an access control list of 1 entry, which ls -le shows"),
+            "{said}"
+        );
+        assert!(
+            said.contains("remove any list from it with chmod -N"),
+            "{said}"
+        );
+    }
+
+    /// The open file of `path` and what its open saw, for the seam of the list.
+    #[cfg(unix)]
+    fn opened(path: &Path) -> (std::fs::File, std::fs::Metadata, Seen) {
+        let opened = std::fs::File::open(path).unwrap();
+        let held = opened.metadata().unwrap();
+        let seen = Seen::of(Kind::of(&held), &held);
+        (opened, held, seen)
+    }
+
+    /// A list with no entry in two reads passes, and an entry in either read is
+    /// refused with its count. Break: one read of the list.
+    #[cfg(unix)]
+    #[test]
+    fn the_list_is_read_twice_and_any_entry_refuses() {
+        let (_dir, path) = file_with_mode("", 0o644);
+        let (file, held, seen) = opened(&path);
+        let reads = std::cell::Cell::new(0);
+        refuse_an_acl_with(&path, &file, &held, seen, |_| {
+            reads.set(reads.get() + 1);
+            Ok(0)
+        })
+        .unwrap();
+        assert_eq!(reads.get(), 2);
+
+        let reads = std::cell::Cell::new(0);
+        let error = refuse_an_acl_with(&path, &file, &held, seen, |_| {
+            reads.set(reads.get() + 1);
+            Ok(if reads.get() == 2 { 2 } else { 0 })
+        })
+        .expect_err("an entry in the second read");
+        assert_eq!(
+            error.to_string(),
+            file_with_an_acl(&path, seen, 2).to_string()
+        );
+
+        // An entry in the first read and none in the second is refused too, with
+        // the count of the first.
+        let reads = std::cell::Cell::new(0);
+        let error = refuse_an_acl_with(&path, &file, &held, seen, |_| {
+            reads.set(reads.get() + 1);
+            Ok(if reads.get() == 1 { 1 } else { 0 })
+        })
+        .expect_err("an entry in the first read");
+        assert_eq!(
+            error.to_string(),
+            file_with_an_acl(&path, seen, 1).to_string()
+        );
+    }
+
+    /// A path that names another file than the open one is refused before the
+    /// list is read, so the reader never runs. Break: the look at the path dropped.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_of_another_file_is_refused_before_the_read() {
+        let (dir, path) = file_with_mode("", 0o644);
+        let (file, held, seen) = opened(&path);
+        let other = dir.path().join("other.toml");
+        std::fs::write(&other, "").unwrap();
+        let error = refuse_an_acl_with(&other, &file, &held, seen, |_| {
+            panic!("the list of another file was read")
+        })
+        .expect_err("another file at the path");
+        assert_eq!(error.to_string(), moved_file(&other).to_string());
+    }
+
+    /// Two files of one directory have one device and two inodes, as the identity
+    /// tells them. Break: the inode left out of the identity.
+    #[cfg(unix)]
+    #[test]
+    fn two_files_have_two_identities() {
+        let (dir, path) = file_with_mode("", 0o644);
+        let other = dir.path().join("other.toml");
+        std::fs::write(&other, "").unwrap();
+        let one = Identity::of(&std::fs::symlink_metadata(&path).unwrap());
+        let two = Identity::of(&std::fs::symlink_metadata(&other).unwrap());
+        assert_eq!(one.dev, two.dev);
+        assert_ne!(one.ino, two.ino);
+    }
+
+    /// A reader of the list that fails gives the refusal of a file that does not
+    /// read, with the error of the reader. Break: the error read as an empty list.
+    #[cfg(unix)]
+    #[test]
+    fn a_list_that_does_not_read_is_refused() {
+        let (_dir, path) = file_with_mode("", 0o644);
+        let (file, held, seen) = opened(&path);
+        let error = refuse_an_acl_with(&path, &file, &held, seen, |_| {
+            Err(std::io::Error::other("the list is gone"))
+        })
+        .expect_err("a reader that fails");
+        assert_eq!(error.file, path);
+        assert_eq!(error.problem, "the list is gone");
+    }
+
+    /// Another file put at the name during the last read of the list is refused as
+    /// a file that something replaces. Break: the path not looked at after the read.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_swapped_during_the_read_is_refused() {
+        let (dir, path) = file_with_mode("", 0o644);
+        let (file, held, seen) = opened(&path);
+        let reads = std::cell::Cell::new(0);
+        let error = refuse_an_acl_with(&path, &file, &held, seen, |path| {
+            reads.set(reads.get() + 1);
+            if reads.get() == 2 {
+                std::fs::rename(path, dir.path().join("away.toml"))?;
+                std::fs::write(path, "")?;
+            }
+            Ok(0)
+        })
+        .expect_err("another file at the name");
+        assert_eq!(error.to_string(), moved_file(&path).to_string());
+    }
+
+    /// The same file at the name with a new time of change, as a rename away and
+    /// back leaves it, is refused too. In its last read, the reader changes the time
+    /// and waits, up to 5 seconds, for the clock of the file system to move it.
+    /// Break: the time of change not compared.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_with_a_new_time_of_change_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (_dir, path) = file_with_mode("", 0o644);
+        let (file, held, seen) = opened(&path);
+        let first = Identity::of(&held);
+        let reads = std::cell::Cell::new(0);
+        let error = refuse_an_acl_with(&path, &file, &held, seen, |path| {
+            reads.set(reads.get() + 1);
+            if reads.get() < 2 {
+                return Ok(0);
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))?;
+                let now = Identity::of(&std::fs::symlink_metadata(path)?);
+                if now != first {
+                    assert_eq!((now.dev, now.ino), (first.dev, first.ino));
+                    return Ok(0);
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the time of change never moved"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        })
+        .expect_err("a new time of change");
+        assert_eq!(error.to_string(), moved_file(&path).to_string());
+    }
+
     /// A second name of the file is refused to root, even for a file of root at
     /// 0644, and the refusal counts the names. Break: the count of the names not
     /// checked.
@@ -797,6 +1099,15 @@ mod tests {
         assert!(page.contains(&line), "the page does not quote {line}");
         let said = refusal.to_string();
         assert!(!said.contains("chown") && !said.contains("chmod"), "{said}");
+
+        // The refusal of an access control list, which a build for Unix holds.
+        #[cfg(unix)]
+        {
+            let path = Path::new("/usr/local/etc/tadoru/bootstrap.toml");
+            let seen = Seen { owner: 0, ..seen };
+            let line = format!("tadoru secret: {}\n", file_with_an_acl(path, seen, 1));
+            assert!(page.contains(&line), "the page does not quote {line}");
+        }
     }
 
     #[test]

@@ -31,6 +31,10 @@ thiserror = "2"
 # `unsafe_code = deny` stands. `process` is for `geteuid`, the service account that owns a
 # certificate file.
 rustix = { version = "1", features = ["fs", "process"] }
+# The access control list of a file on macOS, which no call of `std` or `rustix` reads: a command
+# that runs as root refuses a `bootstrap.toml` that holds one. A safe wrapper, so
+# `unsafe_code = deny` stands. Only the macOS target of `config` uses it.
+exacl = "0.13"
 # Configuration is TOML text and the file set is deserialized into raw types before being validated
 # into domain types.
 serde = { version = "1", features = ["derive"] }
