@@ -62,6 +62,10 @@ mod image_tests;
 #[cfg(test)]
 mod tests;
 
+/// The target of the events here. It is fixed, so that a move of the module keeps it, and the
+/// tests of the targets hold it to the path of this file.
+const TARGET: &str = "state::telemetry::durable";
+
 /// The end of the name of a file that is written whole before its rename over the file.
 pub const NEW: &str = ".new";
 
@@ -689,7 +693,7 @@ impl Tree {
                 match shaped(&at_parts, &name) {
                     true => names.push(name),
                     false => tracing::warn!(
-                        target: crate::TARGET,
+                        target: TARGET,
                         folder = %self.under(&here).display(),
                         "a folder of the query log that is no folder of the store is passed over"
                     ),
