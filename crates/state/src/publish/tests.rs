@@ -7,10 +7,15 @@ use rusqlite::Connection;
 use sqlite_base::part::{self, Busy, FILE, MARKER, MARKER_NEW, Part};
 
 use super::hooks::{self, FAILED, STOPPED};
-use super::{Event, Kind, NEW_FILE, PublishError, Published, publish};
+use super::{
+    AtStart, Event, Finished, Kind, NEW_FILE, PublishError, Published, Restored, at_start, finish,
+    pending, publish,
+};
 use crate::auth_lock::AuthLock;
 
+mod cuts;
 mod markers;
+mod recovery;
 
 /// Every act of a publication over an old file with a `-wal`, a `-shm` and a `-journal`, in order.
 const ACTS: [Event; 14] = [

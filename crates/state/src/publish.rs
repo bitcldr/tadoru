@@ -19,7 +19,7 @@
 //! the same process ran after its last move of step 4. A recovery keeps it by always running step
 //! 4 again first. So no new file ever stands beside the log or the journal of an old one, which
 //! SQLite would replay into it. A failed sync stops the publication with its error, and the next
-//! start goes on from what stands.
+//! start goes on from what stands ([`at_start`]).
 //!
 //! The publisher holds `auth.gate` and `auth.lock` from before it writes the marker to after it
 //! deletes it, and passes that hold here: the publication takes no lock of the accounts of its own.
@@ -34,10 +34,12 @@ use crate::auth_lock::AuthLock;
 #[cfg(test)]
 mod hooks;
 mod marker;
+mod recovery;
 #[cfg(test)]
 mod tests;
 
 pub use marker::Marker;
+pub use recovery::{AtStart, Finished, at_start, clear_staged, finish};
 
 /// The name of the new file of a start, for a first start or a loss, and of a salvage.
 pub const NEW_FILE: &str = "state.sqlite.new";
@@ -109,6 +111,11 @@ pub struct Published {
 pub enum PublishError {
     /// The marker of a publication stands, or its staging name: it must be finished first.
     Pending { marker: PathBuf },
+    /// The marker of a restore stands, which only a run of the same restore finishes.
+    RestorePending {
+        marker: PathBuf,
+        fingerprint: String,
+    },
     /// The new file is not ready to publish: missing, not a regular file, or with a side file.
     NotReady { path: PathBuf, problem: String },
     /// A descriptor of this process holds the file or a side file of it, which a move would leave
@@ -124,6 +131,8 @@ pub enum PublishError {
     /// A state file stands under the name where a publication of the kind made, of a first start
     /// or a loss, finds none by its rule.
     FileStands { path: PathBuf },
+    /// The marker stands with no new file and no file under the name.
+    Lost { marker: PathBuf, aside: PathBuf },
     /// Every name aside of the kind is taken.
     NoAside { root: PathBuf },
     /// An act on the disk failed: a look, a write, a rename, a delete or a sync.
@@ -142,6 +151,15 @@ impl std::fmt::Display for PublishError {
                 "{}: a publication of the state file is pending, or its marker was never placed. \
                  A start of the server finishes one of a start or a salvage, and a run of the same \
                  restore with --yes finishes one of a restore",
+                marker.display()
+            ),
+            Self::RestorePending {
+                marker,
+                fingerprint,
+            } => write!(
+                formatter,
+                "{}: a restore of the archive {fingerprint} is between its steps. Run the same \
+                 restore again with --yes to finish it",
                 marker.display()
             ),
             Self::NotReady { path, problem } => {
@@ -164,6 +182,13 @@ impl std::fmt::Display for PublishError {
                 "{}: the marker of a publication does not read: {problem}. Nothing was changed. \
                  Look at it and at the files beside it",
                 marker.display()
+            ),
+            Self::Lost { marker, aside } => write!(
+                formatter,
+                "{} names a publication whose new file is gone, and no state file stands. The old \
+                 file is at {}. Look at both before you start again",
+                marker.display(),
+                aside.display()
             ),
             Self::Unwritable { marker, problem } => write!(
                 formatter,
@@ -230,6 +255,10 @@ enum Event {
     DeletedMarker,
     /// Step 6: the sync of the directory after it.
     SyncedDelete,
+    /// A start: the delete of a staging leftover.
+    Cleared,
+    /// A start: the sync of the directory after the deletes.
+    SyncedCleared,
 }
 
 /// Publish the new file of `kind`, which its maker made whole in the state root `root`, at the

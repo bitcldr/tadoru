@@ -91,5 +91,6 @@ fn synced(event: Event) -> bool {
             | Event::SyncedMoves
             | Event::SyncedRename
             | Event::SyncedDelete
+            | Event::SyncedCleared
     )
 }
