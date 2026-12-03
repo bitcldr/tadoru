@@ -175,6 +175,8 @@ const COMMANDS: &[&str] = &[
     "dpkg-query",
     "timeout",
     "mv",
+    "head",
+    "wc",
     "cat",
     "dirname",
     "journalctl",
@@ -186,7 +188,17 @@ const COMMANDS: &[&str] = &[
 
 /// The commands whose shim runs the real tool, after it logs the call. The shim of `rm` runs the
 /// real one only inside the scratch tree.
-const PASSED_ON: &[&str] = &["tar", "gzip", "sha256sum", "mktemp", "sh", "cat", "dirname"];
+const PASSED_ON: &[&str] = &[
+    "tar",
+    "gzip",
+    "sha256sum",
+    "mktemp",
+    "head",
+    "wc",
+    "sh",
+    "cat",
+    "dirname",
+];
 
 /// The commands that change a machine, fetch from one, or read what is installed. A refusal of a
 /// check of the machine comes before every one of them.
@@ -703,11 +715,21 @@ impl Machine {
             work.display().to_string(),
             ("directory", self.script_dir_uid, self.script_dir_mode),
         );
+        // The directories above the scratch tree belong to root. A path that `stat` cannot read
+        // refuses the walk of TMPDIR, so each one is in the table.
+        for ancestor in root.ancestors() {
+            paths
+                .entry(ancestor.display().to_string())
+                .or_insert(("directory", 0, "755"));
+        }
         let mut stat_table = String::new();
         for (path, (kind, uid, mode)) in &paths {
             writeln!(stat_table, "{path}|{kind}|{uid}|{mode}").unwrap();
         }
         std::fs::write(root.join("stat.table"), stat_table).expect("the stat table");
+        // What `stat` says of the work directory that `mktemp` makes: the user, mode 0700.
+        std::fs::write(root.join("work.stat"), format!("{}|700\n", self.uid))
+            .expect("the stat of the work directory");
         let mut df_table = String::new();
         for (path, kib) in &self.free {
             let path = if path == "TMP" {
@@ -980,8 +1002,15 @@ impl Machine {
                      \tif [ -n \"$gid_format\" ]; then echo \"$kind|{uid}|${{gid:-0}}|{mode}\"; else echo \"$kind|{uid}|{mode}\"; fi\n\
                      \texit 0\n\
                      done < '{}'\n\
+                     case $last in\n\
+                     \t*/tadoru-install.????????) IFS='|' read -r work_uid work_mode work_type < '{work}'; echo \"${{work_type:-directory}}|$work_uid|$work_mode\"; exit 0 ;;\n\
+                     \t'{root}'/*) echo \"directory|{owner}|700\"; exit 0 ;;\n\
+                     esac\n\
                      exit 1\n",
                     root.join("stat.table").display(),
+                    work = root.join("work.stat").display(),
+                    root = root.display(),
+                    owner = self.uid,
                     pid = self.service.main_pid,
                     binary = if self.service.binary_stat_fails {
                         "echo 'stat: cannot stat' >&2; exit 1"
@@ -2051,6 +2080,14 @@ fn a_missing_tool_of_the_fetch_or_the_install_is_named() {
         1,
         "tar (tar)",
     );
+    for tool in ["head", "wc"] {
+        refused(
+            &Machine::new().without(tool),
+            &["--from", "@release", "--version", "0.2.0"],
+            1,
+            &format!("{tool} (coreutils)"),
+        );
+    }
 }
 
 #[test]
@@ -2379,7 +2416,7 @@ fn a_command_that_fails_or_prints_junk_is_a_refusal_of_two_lines() {
 fn a_relative_temporary_directory_that_does_not_exist_ends_the_run() {
     // The walk up to a directory that exists once looped on a name with no `/`. The run has a
     // deadline, so a loop fails the test where it would hang it. The check of the room passes,
-    // and the temporary directory of the fetch then cannot be made there.
+    // and the walk of TMPDIR then cannot enter it.
     for shell in shells().unwrap_or_default() {
         let machine = Machine::new();
         let run = machine.run_with(&shell, &[], Some("nope"), Duration::from_secs(60));
@@ -2387,7 +2424,7 @@ fn a_relative_temporary_directory_that_does_not_exist_ends_the_run() {
             shell.name,
             &run,
             1,
-            "the temporary directory nope takes no new directory",
+            "this script cannot enter the temporary directory nope",
         );
         assert!(run.said("disk: enough room"), "{}", shell.name);
         assert!(run.calls_of("curl").is_empty(), "{}", shell.name);
@@ -3107,6 +3144,493 @@ fn from_takes_the_files_of_a_directory_and_fetches_nothing() {
         for run in [&other, &absent, &no_list] {
             assert!(run.calls_of("curl").is_empty(), "{}", shell.name);
             assert_installed_not(shell.name, run);
+        }
+    }
+}
+
+/// Adds a directory to the table of `stat`.
+fn add_stat(rig: &Rig, path: &Path, uid: u32, mode: &str) {
+    add_stat_of(rig, path, "directory", uid, mode);
+}
+
+/// Adds a path of another type to the table of `stat`.
+fn add_stat_of(rig: &Rig, path: &Path, kind: &str, uid: u32, mode: &str) {
+    remove_stat(rig, path);
+    let table = rig.log.with_file_name("stat.table");
+    let mut text = std::fs::read_to_string(&table).expect("the stat table");
+    writeln!(text, "{}|{kind}|{uid}|{mode}", path.display()).unwrap();
+    std::fs::write(&table, text).expect("the stat table");
+}
+
+/// Takes a directory out of the table of `stat`, so `stat` cannot read it.
+fn remove_stat(rig: &Rig, path: &Path) {
+    let table = rig.log.with_file_name("stat.table");
+    let text = std::fs::read_to_string(&table).expect("the stat table");
+    let prefix = format!("{}|", path.display());
+    let kept: String = text
+        .lines()
+        .filter(|line| !line.starts_with(&prefix))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&table, kept).expect("the stat table");
+}
+
+/// A shim of `name` with `body`, written while no other test forks.
+fn write_shim(rig: &Rig, name: &str, body: &str) {
+    let _guard = SPAWN.write().unwrap_or_else(PoisonError::into_inner);
+    let file = rig.bin.join(name);
+    std::fs::write(
+        &file,
+        format!(
+            "#!/bin/sh\necho \"{name} $*\" >> '{}'\n{body}",
+            rig.log.display()
+        ),
+    )
+    .expect("a shim");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+        .expect("the mode of a shim");
+}
+
+#[test]
+fn from_reads_only_the_copies_of_its_files() {
+    // A shim of `tar` swaps both files of the directory after the hash was read, as another user
+    // who can write the directory would. The install takes what the hash read. Break: read the
+    // files in place, and tar lists the swapped archive.
+    for shell in shells().unwrap_or_default() {
+        let rig = Machine::new().rig();
+        let archive = rig.release.join(&rig.archive);
+        let sums = rig.release.join("SHA256SUMS");
+        {
+            let _guard = SPAWN.write().unwrap_or_else(PoisonError::into_inner);
+            let file = rig.bin.join("tar");
+            let body = format!(
+                "#!/bin/sh\necho \"tar $*\" >> '{log}'\n\
+                 if [ ! -e '{done}' ]; then : > '{done}'; echo swapped > '{archive}'; echo swapped > '{sums}'; fi\n\
+                 exec '{real}' \"$@\"\n",
+                log = rig.log.display(),
+                done = rig.tmp.with_file_name("swapped").display(),
+                archive = archive.display(),
+                sums = sums.display(),
+                real = real("tar"),
+            );
+            std::fs::write(&file, body).expect("a shim");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+                .expect("the mode of a shim");
+        }
+        let run = rig.run(
+            &shell,
+            &["--from", "@release", "--version", "0.2.0"],
+            None,
+            Duration::from_secs(120),
+        );
+        assert_eq!(
+            std::fs::read_to_string(&archive).unwrap(),
+            "swapped\n",
+            "{}: the shim swapped the archive",
+            shell.name
+        );
+        assert_eq!(run.code, 0, "{}: {:?}", shell.name, run.stderr);
+        // Each copy stops one byte past its bound, so a file such as /dev/zero cannot fill the disk.
+        // Break: drop the bound of `head`.
+        assert_eq!(
+            run.calls_of("head"),
+            [
+                format!("head -c 1048577 -- {}/SHA256SUMS", rig.release.display()),
+                format!(
+                    "head -c 536870913 -- {}/{}",
+                    rig.release.display(),
+                    rig.archive
+                ),
+            ],
+            "{}",
+            shell.name
+        );
+        assert!(run.ran_the_binary(), "{}", shell.name);
+        assert_installed(shell.name, &run, false);
+        for call in run.calls_of("tar") {
+            assert!(
+                !call.contains(&archive.display().to_string()),
+                "{}: tar read the archive in place: {call}",
+                shell.name
+            );
+        }
+    }
+}
+
+#[test]
+fn a_from_directory_that_others_can_write_is_a_warning() {
+    // Break: drop the warning, and no line says it.
+    for mode in ["775", "757", "777", "1777", "770", "702", "722"] {
+        for shell in shells().unwrap_or_default() {
+            let rig = Machine::new().rig();
+            add_stat(&rig, &rig.release, 1000, mode);
+            let run = rig.run(
+                &shell,
+                &["--from", "@release", "--version", "0.2.0"],
+                None,
+                Duration::from_secs(120),
+            );
+            assert_eq!(run.code, 0, "{}: mode {mode}: {:?}", shell.name, run.stderr);
+            let warnings: Vec<_> = run
+                .errors()
+                .into_iter()
+                .filter(|line| line.contains("warning"))
+                .collect();
+            assert_eq!(
+                warnings.len(),
+                2,
+                "{}: mode {mode}: {warnings:?}",
+                shell.name
+            );
+            assert!(
+                warnings[0].contains(&format!(
+                    "the directory {} of --from belongs to uid 1000 and has mode {mode}",
+                    rig.release.display()
+                )),
+                "{}: {warnings:?}",
+                shell.name
+            );
+            assert!(
+                warnings[1].contains("Keep them in a directory that only you can write"),
+                "{}: {warnings:?}",
+                shell.name
+            );
+        }
+    }
+    for mode in ["700", "755", "750", "705", "711"] {
+        for shell in shells().unwrap_or_default() {
+            let rig = Machine::new().rig();
+            add_stat(&rig, &rig.release, 1000, mode);
+            let run = rig.run(
+                &shell,
+                &["--from", "@release", "--version", "0.2.0"],
+                None,
+                Duration::from_secs(120),
+            );
+            assert_eq!(run.stderr, "", "{}: mode {mode} is no warning", shell.name);
+        }
+    }
+}
+
+#[test]
+fn a_temporary_directory_that_another_user_can_rename_in_is_refused() {
+    // (the owner and the mode of TMPDIR, of its parent, and whether the run passes)
+    type Owned = (u32, &'static str);
+    let cases: [(Owned, Owned, bool); 11] = [
+        ((1000, "700"), (0, "755"), true),
+        ((0, "755"), (0, "755"), true),
+        // Another uid owns TMPDIR, or a directory above it. Break: skip the owner.
+        ((1001, "700"), (0, "755"), false),
+        ((1001, "1777"), (0, "755"), false),
+        ((1000, "700"), (1001, "755"), false),
+        // The group or others can write, with no sticky bit. Break: skip the mode.
+        ((0, "777"), (0, "755"), false),
+        ((1000, "770"), (0, "755"), false),
+        ((1000, "700"), (0, "775"), false),
+        // The sticky bit, as /tmp has it. Break: refuse the sticky bit.
+        ((0, "1777"), (0, "755"), true),
+        ((1000, "1770"), (0, "1777"), true),
+        ((0, "1777"), (0, "777"), false),
+    ];
+    for ((uid, mode), (parent_uid, parent_mode), passes) in cases {
+        for shell in shells().unwrap_or_default() {
+            let rig = Machine::new().rig();
+            let parent = rig.tmp.parent().unwrap().to_path_buf();
+            add_stat(&rig, &rig.tmp, uid, mode);
+            add_stat(&rig, &parent, parent_uid, parent_mode);
+            let run = rig.run(&shell, &[], None, Duration::from_secs(120));
+            let what = format!("{shell:?}", shell = shell.name);
+            if passes {
+                assert_eq!(
+                    run.code, 0,
+                    "{what}: {uid} {mode} / {parent_uid} {parent_mode}: {:?}",
+                    run.stderr
+                );
+                continue;
+            }
+            let (bad, bad_uid, bad_mode) = if matches!((uid, mode), (1001, _) | (_, "777" | "770"))
+            {
+                (rig.tmp.clone(), uid, mode)
+            } else {
+                (parent, parent_uid, parent_mode)
+            };
+            assert_eq!(run.code, 1, "{what}: {uid} {mode}: {:?}", run.stderr);
+            let first = format!("the directory {} ", bad.display());
+            assert!(
+                run.errors()[0].contains(&first),
+                "{what}: {:?} for {bad_uid} {bad_mode}",
+                run.errors()
+            );
+            assert_eq!(run.errors().len(), 2, "{what}: {:?}", run.errors());
+            assert!(
+                run.errors()[1].contains("set TMPDIR") || run.errors()[1].contains("Set TMPDIR")
+            );
+            assert!(run.calls_of("mktemp").is_empty(), "{what}: nothing is made");
+            assert_installed_not(shell.name, &run);
+        }
+    }
+}
+
+#[test]
+fn the_work_directory_must_be_the_users_with_mode_0700() {
+    // Break: skip the check, and the run goes on in a directory that another user made.
+    for (uid, mode) in [
+        (1001u32, "700"),
+        (0, "700"),
+        (1000, "755"),
+        (1000, "1700"),
+        (1000, "770"),
+    ] {
+        for shell in shells().unwrap_or_default() {
+            let rig = Machine::new().rig();
+            std::fs::write(
+                rig.log.with_file_name("work.stat"),
+                format!("{uid}|{mode}\n"),
+            )
+            .unwrap();
+            let run = rig.run(&shell, &[], None, Duration::from_secs(120));
+            assert_eq!(
+                run.code, 1,
+                "{}: {uid} {mode}: {:?}",
+                shell.name, run.stderr
+            );
+            assert!(
+                run.errors()[0].contains(&format!(
+                    "the temporary directory {}/tadoru-install.",
+                    rig.tmp.display()
+                )) && run.errors()[0]
+                    .contains(&format!("belongs to uid {uid} and has mode {mode}")),
+                "{}: {:?}",
+                shell.name,
+                run.errors()
+            );
+            assert!(
+                run.leftover.is_empty(),
+                "{}: {:?}",
+                shell.name,
+                run.leftover
+            );
+            assert_installed_not(shell.name, &run);
+        }
+    }
+}
+
+/// A run of `--from` with the options of a test, under each shell.
+fn from_run(rig: &Rig, shell: &Shell, tmpdir: Option<&str>) -> Run {
+    rig.run(
+        shell,
+        &["--from", "@release", "--version", "0.2.0"],
+        tmpdir,
+        Duration::from_secs(120),
+    )
+}
+
+#[test]
+fn a_temporary_directory_that_is_a_link_is_used_by_its_physical_path() {
+    // The walk reads the physical path, so mktemp, the copies and the install step must use it too.
+    // Break: keep the path as it was given, and mktemp gets the link.
+    for shell in shells().unwrap_or_default() {
+        let rig = Machine::new().rig();
+        let link = rig.work.join("tlink");
+        std::os::unix::fs::symlink(&rig.tmp, &link).unwrap();
+        let run = from_run(&rig, &shell, Some(&link.display().to_string()));
+        assert_eq!(run.code, 0, "{}: {:?}", shell.name, run.stderr);
+        let made = run.calls_of("mktemp");
+        assert!(
+            made.iter()
+                .all(|call| call.contains(&format!("{}/tadoru-install.", rig.tmp.display()))),
+            "{}: {made:?}",
+            shell.name
+        );
+    }
+}
+
+#[test]
+fn a_temporary_directory_that_cannot_be_read_or_entered_refuses_the_run() {
+    // Break: skip the directory that cannot be read, or the one that cannot be entered.
+    for shell in shells().unwrap_or_default() {
+        let rig = Machine::new().rig();
+        let absent = rig.work.join("absent");
+        let run = from_run(&rig, &shell, Some(&absent.display().to_string()));
+        two_lines(
+            shell.name,
+            &run,
+            1,
+            &format!(
+                "this script cannot enter the temporary directory {}",
+                absent.display()
+            ),
+        );
+        assert!(run.calls_of("mktemp").is_empty(), "{}", shell.name);
+        let rig = Machine::new().rig();
+        let above = rig.tmp.parent().unwrap().parent().unwrap().to_path_buf();
+        remove_stat(&rig, &above);
+        let run = from_run(&rig, &shell, None);
+        two_lines(
+            shell.name,
+            &run,
+            1,
+            &format!("stat cannot read the directory {}", above.display()),
+        );
+        assert!(run.calls_of("mktemp").is_empty(), "{}", shell.name);
+    }
+}
+
+#[test]
+fn a_part_of_the_walk_that_is_not_a_directory_is_refused() {
+    // `stat` says a link for TMPDIR, or for a directory above it. Break: read with `stat -L`, or
+    // skip the check of the type.
+    for shell in shells().unwrap_or_default() {
+        for above in [false, true] {
+            let rig = Machine::new().rig();
+            let path = if above {
+                rig.tmp.parent().unwrap().to_path_buf()
+            } else {
+                rig.tmp.clone()
+            };
+            add_stat_of(&rig, &path, "symbolic link", 0, "777");
+            let run = from_run(&rig, &shell, None);
+            two_lines(
+                shell.name,
+                &run,
+                1,
+                &format!("{} is a symbolic link, not a directory", path.display()),
+            );
+            assert!(run.calls_of("mktemp").is_empty(), "{}", shell.name);
+            assert!(
+                run.calls_of("stat")
+                    .iter()
+                    .all(|call| *call != format!("stat -L -c %F|%u|%a {}", path.display())),
+                "{}: {:?}",
+                shell.name,
+                run.calls_of("stat")
+            );
+        }
+    }
+}
+
+#[test]
+fn a_work_directory_that_is_not_a_plain_directory_below_tmpdir_is_refused() {
+    // Break: skip the check of the type, of the link, or of the parent.
+    for shell in shells().unwrap_or_default() {
+        let rig = Machine::new().rig();
+        std::fs::write(
+            rig.log.with_file_name("work.stat"),
+            "1000|700|regular file\n",
+        )
+        .unwrap();
+        let run = from_run(&rig, &shell, None);
+        two_lines(
+            shell.name,
+            &run,
+            1,
+            "is a regular file that belongs to uid 1000",
+        );
+
+        let rig = Machine::new().rig();
+        let elsewhere = rig.work.join("elsewhere");
+        write_shim(
+            &rig,
+            "mktemp",
+            &format!(
+                "for last; do :; done\nname=${{last%XXXXXXXX}}AAAAAAAA\n'{1}' -p '{0}'\n'{2}' -s '{0}' \"$name\"\necho \"$name\"\n",
+                elsewhere.display(),
+                real("mkdir"),
+                real("ln")
+            ),
+        );
+        let run = from_run(&rig, &shell, None);
+        two_lines(shell.name, &run, 1, "is a link");
+
+        let rig = Machine::new().rig();
+        write_shim(
+            &rig,
+            "mktemp",
+            &format!(
+                "for last; do :; done\ndir=${{last%/*}}/inner/tadoru-install.AAAAAAAA\n'{0}' -p \"$dir\"\n'{1}' 700 \"$dir\"\necho \"$dir\"\n",
+                real("mkdir"),
+                real("chmod")
+            ),
+        );
+        let run = from_run(&rig, &shell, None);
+        two_lines(shell.name, &run, 1, "is not directly below");
+    }
+}
+
+#[test]
+fn a_from_directory_of_another_user_warns_whatever_its_mode() {
+    // Break: warn for the mode alone.
+    for (uid, warns) in [(1001u32, true), (0, false), (1000, false)] {
+        for shell in shells().unwrap_or_default() {
+            let rig = Machine::new().rig();
+            add_stat(&rig, &rig.release, uid, "755");
+            let run = from_run(&rig, &shell, None);
+            assert_eq!(run.code, 0, "{}: {:?}", shell.name, run.stderr);
+            assert_eq!(
+                run.stderr.contains("belongs to uid"),
+                warns,
+                "{}: uid {uid}: {:?}",
+                shell.name,
+                run.stderr
+            );
+        }
+    }
+}
+
+#[test]
+fn from_copies_only_a_regular_file_of_a_bounded_size() {
+    // Break: drop the bound of head, the check of the size, or the check of the type.
+    for shell in shells().unwrap_or_default() {
+        type Change<'a> = &'a dyn Fn(&Path);
+        let cases: [(&str, Change, i32, &str); 3] = [
+            (
+                "a list of 1 MiB and 1 byte",
+                &|release| {
+                    std::fs::write(release.join("SHA256SUMS"), vec![b'a'; 1_048_577]).unwrap();
+                },
+                3,
+                "SHA256SUMS cannot be copied",
+            ),
+            (
+                "an empty archive",
+                &|release| {
+                    let name = std::fs::read_dir(release)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path())
+                        .find(|path| path.extension().is_some_and(|ext| ext == "gz"))
+                        .unwrap();
+                    std::fs::write(name, "").unwrap();
+                },
+                3,
+                "cannot be copied",
+            ),
+            (
+                "an archive that is a link to /dev/zero",
+                &|release| {
+                    let name = std::fs::read_dir(release)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path())
+                        .find(|path| path.extension().is_some_and(|ext| ext == "gz"))
+                        .unwrap();
+                    std::fs::remove_file(&name).unwrap();
+                    std::os::unix::fs::symlink("/dev/zero", name).unwrap();
+                },
+                3,
+                "has no file",
+            ),
+        ];
+        for (what, change, code, text) in cases {
+            let rig = Machine::new().rig();
+            change(&rig.release);
+            let run = from_run(&rig, &shell, None);
+            assert_eq!(run.code, code, "{}: {what}: {:?}", shell.name, run.stderr);
+            assert!(
+                run.errors()[0].contains(text),
+                "{}: {what}: {:?}",
+                shell.name,
+                run.errors()
+            );
+            assert!(!run.ran_the_binary(), "{}: {what}", shell.name);
         }
     }
 }

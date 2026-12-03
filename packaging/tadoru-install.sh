@@ -298,7 +298,7 @@ tadoru_install() {
 	# The Debian package that holds a tool, for the message of a missing one.
 	package_of() {
 		case $1 in
-		id | df | stat | env | timeout | sleep | install | sha256sum | mktemp | rm) printf 'coreutils' ;;
+		id | df | stat | env | timeout | sleep | install | sha256sum | mktemp | rm | head | wc) printf 'coreutils' ;;
 		getconf | getent) printf 'libc-bin' ;;
 		useradd) printf 'passwd' ;;
 		systemctl | journalctl) printf 'systemd' ;;
@@ -343,6 +343,17 @@ tadoru_install() {
 	# where the path is not there.
 	statp() {
 		stat_out=$(stat -L -c '%F|%u|%a' "$1" 2>/dev/null) || return 1
+		stat_parse "$1"
+	}
+
+	# statn PATH: the same, with no link followed, so a link is read as a link.
+	statn() {
+		stat_out=$(stat -c '%F|%u|%a' "$1" 2>/dev/null) || return 1
+		stat_parse "$1"
+	}
+
+	# stat_parse PATH: split stat_out into st_type, st_uid and st_mode.
+	stat_parse() {
 		st_type=${stat_out%%'|'*}
 		stat_rest=${stat_out#*'|'}
 		st_uid=${stat_rest%%'|'*}
@@ -363,6 +374,51 @@ tadoru_install() {
 			fail 1 "the directory $1 belongs to uid $st_uid and has mode $st_mode." \
 				"whoever can write there can replace a program that root runs, or a root. Give it to root with mode 755, then run this again."
 		fi
+	}
+
+	# tmp_owner_ok PATH: refuse a directory on the way from TMPDIR up to / that is owned by neither root
+	# nor the user, or that its group or others can write where it has no sticky bit. Another user who
+	# can write there can rename the work directory and put theirs in its place.
+	tmp_owner_ok() {
+		statn "$1" ||
+			fail 1 "stat cannot read the directory $1, and TMPDIR leads through it." \
+				"this script cannot tell who can rename the work directory there. Set TMPDIR to a directory that you own, then run this again."
+		if [ "$st_type" != directory ]; then
+			fail 1 "$1 is a $st_type, not a directory, and TMPDIR leads through it." \
+				"a link there can be pointed elsewhere while this script runs. Set TMPDIR to a directory that you own, then run this again."
+		fi
+		if [ "$st_uid" != 0 ] && [ "$st_uid" != "$uid" ]; then
+			fail 1 "the directory $1 belongs to uid $st_uid, and TMPDIR leads through it." \
+				"its owner can rename the work directory of this script and put another in its place. Set TMPDIR to a directory that you own, such as TMPDIR=\"\$HOME/.cache\" sh tadoru-install.sh, then run this again."
+		fi
+		if group_or_other_writes "$st_mode" && [ $((0$st_mode & 512)) -eq 0 ]; then
+			fail 1 "the directory $1 has mode $st_mode, and TMPDIR leads through it." \
+				"its group or others can rename the work directory of this script and put another in its place. Remove that right or set the sticky bit, or set TMPDIR to a directory that only you can write, then run this again."
+		fi
+	}
+
+	# copy_in SRC DST MIN MAX: copy the regular file SRC (a link is followed) into DST, at most MAX bytes. A
+	# file that is not a regular file, is smaller than MIN, or is larger than MAX is refused. head stops at MAX plus
+	# one byte, so /dev/zero cannot fill the disk, and head opens the file under timeout, so a pipe that
+	# never ends cannot block the shell.
+	copy_in() {
+		[ -f "$1" ] || return 1
+		timeout 120 head -c $(($4 + 1)) -- "$1" >"$2" 2>/dev/null || return 1
+		[ -f "$2" ] && [ ! -L "$2" ] || return 1
+		copy_size=$(wc -c <"$2" 2>/dev/null) || return 1
+		[ "$((copy_size))" -ge "$3" ] && [ "$((copy_size))" -le "$4" ]
+	}
+
+	# walk_tmp DIR: tmp_owner_ok of DIR and of each directory above it. A directory that stat cannot read
+	# refuses the run.
+	walk_tmp() {
+		wt_path=$1
+		while :; do
+			tmp_owner_ok "$wt_path"
+			[ "$wt_path" != / ] || break
+			wt_path=${wt_path%/*}
+			[ -n "$wt_path" ] || wt_path=/
+		done
 	}
 
 	# walk_owners DIR: owner_ok of / and of each directory down to DIR, as far as each exists.
@@ -852,7 +908,7 @@ tadoru_install() {
 		fail 2 "--from $from is not a directory." "name the directory that holds SHA256SUMS and the archive."
 	# An absolute path, so that tar never reads a name with a `:` as the archive of another host.
 	if [ -n "$from" ]; then
-		from=$(CDPATH='' cd -- "$from" 2>/dev/null && pwd) ||
+		from=$(CDPATH='' cd -- "$from" 2>/dev/null && pwd -P) ||
 			fail 2 "--from names a directory that this script cannot enter." "name a directory that you can read."
 	fi
 
@@ -936,7 +992,7 @@ tadoru_install() {
 		need_tools soft_fail "of the removal" systemctl rm
 	else
 		if [ -n "$from" ]; then
-			need_tools fail "of the fetch" tar gzip sha256sum mktemp rm
+			need_tools fail "of the fetch" tar gzip sha256sum mktemp rm head wc
 		else
 			need_tools fail "of the fetch" curl tar gzip sha256sum mktemp rm
 		fi
@@ -952,6 +1008,14 @@ tadoru_install() {
 	# not call it here, so a refusal comes before any prompt for a password.
 	uid=$(id -u 2>/dev/null) || fail 1 "id -u failed." "this script cannot tell who runs it."
 	case $uid in '' | *[!0-9]*) fail 1 "id -u gave \"$uid\", which is not a number." "this script cannot tell who runs it." ;; esac
+	# The directory of --from, in the same way. The script copies the files first, so a swap after the
+	# copy changes nothing, but a swap before it does. Its owner counts too: an owner who is neither root
+	# nor the user can replace the files whatever the mode is.
+	if [ -n "$from" ] && statp "$from" &&
+		{ group_or_other_writes "$st_mode" || { [ "$st_uid" != 0 ] && [ "$st_uid" != "$uid" ]; }; }; then
+		printf '%s: warning: the directory %s of --from belongs to uid %s and has mode %s, so another user can write it.\n' "$prog" "$from" "$st_uid" "$st_mode" >&2
+		printf '%s: warning: another user can replace the files there before this script copies them. Keep them in a directory that only you can write.\n' "$prog" >&2
+	fi
 	if [ "$uid" = 0 ]; then
 		say "user: root, so no sudo"
 	elif command -v sudo >/dev/null 2>&1; then
@@ -978,6 +1042,18 @@ tadoru_install() {
 	walk_owners "${state_root%/*}"
 	walk_owners "${unit_file%/*}"
 	say "paths: owned by root"
+	# The work directory is made below TMPDIR, and root runs files from it. Each directory on the way
+	# down to it must be safe before it is made. An absolute, physical path, so each directory above
+	# it is read.
+	# Every later step uses this physical path, so a link in TMPDIR cannot be pointed elsewhere after the walk.
+	tmp_abs=""
+	if [ "$uninstall" = 0 ]; then
+		tmp_abs=$(CDPATH='' cd -- "$tmp_dir" 2>/dev/null && pwd -P) ||
+			fail 1 "this script cannot enter the temporary directory $tmp_dir." \
+				"set TMPDIR to a directory that you own, such as TMPDIR=\"\$HOME/.cache\" sh tadoru-install.sh, then run this again."
+		walk_tmp "$tmp_abs"
+		tmp_dir=$tmp_abs
+	fi
 
 	# Check 10: what is installed already, read before anything is downloaded. A binary that a
 	# package owns, or that is not a build of this project, is refused here. The comparison of
@@ -1122,10 +1198,28 @@ tadoru_install() {
 	work=$(mktemp -d "$tmp_dir/tadoru-install.XXXXXXXX" 2>/dev/null) ||
 		fail 1 "the temporary directory $tmp_dir takes no new directory." \
 			"set TMPDIR to a directory that you can write, then run this again."
-	# An absolute path, for the same reason as --from: a relative TMPDIR can hold a `:`.
-	work_path=$(CDPATH='' cd -- "$work" 2>/dev/null && pwd) ||
+	# The work directory is a real directory, not a link, directly below the physical TMPDIR.
+	[ ! -L "$work" ] ||
+		fail 1 "the temporary directory $work is a link." "another user may have made it. Set TMPDIR to a directory that you own, then run this again."
+	work_path=$(CDPATH='' cd -- "$work" 2>/dev/null && pwd -P) ||
 		fail 1 "the temporary directory $work cannot be entered." "set TMPDIR to a directory that you can write, then run this again."
+	work_parent=${work_path%/*}
+	[ -n "$work_parent" ] || work_parent=/
+	if [ "$work_parent" != "$tmp_abs" ]; then
+		work=$work_path
+		fail 1 "the temporary directory $work is not directly below $tmp_abs." \
+			"something moved it while this script ran. Set TMPDIR to a directory that you own, then run this again."
+	fi
 	work=$work_path
+	# Read the way down again now that the directory is there, with the same refusals.
+	walk_tmp "$tmp_abs"
+	# The work directory is the user's alone, so no other user can put a file in it.
+	statn "$work" ||
+		fail 1 "the temporary directory $work cannot be read." "set TMPDIR to a directory that you can write, then run this again."
+	if [ "$st_type" != directory ] || [ "$st_uid" != "$uid" ] || [ "$st_mode" != 700 ]; then
+		fail 1 "the temporary directory $work is a $st_type that belongs to uid $st_uid and has mode $st_mode, and it must be a directory of uid $uid with mode 700." \
+			"another user may have made it. Set TMPDIR to a directory that you own, then run this again."
+	fi
 
 	# Fetch 1: the version. Without --version, the redirect of the latest release names it.
 	if [ -n "$version" ]; then
@@ -1198,10 +1292,15 @@ tadoru_install() {
 	# Fetch 2 and 3: the name of the archive of this machine, and SHA256SUMS first.
 	archive="tadoru-$version-linux-$arch.tar.gz"
 	if [ -n "$from" ]; then
-		sums_file="$from/SHA256SUMS"
-		archive_file="$from/$archive"
-		[ -f "$sums_file" ] ||
+		# The files are copied first, and every later step reads the copies, so another user who can
+		# write the directory cannot change a file between the check and the use.
+		[ -f "$from/SHA256SUMS" ] ||
 			fail 3 "the directory $from has no file SHA256SUMS." "download SHA256SUMS of the release $tag into it, then run this again."
+		sums_file="$work/SHA256SUMS"
+		archive_file="$work/$archive"
+		copy_in "$from/SHA256SUMS" "$sums_file" 0 1048576 ||
+			fail 3 "$from/SHA256SUMS cannot be copied into the temporary directory $work: it must be a regular file of at most 1 MiB." \
+				"check the file and that the temporary directory has room, then run this again."
 	else
 		sums_file="$work/SHA256SUMS"
 		archive_file="$work/$archive"
@@ -1251,8 +1350,12 @@ tadoru_install() {
 	if [ -z "$from" ]; then
 		fetch -o "$archive_file" "$releases/download/$tag/$archive" ||
 			fetch_failed "$releases/download/$tag/$archive"
-	elif [ ! -f "$archive_file" ]; then
+	elif [ ! -f "$from/$archive" ]; then
 		fail 3 "the directory $from has no file $archive." "download $archive of the release $tag into it, then run this again."
+	else
+		copy_in "$from/$archive" "$archive_file" 1 536870912 ||
+			fail 3 "$from/$archive cannot be copied into the temporary directory $work: it must be a regular file of 1 byte to 512 MiB." \
+				"check the file and that the temporary directory has room, then run this again."
 	fi
 	actual=$(sha256sum <"$archive_file" 2>/dev/null) || actual=""
 	actual=${actual%%' '*}

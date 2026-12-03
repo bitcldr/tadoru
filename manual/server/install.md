@@ -95,6 +95,33 @@ There is no one-line `curl | sh` form and there will not be one. A script piped 
 whatever answers that URL at that moment. You cannot read it first, and no checksum says you got
 what the project published. The check of `SHA256SUMS` above is the step that such a form skips.
 
+### The install script and its temporary directory
+
+`tadoru-install.sh` makes a work directory under `TMPDIR`, or under `/tmp`, and root runs the
+installer of the archive from it. So the script first turns `TMPDIR` into its physical path, with
+no link in it, and uses only that path from then on. A `TMPDIR` that it cannot enter ends the run
+with exit status 1. The script then walks that path and each directory above it. Root or the user
+who runs the script must own each one. The group and others must not be able to write it, unless it
+has the sticky bit, as `/tmp` has. A directory that fails this, or that `stat` cannot read, ends the
+run with exit status 1 and the message names the directory. Set `TMPDIR` to a directory that you
+own, such as `TMPDIR="$HOME/.cache" sh tadoru-install.sh`.
+
+After `mktemp`, the script checks that the work directory is not a link, that it lies directly below
+that path, that the walk still passes, and that it is a directory of the user with mode 0700. If
+not, it exits with status 1. The script reads each part of the walk without following a link, and a
+part that is not a directory ends the run. After a walk that passes, only root and you can change a
+directory on the path. Root can still change it, so this is no defence against root.
+
+With `--from DIR`, the script copies `SHA256SUMS` and the archive from `DIR` into its work
+directory, and reads only the copies. Each must be a regular file (a link to one is followed, and a
+pipe is refused). The
+list may hold up to 1 MiB, and the archive 1 byte to 512 MiB. A file that is not regular,
+is larger, or is an empty archive ends the run with exit status 3. The copy stops after 120 seconds. A change of a
+file in `DIR` after the copy changes nothing. The script writes a warning where the group or others
+can write `DIR`, or where a user other than root and you owns `DIR`, because a file can still change
+before the copy. The run goes on. It does not check the directories above `DIR`, so keep the files
+in a directory that only you can write, in a path that only you can change.
+
 ## What you need to build
 
 There are two builds. The build of the server alone has no web console in it. The build with the
