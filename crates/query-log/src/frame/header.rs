@@ -150,10 +150,6 @@ impl Header {
     }
 
     /// The header and `body`, with the CRC over both.
-    #[expect(
-        dead_code,
-        reason = "the write of the frames, which calls it, comes next"
-    )]
     pub(super) fn frame(&self, body: &[u8]) -> Vec<u8> {
         let mut bytes = vec![0; HEADER_BYTES];
         bytes[at::MAGIC..at::MAGIC + 4].copy_from_slice(&self.kind.magic().bytes());

@@ -1,0 +1,109 @@
+//! The seeds of the fuzz targets of the frames, written by the encoder, and what each reads as.
+//!
+//! - `log_frame_read`: a file of frames. One file of each kind, a segment of the kinds of the
+//!   log, the same segment with a torn tail, frames before and after zeros, a frame of a later
+//!   version.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use super::*;
+use crate::OneIn;
+
+/// Each seed: its target, its file name and its bytes.
+pub(super) fn all() -> Vec<(&'static str, String, Vec<u8>)> {
+    let bodies = small_bodies();
+    let mut seeds = Vec::new();
+    let mut segment = Vec::new();
+    for (number, (label, body)) in bodies.iter().enumerate() {
+        let frame = write(number as u32, body).unwrap();
+        if body.kind().magic() == Magic::Log && body.kind() != Kind::TrailerPart {
+            segment.extend_from_slice(&frame);
+        }
+        seeds.push(("log_frame_read", (*label).to_owned(), frame.clone()));
+    }
+    let torn = segment[..segment.len() - 9].to_vec();
+    seeds.push(("log_frame_read", "torn-tail".to_owned(), torn));
+    let gap = write(3, &bodies[1].1).unwrap();
+    let mut zeros = vec![0; 300];
+    zeros.extend_from_slice(&gap);
+    seeds.push(("log_frame_read", "zeros-then-a-frame".to_owned(), zeros));
+    let mut later = gap.clone();
+    later[6] = 2;
+    let crc = crc_for(&later).unwrap();
+    later[CRC_AT..CRC_AT + 4].copy_from_slice(&crc.to_le_bytes());
+    seeds.push(("log_frame_read", "a-later-version".to_owned(), later));
+    seeds
+}
+
+/// The head, a gap, a run and a mark.
+fn small_bodies() -> Vec<(&'static str, Body)> {
+    vec![
+        (
+            "head",
+            Body::Head(Head {
+                store: [7; 16],
+                segment: 41,
+                opened_at: 1_764_633_600_000,
+            }),
+        ),
+        (
+            "gap",
+            Body::Gap(Gap {
+                from_at: 1_764_633_600_000,
+                to_at: 1_764_633_660_000,
+                rows: None,
+                cause: GapCause::Torn,
+            }),
+        ),
+        (
+            "run",
+            Body::Run(Run {
+                first_id: 1 << 30,
+                one_in: OneIn::of(10),
+            }),
+        ),
+        ("mark", Body::Mark(Mark::Day(1_764_633_600_000))),
+    ]
+}
+
+/// What a seed of `target` reads as, in words: the state of each frame of a scan, the body of a
+/// plain frame, or the parts and the join of a trailer. Two seeds that read the same give the
+/// same words, whatever bytes zstd chose.
+pub(super) fn meaning(target: &str, bytes: &[u8]) -> String {
+    match target {
+        "log_frame_read" => {
+            let mut budget = Budget::of_file(bytes);
+            let mut words = Vec::new();
+            let mut at = 0;
+            while at < bytes.len() {
+                let mut unpacked = Vec::new();
+                match state(bytes, at, Before::default(), &mut unpacked, &mut budget) {
+                    State::Valid { header, body } => {
+                        words.push(format!("{:?} {body:?}", header.number));
+                        at += header.frame_len();
+                    }
+                    State::Unsupported(envelope) => {
+                        words.push(format!(
+                            "unsupported {} {}",
+                            envelope.version, envelope.kind
+                        ));
+                        break;
+                    }
+                    State::Corrupt {
+                        refusal,
+                        after: After::Frame(next),
+                    } => {
+                        words.push(format!("corrupt {refusal:?} to {}", next - at));
+                        at = next;
+                    }
+                    other => {
+                        words.push(format!("{other:?}"));
+                        break;
+                    }
+                }
+            }
+            words.join("\n")
+        }
+        _ => panic!("no seeds of {target}"),
+    }
+}

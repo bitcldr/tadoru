@@ -1,9 +1,190 @@
-//! The bytes under the frames (`wire.rs`): the CRC and the varints against literals written by
-//! hand.
+//! The frames (`frame.rs`): their bytes against literals written by hand, the round trip of the
+//! small kinds, the bounds of the envelope and of a body, and the seeds of the fuzz targets. The
+//! helpers here serve the tests of each kind as well.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
+
 use super::wire::{Crc, In, Out};
+use super::*;
+use crate::OneIn;
+
+pub(super) fn pick<T: Copy>(rng: &mut StdRng, from: &[T]) -> T {
+    from[rng.random_range(0..from.len())]
+}
+
+/// The body read back from `frame`, written from `body` as number `number`.
+pub(super) fn round_trip(number: u32, body: &Body) {
+    let frame = write(number, body).unwrap();
+    let mut unpacked = Vec::new();
+    match read(&frame, 0, Before::default(), &mut unpacked).unwrap() {
+        Read::Valid { header, body: read } => {
+            assert_eq!(header.number, number);
+            assert_eq!(header.kind, body.kind());
+            assert_eq!(header.frame_len(), frame.len());
+            assert_eq!(&read, body);
+        }
+        Read::Unsupported(envelope) => panic!("a frame of this build is unsupported: {envelope:?}"),
+    }
+}
+
+/// A random head, gap, run and mark write and read back to themselves.
+#[test]
+fn random_small_bodies_read_back_to_themselves() {
+    let mut rng = StdRng::seed_from_u64(0x6b69_6e64);
+    for _ in 0..200 {
+        round_trip(
+            rng.random(),
+            &Body::Head(Head {
+                store: rng.random(),
+                segment: rng.random(),
+                opened_at: rng.random(),
+            }),
+        );
+        let from_at: i64 = rng.random_range(i64::MIN / 2..i64::MAX / 2);
+        round_trip(
+            rng.random(),
+            &Body::Gap(Gap {
+                from_at,
+                to_at: from_at + rng.random_range(0..i64::MAX / 2),
+                rows: rng
+                    .random_bool(0.5)
+                    .then(|| rng.random_range(0..u64::MAX - 1)),
+                cause: pick(
+                    &mut rng,
+                    &[GapCause::Torn, GapCause::Lost, GapCause::Dropped],
+                ),
+            }),
+        );
+        round_trip(
+            rng.random(),
+            &Body::Run(Run {
+                first_id: rng.random(),
+                one_in: OneIn::of(rng.random_range(1..=u32::MAX)),
+            }),
+        );
+        let mark = match rng.random_bool(0.5) {
+            true => Mark::Day(rng.random_range(-100_000..100_000i64) * 86_400_000),
+            false => Mark::Month {
+                year: rng.random(),
+                month: rng.random_range(1..=12),
+            },
+        };
+        round_trip(rng.random(), &Body::Mark(mark));
+    }
+}
+
+/// A body that reads back as another is refused, not written: a count of a gap past the largest
+/// that its column holds.
+/// Break: drop the compare of the body read back in `write`.
+#[test]
+fn a_value_that_its_column_cannot_hold_is_not_written() {
+    let gap = |rows| {
+        write(
+            0,
+            &Body::Gap(Gap {
+                from_at: 0,
+                to_at: 1,
+                rows,
+                cause: GapCause::Dropped,
+            }),
+        )
+    };
+    assert!(gap(Some(u64::MAX - 1)).is_ok());
+    assert!(matches!(gap(Some(u64::MAX)), Err(Unwritable::Differs)));
+}
+
+/// `decode_body` takes a body of exactly the length that its header states, and of 5 MiB at
+/// most, before it reads a stream.
+/// Break: drop either test at the start of `decode_body`.
+#[test]
+fn a_body_of_another_length_is_refused() {
+    let unpacked = wire::join(&[small::encode_gap(&Gap {
+        from_at: 0,
+        to_at: 1,
+        rows: None,
+        cause: GapCause::Torn,
+    })]);
+    let mut header = Header::empty(Kind::Gap);
+    header.unpacked_len = unpacked.len() as u32;
+    assert!(decode_body(&header, &unpacked).is_ok());
+    let mut longer = unpacked.clone();
+    longer.push(0);
+    assert_eq!(decode_body(&header, &longer), Err(Refusal::Unpacked));
+    assert_eq!(decode_body(&header, &unpacked[1..]), Err(Refusal::Unpacked));
+    let big = vec![0; MAX_UNPACKED + 1];
+    header.unpacked_len = big.len() as u32;
+    assert_eq!(
+        decode_body(&header, &big),
+        Err(Refusal::UnpackedLength(MAX_UNPACKED as u32 + 1))
+    );
+    header.unpacked_len = MAX_UNPACKED as u32;
+    assert_eq!(
+        decode_body(&header, &big[1..]),
+        Err(Refusal::Table),
+        "5 MiB exactly passes its bound and reads its table"
+    );
+}
+
+/// The bounds of the envelope hold at their value, and refuse one more: the body at 6 MiB, the
+/// unpacked body at 5 MiB, the rows at 4,096, and the header at 256 bytes.
+/// Break: write `<` for `<=` in a bound of `Envelope::parse`.
+#[test]
+fn the_bounds_of_the_envelope_hold_at_their_value() {
+    let frame = write(
+        0,
+        &Body::Gap(Gap {
+            from_at: 0,
+            to_at: 1,
+            rows: None,
+            cause: GapCause::Torn,
+        }),
+    )
+    .unwrap();
+    let with = |at: usize, value: u32| {
+        let mut bytes = frame[..32].to_vec();
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        Envelope::parse(&bytes)
+    };
+    for (at, bound, refusal) in [
+        (
+            12,
+            MAX_BODY as u32,
+            Refusal::BodyLength(MAX_BODY as u32 + 1),
+        ),
+        (
+            16,
+            MAX_UNPACKED as u32,
+            Refusal::UnpackedLength(MAX_UNPACKED as u32 + 1),
+        ),
+        (20, MAX_ROWS as u32, Refusal::Rows(MAX_ROWS as u32 + 1)),
+        (
+            8,
+            MAX_HEADER as u32,
+            Refusal::HeaderLength(MAX_HEADER as u32 + 1),
+        ),
+    ] {
+        assert!(with(at, bound).is_ok(), "the bound at {at}");
+        assert_eq!(with(at, bound + 1), Err(refusal));
+    }
+    // A frame of a later version with a header of 256 bytes is unsupported, so it reads.
+    let mut later = frame.clone();
+    later[6..8].copy_from_slice(&2u16.to_le_bytes());
+    later[8..12].copy_from_slice(&(MAX_HEADER as u32).to_le_bytes());
+    later.splice(
+        HEADER_BYTES..HEADER_BYTES,
+        vec![0; MAX_HEADER - HEADER_BYTES],
+    );
+    let crc = crc_for(&later).unwrap();
+    later[CRC_AT..CRC_AT + 4].copy_from_slice(&crc.to_le_bytes());
+    let mut unpacked = Vec::new();
+    assert!(matches!(
+        read(&later, 0, Before::default(), &mut unpacked),
+        Ok(Read::Unsupported(envelope)) if envelope.header_len == MAX_HEADER as u32
+    ));
+}
 
 /// The CRC is CRC-32 of IEEE 802.3: the check value of its catalogue for "123456789".
 /// Break: start the register at 0 in place of all ones.
@@ -53,4 +234,70 @@ fn varints_take_the_bytes_of_leb128() {
     assert_eq!(stream.signed(), Ok(1));
     assert_eq!(stream.signed(), Ok(-64));
     assert_eq!(stream.end(), Ok(()));
+}
+
+/// The first 32 bytes of a gap frame of number 7, and its unpacked body, byte by byte.
+/// Break: write the kind before the magic, or the number as big endian.
+#[test]
+fn a_frame_has_the_bytes_of_its_layout() {
+    let gap = Gap {
+        from_at: 0,
+        to_at: 0,
+        rows: None,
+        cause: GapCause::Torn,
+    };
+    let frame = write(7, &Body::Gap(gap)).unwrap();
+    let body_len = (frame.len() - 104) as u32;
+    assert_eq!(&frame[0..4], b"TQL1");
+    assert_eq!(&frame[4..6], [4, 0], "the kind of a gap");
+    assert_eq!(&frame[6..8], [1, 0], "version 1");
+    assert_eq!(&frame[8..12], [104, 0, 0, 0], "the length of the header");
+    assert_eq!(&frame[12..16], body_len.to_le_bytes());
+    assert_eq!(
+        &frame[16..20],
+        [14, 0, 0, 0],
+        "the table of one stream and four bytes"
+    );
+    assert_eq!(&frame[20..24], [0, 0, 0, 0], "no row");
+    assert_eq!(&frame[28..32], [7, 0, 0, 0], "the number");
+    assert!(frame[32..104].iter().all(|byte| *byte == 0));
+    let crc = Crc::new().add(&frame[..24]).add(&frame[28..]).value();
+    assert_eq!(&frame[24..28], crc.to_le_bytes());
+    let mut unpacked = Vec::new();
+    wire::unpack(&frame[104..], 14, &mut unpacked).unwrap();
+    assert_eq!(
+        unpacked,
+        [1, 0, 10, 0, 0, 0, 4, 0, 0, 0, 0x00, 0x00, 0x00, 0x01],
+        "one stream at 10 of 4 bytes: from 0, to 0, no count, torn"
+    );
+    let rollup = write(0, &Body::Mark(Mark::Day(0))).unwrap();
+    assert_eq!(&rollup[0..8], [b'T', b'Q', b'R', b'1', 10, 0, 1, 0]);
+}
+
+/// Where somebody asks for them, the seeds of the fuzz targets, written by the encoder:
+/// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p query-log seeds`. Without the variable, each seed on
+/// the disk must still read as what the encoder writes now, so a change of the form refreshes
+/// them. The test compares what each seed reads as, not its bytes: a new build of zstd can pack
+/// the same body in other bytes.
+#[test]
+fn seeds_for_the_frame_targets() {
+    let fuzz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds");
+    let seeds = super::seeds::all();
+    let write = std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some();
+    for (target, label, bytes) in &seeds {
+        let path = fuzz.join(target).join(label);
+        if write {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+        }
+        let on_disk =
+            std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        assert_eq!(
+            super::seeds::meaning(target, &on_disk),
+            super::seeds::meaning(target, bytes),
+            "{} does not read as what the encoder writes",
+            path.display()
+        );
+    }
+    assert!(seeds.len() >= 7, "only {} seeds", seeds.len());
 }

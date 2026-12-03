@@ -15,21 +15,30 @@
 //! bound that the reader checks before it allocates. A decoded text is a slice of the unpacked
 //! body, never a copy.
 //!
-//! `header` holds the header, and `wire` the bytes under the body: the CRC, the varints, the
-//! table of streams and the zstd of the body. The bodies of the kinds, the read and the write of a
-//! frame, and its states in its file come with their own files.
+//! [`state`] gives the four states of a frame in its file: valid, unsupported (a later version),
+//! a torn tail (an append that did not finish), or corrupt. Only the end of a file can hold a torn
+//! tail, and no rule of this module ever calls an unsupported frame or a frame before an intact
+//! one torn.
+//!
+//! Each kind has its body in its own file. `small` holds the head, the gap, the run and the
+//! mark. The bodies of the other kinds come with their own files, and until then a frame of such a
+//! kind reads as unsupported. `wire` holds the bytes under them, and `header` the header.
 
 mod header;
-#[expect(
-    dead_code,
-    reason = "the read and the write of the frames, which call it, come next"
-)]
+mod small;
 mod wire;
 
+#[cfg(test)]
+mod body_tests;
+#[cfg(test)]
+mod seeds;
+#[cfg(test)]
+mod state_tests;
 #[cfg(test)]
 mod tests;
 
 pub use header::{BLOOM_BYTES, CRC_AT, Envelope, Header, crc_for};
+pub use small::{Gap, GapCause, Head, Mark, Run};
 
 /// The version of the form that this build writes, and the latest that it reads.
 pub const VERSION: u16 = 1;
@@ -147,6 +156,44 @@ impl Kind {
     pub fn of_code(code: u16) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.code() == code)
     }
+
+    /// The streams of a body of this kind in version 1.
+    const fn streams(self) -> u16 {
+        match self {
+            Self::Head | Self::Gap | Self::Run | Self::Mark => 1,
+            _ => 0,
+        }
+    }
+}
+
+/// The body of a frame, decoded. A text borrows the unpacked body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Body {
+    Head(Head),
+    Gap(Gap),
+    Run(Run),
+    Mark(Mark),
+}
+
+impl Body {
+    pub const fn kind(&self) -> Kind {
+        match self {
+            Self::Head(_) => Kind::Head,
+            Self::Gap(_) => Kind::Gap,
+            Self::Run(_) => Kind::Run,
+            Self::Mark(_) => Kind::Mark,
+        }
+    }
+}
+
+/// What a frame is judged against: the frames before it in its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Before {
+    /// The number of the valid frame before it in the file. Its own number must be past it.
+    pub number: Option<u32>,
+    /// The last id of the frame of rows before it in the log. The first id of a frame of rows
+    /// must be past it.
+    pub last_id: Option<u64>,
 }
 
 /// Why a frame is not valid. Each names the first rule that failed.
@@ -221,4 +268,348 @@ pub enum Fault {
     Order,
     #[error("a time is not at the start of its hour, day or month")]
     Align,
+}
+
+/// A frame that reads: valid, or of a later version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Read {
+    Valid {
+        header: Header,
+        body: Body,
+    },
+    /// The magic, the lengths and the CRC hold, and the version is later than this build reads.
+    Unsupported(Envelope),
+}
+
+/// The state of the frame at a place of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    Valid {
+        header: Header,
+        body: Body,
+    },
+    Unsupported(Envelope),
+    /// An append that did not finish: the frame runs past the end of the file, or it and every
+    /// byte after it are zeros, and no intact frame starts anywhere after it.
+    TornTail,
+    /// Anything else. `after` says where the next intact frame starts, if any does.
+    Corrupt {
+        refusal: Refusal,
+        after: After,
+    },
+}
+
+/// What the look ahead of a frame that is not intact found after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum After {
+    /// The next intact frame starts at this place of the file.
+    Frame(usize),
+    /// No intact frame starts anywhere after it.
+    Nothing,
+    /// The look ahead ran out of its budget: nothing past the frame is known.
+    Unknown,
+}
+
+/// The frame at `at` of `file`, if it reads: valid by every rule against `before`, or of a later
+/// version. `unpacked` takes the unpacked body, and each text of the body borrows it.
+///
+/// The envelope comes first: the bounds of every version, the frame inside the file, and the
+/// CRC. A later version is then unsupported, whatever its kind and its header. The rules of
+/// version 1 come after.
+pub fn read(
+    file: &[u8],
+    at: usize,
+    before: Before,
+    unpacked: &mut Vec<u8>,
+) -> Result<Read, Refusal> {
+    read_within(file, at, before, unpacked, &mut Budget::unlimited())
+}
+
+/// [`read`], with the bytes that it checks charged to `budget`: the frame for its CRC, and its
+/// unpacked length for its unpack. A frame that the budget cannot pay for is refused as
+/// [`Refusal::Budget`] before its check.
+fn read_within(
+    file: &[u8],
+    at: usize,
+    before: Before,
+    unpacked: &mut Vec<u8>,
+    budget: &mut Budget,
+) -> Result<Read, Refusal> {
+    let bytes = file.get(at..).ok_or(Refusal::PastEnd)?;
+    let envelope = Envelope::parse(bytes)?;
+    let frame = bytes.get(..envelope.frame_len()).ok_or(Refusal::PastEnd)?;
+    budget.spend(frame.len())?;
+    if header::crc_of(frame, envelope.header_len as usize) != envelope.crc {
+        return Err(Refusal::Crc);
+    }
+    if envelope.version > VERSION || Kind::of_code(envelope.kind).is_some_and(|kind| !decoded(kind))
+    {
+        return Ok(Read::Unsupported(envelope));
+    }
+    let header = Header::parse(frame)?;
+    if let Some(number) = before.number
+        && header.number <= number
+    {
+        return Err(Refusal::Number {
+            number: header.number,
+            before: number,
+        });
+    }
+    budget.spend(header.unpacked_len as usize)?;
+    wire::unpack(
+        &frame[HEADER_BYTES..],
+        header.unpacked_len as usize,
+        unpacked,
+    )?;
+    let body = decode_body(&header, unpacked)?;
+    Ok(Read::Valid { header, body })
+}
+
+/// Whether this build decodes the body of `kind`. The bodies of the other kinds come with their
+/// own files. Until then a frame of such a kind whose envelope and CRC hold is intact, as a frame
+/// of a later version is: it reads as unsupported, so no scan cuts across it. A code that names no
+/// kind is still refused.
+const fn decoded(kind: Kind) -> bool {
+    matches!(kind, Kind::Head | Kind::Gap | Kind::Run | Kind::Mark)
+}
+
+/// The body of `header` from its unpacked bytes, with no CRC and no zstd: every rule of the body
+/// of its kind, and of the body against the header.
+pub fn decode_body(header: &Header, unpacked: &[u8]) -> Result<Body, Refusal> {
+    if header.unpacked_len as usize > MAX_UNPACKED {
+        return Err(Refusal::UnpackedLength(header.unpacked_len));
+    }
+    if unpacked.len() != header.unpacked_len as usize {
+        return Err(Refusal::Unpacked);
+    }
+    let kind = header.kind;
+    let rows = header.rows as usize;
+    match (kind, rows) {
+        (Kind::Rows, 1..=MAX_ROWS) => {}
+        (Kind::Rows, _) => return Err(Refusal::Rows(header.rows)),
+        (_, 0) => {
+            let zero = header.first_id == 0
+                && header.last_id == 0
+                && header.min_at == 0
+                && header.max_at == 0
+                && header.min_elapsed_us == 0
+                && header.max_elapsed_us == 0
+                && header.client_bloom == [0; BLOOM_BYTES];
+            if !zero {
+                return Err(Refusal::Zero);
+            }
+        }
+        (_, _) => return Err(Refusal::Rows(header.rows)),
+    }
+    if !decoded(kind) {
+        return Err(Refusal::Kind(kind.code()));
+    }
+    let mut streams = wire::split(unpacked, kind.streams())?;
+    let stream = streams.pop().ok_or(Refusal::Table)?;
+    Ok(match kind {
+        Kind::Head => Body::Head(small::decode_head(stream)?),
+        Kind::Gap => Body::Gap(small::decode_gap(stream)?),
+        Kind::Run => Body::Run(small::decode_run(stream)?),
+        _ => Body::Mark(small::decode_mark(stream)?),
+    })
+}
+
+/// Why a body cannot be written as a frame.
+#[derive(Debug, thiserror::Error)]
+pub enum Unwritable {
+    #[error("the frame would not read back: {0}")]
+    Refused(Refusal),
+    #[error("zstd did not pack the body: {0}")]
+    Pack(std::io::Error),
+    #[error("the frame reads back to another body")]
+    Differs,
+}
+
+/// `body` as the frame of number `number`, header and body, with its CRC.
+///
+/// The header of a frame of rows takes its ids, its ranges and its client bloom from the rows.
+/// The frame is read back before it is given, and must give `body` again. So no caller can write
+/// a frame that does not read, or that reads as another body: a body past a bound, rows with ids
+/// that do not rise by one, a list out of its order, or a value that its column cannot hold is
+/// refused here.
+pub fn write(number: u32, body: &Body) -> Result<Vec<u8>, Unwritable> {
+    let (streams, mut header) = match body {
+        Body::Head(head) => (vec![small::encode_head(head)], Header::empty(Kind::Head)),
+        Body::Gap(gap) => (vec![small::encode_gap(gap)], Header::empty(Kind::Gap)),
+        Body::Run(run) => (vec![small::encode_run(run)], Header::empty(Kind::Run)),
+        Body::Mark(mark) => (vec![small::encode_mark(mark)], Header::empty(Kind::Mark)),
+    };
+    let unpacked = wire::join(&streams);
+    if unpacked.len() > MAX_UNPACKED {
+        return Err(Unwritable::Refused(Refusal::UnpackedLength(
+            u32::try_from(unpacked.len()).unwrap_or(u32::MAX),
+        )));
+    }
+    let packed = wire::pack(&unpacked).map_err(Unwritable::Pack)?;
+    if packed.len() > MAX_BODY {
+        return Err(Unwritable::Refused(Refusal::BodyLength(
+            u32::try_from(packed.len()).unwrap_or(u32::MAX),
+        )));
+    }
+    header.number = number;
+    header.unpacked_len = unpacked.len() as u32;
+    header.body_len = packed.len() as u32;
+    let frame = header.frame(&packed);
+    let mut check = Vec::new();
+    match read(&frame, 0, Before::default(), &mut check) {
+        Ok(Read::Valid { body: back, .. }) if back == *body => Ok(frame),
+        Ok(Read::Valid { .. }) => Err(Unwritable::Differs),
+        Ok(Read::Unsupported(_)) => Err(Unwritable::Refused(Refusal::Version(VERSION))),
+        Err(refusal) => Err(Unwritable::Refused(refusal)),
+    }
+}
+
+impl Header {
+    /// The header of a kind that holds no row: every field of the rows at zero.
+    const fn empty(kind: Kind) -> Self {
+        Self {
+            kind,
+            body_len: 0,
+            unpacked_len: 0,
+            rows: 0,
+            number: 0,
+            first_id: 0,
+            last_id: 0,
+            min_at: 0,
+            max_at: 0,
+            min_elapsed_us: 0,
+            max_elapsed_us: 0,
+            client_bloom: [0; BLOOM_BYTES],
+        }
+    }
+}
+
+/// The bytes of the checks of a scan that do not move it forward: the CRC and the unpack of each
+/// frame that does not read, and of each candidate of a look ahead.
+///
+/// A frame that reads costs the budget nothing, and neither does the read of a frame that a look
+/// ahead found, so a file of valid frames always reads to its end, however well its bodies pack.
+/// One budget serves the whole scan of a file: four times its size, and one frame of the largest
+/// size. A file of the log holds a few damaged frames and false magics at most, and its scan takes
+/// a small part of the budget. A file made to hold many frames that overlap uses it up, and the
+/// rest of the file is then not known, so nothing of it is cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budget {
+    left: usize,
+    spent: usize,
+}
+
+impl Budget {
+    /// The budget of the scan of `file`.
+    pub const fn of_file(file: &[u8]) -> Self {
+        Self {
+            left: file.len().saturating_mul(4).saturating_add(MAX_FRAME),
+            spent: 0,
+        }
+    }
+
+    /// No bound, for the read of one frame that a caller knows.
+    const fn unlimited() -> Self {
+        Self {
+            left: usize::MAX,
+            spent: 0,
+        }
+    }
+
+    /// The bytes that the scan has checked so far. It never passes the budget.
+    pub const fn spent(&self) -> usize {
+        self.spent
+    }
+
+    fn spend(&mut self, bytes: usize) -> Result<(), Refusal> {
+        match self.left.checked_sub(bytes) {
+            Some(left) => {
+                self.left = left;
+                self.spent += bytes;
+                Ok(())
+            }
+            None => {
+                self.left = 0;
+                Err(Refusal::Budget)
+            }
+        }
+    }
+}
+
+/// The state of the frame at `at` of `file`, judged against `before`.
+///
+/// A frame that reads costs `budget` nothing. A frame that does not read is charged the work of
+/// its checks, and looks ahead for the next intact frame, from the byte after its start to the end
+/// of the file: a frame that reads alone, with no context. Each place that holds a magic is a
+/// candidate, and each candidate is charged. Where the budget runs out, at this frame or in its
+/// look ahead, the frame is corrupt as [`Refusal::Budget`] and nothing after it is known. A scan
+/// stops at the end of the file: no frame starts there, and this gives a torn tail for it.
+///
+/// A frame that does not read is a torn tail where no intact frame follows it, and one of these
+/// holds: it runs past the end of the file, it and every byte after it are zeros, or it is of its
+/// full length with a CRC that fails and only zeros after it. An append that the power cut in
+/// its middle leaves each of them.
+pub fn state(
+    file: &[u8],
+    at: usize,
+    before: Before,
+    unpacked: &mut Vec<u8>,
+    budget: &mut Budget,
+) -> State {
+    let mut work = Budget::unlimited();
+    let refusal = match read_within(file, at, before, unpacked, &mut work) {
+        Ok(Read::Valid { header, body }) => return State::Valid { header, body },
+        Ok(Read::Unsupported(envelope)) => return State::Unsupported(envelope),
+        Err(refusal) => refusal,
+    };
+    let unknown = State::Corrupt {
+        refusal: Refusal::Budget,
+        after: After::Unknown,
+    };
+    if budget.spend(work.spent()).is_err() {
+        return unknown;
+    }
+    let after = look_ahead(file, at.saturating_add(1), budget);
+    if after == After::Unknown {
+        return unknown;
+    }
+    let rest = file.get(at..).unwrap_or_default();
+    let zeros = |bytes: &[u8]| bytes.iter().all(|byte| *byte == 0);
+    let torn = match refusal {
+        Refusal::PastEnd => true,
+        Refusal::Crc => Envelope::parse(rest)
+            .ok()
+            .and_then(|envelope| rest.get(envelope.frame_len()..))
+            .is_some_and(zeros),
+        _ => zeros(rest),
+    };
+    match (torn, after) {
+        (true, After::Nothing) => State::TornTail,
+        (_, after) => State::Corrupt { refusal, after },
+    }
+}
+
+/// The first place at or after `from` where an intact frame starts.
+///
+/// A candidate costs nothing past its magic and its envelope where its lengths do not fit the
+/// file. Where they fit, it costs its length for the CRC, and its unpacked length where the CRC
+/// holds, from `budget`.
+pub(crate) fn look_ahead(file: &[u8], from: usize, budget: &mut Budget) -> After {
+    let mut scratch = Vec::new();
+    let mut place = from;
+    while let Some(rest) = file.get(place..) {
+        let Some(offset) = rest
+            .windows(4)
+            .position(|window| Magic::of_bytes(window).is_some())
+        else {
+            return After::Nothing;
+        };
+        place += offset;
+        match read_within(file, place, Before::default(), &mut scratch, budget) {
+            Ok(_) => return After::Frame(place),
+            Err(Refusal::Budget) => return After::Unknown,
+            Err(_) => place += 1,
+        }
+    }
+    After::Nothing
 }
