@@ -43,3 +43,10 @@ path = "fuzz_targets/plan_denial.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "local_root_reply"
+path = "fuzz_targets/local_root_reply.rs"
+test = false
+doc = false
+bench = false

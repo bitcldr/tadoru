@@ -415,7 +415,7 @@ jobs:
               copy_apply catalog_read root_records zonemd_verify
           - crate: resolver
             targets: >-
-              step_read signature_check plan_denial
+              step_read signature_check plan_denial local_root_reply
           - crate: acme
             targets: >-
               certificate_read order_step
@@ -627,6 +627,7 @@ jobs:
         crates/zone:record_line crates/zone:record_import crates/zone:copy_apply crates/zone:catalog_read
         crates/zone:root_records crates/zone:zonemd_verify
         crates/resolver:step_read crates/resolver:signature_check crates/resolver:plan_denial
+        crates/resolver:local_root_reply
         crates/acme:certificate_read crates/acme:order_step
         crates/config:setting_write crates/config:blocking_read crates/config:clients_read
         crates/config:list_import crates/cert-files:pkcs12_read crates/cert-files:pkcs12_inside
