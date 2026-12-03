@@ -358,6 +358,8 @@ mod tests {
             std::fs::create_dir_all(&state).unwrap();
             drop(state::ControlStore::open(&state).unwrap());
         }
+        // The lock file of a start, in the root that the rewrite opens alone.
+        drop(state::Owner::take(&one.join("state")).unwrap());
         std::fs::write(
             state::backup::unfinished_path(&one.join("state")),
             b"a restore\n",
@@ -397,6 +399,8 @@ mod tests {
             std::fs::create_dir_all(&state).unwrap();
             drop(state::ControlStore::open(&state).unwrap());
         }
+        // The lock file of a start, in the root that the rewrite opens alone.
+        drop(state::Owner::take(&one.join("state")).unwrap());
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&one, &link).unwrap();
         let control = one.join("state").join(state::control::FILE);
@@ -487,6 +491,8 @@ mod tests {
             drop(state::ControlStore::open(&state).unwrap());
             drop(state::AuthStore::open(&state).unwrap());
         }
+        // The lock file of a start, in the root that the rewrite opens alone.
+        drop(state::Owner::take(&one.join("state")).unwrap());
         (one, other)
     }
 

@@ -32,7 +32,7 @@ fn roots_in(dir: &Path) -> Roots {
 /// A state root at `path` in which a start took the lock once.
 fn started(path: &Path) {
     std::fs::create_dir_all(path).unwrap();
-    drop(state::Owner::take(path).unwrap());
+    drop(crate::cli::tests::owned(path));
 }
 
 /// A temporary directory with the roots of a state root that a start took once.
@@ -85,7 +85,7 @@ fn names(path: &Path) -> Vec<String> {
 fn a_held_lock_is_refused_with_what_was_seen() {
     let (_dir, roots) = stopped();
     put_secret(&roots.state.path, "kept");
-    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let _server = crate::cli::tests::owned(&roots.state.path);
     let said = clear(&roots, NAME);
     assert!(
         refused(&said).starts_with("the state root is locked, and no server answers on "),
@@ -117,7 +117,7 @@ fn a_held_lock_with_a_socket_that_cannot_be_asked_is_refused_with_its_error() {
     }
     let (_dir, roots) = stopped();
     put_secret(&roots.state.path, "kept");
-    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let _server = crate::cli::tests::owned(&roots.state.path);
     let socket = roots.runtime.path.join(crate::socket::SOCKET);
     let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -140,20 +140,18 @@ fn a_held_lock_with_a_socket_that_cannot_be_asked_is_refused_with_its_error() {
     assert_eq!(std::fs::read(secret_file(&roots)).unwrap(), b"kept");
 }
 
-/// A lock file that is no database is its own error, and no word of a running server or of another
-/// command. Break: every error of the lock worded as a held one.
+/// A lock file that is no regular file is its own error, and no word of a running server or of
+/// another command. Break: every error of the lock worded as a held one.
 #[test]
 fn a_damaged_lock_file_is_its_own_error() {
     let (_dir, roots) = stopped();
     put_secret(&roots.state.path, "kept");
-    std::fs::write(
-        roots.state.path.join(state::owner::FILE),
-        b"not a database at all",
-    )
-    .unwrap();
+    let lock = roots.state.path.join(state::owner::FILE);
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
     let said = clear(&roots, NAME);
     let text = refused(&said);
-    assert!(text.contains("owner.sqlite"), "{text}");
+    assert!(text.contains("owner.lock: is not a regular file"), "{text}");
     assert!(!text.contains("server is running"), "{text}");
     assert!(!text.contains("another command"), "{text}");
     assert!(secret_file(&roots).exists());
@@ -199,7 +197,7 @@ fn root_over_a_state_root_of_another_user_is_refused() {
     std::os::unix::fs::chown(&lock, Some(65534), Some(65534)).unwrap();
     let said = clear(&roots, NAME);
     assert!(refused(&said).contains("belongs to user 65534"), "{said:?}");
-    assert_eq!(names(&roots.state.path), vec![String::from("owner.sqlite")]);
+    assert_eq!(names(&roots.state.path), vec![String::from("owner.lock")]);
     assert_eq!(std::fs::metadata(&lock).unwrap().len(), 0);
 }
 
@@ -224,7 +222,7 @@ fn a_state_root_that_no_start_made_is_refused_and_nothing_is_made() {
     std::fs::create_dir(&roots.state.path).unwrap();
     let said = clear(&roots, NAME);
     assert!(
-        refused(&said).contains("holds no owner.sqlite, so no server started here yet"),
+        refused(&said).contains("holds no owner.lock, so no server started here yet"),
         "{said:?}"
     );
     assert_eq!(names(&roots.state.path), Vec::<String>::new());
@@ -380,7 +378,7 @@ fn a_state_root_swapped_after_the_check_changes_neither_root() {
         let path = &swapped.roots.state.path;
         let b_names = match b_started {
             false => vec![String::from("secrets")],
-            true => vec![String::from("owner.sqlite"), String::from("secrets")],
+            true => vec![String::from("owner.lock"), String::from("secrets")],
         };
         assert_eq!(names(path), b_names);
         assert_eq!(std::fs::read(secret_in(path)).unwrap(), b"in b");
@@ -443,7 +441,7 @@ fn swap_link_after_the_check(roots: &Roots, to: &Path) {
 fn a_descriptor_of_the_lock_file_held_before_is_no_proof() {
     let (_dir, roots, a, b) = linked_roots();
     let _inherited = std::fs::File::open(a.join(state::owner::FILE)).unwrap();
-    let _server = state::Owner::take(&a).unwrap();
+    let _server = crate::cli::tests::owned(&a);
     assert!(
         refused(&clear(&roots, NAME)).starts_with("the state root is locked"),
         "the server holds the root that the link names"

@@ -63,7 +63,7 @@ fn a_start_over_the_mark_of_a_restore_refuses() {
     // start, or the lock of the state root, was made.
     assert_eq!(std::fs::read(&ledger).expect("the ledger reads"), before);
     for name in [
-        "owner.sqlite",
+        "owner.lock",
         "prune.lock",
         "auth.sqlite",
         "telemetry.sqlite",

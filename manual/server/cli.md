@@ -123,6 +123,25 @@ path. They log in like any other client.
 
 A refusal from `restore` says so and names the way in, which is to stop the server.
 
+### The lock of the state root
+
+The lock is `owner.lock`, an empty file in the state root. The process that owns the state root
+holds an exclusive `flock` of it while it runs. The operating system lets it go when the process
+ends, by a crash or a `kill -9` too, so nothing needs to be cleaned up. A second process that takes
+the state root is refused at once, with the message of
+[The command line refuses](troubleshooting.md#the-command-line-refuses).
+
+Only a start of the server and `tadoru restore` make the file. Every other command that takes the
+lock refuses a state root with no `owner.lock`, makes no file, and says that no server took this
+state root yet. Start the server once, and run the command again.
+
+A state root that holds `owner.sqlite`, the lock of an older build, is refused by the start and by
+every command that takes the lock, and nothing changes. An older build does not see the lock of this
+one. Stop each process of the older build, and delete `owner.sqlite` with every process stopped. Do
+not delete or replace `owner.lock` while a process can run: a new file under the name is another
+lock. Keep the state root on local storage. A network volume may not lock a file, and the take then
+refuses with that reason.
+
 ## `tadoru config`
 
 ```bash
@@ -1512,6 +1531,15 @@ on these routes alone ([Accounts](accounts.md)). Another user is refused by the 
   owner of the state root, and it must be the process that holds the lock of the state root. So a
   process on the socket beside a stopped server, or a server of another state root, gets nothing,
   for root too. Each request after goes over that one connection.
+- The command reads that proof from the kernel: one open file of the process on the socket is the
+  `owner.lock` of this state root, and `/proc/<pid>/fdinfo` lists its `flock` with the inode of that
+  file. A server that is not dumpable keeps its open files from its own user, as one whose binary
+  has file capabilities does: the container image, and a checkout after `setcap`. The command then
+  reads `/proc/locks` for the `flock` of that process, with the device and the inode of the file.
+  The `/proc` must be of the pid namespace of the command. The command refuses while the server
+  runs where `/proc` does not show the process, as with `hidepid`, where it reads `/proc/locks` and
+  the kernel lists the lock on another device than `stat` gives, as on btrfs, and on a system with
+  no such `/proc`, as macOS. Run it with the server stopped there.
 - `secret set` asks for the list first. So a server that refuses this user, or knows no secret of
   that name, refuses before the value is asked. Then the server tries the value on a certificate
   source that reads it, writes it, and reloads.
@@ -1557,7 +1585,7 @@ need the state root to themselves:
   again.
 - They take the lock of the state root before they read the value, and hold it until they end. So a
   start of the server while `secret set` waits for the value is refused.
-- They refuse a state root with no `owner.sqlite`. A start of the server makes the state root and
+- They refuse a state root with no `owner.lock`. A start of the server makes the state root and
   that file, also a start that fails, such as one that a password stops. So on a new installation,
   start the server once first.
 - They refuse while the mark of a restore that did not finish stands.

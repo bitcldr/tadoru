@@ -2515,15 +2515,15 @@ fn side_file(name: &str) -> bool {
 /// and for the entries that `tar` unpacked.
 fn reserved(first: &str) -> Option<&'static str> {
     // The locks of the node: their holders hold an inode, and a file put back over one is another
-    // lock. No archive that this writes holds them. Compared case-blind: a volume that ignores case
-    // makes `OWNER.SQLITE` the lock itself.
-    if [
-        crate::prune_lock::FILE,
-        crate::owner::FILE,
-        crate::auth_lock::FILE,
-        crate::auth_lock::GATE,
-    ]
-    .contains(&first)
+    // lock. No archive that this writes holds them, nor the lock of an older build. Compared
+    // case-blind: a volume that ignores case makes `OWNER.LOCK` the lock itself.
+    if crate::owner::NAMES.contains(&first)
+        || [
+            crate::prune_lock::FILE,
+            crate::auth_lock::FILE,
+            crate::auth_lock::GATE,
+        ]
+        .contains(&first)
     {
         return Some("is a lock of the node that the archive came from, which no archive holds");
     }

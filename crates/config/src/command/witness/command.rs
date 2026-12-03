@@ -283,7 +283,7 @@ pub fn witness_list(roots: &crate::Roots) -> Result<WitnessListing, WitnessComma
         }
         // No lock file: no server ran on this state root yet, or one is starting now, or its file
         // was unlinked under a server that runs. None of them is safe to read.
-        Err(_) if !state_root.join(state::owner::FILE).exists() => {
+        Err(_) if state::owner::never_taken(state_root) => {
             return Err(WitnessCommandError::NoLock);
         }
         Err(error) => return Err(error.into()),

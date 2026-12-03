@@ -2,7 +2,7 @@
 //!
 //! The open of this crate hands out a raw `rusqlite::Connection`. Each store has one owner, the
 //! crate whose type opens it for writes: `state` owns `control.sqlite`, `auth.sqlite`,
-//! `serials.sqlite`, `record_times.sqlite` and `owner.sqlite`, and `query-log` owns
+//! `serials.sqlite` and `record_times.sqlite`, and `query-log` owns
 //! `telemetry.sqlite`. The backup, the restore and the rewrite of `state` reach every store as an
 //! administrator. And no production path of either crate hands a connection to another crate.
 //!
@@ -68,16 +68,6 @@ const SITES: &[(&str, &str, Role)] = &[
         "crates/state/src/control.rs",
         "version_read_only",
         Role::Owner("control.sqlite"),
-    ),
-    (
-        "crates/state/src/owner.rs",
-        "take",
-        Role::Owner("owner.sqlite"),
-    ),
-    (
-        "crates/state/src/owner.rs",
-        "take_existing",
-        Role::Owner("owner.sqlite"),
     ),
     (
         "crates/state/src/record_times.rs",
@@ -201,10 +191,9 @@ const SITES: &[(&str, &str, Role)] = &[
 ];
 
 /// The module of each store: the files whose path starts so may own it.
-const MODULES: [(&str, &str); 6] = [
+const MODULES: [(&str, &str); 5] = [
     ("auth.sqlite", "crates/state/src/auth"),
     ("control.sqlite", "crates/state/src/control"),
-    ("owner.sqlite", "crates/state/src/owner"),
     ("record_times.sqlite", "crates/state/src/record_times"),
     ("serials.sqlite", "crates/state/src/witness"),
     ("telemetry.sqlite", "crates/query-log/src/"),

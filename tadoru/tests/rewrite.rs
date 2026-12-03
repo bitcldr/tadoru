@@ -96,6 +96,8 @@ fn stores(dir: &Path) -> std::path::PathBuf {
     let state = dir.join("state");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::create_dir_all(dir.join("run")).unwrap();
+    // The lock of the state root, as a start makes it: a rewrite makes none.
+    drop(state::Owner::take(&state).unwrap());
     drop(state::AuthStore::open(&state).unwrap());
     drop(state::ControlStore::open(&state).unwrap());
     drop(query_log::TelemetryStore::open(&state, query_log::Retention::default()).unwrap());
@@ -490,7 +492,7 @@ fn the_copies_go_before_the_look() {
 }
 
 /// Run as root over a state root of the user of the server, the rewrite refuses before any lock or
-/// sweep: no `owner.sqlite` is made, and the copy that a rewrite left stays. The test gives the
+/// sweep: no `owner.lock` is made, and the copy that a rewrite left stays. The test gives the
 /// binary the user 0 through `TADORU_TEST_REWRITE_EUID`, which a build without debug assertions
 /// does not read. Break: the claim or the sweep before the check of the owner.
 #[cfg(debug_assertions)]

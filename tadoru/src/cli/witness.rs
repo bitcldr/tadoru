@@ -108,7 +108,7 @@ fn claimed(
                 "{error}\nthis needs the state root to itself. {ZONE_JOURNAL_WAY_OUT}"
             ));
         }
-        Err(_) if !roots.state.path.join(state::owner::FILE).exists() => {
+        Err(_) if state::owner::never_taken(&roots.state.path) => {
             return Err(no_lock());
         }
         Err(error) => return Err(error.to_string()),

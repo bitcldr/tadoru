@@ -145,6 +145,8 @@ pub(super) fn backup_reporting(
     version: &str,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
+    // The lock of an older build before a root is made or narrowed, so its refusal changes nothing.
+    state::owner::refuse_older(&roots.state.path).map_err(|error| error.to_string())?;
     config::make_roots(roots).map_err(|error| error.to_string())?;
 
     // The lock when nothing holds it, and no lock when a server does. A backup does not
@@ -153,8 +155,10 @@ pub(super) fn backup_reporting(
     // one, and a generation directory never changes after it is written.
     //
     // With the lock, this carries the whole generation store. Without it, it carries the
-    // revisions it checked, because nothing is holding the store still.
-    let (_claim, online) = match state::Owner::take(&roots.state.path) {
+    // revisions it checked, because nothing is holding the store still. The lock file is opened
+    // with no create: only a start and a restore make it, so a state root that no server took has
+    // nothing to back up yet.
+    let (_claim, online) = match state::Owner::take_existing(&roots.state.path) {
         Ok(claim) => (Some(claim), false),
         // Contention, and a server answering on the socket, is what makes a refusal
         // expected. Any other reason for it is a reason to stop: a state root this

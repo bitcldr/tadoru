@@ -8,8 +8,8 @@ use super::restore_zones::{
     Judged, frozen_at_restore, frozen_preview, places_readable, stubs_at_restore, stubs_preview,
 };
 use super::{
-    ConfigManager, Owner, Path, PathBuf, Payload, RESTORE_WAY_OUT, Roots, claim, open, print_lines,
-    restore_witness, skipped_names, skipped_names_at_restore,
+    ConfigManager, Owner, Path, PathBuf, Payload, RESTORE_WAY_OUT, Roots, claim_or_make, open,
+    print_lines, restore_witness, skipped_names, skipped_names_at_restore,
 };
 
 /// Put an archive back.
@@ -156,6 +156,9 @@ struct Claimed {
 
 /// The claim of the state root, the lock of the accounts, and the state root held open.
 fn claimed(roots: &Roots) -> Result<Claimed, String> {
+    // The lock of an older build first, before anything opens, makes or narrows a root: its
+    // refusal changes nothing. The claim looks again.
+    state::owner::refuse_older(&roots.state.path).map_err(|error| error.to_string())?;
     // A state root that is there is opened first, with no link followed, before a root is made or
     // the lock is taken. As root, it refuses a state root that another user owns, and so it makes
     // nothing there: a lock file or a root that root made would be root's, and the server could not
@@ -170,7 +173,7 @@ fn claimed(roots: &Roots) -> Result<Claimed, String> {
     // The directories first, then the lock. A restore is the one command whose
     // whole point is that the state root may not be there, and the lock lives in it.
     config::make_roots(roots).map_err(|error| error.to_string())?;
-    let _claim = claim(roots, RESTORE_WAY_OUT)?;
+    let _claim = claim_or_make(roots, RESTORE_WAY_OUT)?;
     // The gate and the lock of the accounts, exclusive, right after the claim and until the
     // restore returns (`Claimed` holds them), so the order is the claim, then these, then the lock
     // of the prune. A preview takes them too. An account command holds the lock shared for its

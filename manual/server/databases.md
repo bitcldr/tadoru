@@ -1,6 +1,6 @@
 # The databases
 
-The server keeps its state in six SQLite files in the [state root](glossary.md#state-root). This page names each
+The server keeps its state in five SQLite files in the [state root](glossary.md#state-root). This page names each
 file, says what it is for, and lists the tables in it: what one row holds, why the table exists, and how long a row
 stays. Read it to know what a backup carries, what a delete costs, and where a piece of data lives.
 
@@ -11,7 +11,7 @@ Each file has its own database, so a busy or damaged one cannot stop another. A 
 
 ## The files
 
-Every file except `owner.sqlite` uses WAL ([write-ahead logging](https://www.sqlite.org/wal.html)), so a reader does not block the writer. Each of them has the
+Every file uses WAL ([write-ahead logging](https://www.sqlite.org/wal.html)), so a reader does not block the writer. Each of them has the
 side files `-wal` and `-shm` while the server runs, and mode 0600. Each of them has a
 table `schema_version`. It holds the number of each step that made the schema. A build refuses a file with a newer
 schema than its own.
@@ -21,7 +21,6 @@ schema than its own.
 
 | File                  | What it is for                                              | `tadoru backup`                 | `tadoru restore`                     | Secret | Journal and sync | Delete zeroes                  |
 | --------------------- | ----------------------------------------------------------- | ------------------------------- | ------------------------------------ | ------ | ---------------- | ------------------------------ |
-| `owner.sqlite`        | The lock that says which process owns the state root        | No                              | Does not touch it                    | No     | Rollback journal | Holds no data                  |
 | `control.sqlite`      | The history of changes and the audit of the [serial witness](glossary.md#serial-witness)  | Yes                             | Replaces it with the copy            | No     | WAL, `FULL`      | Cells in pages still in use    |
 | `serials.sqlite`      | The serial witness of the zones of this node                | A copy, in `witness-copy/`      | Merges the copy into the file        | No     | WAL, `FULL`      | Cells in pages still in use    |
 | `record_times.sqlite` | When each record of a zone last changed on this node        | No                              | Deletes it and its side files        | No     | WAL, `NORMAL`    | Cells in pages still in use    |
@@ -50,7 +49,6 @@ These names can appear next to a file. The server and `tadoru rewrite` make them
 | Name                  | What it is                                                                                           |
 | --------------------- | ---------------------------------------------------------------------------------------------------- |
 | `<file>-wal`, `-shm`  | The write-ahead log and its index. They are part of the database. Never delete them by hand: a `-wal` can hold committed writes that the main file lacks. SQLite removes both at a clean close. |
-| `owner.sqlite-journal` | The rollback journal of `owner.sqlite`, while the lock is held.                                    |
 | `<file>.damaged`      | A file that a start found damaged and moved aside, kept for a person. A second one is `<file>.damaged.2`. The server never reads it. |
 | `<file>.new`          | The new file that a start makes after a loss, before it renames it into place. A start deletes one it finds. |
 | `<file>.rewrite`      | The copy of a file that `tadoru rewrite` writes and checks before it takes the name of the file, with its `-journal` for a moment. A copy of `auth.sqlite` is secret. The next rewrite and the next start delete one that a rewrite left. |
@@ -60,13 +58,20 @@ These names can appear next to a file. The server and `tadoru rewrite` make them
 A damaged `serials.sqlite` or `record_times.sqlite` moves aside and a new one takes its place. A damaged `control.sqlite`
 or `auth.sqlite` stops the start with a message, because those two cannot be rebuilt.
 
-## `owner.sqlite`
+## The lock of the state root
 
-This file is a lock and holds no table. It uses a rollback journal, not WAL. The first server to start takes a write lock on it and holds the lock while it
-runs. A second server, or a command that needs the state root alone, finds the lock taken and says so. The operating
-system releases the lock at the end of the process. A crash leaves nothing to clean up.
+The lock of the state root is `owner.lock`, an empty file and no database. The process that owns
+the state root holds an exclusive `flock` of it while it runs. A second server, or a command that
+needs the state root alone, finds the lock taken and says so at once. The operating system lets the
+lock go at the end of the process, a crash included, so nothing needs to be cleaned up. Only a start
+of the server and `tadoru restore` make the file, with mode 0644. [The command line](cli.md#the-lock-of-the-state-root)
+says more.
 
-If you delete it, nothing is lost. The next start makes it again.
+If you delete it with every process stopped, nothing is lost. The next start makes it again.
+
+A build before this one used `owner.sqlite`, a SQLite file, as the lock. This build refuses a state
+root that holds it. Stop each process of the older build, and delete `owner.sqlite` with every
+process stopped.
 
 ## `control.sqlite`
 

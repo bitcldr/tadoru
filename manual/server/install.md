@@ -467,11 +467,14 @@ ways, apart from how the new binary arrives.
 1. Take a backup first, with the command of your way below. [Backup and restore](backup.md) says
    what it holds. A new build can change the schema of a database, and an older build does not
    open it again. Do this before you replace the binary.
-2. Put the new binary in place and start it, as below.
-3. Watch the log. A first start of a new build can bring each database up to its schema. Wait for
+2. With the old build stopped, delete `owner.sqlite` in the state root, where it is there. A build
+   before the lock file `owner.lock` used it as the lock of the state root, and this build refuses
+   to start while it stands ([The lock of the state root](cli.md#the-lock-of-the-state-root)).
+3. Put the new binary in place and start it, as below.
+4. Watch the log. A first start of a new build can bring each database up to its schema. Wait for
    the `migrated` line after each `migrating` line, and do not stop the server in between
    ([The first start](#the-first-start) says how long that can take).
-4. Check with the health command of your way below.
+5. Check with the health command of your way below.
 
 The server follows no symbolic link at `zones` in the state root or at the folder of a zone under
 it. Where one of them is a link, make it the directory itself, or a bind mount, before you start

@@ -34,7 +34,7 @@ fn roots_in(dir: &Path) -> Roots {
     };
     std::fs::create_dir_all(dir.join("run")).unwrap();
     std::fs::create_dir_all(dir.join("state")).unwrap();
-    drop(state::Owner::take(&dir.join("state")).unwrap());
+    drop(crate::cli::tests::owned(&dir.join("state")));
     Roots {
         config: decided(dir.join("config")),
         state: decided(dir.join("state")),
@@ -415,7 +415,7 @@ fn the_body_of_a_write_reads_back_as_its_value() {
 fn a_held_lock_with_the_server_on_the_socket_writes_over_one_connection() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let _server = crate::cli::tests::owned(&roots.state.path);
     let fake = Fake::on(
         &roots,
         vec![answer(200, LISTED), answer(200, r#"{"reload":"served"}"#)],
@@ -457,7 +457,7 @@ fn a_held_lock_with_the_server_on_the_socket_writes_over_one_connection() {
 fn a_clear_over_the_socket_sends_delete() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let _server = crate::cli::tests::owned(&roots.state.path);
     let fake = Fake::on(
         &roots,
         vec![answer(200, LISTED), answer(200, r#"{"reload":"none"}"#)],
@@ -569,7 +569,7 @@ fn each_answer_of_a_write_has_its_words_and_no_value() {
     for (step, expected) in cases {
         let dir = tempfile::tempdir().unwrap();
         let roots = roots_in(dir.path());
-        let _server = state::Owner::take(&roots.state.path).unwrap();
+        let _server = crate::cli::tests::owned(&roots.state.path);
         let fake = Fake::on(&roots, vec![answer(200, LISTED), step]);
         let said = set_with(&roots, MARKER);
         let text = printed(&said);
@@ -606,7 +606,7 @@ fn each_answer_of_a_write_has_its_words_and_no_value() {
 fn a_refused_list_stops_before_the_value_and_names_the_command() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let _server = crate::cli::tests::owned(&roots.state.path);
     let fake = Fake::on(&roots, vec![problem(401, "unauthorized", "no")]);
     let (read, probe) = input("kept");
     let said = set(&roots, NAME, read.as_fd(), std::io::stderr().as_fd());
@@ -672,7 +672,7 @@ fn a_refused_list_stops_before_the_value_and_names_the_command() {
 fn a_server_that_knows_no_such_secret_gets_no_change() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let _server = crate::cli::tests::owned(&roots.state.path);
     let only = r#"{"secrets":[{"name":"tls_pkcs12_password","set":true,"readable":false,"reason":"a_newer_word"}]}"#;
     let fake = Fake::on(&roots, vec![answer(200, only)]);
     let (read, _probe) = input("v");
@@ -700,7 +700,7 @@ fn a_process_of_another_user_on_the_socket_gets_nothing() {
     let roots = roots_in(dir.path());
     let uid = rustix::process::geteuid().as_raw();
     // The lock held, and a peer that the kernel names as user 12345.
-    let server = state::Owner::take(&roots.state.path).unwrap();
+    let server = crate::cli::tests::owned(&roots.state.path);
     let fake = Fake::on(&roots, vec![answer(200, LISTED)]);
     crate::socket::held::PEER_UID.with(|peer| peer.set(Some(12345)));
     let said = set_with(&roots, MARKER);
@@ -736,17 +736,17 @@ fn a_process_of_another_user_on_the_socket_gets_nothing() {
 
 /// A process of the owner on the socket that does not hold the lock of this state root, such as a
 /// server of another state root on the same runtime directory, gets no request: as the owner with
-/// the lock held, as root, and for the list. The hooks name another holder, and a peer that the
-/// kernel names no pid for. Break: compare no pid.
+/// the lock held, as root, and for the list. The hooks name another holder, and another pid for
+/// the peer. Break: compare no pid.
 #[test]
 fn a_server_that_does_not_hold_this_state_root_gets_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let server = state::Owner::take(&roots.state.path).unwrap();
-    let words = |holder: &str, peer: &str| {
+    let server = crate::cli::tests::owned(&roots.state.path);
+    let words = |peer: &str| {
         format!(
-            "the server on {} does not hold the state root {}, so nothing was sent to it: the lock \
-             is held by {holder}, and the socket answers from {peer}",
+            "the server on {} does not hold the state root {}, so nothing was sent to it: the \
+             socket answers from {peer}, which holds no lock of its owner.lock",
             socket_of(&roots).display(),
             roots.state.path.display()
         )
@@ -754,10 +754,7 @@ fn a_server_that_does_not_hold_this_state_root_gets_nothing() {
     lock_held_by(Some(1));
     let fake = Fake::on(&roots, vec![answer(200, LISTED)]);
     let said = set_with(&roots, MARKER);
-    assert_eq!(
-        refused(&said).0,
-        words("process 1", &format!("process {}", me()))
-    );
+    assert_eq!(refused(&said).0, words(&format!("process {}", me())));
     assert!(fake.finish().0.is_empty());
     drop(server);
 
@@ -767,13 +764,7 @@ fn a_server_that_does_not_hold_this_state_root_gets_nothing() {
     EUID.with(|uid| uid.set(Some(0)));
     let said = clear(&roots, NAME);
     EUID.with(|uid| uid.set(None));
-    assert_eq!(
-        refused(&said).0,
-        words(
-            "a process that the kernel does not name",
-            &format!("process {}", me())
-        )
-    );
+    assert_eq!(refused(&said).0, words(&format!("process {}", me())));
     assert!(fake.finish().0.is_empty());
 
     std::fs::remove_file(socket_of(&roots)).unwrap();
@@ -782,19 +773,16 @@ fn a_server_that_does_not_hold_this_state_root_gets_nothing() {
     let fake = Fake::on(&roots, vec![answer(200, LISTED)]);
     let said = list(&roots);
     crate::socket::held::PEER_PID.with(|pid| pid.set(None));
-    assert_eq!(
-        refused(&said).0,
-        words(&format!("process {}", me()), "process 1")
-    );
+    assert_eq!(refused(&said).0, words("process 1"));
     assert!(fake.finish().0.is_empty());
     assert!(!roots.state.path.join("secrets").exists());
 }
 
 /// A user who does not own the state root, such as root, takes no lock and goes to the server that
-/// holds it, which writes. With nobody on the socket, or with the lock free, the refusal of the
-/// owner stands, so root never sends a value beside a stopped server. The state
-/// root here has no lock file, so the path of the files would refuse at once. Break: judge the
-/// owner before the socket, take the lock first, or go on with the lock free.
+/// holds it, which writes. With nobody on the socket the refusal of the owner stands, so root never
+/// sends a value beside a stopped server, and a process on the socket that holds no lock gets
+/// nothing. The state root here has no lock file, so the path of the files would refuse at once.
+/// Break: judge the owner before the socket, take the lock first, or go on with no holder.
 #[test]
 fn a_user_who_does_not_own_the_state_root_goes_to_its_server() {
     let dir = tempfile::tempdir().unwrap();
@@ -812,12 +800,13 @@ fn a_user_who_does_not_own_the_state_root_goes_to_its_server() {
     let fake = Fake::on(&roots, vec![answer(200, LISTED)]);
     let said = set_with(&roots, MARKER);
     assert!(
-        refused(&said)
-            .0
-            .contains("and the server of that user reads only its own files"),
+        refused(&said).0.contains("does not hold the state root"),
         "{said:?}"
     );
-    assert!(fake.finish().0.is_empty(), "a free lock gets no request");
+    assert!(
+        fake.finish().0.is_empty(),
+        "a peer with no lock gets no request"
+    );
     std::fs::remove_file(socket_of(&roots)).unwrap();
     lock_held_by(Some(me()));
     let fake = Fake::on(
@@ -841,14 +830,14 @@ fn names_in(path: &Path) -> Vec<String> {
 }
 
 /// With the lock held and nobody on the socket, as while a server starts before it binds, the
-/// words say what was seen, and nothing is written. With the lock come free
-/// before the socket was asked, nothing is sent. Break: the old words, which claimed another
-/// command, or a request to a server that holds no lock.
+/// words say what was seen, and nothing is written. With a process on the socket that holds no
+/// lock, nothing is sent. Break: the old words, which claimed another command, or a request to a
+/// server that holds no lock.
 #[test]
 fn a_held_lock_with_nobody_on_the_socket_says_what_was_seen() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let _server = crate::cli::tests::owned(&roots.state.path);
     let said = clear(&roots, NAME);
     assert_eq!(
         refused(&said).0,
@@ -862,10 +851,9 @@ fn a_held_lock_with_nobody_on_the_socket_says_what_was_seen() {
     lock_held_by(None);
     let fake = Fake::on(&roots, vec![answer(200, LISTED)]);
     let said = clear(&roots, NAME);
-    assert_eq!(
-        refused(&said).0,
-        "the lock of the state root came free while this ran, so no server holds it now. Nothing \
-         was sent. Run this again"
+    assert!(
+        refused(&said).0.contains("does not hold the state root"),
+        "{said:?}"
     );
     assert!(fake.finish().0.is_empty());
 }
@@ -876,7 +864,7 @@ fn a_held_lock_with_nobody_on_the_socket_says_what_was_seen() {
 fn a_listener_that_takes_the_name_after_the_list_gets_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let _server = crate::cli::tests::owned(&roots.state.path);
     let fake = Fake::on(
         &roots,
         vec![
@@ -902,7 +890,7 @@ fn a_listener_that_takes_the_name_after_the_list_gets_nothing() {
 fn a_connection_that_ends_says_whether_the_write_left() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
-    let _server = state::Owner::take(&roots.state.path).unwrap();
+    let _server = crate::cli::tests::owned(&roots.state.path);
     let fake = Fake::on(&roots, vec![Step::AnswerAndClose(200, LISTED.to_owned())]);
     let said = set_with(&roots, MARKER);
     let (text, code) = refused(&said);
@@ -985,4 +973,484 @@ fn the_list_over_the_socket_and_with_nobody_there() {
         assert!(!text.contains(MARKER), "{text}");
         drop(fake.finish());
     }
+}
+
+/// The state root of the child of [`a_child_server`].
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const CHILD_ROOT: &str = "TADORU_TEST_SECRET_CHILD_ROOT";
+/// The socket that the child listens on.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const CHILD_SOCKET: &str = "TADORU_TEST_SECRET_CHILD_SOCKET";
+/// The directory of the files of the steps of the child and of its test.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const CHILD_STEPS: &str = "TADORU_TEST_SECRET_CHILD_STEPS";
+/// What the child holds of the lock file: `flock`, `flock-close`, `open` or `fcntl`, and `flock`
+/// or `open` with `-hidden`, which makes the child not dumpable after.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const CHILD_HOLDS: &str = "TADORU_TEST_SECRET_CHILD_HOLDS";
+
+/// Not a test by itself: the server of the tests below, in a process of its own. It holds the lock
+/// file of the state root as [`CHILD_HOLDS`] says: the claim of a server (`flock`), the claim and
+/// then a close of another descriptor of the file (`flock-close`), the file open with no lock
+/// (`open`), or a write lock of `fcntl` and no `flock` (`fcntl`). With `-hidden`, it then makes
+/// itself not dumpable, as a binary with file capabilities is, so this user cannot read its
+/// descriptors in `/proc`. Then it listens on the socket,
+/// makes `ready`, and answers one request with the list, after it made `asked`. Each wait ends
+/// within a minute.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+#[ignore = "the child of a test that runs it"]
+fn a_child_server() {
+    let (Some(root), Some(socket), Some(steps), Some(holds)) = (
+        std::env::var_os(CHILD_ROOT),
+        std::env::var_os(CHILD_SOCKET),
+        std::env::var_os(CHILD_STEPS),
+        std::env::var(CHILD_HOLDS).ok(),
+    ) else {
+        return;
+    };
+    let (root, steps) = (Path::new(&root), Path::new(&steps));
+    let lock = root.join(state::owner::FILE);
+    let mut kept: Vec<Box<dyn std::any::Any>> = Vec::new();
+    let (holds, hidden) = match holds.strip_suffix("-hidden") {
+        Some(holds) => (holds.to_owned(), true),
+        None => (holds, false),
+    };
+    match holds.as_str() {
+        "flock" | "flock-close" => {
+            kept.push(Box::new(state::Owner::take_existing(root).unwrap()));
+            if holds == "flock-close" {
+                drop(std::fs::File::open(&lock).unwrap());
+            }
+        }
+        "open" => kept.push(Box::new(std::fs::File::open(&lock).unwrap())),
+        "fcntl" => {
+            let file = std::fs::OpenOptions::new().write(true).open(&lock).unwrap();
+            rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+                .unwrap();
+            kept.push(Box::new(file));
+        }
+        other => panic!("no such hold: {other}"),
+    }
+    // The whole child is Linux and Android alone, as `prctl` is.
+    if hidden {
+        rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
+            .unwrap();
+    }
+    let listener = UnixListener::bind(Path::new(&socket)).unwrap();
+    std::fs::write(steps.join("ready"), b"").unwrap();
+    let bound = Duration::from_secs(60);
+    if let Some(mut stream) = accepted(&listener, bound) {
+        let deadline = Instant::now() + bound;
+        if read_request(&mut stream, deadline).is_some() {
+            std::fs::write(steps.join("asked"), b"").unwrap();
+            write_answer(&mut stream, 200, LISTED, true, deadline);
+        }
+    }
+    drop(kept);
+}
+
+/// Start [`a_child_server`] on `roots`, holding as `holds`, and wait until it listens: the child
+/// and the directory of its steps.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn child_server(roots: &Roots, holds: &str) -> (std::process::Child, tempfile::TempDir) {
+    let steps = tempfile::tempdir().unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "cli::secret::online::tests::a_child_server",
+            "--ignored",
+            "--test-threads=1",
+        ])
+        .env(CHILD_ROOT, &roots.state.path)
+        .env(CHILD_SOCKET, socket_of(roots))
+        .env(CHILD_STEPS, steps.path())
+        .env(CHILD_HOLDS, holds)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let ready = steps.path().join("ready");
+    let began = Instant::now();
+    while !ready.exists() && began.elapsed() < Duration::from_secs(60) {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !ready.exists() {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("the child server did not start, holding {holds}");
+    }
+    (child, steps)
+}
+
+/// End `child`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn ended(mut child: std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// A server in a process of its own that holds the claim of the state root, an exclusive `flock`
+/// of its lock file, is reached and answers the list: as it is, beside a reader that held a lock of
+/// `fcntl` of the file before the server started, and after the server closed another descriptor
+/// of the file. Break: a proof that a lock of `fcntl` names, or one that reads no `FLOCK` line.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn a_server_that_holds_the_flock_is_reached() {
+    for holds in ["flock", "reader first", "flock-close"] {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        let reader = std::fs::File::open(roots.state.path.join(state::owner::FILE)).unwrap();
+        if holds == "reader first" {
+            rustix::fs::fcntl_lock(&reader, rustix::fs::FlockOperation::NonBlockingLockShared)
+                .unwrap();
+        }
+        let (child, steps) = child_server(&roots, holds.replace("reader first", "flock").as_str());
+        let said = list(&roots);
+        let asked = steps.path().join("asked").exists();
+        ended(child);
+        assert!(said.result.is_ok(), "{holds}: {said:?}");
+        assert!(asked, "{holds}: the server was not asked");
+        drop(reader);
+    }
+}
+
+/// A process on the socket that holds the lock file open with no lock, or holds a write lock of
+/// `fcntl` of it and no `flock`, gets nothing, while this process holds the claim. So does a
+/// server that holds the `flock` of a file that another file replaced under the name since. The
+/// words name the process on the socket. Break: count any descriptor of the file, count a lock of
+/// `fcntl`, or count a `flock` of any file.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn a_process_on_the_socket_that_holds_no_claim_gets_nothing() {
+    for holds in ["open", "fcntl", "replaced"] {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        let lock = roots.state.path.join(state::owner::FILE);
+        let (child, steps) =
+            child_server(&roots, if holds == "replaced" { "flock" } else { holds });
+        if holds == "replaced" {
+            std::fs::write(roots.state.path.join("other"), b"").unwrap();
+            std::fs::rename(roots.state.path.join("other"), &lock).unwrap();
+        }
+        let claim = state::Owner::take_existing(&roots.state.path).unwrap();
+        let said = list(&roots);
+        let asked = steps.path().join("asked").exists();
+        let pid = child.id();
+        ended(child);
+        drop(claim);
+        assert_eq!(
+            refused(&said).0,
+            format!(
+                "the server on {} does not hold the state root {}, so nothing was sent to it: the \
+                 socket answers from process {pid}, which holds no lock of its owner.lock",
+                socket_of(&roots).display(),
+                roots.state.path.display()
+            ),
+            "{holds}"
+        );
+        assert!(!asked, "{holds}: a process with no claim was asked");
+    }
+}
+
+/// A lock line counts only as an exclusive `flock`, and names its file by the device and the inode
+/// that the kernel prints. Break: count any lock line, or a lock of `fcntl`, or read no file.
+#[test]
+fn only_an_exclusive_flock_line_counts_and_names_its_file() {
+    use super::super::holder::{Identity, LockLine, Match};
+    let line = |text: &str| LockLine::read(text);
+    assert!(line("1: FLOCK  ADVISORY  WRITE 4242 08:01:5678 0 EOF").is_some());
+    for refused in [
+        "1: FLOCK  ADVISORY  READ 4242 08:01:5678 0 EOF",
+        "1: POSIX  ADVISORY  WRITE 4242 08:01:5678 0 EOF",
+        "1: OFDLCK ADVISORY  WRITE -1 08:01:5678 0 EOF",
+        "1: -> FLOCK  ADVISORY  WRITE 4242 08:01:5678 0 EOF",
+        "1: FLOCK  ADVISORY  WRITE 4242 08:01 0 EOF",
+        "flags:\t0100000",
+    ] {
+        assert_eq!(line(refused), None, "{refused}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = std::fs::File::create(dir.path().join("lock")).unwrap();
+    let stat = rustix::fs::fstat(&file).unwrap();
+    let lock = Identity::of(&stat);
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "the type differs between platforms"
+    )]
+    let inode = stat.st_ino as u64;
+    // The device as the platform's own type, which differs between platforms.
+    let (major, minor) = (
+        rustix::fs::major(stat.st_dev),
+        rustix::fs::minor(stat.st_dev),
+    );
+    let names = |major: u32, minor: u32, inode: u64| {
+        line(&format!(
+            "1: FLOCK  ADVISORY  WRITE 1 {major:02x}:{minor:02x}:{inode} 0 EOF"
+        ))
+        .unwrap()
+        .names(lock)
+    };
+    assert_eq!(names(major, minor, inode), Match::Same);
+    assert_eq!(names(major, minor, inode + 1), Match::Other);
+    assert_eq!(names(major + 1, minor, inode), Match::OtherDevice);
+}
+
+/// The proof reads the lock line of a descriptor after it looked at what the descriptor names. A
+/// descriptor of the lock file swapped between the two reads for one of another file that holds a
+/// `flock` proves nothing: the line names the other file. With no swap, a `flock` of the lock file
+/// itself proves the claim. This process is the peer here. Break: a lock line that need not name
+/// the file.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn a_descriptor_swapped_between_the_reads_proves_nothing() {
+    use super::super::holder::{AFTER_THE_LOOK, Identity, holds_flock};
+    use std::os::fd::AsRawFd as _;
+    let me = rustix::process::getpid().as_raw_nonzero().get();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("owner.lock");
+    std::fs::write(&path, b"").unwrap();
+    std::fs::write(dir.path().join("other"), b"").unwrap();
+    let lock = Identity::of(&rustix::fs::stat(&path).unwrap());
+    let other = std::fs::File::open(dir.path().join("other")).unwrap();
+    rustix::fs::flock(&other, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    let mut open =
+        rustix::fs::open(&path, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()).unwrap();
+    let number = open.as_raw_fd().to_string();
+    AFTER_THE_LOOK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |looked: &str| {
+            if looked == number {
+                rustix::io::dup2(&other, &mut open).unwrap();
+            }
+        }));
+    });
+    let swapped = holds_flock(me, lock);
+    AFTER_THE_LOOK.with(|hook| *hook.borrow_mut() = None);
+    assert_eq!(swapped, Ok(false));
+
+    let held = std::fs::File::open(&path).unwrap();
+    rustix::fs::flock(&held, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    assert_eq!(holds_flock(me, lock), Ok(true));
+}
+
+/// A `/proc` of another pid namespace, whose `self` names another pid than this process, is
+/// refused, since the pid of the socket can name another process there. Break: no look at
+/// `/proc/self`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn a_proc_of_another_pid_namespace_is_refused() {
+    use super::super::holder::{Identity, PROC_SELF, holds_flock};
+    let me = rustix::process::getpid().as_raw_nonzero().get();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("owner.lock");
+    std::fs::write(&path, b"").unwrap();
+    let held = std::fs::File::open(&path).unwrap();
+    rustix::fs::flock(&held, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    let lock = Identity::of(&rustix::fs::stat(&path).unwrap());
+    PROC_SELF.with(|named| *named.borrow_mut() = Some(String::from("1")));
+    let refused = holds_flock(me, lock);
+    PROC_SELF.with(|named| *named.borrow_mut() = None);
+    let words = refused.expect_err("another namespace");
+    assert!(
+        words.starts_with(&format!(
+            "/proc/self names process 1, and this command is process {me}, so the /proc of this \
+             command is of another pid namespace"
+        )),
+        "{words}"
+    );
+    assert_eq!(holds_flock(me, lock), Ok(true));
+}
+
+/// A server that is not dumpable, as a binary with file capabilities is, keeps its descriptors in
+/// `/proc` from this user. The proof then reads `/proc/locks` for a line of its pid: a server that
+/// holds the claim is reached, and one that holds the file open while this process holds the claim
+/// gets nothing. Break: no reading of `/proc/locks`, or a line of any pid.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn a_server_that_is_not_dumpable_is_proven_by_the_lock_table() {
+    if rustix::process::geteuid().is_root() {
+        // Root reads the descriptors of any process, so the fall back is never taken.
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    let (child, steps) = child_server(&roots, "flock-hidden");
+    let hidden = std::fs::read_dir(format!("/proc/{}/fd", child.id())).is_err();
+    let said = list(&roots);
+    let asked = steps.path().join("asked").exists();
+    ended(child);
+    assert!(hidden, "the descriptors of the child read");
+    assert!(said.result.is_ok(), "{said:?}");
+    assert!(asked, "the server was not asked");
+
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    let (child, steps) = child_server(&roots, "open-hidden");
+    let claim = crate::cli::tests::owned(&roots.state.path);
+    let said = list(&roots);
+    let asked = steps.path().join("asked").exists();
+    let pid = child.id();
+    ended(child);
+    drop(claim);
+    assert!(
+        refused(&said).0.contains(&format!(
+            "the socket answers from process {pid}, which holds no lock of its owner.lock"
+        )),
+        "{said:?}"
+    );
+    assert!(!asked, "a process with no claim was asked");
+}
+
+/// The text of a `fdinfo` with `change` made to the device and the inode of each lock line, such
+/// as `08:01:5678`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn lock_lines(text: &str, change: impl Fn(&str) -> String) -> String {
+    text.lines()
+        .map(|line| match line.starts_with("lock:") {
+            true => line
+                .split_whitespace()
+                .enumerate()
+                .map(|(at, word)| match at {
+                    6 => change(word),
+                    _ => word.to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+            false => line.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A lock file of a temporary directory, its identity, and the descriptor that holds its `flock` in
+/// this process, which is the peer of these tests.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn locked_here() -> (
+    tempfile::TempDir,
+    super::super::holder::Identity,
+    std::os::fd::OwnedFd,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("owner.lock");
+    std::fs::write(&path, b"").unwrap();
+    let held = rustix::fs::open(&path, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()).unwrap();
+    rustix::fs::flock(&held, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    let lock = super::super::holder::Identity::of(&rustix::fs::fstat(&held).unwrap());
+    (dir, lock, held)
+}
+
+/// The proof by the descriptors with each `fdinfo` rewritten by `rewrite`, for the peer that this
+/// process is.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn proven_with(
+    lock: super::super::holder::Identity,
+    rewrite: impl FnMut(String) -> String + 'static,
+) -> Result<bool, String> {
+    use super::super::holder::{FDINFO_TEXT, holds_flock};
+    FDINFO_TEXT.with(|slot| *slot.borrow_mut() = Some(Box::new(rewrite)));
+    let found = holds_flock(rustix::process::getpid().as_raw_nonzero().get(), lock);
+    FDINFO_TEXT.with(|slot| *slot.borrow_mut() = None);
+    found
+}
+
+/// The descriptor proof does not compare the device of the lock line, which the kernel prints for
+/// the file system and `stat` on btrfs gives for the subvolume: a line with another device and the
+/// inode of the file proves the claim while the descriptor names the file. A line with another
+/// inode, and an `ino:` line of another inode, prove nothing. With no `ino:` line the proof stands,
+/// and an `ino:` line that does not read, or two that differ, refuse. Break: compare the device of
+/// the line, compare no inode of the line, read no `ino:` line, or skip one that does not read.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn the_descriptor_proof_holds_the_inode_and_not_the_device_of_the_line() {
+    let (_dir, lock, _held) = locked_here();
+    let other_device = |word: &str| {
+        let inode = word.rsplit(':').next().unwrap_or_default().to_owned();
+        format!("ff:ff:{inode}")
+    };
+    assert_eq!(
+        proven_with(lock, move |text| lock_lines(&text, other_device)),
+        Ok(true)
+    );
+    let other_inode = |word: &str| {
+        let (device, inode) = word.rsplit_once(':').unwrap();
+        format!("{device}:{}", inode.parse::<u64>().unwrap() + 1)
+    };
+    assert_eq!(
+        proven_with(lock, move |text| lock_lines(&text, other_inode)),
+        Ok(false)
+    );
+    let with_other_ino = |text: String| {
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.starts_with("ino:"))
+            .collect();
+        format!("{}\nino:\t1", kept.join("\n"))
+    };
+    assert_eq!(proven_with(lock, with_other_ino), Ok(false));
+    assert_eq!(proven_with(lock, |text| text), Ok(true));
+
+    // A kernel that prints no `ino:` line: the rest of the proof stands.
+    let without_ino = |text: String| {
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.starts_with("ino:"))
+            .collect();
+        kept.join("\n")
+    };
+    assert_eq!(proven_with(lock, without_ino), Ok(true));
+    // An `ino:` line that does not read, and two that name two inodes, refuse.
+    for added in ["ino:\tnot a number", "ino:\t1\nino:\t2"] {
+        let refused = proven_with(lock, move |text| {
+            let kept: Vec<&str> = text
+                .lines()
+                .filter(|line| !line.starts_with("ino:"))
+                .collect();
+            format!("{}\n{added}", kept.join("\n"))
+        });
+        let words = refused.expect_err(added);
+        assert!(
+            words.contains("holds an `ino:` line that does not read, or two that differ"),
+            "{words}"
+        );
+    }
+}
+
+/// The `ino:` lines of a `fdinfo`: none, one or more that agree, or one that does not read or two
+/// that differ. Break: skip a line that does not read.
+#[test]
+fn the_ino_lines_of_a_fdinfo_agree_or_refuse() {
+    use super::super::holder::{InodeLine, inode_line};
+    assert_eq!(inode_line("pos:\t0\nflags:\t0100000"), InodeLine::Absent);
+    assert_eq!(inode_line("ino:\t5678"), InodeLine::Of(5678));
+    assert_eq!(inode_line("ino:\t5678\nino:\t5678"), InodeLine::Of(5678));
+    assert_eq!(inode_line("ino:\tx"), InodeLine::Unread);
+    assert_eq!(inode_line("ino:\t5678\nino:\t1"), InodeLine::Unread);
+    assert_eq!(inode_line("ino:\t5678\nino:\tx"), InodeLine::Unread);
+}
+
+/// A descriptor that names the file at the first look and at the read of its `fdinfo`, and that
+/// the peer swaps for one of another file before the second look, proves nothing. Break: no
+/// second look.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn a_descriptor_swapped_between_the_two_looks_proves_nothing() {
+    use super::super::holder::{AFTER_THE_READ, holds_flock};
+    use std::os::fd::AsRawFd as _;
+    let (dir, lock, mut held) = locked_here();
+    std::fs::write(dir.path().join("other"), b"").unwrap();
+    let other = std::fs::File::open(dir.path().join("other")).unwrap();
+    let number = held.as_raw_fd().to_string();
+    AFTER_THE_READ.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |looked: &str| {
+            if looked == number {
+                rustix::io::dup2(&other, &mut held).unwrap();
+            }
+        }));
+    });
+    let swapped = holds_flock(rustix::process::getpid().as_raw_nonzero().get(), lock);
+    AFTER_THE_READ.with(|hook| *hook.borrow_mut() = None);
+    assert_eq!(swapped, Ok(false));
 }

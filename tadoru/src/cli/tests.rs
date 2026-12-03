@@ -82,6 +82,18 @@ pub(super) fn problem(status: &str, kind: &str, detail: &str) -> String {
     )
 }
 
+/// The claim of the state root at `state_root`, as a fixture takes it, tried again for a moment
+/// while another process holds it ([`state::owner::testing`]).
+pub(super) fn owned(state_root: &Path) -> state::Owner {
+    state::owner::testing::take(state_root).expect("the test takes the state root")
+}
+
+/// `attempt`, tried again for a moment while another process holds the lock of the state root
+/// ([`state::owner::testing::retried`]).
+pub(super) fn retried<T>(attempt: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    state::owner::testing::retried(attempt)
+}
+
 /// The roots of a test whose runtime directory is `dir`, where the fake server listens.
 pub(super) fn fake_roots(dir: &Path) -> Roots {
     let decided = |path: &Path| config::Decided {
@@ -249,6 +261,8 @@ pub(super) fn adopted() -> (tempfile::TempDir, Roots) {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    // A start makes the lock of the state root, and the commands take it with no create.
+    drop(crate::cli::tests::owned(&roots.state.path));
     let manager = ConfigManager::open(&roots).unwrap();
     manager.adopt(100).unwrap();
     (dir, roots)
@@ -438,6 +452,8 @@ pub(super) fn adopted_with_zone(records: &str) -> (tempfile::TempDir, Roots) {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    // A start makes the lock of the state root, and the commands take it with no create.
+    drop(crate::cli::tests::owned(&roots.state.path));
     let zone = roots.config.path.join("zones/home-arpa");
     std::fs::create_dir_all(&zone).unwrap();
     std::fs::write(

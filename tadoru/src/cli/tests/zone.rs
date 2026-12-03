@@ -2308,7 +2308,7 @@ fn an_import_with_an_include_is_refused() {
 fn an_import_beside_a_held_root_names_the_way_out() {
     let (dir, roots) = adopted();
     let file = zone_file(&dir, "home.zone", ZONE);
-    let _held = Owner::take(&roots.state.path).unwrap();
+    let _held = crate::cli::tests::owned(&roots.state.path);
     let refused =
         import_zone(&roots, "home-arpa", Some("home.arpa"), &file).expect_err("the lock is taken");
     assert!(
@@ -2332,6 +2332,8 @@ fn an_import_before_the_first_start_reads_the_config_root() {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    // A start that stopped before it adopted made the lock of the state root.
+    drop(crate::cli::tests::owned(&roots.state.path));
     let zone = roots.config.path.join("zones/home-arpa");
     std::fs::create_dir_all(&zone).unwrap();
     std::fs::write(zone.join("zone.toml"), "name = \"home.arpa\"\n").unwrap();
@@ -2493,7 +2495,7 @@ fn an_export_refuses_a_lock_that_no_server_holds() {
     let (dir, roots) = adopted();
     let file = zone_file(&dir, "home.zone", ZONE);
     import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
-    let held = Owner::take(&roots.state.path).unwrap();
+    let held = crate::cli::tests::owned(&roots.state.path);
     let refused = zone_text(&roots, "home-arpa").expect_err("another command line");
     assert!(refused.contains("another command line"), "{refused}");
     drop(held);
@@ -2557,7 +2559,7 @@ fn an_export_names_the_user_to_run_as() {
     let file = zone_file(&dir, "home.zone", ZONE);
     import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
     let lock = roots.state.path.join(state::owner::FILE);
-    drop(Owner::take(&roots.state.path).unwrap());
+    drop(crate::cli::tests::owned(&roots.state.path));
     std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000)).unwrap();
     // A process that opens every file, as root does, cannot test this.
     if std::fs::File::open(&lock).is_err() {

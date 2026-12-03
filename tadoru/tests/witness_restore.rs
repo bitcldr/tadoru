@@ -103,6 +103,8 @@ fn a_restore_onto_an_empty_root_stops_each_zone_until_accept() {
         runtime: decided("run"),
     };
     config::prepare(&roots).expect("the roots");
+    // The lock of the state root, which the first boot makes.
+    drop(state::Owner::take(&roots.state.path).expect("the lock of the state root"));
     config::ConfigManager::open(&roots)
         .expect("the manager opens")
         .adopt(100)

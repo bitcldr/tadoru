@@ -775,7 +775,13 @@ fn zone_text(roots: &Roots, zone: &str) -> Result<Exported, String> {
                  command line holds it. Run this again once it ends",
             )),
         },
-        Err(error) if !roots.state.path.join(state::owner::FILE).exists() => Err(error.to_string()),
+        // A missing lock file, or the lock of an older build: the refusal says what to do.
+        Err(error)
+            if !roots.state.path.join(state::owner::FILE).exists()
+                || roots.state.path.join(state::owner::OLDER).exists() =>
+        {
+            Err(error.to_string())
+        }
         Err(error) => Err(format!(
             "{error}\n`tadoru zone export` runs as the user of the server or as root, as in \
              `sudo -u tadoru tadoru zone export {id}`"

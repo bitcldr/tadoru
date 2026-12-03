@@ -32,6 +32,13 @@ const FEATURES: [&str; 3] = ["test-support", "test-routes", "test-flight"];
 /// entry lets through no file of another crate.
 const ADDITIVE: &[(&str, &str, usize, &str)] = &[
     (
+        "crates/state/src/owner.rs",
+        "any(test, feature = \"test-support\")",
+        1,
+        "`owner::testing`, which takes the state root for a test and tries again for a moment where \
+         a forked child of another test holds the lock. No path of production calls it",
+    ),
+    (
         "crates/sqlite-base/src/open.rs",
         "any(test, feature = \"test-support\")",
         1,

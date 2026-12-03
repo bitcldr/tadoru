@@ -41,14 +41,9 @@ pub(super) enum Reached {
     Nobody,
     /// A process of another user answers, with the user: nothing is sent to it.
     Other(u32),
-    /// A process of the owner answers, and the lock of the state root is free.
-    Unheld,
-    /// A process of the owner answers, and another process holds the lock: the holder and the pid
-    /// of the process on the socket, where the kernel named them.
-    NotHolder {
-        holder: Option<i32>,
-        peer: Option<i32>,
-    },
+    /// A process of the owner answers, and it holds no `flock` of the lock of the state root: the
+    /// pid of the process on the socket, where the kernel named it.
+    NotHolder { peer: Option<i32> },
     /// The socket or the lock could not be asked, with why.
     Unasked(String),
 }
@@ -73,29 +68,29 @@ pub(super) fn reach(roots: &Roots, root: BorrowedFd<'_>, owner: u32) -> Reached 
     if held.uid() != owner {
         return Reached::Other(held.uid());
     }
-    // After the connect, so the holder that is compared is the holder of now.
-    match holder(root) {
+    // After the connect, so the claim that is looked for is the claim of now. The connection stays
+    // open, so the process of the pid stays the process on the socket.
+    match peer_holds(root, held.pid()) {
         Err(error) => Reached::Unasked(error),
-        Ok(None) => Reached::Unheld,
-        Ok(Some(holder)) if held.pid() == Some(holder) => Reached::Server(Online { held, runtime }),
-        Ok(holder) => Reached::NotHolder {
-            holder,
-            peer: held.pid(),
-        },
+        Ok(true) => Reached::Server(Online { held, runtime }),
+        Ok(false) => Reached::NotHolder { peer: held.pid() },
     }
 }
 
-/// The process that holds the lock of the state root `root`, or `None` where the lock is free:
-/// `fcntl(F_GETLK)` for a write lock over the whole of `owner.sqlite`, opened to read alone. The
-/// lock of a start is a lock of SQLite on that file.
-fn holder(root: BorrowedFd<'_>) -> Result<Option<i32>, String> {
+/// Whether the process `peer`, the process on the socket, holds the claim of the state root
+/// `root`: an exclusive `flock` of the file of its `owner.lock`, as the kernel lists it
+/// ([`super::holder`]). A `peer` that the kernel does not name holds nothing.
+fn peer_holds(root: BorrowedFd<'_>, peer: Option<i32>) -> Result<bool, String> {
     #[cfg(test)]
     if let Some(holder) = LOCK_PID.with(std::cell::Cell::get) {
-        return Ok(holder);
+        return Ok(holder.is_some() && holder == peer);
     }
+    let Some(peer) = peer.filter(|pid| *pid > 0) else {
+        return Ok(false);
+    };
     let failed = |errno: rustix::io::Errno| {
         format!(
-            "the lock of the state root, {}, could not be asked who holds it: {}",
+            "the lock of the state root, {}, could not be read: {}",
             state::owner::FILE,
             std::io::Error::from(errno)
         )
@@ -103,45 +98,40 @@ fn holder(root: BorrowedFd<'_>) -> Result<Option<i32>, String> {
     let file = rustix::fs::openat(
         root,
         state::owner::FILE,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )
     .map_err(failed)?;
-    let asked = rustix::process::Flock::from(rustix::process::FlockType::WriteLock);
-    let lock = rustix::process::fcntl_getlk(&file, &asked).map_err(failed)?;
-    // A lock of no process that this names, such as one of a description, matches no peer.
-    Ok(lock.map(|lock| lock.pid.map_or(-1, |pid| pid.as_raw_nonzero().get())))
+    let stat = rustix::fs::fstat(&file).map_err(failed)?;
+    super::holder::holds_flock(peer, super::holder::Identity::of(&stat))
 }
 
 /// What the socket gave, as the server or as the refusal: `nobody` is the words where nobody
-/// answers, `unheld` where the lock of the state root is free, and `unasked` where the socket or the
-/// lock could not be asked.
+/// answers, and `unasked` where the socket or the lock could not be asked.
 pub(super) fn refusal(
     reached: Reached,
     roots: &Roots,
     owner: u32,
     nobody: impl FnOnce() -> String,
-    unheld: impl FnOnce() -> String,
     unasked: impl FnOnce(String) -> String,
 ) -> Result<Online, Stop> {
     let socket = roots.runtime.path.join(crate::socket::SOCKET);
     let text = match reached {
         Reached::Server(online) => return Ok(online),
         Reached::Nobody => nobody(),
-        Reached::Unheld => unheld(),
         Reached::Unasked(error) => unasked(error),
         Reached::Other(uid) => format!(
             "a process of user {uid} answers on {}, and the state root belongs to user {owner}, \
              so it is not the server of this state root. Nothing was sent to it",
             socket.display()
         ),
-        Reached::NotHolder { holder, peer } => format!(
-            "the server on {} does not hold the state root {}, so nothing was sent to it: the lock \
-             is held by {}, and the socket answers from {}",
+        Reached::NotHolder { peer } => format!(
+            "the server on {} does not hold the state root {}, so nothing was sent to it: the \
+             socket answers from {}, which holds no lock of its {}",
             socket.display(),
             roots.state.path.display(),
-            process(holder),
-            process(peer)
+            process(peer),
+            state::owner::FILE
         ),
     };
     Err(Stop::failed(text))

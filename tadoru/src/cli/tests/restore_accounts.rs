@@ -332,7 +332,7 @@ fn a_restore_waits_for_an_account_command_to_end() {
 #[test]
 fn an_account_command_runs_beside_the_claim_of_the_state_root() {
     let (_dir, roots, _archive) = archived();
-    let _server = config::Owner::take(&roots.state.path).unwrap();
+    let _server = crate::cli::tests::owned(&roots.state.path);
     for answer in both(&roots) {
         answer.unwrap();
     }

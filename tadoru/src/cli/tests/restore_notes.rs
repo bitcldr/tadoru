@@ -27,7 +27,7 @@ const RECORDS: &str = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ 
 /// A start as the binary runs it, which gives its manager and what it published.
 fn started(roots: &Roots) -> (ConfigManager, Arc<config::Live>) {
     config::make_roots(roots).unwrap();
-    let _claim = Owner::take(&roots.state.path).unwrap();
+    let _claim = crate::cli::tests::owned(&roots.state.path);
     let now = state::backup::now();
     let live = Arc::new(config::Live::starting());
     let manager = ConfigManager::open(roots)

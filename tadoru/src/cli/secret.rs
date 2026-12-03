@@ -34,6 +34,8 @@ use crate::secrets::{Cause, Failed, Files, Outcome, Step};
 use online::Online;
 use value::read_value;
 
+/// The proof that the process on the socket holds the lock of the state root.
+mod holder;
 /// The commands against a running server, over the socket.
 mod online;
 /// The reader of an answer of the server.
@@ -245,7 +247,7 @@ pub(crate) fn list(roots: &Roots) -> Said {
         )
     };
     let reached = online::reach(roots, root.as_fd(), owner);
-    match online::refusal(reached, roots, owner, none, none, |error| error) {
+    match online::refusal(reached, roots, owner, none, |error| error) {
         Ok(online) => online.list(),
         Err(stop) => Said::of(Err(stop)),
     }
@@ -399,26 +401,24 @@ impl Bound {
         let owner = owner_of(&root, path)?;
         if let Some(refusal) = refusal_of_owner(euid(), owner, path, &change.command(secret)) {
             // No lock is taken here, as before the rule of the owner. The server that holds the
-            // state root writes as itself, so the change goes to it. Where nobody answers, or the
-            // lock is free, no server runs, and the rule of the owner stands.
+            // state root writes as itself, so the change goes to it. Where nobody answers, no server
+            // runs, and the rule of the owner stands. A process on the socket that holds no `flock` of
+            // the lock file is not that server, and gets nothing.
             let reached = online::reach(roots, root.as_fd(), owner);
             let unasked = |error| {
                 format!(
                     "{refusal}. The socket could not be asked whether that server runs: {error}"
                 )
             };
-            return online::refusal(
-                reached,
-                roots,
-                owner,
-                || refusal.clone(),
-                || refusal.clone(),
-                unasked,
-            )
-            .map(Taken::Running);
+            return online::refusal(reached, roots, owner, || refusal.clone(), unasked)
+                .map(Taken::Running);
         }
         #[cfg(test)]
         hook(&AFTER_THE_CHECK);
+        // The lock of an older build first: its refusal says to stop that build, and the words of a
+        // missing lock file below would say to start a server.
+        state::owner::refuse_older_in(root.as_fd(), path)
+            .map_err(|error| Stop::failed(error.to_string()))?;
         // The lock file that a start makes. This command makes none, in this root or in any root
         // that the path names by now.
         let lock = match rustix::fs::statat(&root, state::owner::FILE, AtFlags::SYMLINK_NOFOLLOW) {
@@ -590,12 +590,6 @@ fn held(roots: &Roots, root: BorrowedFd<'_>, owner: u32) -> Result<Taken, Stop> 
             roots.runtime.path.join(crate::socket::SOCKET).display()
         )
     };
-    let unheld = || {
-        String::from(
-            "the lock of the state root came free while this ran, so no server holds it now. \
-             Nothing was sent. Run this again",
-        )
-    };
     let unasked = |problem| {
         format!(
             "the state root is locked, and the socket could not be asked whether a server holds \
@@ -604,7 +598,7 @@ fn held(roots: &Roots, root: BorrowedFd<'_>, owner: u32) -> Result<Taken, Stop> 
         )
     };
     let reached = online::reach(roots, root, owner);
-    online::refusal(reached, roots, owner, nobody, unheld, unasked).map(Taken::Running)
+    online::refusal(reached, roots, owner, nobody, unasked).map(Taken::Running)
 }
 
 /// The effective uid of the command. A test can name another.

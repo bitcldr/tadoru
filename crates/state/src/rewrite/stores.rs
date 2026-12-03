@@ -22,9 +22,9 @@ pub enum Store {
 const TELEMETRY_NEWEST: u32 = 22;
 
 /// The files of the state root named like a store that the rewrite leaves, each for its reason.
-/// `owner.sqlite` is the lock of the root, which the claim holds, and it holds no row. A change
+/// None today: the lock of the root, which the claim holds, is `owner.lock`, and no store. A change
 /// that makes a new store file puts it in [`Store::ALL`] or here, and a test fails until it does.
-pub const LEFT: [&str; 1] = [crate::owner::FILE];
+pub const LEFT: [&str; 0] = [];
 
 impl Store {
     /// Every store, in the order of a rewrite: the secret store first, and the largest last, so a

@@ -2705,7 +2705,10 @@ secret is set and readable. Their other words:
 | `and that stays, but the reload after it failed`     | The value is in place, and the old certificate serves. Fix the file, as the table above says. The command ends with 1 |
 | `nothing changed`                                    | The server refused the change, or it never got it. The words after it say why, in words of the command: it never repeats the words of the server |
 | `does not hold the state root`, `a process of user`  | The process on the socket is not the server of this state root, and the command sent it nothing. Find what listens there, or point the command at the right `--runtime-dir` |
-| `came free while this ran`                           | The server stopped while the command ran. Run it again                                         |
+| `whether it holds the lock of the state root is not known` | The command could not read `/proc/<pid>/fd` of the process on the socket, as with `hidepid`, nor `/proc/locks` where the kernel refused it the descriptors, so it cannot see that this process holds the lock. Run it as root, or stop the server and run it with the server stopped |
+| `is of another pid namespace`                        | The `/proc` of the command is not of its own pid namespace, as in a container that mounts the `/proc` of the host. Run the command in the namespace of the server, with its `/proc` |
+| `lists the lock of the state root on another device` | The server is not dumpable, so the command read `/proc/locks`, and the kernel names another device for the file there than `stat` does, as on btrfs. So the command cannot prove which process holds the lock. Stop the server, and run the command with the server stopped |
+| `shows no way to see which process holds the lock`   | This system has no `/proc` that shows the locks of a process, as on macOS. Stop the server, then run the command with the server stopped |
 | `it is not known whether`                            | Run the same command again. `tadoru secret list` shows whether the secret is set and readable, but not which value is in place |
 
 ## A start that a secret of the node stops
@@ -2729,7 +2732,7 @@ of that account, it refuses, because a file of root stops the next start again.
 | `the state root is locked, and no server answers on`                                                                            | Another command holds the state root, or a server is starting or stopping, or runs with another runtime directory. Run this again once it ends |
 | `a process of user ... answers on`                                                                                              | The socket belongs to a process of another user than the owner of the state root, and the command sent it nothing. Find what listens there |
 | `the socket could not be asked`                                                                                                 | Something holds the state root, and the socket did not answer. Stop the server, or wait    |
-| `there is no state root at`, `holds no owner.sqlite`                                                                            | Start the server once. A start that fails makes both too                                   |
+| `there is no state root at`, `holds no owner.lock`                                                                              | Start the server once. A start that fails makes both too                                   |
 | `belongs to user`                                                                                                               | Run it as that user, as in `sudo -u tadoru`                                                |
 | `a restore of this state root started and did not finish`                                                                       | Finish the restore with the same archive first                                             |
 | `the state root moved while this ran`                                                                                           | Something replaced the state root while the command ran. The command wrote no secret and sent no request. Run it again. The check comes after the databases open, so a swap away and back while they open goes unseen, and those opens can change the other directory. Keep every other program off the state root while a command runs |
@@ -4741,7 +4744,7 @@ and the second one is the way out. Here it is for `restore`, quoted as the binar
 line each:
 
 ```
-tadoru: ./data/state/owner.sqlite: is locked by another process. One Tadoru process at a time holds this lock, and it holds it while it writes configuration generations, backs up or restores. Stop the one that is running, or use another --data-dir
+tadoru: ./data/state/owner.lock: is locked by another process. One Tadoru process at a time holds this lock, and it holds it while it writes configuration generations, backs up or restores. Stop the one that is running, or use another --data-dir
 this needs the state root to itself. Stop the process that holds it, which is usually the server. Run this again, and start the server afterwards
 ```
 
@@ -4754,6 +4757,16 @@ another command holds the lock: wait for that command to finish, and run the imp
 `blocklist import` does the same. Its second line names the socket that it asked, and says that a
 server that is starting, or another command, holds the lock. Where a server runs over these roots
 with its socket in another runtime directory, give that directory as `--runtime-dir`.
+
+Other refusals name the lock of the state root. A start of the server gives each of them but the
+second:
+
+| The message says                                                      | What to do                                                                                                                                        |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `is the lock of the state root of an older build`                     | The state root holds `owner.sqlite`, the lock of an older build, which does not see the lock of this one. Stop each process of the older build. Then, with every process stopped, delete `owner.sqlite` and run this again |
+| `does not exist, so no server took this state root yet`               | Only a start of the server and a restore make `owner.lock`. Start the server once, then run the command again                                    |
+| `cannot be locked, because its file system refuses a lock of a file`  | The state root is on a file system that cannot lock a file, such as a network volume. Move the state root to local storage                        |
+| `was replaced under its name while this took its lock`                | Something replaced or deleted `owner.lock` while the command ran. Find what changes the state root, then run this again. Never delete or replace the file while a process can run |
 
 [The command line](cli.md) has the table of which command needs what.
 
@@ -4841,7 +4854,7 @@ at a start. Each refusal names the file or the answer:
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cannot be read by this user. It is the server's alone` | Run the command as the user of the server or as root: `sudo -u tadoru tadoru zone export <zone>`. A member of the group of the server gets this               |
 | `runs as the user of the server or as root`             | The lock of the state root cannot be taken by this user. Run the command as that user or root                                                                 |
-| `no server took this state root yet`                    | The state root has no `owner.sqlite`, the lock file, and the export makes none. Start the server once, then export                                            |
+| `no server took this state root yet`                    | The state root has no `owner.lock`, the lock file, and the export makes none. Start the server once, then export                                              |
 | `does not exist, so nothing records the revisions`      | The state root has no `control.sqlite`. Restore it from a backup                                                                                              |
 | `whose ledger this reads`                               | With the server stopped, the export reads the whole ledger, which needs the schema of this build. Restart the server with this build, which brings it forward |
 | `there is no record of revision`                        | The running revision has no record to hold its files to. Roll back to a revision that verifies, or restore from a backup                                      |

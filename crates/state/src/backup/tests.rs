@@ -2560,6 +2560,8 @@ fn no_archive_replaces_a_lock_of_the_node() {
         "OWNER.SQLITE",
         "auth.lock/x",
         "owner.sqlite",
+        "owner.lock",
+        "Owner.Lock",
         "auth.lock",
         "./auth.lock",
         "auth.gate",

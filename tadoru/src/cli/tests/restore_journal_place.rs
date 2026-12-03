@@ -72,12 +72,18 @@ fn put(dir: &Path, path: &Path, place: Place) -> Option<std::os::unix::net::Unix
 
 /// A restore of `archive` over `roots`, the dry run or the run with `--yes`, on a thread of its own:
 /// its answer and its report, or a failure of the test where it does not end within [`DEADLINE`].
+/// A refusal because another process holds the lock of the state root is run again for up to 2
+/// seconds ([`crate::cli::tests::retried`]).
 fn restored(roots: &Roots, archive: &Path, yes: bool) -> (Result<(), String>, String) {
     let (roots, archive) = (roots.clone(), archive.to_path_buf());
     let (send, answer) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
+        // Run again while a forked child of another test holds the lock for a moment.
         let mut report = Vec::new();
-        let ended = restore_reporting(&roots, &archive, None, yes, "0.1.0", &mut report);
+        let ended = crate::cli::tests::retried(|| {
+            report.clear();
+            restore_reporting(&roots, &archive, None, yes, "0.1.0", &mut report)
+        });
         let _ = send.send((ended, String::from_utf8_lossy(&report).into_owned()));
     });
     answer

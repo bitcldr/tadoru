@@ -3,7 +3,6 @@
 
 use super::rotate_account_key;
 use crate::cli::tests::adopted;
-use crate::cli::*;
 
 /// A rotation of the ACME account key is refused while something holds the state root, and
 /// the message says to stop the server. With the root free, a configuration that names no
@@ -11,7 +10,7 @@ use crate::cli::*;
 #[test]
 fn a_key_rotation_needs_the_root_and_an_acme_source() {
     let (_dir, roots) = adopted();
-    let held = Owner::take(&roots.state.path).unwrap();
+    let held = crate::cli::tests::owned(&roots.state.path);
     let problem = rotate_account_key(&roots).expect_err("it is held");
     assert!(problem.contains("Stop the server"), "{problem}");
     drop(held);

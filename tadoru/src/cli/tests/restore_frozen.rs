@@ -660,7 +660,7 @@ fn an_orphan_or_a_waiting_thaw_says_what_the_restored_revision_does() {
 #[cfg(debug_assertions)]
 fn started(roots: &Roots) -> (ConfigManager, std::sync::Arc<config::Live>) {
     config::make_roots(roots).unwrap();
-    let _claim = Owner::take(&roots.state.path).unwrap();
+    let _claim = crate::cli::tests::owned(&roots.state.path);
     let now = state::backup::now();
     let live = std::sync::Arc::new(config::Live::starting());
     let manager = ConfigManager::open(roots)

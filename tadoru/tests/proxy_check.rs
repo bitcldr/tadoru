@@ -57,6 +57,7 @@ fn a_stopped_check_says_that_the_write_checks_the_routes() {
 
     // The write with the server stopped takes the lock of a state root that a start made.
     std::fs::create_dir_all(dir.path().join("data/state")).unwrap();
+    drop(state::Owner::take(&dir.path().join("data/state")).unwrap());
     let (passed, said, error) = run(dir.path(), &["config", "apply", path]);
     assert!(!passed, "{said}{error}");
     assert!(error.contains("names no addresses"), "{said}{error}");

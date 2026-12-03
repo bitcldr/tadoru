@@ -24,7 +24,7 @@ use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
 /// As root, a restore over a state root that another user owns refuses before it makes a root
-/// or takes the lock: the state root stays as it was, with no `owner.sqlite`, and no other root
+/// or takes the lock: the state root stays as it was, with no `owner.lock`, and no other root
 /// is made. It runs only as root, because only root makes a directory that another user owns,
 /// and another user returns at once. The rule itself has its test in `state::backup`
 /// (`root_is_refused_over_a_state_root_of_another_user`).
@@ -261,7 +261,7 @@ fn a_backup_says_which_revision_a_rollback_after_its_restore_refuses() {
     {
         // The lock held, the lock of pruning made and a server on the socket, as a running
         // server has them.
-        let _server = state::Owner::take(&roots.state.path).unwrap();
+        let _server = crate::cli::tests::owned(&roots.state.path);
         state::prune_lock::PruneLock::make(&roots.state.path).unwrap();
         fake_server(&roots.runtime.path, |_| http("200 OK", "", ""));
         backup_reporting(

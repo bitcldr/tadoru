@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::cli::tests::adopted;
-use crate::cli::*;
 
 /// The browse prints the SOA of each denial that has one, and no line for a denial that
 /// came with none. The rest of the output is the same either way.
@@ -89,7 +88,7 @@ fn an_offline_flush_needs_the_state_root_to_itself() {
         all: true,
     };
 
-    let held = Owner::take(&roots.state.path).unwrap();
+    let held = crate::cli::tests::owned(&roots.state.path);
     let refused = cache_offline(&roots, &all).expect_err("the lock is held");
     assert!(refused.contains("another command holds it"), "{refused}");
     assert!(file.exists(), "a refusal deleted the file");

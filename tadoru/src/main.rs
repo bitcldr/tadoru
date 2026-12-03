@@ -911,10 +911,10 @@ impl LogWarnings {
 
 /// The directories, the owner lock and what a rewrite that stopped left, before any store opens.
 fn claim_state(roots: &Roots) -> Result<config::Owner, Box<dyn std::error::Error>> {
-    // The directories first, because everything needs them. The default files
-    // come after the generation store is open, so that a config file deleted
-    // while the server was stopped reaches the reconcile as a deletion rather
-    // than being written back before anything sees it.
+    // The lock of an older build first, so its refusal makes no root, then the directories, which
+    // everything needs. The default files come after the generation store opens, so a config file
+    // deleted while the server was stopped reaches the reconcile as a deletion, not written back.
+    state::owner::refuse_older(&roots.state.path)?;
     config::make_roots(roots)?;
 
     let owner = owned_and_whole(roots)?;

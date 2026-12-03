@@ -532,7 +532,7 @@ fn an_offline_apply_adds_a_clients_file_the_revision_does_not_hold() {
 #[test]
 fn a_change_is_refused_while_something_else_holds_the_state_root() {
     let (dir, roots) = adopted();
-    let held = Owner::take(&roots.state.path).unwrap();
+    let held = crate::cli::tests::owned(&roots.state.path);
     let file = dir.path().join("server.toml");
     std::fs::write(&file, "max_retries = 6\n").unwrap();
 

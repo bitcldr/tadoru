@@ -1,6 +1,6 @@
-//! The `flock` of an empty lock file in the state root, which `prune.lock`, `auth.gate` and
-//! `auth.lock` share. A backup takes the lock of the store of the certificate that the node makes,
-//! `pki/self-signed/lock`, through it too, in the directory of that store
+//! The `flock` of an empty lock file in the state root, which `owner.lock`, `prune.lock`,
+//! `auth.gate` and `auth.lock` share. A backup takes the lock of the store of the certificate that
+//! the node makes, `pki/self-signed/lock`, through it too, in the directory of that store
 //! ([`crate::backup::self_signed`]). The server makes and holds that one in `tadoru`.
 //!
 //! The kernel lets a hold go when the last open file description of it closes. That is the end of
@@ -13,7 +13,8 @@
 //!
 //! - each open follows no link, and refuses a file that is not a regular one;
 //! - a hold that waited checks that the name still names the inode it locked, and opens the name
-//!   again where it does not, up to [`TRIES`] times;
+//!   again where it does not, up to [`TRIES`] times. A take with no wait in one try, as the lock
+//!   of the state root is taken, refuses where it does not ([`take_now_in`]);
 //! - no archive holds one of these files, and no backup writes its archive into the state root.
 //!
 //! The file is empty, and it is opened read only, which a `flock` needs and nothing more. So the
@@ -92,8 +93,8 @@ thread_local! {
 }
 
 /// Make the lock file where it is missing, with mode 0644 whatever the umask. A file that this
-/// user owns gets mode 0644 again. A link in its place, and a file that is not a regular one, are
-/// refused. Two makers at once make one file: the name is never replaced.
+/// user owns with another mode gets mode 0644 again. A link in its place, and a file that is not a
+/// regular one, are refused. Two makers at once make one file: the name is never replaced.
 ///
 /// A file made under the name and given its mode after would be there with the mode of the umask
 /// until then, and for good where its maker dies in between: a file of root with mode 0600, which
@@ -146,7 +147,14 @@ fn there(directory: BorrowedFd<'_>, path: &Path, lock: LockFile) -> Result<bool,
         Err(error) => return Err(refused_open(path, lock, error)),
     };
     let stat = regular(&file, path, lock)?;
-    if stat.st_uid == rustix::process::geteuid().as_raw() {
+    // Only where the mode differs: a change of mode changes the time of the inode too, and a take
+    // of a lock file that stands changes nothing of it.
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "the type differs between platforms"
+    )]
+    let mode = stat.st_mode as u32 & 0o7777;
+    if stat.st_uid == rustix::process::geteuid().as_raw() && mode != MODE {
         rustix::fs::fchmod(&file, crate::open::rustix_mode(MODE))
             .map_err(|error| StoreError::unopenable(path, &error))?;
     }
@@ -300,62 +308,11 @@ pub(crate) fn hold_in(
     how: Hold,
     waiting: &mut dyn FnMut(),
 ) -> Result<Found, StoreError> {
-    use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags};
-    let Place { directory, shown } = place;
-    let path = shown.join(lock.name);
+    let path = place.shown.join(lock.name);
     for _ in 0..TRIES {
-        let file = match rustix::fs::openat(
-            directory,
-            lock.name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) {
-            Ok(file) => file,
-            Err(rustix::io::Errno::NOENT) => return Ok(Found::Missing),
-            Err(error) => return Err(refused_open(&path, lock, error)),
-        };
-        let locked = regular(&file, &path, lock)?;
-        let operation = match how {
-            Hold::Shared | Hold::SharedNow => FlockOperation::NonBlockingLockShared,
-            Hold::Exclusive | Hold::ExclusiveNow => FlockOperation::NonBlockingLockExclusive,
-        };
-        match rustix::fs::flock(&file, operation) {
-            Ok(()) => {}
-            Err(rustix::io::Errno::WOULDBLOCK)
-                if matches!(how, Hold::SharedNow | Hold::ExclusiveNow) =>
-            {
-                return Ok(Found::Busy);
-            }
-            Err(rustix::io::Errno::WOULDBLOCK) => {
-                #[cfg(test)]
-                BLOCKED.with(|blocked| {
-                    if let Some(blocked) = blocked.borrow_mut().take() {
-                        let _ = blocked.send(());
-                    }
-                });
-                waiting();
-                tracing::info!(
-                    path = %path.display(),
-                    "waiting for {}, which another process holds",
-                    lock.noun
-                );
-                let blocking = match how {
-                    Hold::Shared | Hold::SharedNow => FlockOperation::LockShared,
-                    Hold::Exclusive | Hold::ExclusiveNow => FlockOperation::LockExclusive,
-                };
-                rustix::fs::flock(&file, blocking)
-                    .map_err(|error| StoreError::failed(lock.taking, &error))?;
-            }
-            Err(error) => return Err(StoreError::failed(lock.taking, &error)),
-        }
-        // The name has to name the inode that this locked. A file put in its place while this
-        // waited is another lock, which another process can hold at the same time.
-        match rustix::fs::statat(directory, lock.name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(named) if (named.st_dev, named.st_ino) == (locked.st_dev, locked.st_ino) => {
-                return Ok(Found::Held(file));
-            }
-            Ok(_) | Err(rustix::io::Errno::NOENT) => continue,
-            Err(error) => return Err(StoreError::unopenable(&path, &error)),
+        match attempt(place, &path, lock, how, waiting)? {
+            Attempt::Found(found) => return Ok(found),
+            Attempt::Replaced => {}
         }
     }
     Err(StoreError::Unopenable {
@@ -366,6 +323,145 @@ pub(crate) fn hold_in(
             lock.noun, lock.made_by
         ),
     })
+}
+
+/// Take `lock` exclusive with no wait, in one try, as the lock of the state root is taken. Unlike
+/// [`hold_in`], a name that names another file after the take is refused, and not opened again: the
+/// take waited for nothing, so a file put in its place came while this ran, and another process
+/// can hold that one.
+pub(crate) fn take_now_in(place: Place<'_>, lock: LockFile) -> Result<Found, StoreError> {
+    let path = place.shown.join(lock.name);
+    match attempt(place, &path, lock, Hold::ExclusiveNow, &mut || {})? {
+        Attempt::Found(found) => Ok(found),
+        Attempt::Replaced => Err(StoreError::Unopenable {
+            path,
+            problem: format!(
+                "was replaced under its name while this took its lock, so the file that this \
+                 locked is no longer {}. Something replaces or deletes it, which {}. Replace or \
+                 delete it only with every process stopped",
+                lock.noun, lock.made_by
+            ),
+        }),
+    }
+}
+
+/// What one open and `flock` of a lock file found.
+enum Attempt {
+    /// The hold, a busy lock or a missing file.
+    Found(Found),
+    /// The name named another file after the `flock`, or none.
+    Replaced,
+}
+
+/// One open of `lock`, its `flock` as `how` says, and the check that the name still names the file
+/// that it locked.
+fn attempt(
+    place: Place<'_>,
+    path: &Path,
+    lock: LockFile,
+    how: Hold,
+    waiting: &mut dyn FnMut(),
+) -> Result<Attempt, StoreError> {
+    use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags};
+    let Place { directory, .. } = place;
+    let file = match rustix::fs::openat(
+        directory,
+        lock.name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(file) => file,
+        Err(rustix::io::Errno::NOENT) => return Ok(Attempt::Found(Found::Missing)),
+        Err(error) => return Err(refused_open(path, lock, error)),
+    };
+    let locked = regular(&file, path, lock)?;
+    let operation = match how {
+        Hold::Shared | Hold::SharedNow => FlockOperation::NonBlockingLockShared,
+        Hold::Exclusive | Hold::ExclusiveNow => FlockOperation::NonBlockingLockExclusive,
+    };
+    match flock_for_tests().and_then(|()| rustix::fs::flock(&file, operation)) {
+        Ok(()) => {}
+        Err(rustix::io::Errno::WOULDBLOCK)
+            if matches!(how, Hold::SharedNow | Hold::ExclusiveNow) =>
+        {
+            return Ok(Attempt::Found(Found::Busy));
+        }
+        Err(rustix::io::Errno::WOULDBLOCK) => {
+            #[cfg(test)]
+            BLOCKED.with(|blocked| {
+                if let Some(blocked) = blocked.borrow_mut().take() {
+                    let _ = blocked.send(());
+                }
+            });
+            waiting();
+            tracing::info!(
+                path = %path.display(),
+                "waiting for {}, which another process holds",
+                lock.noun
+            );
+            let blocking = match how {
+                Hold::Shared | Hold::SharedNow => FlockOperation::LockShared,
+                Hold::Exclusive | Hold::ExclusiveNow => FlockOperation::LockExclusive,
+            };
+            rustix::fs::flock(&file, blocking).map_err(|error| refused_lock(path, lock, error))?;
+        }
+        Err(error) => return Err(refused_lock(path, lock, error)),
+    }
+    #[cfg(test)]
+    AFTER_THE_LOCK.with(|hook| {
+        if let Some(mut hook) = hook.borrow_mut().take() {
+            hook();
+        }
+    });
+    // The name has to name the inode that this locked. A file put in its place meanwhile is
+    // another lock, which another process can hold at the same time.
+    match rustix::fs::statat(directory, lock.name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(named) if (named.st_dev, named.st_ino) == (locked.st_dev, locked.st_ino) => {
+            Ok(Attempt::Found(Found::Held(file)))
+        }
+        Ok(_) | Err(rustix::io::Errno::NOENT) => Ok(Attempt::Replaced),
+        Err(error) => Err(StoreError::unopenable(path, &error)),
+    }
+}
+
+/// The refusal of a failed `flock`. A file system that cannot lock a file, as a network volume can
+/// be, says so, because no retry and no other process changes that: the state root belongs on
+/// local storage.
+fn refused_lock(path: &Path, lock: LockFile, error: rustix::io::Errno) -> StoreError {
+    use rustix::io::Errno;
+    if error == Errno::NOTSUP || error == Errno::OPNOTSUPP || error == Errno::NOLCK {
+        return StoreError::Unopenable {
+            path: path.to_path_buf(),
+            problem: format!(
+                "cannot be locked, because its file system refuses a lock of a file ({error}). \
+                 {} needs one, as a network volume may not give it, so put the state root on \
+                 local storage",
+                capitalized(lock.noun)
+            ),
+        };
+    }
+    StoreError::failed(lock.taking, &error)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Where a test set it, run once by a hold of this thread right after its `flock` took the
+    /// lock, before it checks the name: as another process that replaces the file then would.
+    pub(crate) static AFTER_THE_LOCK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        std::cell::RefCell::new(None);
+    /// Where a test set it, the `flock` of a hold of this thread fails once with this error, as on
+    /// a file system that cannot lock a file.
+    pub(crate) static FLOCK_FAILS: std::cell::Cell<Option<rustix::io::Errno>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The `flock` of a hold, which a test can fail. Outside tests it does nothing.
+fn flock_for_tests() -> rustix::io::Result<()> {
+    #[cfg(test)]
+    if let Some(error) = FLOCK_FAILS.with(std::cell::Cell::take) {
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// The `fstat` of `file`, or a refusal where it is not a regular file.

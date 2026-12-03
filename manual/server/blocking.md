@@ -561,8 +561,10 @@ waiting and that the next start judges it. The rows stay what the running revisi
 that you deleted by hand counts as an edit too. So does a link in place of the file or of its
 directory.
 
-Before the first start there is no revision yet. A line says that the config root waits for the
-first start, and a source with a `path` shows `empty`.
+Before a start adopts a revision, there is none. A line says that the config root waits for the
+first start, and a source with a `path` shows `empty`. With the server stopped, a state root that no
+start took yet is refused, because only a start makes the lock of the state root: start the server
+once.
 
 One list at a time, with what each one is doing:
 

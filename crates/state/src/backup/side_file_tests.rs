@@ -234,6 +234,7 @@ fn an_unpacked_reserved_name_is_refused() {
     let crafted = dir.path().join("crafted.tar.gz");
     for (name, words) in [
         ("owner.sqlite", "is a lock of the node"),
+        ("OWNER.LOCK", "is a lock of the node"),
         ("AUTH.LOCK", "is a lock of the node"),
         ("serials.sqlite.new", "is the serial witness of the node"),
         (

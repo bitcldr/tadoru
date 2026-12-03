@@ -4,26 +4,51 @@
 //! stage generations without seeing the other, whatever the single write path
 //! says inside one process. So one of them owns it, and this is how it says so.
 //!
-//! The lock is a SQLite write transaction, held open for as long as the owner
-//! runs. That is a file lock the operating system releases when the process ends,
-//! so a crash leaves nothing to detect and nothing to clean up.
+//! The lock is an exclusive `flock` of an empty file, `owner.lock`, held for as long as the owner
+//! runs, with the rules of the other lock files of the state root ([`crate::flock`]). The kernel
+//! lets it go at the close of the last descriptor of its open file, which is the end of the
+//! process, by any means, a `kill -9` included. So a crash leaves nothing to detect and nothing to
+//! clean up. A close of another descriptor of the same file does not let it go, and a second take
+//! in the same process opens another description of the file, so it is refused as a second
+//! process is.
+//!
+//! A forked child keeps the lock until it ends or runs another program, so no holder starts
+//! another process while it holds it. The server starts none.
 //!
 //! What was tried first was a Unix domain socket, and review took it apart. A
 //! socket has to be looked for and then created, which is two steps and a race
 //! between two starts. A live one looks dead once its accept queue fills, because
 //! nothing accepts. It needs the state root to be on a filesystem that holds
-//! socket nodes, and a path short enough for `sockaddr_un`. None of that is true
-//! of a lock SQLite already knows how to take.
+//! socket nodes, and a path short enough for `sockaddr_un`.
 //!
-//! Its own database, not `control.sqlite`. A transaction held open on that one
-//! would block the writes it exists to order.
+//! A build before this one held a write transaction of SQLite open on `owner.sqlite` in its
+//! place. It knows nothing of `owner.lock`, and this build cannot see its lock, so every take
+//! refuses while `owner.sqlite` stands, held or not ([`OLDER`]).
 
+use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use crate::error::StoreError;
+use crate::flock::{Found, LockFile, Place};
 
-/// The database whose lock is the claim.
-pub const FILE: &str = "owner.sqlite";
+/// The lock file whose `flock` is the claim.
+pub const FILE: &str = "owner.lock";
+
+/// The lock of the state root of a build before this one: a SQLite database whose open write
+/// transaction was the claim. Its holder does not see the lock of this build, so no take of this
+/// build goes on while the file stands.
+pub const OLDER: &str = "owner.sqlite";
+
+/// Both names of the lock of the state root, of this build and of an older one.
+pub const NAMES: [&str; 2] = [FILE, OLDER];
+
+/// The lock file, as the shared `flock` code names it.
+const LOCK: LockFile = LockFile {
+    name: FILE,
+    noun: "the lock of the state root",
+    taking: "taking the lock of the state root",
+    made_by: "only the start of the server and a restore make",
+};
 
 /// The state root, owned by this process.
 ///
@@ -33,101 +58,56 @@ pub const FILE: &str = "owner.sqlite";
 #[derive(Debug)]
 pub struct Owner {
     path: PathBuf,
-    /// The connection holding an open `BEGIN EXCLUSIVE`. Never used for anything
-    /// else: what it holds is the point, not what it can read.
-    _connection: rusqlite::Connection,
+    /// The open file whose `flock` is the claim. Never read: what it holds is the point. The
+    /// kernel lists its lock in `/proc/<pid>/fdinfo` of this descriptor, which is how `tadoru
+    /// secret` finds that the server on the socket holds the state root.
+    _file: OwnedFd,
 }
 
 impl Owner {
-    /// Take the state root, or say that somebody has it.
+    /// Take the state root, or say that somebody has it, and make its lock file where it is
+    /// missing: for the start of the server and a restore, the two that make it.
     ///
     /// One attempt and no waiting. A caller that finds it taken has something to
     /// tell an operator, and waiting would turn that into a command that hangs.
     pub fn take(state_root: &Path) -> Result<Self, StoreError> {
-        let path = state_root.join(FILE);
-        let connection = rusqlite::Connection::open_with_flags(
-            crate::open::resolved(&path)?,
-            crate::open::flags(),
-        )
-        .map_err(|error| StoreError::unopenable(&path, &error))?;
-        Self::claim(path, connection)
+        let directory = crate::flock::directory(state_root)?;
+        Self::take_in(place(directory.as_fd(), state_root), Make::Missing)
     }
 
     /// Take the state root as [`Owner::take`] does, where its lock file exists, and make no file:
-    /// for a command line that reads under the lock and writes nothing, as `tadoru zone export`
-    /// with the server stopped. Run as root, a lock
-    /// file that the open made would be root's, and the user of the server could not take it
-    /// again. Review found it. A missing lock file is refused: nothing took this state root yet.
+    /// for every command other than the start and a restore. Run as root, a lock file that the
+    /// command made would be root's, and only a start and a restore make one. A missing lock file
+    /// is refused: nothing took this state root yet.
     pub fn take_existing(state_root: &Path) -> Result<Self, StoreError> {
-        let path = state_root.join(FILE);
-        // No `SQLITE_OPEN_CREATE`, so a missing file fails the open, and nothing looks for it
-        // first and finds it gone at the open.
-        let connection = rusqlite::Connection::open_with_flags(
-            crate::open::resolved(&path)?,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(|error| match std::fs::symlink_metadata(&path) {
-            Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
-                StoreError::Unopenable {
-                    path: path.clone(),
-                    problem: String::from(
-                        "does not exist, so no server took this state root yet, and this command \
-                         makes no file in it. Start the server once",
-                    ),
-                }
-            }
-            _ => StoreError::unopenable(&path, &error),
-        })?;
-        // The rollback journal in memory. The lock file of a start holds no page, so the lock
-        // writes the first page in its transaction, and a journal on the disk beside it would be
-        // a file of this command while it holds the lock. The test found it. The mode is this
-        // connection's alone, and the locks of the file are the same in each mode.
-        connection
-            .busy_timeout(std::time::Duration::ZERO)
-            .map_err(|error| StoreError::unopenable(&path, &error))?;
-        connection
-            .query_row("PRAGMA journal_mode = MEMORY", [], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(|error| match held_by_somebody(&error) {
-                true => StoreError::Owned { path: path.clone() },
-                false => StoreError::unopenable(&path, &error),
-            })?;
-        Self::claim(path, connection)
+        let directory = crate::flock::directory(state_root)?;
+        Self::take_in(place(directory.as_fd(), state_root), Make::Never)
     }
 
-    /// Hold the write lock of `connection`, the open lock file at `path`.
-    fn claim(path: PathBuf, connection: rusqlite::Connection) -> Result<Self, StoreError> {
-        // No waiting at all. The default is already zero, and saying it here is
-        // what makes "one attempt" a property of this code rather than of a
-        // default somebody can change.
-        connection
-            .busy_timeout(std::time::Duration::ZERO)
-            .map_err(|error| StoreError::unopenable(&path, &error))?;
+    /// [`Owner::take_existing`] in a state root that is already open, for a caller that pinned its
+    /// directory: the file is opened under that descriptor, so a path above the directory that
+    /// moved after the open cannot send the claim to another root.
+    pub(crate) fn take_existing_in(place: Place<'_>) -> Result<Self, StoreError> {
+        Self::take_in(place, Make::Never)
+    }
 
-        // `EXCLUSIVE` takes the write lock now rather than at the first write, so
-        // a second process finds out immediately. The transaction is never
-        // committed: it is released when this connection closes.
-        connection
-            .execute_batch("BEGIN EXCLUSIVE")
-            .map_err(|error| {
-                // Contention is the only failure this turns into `Owned`. A malformed
-                // database, a read-only file system and a full disk all fail here too,
-                // and "stop the other process" is the wrong advice for every one of
-                // them. Found by review.
-                if held_by_somebody(&error) {
-                    StoreError::Owned { path: path.clone() }
-                } else {
-                    StoreError::unopenable(&path, &error)
-                }
-            })?;
-
-        Ok(Self {
-            path,
-            _connection: connection,
-        })
+    /// The take: the refusal of a lock of an older build, the make where `make` says so, the
+    /// `flock` with no wait and the check of its name, and the refusal of an older build again.
+    fn take_in(place: Place<'_>, make: Make) -> Result<Self, StoreError> {
+        let path = place.shown.join(FILE);
+        refuse_older_in(place.directory, place.shown)?;
+        if make == Make::Missing {
+            crate::flock::make_in(place, LOCK)?;
+        }
+        let file = match crate::flock::take_now_in(place, LOCK)? {
+            Found::Held(file) => file,
+            Found::Busy => return Err(StoreError::Owned { path }),
+            Found::Missing => return Err(missing(path, make)),
+        };
+        // An older build that started between the first look and the take made its file and
+        // took it, and runs beside this one. The look again sees it, and lets the lock go.
+        refuse_older_in(place.directory, place.shown)?;
+        Ok(Self { path, _file: file })
     }
 
     pub fn path(&self) -> &Path {
@@ -135,135 +115,130 @@ impl Owner {
     }
 }
 
-/// Whether this error is another process holding the write lock.
-///
-/// SQLite reports contention as `SQLITE_BUSY`, and as `SQLITE_LOCKED` when the
-/// holder is a connection in this process. Everything else it can report about
-/// `BEGIN EXCLUSIVE` is a problem with the file rather than with a competitor.
-fn held_by_somebody(error: &rusqlite::Error) -> bool {
-    matches!(
-        error,
-        rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error {
-                code: rusqlite::ffi::ErrorCode::DatabaseBusy
-                    | rusqlite::ffi::ErrorCode::DatabaseLocked,
-                ..
-            },
-            _
-        )
-    )
+/// Whether a take makes the lock file where it is missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Make {
+    /// The start of the server and a restore.
+    Missing,
+    /// Every other command.
+    Never,
+}
+
+fn place<'a>(directory: BorrowedFd<'a>, shown: &'a Path) -> Place<'a> {
+    Place { directory, shown }
+}
+
+/// The refusal of a lock file that is not there.
+fn missing(path: PathBuf, make: Make) -> StoreError {
+    let problem = match make {
+        Make::Never => {
+            "does not exist, so no server took this state root yet, and this command \
+             makes no file in it. Start the server once"
+        }
+        Make::Missing => {
+            "went right after this made it. Something removes the lock of the state root, which \
+             only the start of the server and a restore make"
+        }
+    };
+    StoreError::Unopenable {
+        path,
+        problem: String::from(problem),
+    }
+}
+
+/// Refuse a state root that holds [`OLDER`], held or not, in the directory `root`, shown as
+/// `shown`. A link or a directory under the name is refused the same way: only an older build
+/// puts anything there.
+pub fn refuse_older_in(root: BorrowedFd<'_>, shown: &Path) -> Result<(), StoreError> {
+    use rustix::fs::AtFlags;
+    let path = shown.join(OLDER);
+    match rustix::fs::statat(root, OLDER, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(rustix::io::Errno::NOENT) => Ok(()),
+        Ok(_) => Err(StoreError::Unopenable {
+            path,
+            problem: format!(
+                "is the lock of the state root of an older build of Tadoru, which does not see \
+                 the lock of this build, {FILE}. So this build takes no state root that holds it, \
+                 and nothing was changed. Stop every process of the older build, delete {OLDER} \
+                 with every process stopped, and run this again"
+            ),
+        }),
+        Err(error) => Err(StoreError::unopenable(&path, &error)),
+    }
+}
+
+/// [`refuse_older_in`] by the path of a state root, for a command that looks before it makes a root
+/// or narrows its mode, so a refusal changes nothing. A state root that is missing passes, and one
+/// that does not open as a directory is refused with why, before any root changes. The take looks
+/// again under its claim.
+pub fn refuse_older(state_root: &Path) -> Result<(), StoreError> {
+    match crate::flock::directory(state_root) {
+        Ok(directory) => refuse_older_in(directory.as_fd(), state_root),
+        // No state root yet: nothing of an older build stands, and the command makes it.
+        Err(_)
+            if std::fs::symlink_metadata(state_root)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `state_root` holds neither [`FILE`] nor [`OLDER`]: no server of any build took it yet.
+/// For a caller that words the refusal of a missing lock file its own way, and must not word so
+/// the refusal of a lock of an older build.
+pub fn never_taken(state_root: &Path) -> bool {
+    NAMES
+        .iter()
+        .all(|name| std::fs::symlink_metadata(state_root.join(name)).is_err())
+}
+
+/// Takes of the state root for tests, which try again for a moment while another process holds
+/// the lock. A test process forks a program now and then, and the child holds each `flock` of the
+/// process until it runs that program, so a take of one test can find the lock held for a moment
+/// after another test let it go. A test of a take that must be refused at once does not use them.
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use super::Owner;
+    use crate::error::StoreError;
+
+    /// How long a take tries again.
+    const AGAIN_FOR: Duration = Duration::from_secs(2);
+
+    /// `attempt`, run again for up to 2 seconds while it is refused with words that say another
+    /// process holds the lock of the state root.
+    pub fn retried<T, E: std::fmt::Display>(
+        mut attempt: impl FnMut() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let began = Instant::now();
+        loop {
+            match attempt() {
+                Err(error)
+                    if error.to_string().contains("is locked by another process")
+                        && began.elapsed() < AGAIN_FOR =>
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                done => return done,
+            }
+        }
+    }
+
+    /// [`Owner::take`], tried again as [`retried`] says.
+    pub fn take(state_root: &Path) -> Result<Owner, StoreError> {
+        retried(|| Owner::take(state_root))
+    }
+
+    /// [`Owner::take_existing`], tried again as [`retried`] says.
+    pub fn take_existing(state_root: &Path) -> Result<Owner, StoreError> {
+        retried(|| Owner::take_existing(state_root))
+    }
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn one_process_at_a_time_and_the_next_one_is_told() {
-        let dir = tempfile::tempdir().unwrap();
-        let owned = Owner::take(dir.path()).unwrap();
-
-        let error = Owner::take(dir.path()).expect_err("it is already owned");
-        let text = error.to_string();
-        assert!(text.contains("is locked by another process"), "{text}");
-
-        drop(owned);
-        Owner::take(dir.path()).expect("it was given up");
-    }
-
-    /// A failure that is not busy says what it is.
-    ///
-    /// Telling an operator to stop a server that is not running sends them
-    /// looking in the wrong place, so only busy gets that message.
-    #[test]
-    fn a_failure_that_is_not_busy_is_not_reported_as_a_holder() {
-        let dir = tempfile::tempdir().unwrap();
-        // A directory where the database belongs. Nothing can open that, and it
-        // is not another process either.
-        std::fs::create_dir(dir.path().join(FILE)).unwrap();
-
-        let error = Owner::take(dir.path()).expect_err("a directory is not a database");
-        let text = error.to_string();
-        assert!(
-            !text.contains("is locked by another process"),
-            "a broken file was reported as a holder: {text}"
-        );
-
-        // The case above never reaches the lock: opening a directory fails first. A
-        // file of the wrong bytes opens and fails at `BEGIN EXCLUSIVE`, which is the
-        // path that used to call every failure a holder. Found by review.
-        let other = tempfile::tempdir().unwrap();
-        std::fs::write(other.path().join(FILE), b"this is not a database").unwrap();
-
-        let error = Owner::take(other.path()).expect_err("those bytes are not a database");
-        let text = error.to_string();
-        assert!(
-            !text.contains("is locked by another process"),
-            "a malformed database was reported as a holder: {text}"
-        );
-    }
-
-    /// The names under `dir`, each with its length, so a test sees a file that came or grew.
-    fn entries(dir: &Path) -> Vec<(std::ffi::OsString, u64)> {
-        let mut out: Vec<(std::ffi::OsString, u64)> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|entry| {
-                let entry = entry.unwrap();
-                (entry.file_name(), entry.metadata().unwrap().len())
-            })
-            .collect();
-        out.sort();
-        out
-    }
-
-    /// The lock with no create makes no file: a missing lock file is refused and stays missing,
-    /// and one that exists is taken, with no file beside it, and held as the lock of a start is.
-    #[test]
-    fn the_lock_with_no_create_makes_no_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let refused = Owner::take_existing(dir.path()).expect_err("no lock file");
-        assert!(refused.to_string().contains("no server took"), "{refused}");
-        assert!(entries(dir.path()).is_empty(), "{:?}", entries(dir.path()));
-
-        drop(Owner::take(dir.path()).unwrap());
-        let before = entries(dir.path());
-        let held = Owner::take_existing(dir.path()).expect("the lock file exists");
-        assert_eq!(entries(dir.path()), before);
-        let text = Owner::take(dir.path()).expect_err("it is held").to_string();
-        assert!(text.contains("is locked by another process"), "{text}");
-        let text = Owner::take_existing(dir.path())
-            .expect_err("it is held")
-            .to_string();
-        assert!(text.contains("is locked by another process"), "{text}");
-        drop(held);
-        assert_eq!(entries(dir.path()), before);
-    }
-
-    /// Two state roots are two claims. A server on one must not stop a server on
-    /// the other, which is what a lock outside the state root would do.
-    #[test]
-    fn two_state_roots_are_owned_separately() {
-        let one = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
-
-        let _first = Owner::take(one.path()).unwrap();
-        let _second = Owner::take(other.path()).expect("a different state root");
-    }
-
-    /// A process that dies leaves nothing to clean up. Killing one is not
-    /// something a test can do to itself, so this is the next thing over:
-    /// the database file stays and taking it again works.
-    #[test]
-    fn what_a_crash_leaves_is_takeable() {
-        let dir = tempfile::tempdir().unwrap();
-        {
-            let _owned = Owner::take(dir.path()).unwrap();
-        }
-        assert!(
-            dir.path().join(FILE).exists(),
-            "the database is still there"
-        );
-        Owner::take(dir.path()).expect("a file nobody holds is not a holder");
-    }
-}
+#[path = "owner_tests.rs"]
+mod tests;

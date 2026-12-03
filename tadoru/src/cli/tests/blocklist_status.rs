@@ -294,6 +294,8 @@ fn the_status_before_the_first_start_says_that_the_config_root_waits() {
             runtime: decided("run"),
         };
         config::prepare(&roots).unwrap();
+        // A start that stopped before it adopted made the lock of the state root.
+        drop(crate::cli::tests::owned(&roots.state.path));
         std::fs::create_dir_all(roots.config.path.join("blocklists")).unwrap();
         std::fs::write(roots.config.path.join("blocklists/ours.txt"), four("d")).unwrap();
         std::fs::write(

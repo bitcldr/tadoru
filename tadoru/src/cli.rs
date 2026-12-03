@@ -103,7 +103,9 @@ impl Held {
     fn open(roots: &Roots) -> Result<Self, String> {
         use std::os::fd::AsRawFd as _;
         // The roots are judged and made by their paths, as every command makes them, before the
-        // one open of the state root that the command keeps.
+        // one open of the state root that the command keeps. The lock of an older build is looked
+        // for first, so its refusal makes and narrows no root. The claim looks again.
+        state::owner::refuse_older(&roots.state.path).map_err(|error| error.to_string())?;
         config::make_roots(roots).map_err(|error| error.to_string())?;
         let root = rustix::fs::open(
             &roots.state.path,
@@ -445,8 +447,22 @@ fn unix_time() -> i64 {
 /// running server and a restore has none, so one sentence for both told
 /// somebody to use an API route that does not exist. Found by reading what the
 /// command prints beside what `manual/server/cli.md` promises.
+///
+/// The lock file is opened with no create: only the start of the server and a restore make it
+/// ([`claim_or_make`]), so a state root that no server took is refused, and gets no file.
 fn claim(roots: &Roots, way_out: &str) -> Result<Owner, String> {
-    Owner::take(&roots.state.path).map_err(|error| match error {
+    worded(Owner::take_existing(&roots.state.path), way_out)
+}
+
+/// [`claim`], making the lock file where it is missing: for a restore, which can run on a state
+/// root that no server took.
+fn claim_or_make(roots: &Roots, way_out: &str) -> Result<Owner, String> {
+    worded(Owner::take(&roots.state.path), way_out)
+}
+
+/// The words of a take of the state root that failed.
+fn worded(taken: Result<Owner, state::StoreError>, way_out: &str) -> Result<Owner, String> {
+    taken.map_err(|error| match error {
         // Somebody holds it, so the advice is about them.
         state::StoreError::Owned { .. } => {
             format!("{error}\nthis needs the state root to itself. {way_out}")

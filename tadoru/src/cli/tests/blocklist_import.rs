@@ -809,7 +809,7 @@ fn an_import_beside_a_held_root_names_the_way_out() {
     let (dir, roots) = adopted_with_runtime();
     let file = dir.path().join("names.txt");
     std::fs::write(&file, NAMES).unwrap();
-    let held = Owner::take(&roots.state.path).unwrap();
+    let held = crate::cli::tests::owned(&roots.state.path);
     let refused = import(&roots, Place::Block, file.to_str().unwrap()).expect_err("the lock");
     assert!(
         refused.ends_with(&format!(

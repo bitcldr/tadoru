@@ -88,7 +88,9 @@ fn frozen_damaged(stub: bool) -> (tempfile::TempDir, Roots, PathBuf) {
     if stub {
         stub_enabled(&roots, "on", true);
     }
-    freeze_zone(&roots, "home-arpa").unwrap();
+    // Right after the claim of the backup: tried again while a forked child of another test holds
+    // the lock for a moment.
+    crate::cli::tests::retried(|| freeze_zone(&roots, "home-arpa")).unwrap();
     let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
     let mut bytes = std::fs::read(&journal).unwrap();
     bytes.extend_from_slice(&[0xff; 64]);

@@ -223,17 +223,6 @@ impl Root {
         &self.path
     }
 
-    /// A path that names the opened directory through its descriptor, `/proc/self/fd/N`, for
-    /// SQLite, which opens a file by a path. The kernel follows it to the directory that the
-    /// descriptor holds, wherever that directory went, so the file opened under it is the one in
-    /// the pinned root. Linux, as the server is. Nothing else uses it: a lock file is opened under
-    /// the descriptor itself ([`Self::take_accounts_waiting`]), because the open of this path with
-    /// nothing under it was refused in some runs.
-    pub fn descriptor_path(&self) -> PathBuf {
-        use std::os::fd::AsRawFd as _;
-        PathBuf::from(format!("/proc/self/fd/{}", self.handle.as_raw_fd()))
-    }
-
     /// Take the gate and the lock of the accounts, exclusive, in the pinned root: each file is
     /// made and held with `openat` under the descriptor of the root, with no link followed, so no
     /// directory that moved above the root sends one to another root. `waiting` runs once where
@@ -263,51 +252,17 @@ impl Root {
             })
     }
 
-    /// Take the lock of the pinned root, `owner.sqlite`, as `Owner::take` does, bound to the
-    /// directory of the descriptor. The file is made through the descriptor where it is missing,
-    /// and opened with no create, so no other directory gets one. SQLite opens a file by a path,
-    /// and resolves each link of it itself, so after the open the claim must be on the file of the
-    /// pinned root: this process must hold that file open, which only the open of the claim does.
+    /// Take the lock of the pinned root, `owner.lock`, as `Owner::take_existing` does, bound to
+    /// the directory of the descriptor: the file is opened with `openat` under the descriptor, with
+    /// no link followed and no create, so no directory that moved above the root sends the claim
+    /// to another root, and no directory gets a file. A root with no lock file is refused: a
+    /// rewrite comes after a start, which makes it.
     pub fn claim(&self) -> Result<crate::Owner, StoreError> {
-        let shown = self.path.join(crate::owner::FILE);
-        let failed = |problem: String| StoreError::Unopenable {
-            path: shown.clone(),
-            problem,
-        };
-        match rustix::fs::openat(
-            &self.handle,
-            crate::owner::FILE,
-            OFlags::RDONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            crate::open::rustix_mode(0o644),
-        ) {
-            Ok(_) | Err(rustix::io::Errno::EXIST) => {}
-            Err(error) => return Err(failed(std::io::Error::from(error).to_string())),
-        }
-        let owner =
-            crate::Owner::take_existing(&self.descriptor_path()).map_err(|error| match error {
-                StoreError::Owned { .. } => StoreError::Owned {
-                    path: shown.clone(),
-                },
-                StoreError::Unopenable { problem, .. }
-                | StoreError::NotADatabase { problem, .. } => failed(problem),
-                other => other,
-            })?;
-        match self.holds_open(crate::owner::FILE).map_err(failed)? {
-            true => Ok(owner),
-            false => Err(failed(String::from(
-                "the lock that this took is not the one in the state root that the rewrite \
-                 opened, because a directory above it moved. Put it back, and run this again",
-            ))),
-        }
-    }
-
-    /// Whether this process holds the file `name` of the pinned root open, as `/proc/self/fd`
-    /// lists the open files.
-    fn holds_open(&self, name: &str) -> Result<bool, String> {
-        let Some(wanted) = self.identity_at(name)? else {
-            return Ok(false);
-        };
-        crate::open::process_holds(wanted)
+        use std::os::fd::AsFd as _;
+        crate::Owner::take_existing_in(crate::flock::Place {
+            directory: self.handle.as_fd(),
+            shown: &self.path,
+        })
     }
 
     /// Refuse where the path that the operator gave, or the path with no link in it, no longer
