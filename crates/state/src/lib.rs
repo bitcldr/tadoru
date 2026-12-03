@@ -31,6 +31,8 @@ pub mod part_copy;
 #[cfg(test)]
 mod part_steps_tests;
 pub mod prune_lock;
+/// The publication of a new state file at its name, for the start, the salvage and the restore.
+pub mod publish;
 pub mod record_times;
 /// The rewrite of each state store with the server stopped.
 pub mod rewrite;
