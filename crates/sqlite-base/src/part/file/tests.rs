@@ -215,3 +215,57 @@ fn the_check_of_the_keys_reads_the_tables_of_the_part_alone() {
         2
     );
 }
+
+/// The open of an administrator refuses a file of another application id with every byte of the
+/// file and of its side files as it was: the read of the header comes before SQLite opens the
+/// file, so no statement runs and no log is folded. On the state file it changes nothing of the
+/// schema: no write-ahead logging, no migration and no row of `schema_parts`, and no authorizer, so
+/// it reads a table of any part. Breaks: open SQLite before the read of the header (the log is
+/// folded), set write-ahead logging, or install the authorizer of a part.
+#[test]
+fn the_open_of_an_administrator_reads_the_header_first_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let foreign = Connection::open(&path).unwrap();
+    foreign
+        .execute_batch(&format!(
+            "PRAGMA journal_mode = WAL; {SCHEMA_PARTS_TABLE}; PRAGMA application_id = 7;"
+        ))
+        .unwrap();
+    let wal = super::header::side(&path, "-wal");
+    let shm = super::header::side(&path, "-shm");
+    let (log, index) = (std::fs::read(&wal).unwrap(), std::fs::read(&shm).unwrap());
+    drop(foreign);
+    std::fs::write(&wal, &log).unwrap();
+    std::fs::write(&shm, &index).unwrap();
+    let before = [&path, &wal, &shm].map(|name| std::fs::read(name).unwrap());
+    BETWEEN.with(|between| {
+        *between.borrow_mut() = Some(Box::new(|| panic!("the open went on to SQLite")));
+    });
+    let refused = open_administrator(dir.path()).unwrap_err();
+    BETWEEN.with(|between| between.borrow_mut().take());
+    assert!(
+        matches!(&refused, StoreError::NotTheStateFile { problem, .. } if problem.contains("Nothing was changed")),
+        "{refused}"
+    );
+    assert_eq!(
+        [&path, &wal, &shm].map(|name| std::fs::read(name).unwrap()),
+        before
+    );
+
+    let (dir, path) = new_root();
+    let connection = open_administrator(dir.path()).unwrap();
+    let mode: String = connection
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete");
+    connection
+        .execute_batch("CREATE TABLE accounts (name TEXT); SELECT count(*) FROM accounts;")
+        .unwrap();
+    let rows: i64 = connection
+        .query_row("SELECT count(*) FROM schema_parts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+    drop(connection);
+    assert!(!super::header::side(&path, "-wal").exists());
+}

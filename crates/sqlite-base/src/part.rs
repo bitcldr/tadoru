@@ -18,7 +18,7 @@ mod authorizer_tests;
 mod file;
 mod header;
 
-pub use file::{Busy, make, migrate_part, open_part, version_of};
+pub use file::{Busy, make, migrate_part, open_administrator, open_part, version_of};
 
 use crate::open::Durability;
 

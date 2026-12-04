@@ -201,6 +201,37 @@ pub fn open_part(
     migrations: &[Migration],
     busy: Busy,
 ) -> Result<Connection, StoreError> {
+    opened_part(open_checked(root)?, part, migrations, busy)
+}
+
+/// Open the state file of the state root `root` as an administrator, for the open of the file at a
+/// start: steps 1 to 5 of [`open_part`] alone. So the marker of a publication, a missing or foreign
+/// name and the id of the header refuse before SQLite opens the file, as for a part. Then it sets
+/// the pragmas of a connection, with `synchronous = FULL` and the wait of a migration.
+///
+/// It sets no write-ahead logging, so a file in rollback-journal mode stays in it, installs no
+/// authorizer and migrates no part: the connection reaches every part, and its caller checks each
+/// part at the version that the file holds before it runs the steps of the part
+/// ([`migrate_part`]). Only the start opens it, while no part of its process has a connection.
+///
+/// # Errors
+///
+/// As steps 1 to 5 of [`open_part`]: [`StoreError::PublicationPending`],
+/// [`StoreError::NoStateFile`], [`StoreError::NotTheStateFile`], and [`StoreError::Unopenable`]
+/// or [`StoreError::NotADatabase`] where the file does not open or does not take a setting.
+pub fn open_administrator(root: &Path) -> Result<Connection, StoreError> {
+    let (connection, path, _) = open_checked(root)?;
+    set_connection(&connection, &path, Durability::Flush)?;
+    connection
+        .busy_timeout(MIGRATION_WAIT)
+        .map_err(|error| StoreError::unopenable(&path, &error))?;
+    Ok(connection)
+}
+
+/// Steps 1 to 5 of [`open_part`], which [`open_administrator`] shares: the refusals before SQLite
+/// opens the file, the open of SQLite, and the checks of the name, the id and `schema_parts` after
+/// it. Gives the connection, the path of the file, and the name that SQLite opened.
+fn open_checked(root: &Path) -> Result<(Connection, PathBuf, PathBuf), StoreError> {
     let path = root.join(FILE);
     match std::fs::metadata(root) {
         Ok(found) if found.is_dir() => {}
@@ -233,9 +264,8 @@ pub fn open_part(
     #[cfg(test)]
     tests::between_the_opens();
 
-    let mut connection =
-        Connection::open_with_flags(&opened, flags() - OpenFlags::SQLITE_OPEN_CREATE)
-            .map_err(|error| StoreError::unopenable(&path, &error))?;
+    let connection = Connection::open_with_flags(&opened, flags() - OpenFlags::SQLITE_OPEN_CREATE)
+        .map_err(|error| StoreError::unopenable(&path, &error))?;
     drop(opening);
     let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
     // The file that SQLite opened is the file that the look found, unless the name changed between
@@ -270,13 +300,42 @@ pub fn open_part(
             early,
         ));
     }
-    version_of(&connection, &path, part).map_err(|error| refused_after_the_open(error, early))?;
+    versions_stand(&connection, &path).map_err(|error| refused_after_the_open(error, early))?;
     #[cfg(test)]
     tests::after_the_first_read(&opened);
     if !early {
         header::narrow(&path, &opened, NOTHING_CHANGED)?;
     }
+    Ok((connection, path, opened))
+}
 
+/// Refuse a file that holds no `schema_parts`.
+fn versions_stand(connection: &Connection, path: &Path) -> Result<(), StoreError> {
+    let table: Option<i64> = connection
+        .query_row(
+            "SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = ?1",
+            [SCHEMA_PARTS],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| StoreError::unopenable(path, &error))?;
+    match table {
+        Some(_) => Ok(()),
+        None => Err(StoreError::NotTheStateFile {
+            path: path.to_path_buf(),
+            problem: format!("it holds no table {SCHEMA_PARTS}"),
+        }),
+    }
+}
+
+/// Steps 6 to 9 of [`open_part`], on the connection of [`open_checked`].
+fn opened_part(
+    (mut connection, path, opened): (Connection, PathBuf, PathBuf),
+    part: Part,
+    migrations: &[Migration],
+    busy: Busy,
+) -> Result<Connection, StoreError> {
+    let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
     let mode: String = connection
         .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
         .map_err(failed)?;
@@ -339,20 +398,7 @@ pub fn open_part(
 /// [`StoreError::Unopenable`] where the read fails.
 pub fn version_of(connection: &Connection, path: &Path, part: Part) -> Result<u32, StoreError> {
     let failed = |error: rusqlite::Error| StoreError::unopenable(path, &error);
-    let table: Option<i64> = connection
-        .query_row(
-            "SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = ?1",
-            [SCHEMA_PARTS],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(failed)?;
-    if table.is_none() {
-        return Err(StoreError::NotTheStateFile {
-            path: path.to_path_buf(),
-            problem: format!("it holds no table {SCHEMA_PARTS}"),
-        });
-    }
+    versions_stand(connection, path)?;
     let version: Option<u32> = connection
         .query_row(
             "SELECT version FROM main.schema_parts WHERE part = ?1",

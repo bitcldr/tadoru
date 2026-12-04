@@ -61,9 +61,10 @@ const ADMINISTRATORS: [&str; 4] = [
     "crates/query-log/src/part.rs",
 ];
 
-/// The files of the administrators that may make the state file (`part::make`) or run the steps of
-/// a part (`migrate_part`): the make of the part of the query log, which makes its own file again
-/// where it is lost or damaged. The test fails on an entry that holds no such function.
+/// The files of the administrators that may make the state file (`part::make`), open it as an
+/// administrator (`open_administrator`) or run the steps of a part (`migrate_part`): the make of
+/// the part of the query log, which makes its own file again where it is lost or damaged. The test
+/// fails on an entry that holds no such function.
 const MAKERS: [&str; 1] = ["crates/query-log/src/part.rs"];
 
 /// The module of each part of the one state file whose owner type opens it with `open_part`: the
@@ -83,7 +84,7 @@ const NOT_OPENED_YET: [&str; 0] = [];
 
 /// The names that no file but an administrator may import from `sqlite_base::part` by name, and no
 /// import may rename, because a bare call of each is then no `part::` path to find.
-const PART_ITEMS: [&str; 3] = ["make", "migrate_part", "open_part"];
+const PART_ITEMS: [&str; 4] = ["make", "migrate_part", "open_administrator", "open_part"];
 
 /// The names that the publication gives its staged files: the new file of a start and of a
 /// restore. Each names the state file, so they are held like `part::FILE`.
@@ -303,7 +304,7 @@ const MODULES: [(&str, &str); 5] = [
 
 /// The calls that open a SQLite connection: those of `rusqlite`, and the open functions of this
 /// crate. An attach of a database in the text of a statement opens one too ([`attaches`]).
-const OPENS: [&str; 10] = [
+const OPENS: [&str; 11] = [
     "Connection::open",
     "open_as(",
     "open_versioned(",
@@ -314,6 +315,7 @@ const OPENS: [&str; 10] = [
     "open_part(",
     "part::make(",
     "migrate_part(",
+    "open_administrator(",
 ];
 
 /// The offsets in `text` of each word `attach`, in any case, that a white space follows inside a
@@ -1117,13 +1119,17 @@ fn raw_uses(file: &str, code: &str, tests: &[(usize, usize)]) -> Vec<(usize, &'s
 }
 
 /// The entries of `makers` that no file of `found` (the files with a function that names
-/// `part::make` or `migrate_part`) is in, so the list grants no right that no code uses.
+/// `part::make`, `migrate_part` or `open_administrator`) is in, so the list grants no right that no
+/// code uses.
 fn maker_problems(makers: &[&str], found: &[String]) -> Vec<String> {
     makers
         .iter()
         .filter(|entry| !found.iter().any(|file| in_module(file, entry)))
         .map(|entry| {
-            format!("{entry} is in MAKERS and no function of it names part::make or migrate_part")
+            format!(
+                "{entry} is in MAKERS and no function of it names part::make, migrate_part or \
+                 open_administrator"
+            )
         })
         .collect()
 }
@@ -1192,7 +1198,7 @@ fn site_problems(
             ));
         }
     }
-    for needle in ["part::make", "migrate_part"] {
+    for needle in ["part::make", "migrate_part", "open_administrator"] {
         for at in calls_of(&code, &tests, needle) {
             let function = function_at(&code, at);
             seen.insert(function.clone());
@@ -1573,6 +1579,20 @@ fn a_site_that_breaks_a_rule_of_the_parts_fails() {
         "MAKERS",
     );
     fails(auth, &makes.replace("copy", "old"), "MAKERS");
+    // `open_administrator`, which opens the file with no authorizer, as `part::make` does.
+    let administers = "fn copy(root: &Path) {\n    let c = part::open_administrator(root);\n}\n";
+    passes("crates/state/src/backup.rs", administers);
+    fails(auth, &administers.replace("copy", "old"), "MAKERS");
+    fails(
+        "crates/state/src/part_copy/attach.rs",
+        &administers.replace("copy", "attach"),
+        "MAKERS",
+    );
+    fails(
+        auth,
+        "use sqlite_base::part::open_administrator;\n",
+        "as a single name",
+    );
     fails(
         "crates/state/src/rewrite.rs",
         "fn other(c: &Connection) {\n    migrate_part(c, p, part, m);\n}\n",
