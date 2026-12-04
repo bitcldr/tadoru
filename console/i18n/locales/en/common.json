@@ -3785,7 +3785,27 @@
       "noRule": "No secondary can read this catalog. Add a transfer rule.",
       "queryFrom": "Unless its zone.toml names query_from, a catalog zone answers only this host. A secondary must also be inside query_from to transfer it.",
       "recordsLine": "The server builds these records from the members of the catalog.",
-      "removeDescription": "The server stops answering for {{name}}. The server deletes the files of the zone, and keeps its journal: the file where it writes the changes of the zone. Each secondary that reads the catalog stops following its list."
+      "removeDescription": "The server stops answering for {{name}}. The server deletes the files of the zone, and keeps its journal: the file where it writes the changes of the zone. Each secondary that reads the catalog stops following its list.",
+      "add": "Add member",
+      "addTitle": "Add a member to {{name}}",
+      "catalog": "Catalog",
+      "groupsHelp": "One group on each line, up to 8. A secondary can give the members of one group their own settings.",
+      "pickZone": "Pick a zone.",
+      "noFree": "No primary zone is free to add. A frozen zone, a zone that a catalog lists, and a zone at or below the name of the catalog cannot join.",
+      "pinned": "The server did not say whether it added {{name}}, so the zone and its groups stay as they were. Send the change again to learn the outcome.",
+      "reviewFailed": "The console could not read the other catalog zones, so it cannot tell whether {{name}} is still free. Go back, and click \"Try again\".",
+      "reviewLoading": "The console reads the other catalog zones. \"Add member\" waits for them.",
+      "pinnedGone": "The server did not say whether it added the last zone, and that zone is gone from the list. Pick a zone to add.",
+      "joinLine": "Add {{name}} to {{catalog}}",
+      "joinNote": "Each secondary that reads this catalog copies {{name}}. That secondary also needs the right to transfer {{name}}.",
+      "moved": "Another change came first, and the catalog read again. Look at the change, then save it again.",
+      "unknown": "The server did not say whether it added the member. Click \"Add member\" again to send the same change.",
+      "othersFailed": "The other catalog zones did not load. Until they do, no member can change.",
+      "leave": "Remove from catalog",
+      "leaveTitle": "Take {{name}} out of {{catalog}}?",
+      "leaveDescription": "Each secondary that reads the catalog deletes its copy of {{name}}. The zone stays on this server.",
+      "leaveMoved": "Another change came first. Read the catalog, then ask again.",
+      "leaveUnknown": "The server did not say whether it took the zone out. Click \"Remove from catalog\" again to send the same change."
     }
   },
   "settingsTableMembers": {

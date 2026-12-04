@@ -115,6 +115,23 @@ test("changeZone sends PATCH with enabled", async () => {
   assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { enabled: false })
 })
 
+test("changeZone sends the member keys of a catalog zone with the tag, the key and the forgery token", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json(APPLIED))
+  await changeZone("example-com", { catalog: "catalog", catalog_groups: ["operator-x"] }, GUARD, send)
+  assert.equal(calls[0]?.url, "/api/zones/example-com")
+  assert.equal(calls[0]?.init.method, "PATCH")
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("if-match"), TAG)
+  assert.equal(headers.get("idempotency-key"), "key-1")
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { catalog: "catalog", catalog_groups: ["operator-x"] })
+  // A removal sends each member key as null.
+  const body = { catalog: null, catalog_groups: null, catalog_leaving: null, catalog_epoch: null }
+  await changeZone("example-com", body, GUARD, send)
+  assert.deepEqual(JSON.parse(String(calls[1]?.init.body)), body)
+})
+
 test("readRecords asks for the first page with no cursor", async () => {
   const page = { records: [], version: "v1", zone: "home-arpa" }
   const { calls, send } = stubFetch(() => json(page))

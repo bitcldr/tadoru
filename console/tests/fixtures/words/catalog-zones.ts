@@ -59,4 +59,54 @@ export const CATALOG_ZONES_WORDS: readonly (readonly [string, string])[] = [
     "zones.catalog.removeDescription",
     "The server stops answering for {{name}}. The server deletes the files of the zone, and keeps its journal: the file where it writes the changes of the zone. Each secondary that reads the catalog stops following its list.",
   ],
+  ["zones.catalog.add", "Add member"],
+  ["zones.catalog.addTitle", "Add a member to {{name}}"],
+  ["zones.catalog.catalog", "Catalog"],
+  [
+    "zones.catalog.groupsHelp",
+    "One group on each line, up to 8. A secondary can give the members of one group their own settings.",
+  ],
+  ["zones.catalog.pickZone", "Pick a zone."],
+  [
+    "zones.catalog.noFree",
+    "No primary zone is free to add. A frozen zone, a zone that a catalog lists, and a zone at or below the name of the catalog cannot join.",
+  ],
+  [
+    "zones.catalog.pinned",
+    "The server did not say whether it added {{name}}, so the zone and its groups stay as they were. Send the change again to learn the outcome.",
+  ],
+  [
+    "zones.catalog.reviewFailed",
+    'The console could not read the other catalog zones, so it cannot tell whether {{name}} is still free. Go back, and click "Try again".',
+  ],
+  ["zones.catalog.reviewLoading", 'The console reads the other catalog zones. "Add member" waits for them.'],
+  [
+    "zones.catalog.pinnedGone",
+    "The server did not say whether it added the last zone, and that zone is gone from the list. Pick a zone to add.",
+  ],
+  ["zones.catalog.joinLine", "Add {{name}} to {{catalog}}"],
+  [
+    "zones.catalog.joinNote",
+    "Each secondary that reads this catalog copies {{name}}. That secondary also needs the right to transfer {{name}}.",
+  ],
+  [
+    "zones.catalog.moved",
+    "Another change came first, and the catalog read again. Look at the change, then save it again.",
+  ],
+  [
+    "zones.catalog.unknown",
+    'The server did not say whether it added the member. Click "Add member" again to send the same change.',
+  ],
+  ["zones.catalog.othersFailed", "The other catalog zones did not load. Until they do, no member can change."],
+  ["zones.catalog.leave", "Remove from catalog"],
+  ["zones.catalog.leaveTitle", "Take {{name}} out of {{catalog}}?"],
+  [
+    "zones.catalog.leaveDescription",
+    "Each secondary that reads the catalog deletes its copy of {{name}}. The zone stays on this server.",
+  ],
+  ["zones.catalog.leaveMoved", "Another change came first. Read the catalog, then ask again."],
+  [
+    "zones.catalog.leaveUnknown",
+    'The server did not say whether it took the zone out. Click "Remove from catalog" again to send the same change.',
+  ],
 ]

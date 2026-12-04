@@ -136,7 +136,7 @@ function ReviewView({ review, onBack }: ViewProps) {
   const { check = [] } = review
   const { t } = useTranslation()
   const id = useId()
-  const ids = { refusal: `${id}-refusal`, notice: `${id}-notice`, change: `${id}-change` }
+  const ids = { refusal: `${id}-refusal`, notice: `${id}-notice`, change: `${id}-change`, blocked: `${id}-blocked` }
   // After a form, the button that showed the review is gone, so the change
   // takes the focus and a screen reader reads it.
   const first = useRef(onBack !== undefined)
@@ -193,8 +193,14 @@ function ReviewView({ review, onBack }: ViewProps) {
             ) : null}
           </div>
         ) : null}
-        {/* Why the write waits, above the change, so it is in view. */}
-        {blocked ? <p className="text-ochre text-sm">{t(blocked.key, blocked.values)}</p> : null}
+        {/* Why the write waits, above the change, so it is in view. A line
+            that comes after the user acts is a status, so a screen reader
+            reads it, and it describes the button that it holds off. */}
+        {blocked ? (
+          <p id={ids.blocked} role="status" className="text-ochre text-sm">
+            {t(blocked.key, blocked.values)}
+          </p>
+        ) : null}
         <ul id={ids.change} tabIndex={-1} className="divide-y rounded-lg border text-sm outline-none">
           <li className="flex flex-col gap-1.5 px-3 py-2">
             <span className="break-words">{t(line.key, line.values)}</span>
@@ -228,6 +234,7 @@ function ReviewView({ review, onBack }: ViewProps) {
           variant={destructive ? "destructive" : "default"}
           disabled={sending || blocked !== null}
           aria-busy={sending}
+          aria-describedby={blocked ? ids.blocked : undefined}
           onClick={onSend}
         >
           {sending ? t("settings.saving") : t(action)}

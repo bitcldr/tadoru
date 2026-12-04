@@ -358,8 +358,8 @@ Two marks can show under the name of a member:
   m1335177.example." Two names can give the same label, so the server adds a salt to one of them.
   Click the line to read when the label moves: the zone that it meets leaves the catalog, or a new
   member whose name comes first meets it. Each secondary server then copies the zone again.
-- A gray line such as "Moving to catalog2.invalid.": the `zone.toml` of the member names another
-  catalog in `catalog_leaving`, so the zone moves to that catalog. A gray line such as "Moving here
+- A gray line such as "Moving to catalog2.invalid.": the `zone.toml` of the member names this
+  catalog in `catalog_leaving` and catalog2.invalid in `catalog`, so the zone moves to that catalog. A gray line such as "Moving here
   from catalog1.invalid." says that another catalog moves the zone here. To move a zone between two
   catalogs, edit its `zone.toml` on the server
   ([Catalog zones](../server/zones.md#catalog-zones)).
@@ -385,6 +385,76 @@ to a catalog.
 "Remove zone" asks as for a primary zone, and the question adds "Each secondary that reads the
 catalog stops following its list." The server keeps a catalog that still lists zones
 ([Remove a zone](#remove-a-zone)).
+
+### Add a member
+
+An operator and an admin see "Add member" beside the title of the panel "Members". The page first
+reads the list of the zones and each other catalog zone, to learn which zones another catalog
+lists. While these reads run, the rows have no menu. If one of them fails, the panel says "The other
+catalog zones did not load. Until they do, no member can change." with the words of the server and
+"Try again". A viewer sees neither the button nor the menus, and the page makes none of these
+reads.
+
+Click "Add member". The panel "Add a member to catalog.invalid" opens at the right side of the
+page. On a phone, it rises from the bottom. It has two fields:
+
+- "Zone": pick the zone that joins the catalog. The list holds each primary zone that is not
+  frozen, that no catalog lists, and whose name is not the name of the catalog or below it. A zone
+  that another catalog lists is not in the list, because it would leave that catalog, and each
+  secondary of that catalog would delete its copy. While the reads run, a gray line shows in place
+  of the list. If a read fails, its words and "Try again" show there. If no zone is free, the field
+  says so, and "Review and save" moves the focus to that line.
+- "Groups": the groups of the member, one on each line, up to 8. Leave it empty for no group. A
+  secondary server can give the members of one group their own settings. The console sets the
+  groups only here.
+
+Click "Review and save". The panel shows the change, such as "Add example.org to
+catalog.invalid", with the zone, the catalog and the groups, and the line "Each secondary that
+reads this catalog copies example.org. That secondary also needs the right to transfer
+example.org." Click "Add member". The console sends the change to the zone of the member, with
+the revision of the read of the catalog. The toast says "example.org added to catalog.invalid."
+with "Show in History", and the catalog reads again.
+
+- If the server refuses the groups, its words show under "Groups", with the focus there.
+- If the server refuses something else, its words show above the fields.
+- If the zone is frozen, the panel says "Thaw example.org first." above the fields.
+- If the zone is gone, the panel says so above the fields, and the list reads again.
+- If another change came first, the review says "Another change came first, and the catalog read
+  again. Look at the change, then save it again." Click "Add member" again to send it with the new
+  revision.
+- If the console cannot read the other catalog zones again after an answer, the review stays on
+  your zone and says so, and "Add member" is off. Click "Back", then "Try again". When the reads
+  work, the field still holds your zone. If a new catalog zone has no answer yet, "Add member"
+  waits, and turns on by itself when the console has read it.
+- If the server does not say whether it added the member, the review says so. Click "Add member"
+  again to send the same change. It cannot add the zone twice. Until the outcome is known, the
+  field "Zone" stays on that zone, and "Groups" keeps the same groups and cannot change. Both
+  fields show in gray. If that
+  zone is deleted in the meantime, the field lets go of it and says so, and the focus goes to that
+  line. Pick another zone, then click "Review and save" to see its change.
+
+### Remove a member
+
+An operator and an admin see a menu button at the end of each row. Click it, then click "Remove
+from catalog". The question "Take example.com out of catalog.invalid?" says "Each secondary that
+reads the catalog deletes its copy of example.com. The zone stays on this server." Click "Remove
+from catalog" to go on, or "Cancel".
+
+The console takes each catalog key out of the `zone.toml` of the member. After the removal, the
+toast says "example.com taken out of catalog.invalid." with "Show in History". The catalog reads
+again, and the focus goes to the title of the panel.
+
+- If another change came first, the question stays and says "Another change came first. Read the
+  catalog, then ask again." The catalog reads again, so click "Remove from catalog" again.
+- If the server does not say whether it took the zone out, the question stays and says so. Click
+  "Remove from catalog" again to send the same change.
+- If the zone is frozen, the question closes with the toast "Thaw example.com first.", and the
+  focus goes back to the menu of the row.
+- If the server refuses for another reason, the question stays with its words.
+
+A member that moves between two catalogs has no menu: a row that says "Moving to ..." or "Moving
+here from ...". A removal there would also take out the key of the move. Edit the `zone.toml` of the
+zone on the server instead.
 
 ## Transfers and NOTIFY
 

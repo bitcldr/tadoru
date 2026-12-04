@@ -326,7 +326,7 @@ function ZoneBody({ id }: { id: string }) {
           }
         />
       ) : null}
-      {catalog ? <MembersPanel zone={zone.data} /> : null}
+      {catalog ? <MembersPanel zone={zone.data} tag={zone.etag} /> : null}
       {zone.data.kind === "primary" || catalog ? <TransfersPanel zone={zone.data} tag={zone.etag} /> : null}
       {zone.data.kind === "primary" ? <NsTtlPanel zone={zone.data} tag={zone.etag} /> : null}
       {anames && anames.length > 0 ? <AnameTable lines={anameLines(anames, zone.data.name)} /> : null}

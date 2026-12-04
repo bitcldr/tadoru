@@ -8,6 +8,7 @@ import type { Problem } from "../../../../lib/api/problem.ts"
 import type { Applied } from "../../../../lib/api/settings.ts"
 import type { CatalogMemberRow, ZoneRow } from "../../../../lib/api/zones.ts"
 import type { ServerSettings } from "../../../../lib/api/settings.ts"
+import { keyFor } from "../../../../lib/drafts/key.ts"
 import type { SentOutcome } from "../../../../lib/drafts/save.ts"
 import type { TransfersLine } from "../../../../features/zones/transfers/transfers.ts"
 import {
@@ -175,6 +176,13 @@ test("the body of a join names the catalog zone, and its groups only where the u
     catalog_groups: ["operator-x", "b"],
   })
   assert.deepEqual(leaveBody(), { catalog: null, catalog_groups: null, catalog_leaving: null, catalog_epoch: null })
+})
+
+test("the pending save keeps the zone beside the body, so the same body for another zone gets a new key", () => {
+  const body = joinBody("catalog", "")
+  const pending = { key: "k-1", body: { target: "example-com", body } }
+  assert.equal(keyFor(pending, { target: "example-com", body: joinBody("catalog", "") }), "k-1")
+  assert.notEqual(keyFor(pending, { target: "example-org", body }), "k-1")
 })
 
 const saved: SentOutcome<Applied> = { kind: "saved", answer: { command: "c", revision: 9 } }
