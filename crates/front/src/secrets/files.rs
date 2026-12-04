@@ -1,6 +1,6 @@
 //! The files of `secrets/node/` under the state root: the checks, the read, the order of a write
 //! and of a clear, and the removal of a write that stopped. The walk to a directory under
-//! `secrets/` and the order of a write take that directory as a parameter.
+//! `secrets/` and the order of a write serve the key file of TSIG in `secrets/tsig/` too.
 //!
 //! Synchronous, and the one code that touches the directory, so the secret task calls it on a
 //! blocking thread and `tadoru secret set` with the server stopped calls it as it is. Either way
@@ -53,9 +53,12 @@ pub enum Step {
     Remove,
     Look,
     SyncNode,
+    SyncTsig,
     SyncSecrets,
     SyncRoot,
     CleanUp,
+    /// The read of the key file of TSIG, a point where a test makes it fail.
+    Read,
     /// The work of a change ended without its answer, such as by a panic.
     Ended,
 }
@@ -74,9 +77,11 @@ impl Step {
             Self::Remove => "the file of the secret could not be removed",
             Self::Look => "the name of the secret could not be looked at after an error",
             Self::SyncNode => "secrets/node did not sync",
+            Self::SyncTsig => "secrets/tsig did not sync",
             Self::SyncSecrets => "secrets did not sync",
             Self::SyncRoot => "the state root did not sync",
             Self::CleanUp => "the temporary file could not be removed after a failure",
+            Self::Read => "the file could not be read",
             Self::Ended => "the work of the change ended without its answer",
         }
     }
@@ -141,38 +146,42 @@ pub enum Outcome<T> {
 
 /// The directory under `secrets/` that an operation works in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Leaf {
+pub(super) enum Leaf {
     /// `secrets/node/`, the secrets of the node.
     Node,
+    /// `secrets/tsig/`, the key file of TSIG.
+    Tsig,
 }
 
 impl Leaf {
     fn name(self) -> &'static str {
         match self {
             Self::Node => "node",
+            Self::Tsig => "tsig",
         }
     }
 
     fn sync_step(self) -> Step {
         match self {
             Self::Node => Step::SyncNode,
+            Self::Tsig => Step::SyncTsig,
         }
     }
 }
 
 /// The three directories of an operation, each judged on its descriptor, and kept for the whole
 /// operation.
-struct Walk {
+pub(super) struct Walk {
     root: OwnedFd,
     secrets: OwnedFd,
-    /// The directory below `secrets/`.
-    leaf: OwnedFd,
+    /// `secrets/node/` or `secrets/tsig/`.
+    pub(super) leaf: OwnedFd,
     /// The step of the sync of `leaf`.
     sync: Step,
 }
 
 /// The directory of the secrets, as one operation found it.
-enum Found {
+pub(super) enum Found {
     Missing,
     Walked(Walk),
 }
@@ -292,7 +301,7 @@ impl Files {
 
     /// Put `bytes` at `name` in `leaf`, through `temporary`, in the order of [`Files::write`]. A
     /// missing directory is made with mode 0700.
-    fn replace(
+    pub(super) fn replace(
         &self,
         leaf: Leaf,
         name: &str,
@@ -390,7 +399,7 @@ impl Files {
     /// Open `secrets/` and the directory of `leaf` below it, each relative to the one above and
     /// judged on its descriptor before the next step. With `create`, a missing one is made with
     /// mode 0700. No directory has its mode changed or is removed here.
-    fn walk(&self, leaf: Leaf, create: bool) -> Result<Found, Failed> {
+    pub(super) fn walk(&self, leaf: Leaf, create: bool) -> Result<Found, Failed> {
         self.before(Step::OpenRoot)?;
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let root = match &self.root {
@@ -521,7 +530,7 @@ impl Files {
     }
 
     /// Remove the temporary file `temporary`, and answer whether one was there.
-    fn remove_leftover(&self, walk: &Walk, temporary: &str) -> Result<bool, Failed> {
+    pub(super) fn remove_leftover(&self, walk: &Walk, temporary: &str) -> Result<bool, Failed> {
         self.before(Step::RemoveLeftover)?;
         match rustix::fs::unlinkat(&walk.leaf, temporary, AtFlags::empty()) {
             Ok(()) => Ok(true),
@@ -550,13 +559,13 @@ impl Files {
     }
 
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    fn before(&self, step: Step) -> Result<(), Failed> {
+    pub(super) fn before(&self, step: Step) -> Result<(), Failed> {
         self.faults.before(step)
     }
 
     #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
     #[inline]
-    fn before(&self, _step: Step) -> Result<(), Failed> {
+    pub(super) fn before(&self, _step: Step) -> Result<(), Failed> {
         Ok(())
     }
 
@@ -653,7 +662,7 @@ fn read(walk: &Walk, secret: NodeSecret) -> Held {
     }
 }
 
-fn is_link(above: &OwnedFd, name: &str) -> bool {
+pub(super) fn is_link(above: &OwnedFd, name: &str) -> bool {
     rustix::fs::statat(above, name, AtFlags::SYMLINK_NOFOLLOW)
         .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Symlink)
 }
@@ -666,7 +675,7 @@ fn not_a_directory(above: &OwnedFd, name: &str) -> SecretFault {
 }
 
 /// The user that runs the server, which owns every file and directory of the secrets.
-fn service() -> u32 {
+pub(super) fn service() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 

@@ -12,6 +12,7 @@
 
 mod files;
 pub mod routes;
+pub mod tsig;
 
 use std::sync::{Arc, PoisonError, RwLock};
 

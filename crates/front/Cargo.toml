@@ -84,6 +84,9 @@ webpki.workspace = true
 rustix.workspace = true
 # The buffer of a secret of the node, and of a key, wiped from its allocation onward.
 zeroize.workspace = true
+# The key file of TSIG, `secrets/tsig/keys.toml`, which the secret task reads and writes. The
+# fixtures of `test-support` write settings with it, and the tests read the manifests.
+toml.workspace = true
 thiserror.workspace = true
 # A fixture behind `test-support` can name normal dependencies alone, because the binary builds
 # this crate as a library, without its dev-dependencies. The feature turns these on: the
@@ -91,13 +94,10 @@ thiserror.workspace = true
 # certificate files, the settings of a snapshot, and the requests of the doors of the API.
 rcgen = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
-toml = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 
 [dev-dependencies]
-# The manifests that `tests/boundary.rs` reads, and the settings that the tests write.
-toml.workspace = true
 # The fixture of the log that the tests of the update check read, as the binary turns it on.
 tasks = { workspace = true, features = ["test-support"] }
 # A paused clock, the fakes on loopback, and the tests on two threads.
@@ -138,7 +138,7 @@ console = ["api/console"]
 # the snapshots of the listeners, and the certificate files. A hook needs debug assertions too. A
 # fixture can name normal dependencies alone, because the binary builds this crate as a library,
 # without its dev-dependencies, so the feature turns on the optional ones that the fixtures name.
-test-support = ["dep:rcgen", "dep:tempfile", "dep:toml", "dep:http", "dep:bytes", "tokio/io-util"]
+test-support = ["dep:rcgen", "dep:tempfile", "dep:http", "dep:bytes", "tokio/io-util"]
 
 [lints]
 workspace = true
