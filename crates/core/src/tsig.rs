@@ -5,6 +5,7 @@
 //! form of the record and the octets of that input live in `dns-proto`, which holds no crypto.
 
 mod algorithm;
+mod fault;
 mod key;
 mod mac;
 #[cfg(test)]
@@ -12,5 +13,6 @@ mod mac;
 mod tests;
 
 pub use algorithm::TsigAlgorithm;
+pub use fault::TsigFileFault;
 pub use key::{TsigKey, TsigKeyProblem, TsigKeys, TsigNotAdded};
 pub use mac::{TsigHmac, TsigMac};

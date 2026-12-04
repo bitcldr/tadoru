@@ -4,7 +4,9 @@
 use dns_proto::Name;
 
 use super::mac::TsigHmac;
-use super::{TsigAlgorithm, TsigKey, TsigKeyProblem, TsigKeys, TsigMac, TsigNotAdded};
+use super::{
+    TsigAlgorithm, TsigFileFault, TsigKey, TsigKeyProblem, TsigKeys, TsigMac, TsigNotAdded,
+};
 
 /// `TsigMac` has no `PartialEq`, with itself or with octets, so no caller can compare a MAC with
 /// `==`. One blanket impl of a trait for every type, and one more for every type with each form
@@ -831,4 +833,66 @@ fn the_set_takes_256_keys_and_refuses_the_next() {
     assert!(keys.remove(&name("key0.example")).is_some());
     assert_eq!(keys.add(next()), Ok(()));
     assert_eq!(keys.len(), 256);
+}
+
+/// Each fault of the key file has its word of the health, in a fixed order, and a
+/// sentence of its own. Every word of a file and of a directory of `SecretFault` that the key file
+/// can meet has its twin.
+/// Break: give two faults one word, or spell `not_a_file` as `not_file`.
+#[test]
+fn each_fault_of_the_key_file_has_its_word_and_its_sentence() {
+    let words: Vec<&str> = TsigFileFault::ALL
+        .iter()
+        .map(|fault| fault.word())
+        .collect();
+    assert_eq!(
+        words,
+        [
+            "link",
+            "not_a_file",
+            "wrong_owner",
+            "wrong_mode",
+            "too_large",
+            "unread",
+            "not_toml",
+            "version",
+            "bad_entry",
+            "duplicate",
+            "too_many",
+            "directory_link",
+            "directory_not_a_directory",
+            "directory_wrong_owner",
+            "directory_wrong_mode",
+            "directory_unread",
+            "unsettled",
+        ]
+    );
+    let sentences: std::collections::BTreeSet<String> = TsigFileFault::ALL
+        .iter()
+        .map(|fault| fault.to_string())
+        .collect();
+    assert_eq!(sentences.len(), TsigFileFault::ALL.len());
+    for fault in TsigFileFault::ALL {
+        let sentence = fault.to_string();
+        assert!(
+            !sentence.is_empty() && !sentence.ends_with('.'),
+            "{sentence}"
+        );
+    }
+    for twin in [
+        crate::SecretFault::Link,
+        crate::SecretFault::NotAFile,
+        crate::SecretFault::WrongOwner,
+        crate::SecretFault::WrongMode,
+        crate::SecretFault::TooLarge,
+        crate::SecretFault::Unread,
+        crate::SecretFault::DirectoryLink,
+        crate::SecretFault::DirectoryNotADirectory,
+        crate::SecretFault::DirectoryWrongOwner,
+        crate::SecretFault::DirectoryWrongMode,
+        crate::SecretFault::DirectoryUnread,
+        crate::SecretFault::Unsettled,
+    ] {
+        assert!(words.contains(&twin.word()), "{}", twin.word());
+    }
 }

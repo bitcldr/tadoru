@@ -107,7 +107,10 @@ pub use subnet::{DeclaredNetwork, SendBits, SubnetPolicy};
 pub use switch::Switch;
 pub use task_ended::TaskEnded;
 pub use transport::Transport;
-pub use tsig::{TsigAlgorithm, TsigHmac, TsigKey, TsigKeyProblem, TsigKeys, TsigMac, TsigNotAdded};
+pub use tsig::{
+    TsigAlgorithm, TsigFileFault, TsigHmac, TsigKey, TsigKeyProblem, TsigKeys, TsigMac,
+    TsigNotAdded,
+};
 pub use value::{
     BadAnswer, CryptoLimit, Denial, Evidence, Fault, Kept, NegativeAnswer, RecordSet, Undecided,
     Unsigned, Validation, Value,
