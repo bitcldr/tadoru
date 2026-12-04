@@ -1,14 +1,16 @@
-# Dependabot version updates, for the server, the console, the workflows and the image. The fuzz
-# targets have no entry: they take their dependencies from the root workspace, so an update of their
-# lock files also rewrote the root Cargo.toml, and their lock files move by hand. Security updates
-# do not wait for this schedule: GitHub opens them as soon as an alert names a fix.
+# Dependabot version updates, for the server, the console, the workflows and the image. Security
+# updates do not wait for this schedule: GitHub opens them as soon as an alert names a fix.
 # https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
 
 version: 2
 updates:
-  # The server: the Cargo workspace at the root.
+  # The server: the Cargo workspace at the root, and the fuzz workspace of each crate. A fuzz
+  # workspace takes its dependencies from the root one, and the advisories check of CI refuses a
+  # fuzz lock that falls behind the root lock. So one pull request moves a dependency in every lock
+  # that holds it: `group-by: dependency-name` joins the update of one dependency across all the
+  # directories.
   - package-ecosystem: "cargo"
-    directory: "/"
+    directories: ["/", "/crates/*/fuzz"]
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
@@ -16,8 +18,9 @@ updates:
       prefix: "chore"
       include: "scope"
     groups:
-      cargo-minor-patch:
-        update-types: ["minor", "patch"]
+      cargo-by-dependency:
+        group-by: dependency-name
+        patterns: ["*"]
 
   # The console: the pnpm project that the server embeds.
   - package-ecosystem: "npm"
