@@ -1022,7 +1022,7 @@ jobs:
             echo "the call error number is not EPERM" >&2
             exit 1
           }
-          calls=$(systemctl show -p SystemCallFilter --value tadoru | tr -s ' \n' '\n\n')
+          calls=$(systemctl show -p SystemCallFilter --value tadoru | tr -s ' \n' '\n')
           printf '%s\n' "$calls" | grep -qx 'read' || {
             echo "the call filter does not list read, so it is not the set of the unit" >&2
             exit 1
