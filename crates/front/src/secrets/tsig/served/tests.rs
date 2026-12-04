@@ -136,6 +136,11 @@ fn mac_of(keys: &TsigKeys, name_text: &str, message: &[u8]) -> tadoru_core::Tsig
 }
 
 /// Each entry of the book, one MAC for each message, with Time Signed `NOW` and Fudge 300.
+///
+/// The fixture of `tadoru-core` that it calls exists in a debug build alone, so this helper and
+/// each test that calls it are behind `debug_assertions` too. A test build of the release profile
+/// still builds the other tests.
+#[cfg(debug_assertions)]
 fn enter(
     served: &TsigServed,
     name_text: &str,
@@ -284,6 +289,7 @@ async fn a_write_reaches_the_next_load_of_the_set() {
 /// keys, and the key made again under the name starts with an empty share. An add takes nothing
 /// out.
 /// Break: drop the call of `retain` from the publish.
+#[cfg(debug_assertions)]
 #[test]
 fn the_entries_of_a_removed_key_leave_the_book() {
     let dir = tempfile::tempdir().unwrap();
@@ -324,6 +330,7 @@ fn the_entries_of_a_removed_key_leave_the_book() {
 
 /// A step before the rename that fails leaves the file, the set and the book as they were.
 /// Break: publish before the commit.
+#[cfg(debug_assertions)]
 #[test]
 fn a_failed_write_changes_neither_the_file_nor_the_set() {
     let steps = [
@@ -368,6 +375,7 @@ fn a_failed_write_changes_neither_the_file_nor_the_set() {
 /// the look after it failed, so the disk holds the key of the write that answered `Unknown`.
 /// Break: keep the set of before after `Unknown`, retain the book with the empty set, or base the
 /// next change on the set of before instead of the disk.
+#[cfg(debug_assertions)]
 #[test]
 fn an_unknown_write_serves_no_key_until_the_disk_is_read_again() {
     let cases: [(When, &[&str]); 2] = [
@@ -824,6 +832,7 @@ fn generated_changes_keep_the_set_the_file_and_a_model_together() {
 /// change, which reads the disk again: it serves the key of the change that panicked, whose file
 /// is on the disk, and the entry of before still stands.
 /// Break: leave out the call of `ended` where the work of a change of the keys panicked.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_change_that_panicked_serves_no_key_until_the_disk_is_read_again() {
     let dir = tempfile::tempdir().unwrap();
