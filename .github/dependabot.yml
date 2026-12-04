@@ -18,6 +18,10 @@ updates:
       prefix: "chore"
       include: "scope"
     groups:
+      # The exporter implements the recorder of one version of metrics, so the two move together.
+      # The first group that names a dependency takes it.
+      metrics:
+        patterns: ["metrics", "metrics-*"]
       cargo-by-dependency:
         group-by: dependency-name
         patterns: ["*"]
