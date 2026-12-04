@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use sqlite_base::open::Migration;
-use sqlite_base::part::{self as base, Busy};
+use sqlite_base::part::{self, Busy};
 
 use crate::durable::{BackupsOut, DurableError, SetAside, Tree, Untrusted};
 use crate::frame::MAX_ID;
@@ -52,8 +52,9 @@ const WAIT: Duration = Duration::from_secs(5);
 /// name, because SQLite replays a write-ahead log of the old file into a new file beside it.
 const SIDES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
-/// The name under which a make writes the new file whole, before its rename to the name.
-const MAKING: &str = "state.sqlite.make";
+/// The end of the name under which a make writes the new file whole, after the name of the file,
+/// before its rename to the name.
+const MAKING: &str = ".make";
 
 /// The first bytes of a database of SQLite.
 const SQLITE_HEADER: &[u8] = b"SQLite format 3\0";
@@ -173,7 +174,7 @@ impl Part {
     ) -> Result<Started, PartError> {
         // A publication would put its staged file in place of the part. None runs in the folder of
         // the part, so a marker there is a refusal that changes nothing.
-        for marker in [base::MARKER, base::MARKER_NEW] {
+        for marker in [part::MARKER, part::MARKER_NEW] {
             let marker = tree.path().join(marker);
             if stands(&marker)? {
                 return Err(StoreError::PublicationPending { marker }.into());
@@ -333,13 +334,13 @@ impl Part {
 
     /// Open the part that stands in `folder`, and check its tables and its rows.
     fn open(folder: &Path) -> Result<Look, PartError> {
-        let path = folder.join(base::FILE);
+        let path = file_in(folder);
         if !stands(&path)? {
             return Ok(Look::Lost(StoreError::NoStateFile { path }));
         }
-        let opened = base::open_part(
+        let opened = part::open_part(
             folder,
-            base::Part::QueryLog,
+            part::Part::QueryLog,
             MIGRATIONS,
             Busy::Timeout(WAIT),
         );
@@ -362,17 +363,19 @@ impl Part {
     }
 
     /// Make the part again in the folder of `tree`, empty, with no connection to it open. The new
-    /// file is made whole under [`MAKING`], with its tables, and a flush at its commit. Then the
-    /// old file and each side file go, and a rename that replaces nothing puts the new file at the
-    /// name, with a sync of the folder. So a file at the name is always whole, and its name is on
-    /// the disk before any id that it reserves goes out. The layer opens no descriptor of the file,
-    /// whose close would let go the locks of every connection to it in the process.
+    /// file is made whole under the name of the file with [`MAKING`] after it, with its tables,
+    /// and a flush at its commit. Then the old file and each side file go, and a rename that
+    /// replaces nothing puts the new file at the name, with a sync of the folder. So a file at the
+    /// name is always whole, and its name is on the disk before any id that it reserves goes out.
+    /// The layer opens no descriptor of the file, whose close would let go the locks of every
+    /// connection to it in the process.
     fn make(tree: &Tree, out: &BackupsOut<'_>) -> Result<(), PartError> {
         // Each name that the make removes is missing or a regular file before the first remove, so
         // a refusal of one of them deletes nothing.
-        let sides = SIDES.map(|side| format!("{}{side}", base::FILE));
-        let journal = format!("{MAKING}-journal");
-        let names = [base::FILE, MAKING, journal.as_str()]
+        let sides = SIDES.map(|side| format!("{}{side}", part::FILE));
+        let making = format!("{}{MAKING}", part::FILE);
+        let journal = format!("{making}-journal");
+        let names = [part::FILE, making.as_str(), journal.as_str()]
             .into_iter()
             .chain(sides.iter().map(String::as_str));
         for name in names {
@@ -387,29 +390,29 @@ impl Part {
                 Err(error) => return Err(StoreError::unopenable(&path, &error).into()),
             }
         }
-        let staged = tree.path().join(MAKING);
-        for name in [MAKING, journal.as_str()] {
+        let staged = tree.path().join(&making);
+        for name in [making.as_str(), journal.as_str()] {
             remove(tree, out, name)?;
         }
-        let connection = base::make(&staged)?;
-        let migrated = base::migrate_part(&connection, &staged, base::Part::QueryLog, MIGRATIONS);
+        let connection = part::make(&staged)?;
+        let migrated = part::migrate_part(&connection, &staged, part::Part::QueryLog, MIGRATIONS);
         drop(connection);
         migrated?;
-        remove(tree, out, base::FILE)?;
+        remove(tree, out, part::FILE)?;
         for side in &sides {
             remove(tree, out, side)?;
         }
-        match tree.set_aside(out, MAKING, base::FILE)? {
+        match tree.set_aside(out, &making, part::FILE)? {
             SetAside::Moved => {}
             SetAside::Taken => {
                 return Err(StoreError::Unopenable {
-                    path: tree.path().join(base::FILE),
+                    path: tree.path().join(part::FILE),
                     problem: String::from("another file took the name while the part was made"),
                 }
                 .into());
             }
         }
-        tracing::info!(target: TARGET, path = %tree.path().join(base::FILE).display(),
+        tracing::info!(target: TARGET, path = %tree.path().join(part::FILE).display(),
             "made the small state of the query log");
         Ok(())
     }
@@ -419,7 +422,7 @@ impl Part {
         let failed = |error: rusqlite::Error| StoreError::unopenable(&self.path, &error);
         // The open knows the file and the version of the part now, so each table of that version
         // must stand.
-        for table in base::Part::QueryLog.tables() {
+        for table in part::Part::QueryLog.tables() {
             let stands: Option<i64> = self
                 .connection
                 .query_row(
@@ -433,7 +436,7 @@ impl Part {
                 return Err(self.damaged(table, "no table"));
             }
         }
-        for table in base::Part::QueryLog.tables() {
+        for table in part::Part::QueryLog.tables() {
             let mut statement = self
                 .connection
                 .prepare(&format!("PRAGMA integrity_check({table})"))
@@ -603,6 +606,12 @@ fn lost(error: &StoreError) -> bool {
     )
 }
 
+/// The path of the file of the part in `folder`. The part keeps its own file, and the open looks
+/// at that path before and after `open_part`, which names only the folder.
+fn file_in(folder: &Path) -> PathBuf {
+    folder.join(part::FILE)
+}
+
 /// Whether a name stands, as any kind of file.
 fn stands(path: &Path) -> Result<bool, StoreError> {
     match std::fs::symlink_metadata(path) {
@@ -626,7 +635,7 @@ fn remove(tree: &Tree, out: &BackupsOut<'_>, name: &str) -> Result<(), PartError
 /// with these words only past that check. So the open settled whose file it is, whatever the side
 /// files hold, and the file is the part, damaged.
 fn settled(error: &StoreError) -> bool {
-    let words = format!("it holds no table {}", base::SCHEMA_PARTS);
+    let words = format!("it holds no table {}", part::SCHEMA_PARTS);
     matches!(error, StoreError::NotTheStateFile { problem, .. } if problem.starts_with(&words))
 }
 
@@ -651,7 +660,7 @@ fn ours(path: &Path) -> Result<bool, StoreError> {
             Err(error) => return Err(StoreError::unopenable(Path::new(&name), &error)),
         }
     }
-    Ok(sqlite_header(path)?.is_none_or(|id| id == base::APPLICATION_ID))
+    Ok(sqlite_header(path)?.is_none_or(|id| id == part::APPLICATION_ID))
 }
 
 /// The application id in the main file at `path`, where it starts with the header of SQLite. A

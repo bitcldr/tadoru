@@ -32,7 +32,8 @@ const EXPOSED: [(&str, &str); 4] = [
 enum Role {
     /// The crate that owns the store, in the module of the store.
     Owner(&'static str),
-    /// The backup, the restore or the rewrite of `state`, which reach every store.
+    /// The backup, the restore or the rewrite of `state`, which reach every store, and the make of
+    /// the part of the query log, which keeps its own file until the one state file holds it.
     Administrator,
     /// A database in memory, which is no store: each open of the function is
     /// `Connection::open_in_memory`.
@@ -44,35 +45,41 @@ enum Role {
     Part(&'static str),
 }
 
-/// The files that may be an administrator: the backup, the restore and the rewrite of `state`, and
-/// the attach of the source of a copy. An administrator may take a raw connection apart (the
-/// authorizer, the online backup) and may name the state file. Each entry is the start of the path
-/// of an `Administrator` row of `SITES`, and a test fails on an entry that no row uses. The
-/// publication of a new state file joins when its code lands.
-const ADMINISTRATORS: [&str; 3] = [
+/// The files that may be an administrator: the backup, the restore and the rewrite of `state`, the
+/// attach of the source of a copy, and the part of the query log. An administrator may take a raw
+/// connection apart (the authorizer, the online backup) and may name the state file. Each entry is
+/// the start of the path of an `Administrator` row of `SITES`, and a test fails on an entry that no
+/// row uses. The publication of a new state file joins when its code lands.
+///
+/// The part of the query log keeps its own file, `telemetry/state.sqlite`, until the one state file
+/// holds it: it makes that file again where it is lost or damaged, so it names the file and makes
+/// it. Its rows are two functions of the one file.
+const ADMINISTRATORS: [&str; 4] = [
     "crates/state/src/backup",
     "crates/state/src/rewrite",
     "crates/state/src/part_copy/attach.rs",
+    "crates/query-log/src/part.rs",
 ];
 
 /// The files of the administrators that may make the state file (`part::make`) or run the steps of
-/// a part (`migrate_part`). No production code calls either yet, so the list is empty: a file joins
-/// it with the code that calls them, and the test fails on an entry that holds no such function.
-const MAKERS: [&str; 0] = [];
+/// a part (`migrate_part`): the make of the part of the query log, which makes its own file again
+/// where it is lost or damaged. The test fails on an entry that holds no such function.
+const MAKERS: [&str; 1] = ["crates/query-log/src/part.rs"];
 
 /// The module of each part of the one state file whose owner type opens it with `open_part`: the
 /// function of a `Part` row of that part is in a file of the module. A part adds one row here, and
 /// takes its name out of [`NOT_OPENED_YET`], when its owner type opens it.
-const PART_MODULES: [(&str, &str); 4] = [
+const PART_MODULES: [(&str, &str); 5] = [
     ("auth", "crates/state/src/auth"),
     ("control", "crates/state/src/control"),
     ("serials", "crates/state/src/witness"),
     ("record_times", "crates/state/src/record_times"),
+    ("query_log", "crates/query-log/src/part.rs"),
 ];
 
 /// The parts whose owner type opens no part of the one file yet, so they have no row of
 /// [`PART_MODULES`]. Each of them is one of `Part::ALL`.
-const NOT_OPENED_YET: [&str; 1] = ["query_log"];
+const NOT_OPENED_YET: [&str; 0] = [];
 
 /// The names that no file but an administrator may import from `sqlite_base::part` by name, and no
 /// import may rename, because a bare call of each is then no `part::` path to find.
@@ -253,6 +260,21 @@ const SITES: &[(&str, &str, Role)] = &[
         "crates/query-log/src/mount.rs",
         "read_only",
         Role::Owner("telemetry.sqlite"),
+    ),
+    // The open of the part of the query log, in its own file until the one state file holds it.
+    (
+        "crates/query-log/src/part.rs",
+        "open",
+        Role::Part("query_log"),
+    ),
+    // The make of that part again where it is lost or damaged: it removes the old file, makes the
+    // new one under its staged name with `part::make`, runs the steps of the part, and renames it.
+    ("crates/query-log/src/part.rs", "make", Role::Administrator),
+    // The path of the file of that part, which its open looks at before and after `open_part`.
+    (
+        "crates/query-log/src/part.rs",
+        "file_in",
+        Role::Administrator,
     ),
     // The probe of the move aside of a damaged query log: a connection that folds the write-ahead
     // log in and closes, so the start can tell whether another process holds the file.
