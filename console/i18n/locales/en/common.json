@@ -3770,7 +3770,22 @@
       "salt": "Its label has a salt, because without one it meets the label of {{name}}.",
       "saltAlone": "Its label has a salt, because without one it meets the label of another member.",
       "addLine": "The server builds the records of a catalog zone from the zones that you add to it. A secondary that reads it copies each of those zones.",
-      "nameHelp": "Any name that nobody asks for, such as catalog.invalid. The catalog cannot list a zone at its name or below it."
+      "nameHelp": "Any name that nobody asks for, such as catalog.invalid. The catalog cannot list a zone at its name or below it.",
+      "members": "Members",
+      "zone": "Zone",
+      "groups": "Groups",
+      "label": "Label",
+      "labelInfo": "The name of the member inside the catalog. A new label makes each secondary copy the zone again.",
+      "saltInfo": "The label moves if the zone that it meets leaves the catalog, or if a new member whose name comes first meets it. Each secondary then copies the zone again.",
+      "moving": "Moving to {{name}}.",
+      "movingHere": "Moving here from {{name}}.",
+      "empty": "No zone is a member yet. A secondary that reads this catalog copies each member.",
+      "off": "The catalog is off, so no secondary can read it. Its members stay in its list.",
+      "stopped": "The catalog is stopped, so no secondary can read it now. The line above says why.",
+      "noRule": "No secondary can read this catalog. Add a transfer rule.",
+      "queryFrom": "Unless its zone.toml names query_from, a catalog zone answers only this host. A secondary must also be inside query_from to transfer it.",
+      "recordsLine": "The server builds these records from the members of the catalog.",
+      "removeDescription": "The server stops answering for {{name}}. The server deletes the files of the zone, and keeps its journal: the file where it writes the changes of the zone. Each secondary that reads the catalog stops following its list."
     }
   },
   "settingsTableMembers": {

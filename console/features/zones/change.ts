@@ -16,14 +16,20 @@ export type ReadZone = { data: ZoneRow; at: number; etag: string | undefined }
 // The changes that ask first, and the keys of their question.
 export type Question = "turnOff" | "freeze" | "remove"
 
-export function questionKeys(question: Question): { title: string; description: string; action: string } {
+export function questionKeys(
+  question: Question,
+  kind?: ZoneRow["kind"],
+): { title: string; description: string; action: string } {
   switch (question) {
     case "turnOff":
       return { title: "zones.turnOffTitle", description: "zones.turnOffDescription", action: "zones.turnOff" }
     case "freeze":
       return { title: "zones.freezeTitle", description: "zones.freezeDescription", action: "zones.freeze" }
-    case "remove":
-      return { title: "zones.removeTitle", description: "zones.removeDescription", action: "zones.remove" }
+    case "remove": {
+      // A catalog zone adds what its secondaries do.
+      const description = kind === "catalog" ? "zones.catalog.removeDescription" : "zones.removeDescription"
+      return { title: "zones.removeTitle", description, action: "zones.remove" }
+    }
   }
 }
 

@@ -12,6 +12,7 @@ import { useSession } from "@/contexts/session"
 import { type ServerSettings, type Settings, settingsQuery } from "@/lib/api/settings"
 import type { ZoneRow } from "@/lib/api/zones"
 import { textOf } from "@/lib/phrase"
+import { noTransferRule } from "@/features/zones/catalog/catalog"
 import { Entries, TransfersDrawer } from "@/features/zones/transfers/transfers-form"
 import { useThawFocus } from "@/features/zones/use-thaw-focus"
 import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
@@ -38,7 +39,7 @@ import {
 } from "@/features/zones/transfers/transfers"
 import { withoutFinalDot } from "@/lib/record-line"
 
-// The panel "Transfers and NOTIFY" of a primary zone: who can transfer the
+// The panel "Transfers and NOTIFY" of a primary or a catalog zone: who can transfer the
 // zone, the servers that it notifies, and the two serials that the serial
 // witness keeps for its apex. The limits of the drawer come from the OpenAPI
 // document, so there is no panel while it cannot be read. An
@@ -112,6 +113,12 @@ function Panel({ zone, tag, rows, lines, serials, limits }: PanelProps) {
         ))}
       </dl>
       {note ? <p className="text-muted-foreground">{textOf(note, t)}</p> : null}
+      {zone.kind === "catalog" ? (
+        <div className="flex flex-col gap-1">
+          {noTransferRule(lines, dns) ? <p className="text-ochre">{t("zones.catalog.noRule")}</p> : null}
+          <p className="text-muted-foreground">{t("zones.catalog.queryFrom")}</p>
+        </div>
+      ) : null}
       {/* The drawer stays while a read freezes the zone, so a save then gets
           the answer of the server. */}
       {edit !== "none" && zone.replication ? (

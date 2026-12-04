@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next"
 
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { keys } from "@/lib/api/keys"
-import { removeZone, type ZonesRead } from "@/lib/api/zones"
+import { removeZone, type ZoneRow, type ZonesRead } from "@/lib/api/zones"
 import { failed, notify, saved } from "@/lib/feedback/toast"
 import { historyHref } from "@/lib/drafts/form"
 import { sendKeyed } from "@/lib/drafts/save"
@@ -14,8 +14,9 @@ import { zoneNames } from "@/features/zones/catalog/catalog"
 import { zoneOutcome } from "@/features/zones/outcome"
 import { askRemoval, changeOf, runZoneChange, zoneChange } from "@/features/zones/reads"
 
-// The zone that the question asks about, with the tag of its read.
-export type AskedZone = { id: string; name: string; tag: string }
+// The zone that the question asks about, with the tag of its read, and its
+// kind, for the words of the question.
+export type AskedZone = { id: string; name: string; tag: string; kind: ZoneRow["kind"] }
 
 // The toast of a change that landed, with the link to its revision. The
 // mutation of the change reads what it changed.
@@ -45,7 +46,7 @@ export function useRemoveZone(pendingRef: React.RefObject<ZonePending>, readAgai
   // A second click while the zone reads does nothing.
   const reading = useRef(false)
 
-  async function start(id: string, name: string) {
+  async function start(id: string, name: string, kind: ZoneRow["kind"]) {
     if (reading.current) return
     reading.current = true
     const after = await askRemoval(client, id, name, alive())
@@ -53,7 +54,7 @@ export function useRemoveZone(pendingRef: React.RefObject<ZonePending>, readAgai
     // A page that closed shows nothing, also not a network failure.
     if (after === null) return
     if (after.kind === "ask") {
-      setAsked({ id, name, tag: after.tag })
+      setAsked({ id, name, tag: after.tag, kind })
       setOpen(true)
       return
     }
@@ -97,7 +98,7 @@ export function useRemoveZone(pendingRef: React.RefObject<ZonePending>, readAgai
     asked,
     open,
     setOpen,
-    start: (id: string, name: string) => void start(id, name),
+    start: (id: string, name: string, kind: ZoneRow["kind"]) => void start(id, name, kind),
     confirm: () => void confirm(),
   }
 }

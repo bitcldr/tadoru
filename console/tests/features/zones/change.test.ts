@@ -19,6 +19,10 @@ test("questionKeys names the words of each question", () => {
   assert.equal(questionKeys("turnOff").action, "zones.turnOff")
   assert.equal(questionKeys("freeze").title, "zones.freezeTitle")
   assert.equal(questionKeys("remove").description, "zones.removeDescription")
+  assert.equal(questionKeys("remove", "primary").description, "zones.removeDescription")
+  // A catalog zone adds what its secondaries do.
+  assert.equal(questionKeys("remove", "catalog").description, "zones.catalog.removeDescription")
+  assert.equal(questionKeys("turnOff", "catalog").description, "zones.turnOffDescription")
 })
 
 test("a 404 sends the page back to the list with the gone toast", () => {

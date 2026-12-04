@@ -6,6 +6,7 @@ import { Ask } from "@/components/feedback/ask"
 import { Empty, Failure, Loading, StaleProblem } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { AddZoneDialog } from "@/features/zones/add-dialog"
+import { questionKeys } from "@/features/zones/change"
 import { ZoneTable } from "@/features/zones/table"
 import { useSession } from "@/contexts/session"
 import { useRemoveZone, useSavedToast } from "@/features/zones/use-remove-zone"
@@ -55,7 +56,7 @@ export function Zones() {
     body = (
       <>
         <StaleProblem problem={error} />
-        <ZoneTable rows={rows} role={role} onRemove={(row) => remove.start(row.id, row.name)} />
+        <ZoneTable rows={rows} role={role} onRemove={(row) => remove.start(row.id, row.name, row.rawKind)} />
       </>
     )
   }
@@ -88,7 +89,7 @@ export function Zones() {
             open={remove.open}
             onOpenChange={remove.setOpen}
             question={t("zones.removeTitle", { name: remove.asked?.name ?? "" })}
-            description={t("zones.removeDescription", { name: remove.asked?.name ?? "" })}
+            description={t(questionKeys("remove", remove.asked?.kind).description, { name: remove.asked?.name ?? "" })}
             action={t("zones.remove")}
             onConfirm={remove.confirm}
           />

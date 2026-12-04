@@ -100,6 +100,7 @@ const LABELS: Readonly<Record<string, readonly string[]>> = {
   ],
   "features/history/table.tsx": ["revisions.revision", "revisions.when", "revisions.who"],
   "features/server-log/table.tsx": ["serverLog.column.time", "serverLog.column.level", "serverLog.column.line"],
+  "features/zones/catalog/members-panel.tsx": ["zones.catalog.groups", "zones.catalog.label"],
   "features/zones/stub/aname-table.tsx": ["zones.aname.checked", "zones.aname.succeeded"],
   "features/zones/records/records-table.tsx": ["zones.type", "zones.ttl", "zones.data"],
   "features/zones/table.tsx": ["zones.kind", "zones.records", "zones.serial"],

@@ -5,13 +5,14 @@
 // server builds its records from them. The component calls `t`, so this file
 // gives keys of common.json and no English, except the words of the server.
 import type { Problem } from "../../../lib/api/problem.ts"
-import type { Applied } from "../../../lib/api/settings.ts"
+import type { Applied, ServerSettings } from "../../../lib/api/settings.ts"
 import type { MemberChange, ZoneRow } from "../../../lib/api/zones.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import type { Notice } from "../../../lib/feedback/toast.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
 import { withoutFinalDot } from "../../../lib/record-line.ts"
 import { canWrite, type Role } from "../../../lib/session/store.ts"
+import { dnsView, type TransfersLine } from "../transfers/transfers.ts"
 import { idFromName, insideZone } from "../view.ts"
 
 // Where another catalog zone lists a zone: the id and the name of that
@@ -267,4 +268,18 @@ export function zoneNames(list: readonly Pick<ZoneRow, "id" | "name">[] = [], ca
   const names = new Map(list.map((zone) => [zone.id, withoutFinalDot(zone.name)]))
   for (const member of catalog?.catalog?.members ?? []) names.set(member.zone, withoutFinalDot(member.name))
   return names
+}
+
+// True where no secondary can transfer the catalog zone: the zone names no
+// rule, or it takes the rules of [zones] and they hold none. While the read of
+// the DNS settings runs or fails, the panel does not know, so it is false.
+export function noTransferRule(
+  lines: readonly TransfersLine[],
+  dns: { data: { settings: ServerSettings } | undefined; error: unknown },
+): boolean {
+  const transfer = lines.find((line) => line.row === "transfer")
+  if (transfer === undefined || transfer.choice === "these") return false
+  if (transfer.choice === "nobody") return true
+  const view = dnsView("transfer", dns)
+  return (view.kind === "entries" || view.kind === "stale") && view.entries.length === 0
 }

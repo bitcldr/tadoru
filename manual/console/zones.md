@@ -251,7 +251,8 @@ The header has these buttons:
 A stub zone has the header, such as "Stub, learned from its primaries.", and the panel below. It
 has no records and no download. An operator and an admin see the menu button with one item,
 "Change kind" ([Change the kind of a zone](#change-the-kind-of-a-zone)). A primary zone has the panels "Transfers and NOTIFY" and "NS
-records" under the header.
+records" under the header. A catalog zone has the panels "Members" and "Transfers and NOTIFY"
+([A catalog zone](#a-catalog-zone)).
 
 ## A stub zone
 
@@ -328,6 +329,62 @@ zone once, and a line under the button says what the server did:
 The line stays until you click "Read again" or change the zone. A stub that is off and a stub with
 servers that you list have no "Refresh now", because they have nothing to refresh. A viewer sees
 the rows and no button.
+
+## A catalog zone
+
+A catalog zone lists other zones of this server. These zones are its members. The server builds the
+records of the catalog from that list, as RFC 9432 says. A secondary server that reads the catalog
+then copies each member, and it stops copying a zone that leaves the list. So you add a zone to
+each secondary server with one change here, and not one change on each secondary.
+
+The header says, for example, "Catalog. 3 members. Serial 2026120401. 6 records." The buttons are
+"Download zone file", "Read again" and the menu. The menu has "Turn off" or "Turn on", and "Remove
+zone". A catalog has no "Add record", no "Freeze", no import and no "Change kind", because the server
+builds its records.
+
+The panel "Members" shows the count of the members beside its title, and one row for each member,
+in the order of their labels:
+
+- "Zone": the name of the member. Click it to open the page of the member. If the id of the zone
+  is not the id that its name gives, the id shows under the name in gray.
+- "Groups": the groups of the member, one under the other, or a dash. A secondary server can give
+  the members of one group their own settings.
+- "Label": the name of the member inside the catalog, in a monospace font. Click the title of the
+  column to read what it means. A new label makes each secondary server copy the zone again.
+
+Two marks can show under the name of a member:
+
+- An ochre line such as "Its label has a salt, because without one it meets the label of
+  m1335177.example." Two names can give the same label, so the server adds a salt to one of them.
+  Click the line to read when the label moves: the zone that it meets leaves the catalog, or a new
+  member whose name comes first meets it. Each secondary server then copies the zone again.
+- A gray line such as "Moving to catalog2.invalid.": the `zone.toml` of the member names another
+  catalog in `catalog_leaving`, so the zone moves to that catalog. A gray line such as "Moving here
+  from catalog1.invalid." says that another catalog moves the zone here. To move a zone between two
+  catalogs, edit its `zone.toml` on the server
+  ([Catalog zones](../server/zones.md#catalog-zones)).
+
+If the catalog has no member, the panel says "No zone is a member yet. A secondary that reads this
+catalog copies each member." If the catalog is off, a line in the panel says "The catalog is off,
+so no secondary can read it. Its members stay in its list." If it is stopped, the line says "The
+catalog is stopped, so no secondary can read it now. The line above says why." The members show in
+both cases. On a phone, each member is a block, with a label before each value.
+
+The panel "Transfers and NOTIFY" of a catalog is the same as for a primary zone
+([Transfers and NOTIFY](#transfers-and-notify)). A secondary server needs a transfer rule to read the
+catalog. If "Who can transfer" says "Nobody", or it takes the rules of the DNS settings and they
+hold none, an ochre line says "No secondary can read this catalog. Add a transfer rule." A gray
+line under it says that the catalog answers only this host, unless its `zone.toml` names
+`query_from`. A secondary server must also be inside `query_from` to transfer the catalog. The
+console cannot set `query_from` yet. Edit the `zone.toml` of the catalog on the server.
+
+The records of the catalog show under the panels, with the gray line "The server builds these
+records from the members of the catalog." They have no menu, and the DNS client cannot add records
+to a catalog.
+
+"Remove zone" asks as for a primary zone, and the question adds "Each secondary that reads the
+catalog stops following its list." The server keeps a catalog that still lists zones
+([Remove a zone](#remove-a-zone)).
 
 ## Transfers and NOTIFY
 
@@ -892,7 +949,7 @@ the server and "Try again".
 
 An operator and an admin see a menu button after "Read again" on the page of a zone. Its name for a
 screen reader is "More actions for home.arpa". A viewer has no menu. The menu of a stub zone has
-"Change kind" alone.
+"Change kind" alone. The menu of a catalog zone has "Turn off" or "Turn on", and "Remove zone".
 After each change that works, the page reads the zone and its records again. The menu button is
 off while a change or a read is in progress, so you cannot send two changes at once.
 

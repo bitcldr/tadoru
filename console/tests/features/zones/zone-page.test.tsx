@@ -159,3 +159,62 @@ test("a new TTL of a set that loses its last record shows in the review as its w
     true,
   )
 })
+
+// A catalog zone with two members and no transfer rule. The server builds its records, so the
+// page has no control of a record. It has the panel "Members" and the panel "Transfers and
+// NOTIFY", with the ochre line of a catalog that no secondary can read.
+const CATALOG = {
+  id: "catalog",
+  name: "catalog.invalid.",
+  kind: "catalog",
+  state: "static",
+  enabled: true,
+  serial: 3,
+  served_serial: 3,
+  first_serial: 1,
+  replication: { transfer: { allow: [] }, notify: null },
+  catalog: {
+    members: [
+      { zone: "example-com", name: "example.com.", label: "a1", groups: ["operator-x"], coo: null, salt: 0 },
+      { zone: "lab", name: "lab.example.", label: "b2", groups: [], coo: "other.invalid.", salt: 0 },
+    ],
+  },
+}
+const VERSION = 'catalog.invalid. 0 IN TXT "2"'
+
+test("the page of a catalog zone lists its members and its transfers, and has no control of a record", async () => {
+  serve((_, path) => {
+    if (path === "/api/openapi.json") return documentAnswer("loaded")
+    if (path === "/api/zones/catalog") return json(CATALOG, 200, { etag: '"3.zone"' })
+    if (path === "/api/zones/catalog/records") {
+      return json({ records: [{ record: VERSION, off: false }], version: "v1", zone: "catalog" }, 200, { etag: '"v1"' })
+    }
+    return undefined
+  })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/catalog/" })
+  await documentSettled(queryClient, "loaded")
+  await screen.findByRole("heading", { name: `${words("zones.catalog.members")} 2` })
+  await screen.findByRole("heading", { name: words("zones.transfers.title") })
+  assert.equal(screen.getByRole("link", { name: "example.com" }).getAttribute("href"), "/zones/example-com/")
+  // The second member names its id, which its name does not give, and the catalog that it moves to.
+  assert.equal(screen.getAllByText("lab").length, 1)
+  assert.equal(screen.getAllByText(words("zones.catalog.moving", { name: "other.invalid" })).length, 1)
+  assert.equal(screen.getAllByText(words("zones.catalog.noRule")).length, 1)
+  assert.equal(screen.getAllByText(words("zones.catalog.queryFrom")).length, 1)
+  assert.equal(screen.getAllByText(words("zones.catalog.recordsLine")).length, 1)
+  await screen.findByText("TXT")
+  assert.equal(screen.queryByRole("button", { name: words("zones.edit.add") }), null)
+  // The one menu is the menu of the page: a record has none.
+  assert.deepEqual(
+    screen.queryAllByRole("button", { name: /^More actions for / }).map((button) => button.getAttribute("aria-label")),
+    [words("zones.rowActions", { name: "catalog.invalid" })],
+  )
+  // The menu of the page has "Turn off" and "Remove zone", and nothing that changes records.
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: words("zones.rowActions", { name: "catalog.invalid" }) }))
+  assert.deepEqual(
+    (await screen.findAllByRole("menuitem")).map((item) => item.textContent),
+    [words("zones.turnOff"), words("zones.remove")],
+  )
+})

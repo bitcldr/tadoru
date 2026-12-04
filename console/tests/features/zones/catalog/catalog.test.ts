@@ -7,7 +7,9 @@ import { test } from "node:test"
 import type { Problem } from "../../../../lib/api/problem.ts"
 import type { Applied } from "../../../../lib/api/settings.ts"
 import type { CatalogMemberRow, ZoneRow } from "../../../../lib/api/zones.ts"
+import type { ServerSettings } from "../../../../lib/api/settings.ts"
 import type { SentOutcome } from "../../../../lib/drafts/save.ts"
+import type { TransfersLine } from "../../../../features/zones/transfers/transfers.ts"
 import {
   freeZones,
   groupsOf,
@@ -16,6 +18,7 @@ import {
   leaveStep,
   memberRows,
   memberStep,
+  noTransferRule,
   otherCatalogIds,
   otherCatalogs,
   type OtherCatalogs,
@@ -280,4 +283,20 @@ test("zoneNames takes the rows of the list, then the members of a read of a cata
     ],
   )
   assert.deepEqual([...zoneNames()], [])
+})
+
+test("noTransferRule holds where the catalog zone names no rule, or takes the rules of [zones] and they hold none", () => {
+  const line = (choice: TransfersLine["choice"]): TransfersLine[] => [{ row: "transfer", choice, entries: [] }]
+  const settings = (allow: { from: string[] }[]) => ({ settings: { zones: { transfer: { allow } } } as ServerSettings })
+  const none = { data: undefined, error: null }
+  assert.equal(noTransferRule(line("nobody"), none), true)
+  assert.equal(noTransferRule(line("these"), none), false)
+  assert.equal(noTransferRule([], none), false)
+  assert.equal(noTransferRule(line("dns"), { data: settings([]), error: null }), true)
+  assert.equal(noTransferRule(line("dns"), { data: settings([{ from: ["192.0.2.0/24"] }]), error: null }), false)
+  // While the read of the DNS settings runs or fails, the panel does not know.
+  assert.equal(noTransferRule(line("dns"), none), false)
+  assert.equal(noTransferRule(line("dns"), { data: undefined, error: new Error("lost") }), false)
+  // A later read that failed keeps the older entries.
+  assert.equal(noTransferRule(line("dns"), { data: settings([]), error: new Error("lost") }), true)
 })

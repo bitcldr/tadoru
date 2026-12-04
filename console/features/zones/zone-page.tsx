@@ -16,6 +16,7 @@ import { RecordsReview } from "@/features/zones/records/records-review"
 import { RECORDS_SHOWN } from "@/features/zones/records/record-pages"
 import { RecordsTable, type RecordsEditing } from "@/features/zones/records/records-table"
 import { NsTtlPanel } from "@/features/zones/ns-ttl-panel"
+import { MembersPanel } from "@/features/zones/catalog/members-panel"
 import { StubPanel } from "@/features/zones/stub/stub-panel"
 import { TransfersPanel } from "@/features/zones/transfers/transfers-panel"
 import { ReplaceDialog } from "@/features/zones/import/replace-dialog"
@@ -227,7 +228,8 @@ function ZoneBody({ id }: { id: string }) {
 
   const stub = zone.data.kind === "stub"
   const menu = zoneMenu(zone.data, role)
-  const keys = questionKeys(change.asked ?? "turnOff")
+  const keys = questionKeys(change.asked ?? "turnOff", zone.data.kind)
+  const catalog = zone.data.kind === "catalog"
   const { stub: stubRow, anames } = zone.data
   const apex = zone.data.name
   const edits = rowEdits(draft)
@@ -324,7 +326,8 @@ function ZoneBody({ id }: { id: string }) {
           }
         />
       ) : null}
-      {zone.data.kind === "primary" ? <TransfersPanel zone={zone.data} tag={zone.etag} /> : null}
+      {catalog ? <MembersPanel zone={zone.data} /> : null}
+      {zone.data.kind === "primary" || catalog ? <TransfersPanel zone={zone.data} tag={zone.etag} /> : null}
       {zone.data.kind === "primary" ? <NsTtlPanel zone={zone.data} tag={zone.etag} /> : null}
       {anames && anames.length > 0 ? <AnameTable lines={anameLines(anames, zone.data.name)} /> : null}
       {turnOnToEdit(zone.data, role) ? (
@@ -372,6 +375,7 @@ function ZoneBody({ id }: { id: string }) {
           {t("zones.edit.moved")}
         </p>
       ) : null}
+      {catalog ? <p className="text-muted-foreground text-sm">{t("zones.catalog.recordsLine")}</p> : null}
       {stub ? null : (
         <Records
           id={id}
