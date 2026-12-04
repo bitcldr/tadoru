@@ -652,7 +652,7 @@ one_load() {
 	say ""
 	say "== $load =="
 
-	# Step 2, the prefill: one pass over the hot names at a low rate. The hot names are the ones
+	# Step 2, the prefill: a pass over the hot names at a low rate. The hot names are the ones
 	# that have to be cached, and a measured window starting on an empty cache measures a cache
 	# filling.
 	#
@@ -660,16 +660,28 @@ one_load() {
 	# would cache the names that are supposed to miss, and the mixed load would then measure 100
 	# percent hits. The names that have to stay misses carry a TTL of 0 in the fixture, so nothing
 	# caches them however often the load asks (`queries.py`).
-	say "prefill: one pass over hot.txt at 1000 a second"
-	prefill=$(dnsperf -s "$host" -p "$port" -d "$SCRATCH/hot.txt" \
-		-c 1 -T 1 -Q 1000 -q 64 -n 1 -e 2>&1) ||
-		die "the prefill pass failed, so the server is not answering hot.txt"
-	# dnsperf exits zero with queries lost, so the count is what says the cache is filled.
-	case "$(stat_of "Queries lost" "$prefill")" in
+	#
+	# A pass can lose queries just after the start, while the server still reads its blocklists.
+	# A pass only fills the cache, so the script makes up to three, and stops at the first that
+	# loses nothing.
+	local pass lost
+	for pass in 1 2 3; do
+		say "prefill: pass $pass over hot.txt at 1000 a second"
+		prefill=$(dnsperf -s "$host" -p "$port" -d "$SCRATCH/hot.txt" \
+			-c 1 -T 1 -Q 1000 -q 64 -n 1 -e 2>&1) ||
+			die "the prefill pass failed, so the server is not answering hot.txt"
+		# dnsperf exits zero with queries lost, so the count is what says the cache is filled.
+		lost=$(stat_of "Queries lost" "$prefill")
+		case "$lost" in
+		0\ * | 0) break ;;
+		esac
+		say "prefill: pass $pass lost ${lost%% *} queries"
+	done
+	case "$lost" in
 	0\ * | 0) : ;;
 	*)
 		say "$prefill"
-		die "the prefill lost queries, so the cache does not hold every hot answer"
+		die "the prefill lost queries in three passes, so the cache does not hold every hot answer"
 		;;
 	esac
 
