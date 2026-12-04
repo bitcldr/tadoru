@@ -125,9 +125,9 @@ const ANSWER_BYTES: usize = 64 * 1024;
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator and no stub zone with this id"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. The zone is a catalog zone, which no convert changes (`zone-kind`, with `setting` `kind`). Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`, with the key in `setting`): a key of another kind, an empty list, both lists of a stub or neither, a list past its bound, a name that does not read, or an `id` that is not an id. The zone is of that kind and source already (`same-kind`, with `setting` `kind`), with a new `id` too. A trace of a journal is in the way (`zone-journal`, with `setting` `id`): under the id with no new `id`, under the new `id`, or a look for one that failed. The defaults write no `records.zone` for a primary (`new-zone`). Or `invalid-configuration`: the record of the running revision or the old `zone.toml` does not read, the freeze state of a primary is in doubt, or the configuration with the new zone would not be valid"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`, with the key in `setting`): a key of another kind, an empty list, both lists of a stub or neither, `kind` `catalog` (with `setting` `kind`: make a catalog zone with `POST /api/zones`), a list past its bound, a name that does not read, or an `id` that is not an id. The zone is of that kind and source already (`same-kind`, with `setting` `kind`), with a new `id` too. A trace of a journal is in the way (`zone-journal`, with `setting` `id`): under the id with no new `id`, under the new `id`, or a look for one that failed. The defaults write no `records.zone` for a primary (`new-zone`). Or `invalid-configuration`: the record of the running revision or the old `zone.toml` does not read, the freeze state of a primary is in doubt, or the configuration with the new zone would not be valid"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, reading the credential failed, the files of the zone could not be listed, in which case nothing was submitted, or the convert landed and its lists could not be read from its record, in which case the words name its revision and its command"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
@@ -258,7 +258,7 @@ pub struct ConvertChecked {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator and no stub zone with this id, as the convert answers"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The refusals of the convert: `zone-frozen`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The refusals of the convert: `zone-frozen`, `zone-kind`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The refusals of the convert: `invalid-zone`, `same-kind`, `zone-journal`, `new-zone` and `invalid-configuration`, each as the convert gives it. Where a zone owes a result of a change of records that the save tries first, a refusal of the checks carries `\"results_owed\": true`"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -624,6 +624,10 @@ pub(crate) async fn built_on(
     let Some((before, apex)) = before_of(snapshot, id) else {
         return Built::Refused(Problem::not_found(format!("no zone {id}")));
     };
+    // A catalog zone has no pair of a convert: the server builds its records.
+    if let Some(problem) = crate::zone_catalog::kind_refused(snapshot, id) {
+        return Built::Refused(problem);
+    }
     let files = match files_of(state, id, snapshot.revision, deadline).await {
         Ok(files) => files,
         Err(built) => return built,
@@ -674,6 +678,20 @@ fn planned(
         servers: asked.servers.as_deref(),
         serial: asked.serial,
     };
+    // The server builds the records of a catalog zone, so no zone turns into one. Checked before
+    // the keys, so a convert to a catalog with a key of another kind hears the same.
+    let to_catalog = || {
+        unusable(
+            "kind",
+            String::from(
+                "a convert makes a primary or a stub, and no zone turns into a catalog zone, whose \
+                 records the server builds. Make a catalog zone with POST /api/zones",
+            ),
+        )
+    };
+    if asked.kind == NewZoneKind::Catalog {
+        return Err(to_catalog());
+    }
     let made = keys
         .made()
         .map_err(|refusal| unusable(refusal.key, refusal.words))?;
@@ -699,6 +717,7 @@ fn planned(
             })?),
         };
     let (target, kind) = match made {
+        Made::Catalog => return Err(to_catalog()),
         Made::Primary { .. } => (
             config::Target::Primary {
                 serial: asked.serial.map(Into::into),
@@ -759,7 +778,7 @@ fn planned(
         Made::Static(servers) => {
             Some(static_records(snapshot, apex, servers).map_err(|why| unusable("servers", why))?)
         }
-        Made::Learned(_) => None,
+        Made::Learned(_) | Made::Catalog => None,
     };
     Ok(Planned {
         target,
@@ -879,6 +898,7 @@ pub(crate) fn summary(id: &zone::ZoneId, asked: &ConvertZone) -> String {
         (NewZoneKind::Stub, Some(_), None) => "a learned stub",
         (NewZoneKind::Stub, None, Some(_)) => "a static stub",
         (NewZoneKind::Stub, ..) => "a stub",
+        (NewZoneKind::Catalog, ..) => "a catalog zone",
     };
     match asked.id.as_deref().filter(|to| *to != id.as_str()) {
         Some(to) => format!("convert zone {id} into {kind} at the id {to}"),
@@ -906,6 +926,7 @@ pub(crate) fn convert_identity(id: &zone::ZoneId, asked: &ConvertZone) -> config
     text.push_str(match asked.kind {
         NewZoneKind::Primary => "kind primary\n",
         NewZoneKind::Stub => "kind stub\n",
+        NewZoneKind::Catalog => "kind catalog\n",
     });
     match asked.name_server.as_deref() {
         Some(server) => field(&mut text, "name_server", server),

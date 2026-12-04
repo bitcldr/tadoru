@@ -1,7 +1,7 @@
 //! The refusals of the applier that keep a secondary zone out of what it cannot hold: a revision
 //! with a secondary, where the manager keeps the kind refused, and each journal command onto a
-//! secondary. A revision with a catalog zone or a local root is refused the same way, where the
-//! manager keeps that kind refused.
+//! secondary. A revision with a local root is refused the same way, where the manager keeps that
+//! kind refused, and a revision with a new catalog zone at an id that holds a trace of a journal.
 //!
 //! A secondary takes its records from its primaries alone, so no journal ever holds a trace under
 //! its id: an update, a change of records, the record of an ACME challenge, the expiry sweep, a
@@ -42,21 +42,15 @@ impl ConfigManager {
             .map_err(CommandError::Invalid)
     }
 
-    /// The refusal of a revision whose files `files` hold a catalog zone, where this manager does
-    /// not take the kind ([`ConfigManager::with_catalogs`]), and of one whose new catalog zone holds
-    /// a trace of a journal under its id, whatever the switch. It names the `zone.toml` of the
-    /// first. Every write of a revision passes here, as for a secondary zone.
+    /// The refusal of a revision whose files `files` hold a new catalog zone with a trace of a
+    /// journal under its id. It names the `zone.toml` of the first. Every write of a revision passes
+    /// here, as for a secondary zone.
     pub(in crate::command) fn refuse_catalogs(
         &self,
         files: &crate::generation::FileSet,
     ) -> Result<(), CommandError> {
         let root = &self.roots.config.path;
         let catalogs = crate::zones::catalogs_in_set(root, files).map_err(CommandError::Invalid)?;
-        if !self.takes.catalogs {
-            let ids: Vec<&zone::ZoneId> = catalogs.iter().collect();
-            crate::zones::refuse_unserved_kind(root, crate::zones::CATALOG, &ids)
-                .map_err(CommandError::Invalid)?;
-        }
         // A new catalog zone, or a zone that turns into one, at an id that holds a trace of a
         // journal of a primary: the server builds its records and replays no journal onto it, so
         // nothing says what that journal holds.

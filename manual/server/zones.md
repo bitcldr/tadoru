@@ -74,6 +74,8 @@ This build has no way to delete that journal yet.
   writes its servers in `records.zone` ([A static stub zone](#a-static-stub-zone)). A stub with
   `primaries` learns them ([A stub zone that learns its
   servers](#a-stub-zone-that-learns-its-servers)).
+- `catalog`: the zone lists your primary zones for the secondaries of this server. The server
+  builds its records from the zones that name it ([Catalog zones](#catalog-zones)).
 
 `secondary` reads, and the server does not serve it yet: a change that writes one is refused
 ([A secondary zone](configuration.md#a-secondary-zone)). Any other word is refused as no kind of
@@ -1624,6 +1626,82 @@ account with the role `operator` or `admin` is needed. `tadoru zone create` make
 alone. [API Reference](api.md) has the request, and [Troubleshooting](troubleshooting.md) has its
 refusals.
 
+## Catalog zones
+
+A catalog zone lists your primary zones for the secondaries of this server, as RFC 9432 says. A
+secondary that reads the catalog makes a copy of each zone that the catalog lists, and drops the
+copy of a zone that leaves the list. This server is the producer of the catalog: it builds the
+records of the catalog from the zones that name it. It does not read the catalogs of other servers.
+
+A catalog zone holds `zone.toml` alone, with `kind = "catalog"`.
+[A catalog zone](configuration.md#a-catalog-zone) has its keys and the records that the server
+builds. Make one with a file, or through the API:
+
+```bash
+S=./data/run/api.sock     # as the user that the server runs as, so no credential is needed
+curl -s --unix-socket $S -X POST http://localhost/api/zones \
+  -H 'content-type: application/json' \
+  -d '{"id": "catalog", "name": "catalog.invalid", "kind": "catalog"}'
+```
+
+`POST /api/zones` with `"kind": "catalog"` takes `id` and `name` alone. It refuses
+`name_server`, `addresses`, `serial`, `primaries` and `servers`, an empty list too, with `422
+invalid-zone`. It writes `zone.toml` alone. Then give the catalog its secondaries with `PATCH
+/api/zones/{id}`, which takes `enabled`, `query_from`, `notify` and `transfer.allow` on a catalog
+zone:
+
+```bash
+curl -s --unix-socket $S -X PATCH http://localhost/api/zones/catalog \
+  -H 'content-type: application/json' \
+  -d '{"query_from": ["192.0.2.53/32"], "notify": ["192.0.2.53"],
+       "transfer.allow": [{"from": ["192.0.2.53"]}]}'
+```
+
+A primary joins the catalog with the key `catalog` in its own `zone.toml`, the id of the catalog
+zone. `catalog_groups`, `catalog_leaving` and `catalog_epoch` are the other keys of a member, as
+[A member of a catalog zone](configuration.md#a-member-of-a-catalog-zone) says. `PATCH` takes the
+four keys on a primary, and `null` takes a key out:
+
+```bash
+curl -s --unix-socket $S -X PATCH http://localhost/api/zones/example-com \
+  -H 'content-type: application/json' \
+  -d '{"catalog": "catalog", "catalog_groups": ["operator-x-foo"]}'
+```
+
+`GET /api/zones/{id}` of a catalog zone gives `kind` `catalog` and the object `catalog`. It lists
+each member with the fields below, in the order of the labels. A member that is turned off is still
+listed. The read of a catalog has no `ns_ttl`, `record_expiry` and `expiry`, which are keys of a
+primary.
+
+| Field    | What it holds                                                                                          |
+| -------- | ------------------------------------------------------------------------------------------------------ |
+| `zone`   | The id of the member zone                                                                              |
+| `name`   | The name of the member, with its final dot, in lower case                                              |
+| `label`  | The label of the member below `zones` of the catalog, 8 characters                                     |
+| `groups` | The values of `catalog_groups`                                                                         |
+| `coo`    | In the catalog of `catalog_leaving`: the name of the catalog that the member moves to. Else `null`     |
+| `salt`   | 0, or a number above 0 where the label at the salt 0 meets the label of a member whose name comes first |
+| `meets`  | Where `salt` is above 0: the name of the member whose label it meets                                    |
+
+The label comes from the name of the zone and its `catalog_epoch`. Two names can give the same
+label, which is rare. The name that comes first in canonical order then keeps the label, and the
+other takes the salt 1, or the next salt that gives a free label. A member with a salt keeps its
+label while the zones of the catalog stay the same. A new member, or a member that leaves, can move
+it. Each consumer then resets the member, as for a new `catalog_epoch`.
+
+`GET /api/zones/{id}/records` and `/export` of a catalog zone read the records that the server
+builds, such as the PTR of each member and the TXT `"2"` of `version`. Their version covers the
+members, so a member that joins or leaves moves the version and the entity tag. A secondary reads
+the same records with a zone transfer.
+
+The server builds the records, so no route changes them. A change of records, an import, a merge,
+a freeze, a thaw, a checkpoint and a convert of a catalog zone are refused with `409 zone-kind` and
+the setting `kind`, or the rule `kind` on a change of records and a merge. A convert to `kind`
+`catalog` is refused with `422 invalid-zone`. `DELETE` of a catalog zone that zones name in
+`catalog` or `catalog_leaving` is refused with `409 catalog-in-use`, and `zones` lists their ids.
+Take the key out of each zone first. [Troubleshooting](troubleshooting.md#a-catalog-zone-that-a-route-refuses)
+has the refusals.
+
 ## Changing the kind of a zone
 
 `POST /api/zones/{id}/convert` changes the kind of a zone in one revision, so the apex never stops
@@ -1707,7 +1785,7 @@ says what each refusal means.
 
 ## What this build does not do
 
-- No secondary zones. `kind` takes `primary` or `stub`. A zone of yours transfers out to a
+- No secondary zones. `kind` takes `primary`, `stub` or `catalog`. A zone of yours transfers out to a
   secondary, as [Zone transfers](#zone-transfers) says, and no zone transfers in.
 - No changes kept across a restart. After one, an IXFR gets the whole zone once.
 - No NOTIFY is taken in. A NOTIFY that this server gets is answered NOTIMP, since it has no

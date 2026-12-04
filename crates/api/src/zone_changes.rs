@@ -47,7 +47,7 @@ pub struct NewZone {
     /// A-label, which starts with `xn--`.
     #[schema(example = "home.arpa")]
     pub name: String,
-    /// `primary`, the default, or `stub`.
+    /// `primary`, the default, `stub`, or `catalog`. A catalog zone takes `id` and `name` alone.
     #[serde(default)]
     pub kind: NewZoneKind,
     /// The name server of the NS set of a primary, an absolute name in ASCII. Left out,
@@ -109,6 +109,10 @@ pub enum NewZoneKind {
     Primary,
     /// A zone of another server, whose servers the walk starts at.
     Stub,
+    /// A catalog zone (RFC 9432). The server builds its records from the zones that name it, and
+    /// other servers transfer it to learn the list. Only `POST /api/zones` makes one: a convert
+    /// refuses it.
+    Catalog,
 }
 
 /// One server of a new static stub.
@@ -131,7 +135,8 @@ pub struct NewStubServer {
 /// is inside the zone. With `serial`, its `zone.toml` names that scheme, and its first serial is
 /// the step of the scheme from 0. A stub with `servers` gets its `zone.toml` and a `records.zone`
 /// of those servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers
-/// from them.
+/// from them. A catalog zone gets its `zone.toml` alone, and the server builds its records from
+/// the zones that name it.
 ///
 /// Role: `operator` or `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
@@ -155,7 +160,7 @@ pub struct NewStubServer {
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A zone of this id exists (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid, such as a primary that is no address or a server outside the zone with an address"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid, such as a primary that is no address or a server outside the zone with an address"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
@@ -255,10 +260,13 @@ fn new_zone(
             detail,
         )
     };
-    // The kind first, from which keys are there, so each refusal speaks of the kind asked for.
-    let made = KindKeys::of_new(asked)
-        .made()
-        .map_err(|refusal| unusable(refusal.words))?;
+    // The kind first, from which keys are there, so each refusal speaks of the kind asked for. A
+    // catalog zone names the key of another kind in `setting`. The refusals of a primary and of a
+    // stub keep their words alone, as they answered before the catalog came.
+    let made = KindKeys::of_new(asked).made().map_err(|refusal| Problem {
+        setting: (asked.kind == NewZoneKind::Catalog).then(|| refusal.key.to_owned()),
+        ..unusable(refusal.words)
+    })?;
     // Then the bounds of the lists of that kind, before anything reads them. Too many addresses
     // of a primary are a refusal of the defaults here, as they were before the convert.
     match bound_of(made) {
@@ -329,6 +337,11 @@ fn new_zone(
                 static_records(snapshot, &apex, servers).map_err(unusable)?,
             ),
         ],
+        // The applier checks the name of a catalog zone and builds its records.
+        Made::Catalog => vec![file(
+            config::zones::META,
+            meta_text(&asked.name, "catalog", None),
+        )],
     };
     Ok(config::Payload::Batch(files))
 }
@@ -381,6 +394,8 @@ pub(crate) enum Made<'a> {
     Learned(&'a [String]),
     /// A stub whose `records.zone` keeps these servers.
     Static(&'a [NewStubServer]),
+    /// A catalog zone, whose `zone.toml` alone the request writes.
+    Catalog,
 }
 
 /// The keys of a body that say what kind of zone it makes, for `POST /api/zones` and for a
@@ -431,7 +446,23 @@ impl<'a> KindKeys<'a> {
             (None, Some(_)) => Some("addresses"),
             (None, None) => None,
         };
+        // The first key in the order of the fields: name_server, addresses, primaries, servers,
+        // serial.
+        let catalog_key = primary_key
+            .or(stub_key)
+            .or(self.serial.is_some().then_some("serial"));
         match (self.kind, stub_key, primary_key) {
+            (NewZoneKind::Catalog, ..) => match catalog_key {
+                Some(key) => refused(
+                    key,
+                    &format!(
+                        "{key} is a key of a primary or a stub, and a catalog zone takes id and \
+                         name alone: the server builds its records from the zones that name it. \
+                         Leave the key out"
+                    ),
+                ),
+                None => Ok(Made::Catalog),
+            },
             (NewZoneKind::Primary, Some(key), _) => refused(
                 key,
                 "it names primaries or servers, the keys of a stub, and the zone is a primary. \
@@ -476,7 +507,7 @@ impl<'a> KindKeys<'a> {
 }
 
 /// Why the keys of a body make no zone of their kind: the key that the refusal is about, as
-/// `setting` of a convert names it, and the words. `POST /api/zones` answers the words alone.
+/// `setting` of a convert and of `POST /api/zones` of a catalog zone names it, and the words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct KindRefusal {
     pub(crate) key: &'static str,
@@ -549,7 +580,7 @@ pub(crate) fn bound_of(made: Made<'_>) -> Option<Bound> {
                 name: server.name.clone(),
                 count: server.addresses.len(),
             }),
-        Made::Primary { .. } | Made::Learned(_) => None,
+        Made::Primary { .. } | Made::Learned(_) | Made::Catalog => None,
     }
 }
 
@@ -606,6 +637,7 @@ fn new_zone_identity(asked: &NewZone) -> config::Payload {
         text.push_str(match asked.kind {
             NewZoneKind::Primary => "kind primary\n",
             NewZoneKind::Stub => "kind stub\n",
+            NewZoneKind::Catalog => "kind catalog\n",
         });
     }
     field(&mut text, "id", &asked.id);
@@ -726,7 +758,7 @@ pub(crate) async fn repeated(
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator and no stub zone with this id"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): thaw it first. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The configuration without the zone would not be valid"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, reading the credential failed, or the files of the zone could not be listed, in which case nothing was submitted"),
@@ -769,6 +801,21 @@ pub async fn delete(
             let missing = crate::zones::no_zone(&view.snapshot, &id);
             let step = crate::routes::refuse_keyed(
                 &state, &headers, &identity, &caller, missing, base, deadline,
+            )
+            .await;
+            match step {
+                Step::Answer(answer) => return answer,
+                Step::Again => continue,
+            }
+        }
+        // A catalog zone that zones name stays: a revision without it refuses each of them. The
+        // change carries the base, so a zone that names it after this view moves the revision,
+        // and the route checks again.
+        let members = crate::zone_catalog::members_of(&view.snapshot, &id);
+        if !members.is_empty() {
+            let in_use = crate::zone_catalog::in_use(&id, members);
+            let step = crate::routes::refuse_keyed(
+                &state, &headers, &identity, &caller, in_use, base, deadline,
             )
             .await;
             match step {
@@ -877,7 +924,7 @@ pub(crate) fn unlisted(why: &str) -> axum::response::Response {
     ),
     request_body(
         content = Object,
-        description = "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A key that the file does not hold, sent as `null`, changes nothing",
+        description = "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify` and `transfer.allow`. A primary names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. A key that the file does not hold, sent as `null`, changes nothing",
         example = json!({"enabled": false, "default_ttl": 600}),
     ),
     responses(

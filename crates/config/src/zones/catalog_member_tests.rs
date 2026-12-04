@@ -867,8 +867,7 @@ fn started(dir: &Path, now: i64) -> (Arc<crate::Live>, Arc<crate::ConfigManager>
     let live = Arc::new(crate::Live::starting());
     let manager = crate::ConfigManager::open(&roots_in(dir))
         .unwrap()
-        .with_live(Arc::clone(&live))
-        .with_catalogs();
+        .with_live(Arc::clone(&live));
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     (live, Arc::new(manager))

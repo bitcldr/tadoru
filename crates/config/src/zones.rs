@@ -1381,7 +1381,7 @@ pub(crate) fn catalogs_in_set(
 
 /// The refusal of a set that holds the zones `ids` of the kind `kind`, the word of a kind of zone
 /// that this build reads and does not serve yet, naming `kind` of the `zone.toml` of the first
-/// under `root`: a secondary, a catalog zone and a local root. A manager that keeps the kind
+/// under `root`: a secondary and a local root. A manager that keeps the kind
 /// refused, a restore before it replaces anything, and `tadoru config validate` of a zone each
 /// refuse with it. A start does not judge the kind: a start that refused would take every answer
 /// down.
@@ -2533,10 +2533,10 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
         Entry::Stub(..) => return Ok(()),
         // A catalog zone, built with the `[zones]` that a `server.toml` with no such table
         // gives, as this call reads no `server.toml`, and with no member, as it reads no other
-        // zone.
+        // zone. It holds no records of the operator to check further.
         Entry::Catalog(unbuilt) => {
             unbuilt.build(&Catalogs::default(), &[], root)?;
-            return refuse_unserved_kind(root, CATALOG, &[&id]);
+            return Ok(());
         }
         // A local root that reads is still refused, as the write path of this build refuses it.
         Entry::LocalRoot(_) => return refuse_unserved_kind(root, LOCAL_ROOT, &[&id]),

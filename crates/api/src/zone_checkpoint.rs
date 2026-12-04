@@ -91,7 +91,7 @@ pub enum CheckpointText {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The state of the zone is in the way, and a later change or the next start settles it: it is frozen and its files wait for its thaw (`zone-frozen`), it is stopped or its last update did not settle (`zone-state`), or a command waits for the next start (`unfinished`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The state of the zone is in the way, and a later change or the next start settles it: it is frozen and its files wait for its thaw (`zone-frozen`), it is stopped or its last update did not settle (`zone-state`), or a command waits for the next start (`unfinished`). Or the zone is a catalog zone, whose records the server builds (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The zone takes no checkpoint, and the problem says why and what to do: it has no journal, its journal ends in a torn append, is damaged or belongs to another zone, or it serves its files and is not listed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the checkpoint failed, or reading the credential failed"),
@@ -174,6 +174,9 @@ pub async fn checkpoint(
             .any(|zone| zone.origin() == zone::Origin::Operator && zone.id() == &id);
         if !held {
             return crate::zones::no_zone(&view.snapshot, &id).into_response();
+        }
+        if let Some(problem) = crate::zone_catalog::kind_refused(&view.snapshot, &id) {
+            return problem.into_response();
         }
     }
     let command = match &keyed {

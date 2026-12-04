@@ -76,6 +76,14 @@ pub struct Snapshot {
     /// journal command onto one is refused, as onto a secondary. Empty unless
     /// [`Snapshot::with_catalogs`] gives them.
     pub catalogs: Arc<std::collections::HashSet<zone::ZoneId>>,
+    /// Each member of a catalog zone of the revision that its build gave a salt above 0, so a
+    /// reader names the salt beside the label that the build holds. Empty unless
+    /// [`Snapshot::with_salted`] gives them.
+    pub salted: Arc<Vec<crate::zones::SaltedMember>>,
+    /// Each catalog zone of the revision with its members, read back from its build before any
+    /// stop. A stopped zone keeps its name alone, so a reader of the members of a stopped catalog
+    /// zone reads them here. Empty unless [`Snapshot::with_catalog_members`] gives them.
+    pub catalog_members: Arc<std::collections::HashMap<zone::ZoneId, zone::catalog::Catalog>>,
 }
 
 impl Snapshot {
@@ -102,6 +110,8 @@ impl Snapshot {
             stub_rules: Vec::new(),
             secondaries: Arc::default(),
             catalogs: Arc::default(),
+            salted: Arc::default(),
+            catalog_members: Arc::default(),
         }
     }
 
@@ -121,6 +131,24 @@ impl Snapshot {
     #[must_use]
     pub fn with_catalogs(self, catalogs: Arc<std::collections::HashSet<zone::ZoneId>>) -> Self {
         Self { catalogs, ..self }
+    }
+
+    /// The same snapshot with `salted`, the members of its catalog zones that took a salt.
+    #[must_use]
+    pub fn with_salted(self, salted: Arc<Vec<crate::zones::SaltedMember>>) -> Self {
+        Self { salted, ..self }
+    }
+
+    /// The same snapshot with `catalog_members`, each catalog zone with its members.
+    #[must_use]
+    pub fn with_catalog_members(
+        self,
+        catalog_members: Arc<std::collections::HashMap<zone::ZoneId, zone::catalog::Catalog>>,
+    ) -> Self {
+        Self {
+            catalog_members,
+            ..self
+        }
     }
 
     /// The same snapshot with the stub zones `stubs` and the rules of their routes.
@@ -162,7 +190,7 @@ pub struct Unserved {
     /// The ids of the catalog zones of the revision, by the `kind` of each `zone.toml`.
     pub catalogs: Arc<std::collections::HashSet<zone::ZoneId>>,
     /// Each member that the build of a catalog zone gave a salt. The save of a change logs them
-    /// once its generation is active, and the snapshot keeps none.
+    /// once its generation is active, and the snapshot keeps them for its readers.
     pub salted: Vec<crate::zones::SaltedMember>,
 }
 
@@ -170,7 +198,19 @@ impl Unserved {
     /// The snapshot of this revision with `zones` in place of its unchecked zones, which it drops.
     /// It checks nothing: the caller gives the set that it built with
     /// [`zone::UncheckedZones::check`], from these zones or from them with journals replayed.
+    ///
+    /// The members of each catalog zone are read back from the build of these zones, which no
+    /// stop has met yet: a stop comes onto the set that the caller checks, or onto the snapshot.
     pub fn serve(self, zones: Arc<zone::Zones>) -> Snapshot {
+        let catalog_members = self
+            .zones
+            .iter()
+            .filter(|zone| self.catalogs.contains(zone.id()))
+            .filter_map(|zone| {
+                let read = zone::catalog::Catalog::read(zone).ok()?;
+                Some((zone.id().clone(), read))
+            })
+            .collect();
         Snapshot::new(
             self.revision,
             self.node,
@@ -183,6 +223,8 @@ impl Unserved {
         .with_stubs(self.stubs, self.stub_rules)
         .with_secondaries(self.secondaries)
         .with_catalogs(self.catalogs)
+        .with_salted(Arc::new(self.salted))
+        .with_catalog_members(Arc::new(catalog_members))
     }
 }
 

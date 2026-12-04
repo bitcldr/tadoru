@@ -139,7 +139,7 @@ pub(crate) fn seconds_up(at: SystemTime) -> UnixSeconds {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator and no stub zone with this id"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A primary zone or a static stub, which has nothing to refresh (`zone-kind`). Or `zone.toml` turns the stub off, so it has no route and no refresh (`zone-off`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A primary zone, a catalog zone or a static stub, which has nothing to refresh (`zone-kind`). Or `zone.toml` turns the stub off, so it has no route and no refresh (`zone-off`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A body without the JSON content type"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body holds a key, such as `full`, which this build does not take, or it is not a JSON object (`unreadable-body`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -263,6 +263,10 @@ fn learned_stub(state: &ApiState, id: &zone::ZoneId) -> Result<(), Problem> {
         .iter()
         .any(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id);
     match primary {
+        true if crate::zone_catalog::is_catalog(&view.snapshot, id) => Err(kind(format!(
+            "{id} is a catalog zone, whose records the server builds from the zones that name it, \
+             so it has nothing to refresh"
+        ))),
         true => Err(kind(format!(
             "{id} is a primary zone, which holds its own records, so it has nothing to refresh"
         ))),

@@ -44,10 +44,22 @@ pub struct Problem {
     /// Absent on every other answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<GrantedSource>>,
+    /// The ids of the zones that name a catalog zone in `catalog` or `catalog_leaving`, sorted.
+    /// Present on `409 catalog-in-use` alone.
+    // A boxed slice and not a `Vec`, so a `Problem` stays inside the bound of its size below.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Vec<String>>)]
+    pub zones: Option<Box<[String]>>,
     /// What the door counts of this answer, which never reaches the wire.
     #[serde(skip)]
     pub(crate) counted: Option<crate::telemetry::Counted>,
 }
+
+// `list_upload::landing::Refusal` carries a `Problem` beside a variant of no size, and clippy
+// refuses an enum whose variants differ by more than 200 bytes (`large_enum_variant`). So a
+// `Problem` holds 200 bytes at most, and a new field that passes it fails here, with this reason,
+// rather than as that lint in another file. Box the field, or the `Problem` of that enum.
+const _: () = assert!(std::mem::size_of::<Problem>() <= 200);
 
 /// One source of a `403 needs-admin`: its id, and what the change gives that an admin alone gives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -99,6 +111,7 @@ impl Problem {
             line: None,
             current_revision: None,
             sources: None,
+            zones: None,
             counted: None,
         }
     }

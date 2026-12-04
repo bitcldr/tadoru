@@ -1,5 +1,6 @@
-//! A catalog zone through the manager: the switch that keeps the kind out of a revision, and the
-//! serial that each build takes from the row of its apex in the serial witness.
+//! A catalog zone through the manager: a revision takes the kind, its snapshot keeps the members
+//! that took a salt, and each build takes its serial from the row of its apex in the serial
+//! witness.
 
 #[cfg(debug_assertions)]
 use std::sync::Arc;
@@ -53,6 +54,22 @@ fn write(
     manager.submit(command, now).map(|done| done.revision)
 }
 
+/// Submit the command `name` with `payload`.
+fn submit(
+    manager: &ConfigManager,
+    name: &str,
+    payload: Payload,
+    now: i64,
+) -> Result<u64, CommandError> {
+    let command = Command {
+        id: id(name),
+        origin: ChangeOrigin::Filesystem,
+        revision: None,
+        payload,
+    };
+    manager.submit(command, now).map(|done| done.revision)
+}
+
 /// The catalog zone of `zones`, with its serial.
 fn serial_in(zones: &zone::Zones) -> Option<u32> {
     zones
@@ -61,30 +78,97 @@ fn serial_in(zones: &zone::Zones) -> Option<u32> {
         .and_then(|zone| zone.held_soa().map(|soa| soa.serial.value()))
 }
 
-/// A manager that keeps the kind refused refuses a revision with a catalog zone, naming `kind` of
-/// its `zone.toml`, and writes nothing. With the switch on, the same revision is taken. Break: the
-/// refusal of the kind dropped from the judge of a revision.
+/// A manager takes a revision with a catalog zone, with no switch to turn on, and its snapshot
+/// names the zone among its catalog zones. Break: the refusal of the kind kept in the judge of a
+/// revision.
 #[test]
-fn the_switch_keeps_a_catalog_out_of_a_revision() {
+fn a_manager_takes_a_catalog() {
     let (_dir, manager) = manager();
-    let before = manager.generations.current().unwrap();
-    let refused = write(&manager, "add-catalog", CATALOG, NOW).expect_err("the kind is off");
-    let CommandError::Invalid(refused) = refused else {
-        panic!("{refused:?}");
-    };
-    assert_eq!(refused.setting.as_deref(), Some("kind"));
-    assert!(
-        refused.to_string().contains("zones/catalog/zone.toml")
-            && refused.to_string().contains(
-                "\"catalog\", a kind of zone that this build reads and does not serve yet"
-            ),
-        "{refused}"
-    );
-    assert_eq!(manager.generations.current().unwrap(), before);
-    let manager = manager.with_catalogs();
-    let revision = write(&manager, "add-catalog-on", CATALOG, NOW).expect("the kind is on");
+    let revision = write(&manager, "add-catalog", CATALOG, NOW).expect("the kind is on");
     let snapshot = manager.snapshot_of(revision).unwrap();
     assert!(serial_in(&snapshot.zones.clone().check().unwrap()).is_some());
+    assert!(
+        snapshot
+            .catalogs
+            .contains(&zone::ZoneId::new("catalog").unwrap())
+    );
+}
+
+/// The snapshot of a revision keeps each member that the build of its catalog zone gave a salt:
+/// `m161296.example` meets `m1335177.example`, whose name comes first. At the epoch 1 the two do
+/// not meet, and the snapshot keeps none. Break: `Unserved::serve` drops the salted members, or
+/// the judge takes them out before it serves.
+#[test]
+fn the_snapshot_keeps_the_salted_members() {
+    let (_dir, manager) = manager();
+    let member = |id: &str, epoch: &str| Payload::CreateFile {
+        path: std::path::PathBuf::from(format!("zones/{id}/zone.toml")),
+        content: format!("name = \"{id}.example\"\ncatalog = \"catalog\"\n{epoch}"),
+    };
+    let records = |id: &str| Payload::CreateFile {
+        path: std::path::PathBuf::from(format!("zones/{id}/records.zone")),
+        content: String::from(
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns.invalid.\n",
+        ),
+    };
+    let batch = |epoch: &str| {
+        Payload::Batch(vec![
+            Payload::CreateFile {
+                path: meta(),
+                content: String::from(CATALOG),
+            },
+            member("m1335177", epoch),
+            records("m1335177"),
+            member("m161296", epoch),
+            records("m161296"),
+        ])
+    };
+    let salted_of = |revision| {
+        let snapshot = manager.snapshot_of(revision).unwrap();
+        snapshot
+            .salted
+            .iter()
+            .map(|salted| {
+                (
+                    salted.catalog().as_str().to_owned(),
+                    salted.member().zone().to_string(),
+                    salted.member().salt(),
+                    salted.member().meets().to_string(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let revision = submit(&manager, "add-two", batch(""), NOW).unwrap();
+    assert_eq!(
+        salted_of(revision),
+        [(
+            String::from("catalog"),
+            String::from("m161296.example."),
+            1,
+            String::from("m1335177.example.")
+        )]
+    );
+    let control = submit(
+        &manager,
+        "epoch-one",
+        Payload::Batch(vec![
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from("zones/m1335177/zone.toml"),
+                content: String::from(
+                    "name = \"m1335177.example\"\ncatalog = \"catalog\"\ncatalog_epoch = 1\n",
+                ),
+            },
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from("zones/m161296/zone.toml"),
+                content: String::from(
+                    "name = \"m161296.example\"\ncatalog = \"catalog\"\ncatalog_epoch = 1\n",
+                ),
+            },
+        ]),
+        NOW + 1,
+    )
+    .unwrap();
+    assert_eq!(salted_of(control), []);
 }
 
 #[cfg(debug_assertions)]
@@ -124,7 +208,6 @@ fn row_at(serial: u32) -> WitnessRow {
 #[test]
 fn a_catalog_takes_the_serial_of_the_row_of_its_apex() {
     let (dir, manager) = manager();
-    let manager = manager.with_catalogs();
     let revision = write(&manager, "add-catalog", CATALOG, NOW).unwrap();
     // The control: with no witness, the build takes the seconds since 1970.
     let offline = manager.snapshot_of(revision).unwrap();
@@ -138,8 +221,7 @@ fn a_catalog_takes_the_serial_of_the_row_of_its_apex() {
     let live = Arc::new(Live::starting());
     let manager = ConfigManager::open(&roots_of(&dir))
         .unwrap()
-        .with_live(Arc::clone(&live))
-        .with_catalogs();
+        .with_live(Arc::clone(&live));
     manager.witness().open_witness(NOW + 10).unwrap();
     manager.recover(NOW + 10).unwrap();
     let apex = Name::from_text("catalog.invalid").unwrap();
@@ -204,7 +286,6 @@ fn refused(answer: Result<u64, CommandError>) -> (Option<String>, String) {
 #[test]
 fn a_catalog_at_an_id_with_a_journal_is_refused() {
     let (dir, manager) = manager();
-    let manager = manager.with_catalogs();
     trace_under(&dir, "catalog");
     let before = manager.generations.current().unwrap();
     let (setting, said) = refused(write(&manager, "over-a-journal", CATALOG, NOW));
@@ -230,7 +311,6 @@ fn a_catalog_at_an_id_with_a_journal_is_refused() {
 #[test]
 fn a_hand_edit_of_a_catalog_over_a_journal_is_refused() {
     let (dir, manager) = manager();
-    let manager = manager.with_catalogs();
     write(&manager, "add-catalog", CATALOG, NOW).unwrap();
     trace_under(&dir, "catalog");
     let to_primary = Payload::Batch(vec![
@@ -268,7 +348,6 @@ fn a_hand_edit_of_a_catalog_over_a_journal_is_refused() {
 #[test]
 fn a_start_stops_a_catalog_over_a_journal() {
     let (dir, manager) = manager();
-    let manager = manager.with_catalogs();
     let revision = write(&manager, "add-catalog", CATALOG, NOW).unwrap();
     drop(manager);
     trace_under(&dir, "catalog");
@@ -296,6 +375,73 @@ fn a_start_stops_a_catalog_over_a_journal() {
     drop(replayed);
 }
 
+/// A catalog zone that the start stops over a journal keeps its name alone, and the snapshot still
+/// lists its members, as its build listed them, for the readers of the API. Break: the members
+/// read from the zone that the start stopped, which then lists none.
+#[test]
+fn a_stopped_catalog_keeps_its_members_in_the_snapshot() {
+    let (dir, manager) = manager();
+    let revision = submit(
+        &manager,
+        "add-catalog",
+        Payload::Batch(vec![
+            Payload::CreateFile {
+                path: meta(),
+                content: String::from(CATALOG),
+            },
+            Payload::CreateFile {
+                path: std::path::PathBuf::from("zones/member/zone.toml"),
+                content: String::from("name = \"member.example\"\ncatalog = \"catalog\"\n"),
+            },
+            Payload::CreateFile {
+                path: std::path::PathBuf::from("zones/member/records.zone"),
+                content: String::from(
+                    "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns.invalid.\n",
+                ),
+            },
+        ]),
+        NOW,
+    )
+    .unwrap();
+    drop(manager);
+    trace_under(&dir, "catalog");
+    let live = std::sync::Arc::new(crate::live::Live::starting());
+    let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
+        .unwrap()
+        .with_live(std::sync::Arc::clone(&live));
+    manager.recover(NOW + 10).unwrap();
+    let snapshot = manager.snapshot_of(revision).unwrap();
+    let replayed = manager
+        .zones()
+        .replay_and_publish(snapshot, |snapshot| {
+            live.publish(snapshot);
+            Ok::<(), CommandError>(())
+        })
+        .unwrap();
+    let published = live.load();
+    let catalog = zone::ZoneId::new("catalog").unwrap();
+    let stopped = published
+        .zones
+        .iter()
+        .find(|zone| zone.id() == &catalog)
+        .expect("the catalog is in the set");
+    assert!(stopped.stopped().is_some(), "the start stops the catalog");
+    assert!(
+        zone::catalog::Catalog::read(stopped).is_err(),
+        "a stopped zone holds no list"
+    );
+    let members: Vec<String> = published
+        .catalog_members
+        .get(&catalog)
+        .expect("the snapshot keeps the members of the catalog")
+        .members()
+        .iter()
+        .map(|member| member.zone().to_string())
+        .collect();
+    assert_eq!(members, ["member.example."]);
+    drop(replayed);
+}
+
 /// The revision that a restore puts back builds each catalog zone at the serial of its row in the
 /// witness after the restore, which the restore passes to `snapshot_in`, as the start after it
 /// does. The control: with no rows, the seconds since 1970. Break: `snapshot_in` passes no rows to
@@ -303,7 +449,6 @@ fn a_start_stops_a_catalog_over_a_journal() {
 #[test]
 fn a_restored_revision_takes_the_rows_of_the_restore() {
     let (dir, manager) = manager();
-    let manager = manager.with_catalogs();
     let revision = write(&manager, "add-catalog", CATALOG, NOW).unwrap();
     let roots = crate::command::tests::roots_of(&dir);
     let directory = manager.generations.directory(revision);
@@ -325,7 +470,6 @@ fn a_restored_revision_takes_the_rows_of_the_restore() {
 #[test]
 fn a_trace_under_a_running_catalog_refuses_no_other_edit() {
     let (dir, manager) = manager();
-    let manager = manager.with_catalogs();
     write(&manager, "add-catalog", CATALOG, NOW).unwrap();
     trace_under(&dir, "catalog");
     let other = |id: &str, name: &str| Command {
@@ -381,9 +525,7 @@ fn the_words_of_a_catalog_over_a_trace_follow_the_trace() {
 fn a_generation_stops_a_catalog_over_a_place_that_does_not_read() {
     let (dir, manager) = manager();
     let live = std::sync::Arc::new(crate::live::Live::starting());
-    let manager = manager
-        .with_live(std::sync::Arc::clone(&live))
-        .with_catalogs();
+    let manager = manager.with_live(std::sync::Arc::clone(&live));
     write(&manager, "add-catalog", CATALOG, NOW).unwrap();
     let place = dir
         .path()

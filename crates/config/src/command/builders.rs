@@ -23,16 +23,6 @@ impl ConfigManager {
         self
     }
 
-    /// Take a revision that holds a catalog zone, which a manager refuses unless this turns it on.
-    /// The server does not turn it on yet: it reads a catalog zone and does not serve one. A test
-    /// of this crate turns it on to make such a zone.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn with_catalogs(mut self) -> Self {
-        self.takes.catalogs = true;
-        self
-    }
-
     /// Take a revision that holds a local root, which a manager refuses unless this turns it on.
     /// The server does not turn it on yet: it reads a local root and does not serve one. A test of
     /// this crate turns it on to make such a zone.
@@ -50,8 +40,6 @@ impl ConfigManager {
 pub(in crate::command) struct Unserved {
     /// Whether a revision can hold a secondary zone ([`ConfigManager::with_secondaries`]).
     pub(in crate::command) secondaries: bool,
-    /// Whether a revision can hold a catalog zone ([`ConfigManager::with_catalogs`]).
-    pub(in crate::command) catalogs: bool,
     /// Whether a revision can hold a local root ([`ConfigManager::with_local_roots`]).
     pub(in crate::command) local_roots: bool,
 }

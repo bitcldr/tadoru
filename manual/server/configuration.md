@@ -3287,9 +3287,8 @@ A local root refuses every other key:
 ### A catalog zone
 
 A `catalog` zone lists other zones of this server for its secondaries, as RFC 9432 says. The server
-builds its records itself. This build reads and checks the kind, and the server does not serve one
-yet: a change that writes one is refused, a hand edit and the first start that adopts the
-configuration root too. `tadoru config validate` of its directory refuses it in the same words.
+builds its records itself, and serves them to its secondaries with zone transfers.
+[Catalog zones](zones.md#catalog-zones) has the routes of the API.
 
 ```toml
 # zones/catalog/zone.toml: the catalog that the secondaries of this server read

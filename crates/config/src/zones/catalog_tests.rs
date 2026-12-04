@@ -540,54 +540,45 @@ fn a_catalog_counts_toward_the_zones_of_an_operator() {
     );
 }
 
-/// The check of one zone, `tadoru config validate zones/<id>`, refuses a catalog zone that reads,
-/// as this build serves none, and names a fault of its files first. Break: let the check of one
-/// zone take a catalog zone.
+/// The check of one zone, `tadoru config validate zones/<id>`, takes a catalog zone that reads,
+/// as the server serves the kind, and still refuses a fault of its files. Break: keep the refusal
+/// of the kind in the check of one zone.
 #[test]
-fn the_check_of_one_zone_refuses_a_catalog() {
+fn the_check_of_one_zone_takes_a_catalog() {
     let dir = tempfile::tempdir().unwrap();
     let directory = dir.path().join(DIR).join("catalog");
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join(META), CATALOG_TEXT).unwrap();
-    let refused = check_one(&directory).expect_err("a catalog zone");
-    assert_eq!(refused.setting.as_deref(), Some("kind"));
-    assert!(
-        refused
-            .to_string()
-            .contains("\"catalog\", a kind of zone that this build reads and does not serve yet"),
-        "{refused}"
-    );
+    check_one(&directory).expect("a catalog zone");
     std::fs::write(directory.join(RECORDS), "@ 0 IN NS invalid.\n").unwrap();
     let refused = check_one(&directory).expect_err("a records.zone beside it");
     assert_eq!(refused.setting.as_deref(), Some("zones"));
-    // The control: the same directory as a primary is no refusal of the kind.
-    std::fs::write(directory.join(META), "name = \"catalog.invalid\"\n").unwrap();
-    let refused = check_one(&directory).map_err(|refused| refused.setting);
-    assert_ne!(refused, Err(Some(String::from("kind"))));
 }
 
-/// The check of a set that a restore makes active refuses a catalog zone, naming its `kind`, and
-/// the check of a generation of the history takes it, whatever the time: a check of a set reads no
-/// witness, so the serial of a catalog never decides a refusal there. The set builds the same
-/// catalog whatever serial its rows give. Break: refuse no catalog zone in the restored set.
+/// The check of a set that a restore makes active takes a catalog zone, and so does the check of a
+/// generation of the history, whatever the time: a check of a set reads no witness, so the serial
+/// of a catalog never decides a refusal there. The set builds the same catalog whatever serial its
+/// rows give. A `records.zone` beside the catalog is still refused. Break: keep the refusal of the
+/// kind in the check of the restored set.
 #[test]
-fn the_check_of_a_restored_set_refuses_a_catalog() {
+fn the_check_of_a_restored_set_takes_a_catalog() {
     let server = "[zones]\nrefresh = 3600\n";
     let files = [
         ("node.toml", ""),
         ("server.toml", server),
         ("zones/catalog/zone.toml", CATALOG_TEXT),
     ];
-    let refused = crate::check_set(Path::new(""), &files).expect_err("a catalog zone");
-    assert_eq!(refused.setting.as_deref(), Some("kind"));
-    assert!(
-        refused.to_string().contains("zones/catalog/zone.toml"),
-        "{refused}"
-    );
-    crate::check_set_of_running(Path::new(""), &files).expect_err("a catalog zone");
+    crate::check_set(Path::new(""), &files).expect("a catalog zone");
+    crate::check_set_of_running(Path::new(""), &files).expect("a catalog zone");
     crate::check_set_of_history(Path::new(""), &files).expect("a generation of the history");
-    // The control: the set without the catalog.
-    crate::check_set(Path::new(""), &files[..2]).expect("no catalog zone");
+    // The control: a records.zone beside the catalog is refused in the restored set.
+    let beside = [
+        files[0],
+        files[1],
+        files[2],
+        ("zones/catalog/records.zone", "@ 0 IN NS invalid.\n"),
+    ];
+    crate::check_set_of_running(Path::new(""), &beside).expect_err("a records.zone beside it");
     // Any serial of the rows gives the same zone but for the serial, and no refusal.
     let table = ZoneDefaults::default();
     let digest = |serial: u32| {

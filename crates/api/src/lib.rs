@@ -52,6 +52,7 @@ pub mod telemetry;
 pub mod telemetry_health;
 pub mod tls;
 mod unsigned;
+pub mod zone_catalog;
 pub mod zone_changes;
 pub mod zone_checkpoint;
 pub mod zone_clock_resume;

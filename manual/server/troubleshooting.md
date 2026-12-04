@@ -576,7 +576,7 @@ before you apply anything. It reads the zone alone: a bound of a secondary again
 
 | The refusal says                                    | What to change                                                          |
 | --------------------------------------------------- | ----------------------------------------------------------------------- |
-| `that this build reads and does not serve yet`      | Delete the zone, or make it again as a primary. The server serves no secondary zone, catalog zone or local root yet. A local root has one way out: delete it, and the walk asks the root servers |
+| `that this build reads and does not serve yet`      | Delete the zone, or make it again as a primary. The server serves no secondary zone or local root yet. A local root has one way out: delete it, and the walk asks the root servers |
 | `is not a kind of zone`                             | Write `primary`, `stub`, `secondary`, `catalog` or `local_root`         |
 | `is a key of a stub zone`                           | Delete the key, or set `kind = "stub"` (on a local root: delete the key) |
 | `is a key of a primary zone`                        | Delete the key, or set `kind = "primary"` (on a local root: delete the key) |
@@ -669,7 +669,7 @@ is refused, and the `type` in the answer says why:
 | 400    | `bad-request`         | The path does not name the id of a zone                                                          | Use the id of `GET /api/zones`                                                                                               |
 | 400    | `unreadable-body`     | The body is not JSON                                                                             | Send no body, or `{}`                                                                                                        |
 | 404    | `not-found`           | No zone and no stub has this id                                                                  | Use the id of `GET /api/zones`                                                                                               |
-| 409    | `zone-kind`           | A primary zone, which holds its own records and needs no refresh, or a static stub               | A static stub takes a refresh once `zone.toml` gives it `primaries`                                                          |
+| 409    | `zone-kind`           | A primary zone or a catalog zone, which needs no refresh, or a static stub                       | A static stub takes a refresh once `zone.toml` gives it `primaries`                                                          |
 | 409    | `zone-off`            | `zone.toml` turns the stub off, so it has no route and no refresh                                | Turn it on. It then asks its primaries at once                                                                               |
 | 409    | `zone-pending`        | The server does not follow the stub yet, as for a moment after a change                          | Ask again. Where it stays, the log line `the stub.zone of a stub zone that changed stays, and the task tries again` says why |
 | 415    | `wrong-content-type`  | A body without `content-type: application/json`                                                  | Send the header with the body, or send no body                                                                               |
@@ -679,6 +679,34 @@ is refused, and the `type` in the answer says why:
 
 An ask inside the minute after the start of the last try, or while a refresh runs, is no refusal.
 It answers `202` with `started` false, and `next_refresh_at` says when an ask can start one.
+
+## A catalog zone that a route refuses
+
+The server builds the records of a catalog zone from the zones that name it
+([Catalog zones](zones.md#catalog-zones)). So the routes that change the records of a zone refuse a
+catalog zone, and the `type` in the answer says why:
+
+| Status | `type`           | Means                                                                                                   | Do                                                                                         |
+| ------ | ---------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| 409    | `zone-kind`      | A change of records, an import, a merge, a freeze, a thaw, a checkpoint or a convert of a catalog zone. `setting` is `kind`, or `rule` is `kind` on a change of records and a merge | Change the members in their `zone.toml`, with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch` |
+| 409    | `zone-kind`      | A refresh of a catalog zone, which has nothing to refresh                                               | Nothing to do                                                                              |
+| 409    | `catalog-in-use` | `DELETE` of a catalog zone that zones name in `catalog` or `catalog_leaving`. `zones` lists their ids  | Take the key out of each zone that `zones` lists, or name another catalog zone, then delete |
+| 422    | `invalid-zone`   | `POST /api/zones` of a catalog zone with a key of another kind, such as `name_server` or `primaries`. `setting` names the key | Send `id`, `name` and `kind` alone                                                         |
+| 422    | `invalid-zone`   | A convert to `kind` `catalog`, with `setting` `kind`                                                    | Make the catalog zone with `POST /api/zones`, and name it in the `catalog` of each member  |
+
+The route reads the zone before the change, and the configuration checks the change again. A zone
+that became a catalog zone between the two gets the refusal of the configuration:
+
+- A change of records and a merge get `422` with the rule `kind`.
+- An import gets `422 invalid-configuration` with the setting `zones`, because a catalog zone holds
+  no `records.zone`.
+- A freeze, a thaw, a checkpoint and a convert get `422 invalid-configuration` with the setting
+  `kind`.
+
+Send the request again, and it gets the `409`. A `DELETE` is written against the revision that it
+read. Where a zone comes to name the catalog zone first, the revision moves, so the route reads the
+zones again and answers `409 catalog-in-use`. Where other changes land at each try, it answers `503
+configuration-moving`, and you send it again.
 
 ## A zone of yours at `localhost`
 
@@ -1121,6 +1149,7 @@ answer that says to send it again stays with nothing, so the same key can still 
 | 404    | `not-held`                                                                         | This server holds no zone with this id                                                                          | Check the id in `GET /api/zones`                                                                |
 | 409    | `version-moved`                                                                    | The records changed since the version in `If-Match`, or `If-Match` is an empty list                             | Read the records again, and send their `ETag` under a new key                                   |
 | 409    | `zone-off`, `zone-frozen`, `zone-listed`, `journal-lost`                           | The zone is off, frozen, at its files with nothing that marks its updates, or without its journal               | Turn the zone on, thaw it, run `tadoru zone checkpoint <zone-id>`, or remake its journal. A zone at its files with no journal at all takes no checkpoint: run `tadoru zone journal remake <zone-id>` and `tadoru zone journal settle-freeze <zone-id> --not-frozen`, with the server stopped, then start it, as the `detail` says |
+| 409    | `zone-kind`                                                                        | A catalog zone, whose records the server builds. `rule` is `kind`, and no key keeps it                          | Change the members of the catalog in their `zone.toml` |
 | 422    | `kind`, `outside-zone`, `absent`, `lifetime-differs` and the other rules of a zone | The zone takes no change of records, or a line does not fit the zone. `absent` for a note: the request does not leave its record in the zone. `apex-ns-expiry` for a note: no NS record of the apex would stay without an expiry time | Read `detail`, and the line or the item that `list` and `index` name |
 | 429    | `over-quota`                                                                       | A quota of changes in 24 hours is full                                                                          | Wait the seconds of `Retry-After`                                                               |
 | 503    | `unsettled`                                                                        | An earlier change of the zone has not settled, the one that `command` names                                     | Send it again later. Where the health report says the next start decides it, restart the server |
@@ -1145,6 +1174,7 @@ file or of the whole zone, such as a file with no record or `change-too-large`, 
 | 400    | `bad-request`      | `replace` is not `true` or `false`, or the query holds another name                          | Send `?replace=true`, `?replace=false`, or no query                               |
 | 413    | `too-many-records` | The file passes 10,000 records, the skipped ones counted, at `line`                           | Split the file, and merge each part under its own key                             |
 | 413    | `body-too-large`   | The body passes 1 MiB                                                                         | Split the file                                                                    |
+| 409    | `zone-kind`        | A catalog zone, whose records the server builds. `rule` is `kind`, and no key keeps it        | Change the members of the catalog in their `zone.toml`                            |
 | 422    | `invalid-import`   | An `$INCLUDE` line, a line that does not read, a record with no lifetime and no `$TTL`, or no record | Fix the line that `line` names, write the records of an `$INCLUDE` in its place, or add `$TTL` |
 | 422    | `aname` and the rules of a request | An ANAME, or records of the file that clash, such as one record twice (`named-twice`) | Change an ANAME through a freeze, and fix the line that `line` names              |
 | 422    | `change-too-large` | The merge passes one transaction of the journal: 10,000 records or 1 MiB, notes counted       | Split the file, or merge it with fewer comments                                   |

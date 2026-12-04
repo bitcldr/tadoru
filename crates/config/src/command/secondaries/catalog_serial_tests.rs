@@ -58,7 +58,6 @@ fn primary(label: &str, extra: &str) -> Payload {
 /// by a manager with no witness, as the command line writes with the server stopped.
 fn root_with(members: &[&str]) -> tempfile::TempDir {
     let (dir, manager) = manager();
-    let manager = manager.with_catalogs();
     let catalog = Payload::CreateFile {
         path: std::path::PathBuf::from("zones/catalog/zone.toml"),
         content: CATALOG.into(),
@@ -136,7 +135,6 @@ fn start_with(dir: &tempfile::TempDir, now: i64, lands: bool, lists: Lists) -> S
     let manager = ConfigManager::open(&roots_of(dir))
         .unwrap()
         .with_live(Arc::clone(&live))
-        .with_catalogs()
         .with_difference_lists(lists);
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
@@ -315,9 +313,7 @@ fn a_lost_history_stops_the_catalog_until_accept() {
         "{stop}"
     );
     drop(manager);
-    let stopped = ConfigManager::open(&roots_of(&dir))
-        .unwrap()
-        .with_catalogs();
+    let stopped = ConfigManager::open(&roots_of(&dir)).unwrap();
     let accepted = stopped
         .witness()
         .accept_witness(None, "uid:1000", NOW + 30)
@@ -351,9 +347,7 @@ fn accept_takes_a_fenced_catalog_at_the_serial_of_its_build() {
         let stop = served(&live).1.expect("the catalog zone stops");
         assert!(stop.starts_with(crate::command::STOP_FENCED), "{stop}");
         drop(manager);
-        let stopped = ConfigManager::open(&roots_of(&dir))
-            .unwrap()
-            .with_catalogs();
+        let stopped = ConfigManager::open(&roots_of(&dir)).unwrap();
         let accepted = stopped
             .witness()
             .accept_witness(None, "uid:1000", NOW + 20)
@@ -389,9 +383,7 @@ fn raise_reset_and_list_take_a_catalog() {
     let wire = apex().wire().to_ascii_lowercase();
     assert!(rows.rows.iter().any(|row| row.apex == wire), "{rows:?}");
     let raised = seconds().wrapping_add(1_000_000);
-    let stopped = ConfigManager::open(&roots_of(&dir))
-        .unwrap()
-        .with_catalogs();
+    let stopped = ConfigManager::open(&roots_of(&dir)).unwrap();
     stopped
         .witness()
         .raise_witness(
@@ -415,9 +407,7 @@ fn raise_reset_and_list_take_a_catalog() {
         row.digest,
         Some(build_at(raised.wrapping_add(1), &["a"]).digest().octets())
     );
-    let stopped = ConfigManager::open(&roots_of(&dir))
-        .unwrap()
-        .with_catalogs();
+    let stopped = ConfigManager::open(&roots_of(&dir)).unwrap();
     stopped
         .witness()
         .reset_witness("catalog.invalid", "uid:1000", NOW + 40)
@@ -476,9 +466,7 @@ fn a_failed_row_refuses_the_revision_of_a_new_member() {
         let change = match joins {
             false => member("b"),
             true => {
-                let manager = ConfigManager::open(&roots_of(&dir))
-                    .unwrap()
-                    .with_catalogs();
+                let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
                 generation(&manager, "add-b", primary("b", ""), NOW);
                 named
             }

@@ -1246,10 +1246,11 @@ async fn the_counts_follow_what_the_zone_holds() {
     let stopped = held.with_stopped(Arc::from("its journal is lost"));
     let row = super::row_of(
         &stopped,
+        false,
         Some((config::ZoneState::Stopped, "its journal is lost")),
     );
     assert_eq!((row.records, row.records_off), (None, None), "{row:?}");
-    let row = super::row_of(&stopped.clone().with_enabled(true), None);
+    let row = super::row_of(&stopped.clone().with_enabled(true), false, None);
     assert!(row.records.is_none());
 }
 
@@ -1797,7 +1798,7 @@ fn a_zone_with_no_copy_shows_no_serial() {
         zone::ZoneId::new("copy").unwrap(),
         dns_proto::Name::from_text("copy.test.").unwrap(),
     );
-    let row = super::row_of(&zone, None);
+    let row = super::row_of(&zone, false, None);
     assert_eq!(row.serial, None);
     assert_eq!((row.records, row.records_off), (None, None));
     assert_eq!(row.served_serial, None);

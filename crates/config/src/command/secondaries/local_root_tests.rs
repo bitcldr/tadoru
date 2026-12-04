@@ -57,7 +57,7 @@ fn the_switch_keeps_a_local_root_out_of_a_revision() {
     );
     assert_eq!(manager.generations.current().unwrap(), before);
 
-    let manager = manager.with_secondaries().with_catalogs();
+    let manager = manager.with_secondaries();
     let refused = refusal(write(&manager, "add-root-secondaries", "root", LOCAL_ROOT));
     assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
     assert_eq!(manager.generations.current().unwrap(), before);

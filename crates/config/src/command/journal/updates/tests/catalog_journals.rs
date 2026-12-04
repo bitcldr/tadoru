@@ -28,7 +28,7 @@ const REMOVE: &str = "acme:fedcba9876543210fedcba9876543210";
 fn catalog() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager) = manager();
     let live = Arc::new(Live::starting());
-    let manager = manager.with_live(Arc::clone(&live)).with_catalogs();
+    let manager = manager.with_live(Arc::clone(&live));
     submitted(&manager, "made", create("zone.toml", CATALOG), 100).expect("a catalog");
     (dir, manager, live)
 }
@@ -206,7 +206,7 @@ fn a_freeze_a_thaw_and_a_checkpoint_of_a_catalog_are_refused() {
 /// one zone, which refuses it, and every update fails.
 #[test]
 fn a_stopped_catalog_holds_no_update_of_another_zone() {
-    let (_dir, manager, live) = super::serving_with(ConfigManager::with_catalogs);
+    let (_dir, manager, live) = super::serving_with(|manager| manager);
     let made = Payload::CreateFile {
         path: std::path::PathBuf::from("zones/catalog-test/zone.toml"),
         content: String::from("name = \"catalog.test\"\nkind = \"catalog\"\n"),
@@ -326,7 +326,7 @@ fn a_convert_of_a_catalog_is_refused() {
 /// primary lands. Break: build the held catalog whatever trace stands, as with no trace.
 #[test]
 fn a_held_catalog_over_a_journal_stops_in_the_update() {
-    let (dir, manager, live) = super::serving_with(ConfigManager::with_catalogs);
+    let (dir, manager, live) = super::serving_with(|manager| manager);
     let made = Payload::CreateFile {
         path: std::path::PathBuf::from("zones/catalog-test/zone.toml"),
         content: String::from("name = \"catalog.test\"\nkind = \"catalog\"\n"),
