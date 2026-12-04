@@ -70,13 +70,38 @@ jobs:
           fi
 
       # The gate of ci.yml holds the tests to pass. This job measures, so it runs every test binary
-      # to the end and still makes the report where a test fails. One test is skipped: it starts the
-      # server with no file descriptor left and reads an empty standard error, but an instrumented
-      # binary then cannot open its profile file and says so there.
+      # to the end and still makes the report where a test fails. Two tests are skipped. One starts
+      # the server with no file descriptor left and reads an empty standard error, but an
+      # instrumented binary then cannot open its profile file and says so there. The other runs a
+      # restore of a frozen fixture against a lock that the slower instrumented binary still holds.
       - name: cargo llvm-cov
         run: >-
-          cargo llvm-cov --all --ignore-run-fail --lcov --output-path lcov.info
+          cargo llvm-cov --all --no-report --ignore-run-fail
           -- --skip a_start_with_no_descriptor_left_fails
+          --skip the_dry_run_says_what_yes_does_with_each_frozen_journal
+
+      # A process that a test kills can leave its profile file half written, and one corrupt file
+      # stops the merge of all of them. Drop each file that llvm-profdata cannot read, and name it.
+      - name: Drop the corrupt profile files
+        run: |
+          set -euo pipefail
+          profdata="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-profdata"
+          dropped=0
+          kept=0
+          for file in target/llvm-cov-target/*.profraw; do
+            if "$profdata" show "$file" >/dev/null 2>&1; then
+              kept=$((kept + 1))
+            else
+              echo "::warning::dropped the corrupt profile file $file"
+              rm -f "$file"
+              dropped=$((dropped + 1))
+            fi
+          done
+          echo "kept $kept profile files, dropped $dropped"
+          [ "$kept" -gt 0 ] || { echo "::error::no profile file is left"; exit 1; }
+
+      - name: Make the report
+        run: cargo llvm-cov report --lcov --output-path lcov.info
 
       # A failed upload, such as an outage of Coveralls, fails no check of the code.
       - uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
