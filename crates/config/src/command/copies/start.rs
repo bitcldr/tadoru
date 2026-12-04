@@ -5,6 +5,13 @@
 //! - No copy: the zone serves as the revision builds it, with no copy (`unloaded`).
 //! - A copy that does not read: a copy that is damaged goes to `secondary.zone.damaged`, any other
 //!   stays where it is, and the zone starts with no copy.
+//! - The ZONEMD verification of the copy (RFC 8976 section 1.2), where the value of `zonemd` in
+//!   force is not `off`: the digest alone, with no DNSSEC part and no clock of a signature. The
+//!   mark of the copy says what a failure means. A copy marked `verified` that does not verify by
+//!   the same pair was changed on the disk: it goes to `secondary.zone.damaged`, and the zone
+//!   starts with no copy. A copy with any other mark, or none, that its verification refuses under
+//!   the value in force serves all the same, with a warning, and the refresh task tries the zone at
+//!   once ([`StartCheck::doubted`]). The start writes no mark.
 //! - A copy past its deadline: the set holds the zone stopped `expired`, and the book the copy.
 //! - A copy that the witness takes, its serial and its digest or a serial ahead: it serves, and a
 //!   row that it needs is written before the publish. A start with nothing changed writes none.
@@ -15,25 +22,43 @@
 //!
 //! The start also deletes each temporary file that a crash left beside a copy, and the copy and
 //! the check of each zone that is no longer a secondary of the revision.
+//!
+//! The read, the build and the verification of the copies run in parallel, one job for each copy,
+//! at most [`std::thread::available_parallelism`] at once with the thread of the start among them
+//! ([`workers`]). Each job holds the text of its copy until the copy is built, and the forms of its
+//! records while it hashes. The logs, the metrics and each move of a file run on the thread of the
+//! start, in the order of the ids, once every job ended. The start publishes once, after them.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::Arc;
+use std::time::SystemTime;
 
-use zone::copy::CopyDeadline;
+use dns_proto::Name;
+use zone::copy::{CopyDeadline, CopyMark};
+use zone::zonemd::ZonemdOutcome;
 use zone::{ZoneId, Zones};
-use zone_store::secondary_copies::Stored;
+use zone_store::secondary_copies::{CopyUnread, Stored};
 
 use super::{
-    HeldCopy, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND, expire_of,
-    seconds_until, served_zone,
+    HeldCopy, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND, StartCheck,
+    expire_of, seconds_until, served_zone,
 };
 use crate::command::witness::copies::{CopyJudged, CopyRow};
 use crate::command::{CommandError, Locked};
 use crate::live::Snapshot;
+use crate::zonemd_check::{Verification, judged, pair_of};
+use crate::zones::{SecondaryZone, ZonemdPolicy};
+
+mod workers;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod fates_tests;
 
 /// The copies that the set of a start took, which the book holds once the start publishes.
 #[derive(Debug, Default)]
@@ -64,6 +89,95 @@ struct Read {
     fate: Fate,
 }
 
+/// The copy of one secondary that the start reads: its zone, its apex, and the value of `zonemd`
+/// in force, `None` where the settings of the zone did not read, so no verification runs and the
+/// copy is stopped.
+struct Job {
+    id: ZoneId,
+    apex: Name<'static>,
+    policy: Option<ZonemdPolicy>,
+}
+
+/// What the job of one copy gave: its read, and its verification where the value is not `off`.
+struct Done {
+    read: Result<Option<Stored>, CopyUnread>,
+    verification: Option<Verification>,
+}
+
+/// The read of the copy of `job` under `state_root`, its build, and its ZONEMD verification where
+/// the value of `job` is known and not `off`. It runs on a thread of the start: it logs nothing,
+/// counts nothing and moves no file. The text of the copy goes once the copy is built, inside the
+/// read.
+fn read_and_verify(state_root: &Path, job: &Job) -> Done {
+    #[cfg(test)]
+    hooks_of_the_start::at_read(state_root);
+    let read = zone_store::secondary_copies::read(state_root, &job.id, &job.apex);
+    let verification = match (&read, job.policy) {
+        (Ok(Some(stored)), Some(policy)) if policy != ZonemdPolicy::Off => {
+            Some(Verification::of(stored.copy()))
+        }
+        _ => None,
+    };
+    #[cfg(test)]
+    if verification.is_some() {
+        hooks_of_the_start::at_verified(state_root);
+    }
+    Done { read, verification }
+}
+
+/// What the start does with a copy, by its mark and its ZONEMD verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// The copy goes on to the gate of the start.
+    Goes,
+    /// The copy goes on and serves where the gate lets it, with a warning that names the reason,
+    /// and a try starts at once.
+    Doubted(&'static str),
+    /// The disk changed a copy that a load verified: it goes to `secondary.zone.damaged`, and the
+    /// zone starts with no copy.
+    Damaged,
+}
+
+/// The verdict on a copy marked `mark`, `None` for a copy with no mark, whose verification found
+/// `outcome`, judged as `judged` under the value of the start, which is not `off`. A copy marked
+/// `verified` needs `Verified` by the same pair. Any other copy is judged as a try judges it, and
+/// a refusal only doubts it, because no build verified it.
+fn verdict(
+    mark: Option<CopyMark>,
+    outcome: &ZonemdOutcome,
+    judged: Result<CopyMark, &'static str>,
+) -> Verdict {
+    match mark {
+        Some(CopyMark::Verified { scheme, algorithm }) => match outcome {
+            ZonemdOutcome::Verified {
+                scheme: found,
+                algorithm: by,
+            } if *found == scheme && *by == algorithm => Verdict::Goes,
+            _ => Verdict::Damaged,
+        },
+        _ => match judged {
+            Ok(_) => Verdict::Goes,
+            Err(reason) => Verdict::Doubted(reason),
+        },
+    }
+}
+
+/// A pair of scheme and algorithm as `1/1`, or `none`.
+fn pair_word(pair: Option<(u8, u8)>) -> String {
+    pair.map_or_else(
+        || String::from("none"),
+        |(scheme, algorithm)| format!("{scheme}/{algorithm}"),
+    )
+}
+
+/// What the start does with a copy that it read, after its verification.
+enum Checked {
+    /// The copy goes on to the gate, with what the start found of it.
+    Goes(Option<StartCheck>),
+    /// The copy went aside, or its move did not finish, and the zone starts with no copy.
+    SetAside,
+}
+
 impl Locked<'_> {
     /// The copy of each secondary of `snapshot` put into its set, as the module documentation
     /// says, at `now`, the wall clock of the start. The rows that a copy needs are written before
@@ -81,7 +195,8 @@ impl Locked<'_> {
         let state_root = &self.roots.state.path;
         let secondaries: BTreeSet<ZoneId> = snapshot.secondaries.iter().cloned().collect();
         self.sweep_left_copies(&secondaries);
-        let mut read = Vec::new();
+        let mut jobs = Vec::new();
+        let mut settings = Vec::new();
         for id in &secondaries {
             let Some(served) = served_zone(snapshot, id) else {
                 continue;
@@ -95,10 +210,41 @@ impl Locked<'_> {
                     tracing::warn!(zone = %id, %error, "the start could not delete the temporary files of a copy")
                 }
             }
-            let Some(stored) = self.stored_copy(id, served.apex()) else {
+            let secondary = self.secondary_settings(snapshot, id);
+            jobs.push(Job {
+                id: id.clone(),
+                apex: served.apex().clone(),
+                policy: secondary.as_ref().ok().map(SecondaryZone::zonemd),
+            });
+            settings.push(secondary);
+        }
+        #[cfg(test)]
+        let workers = hooks_of_the_start::workers().unwrap_or_else(workers::available);
+        #[cfg(not(test))]
+        let workers = workers::available();
+        let done = workers::each(
+            &jobs,
+            workers,
+            &|job: &Job| read_and_verify(state_root, job),
+            &|_| true,
+        )
+        .ok_or_else(|| {
+            CommandError::Storage(state::StoreError::Failed {
+                operation: "reading the copies of the secondary zones at a start",
+                problem: String::from("the read of a copy gave no result"),
+            })
+        })?;
+        let at = crate::command::witness::system_time(now);
+        let mut read = Vec::new();
+        for ((job, secondary), done) in jobs.into_iter().zip(settings).zip(done) {
+            let Some(stored) = self.stored_copy(&job.id, done.read) else {
                 continue;
             };
-            read.push(self.judged_at_start(snapshot, id, stored, now));
+            let Checked::Goes(start) = self.checked_at_start(&job, &stored, done.verification, at)
+            else {
+                continue;
+            };
+            read.push(self.judged_at_start(snapshot, &job.id, stored, secondary, start, now));
         }
         let (zones, taken) = taken_into(self, snapshot, read);
         for one in &taken {
@@ -142,11 +288,11 @@ impl Locked<'_> {
         }
     }
 
-    /// The copy of zone `id` at `apex` on the disk, or `None` where there is none or it does not
-    /// read. A copy that is damaged goes aside to `secondary.zone.damaged`.
-    fn stored_copy(&self, id: &ZoneId, apex: &dns_proto::Name<'static>) -> Option<Stored> {
+    /// The copy of zone `id` on the disk that `read` gave, or `None` where there is none or it
+    /// does not read. A copy that is damaged goes aside to `secondary.zone.damaged`.
+    fn stored_copy(&self, id: &ZoneId, read: Result<Option<Stored>, CopyUnread>) -> Option<Stored> {
         let state_root = &self.roots.state.path;
-        let unread = match zone_store::secondary_copies::read(state_root, id, apex) {
+        let unread = match read {
             Ok(stored) => {
                 if let Some(unchecked) = stored.as_ref().and_then(Stored::unchecked) {
                     tracing::warn!(zone = %id, reason = %unchecked, "the last check of the copy of a secondary zone counts for nothing, so the copy serves to the deadline of its load");
@@ -172,8 +318,97 @@ impl Locked<'_> {
         None
     }
 
-    /// What the gate of the start does with `stored`, the copy of zone `id` on the disk.
-    fn judged_at_start(&self, snapshot: &Snapshot, id: &ZoneId, stored: Stored, now: i64) -> Read {
+    /// The ZONEMD verification of `stored`, the copy of `job` on the disk, judged at `at` by its
+    /// mark, as the module documentation says, and counted in the metrics. `verification` is what
+    /// the job of the copy found. A copy that the verification shows damaged goes aside to
+    /// `secondary.zone.damaged`, and the zone starts with no copy also where that move fails, so
+    /// the copy never serves.
+    fn checked_at_start(
+        &self,
+        job: &Job,
+        stored: &Stored,
+        verification: Option<Verification>,
+        at: SystemTime,
+    ) -> Checked {
+        let Some(policy) = job.policy else {
+            return Checked::Goes(None);
+        };
+        let mark = stored.header().mark();
+        if policy == ZonemdPolicy::Off {
+            return Checked::Goes(Some(StartCheck::new(
+                policy,
+                None,
+                false,
+                mark == Some(CopyMark::Off),
+            )));
+        }
+        let verification = verification.unwrap_or_else(|| Verification::of(stored.copy()));
+        let serial = stored.copy().zone().soa().serial;
+        let judged = judged(policy, verification, serial, at);
+        let state_root = &self.roots.state.path;
+        let file = zone_store::secondary_copies::path(state_root, &job.id);
+        let id = &job.id;
+        let reported = &judged.reported;
+        let reason = reported
+            .outcome
+            .reason()
+            .unwrap_or_else(|| reported.outcome.as_str());
+        match verdict(mark, &judged.verification.outcome, judged.judged) {
+            Verdict::Goes => Checked::Goes(Some(StartCheck::new(
+                policy,
+                Some(judged.reported.clone()),
+                false,
+                mark.is_some() && judged.judged.ok() == mark,
+            ))),
+            Verdict::Doubted(reason) => {
+                tracing::warn!(
+                    zone = %id,
+                    file = %file.display(),
+                    mark = %mark.map_or_else(|| String::from("none"), |mark| mark.to_string()),
+                    reason = %reason,
+                    detail = %reported.detail,
+                    "a saved copy of a zone that no build verified fails its ZONEMD verification, so it serves and a try starts at once"
+                );
+                Checked::Goes(Some(StartCheck::new(
+                    policy,
+                    Some(judged.reported.clone()),
+                    true,
+                    false,
+                )))
+            }
+            Verdict::Damaged => {
+                let moved = zone_store::secondary_copies::set_aside(state_root, id).map_err(|error| {
+                    tracing::warn!(zone = %id, %error, "the copy of a secondary zone could not be moved aside, so the move did not finish and the copy can stand at either name");
+                });
+                tracing::warn!(
+                    zone = %id,
+                    file = %file.display(),
+                    expected = %pair_word(mark.and_then(|mark| match mark {
+                        CopyMark::Verified { scheme, algorithm } => Some((scheme.value(), algorithm.value())),
+                        _ => None,
+                    })),
+                    observed = %pair_word(pair_of(&judged.verification.outcome)),
+                    reason = %reason,
+                    detail = %reported.detail,
+                    moved_aside = moved.unwrap_or(false),
+                    "the saved copy of a zone fails its ZONEMD verification, so the zone starts with no copy and a try starts at once"
+                );
+                Checked::SetAside
+            }
+        }
+    }
+
+    /// What the gate of the start does with `stored`, the copy of zone `id` on the disk, whose
+    /// settings are `secondary`, and of which the start found `start`.
+    fn judged_at_start(
+        &self,
+        snapshot: &Snapshot,
+        id: &ZoneId,
+        stored: Stored,
+        secondary: Result<SecondaryZone, String>,
+        start: Option<StartCheck>,
+        now: i64,
+    ) -> Read {
         let header = stored.header();
         let (from, transferred, expires) = (header.from(), header.transferred(), header.expires());
         let deadline = stored.deadline();
@@ -188,6 +423,7 @@ impl Locked<'_> {
             digest,
             deadline: CopyDeadline::new(deadline),
             from,
+            start,
         };
         let zone = held.copy.zone();
         // A stop of the start that holds the zone already, such as one of its recovery, holds
@@ -214,7 +450,7 @@ impl Locked<'_> {
             // the load judged the copy. Settings that do not read, or a revision that holds no
             // definition of the secondary, keep the copy stopped: an expire of no clamp would let
             // it serve under a largest EXPIRE that the row does not cover.
-            match self.secondary_settings(snapshot, id) {
+            match secondary {
                 Err(reason) => Fate::Stopped(Arc::from(reason)),
                 Ok(secondary) => {
                     let expire =
@@ -241,7 +477,7 @@ impl Locked<'_> {
         &self,
         snapshot: &Snapshot,
         id: &ZoneId,
-    ) -> Result<crate::zones::SecondaryZone, String> {
+    ) -> Result<SecondaryZone, String> {
         match self.secondary_of(snapshot, id) {
             Ok(Some(secondary)) => Ok(secondary),
             Ok(None) => Err(unread_settings(
@@ -279,6 +515,108 @@ fn unread_settings(id: &ZoneId, why: &str) -> String {
         "{STOP_SETTINGS_UNREAD}: the settings of secondary zone {id} did not read at the start, so \
          its copy does not serve until a check that works or a new copy: {why}"
     )
+}
+
+/// The hooks of the tests of the start: a read of a copy that panics, on whatever thread reads it,
+/// and the count of workers. The threads of a start are its own, so the hook of a panic is keyed by
+/// the state root of the test.
+#[cfg(test)]
+pub(in crate::command) mod hooks_of_the_start {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Condvar, Mutex, PoisonError};
+    use std::time::Duration;
+
+    /// The state roots whose next read of a copy panics.
+    static PANICS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// The state roots whose calling thread holds its first read until a spawned thread verified
+    /// a saved copy, each with whether one did.
+    static HOLDS: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
+
+    /// Told each time a spawned thread verifies a copy under a state root of [`HOLDS`].
+    static TAKEN: Condvar = Condvar::new();
+
+    thread_local! {
+        /// The workers of the starts of this thread, in place of the parallelism of the system.
+        static WORKERS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Make the starts of this thread spread their copies over `workers`, or over the parallelism
+    /// of the system where `None`.
+    pub(in crate::command) fn set_workers(workers: Option<usize>) {
+        WORKERS.with(|cell| cell.set(workers));
+    }
+
+    /// The workers that a test set for the starts of this thread.
+    pub(super) fn workers() -> Option<usize> {
+        WORKERS.with(std::cell::Cell::get)
+    }
+
+    /// Make the next read of a copy under `state_root` panic, on whatever thread reads it.
+    pub(in crate::command) fn panic_next_read(state_root: &Path) {
+        PANICS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(state_root.to_owned());
+    }
+
+    /// Make the calling thread of the next start under `state_root` hold its first read until a
+    /// spawned thread verified a saved copy, so that a verification runs on a spawned thread for
+    /// certain.
+    pub(in crate::command) fn hold_the_caller_until_a_spawn_verifies(state_root: &Path) {
+        HOLDS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((state_root.to_owned(), false));
+    }
+
+    /// A read of a copy under `state_root` comes next. It panics where a test asked for it. Where
+    /// a test asked for a hold, the calling thread waits once, for 20 seconds at most, until a
+    /// spawned thread verified a copy.
+    pub(super) fn at_read(state_root: &Path) {
+        let mut panics = PANICS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = panics.iter().position(|root| root == state_root) {
+            panics.remove(at);
+            drop(panics);
+            panic!("a test makes the read of a copy at the start panic");
+        }
+        drop(panics);
+        if spawned() {
+            return;
+        }
+        let holds = HOLDS.lock().unwrap_or_else(PoisonError::into_inner);
+        if !holds.iter().any(|(root, _)| root == state_root) {
+            return;
+        }
+        let (mut holds, waited) = TAKEN
+            .wait_timeout_while(holds, Duration::from_secs(20), |holds| {
+                !holds.iter().any(|(root, done)| root == state_root && *done)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = holds.iter().position(|(root, _)| root == state_root) {
+            holds.remove(at);
+        }
+        drop(holds);
+        assert!(!waited.timed_out(), "no spawned thread verified a copy");
+    }
+
+    /// A thread of the start verified a copy under `state_root`. A spawned thread tells a calling
+    /// thread that holds for it.
+    pub(super) fn at_verified(state_root: &Path) {
+        if !spawned() {
+            return;
+        }
+        let mut holds = HOLDS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = holds.iter().position(|(root, _)| root == state_root) {
+            holds[at].1 = true;
+            TAKEN.notify_all();
+        }
+    }
+
+    /// Whether this thread is one that a start spawned.
+    fn spawned() -> bool {
+        std::thread::current().name() == Some(super::workers::THREAD)
+    }
 }
 
 #[cfg(test)]

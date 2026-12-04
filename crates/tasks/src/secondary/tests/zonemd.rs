@@ -2,8 +2,12 @@
 //! IXFR, the three values of `zonemd`, the check that verifies nothing, the full try of a revision,
 //! a revision that lands between the verification and the lock, and the mark of each copy. Also a
 //! try that started before a revision of `zonemd`, a zone turned off and on, a verification past
-//! the time of its try, and a full try that finds only private pairs.
+//! the time of its try, and a full try that finds only private pairs. Then what the verification
+//! of a start tells the task: a copy that passes is checked by its serial, a stale mark gets a full
+//! try, a doubted copy and a copy set aside are tried at once, and so is a copy whose value of
+//! `zonemd` a revision changed before the first read of the task.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -13,7 +17,10 @@ use zone::copy::{CopyMark, CopyOutcome, CopyTransferKind, CopyVerification, Veri
 use zone::zonemd::{HashAlgorithm, Scheme};
 
 use super::primary::{Digest, Ixfr, Primary, Served};
-use super::{Running, TRY_LIMIT, meta, meta_path, started, until_stopped, zone_id};
+use super::{
+    NOW, Running, TRY_LIMIT, boot, meta, meta_path, span, started, until_stopped, wall_start,
+    zone_id,
+};
 use crate::aname::testing::Kept;
 
 const TIMERS: (u32, u32, u32) = (300, 60, 7200);
@@ -799,11 +806,11 @@ async fn a_zone_turned_off_during_a_load_starts_with_a_full_try() {
     assert_eq!(running.served("copy.test"), (Some(11), None));
 }
 
-/// After a start, the task does not know the mark of a copy that it finds held, so its first try
-/// is full where `zonemd` is not `off`: the copy loaded under `verify` with the mark `absent`, the
-/// value became `require`, and after a stop and a start at the same serial, the first try asks
-/// for AXFR and refuses the copy for its missing ZONEMD, rather than a check that keeps it for
-/// good. Break: a copy found held at the start takes the value in force as its mark.
+/// Under `require`, the start doubts a copy marked `absent`, so the first try after it runs at once
+/// and in full: the copy loaded under `verify` with the mark `absent`, the value became `require`,
+/// and after a stop and a start at the same serial, the first try asks for AXFR and refuses the
+/// copy for its missing ZONEMD, rather than a check of the serial that keeps it for good. Break: a
+/// doubted copy that gets a check of the serial.
 #[tokio::test(start_paused = true)]
 async fn a_copy_found_at_a_start_has_a_full_first_try() {
     let primary = Primary::new(&[("copy.test", zoned(10, Digest::None))]).await;
@@ -825,4 +832,238 @@ async fn a_copy_found_at_a_start_has_a_full_first_try() {
     assert!(detail.contains("zonemd: absent"), "{detail}");
     assert_eq!(primary.transfers(), vec![RecordType::AXFR; 3]);
     assert_eq!(running.on_disk("copy.test"), (10, Some(CopyMark::Absent)));
+}
+
+/// What the primary serves for a zone at `serial` with `zonemd`, whose copy lasts about 31 years.
+/// The start of [`Running::restarted`] judges the deadline of a copy by the clock of the system, so
+/// such a copy still serves after it.
+fn lasting(serial: u32, zonemd: Digest) -> Served {
+    Served {
+        timers: (300, 60, 1_000_000_000),
+        zonemd,
+        ..Served::at(serial)
+    }
+}
+
+impl Running {
+    /// [`Running::restarted`], with `edit` given the text of the copy of `apex` on the disk while
+    /// the server is stopped, which it writes back.
+    async fn restarted_after(self, apex: &str, edit: impl FnOnce(String) -> String) -> Self {
+        let file = self.copy_file(apex);
+        let Self {
+            _dir: dir,
+            manager,
+            live,
+            shared,
+            ..
+        } = self;
+        let weak = Arc::downgrade(&manager);
+        drop((manager, live, shared));
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while weak.strong_count() > 0 {
+            assert!(
+                std::time::Instant::now() < end,
+                "the manager outlives the stop"
+            );
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        let edited = edit(text.clone());
+        assert_ne!(edited, text, "the edit changes the copy");
+        std::fs::write(&file, edited).unwrap();
+        boot(dir, NOW + 100_000, |_, _| {})
+    }
+
+    /// The seconds of the wall of the task from its start to the end of the last try of `apex`.
+    fn last_after(&self, apex: &str) -> u64 {
+        span(wall_start(), self.last(apex).3)
+    }
+}
+
+/// `text`, the text of a copy, with the mark `mark` in place of the one it holds.
+fn remarked(text: &str, mark: &str) -> String {
+    text.lines()
+        .map(|line| match line.starts_with(";zonemd=") {
+            true => format!(";zonemd={mark}\n"),
+            false => format!("{line}\n"),
+        })
+        .collect()
+}
+
+/// A copy whose mark on the disk is what the verification of the start gives needs no full try:
+/// the copy marked `verified 1 1` that verifies at the start waits for its refresh, and its first
+/// try is a check of the serial over UDP, with no AXFR. The report holds the verification of the
+/// start. Break: the start verification not passed to the task, which asks AXFR at each start, or a
+/// copy that passes doubted.
+#[tokio::test(start_paused = true)]
+async fn a_copy_that_passes_at_a_start_is_checked_by_its_serial() {
+    let primary = Primary::new(&[(
+        "copy.test",
+        lasting(10, Digest::Good(HashAlgorithm::Sha384)),
+    )])
+    .await;
+    let running = started(&[("copy.test", meta("copy.test", &[primary.address], ""))]);
+    running.tries_end(1, Duration::from_secs(60)).await;
+    assert_eq!(
+        running.on_disk("copy.test"),
+        (10, Some(verified(HashAlgorithm::Sha384)))
+    );
+    assert_eq!(primary.transfers(), vec![RecordType::AXFR]);
+
+    let running = running.restarted().await;
+    running.tries_end(1, Duration::from_secs(400)).await;
+    let (outcome, transfer, _, _) = running.last("copy.test");
+    assert_eq!(
+        (outcome, transfer),
+        (CopyOutcome::Current, CopyTransferKind::None)
+    );
+    assert!(
+        running.last_after("copy.test") >= 290,
+        "it waits for its refresh"
+    );
+    assert_eq!(primary.transfers(), vec![RecordType::AXFR]);
+    let reported = running.verification("copy.test").unwrap();
+    assert_eq!(reported.outcome, VerificationOutcome::Verified);
+    assert_eq!(reported.serial.value(), 10);
+    assert_eq!(reported.pair, Some((1, 1)));
+}
+
+/// A copy whose mark is not what the verification of the start gives, such as a copy marked `off`
+/// that verifies, waits for its refresh, and its first try is full, so it takes the mark of the
+/// value in force. Break: the mark of the value taken from the verification alone, which leaves
+/// the stale mark on the disk for good.
+#[tokio::test(start_paused = true)]
+async fn a_copy_whose_mark_is_stale_at_a_start_gets_a_full_try() {
+    let primary = Primary::new(&[(
+        "copy.test",
+        lasting(10, Digest::Good(HashAlgorithm::Sha384)),
+    )])
+    .await;
+    let running = started(&[("copy.test", meta("copy.test", &[primary.address], ""))]);
+    running.tries_end(1, Duration::from_secs(60)).await;
+
+    let running = running
+        .restarted_after("copy.test", |text| remarked(&text, "off"))
+        .await;
+    assert_eq!(running.on_disk("copy.test"), (10, Some(CopyMark::Off)));
+    running.tries_end(1, Duration::from_secs(400)).await;
+    let (outcome, transfer, _, _) = running.last("copy.test");
+    assert_eq!(
+        (outcome, transfer),
+        (CopyOutcome::Current, CopyTransferKind::Axfr)
+    );
+    assert!(
+        running.last_after("copy.test") >= 290,
+        "it waits for its refresh"
+    );
+    assert_eq!(
+        running.on_disk("copy.test"),
+        (10, Some(verified(HashAlgorithm::Sha384)))
+    );
+}
+
+/// A copy that no build verified and whose verification fails at a start serves, and the start
+/// tries it at once with a full try: a copy with a wrong digest loaded under `off`, then a start
+/// under `verify`. The try asks AXFR before the refresh, refuses the copy again, and the copy still
+/// serves. Break: a doubted copy that waits for its refresh, or a check of the serial that keeps
+/// it.
+#[tokio::test(start_paused = true)]
+async fn a_doubted_copy_is_tried_at_once_and_in_full() {
+    let primary = Primary::new(&[("copy.test", lasting(10, Digest::Wrong))]).await;
+    let off = "zonemd = \"off\"\n";
+    let running = started(&[("copy.test", meta("copy.test", &[primary.address], off))]);
+    running.tries_end(1, Duration::from_secs(60)).await;
+    assert_eq!(running.on_disk("copy.test"), (10, Some(CopyMark::Off)));
+    running.revise_meta("zonemd-verify", "copy.test", &[primary.address], "");
+    running.tries_end(2, Duration::from_secs(60)).await;
+    assert_eq!(running.last("copy.test").0, CopyOutcome::Failed);
+
+    let running = running.restarted().await;
+    assert_eq!(running.served("copy.test"), (Some(10), None));
+    running.tries_end(1, Duration::from_secs(60)).await;
+    let (outcome, transfer, detail, _) = running.last("copy.test");
+    assert_eq!(
+        (outcome, transfer),
+        (CopyOutcome::Failed, CopyTransferKind::Axfr)
+    );
+    assert!(detail.contains("zonemd: digest"), "{detail}");
+    assert!(running.last_after("copy.test") < 60, "it is tried at once");
+    assert_eq!(running.served("copy.test"), (Some(10), None));
+    assert_eq!(primary.transfers(), vec![RecordType::AXFR; 3]);
+}
+
+/// A copy marked `verified` that the disk changed goes aside at a start, the zone starts with no
+/// copy, and the task tries it at once: AXFR, the copy loads again, and the damaged file stays for
+/// a person. Break: a damaged copy that serves, or a zone with no copy that waits.
+#[tokio::test(start_paused = true)]
+async fn a_copy_set_aside_at_a_start_is_tried_at_once() {
+    let primary = Primary::new(&[(
+        "copy.test",
+        lasting(10, Digest::Good(HashAlgorithm::Sha384)),
+    )])
+    .await;
+    let running = started(&[("copy.test", meta("copy.test", &[primary.address], ""))]);
+    running.tries_end(1, Duration::from_secs(60)).await;
+
+    let running = running
+        .restarted_after("copy.test", |text| {
+            text.lines()
+                .map(|line| match line.contains(" ZONEMD ") {
+                    true => {
+                        let last = line.chars().last().unwrap();
+                        let other = if last == '0' { '1' } else { '0' };
+                        format!("{}{other}\n", &line[..line.len() - 1])
+                    }
+                    false => format!("{line}\n"),
+                })
+                .collect()
+        })
+        .await;
+    assert_eq!(
+        running.served("copy.test"),
+        (None, Some(String::from(zone::Zone::UNLOADED)))
+    );
+    let damaged = zone_store::secondary_copies::damaged_path(
+        &running.shared.state_root,
+        &zone_id("copy.test"),
+    );
+    assert!(damaged.exists());
+    running.tries_end(1, Duration::from_secs(60)).await;
+    let (outcome, transfer, _, _) = running.last("copy.test");
+    assert_eq!(
+        (outcome, transfer),
+        (CopyOutcome::Loaded, CopyTransferKind::Axfr)
+    );
+    assert!(running.last_after("copy.test") < 60, "it is tried at once");
+    assert_eq!(running.served("copy.test"), (Some(10), None));
+    assert!(damaged.exists());
+}
+
+/// A revision that changes `zonemd` before the first read of the task, after the start judged the
+/// copy: the start passed a copy marked `absent` under `verify`, and the task first reads a
+/// revision of `require`. The task takes the value of the start as the value of the mark, never
+/// the value of the later revision, so it tries the zone at once in full and refuses the copy.
+/// Break: the mark seeded with the value in force at the first read, which keeps the copy by a
+/// check of its serial.
+#[tokio::test(start_paused = true)]
+async fn a_revision_before_the_first_read_of_the_task_is_tried_at_once() {
+    let primary = Primary::new(&[("copy.test", lasting(10, Digest::None))]).await;
+    let running = started(&[("copy.test", meta("copy.test", &[primary.address], ""))]);
+    running.tries_end(1, Duration::from_secs(60)).await;
+    assert_eq!(running.on_disk("copy.test"), (10, Some(CopyMark::Absent)));
+
+    let running = running.restarted().await;
+    // No await between the start and the revision, so the task has not read yet.
+    let require = "zonemd = \"require\"\n";
+    running.revise_meta("zonemd-require", "copy.test", &[primary.address], require);
+    running.tries_end(1, Duration::from_secs(60)).await;
+    let (outcome, transfer, detail, _) = running.last("copy.test");
+    assert_eq!(
+        (outcome, transfer),
+        (CopyOutcome::Failed, CopyTransferKind::Axfr)
+    );
+    assert!(detail.contains("zonemd: absent"), "{detail}");
+    assert!(running.last_after("copy.test") < 60, "it is tried at once");
+    assert_eq!(primary.transfers(), vec![RecordType::AXFR; 2]);
 }

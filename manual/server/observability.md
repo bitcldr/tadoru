@@ -1004,7 +1004,7 @@ writes the witness first. Look at the disk of the state root then.
 ### ZONEMD
 
 A secondary zone checks each copy that a transfer brings against the ZONEMD record of its apex,
-where its setting `zonemd` is not `off`. [ZONEMD](https://datatracker.ietf.org/doc/html/rfc8976)
+where its setting `zonemd` is not `off`, and each saved copy at a start. [ZONEMD](https://datatracker.ietf.org/doc/html/rfc8976)
 is a digest of the zone that its publisher adds.
 
 | Metric                            | Type      | Labels    | What it counts                                                    |
@@ -1020,6 +1020,20 @@ reason and the transfer. It logs that once in a row for each reason. A copy whos
 only pairs that this server cannot check loads, and logs `a copy holds only ZONEMD records that this
 server cannot verify` once for each serial. `loaded a copy of a zone` holds `zonemd`: `verified
 sha384`, `verified sha512`, `absent`, `unsupported` or `off`.
+
+The checks of a start count in the same metrics. Two lines at the level `warn` come from a start:
+
+- `the saved copy of a zone fails its ZONEMD verification`: a copy that loaded with a digest that
+  matched no longer matches, so the disk changed it. It holds the zone, the file, `expected` and
+  `observed`, the pairs of scheme and algorithm as `1/1` or `none`, the reason, the detail, and
+  `moved_aside`.
+  The copy goes to `secondary.zone.damaged`, the zone starts with no copy, and a try starts at
+  once. `moved_aside=false` means that the move did not finish, and a line `the copy of a secondary
+  zone could not be moved aside` names the error: the copy can then stand at either name, and it
+  does not serve.
+- `a saved copy of a zone that no build verified fails its ZONEMD verification`: a copy with no mark
+  of a check that passed, such as one that loaded under `off`, fails. It holds the zone, the file,
+  the mark, the reason and the detail. The copy serves, and a try starts at once.
 
 ### The query log and the configuration
 

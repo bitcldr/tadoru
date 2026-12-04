@@ -1385,8 +1385,8 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: load, for every secondary whose zone.toml names no zonemd of its own. verify:
 #: where the copy holds a ZONEMD record that this server can check, the copy
 #: must match it, and a copy with none loads. require: only a copy that matches
-#: its ZONEMD record loads. off: nothing is checked. This build checks each copy
-#: that a transfer brings, and does not check a saved copy at a start yet.
+#: its ZONEMD record loads. off: nothing is checked. Each copy that a transfer
+#: brings is checked, and so is each saved copy at a start.
 
 # zonemd = "verify"
 

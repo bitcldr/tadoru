@@ -42,7 +42,9 @@
 //!   not the one in force. A check of the serial, and a try that started under the value before,
 //!   leave the tries full. Where the task does not know the value, at its start and for a zone
 //!   that it begins to follow again, each try is full until one marks the copy, unless `zonemd`
-//!   is `off`.
+//!   is `off`. At its start, the task knows the value of a copy whose mark on the disk is the one
+//!   that the verification of the start gave, under the value of the start. A copy that the start
+//!   doubted, or judged under another value than the one in force, is tried at once.
 //!
 //! A zone that is off is not followed: it runs no try and gets no expiry, and its deadline runs
 //! on. Turned on again, it is followed as a new zone: a copy past its deadline expires, and a try
@@ -56,7 +58,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
 use config::zones::ZonemdPolicy;
-use config::{ConfigManager, CopyExpired, HeldCopy};
+use config::{ConfigManager, CopyExpired, HeldCopy, StartCheck};
 use dns_proto::{Name, Serial, Soa};
 use zone::ZoneId;
 use zone::copy::{
@@ -122,12 +124,14 @@ impl Definition {
     }
 }
 
-/// What the task saw of the copy that the applier holds: the SOA of its zone, and the cell of its
-/// deadline, which the applier and the task share.
+/// What the task saw of the copy that the applier holds: the SOA of its zone, the cell of its
+/// deadline, which the applier and the task share, and what the start found of it where the start
+/// read it from the disk.
 #[derive(Debug, Clone)]
 struct Seen {
     soa: Soa<'static>,
     deadline: CopyDeadline,
+    start: Option<StartCheck>,
 }
 
 impl Seen {
@@ -135,6 +139,7 @@ impl Seen {
         Self {
             soa: held.copy().zone().soa().clone(),
             deadline: held.deadline().clone(),
+            start: held.start().cloned(),
         }
     }
 
@@ -425,8 +430,9 @@ struct Followed {
     expired: Option<SystemTime>,
     warned: Warned,
     /// The value of `zonemd` under which the copy that the applier holds took its mark: the value
-    /// of the last try that loaded a copy or found it current by a transfer. `None` where the task
-    /// does not know it: a copy that it found held when it began to follow the zone.
+    /// of the last try that loaded a copy or found it current by a transfer, or of the start where
+    /// its verification gives the mark on the disk. `None` where the task does not know it: a copy
+    /// that it found held when it began to follow the zone, but for that case of the start.
     marked: Option<ZonemdPolicy>,
     /// The last ZONEMD verification of a copy of the zone.
     verification: Option<CopyVerification>,
@@ -441,6 +447,13 @@ impl Followed {
     /// `at_start`, a copy that serves within its deadline waits for its refresh, counted from the
     /// earliest moment that its deadline allows, so the check is never late. Any other zone is due
     /// at once: one that a revision adds or turns on again can have missed changes of its primary.
+    ///
+    /// `at_start`, what the start found of the copy counts too. A copy that the start doubted is
+    /// due at once. So is one that the start judged under another value of `zonemd` than the one
+    /// in force, as where a revision changed it before this first read. The value under which the
+    /// copy holds its mark is the value of the start, where the mark on the disk is the one that
+    /// the verification of the start gives, so such a copy needs no full try; it is never the value
+    /// of a later revision. The verification of the start is the last of the zone in the report.
     fn first(
         incarnation: u64,
         definition: Definition,
@@ -458,11 +471,19 @@ impl Followed {
             _ => None,
         };
         let backoff = definition.bounds.min_retry();
+        let start = seen
+            .as_ref()
+            .filter(|_| at_start)
+            .and_then(|seen| seen.start.as_ref());
+        let doubted =
+            start.is_some_and(|start| start.doubted() || start.policy() != definition.zonemd);
+        let marked = start.and_then(StartCheck::marked);
+        let verification = start.and_then(StartCheck::reported).cloned();
         Self {
             incarnation,
             generation: 0,
             definition,
-            again: worked.is_none(),
+            again: worked.is_none() || doubted,
             seen,
             worked,
             failed: None,
@@ -471,8 +492,8 @@ impl Followed {
             last_try: None,
             expired: None,
             warned: Warned::default(),
-            marked: None,
-            verification: None,
+            marked,
+            verification,
             unsupported: None,
         }
     }

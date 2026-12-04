@@ -39,6 +39,7 @@ fn read(id: &str, apex: &str) -> Read {
             digest,
             deadline: CopyDeadline::new(std::time::SystemTime::UNIX_EPOCH),
             from: "192.0.2.53:53".parse().unwrap(),
+            start: None,
         },
         fate: Fate::Serves(None),
     }

@@ -8,7 +8,8 @@
 //!   writes, so the copy is not written again for a check ([`Checked`]);
 //! - the temporary file of each, `.secondary.zone.<pid>.<n>.tmp` and
 //!   `.secondary.checked.<pid>.<n>.tmp`, written and synced before its rename;
-//! - `secondary.zone.damaged`, a copy that a start could not read, moved aside for a person.
+//! - `secondary.zone.damaged`, a copy that a start could not read, or that a load had marked
+//!   `verified` and whose ZONEMD verification fails at a start, moved aside for a person.
 //!
 //! A load writes the temporary file of the copy first, outside the lock of its writer, with
 //! [`stage`], and puts it in place under that lock with [`Staged::install`]: a rename and a sync of
@@ -52,7 +53,8 @@ pub const COPY: &str = zone::copy::COPY_FILE;
 /// The name of the last check that worked in the directory of its zone.
 pub const CHECKED: &str = "secondary.checked";
 
-/// The name of a copy that a start could not read, moved aside.
+/// The name of a copy that a start could not read, or whose verification at a start shows that
+/// the disk changed it, moved aside.
 pub const DAMAGED: &str = "secondary.zone.damaged";
 
 /// The end of the name of a directory that stood where `secondary.checked` or
@@ -489,10 +491,16 @@ pub fn read(
 }
 
 /// Move the copy of `id` aside to `secondary.zone.damaged`, over an older one, where a start could
-/// not read it: the deletion of `secondary.checked` and of the older one, a sync of the directory,
-/// the rename and a sync again. A directory at the copy goes aside the same way. A directory at
-/// `secondary.checked` or at `secondary.zone.damaged` goes aside for a person first ([`ASIDE`]).
-/// Whether a copy stood.
+/// not read it or found it damaged: the deletion of `secondary.checked` and of the older one, a
+/// sync of the directory, the rename and a sync again. A directory at the copy goes aside the same
+/// way. A directory at `secondary.checked` or at `secondary.zone.damaged` goes aside for a person
+/// first ([`ASIDE`]). Whether a copy stood.
+///
+/// # Errors
+///
+/// A step that failed, and the move did not finish. The copy can then stand at either name: a
+/// failed deletion or rename leaves it at `secondary.zone`, and a failed last sync comes after the
+/// rename, so it stands at `secondary.zone.damaged`, which a crash can still undo.
 pub fn set_aside(state_root: &Path, id: &ZoneId) -> Result<bool, PlaceError> {
     let Some(directory) = place::zone(state_root, id)? else {
         return Ok(false);
@@ -500,15 +508,71 @@ pub fn set_aside(state_root: &Path, id: &ZoneId) -> Result<bool, PlaceError> {
     if !directory.stands(COPY) {
         return Ok(false);
     }
+    aside_step(&directory, AsideStep::Check)?;
     without_check(&directory)?;
     cleared(&directory, DAMAGED)?;
+    aside_step(&directory, AsideStep::Rename)?;
     match directory.rename(COPY, DAMAGED) {
-        Ok(()) => directory.sync().map(|()| true),
+        Ok(()) => {
+            aside_step(&directory, AsideStep::Sync)?;
+            directory.sync().map(|()| true)
+        }
         Err(PlaceError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
             Ok(false)
         }
         Err(error) => Err(error),
     }
+}
+
+/// A step of [`set_aside`] that a test makes fail once on its thread, before the step does
+/// anything: the deletion of `secondary.checked`, the rename of the copy, and the sync after it.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsideStep {
+    Check,
+    Rename,
+    Sync,
+}
+
+/// The steps of [`set_aside`] in a build with no hook.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+#[derive(Debug, Clone, Copy)]
+enum AsideStep {
+    Check,
+    Rename,
+    Sync,
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+thread_local! {
+    /// The step of the next move aside of this thread that fails.
+    static FAIL_ASIDE: std::cell::Cell<Option<AsideStep>> = const { std::cell::Cell::new(None) };
+}
+
+/// Make `step` of the next move aside of this thread fail once ([`set_aside`]).
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn fail_next_set_aside_at(step: AsideStep) {
+    FAIL_ASIDE.with(|fail| fail.set(Some(step)));
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+pub(crate) fn fail_next_set_aside_at() {}
+
+/// `step` of a move aside in `directory` comes next. It fails where a test asked for it.
+fn aside_step(directory: &place::Directory, step: AsideStep) -> Result<(), PlaceError> {
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    if FAIL_ASIDE.with(std::cell::Cell::get) == Some(step) {
+        FAIL_ASIDE.with(|fail| fail.set(None));
+        return Err(PlaceError::Io {
+            path: directory.path_of(COPY),
+            source: std::io::Error::other(format!("{step:?} of the move aside failed in a test")),
+        });
+    }
+    let _ = (directory, step);
+    Ok(())
 }
 
 /// Delete `secondary.checked` from `directory`, or move a directory at its name aside, and sync it

@@ -237,7 +237,7 @@ pub enum LoadRefused {
 }
 
 /// The copy of a secondary that the applier holds, with the deadline that it serves to, which the
-/// task of the zone shares, and the primary that gave it.
+/// task of the zone shares, the primary that gave it, and what the start found of it.
 #[derive(Debug, Clone)]
 pub struct HeldCopy {
     copy: Arc<Copy>,
@@ -245,6 +245,66 @@ pub struct HeldCopy {
     digest: ContentDigest,
     deadline: CopyDeadline,
     from: SocketAddr,
+    /// What the start found of the copy that it read from the disk, and `None` for a copy that a
+    /// load put in place.
+    start: Option<StartCheck>,
+}
+
+/// What a start found of the copy of a secondary that it read from the disk and took: the value of
+/// `zonemd` under which it judged the copy, its ZONEMD verification where that value is not `off`,
+/// whether the verification doubts a copy that no build verified, and whether the mark on the disk
+/// is the one that the verification gives. The refresh task of the secondaries reads it at its first
+/// revision alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartCheck {
+    policy: ZonemdPolicy,
+    reported: Option<zone::copy::CopyVerification>,
+    doubted: bool,
+    marked: bool,
+}
+
+impl StartCheck {
+    /// The check of a start that judged a copy under `policy`, with the report of its verification
+    /// where one ran, whether it `doubted` the copy, and whether the copy is `marked` as that
+    /// verification marks it.
+    pub(in crate::command) fn new(
+        policy: ZonemdPolicy,
+        reported: Option<zone::copy::CopyVerification>,
+        doubted: bool,
+        marked: bool,
+    ) -> Self {
+        Self {
+            policy,
+            reported,
+            doubted,
+            marked,
+        }
+    }
+
+    /// The value of `zonemd` in force at the start, under which it judged the copy.
+    pub fn policy(&self) -> ZonemdPolicy {
+        self.policy
+    }
+
+    /// The ZONEMD verification of the copy at the start, and `None` under `off`.
+    pub fn reported(&self) -> Option<&zone::copy::CopyVerification> {
+        self.reported.as_ref()
+    }
+
+    /// Whether the start doubts the copy: it has no mark of a verification that passed, and its
+    /// verification fails under the value of the start. The copy serves, and a try starts at once.
+    pub fn doubted(&self) -> bool {
+        self.doubted
+    }
+
+    /// The value of `zonemd` under which the copy holds its mark, where the mark on the disk is the
+    /// one that the verification of the start gives under [`Self::policy`]: a copy marked
+    /// `verified` that verified with the same pair, or marked `absent` or `unsupported` that the
+    /// start found so under `verify`, or marked `off` under `off`. `None` for any other copy, such
+    /// as one with no mark or with a mark of another value, which a full try marks again.
+    pub fn marked(&self) -> Option<ZonemdPolicy> {
+        (self.marked && !self.doubted).then_some(self.policy)
+    }
 }
 
 impl HeldCopy {
@@ -264,6 +324,11 @@ impl HeldCopy {
     /// The primary that gave the copy.
     pub fn from(&self) -> SocketAddr {
         self.from
+    }
+
+    /// What the start found of the copy, where the start read it from the disk.
+    pub fn start(&self) -> Option<&StartCheck> {
+        self.start.as_ref()
     }
 
     /// This copy of the book with `copy` in its place, the same copy with other values of
@@ -615,6 +680,7 @@ impl Locked<'_> {
             digest,
             deadline: CopyDeadline::new(expires),
             from,
+            start: None,
         };
         self.zone_book().keep_copy(id, held);
     }

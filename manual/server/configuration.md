@@ -3242,15 +3242,25 @@ A secondary that writes no `zonemd` takes the `zonemd` of [`[zones]`](#defaults-
 `verify` where the table writes none either. A value here takes the place of the value of the
 table. Another word is refused, and the refusal names the key: `zones.zonemd` in `server.toml`, and
 `zonemd` in `zone.toml`. A primary, a stub and a catalog zone take no copy, so each of them refuses
-the key in `zone.toml`, with the words of a key of a secondary. This build checks each copy that a
-transfer brings, and does not check a saved copy at a start yet.
+the key in `zone.toml`, with the words of a key of a secondary. Each copy that a transfer brings is
+checked, and so is each saved copy at a start.
+
+At a start, where `zonemd` is not `off`, the server checks the digest of each saved copy before the
+zone serves: the digest alone, with no DNSSEC check and no clock of a signature. Each saved copy
+says what its own check found when it loaded. A copy that loaded with a digest that matched, and
+whose digest no longer matches, was changed on the disk. It goes to `secondary.zone.damaged`, the
+zone starts with no copy, and a new copy comes from the primary at once. Any other copy whose check
+fails, such as one that loaded under `off` or that an older build loaded, still serves, with a
+warning, and a try starts at once. That try decides, as for any new copy. The start checks the
+copies in parallel, one for each core at most, and serves once each check ended.
 
 A change of `zonemd` keeps the copy that the zone serves, and the next try asks the primary for the
 whole zone (AXFR), also at the serial of the copy, so the copy meets the new value. The tries go on
 that way until one of them gets a copy that meets it. Where `zonemd` is not `off`, the first try
-after a start, and after the zone is turned on again, does the same, as the server does not know
-yet what its saved copy met. While those tries fail, no check of the serial moves the deadline of
-the copy, so the copy expires at its deadline. That happens, for example, where the primary gives
+after the zone is turned on again does the same. So does the first try after a start, unless the
+check of the start found the saved copy as its last load found it, under the value in force.
+While those tries fail, no check of the serial moves the deadline of the copy, so the copy expires
+at its deadline. That happens, for example, where the primary gives
 this server no AXFR, or where the zone of the primary does not meet the value.
 
 ### A local root

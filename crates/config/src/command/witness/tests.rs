@@ -1010,6 +1010,10 @@ mod copy_checks;
 mod copy_lists;
 mod copy_start;
 mod copy_steps;
+mod copy_zonemd;
+// The measure reads the peak of a child process from `/proc`, as the measures of a start do.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod copy_zonemd_measure;
 mod cost;
 mod crashes;
 // The dry run reaches the seams of a crashed command, which build with debug assertions.

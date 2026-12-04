@@ -227,6 +227,22 @@ pub(super) fn copy_left(
     copy: &Copy,
     (now, checked): (i64, bool),
 ) {
+    copy_left_marked(state_root, id, copy, now, zone::copy::CopyMark::Off);
+    if checked {
+        let path = zone_store::secondary_copies::checked_path(state_root, id);
+        std::fs::write(path, "form = 1\n").unwrap();
+    }
+}
+
+/// The copy `copy` put in place for zone `id` under `state_root` by hand with the mark `mark`,
+/// transferred at `now` with the deadline of a week, as a run before left it.
+pub(super) fn copy_left_marked(
+    state_root: &std::path::Path,
+    id: &zone::ZoneId,
+    copy: &Copy,
+    now: i64,
+    mark: zone::copy::CopyMark,
+) {
     zone_store::secondary_copies::stage(
         state_root,
         id,
@@ -234,15 +250,11 @@ pub(super) fn copy_left(
         primary(),
         at(now),
         at(now + i64::from(WEEK)),
-        zone::copy::CopyMark::Off,
+        mark,
     )
     .unwrap()
     .install()
     .unwrap();
-    if checked {
-        let path = zone_store::secondary_copies::checked_path(state_root, id);
-        std::fs::write(path, "form = 1\n").unwrap();
-    }
 }
 
 /// Load the whole copy `copy` from the primary at `now`.
