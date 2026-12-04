@@ -1,4 +1,4 @@
-name: Scheduled checks
+name: Scheduled Checks
 
 # The checks that no push causes to fail, and the checks that take too long for the gate: the
 # advisories of the dependencies, the published blocklists and the public forwarders, the three
