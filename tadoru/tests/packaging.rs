@@ -1314,9 +1314,18 @@ fn image_source_builds_the_dockerfile_and_is_outside_the_gate() {
 /// The jobs of ci.yml that a pull request skips on purpose.
 const PUSH_ONLY: [&str; 2] = ["fuzz-replay", "image-source"];
 
+/// The jobs of ci.yml that a pull request skips where it changes no file of their part, by the
+/// output of `changes` that says so.
+const PARTS: [(&str, &str, &[&str]); 2] = [
+    ("RUST", "rust", &["check", "advisories"]),
+    ("CONSOLE", "console", &["console"]),
+];
+
 /// `ci passed` needs every other job of ci.yml and names each once: in ALWAYS where it runs on
-/// every event, and in PUSH_ONLY where a pull request skips it. Its script fails on a job that did
-/// not succeed, and on a pull request alone it lets a job of PUSH_ONLY be skipped.
+/// every event, in RUST or CONSOLE where a pull request skips it when it changes no file of that
+/// part, and in PUSH_ONLY where a pull request skips it. Its script fails on a job that did not
+/// succeed. On a pull request alone it lets a job of PUSH_ONLY be skipped, and a job of a part where
+/// `changes` found no file of that part.
 fn gate_holds_every_job(ci: &str) {
     let jobs = jobs(ci);
     let others: Vec<&str> = jobs
@@ -1353,22 +1362,45 @@ fn gate_holds_every_job(ci: &str) {
             .collect()
     };
     let always = named("ALWAYS");
+    assert!(
+        always.contains(&"changes".to_owned()),
+        "ci passed fails where the job that reads the changed files fails"
+    );
     let push_only = named("PUSH_ONLY");
     assert_eq!(push_only, PUSH_ONLY, "PUSH_ONLY of ci passed");
-    let mut both: Vec<&str> = always
-        .iter()
-        .chain(&push_only)
-        .map(String::as_str)
-        .collect();
-    both.sort_unstable();
-    let mut sorted = others.clone();
+    let mut all: Vec<String> = always.iter().chain(&push_only).cloned().collect();
+    for (key, output, members) in PARTS {
+        assert_eq!(named(key), members.to_vec(), "{key} of ci passed");
+        assert!(
+            gate.contains(&format!(
+                "{key}_CHANGED: ${{{{ needs.changes.outputs.{output} }}}}"
+            )),
+            "ci passed reads whether the {output} part changed"
+        );
+        all.extend(members.iter().map(|name| (*name).to_owned()));
+    }
+    all.sort_unstable();
+    let mut sorted: Vec<String> = others.iter().map(|name| (*name).to_owned()).collect();
     sorted.sort_unstable();
-    assert_eq!(both, sorted, "ci passed names each job it needs once");
-    // A job of ALWAYS runs on a pull request, and a job of PUSH_ONLY does not.
+    assert_eq!(all, sorted, "ci passed names each job it needs once");
+    // A job of ALWAYS runs on every event, a job of PUSH_ONLY on no pull request, and a job of a
+    // part where `changes` says that part changed.
     for (name, job) in &jobs {
-        let skips = job.contains("\n    if: github.event_name != 'pull_request'\n");
         if push_only.contains(name) {
-            assert!(skips, "{name} runs on a pull request");
+            assert!(
+                job.contains("\n    if: github.event_name != 'pull_request'\n"),
+                "{name} runs on a pull request"
+            );
+        } else if let Some((_, output, _)) = PARTS
+            .iter()
+            .find(|(_, _, members)| members.contains(&name.as_str()))
+        {
+            assert!(
+                job.contains(&format!(
+                    "\n    needs: changes\n    if: needs.changes.outputs.{output} == 'true'\n"
+                )),
+                "{name} runs whatever the pull request changes"
+            );
         } else if name != "ci-passed" {
             assert!(!job.contains("\n    if:"), "{name} can skip");
         }
@@ -1379,44 +1411,174 @@ fn gate_holds_every_job(ci: &str) {
         .expect("ci passed has a step")
         .to_owned();
     let script = publish_job::script(&check);
-    for (event, always, push_only, passes) in [
-        ("push", "success success success", "success success", true),
-        ("push", "success success success", "success skipped", false),
-        ("push", "success success success", "failure success", false),
-        ("push", "success failure success", "success success", false),
+    let ok = "success success";
+    // The event, ALWAYS, RUST and whether it changed, CONSOLE and whether it changed, PUSH_ONLY,
+    // and whether the gate passes.
+    for (event, always, rust, rust_changed, console, console_changed, push_only, passes) in [
+        ("push", ok, ok, "true", "success", "true", ok, true),
+        (
+            "push",
+            ok,
+            ok,
+            "true",
+            "success",
+            "true",
+            "success skipped",
+            false,
+        ),
+        (
+            "push",
+            ok,
+            ok,
+            "true",
+            "success",
+            "true",
+            "failure success",
+            false,
+        ),
+        (
+            "push",
+            "success failure",
+            ok,
+            "true",
+            "success",
+            "true",
+            ok,
+            false,
+        ),
+        (
+            "push",
+            ok,
+            "success skipped",
+            "true",
+            "success",
+            "true",
+            ok,
+            false,
+        ),
+        ("push", ok, ok, "true", "skipped", "false", ok, false),
         (
             "workflow_dispatch",
-            "success success success",
+            ok,
+            ok,
+            "true",
+            "success",
+            "true",
             "skipped success",
             false,
         ),
         (
             "pull_request",
-            "success success success",
+            ok,
+            ok,
+            "true",
+            "success",
+            "true",
             "skipped skipped",
             true,
         ),
         (
             "pull_request",
-            "success success success",
+            ok,
+            ok,
+            "true",
+            "success",
+            "true",
             "success skipped",
             true,
         ),
         (
             "pull_request",
-            "success success success",
+            ok,
+            ok,
+            "true",
+            "success",
+            "true",
             "failure skipped",
             false,
         ),
         (
             "pull_request",
-            "success skipped success",
+            "success skipped",
+            ok,
+            "true",
+            "success",
+            "true",
             "skipped skipped",
             false,
         ),
         (
             "pull_request",
-            "success cancelled success",
+            "cancelled success",
+            ok,
+            "true",
+            "success",
+            "true",
+            "skipped skipped",
+            false,
+        ),
+        // Only the console changed: the Rust jobs skip.
+        (
+            "pull_request",
+            ok,
+            "skipped skipped",
+            "false",
+            "success",
+            "true",
+            "skipped skipped",
+            true,
+        ),
+        // No file of the console changed: the console checks skip.
+        (
+            "pull_request",
+            ok,
+            ok,
+            "true",
+            "skipped",
+            "false",
+            "skipped skipped",
+            true,
+        ),
+        // A part that changed must run.
+        (
+            "pull_request",
+            ok,
+            "skipped skipped",
+            "true",
+            "success",
+            "true",
+            "skipped skipped",
+            false,
+        ),
+        (
+            "pull_request",
+            ok,
+            ok,
+            "true",
+            "skipped",
+            "true",
+            "skipped skipped",
+            false,
+        ),
+        // A part that did not change may still fail, and a failure counts.
+        (
+            "pull_request",
+            ok,
+            "failure skipped",
+            "false",
+            "success",
+            "true",
+            "skipped skipped",
+            false,
+        ),
+        // No answer from `changes` is no leave to skip.
+        (
+            "pull_request",
+            ok,
+            "skipped skipped",
+            "",
+            "success",
+            "",
             "skipped skipped",
             false,
         ),
@@ -1425,13 +1587,18 @@ fn gate_holds_every_job(ci: &str) {
             .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &script])
             .env("EVENT", event)
             .env("ALWAYS", always)
+            .env("RUST", rust)
+            .env("RUST_CHANGED", rust_changed)
+            .env("CONSOLE", console)
+            .env("CONSOLE_CHANGED", console_changed)
             .env("PUSH_ONLY", push_only)
             .output()
             .expect("bash starts");
         assert_eq!(
             ran.status.success(),
             passes,
-            "{event}: {always} and {push_only}"
+            "{event}: {always}, rust {rust_changed} {rust}, console {console_changed} {console}, \
+             {push_only}"
         );
     }
 }

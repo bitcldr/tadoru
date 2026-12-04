@@ -17,6 +17,11 @@ searches no new input, and the smoke fuzz and the slow checks run at night.
 
 ## What runs where
 
+- A pull request runs only the parts it changes. The job `changes` of `ci.yml` reads the diff: a pull request that
+  changes only `console/` skips the Rust tests and the advisories, and one that changes no file of `console/` skips
+  the console checks. A change under `console/i18n/`, of `mise.toml` or `mise.lock`, or of `ci.yml` runs both parts,
+  and a push runs every job. `ci passed` accepts such a skip only on a pull request, and only where `changes` found
+  no file of that part.
 - A pull request runs no fuzz, and it builds no image. `ci.yml` starts on no event that gives the secrets of the
   repository to the code of a pull request, and no job of it asks to write.
 - A release starts only after a CI run of a push passed. `ci passed` needs each job of `ci.yml`, so a failed or

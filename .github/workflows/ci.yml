@@ -28,12 +28,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Which parts a pull request changes. A pull request that changes only the console skips the Rust
+  # jobs, and one that changes no file of the console skips the console checks. The Rust jobs still
+  # run for a change under console/i18n/, because a Rust test reads its locale files. The console
+  # checks still run for a change of mise.toml or mise.lock, which pick its Node and pnpm. A change
+  # of this file runs every job. A push and a run by hand run every job too.
+  changes:
+    name: changed parts
+    runs-on: ubuntu-24.04
+    outputs:
+      rust: ${{ steps.parts.outputs.rust }}
+      console: ${{ steps.parts.outputs.console }}
+    steps:
+      # The merge commit of a pull request, and its first parent, the tip of the base branch. Their
+      # diff is what the pull request changes.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Read the changed files
+        id: parts
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "console=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/files"
+          rust=false
+          console=false
+          while IFS= read -r file; do
+            case "$file" in
+              .github/workflows/ci.yml) rust=true; console=true ;;
+              console/i18n/*) rust=true; console=true ;;
+              console/*) console=true ;;
+              mise.toml | mise.lock) rust=true; console=true ;;
+              *) rust=true ;;
+            esac
+          done < "$RUNNER_TEMP/files"
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "console=$console" >> "$GITHUB_OUTPUT"
+          echo "changed: $(wc -l < "$RUNNER_TEMP/files") files, rust=$rust, console=$console"
+
   check:
     name: test, clippy, fmt
     # Ubuntu 24.04 by name, not ubuntu-latest: Ubuntu 26.04 and later ship the
     # uutils coreutils, and the release scripts that the tests run read the
     # output of GNU sha256sum and GNU stat. Every job of the workflows names
     # its image the same way.
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     env:
       # A warning that only shows up on a developer's machine is a warning
@@ -163,6 +211,8 @@ jobs:
   # one before it failed, so one failure hides no other.
   console:
     name: console checks
+    needs: changes
+    if: needs.changes.outputs.console == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -503,6 +553,8 @@ jobs:
   # commit that changed nothing. Move the pin of cargo-deny in a commit of its own.
   advisories:
     name: advisories
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -665,21 +717,40 @@ jobs:
   # waits for. It needs every other job, and names each in ALWAYS or in PUSH_ONLY.
   ci-passed:
     name: ci passed
-    needs: [check, console, fuzz-replay, workflows, advisories, image-source]
+    needs: [changes, check, console, fuzz-replay, workflows, advisories, image-source]
     if: always()
     runs-on: ubuntu-24.04
     steps:
       - name: Every job passed
         env:
           EVENT: ${{ github.event_name }}
-          ALWAYS: ${{ needs.check.result }} ${{ needs.console.result }} ${{ needs.workflows.result }} ${{ needs.advisories.result }}
+          ALWAYS: ${{ needs.changes.result }} ${{ needs.workflows.result }}
+          RUST: ${{ needs.check.result }} ${{ needs.advisories.result }}
+          CONSOLE: ${{ needs.console.result }}
           PUSH_ONLY: ${{ needs.fuzz-replay.result }} ${{ needs.image-source.result }}
+          RUST_CHANGED: ${{ needs.changes.outputs.rust }}
+          CONSOLE_CHANGED: ${{ needs.changes.outputs.console }}
         run: |
           echo "every event: $ALWAYS"
+          echo "rust ($RUST_CHANGED): $RUST"
+          echo "console ($CONSOLE_CHANGED): $CONSOLE"
           echo "push and by hand: $PUSH_ONLY"
           for result in $ALWAYS; do
             [ "$result" = success ] || { echo "::error::a job ended with $result"; exit 1; }
           done
+          # A pull request that changes no file of a part skips the jobs of that part.
+          scoped() {
+            for result in $3; do
+              [ "$result" = success ] && continue
+              if [ "$EVENT" = pull_request ] && [ "$2" = false ] && [ "$result" = skipped ]; then
+                continue
+              fi
+              echo "::error::a job of the $1 part ended with $result"
+              exit 1
+            done
+          }
+          scoped rust "$RUST_CHANGED" "$RUST"
+          scoped console "$CONSOLE_CHANGED" "$CONSOLE"
           for result in $PUSH_ONLY; do
             [ "$result" = success ] && continue
             if [ "$EVENT" = pull_request ] && [ "$result" = skipped ]; then
