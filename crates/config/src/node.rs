@@ -961,137 +961,40 @@ impl Node {
         let default_self_signed = defaults.tls_self_signed();
         let (telemetry_storage, telemetry_memory_mib) = requested_place(&raw, file)?;
 
-        let name = match raw.name {
-            None => defaults.name,
-            Some(text) => Some(node_name(file, text)?),
-        };
-        let listen = match raw.listen {
-            None => defaults.listen,
-            Some(entries) => {
-                // No other list is read before it, so it meets none.
-                let listen =
-                    listen_entries(file, "listen", &entries, DEVELOPMENT_PORT, &[], "UDP")?;
-                check::not_empty(
-                    file,
-                    "listen",
-                    &listen,
-                    "A server that listens nowhere answers nobody. Remove the \
-                     setting to use the default, or name an address",
-                )?;
-                listen
-            }
-        };
+        let name = held::name(raw.name, file, &defaults)?;
+        let listen = held::listen(raw.listen, file, &defaults)?;
         // The address of each entry of a DNS list, which the checks of a collision compare. A
         // device does not make another socket of one address and port.
         let listen_at = addresses(&listen);
 
-        let tls_listen = match raw.tls_listen {
-            None => defaults.tls_listen,
-            Some(entries) => tls_addresses(file, &entries, &listen_at)?,
-        };
+        let tls_listen = held::tls_listen(raw.tls_listen, file, &defaults, &listen_at)?;
         let tls_at = addresses(&tls_listen);
-        // One TCP port serves one protocol, so each list is checked against the lists read
-        // before it, and the refusal names the one it collides with.
-        let https_listen = match raw.https_listen {
-            None => defaults.https_listen,
-            Some(entries) => listen_entries(
-                file,
-                "https_listen",
-                &entries,
-                HTTPS_PORT,
-                &[("listen", &listen_at), ("tls_listen", &tls_at)],
-                "TCP",
-            )?,
-        };
+        let https_listen =
+            held::https_listen(raw.https_listen, file, &defaults, &listen_at, &tls_at)?;
         let https_at = addresses(&https_listen);
-        let http_listen = match raw.http_listen {
-            None => defaults.http_listen,
-            Some(entries) => listen_entries(
-                file,
-                "http_listen",
-                &entries,
-                HTTP_PORT,
-                &[
-                    ("listen", &listen_at),
-                    ("tls_listen", &tls_at),
-                    ("https_listen", &https_at),
-                ],
-                "TCP",
-            )?,
-        };
+        let http_listen = held::http_listen(
+            raw.http_listen,
+            file,
+            &defaults,
+            &listen_at,
+            &tls_at,
+            &https_at,
+        )?;
         let http_at = addresses(&http_listen);
-        // The two doors of the API are TCP, and one port serves one of them. So a door meets every
-        // TCP list of DNS, and the other door.
-        let console_listen = match raw.console_listen {
-            None => defaults.console_listen,
-            Some(entries) => listener_addresses(
-                file,
-                "console_listen",
-                &entries,
-                CONSOLE_PORT,
-                &[
-                    ("listen", &listen_at),
-                    ("tls_listen", &tls_at),
-                    ("https_listen", &https_at),
-                    ("http_listen", &http_at),
-                ],
-                "TCP",
-            )?,
+        let tcp = held::Tcp {
+            listen: &listen_at,
+            tls: &tls_at,
+            https: &https_at,
+            http: &http_at,
         };
-        let api_listen = match raw.api_listen {
-            None => defaults.api_listen,
-            Some(raw::AddressList(entries)) => listener_addresses(
-                file,
-                "api_listen",
-                &entries,
-                API_PORT,
-                &[
-                    ("listen", &listen_at),
-                    ("tls_listen", &tls_at),
-                    ("https_listen", &https_at),
-                    ("http_listen", &http_at),
-                    ("console_listen", &console_listen),
-                ],
-                "TCP",
-            )?,
-        };
-        let api_trust = match raw.api_trust {
-            None => defaults.api_trust,
-            Some(entries) => trusted_proxies(file, &entries, held)?,
-        };
-        let api_client_header = match raw.api_client_header {
-            None => defaults.api_client_header,
-            Some(name) => header_name(file, "api_client_header", name)?,
-        };
-        // One UDP port serves one protocol as well. `listen` holds UDP on every entry, and the two
-        // QUIC lists hold UDP alone, so they meet `listen` and each other, never `tls_listen`.
-        let quic_listen = match raw.quic_listen {
-            None => defaults.quic_listen,
-            Some(entries) => {
-                let quic = listen_entries(
-                    file,
-                    "quic_listen",
-                    &entries,
-                    QUIC_PORT,
-                    &[("listen", &listen_at)],
-                    "UDP",
-                )?;
-                not_on_plain_port(file, "quic_listen", &quic, "DNS over QUIC", QUIC_PORT)?;
-                quic
-            }
-        };
+        let console_listen = held::console_listen(raw.console_listen, file, &defaults, &tcp)?;
+        let api_listen = held::api_listen(raw.api_listen, file, &defaults, &tcp, &console_listen)?;
+        let api_trust = held::api_trust(raw.api_trust, file, &defaults, held)?;
+        let api_client_header = held::api_client_header(raw.api_client_header, file, &defaults)?;
+        let quic_listen = held::quic_listen(raw.quic_listen, file, &defaults, &listen_at)?;
         let quic_at = addresses(&quic_listen);
-        let http3_listen = match raw.http3_listen {
-            None => defaults.http3_listen,
-            Some(entries) => listen_entries(
-                file,
-                "http3_listen",
-                &entries,
-                HTTP3_PORT,
-                &[("listen", &listen_at), ("quic_listen", &quic_at)],
-                "UDP",
-            )?,
-        };
+        let http3_listen =
+            held::http3_listen(raw.http3_listen, file, &defaults, &listen_at, &quic_at)?;
         let http3_at = addresses(&http3_listen);
         // A door of the console keeps its UDP port for HTTP/3, whatever `console_http3` says.
         // `listen` meets the doors over TCP above, and here again for an
@@ -1105,131 +1008,36 @@ impl Node {
                 ("http3_listen", &http3_at),
             ],
         )?;
-        let quic_idle_timeout_seconds = match raw.quic_idle_timeout_seconds {
-            None => defaults.quic_idle_timeout_seconds,
-            Some(seconds) => check::in_range(
-                file,
-                "quic_idle_timeout_seconds",
-                seconds,
-                Self::QUIC_IDLE_SECONDS,
-                " seconds",
-            )?,
-        };
-        let quic_max_streams = match raw.quic_max_streams {
-            None => defaults.quic_max_streams,
-            Some(streams) => {
-                check::in_range(file, "quic_max_streams", streams, Self::QUIC_STREAMS, "")?
-            }
-        };
-        let quic_backlog = match raw.quic_backlog {
-            None => defaults.quic_backlog,
-            Some(backlog) => {
-                check::in_range(file, "quic_backlog", backlog, Self::QUIC_BACKLOG, "")?
-            }
-        };
-        let wait = |setting: &str, value: Option<u32>, default: u32, range| match value {
-            None => Ok(default),
-            Some(seconds) => check::in_range(file, setting, seconds, range, " seconds"),
-        };
-        let tcp_idle_timeout_seconds = wait(
-            "tcp_idle_timeout_seconds",
-            raw.tcp_idle_timeout_seconds,
-            defaults.tcp_idle_timeout_seconds,
-            Self::TCP_IDLE_SECONDS,
-        )?;
-        let tcp_read_timeout_seconds = wait(
-            "tcp_read_timeout_seconds",
-            raw.tcp_read_timeout_seconds,
-            defaults.tcp_read_timeout_seconds,
-            Self::TCP_STEP_SECONDS,
-        )?;
-        let tcp_write_timeout_seconds = wait(
-            "tcp_write_timeout_seconds",
-            raw.tcp_write_timeout_seconds,
-            defaults.tcp_write_timeout_seconds,
-            Self::TCP_STEP_SECONDS,
-        )?;
-        let tcp_backlog = match raw.tcp_backlog {
-            None => defaults.tcp_backlog,
-            Some(backlog) => check::in_range(file, "tcp_backlog", backlog, Self::TCP_BACKLOG, "")?,
-        };
-        let buffer = |setting: &str, value: Option<u32>| {
-            value
-                .map(|kib| check::in_range(file, setting, kib, Self::UDP_BUFFER_KIB, " KiB"))
-                .transpose()
-        };
-        let udp_receive_buffer_kib = buffer("udp_receive_buffer_kib", raw.udp_receive_buffer_kib)?;
-        let udp_send_buffer_kib = buffer("udp_send_buffer_kib", raw.udp_send_buffer_kib)?;
-        let tls_server_name = match raw.tls_server_name {
-            None => defaults.tls_server_name,
-            Some(text) => Some(server_name(file, &text)?),
-        };
-        let http_path = match raw.http_path {
-            None => defaults.http_path,
-            Some(path) => url_path(file, path)?,
-        };
-        let http_trust = match raw.http_trust {
-            None => defaults.http_trust,
-            Some(entries) => http_proxies(file, &entries, held)?,
-        };
-        let http_client_header = match raw.http_client_header {
-            None => defaults.http_client_header,
-            Some(name) => header_name(file, "http_client_header", name)?,
-        };
+        let quic_idle_timeout_seconds =
+            held::quic_idle_timeout_seconds(raw.quic_idle_timeout_seconds, file, &defaults)?;
+        let quic_max_streams = held::quic_max_streams(raw.quic_max_streams, file, &defaults)?;
+        let quic_backlog = held::quic_backlog(raw.quic_backlog, file, &defaults)?;
+        let tcp_idle_timeout_seconds =
+            held::tcp_idle_timeout_seconds(raw.tcp_idle_timeout_seconds, file, &defaults)?;
+        let tcp_read_timeout_seconds =
+            held::tcp_read_timeout_seconds(raw.tcp_read_timeout_seconds, file, &defaults)?;
+        let tcp_write_timeout_seconds =
+            held::tcp_write_timeout_seconds(raw.tcp_write_timeout_seconds, file, &defaults)?;
+        let tcp_backlog = held::tcp_backlog(raw.tcp_backlog, file, &defaults)?;
+        let udp_receive_buffer_kib =
+            held::udp_buffer_kib("udp_receive_buffer_kib", raw.udp_receive_buffer_kib, file)?;
+        let udp_send_buffer_kib =
+            held::udp_buffer_kib("udp_send_buffer_kib", raw.udp_send_buffer_kib, file)?;
+        let tls_server_name = held::tls_server_name(raw.tls_server_name, file, &defaults)?;
+        let http_path = held::http_path(raw.http_path, file, &defaults)?;
+        let http_trust = held::http_trust(raw.http_trust, file, &defaults, held)?;
+        let http_client_header = held::http_client_header(raw.http_client_header, file, &defaults)?;
         let http_help_page = raw.http_help_page.unwrap_or(defaults.http_help_page);
         let pem_named = raw.tls_certificate_file.is_some() || raw.tls_private_key_file.is_some();
-        // The setting of each refusal of a certificate that the server makes is tls_self_signed,
-        // so the console puts the words under that input. Before the checks of
-        // the PEM pair, so one PEM file alone beside it reads as two sources.
-        let tls_self_signed = raw.tls_self_signed.unwrap_or(default_self_signed);
-        if tls_self_signed && pem_named {
-            return Err(self_signed_beside(
-                file,
-                "tls_certificate_file or tls_private_key_file names a PEM file",
-            ));
-        }
-        if tls_self_signed && raw.tls_pkcs12_file.is_some() {
-            return Err(self_signed_beside(
-                file,
-                "tls_pkcs12_file names a PKCS #12 file",
-            ));
-        }
-        let tls_pkcs12_file = match raw.tls_pkcs12_file {
-            None => None,
-            Some(_) if pem_named => {
-                return Err(ConfigError::invalid(
-                    file,
-                    "tls_pkcs12_file",
-                    "names a PKCS #12 file, and tls_certificate_file or tls_private_key_file \
-                     names a PEM file. One certificate serves every name, so name the PEM files \
-                     or tls_pkcs12_file, not both",
-                ));
-            }
-            Some(path) => Some(absolute_path(file, "tls_pkcs12_file", &path)?),
-        };
-        let tls_files = match (raw.tls_certificate_file, raw.tls_private_key_file) {
-            (None, None) => None,
-            (Some(certificate), Some(private_key)) => Some(TlsFiles {
-                certificate: absolute_path(file, "tls_certificate_file", &certificate)?,
-                private_key: absolute_path(file, "tls_private_key_file", &private_key)?,
-            }),
-            (Some(_), None) => {
-                return Err(ConfigError::invalid(
-                    file,
-                    "tls_private_key_file",
-                    "is missing, and tls_certificate_file names a certificate. A certificate \
-                     serves only with its key, so name both or neither",
-                ));
-            }
-            (None, Some(_)) => {
-                return Err(ConfigError::invalid(
-                    file,
-                    "tls_certificate_file",
-                    "is missing, and tls_private_key_file names a key. A key serves only with \
-                     its certificate, so name both or neither",
-                ));
-            }
-        };
+        let tls_self_signed = held::tls_self_signed(
+            raw.tls_self_signed,
+            file,
+            default_self_signed,
+            pem_named,
+            raw.tls_pkcs12_file.is_some(),
+        )?;
+        let tls_pkcs12_file = held::tls_pkcs12_file(raw.tls_pkcs12_file, file, pem_named)?;
+        let tls_files = held::tls_files(raw.tls_certificate_file, raw.tls_private_key_file, file)?;
         let acme_settings = crate::certificate::settings(
             file,
             crate::certificate::RawAcme {
@@ -1251,23 +1059,17 @@ impl Node {
                 ("api_listen", &api_listen),
             ],
         )?;
-        if tls_self_signed && !acme_settings.names.is_empty() {
-            return Err(self_signed_beside(
-                file,
-                "acme_names names a certificate to order",
-            ));
-        }
-        // The setting of the refusal is tls_pkcs12_file, as beside a PEM file, so the console puts
-        // the words under that input.
-        if tls_pkcs12_file.is_some() && !acme_settings.names.is_empty() {
-            return Err(ConfigError::invalid(
-                file,
-                "tls_pkcs12_file",
-                "names a PKCS #12 file, and acme_names names a certificate to order. One \
-                 certificate serves every name, so name tls_pkcs12_file or acme_names, not both",
-            ));
-        }
-        let acme = crate::certificate::active(
+        held::self_signed_beside_acme(file, tls_self_signed, &acme_settings)?;
+        held::pkcs12_beside_acme(file, tls_pkcs12_file.as_ref(), &acme_settings)?;
+        let reach = held::Reach {
+            tls: &tls_listen,
+            https: &https_listen,
+            quic: &quic_listen,
+            http3: &http3_listen,
+            console: &console_listen,
+            api: &api_listen,
+        };
+        let acme = held::acme(
             file,
             &acme_settings,
             match (&tls_files, &tls_pkcs12_file) {
@@ -1275,20 +1077,7 @@ impl Node {
                 (None, Some(_)) => Some("tls_pkcs12_file"),
                 (None, None) => None,
             },
-            &crate::certificate::Listeners {
-                tls_over_tcp: !tls_listen.is_empty() || !https_listen.is_empty(),
-                any_tls: !tls_listen.is_empty()
-                    || !https_listen.is_empty()
-                    || !quic_listen.is_empty()
-                    || !http3_listen.is_empty()
-                    || !console_listen.is_empty()
-                    || !api_listen.is_empty(),
-                door_on_443: console_listen
-                    .iter()
-                    .chain(&api_listen)
-                    .copied()
-                    .find(|door| door.port() == HTTPS_PORT),
-            },
+            &reach,
         )?;
         let certificate = crate::certificate::OwnedSource::of(
             file,
@@ -1297,164 +1086,40 @@ impl Node {
             acme,
             tls_self_signed,
         )?;
-        let certified = certificate.is_some();
-        for (setting, addresses, protocol) in [
-            ("tls_listen", &tls_at, "DNS over TLS"),
-            ("https_listen", &https_at, "DNS over HTTPS"),
-            ("quic_listen", &quic_at, "DNS over QUIC"),
-            ("http3_listen", &http3_at, "DNS over HTTP/3"),
-            ("console_listen", &console_listen, "the console"),
-            (
-                "api_listen",
-                &api_listen,
-                "the management API on the network",
-            ),
-        ] {
-            if !addresses.is_empty() && !certified {
-                return Err(ConfigError::invalid(
-                    file,
-                    setting,
-                    format!(
-                        "names an address, and {protocol} needs a certificate. Name \
-                         tls_certificate_file and tls_private_key_file, tls_pkcs12_file, \
-                         acme_names, or tls_self_signed = true"
-                    ),
-                ));
-            }
-        }
-
-        // A host name with no encrypted listener names nothing a client can reach, so the entry
-        // would do nothing. The doors of the console and of the API count, because the name is the
-        // name of the certificate that the server makes for those doors. Discovery reads the four
-        // DNS lists alone, so a node with only those doors advertises nothing.
-        if tls_server_name.is_some()
-            && tls_listen.is_empty()
-            && https_listen.is_empty()
-            && quic_listen.is_empty()
-            && http3_listen.is_empty()
-            && console_listen.is_empty()
-            && api_listen.is_empty()
-        {
-            return Err(ConfigError::invalid(
-                file,
-                "tls_server_name",
-                "names a host, and this node has no encrypted listener for a client to reach by \
-                 it. Add an address to tls_listen, https_listen, quic_listen, http3_listen, \
-                 console_listen or api_listen, or delete the entry",
-            ));
-        }
-
-        // An empty list is a decision and a missing line is not, the same rule the two
-        // endpoints below follow. `allow_recursion = []` resolves for nobody, which is a server
-        // an operator still uses for its own zones.
-        let recursion = match raw.allow_recursion {
-            None => defaults.recursion,
-            Some(entries) => recursion_list(file, "allow_recursion", &entries)?,
-        };
-        let encrypted_recursion = match raw.encrypted_allow_recursion {
-            None => defaults.encrypted_recursion,
-            Some(entries) => recursion_list(file, "encrypted_allow_recursion", &entries)?,
-        };
-        let rate_bypass = match raw.rate_bypass {
-            None => defaults.rate_bypass,
-            Some(entries) => client_ranges(file, "rate_bypass", &entries)?,
-        };
-        let ecs_trust = match raw.ecs_trust {
-            None => defaults.ecs_trust,
-            Some(entries) => client_ranges(file, "ecs_trust", &entries)?,
-        };
-        let proxy_protocol_from = match raw.proxy_protocol_from {
-            None => defaults.proxy_protocol_from,
-            Some(entries) => proxy_sources(file, &entries, held)?,
-        };
-
-        // An empty string turns the endpoint off. That is a value rather than a
-        // missing setting: leaving the line out means "the default", and writing
-        // an empty string means "I decided: none".
-        let metrics_listen = match raw.metrics_listen.as_deref() {
-            None => defaults.metrics_listen,
-            Some("") => None,
-            Some(text) => {
-                let address = check::address(file, "metrics_listen", text, METRICS_PORT)?;
-                check::not_port_zero(file, "metrics_listen", address)?;
-                Some(address)
-            }
-        };
-
-        // Metrics and DNS on one address is two servers wanting one socket. It
-        // fails at startup, and whichever loses the race is the one blamed.
-        if let Some(metrics) = metrics_listen
-            && listen_at
-                .iter()
-                .chain(&tls_at)
-                .chain(&https_at)
-                .chain(&http_at)
-                .any(|dns| overlaps(*dns, metrics))
-        {
-            return Err(ConfigError::invalid(
-                file,
-                "metrics_listen",
-                format!("{metrics} is also a DNS listener, and one address serves one of them"),
-            ));
-        }
-
-        // The metrics endpoint is TCP too, and it can be a wildcard, which holds the port on every
-        // address.
-        if let Some(metrics) = metrics_listen
-            && let Some((setting, door)) = [
-                ("console_listen", &console_listen),
-                ("api_listen", &api_listen),
-            ]
-            .into_iter()
-            .find_map(|(setting, doors)| {
-                doors
-                    .iter()
-                    .find(|door| overlaps(**door, metrics))
-                    .map(|door| (setting, *door))
-            })
-        {
-            return Err(ConfigError::invalid(
-                file,
-                "metrics_listen",
-                format!(
-                    "{metrics} is also in {setting} as {door}, and one address serves one of them"
+        held::certificate_for_listeners(
+            file,
+            certificate.is_some(),
+            [
+                ("tls_listen", &tls_at, "DNS over TLS"),
+                ("https_listen", &https_at, "DNS over HTTPS"),
+                ("quic_listen", &quic_at, "DNS over QUIC"),
+                ("http3_listen", &http3_at, "DNS over HTTP/3"),
+                ("console_listen", &console_listen, "the console"),
+                (
+                    "api_listen",
+                    &api_listen,
+                    "the management API on the network",
                 ),
-            ));
-        }
+            ],
+        )?;
+        held::tls_server_name_is_reachable(file, tls_server_name.as_ref(), &reach)?;
 
-        // The HTTP-01 listener is TCP too, and one port serves one of them. The doors meet it in
-        // the check of `acme_http_listen`.
-        if let Some(endpoint) = metrics_listen
-            && let Some(taken) = acme_settings
-                .http_listen
-                .iter()
-                .find(|http| overlaps(**http, endpoint))
-        {
-            return Err(ConfigError::invalid(
-                file,
-                "metrics_listen",
-                format!(
-                    "{endpoint} is also in acme_http_listen as {taken}, and one address serves one of them"
-                ),
-            ));
-        }
+        let recursion = held::allow_recursion(raw.allow_recursion, file, &defaults)?;
+        let encrypted_recursion =
+            held::encrypted_allow_recursion(raw.encrypted_allow_recursion, file, &defaults)?;
+        let rate_bypass = held::rate_bypass(raw.rate_bypass, file, &defaults)?;
+        let ecs_trust = held::ecs_trust(raw.ecs_trust, file, &defaults)?;
+        let proxy_protocol_from =
+            held::proxy_protocol_from(raw.proxy_protocol_from, file, &defaults, held)?;
 
-        let udp_workers = match raw.udp_workers {
-            None => defaults.udp_workers,
-            Some(n) => {
-                let n = check::in_range(file, "udp_workers", n, Self::WORKERS, "")?;
-                NonZeroUsize::new(n as usize).map_or(Workers::PerCore, Workers::Fixed)
-            }
-        };
+        let metrics_listen = held::metrics_listen(raw.metrics_listen.as_deref(), file, &defaults)?;
+        held::metrics_not_a_dns_listener(file, metrics_listen, &tcp)?;
+        held::metrics_not_a_door(file, metrics_listen, &console_listen, &api_listen)?;
+        held::metrics_not_the_challenge_listener(file, metrics_listen, &acme_settings)?;
 
-        let exclude_ports = match raw.exclude_ports {
-            None => Vec::new(),
-            Some(entries) => excluded_ports(file, &entries)?,
-        };
-        let outbound_addresses = match raw.outbound_addresses {
-            None => defaults.outbound_addresses,
-            Some(entries) => source_addresses(file, &entries)?,
-        };
+        let udp_workers = held::udp_workers(raw.udp_workers, file, &defaults)?;
+        let exclude_ports = held::exclude_ports(raw.exclude_ports, file)?;
+        let outbound_addresses = held::outbound_addresses(raw.outbound_addresses, file, &defaults)?;
         let routes = proxy::routes(
             file,
             proxy::Written {
@@ -1464,69 +1129,17 @@ impl Node {
                 user: raw.outbound_proxy_user,
             },
         )?;
-        let cache_snapshot_minutes = match raw.cache_snapshot_minutes {
-            None => defaults.cache_snapshot_minutes,
-            Some(minutes) => check::in_range(
-                file,
-                "cache_snapshot_minutes",
-                minutes,
-                Self::SNAPSHOT_MINUTES,
-                " minutes",
-            )?,
-        };
-
-        let clock_grace_names = match raw.clock_grace_names {
-            None => defaults.clock_grace_names,
-            Some(entries) => grace_names(file, &entries)?,
-        };
-        let clock_grace_minutes = match raw.clock_grace_minutes {
-            None => defaults.clock_grace_minutes,
-            Some(minutes) => check::in_range(
-                file,
-                "clock_grace_minutes",
-                minutes,
-                Self::GRACE_MINUTES,
-                " minutes",
-            )?,
-        };
-        let clock_synchronized_file = match raw.clock_synchronized_file {
-            None => defaults.clock_synchronized_file,
-            Some(text) => witness_file(file, &text)?,
-        };
-        let log_level = match raw.log_level.as_deref() {
-            None => defaults.log_level,
-            Some(word) => crate::LogLevel::from_word(word).ok_or_else(|| {
-                ConfigError::invalid(
-                    file,
-                    "log_level",
-                    format!(
-                        "{word:?} is not a level. Write \"error\", \"warn\", \"info\", \"debug\" or \"trace\". \
-                         A level for each part of the server is a value of TADORU_LOG alone"
-                    ),
-                )
-            })?,
-        };
-        let log_format = match raw.log_format.as_deref() {
-            None => defaults.log_format,
-            Some(word) => crate::LogFormat::from_word(word).ok_or_else(|| {
-                ConfigError::invalid(
-                    file,
-                    "log_format",
-                    format!("{word:?} is not a format. Write \"text\" or \"json\""),
-                )
-            })?,
-        };
-
-        let log_file_days = match raw.log_file_days {
-            None => defaults.log_file_days,
-            Some(days) => {
-                check::in_range(file, "log_file_days", days, Self::LOG_FILE_DAYS, " days")?
-            }
-        };
-        let log_file_mib = match raw.log_file_mib {
-            None => defaults.log_file_mib,
-            Some(mib) => check::in_range(file, "log_file_mib", mib, Self::LOG_FILE_MIB, " MiB")?,
-        };
+        let cache_snapshot_minutes =
+            held::cache_snapshot_minutes(raw.cache_snapshot_minutes, file, &defaults)?;
+        let clock_grace_names = held::clock_grace_names(raw.clock_grace_names, file, &defaults)?;
+        let clock_grace_minutes =
+            held::clock_grace_minutes(raw.clock_grace_minutes, file, &defaults)?;
+        let clock_synchronized_file =
+            held::clock_synchronized_file(raw.clock_synchronized_file, file, &defaults)?;
+        let log_level = held::log_level(raw.log_level.as_deref(), file, &defaults)?;
+        let log_format = held::log_format(raw.log_format.as_deref(), file, &defaults)?;
+        let log_file_days = held::log_file_days(raw.log_file_days, file, &defaults)?;
+        let log_file_mib = held::log_file_mib(raw.log_file_mib, file, &defaults)?;
 
         Ok(Self {
             name,
@@ -2825,6 +2438,8 @@ mod telemetry_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod door_port_tests;
+
+mod held;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
