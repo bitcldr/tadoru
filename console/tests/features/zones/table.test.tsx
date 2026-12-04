@@ -82,3 +82,49 @@ test("an open menu of a row stays open when the page draws the table again", asy
   await user.click(screen.getByRole("menuitem", { name: "Remove zone" }))
   assert.deepEqual(removed, ["second home"])
 })
+
+// The classes of the cell that holds `text` in the row of `zone`.
+function cellClasses(zone: string, text: string): string[] {
+  const name = screen.getByText(zone)
+  const row = name.closest("tr")
+  assert.ok(row)
+  const cell = within(row)
+    .getAllByRole("cell")
+    .find((each) => each.textContent === text)
+  assert.ok(cell, `no cell "${text}" in the row of ${zone}`)
+  return [...cell.classList]
+}
+
+test("on a phone, the name and the menu share the first line, and the state takes a line of its own", () => {
+  const rows: ZoneListRow[] = [
+    {
+      id: "printers",
+      name: "catalog.printers-and-cameras.office.example",
+      kind: word("zones.kindWord.catalog"),
+      state: { word: word("zones.stateWord.catalog"), color: null },
+      records: 42,
+      serial: 2026112001,
+      reason: null,
+      forgottenFreeze: null,
+      rawKind: "catalog",
+      rawState: "static",
+    },
+  ]
+  render(<ZoneTable rows={rows} role={ADMIN} onRemove={() => undefined} />)
+  const zone = "catalog.printers-and-cameras.office.example"
+  const menu = screen.getByRole("button", { name: `More actions for ${zone}` }).closest("td")
+  assert.ok(menu)
+  const menuClasses = [...menu.classList]
+  // A cell of 1 px on a phone pushes its button past the right edge of the row.
+  assert.equal(menuClasses.includes("w-px"), false, "the menu cell is 1 px wide on a phone")
+  assert.equal(menuClasses.includes("md:w-px"), true)
+  assert.equal(menuClasses.includes("max-md:order-1"), true)
+  assert.equal(cellClasses(zone, zone).includes("max-md:order-1"), true)
+  // A long state on the first line squeezes the name to a few characters, so it takes the
+  // whole second line, and wraps there if it is longer than the row.
+  const state = cellClasses(zone, "Built from its members")
+  assert.equal(state.includes("max-md:order-1"), false, "the state shares the line of the name")
+  assert.equal(state.includes("max-md:basis-full"), true)
+  assert.equal(state.includes("whitespace-nowrap"), false, "the state cannot wrap on a phone")
+  assert.equal(state.includes("md:whitespace-nowrap"), true)
+})

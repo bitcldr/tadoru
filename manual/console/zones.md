@@ -55,8 +55,9 @@ A zone that is frozen for more than 24 hours shows one more line under its row: 
 freeze refuses every update of the zone." The page counts the 24 hours at the time of the read. So
 the line shows after the page reads the list. Thaw the zone, or it keeps refusing changes.
 
-On a phone, each row has two lines. The first line gives the name and the state. The second line
-gives the kind, the records and the serial, each with its label.
+On a phone, the first line of each row gives the name and the menu of the row. The second line
+gives the state. The lines after it give the kind, the records and the serial, each with its
+label. These values wrap where the row is narrow.
 
 ## When the list does not load
 

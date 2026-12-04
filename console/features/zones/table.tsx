@@ -14,16 +14,18 @@ import { rowMenu, type ZoneListRow, zoneHref } from "@/features/zones/view"
 type ColumnId = "name" | "kind" | "state" | "records" | "serial" | "actions"
 
 // The class of the header and of the cells of each column. On a phone, the
-// header goes and each row stacks in two lines: the name and the state, then
-// the kind, the records and the serial. An empty element after the state
-// (the "after" of the row) breaks the line.
+// header goes and each row stacks: the first line holds the name and the menu,
+// the second the state, and the lines after it the kind, the records and the
+// serial, which wrap where the row is narrow. The state fills its line and
+// wraps there, so a long state never squeezes the name, and the menu cell
+// takes the width of its button, so the menu stays inside the row.
 const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
   name: { head: "", cell: "font-mono break-all max-md:order-1 max-md:min-w-0 max-md:flex-1" },
   kind: { head: "", cell: "whitespace-nowrap max-md:order-3" },
-  state: { head: "", cell: "whitespace-nowrap max-md:order-1" },
+  state: { head: "", cell: "max-md:order-2 max-md:basis-full md:whitespace-nowrap" },
   records: { head: "text-right", cell: "text-right font-mono whitespace-nowrap tabular-nums max-md:order-4" },
   serial: { head: "text-right", cell: "text-right font-mono whitespace-nowrap tabular-nums max-md:order-5" },
-  actions: { head: "w-px", cell: "w-px text-right whitespace-nowrap max-md:order-1" },
+  actions: { head: "w-px", cell: "text-right whitespace-nowrap max-md:order-1 md:w-px" },
 }
 
 const features = tableFeatures({})
@@ -137,7 +139,7 @@ export function ZoneTable({
         label={t("zones.title")}
         phone="stack"
         columns={COLUMN_CLASS}
-        rowClass="max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-0.5 max-md:after:order-2 max-md:after:h-0 max-md:after:basis-full"
+        rowClass="max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-0.5"
         group={(row) => {
           const zone = row.original
           return {
