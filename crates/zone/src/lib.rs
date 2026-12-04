@@ -47,6 +47,7 @@ mod footprint;
 pub mod journal;
 mod learned_stub;
 mod master;
+mod member;
 mod notes;
 mod notify;
 mod policy;
@@ -90,6 +91,7 @@ pub use learned_stub::{
 #[cfg(fuzzing)]
 pub use master::crlf_escapes_for_fuzzing;
 pub use master::{Files, Line, LineError, Problem, made_by_a_signer, read_line, read_owner};
+pub use member::Member;
 pub use notes::{Expiry, Notes, RecordComment};
 pub use notify::NotifyTargets;
 pub use policy::{Aging, AgingNow, NamePattern, Transport, UpdatePolicy, UpdateRule, UpdateTypes};
@@ -1482,6 +1484,9 @@ pub struct Overrides {
     query_from: Option<Vec<dns_proto::IpNet>>,
     transfer: Option<TransferRules>,
     notify: Option<NotifyTargets>,
+    member: Option<Member>,
+    /// Whether `query_from` is the default of a catalog zone, which its `zone.toml` does not write.
+    query_from_default: bool,
 }
 
 impl Overrides {
@@ -1499,6 +1504,8 @@ impl Overrides {
             query_from,
             transfer: None,
             notify: None,
+            member: None,
+            query_from_default: false,
         }
     }
 

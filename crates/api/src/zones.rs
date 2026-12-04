@@ -142,11 +142,41 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub journal: Option<bool>,
-    /// The members of a catalog zone, as its build lists them, each with its label and its salt.
-    /// Present for a catalog zone on `GET /api/zones/{id}` alone.
+    /// On a catalog zone, the object with its members, as its build lists them, each with its
+    /// label and its salt. On a primary zone that names a catalog zone, the id of that catalog
+    /// zone, the `catalog` of its `zone.toml`. Present on `GET /api/zones/{id}` alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
-    pub catalog: Option<crate::zone_catalog::CatalogRow>,
+    pub catalog: Option<crate::zone_catalog::CatalogField>,
+    /// The id of the catalog zone of this server that lists the zone, the `catalog` of its
+    /// `zone.toml`. Absent for a zone that names none. The catalog zone can be off or stopped, and
+    /// it still lists the zone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub member_of: Option<String>,
+    /// The `catalog_groups` that the `zone.toml` of a primary zone writes, which can be an empty
+    /// list. Absent where it writes none. Present on `GET /api/zones/{id}` alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub catalog_groups: Option<Vec<String>>,
+    /// The `catalog_leaving` that the `zone.toml` of a primary zone writes: the id of the catalog
+    /// zone that the zone leaves, which lists it with a `coo`. Absent where it writes none.
+    /// Present on `GET /api/zones/{id}` alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub catalog_leaving: Option<String>,
+    /// The `catalog_epoch` that the `zone.toml` of a primary zone writes, which can be 0. Absent
+    /// where it writes none, and the label then takes the epoch 0. Present on
+    /// `GET /api/zones/{id}` alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub catalog_epoch: Option<u16>,
+    /// The `query_from` that the `zone.toml` of a primary zone or of a catalog zone writes, as
+    /// networks. Absent where it writes none, and then `[zones]` decides for a primary and
+    /// loopback alone for a catalog zone. Present on `GET /api/zones/{id}` alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub query_from: Option<Vec<String>>,
 }
 
 /// The lifetime of an NS set of a primary zone: the key of `zone.toml`, and the value that applies.
@@ -467,7 +497,7 @@ pub async fn list(
         (
             status = 200,
             body = ZoneRow,
-            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses",
+            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary or a catalog zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary or a catalog zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses",
             headers(
                 ("etag" = String, description = "The revision this answer is from, with its record, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision"),
                 ("cache-control" = String, description = "`no-store`, because the states move with no new revision"),
@@ -542,8 +572,24 @@ pub async fn one(
                 // primary below.
                 let catalog =
                     zone.filter(|zone| crate::zone_catalog::is_catalog(&view.snapshot, zone.id()));
-                row.catalog = catalog
-                    .and_then(|catalog| crate::zone_catalog::catalog_row(&view.snapshot, catalog));
+                row.catalog = match catalog {
+                    Some(catalog) => crate::zone_catalog::catalog_row(&view.snapshot, catalog)
+                        .map(crate::zone_catalog::CatalogField::Members),
+                    None => row
+                        .member_of
+                        .clone()
+                        .map(crate::zone_catalog::CatalogField::Of),
+                };
+                let member = zone.and_then(|zone| zone.overrides().member());
+                row.catalog_groups =
+                    member.and_then(|member| member.groups().map(<[String]>::to_vec));
+                row.catalog_leaving = member
+                    .and_then(zone::Member::leaving)
+                    .map(|leaving| leaving.as_str().to_owned());
+                row.catalog_epoch = member.and_then(zone::Member::epoch);
+                row.query_from = zone
+                    .and_then(|zone| zone.overrides().query_from_written())
+                    .map(|nets| nets.iter().map(ToString::to_string).collect());
                 let primary = zone.filter(|_| catalog.is_none());
                 row.ns_ttl = primary.map(|zone| NsTtlRow {
                     set: zone.overrides().ns_ttl(),
@@ -708,6 +754,11 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
         expiry: None,
         journal: None,
         catalog: None,
+        member_of: None,
+        catalog_groups: None,
+        catalog_leaving: None,
+        catalog_epoch: None,
+        query_from: None,
     }
 }
 
@@ -931,6 +982,14 @@ fn row_of(zone: &zone::Zone, catalog: bool, serving: Option<(config::ZoneState, 
         expiry: None,
         journal: None,
         catalog: None,
+        member_of: zone
+            .overrides()
+            .member()
+            .map(|member| member.catalog().as_str().to_owned()),
+        catalog_groups: None,
+        catalog_leaving: None,
+        catalog_epoch: None,
+        query_from: None,
     }
 }
 

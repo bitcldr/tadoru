@@ -1084,3 +1084,69 @@ fn a_rename_warns_while_the_server_runs_and_not_after_a_stop() {
     });
     assert!(!logged.contains("changed its name"), "{logged}");
 }
+
+/// A zone of the set carries the member keys that its file writes, each `None` where the file
+/// writes none, so a key written as its default (`catalog_epoch = 0`, `catalog_groups = []`) stays
+/// apart from a key left out. A zone of no catalog carries none, and a catalog zone with no
+/// `query_from` writes none, though it answers loopback alone.
+/// Break: `keys` that fills `groups` and `epoch` as their defaults, or `with_member` left out of
+/// `read_entry`.
+#[test]
+fn a_zone_carries_the_keys_that_its_file_writes() {
+    let mut files = vec![
+        catalog("cat", "cat.invalid", ""),
+        catalog("cat2", "cat2.invalid", "query_from = [\"192.0.2.0/24\"]\n"),
+    ];
+    files.extend(primary("plain", "plain.example", "", ""));
+    files.extend(primary("some", "some.example", "catalog = \"cat\"\n", ""));
+    files.extend(primary(
+        "zero",
+        "zero.example",
+        "catalog = \"cat\"\ncatalog_groups = []\ncatalog_epoch = 0\n",
+        "",
+    ));
+    files.extend(primary(
+        "all",
+        "all.example",
+        "catalog = \"cat\"\ncatalog_groups = [\"b\", \"a\"]\ncatalog_leaving = \"cat2\"\ncatalog_epoch = 9\n",
+        "",
+    ));
+    let zones = set(&files).unwrap();
+    let keys = |id: &str| {
+        zones
+            .iter()
+            .find(|zone| zone.id().as_str() == id)
+            .unwrap()
+            .overrides()
+            .member()
+            .cloned()
+    };
+    assert_eq!(keys("plain"), None);
+    let some = keys("some").unwrap();
+    assert_eq!(some.catalog().as_str(), "cat");
+    assert_eq!(
+        (some.groups(), some.leaving(), some.epoch()),
+        (None, None, None)
+    );
+    let zero = keys("zero").unwrap();
+    assert_eq!((zero.groups(), zero.epoch()), (Some(&[][..]), Some(0)));
+    let all = keys("all").unwrap();
+    assert_eq!(all.groups(), Some(&["b".to_owned(), "a".to_owned()][..]));
+    assert_eq!(all.leaving().map(ZoneId::as_str), Some("cat2"));
+    assert_eq!(all.epoch(), Some(9));
+    let query_from = |id: &str| {
+        zones
+            .iter()
+            .find(|zone| zone.id().as_str() == id)
+            .unwrap()
+            .overrides()
+            .query_from_written()
+            .map(<[_]>::len)
+    };
+    assert_eq!(
+        query_from("cat"),
+        None,
+        "the default of a catalog zone is not written"
+    );
+    assert_eq!(query_from("cat2"), Some(1));
+}

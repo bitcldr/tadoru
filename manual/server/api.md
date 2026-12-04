@@ -2171,7 +2171,7 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. Carries `cache-control`, `etag`. |
+| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary or a catalog zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary or a catalog zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. Carries `cache-control`, `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
@@ -5007,6 +5007,16 @@ One known list.
 | `title` | string | yes | The name of the list, as its publisher writes it. |
 | `topic` | [`CatalogTopic`](#schema-catalogtopic) | yes | What the list is for. |
 | `url` | string | yes | The address of the list, `https`. |
+
+<a id="schema-catalogfield"></a>
+
+### CatalogField
+
+The key `catalog` of the read of one zone, by the kind of the zone: an object that holds
+`members` for a catalog zone, or a string, the id of the catalog zone that lists a primary
+zone. The two have no tag, so a reader tells them by their type.
+
+No fields.
 
 <a id="schema-catalogformat"></a>
 
@@ -8513,7 +8523,10 @@ One zone of an operator, as the server runs it.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `anames` | array of [`AnameRow`](#schema-anamerow) | no | Each ANAME owner of the zone, in the canonical order of its names, with where its set stands. Present for a zone with ANAME records on `GET /api/zones/{id}` alone. |
-| `catalog` | [`CatalogRow`](#schema-catalogrow) | no | The members of a catalog zone, as its build lists them, each with its label and its salt. Present for a catalog zone on `GET /api/zones/{id}` alone. |
+| `catalog` | [`CatalogField`](#schema-catalogfield) | no | On a catalog zone, the object with its members, as its build lists them, each with its label and its salt. On a primary zone that names a catalog zone, the id of that catalog zone, the `catalog` of its `zone.toml`. Present on `GET /api/zones/{id}` alone. |
+| `catalog_epoch` | integer | no | The `catalog_epoch` that the `zone.toml` of a primary zone writes, which can be 0. Absent where it writes none, and the label then takes the epoch 0. Present on `GET /api/zones/{id}` alone. |
+| `catalog_groups` | array of string | no | The `catalog_groups` that the `zone.toml` of a primary zone writes, which can be an empty list. Absent where it writes none. Present on `GET /api/zones/{id}` alone. |
+| `catalog_leaving` | string | no | The `catalog_leaving` that the `zone.toml` of a primary zone writes: the id of the catalog zone that the zone leaves, which lists it with a `coo`. Absent where it writes none. Present on `GET /api/zones/{id}` alone. |
 | `enabled` | boolean | yes | Whether `zone.toml` turns the zone on. A zone turned off answers no name. |
 | `expiry` | [`ZoneExpiryRow`](#schema-zoneexpiryrow) | no | What blocks the removal of the records of the zone at their expiry times: the next due time, and why a group past its time is still there. Present for a primary zone with `record_expiry` on `GET /api/zones/{id}` alone. |
 | `first_serial` | integer | no | The first serial of the history of the apex in the serial witness: every serial that the apex serves lies less than 2^31 past it. From the same copy as `served_serial`, and present with it alone, so absent for a secondary zone that holds no copy yet. |
@@ -8521,8 +8534,10 @@ One zone of an operator, as the server runs it.
 | `id` | string | yes | The id of the zone, the name of its directory under `zones/`. |
 | `journal` | boolean | no | Whether the id of the zone holds a trace of a journal: a journal file, a row of the ledger, a statement of a freeze state, or history of a journal tied to it. A convert that keeps the id, or that moves another zone to it, is refused while it holds one, so a client asks for a new id first. `true` also where the look failed, did not end within 2 seconds, or found no free place, so it errs on the side of a new id. A change can land after the read, and the convert decides again. A primary that is frozen, or whose freeze state is in doubt or not read yet, takes no convert at any id, whatever this says. History of a journal that no zone is tied to counts under every id, so then every id reads `true`. Present on `GET /api/zones/{id}` alone, for a primary zone and a stub zone: the list leaves it out, because each look reads the ledger and the state root. |
 | `kind` | [`ZoneKind`](#schema-zonekind) | yes | What kind of zone it is. |
+| `member_of` | string | no | The id of the catalog zone of this server that lists the zone, the `catalog` of its `zone.toml`. Absent for a zone that names none. The catalog zone can be off or stopped, and it still lists the zone. |
 | `name` | string | yes | The apex of the zone, with its final dot. |
 | `ns_ttl` | [`NsTtlRow`](#schema-nsttlrow) | no | The lifetime of a new NS set, one that the zone does not serve, where an add names none, with the key of `zone.toml` that sets it. Present for a primary zone on `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no such key. |
+| `query_from` | array of string | no | The `query_from` that the `zone.toml` of a primary zone or of a catalog zone writes, as networks. Absent where it writes none, and then `[zones]` decides for a primary and loopback alone for a catalog zone. Present on `GET /api/zones/{id}` alone. |
 | `reason` | string | no | Why the zone is not served as usual, in plain words. Present with `serving` alone. |
 | `record_expiry` | boolean | no | Whether the records of the zone take an expiry time: `record_expiry` of its `zone.toml`, `false` where the file names none. Only such a zone reads the mark `;expires=` of its files, and in any other zone that text is a comment. Present for a primary zone on `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no such key. |
 | `records` | integer | no | How many records the zone holds: the records that it serves, or for a zone turned off the records that it serves once it is turned on. Absent for a zone stopped for its journal, because the server keeps the name of such a zone alone until a start replays it. |

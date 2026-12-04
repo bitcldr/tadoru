@@ -25,9 +25,35 @@ pub struct CatalogMember {
     groups: Vec<GroupValue>,
     leaving: Option<ZoneId>,
     epoch: Epoch,
+    /// Which of `catalog_groups` and `catalog_epoch` the file writes, so a read can tell a key
+    /// written as its default from a key left out.
+    written: Written,
+}
+
+/// Which of the two keys with a default the file writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Written {
+    groups: bool,
+    epoch: bool,
 }
 
 impl CatalogMember {
+    /// The checked keys as the zone keeps them for a read: each of `catalog_groups`,
+    /// `catalog_leaving` and `catalog_epoch` where the file writes it.
+    pub fn keys(&self) -> zone::Member {
+        zone::Member::new(
+            self.catalog.clone(),
+            self.written.groups.then(|| {
+                self.groups
+                    .iter()
+                    .map(|group| group.as_str().to_owned())
+                    .collect()
+            }),
+            self.leaving.clone(),
+            self.written.epoch.then(|| self.epoch.value()),
+        )
+    }
+
     /// The id of the catalog zone that lists the zone: `catalog`.
     pub fn catalog(&self) -> &ZoneId {
         &self.catalog
@@ -137,6 +163,10 @@ pub(super) fn member_of(
         groups,
         leaving,
         epoch,
+        written: Written {
+            groups: raw.catalog_groups.is_some(),
+            epoch: raw.catalog_epoch.is_some(),
+        },
     }))
 }
 

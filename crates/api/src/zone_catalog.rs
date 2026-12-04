@@ -21,6 +21,19 @@ pub struct CatalogRow {
     pub members: Vec<CatalogMemberRow>,
 }
 
+/// The key `catalog` of the read of one zone, by the kind of the zone: an object that holds
+/// `members` for a catalog zone, or a string, the id of the catalog zone that lists a primary
+/// zone. The two have no tag, so a reader tells them by their type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(untagged)]
+pub enum CatalogField {
+    /// On a catalog zone: each member that it lists.
+    Members(CatalogRow),
+    /// On a primary zone: the id of the catalog zone that lists it, the `catalog` of its
+    /// `zone.toml`.
+    Of(String),
+}
+
 /// One member of a catalog zone of this server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct CatalogMemberRow {
@@ -180,5 +193,7 @@ pub(crate) fn records_version(files: &str, catalog: &zone::Zone) -> String {
 
 #[cfg(test)]
 mod door_tests;
+#[cfg(test)]
+mod keys_tests;
 #[cfg(test)]
 mod tests;

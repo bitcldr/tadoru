@@ -28,7 +28,7 @@ pub(super) fn records(apex: &str) -> String {
 }
 
 /// The file `name` of the zone `id`, written new.
-fn file(id: &str, name: &str, content: &str) -> config::Payload {
+pub(super) fn file(id: &str, name: &str, content: &str) -> config::Payload {
     config::Payload::CreateFile {
         path: std::path::PathBuf::from(format!("zones/{id}/{name}")),
         content: content.into(),
@@ -36,7 +36,7 @@ fn file(id: &str, name: &str, content: &str) -> config::Payload {
 }
 
 /// A primary `id` at `apex` with the extra keys `keys` in its `zone.toml`.
-fn primary(id: &str, apex: &str, keys: &str) -> [config::Payload; 2] {
+pub(super) fn primary(id: &str, apex: &str, keys: &str) -> [config::Payload; 2] {
     [
         file(id, "zone.toml", &format!("name = \"{apex}\"\n{keys}")),
         file(id, "records.zone", &records(apex)),
@@ -44,7 +44,7 @@ fn primary(id: &str, apex: &str, keys: &str) -> [config::Payload; 2] {
 }
 
 /// Submit `files` in one revision of the filesystem.
-fn submit(manager: &config::ConfigManager, name: &str, files: Vec<config::Payload>) {
+pub(super) fn submit(manager: &config::ConfigManager, name: &str, files: Vec<config::Payload>) {
     manager
         .submit(
             config::Command {

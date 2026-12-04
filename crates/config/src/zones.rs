@@ -1181,7 +1181,7 @@ fn read_entry(
     let zone = zone
         .with_policy(policy)
         .with_enabled(checked.enabled())
-        .with_overrides(overrides);
+        .with_overrides(overrides.with_member(checked.member().map(CatalogMember::keys)));
     // The zone is served, and the operator learns what it does not do.
     for warning in zone.warnings().iter().filter(|_| logging == Logging::Warn) {
         tracing::warn!(path = %records_path.display(), "{warning}");
@@ -1492,16 +1492,21 @@ pub fn overrides_of(
         None if matches!(checked.kind(), ZoneKind::Catalog) => Some(catalog_zone::loopback()),
         None => None,
     };
+    let default_query_from = raw.query_from.is_none() && query_from.is_some();
     let notify = raw
         .notify
         .as_deref()
         .map(|entries| crate::notify::list_of(meta, "notify", entries))
         .transpose()?;
     let transfer = crate::transfer::rules_of(meta, "transfer.allow", raw.transfer.as_ref())?;
-    Ok(zone::Overrides::new(default_ttl, serial, query_from)
+    let overrides = zone::Overrides::new(default_ttl, serial, query_from)
         .with_ns_ttl(ns_ttl)
         .with_transfer(transfer)
-        .with_notify(notify))
+        .with_notify(notify);
+    Ok(match default_query_from {
+        true => overrides.with_default_query_from(),
+        false => overrides,
+    })
 }
 
 /// Check `zone.toml` on its own, and answer with what it says the zone is.
