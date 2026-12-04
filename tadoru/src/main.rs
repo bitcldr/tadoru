@@ -32,6 +32,7 @@ mod secret_tasks;
 use front::secrets;
 use tasks::snapshots;
 mod socket;
+mod state_open;
 mod telemetry_place;
 mod tlsa;
 #[cfg(test)]
@@ -428,7 +429,7 @@ thread_local! {
 /// order from the log: the recovery done, the pass over the config root done, the revision
 /// published, the moves of the serial witness run, the prunes of the start run, the updates
 /// answered, the timer of the checkpoints started.
-fn start_step(step: &'static str) {
+pub(crate) fn start_step(step: &'static str) {
     tracing::debug!(target: "tadoru::start", step, "the start reached a step");
 }
 
@@ -747,7 +748,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // anything serves.
     let mut stops = Stops::listen(logged.pipe.clone());
 
-    let _owner = claim_state(&roots)?;
+    let (_owner, mut state_opened) = (claim_state(&roots)?, state_open::opened(&roots)?);
     let opened = open_node(&roots)?;
     let mut path = build_query_path();
     let reloading = build_reload(&roots, &opened, &path, &logged.pipe, logged.log);
@@ -785,7 +786,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     if let Some(signal) = stops.pending() {
         return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
     }
-    settle_zones(&manager);
+    settle_zones(&manager, state_opened.record_times());
     if let Some(signal) = stops.pending() {
         return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
     }
@@ -1580,12 +1581,11 @@ fn replay_and_serve(
 }
 
 /// The change times of the records, and the moves of the serial witness, right after the publish.
-fn settle_zones(manager: &config::ConfigManager) {
+fn settle_zones(manager: &config::ConfigManager, times: state_open::Times) {
     start_step("published");
-    // The change times of the records: the store opens, and each point is judged against the zones
-    // that the replay published, before any writer of this process changes a zone. The adoption and
-    // the reconcile above ran before it, and the judgment covers them.
-    manager.zones().start_record_times();
+    // The times of records from the open of the state file: each point is judged against the zones
+    // that the replay published, after the adoption and the reconcile, before any writer of a zone.
+    manager.zones().start_record_times(times);
     // The moves of the serial witness, right after the publish, each under its own hold of the lock
     // of the applier: a zone whose serial must move past the serial that it served waits for it
     // stopped, and serves once its move lands. The adoption of the edits that wait came first, so a

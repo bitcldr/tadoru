@@ -21,7 +21,7 @@ fn example() -> zone::ZoneId {
 
 fn ready() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, live) = serving();
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     (dir, manager, live)
 }
 
@@ -105,7 +105,7 @@ fn a_change_of_a_setting_keeps_every_row() {
     assert_eq!(after.point.unwrap().revision, revision);
     drop(manager);
     let (manager, live, _replayed) = restarted(&dir);
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     assert_eq!(
         time_at(&manager, &live, "a"),
         Some(200),
@@ -136,7 +136,7 @@ fn a_checkpoint_keeps_every_row_across_a_restart() {
     assert_eq!(time_at(&manager, &live, "a"), Some(200));
     drop(manager);
     let (manager, live, _replayed) = restarted(&dir);
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     assert_eq!(
         time_at(&manager, &live, "a"),
         Some(200),
@@ -229,7 +229,10 @@ fn a_deleted_zone_loses_its_rows() {
         None,
         "the zone went"
     );
-    let start = RecordTimes::open_at_start(&dir.path().join("state")).unwrap();
+    let start = state::state_file::open_at_start(&dir.path().join("state"), &mut |_| {})
+        .unwrap()
+        .record_times()
+        .unwrap();
     assert!(
         !start.zones.contains_key("example-test"),
         "the store dropped it"

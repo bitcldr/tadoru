@@ -37,6 +37,8 @@ pub mod publish;
 pub mod record_times;
 /// The rewrite of each state store with the server stopped.
 pub mod rewrite;
+/// The open of the state file at a start, before any part has a connection.
+pub mod state_file;
 pub mod witness;
 
 pub use auth::{

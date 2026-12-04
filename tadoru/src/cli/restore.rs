@@ -95,8 +95,9 @@ pub(super) fn restore_checking(
     let copy = restore_witness::copy_of(&staged)?;
     let at = state::backup::now().value();
 
-    let blockers = sweep_listed(&staged, &claimed.pinned, roots, yes)?;
-    let named = refusals_named(&staged, &claimed.pinned, roots, yes, report)?;
+    let times = times_planned(&claimed.pinned)?;
+    let blockers = sweep_listed(&staged, roots, (&claimed.pinned, &times), yes)?;
+    let named = refusals_named(&staged, &claimed.pinned, roots, (yes, times), report)?;
     // The archive carries no journal, so a zone frozen here stays frozen over the restore: the
     // projection would leave its files in the config root while the restored revision serves
     // others, and a zone that the archive lacks would come back frozen with no files to thaw. A
@@ -118,7 +119,7 @@ pub(super) fn restore_checking(
     // to a regular file.
     let keeps_ledger = !carries_ledger(&staged.manifest) && matches!(named.ledger_here, Ok(true));
     // Bound by name, not to `_`, so the lock of the prune is held to the return.
-    let _prune = prune_held(roots)?;
+    let prune = prune_held(roots)?;
 
     if keeps_ledger {
         kept_ledger_checked(roots)?;
@@ -126,7 +127,12 @@ pub(super) fn restore_checking(
 
     let here = preflighted(roots, &staged, copy.as_ref(), at, retry, report)?;
     marked(&claimed.pinned, archive, &staged, &query_log_lines, report)?;
-    let written = files_placed(&claimed.pinned, &staged, query_log.as_ref())?;
+    let written = files_placed(
+        &claimed.pinned,
+        (&claimed.accounts, prune.as_ref()),
+        &staged,
+        query_log.as_ref(),
+    )?;
     era_moved(roots, &staged, keeps_ledger)?;
     let restored_witness = witness_merged(roots, copy.as_ref(), here, at, report)?;
     sessions_ended(roots, &written, report)?;
@@ -150,7 +156,8 @@ struct Claimed {
     /// The state root, held open with no link followed. The mark, the preflight, the sweep and the
     /// restored files go through it.
     pinned: state::backup::PinnedRoot,
-    _accounts: state::auth_lock::AuthLock,
+    /// The hold of the accounts, which the empty of the times of records passes to a salvage.
+    accounts: state::auth_lock::AuthLock,
     _claim: Owner,
 }
 
@@ -181,7 +188,7 @@ fn claimed(roots: &Roots) -> Result<Claimed, String> {
     // are replaced, so this waits for one that runs. The gate keeps a new one out while this waits.
     // Nothing until the restore returns starts another process, which would keep them past this
     // one.
-    let _accounts = accounts_lock(roots, "restore", |waiting| {
+    let accounts = accounts_lock(roots, "restore", |waiting| {
         state::auth_lock::AuthLock::take_waiting(&roots.state.path, waiting)
     })?;
     restore_step("after the claim")?;
@@ -197,7 +204,7 @@ fn claimed(roots: &Roots) -> Result<Claimed, String> {
     };
     Ok(Claimed {
         pinned,
-        _accounts,
+        accounts,
         _claim,
     })
 }
@@ -318,8 +325,8 @@ fn warnings_reported(
 /// with `--yes`, and their lines in a dry run. It gives back those entries.
 fn sweep_listed(
     staged: &state::backup::Staged,
-    pinned: &state::backup::PinnedRoot,
     roots: &Roots,
+    (pinned, times): (&state::backup::PinnedRoot, &TimesPlan),
     yes: bool,
 ) -> Result<Vec<PathBuf>, String> {
     let replacing = state::backup::would_replace(staged, &roots.state.path);
@@ -331,7 +338,11 @@ fn sweep_listed(
     // does not carry from the directories it owns, and the preview used to say nothing
     // about those: an operator saw the replacements and not the deletions. Found by
     // review.
-    print_lines(&deletion_lines(staged, &roots.state.path)?);
+    print_lines(&deletion_lines(
+        staged,
+        &roots.state.path,
+        times.emptying(),
+    )?);
     // An entry that is neither a file nor a directory, in a directory that goes, stops the
     // restore before its mark and before anything is removed, and the preview names it. Review
     // found the restore stopped after the sweep, at each run of the same archive.
@@ -347,12 +358,48 @@ fn sweep_listed(
     Ok(blockers)
 }
 
+/// What a restore finds of the times of records before its mark: the names of the state file that
+/// stand as no regular file, and else what the empty after the mark does, or why it would refuse.
+pub(super) struct TimesPlan {
+    blockers: Vec<PathBuf>,
+    /// `None` where a blocker stands, which refuses the restore first. The error is the refusal.
+    emptying: Option<Result<state::state_file::Planned, String>>,
+}
+
+impl TimesPlan {
+    /// What the empty does, where it would not refuse.
+    pub(super) fn emptying(&self) -> Option<&state::state_file::Planned> {
+        self.emptying
+            .as_ref()
+            .and_then(|emptying| emptying.as_ref().ok())
+    }
+}
+
+/// The plan of the times of records under the pinned state root, read before anything prints, so
+/// the preview and the refusals read one plan.
+pub(super) fn times_planned(pinned: &state::backup::PinnedRoot) -> Result<TimesPlan, String> {
+    // A name of the state file that stands as no regular file, such as a directory or a link, which
+    // the open of the part that the restore empties after the mark refuses. Then the checks of
+    // that empty, on a copy of the file in a scratch directory, so no file of the state root
+    // changes: a file that is not the state file of this build, such as a file of another program,
+    // one that is no database, or one that a later build wrote, refuses, and a part that does not
+    // read is made again.
+    let blockers = state::backup::record_times_blockers(pinned)
+        .map_err(|error| format!("what a restore would empty cannot be read: {error}"))?;
+    let emptying = blockers.is_empty().then(|| {
+        state::state_file::restore_can_empty(pinned).map_err(|error| unread_refusal(&error))
+    });
+    Ok(TimesPlan { blockers, emptying })
+}
+
 /// What the checks before the mark found, past the sweep, which the dry run reads.
 struct Named {
     /// Whether the ledger here is a regular file, or why it refuses the restore.
     ledger_here: Result<bool, String>,
     /// The names of the times of records that stand as no file.
     times_blockers: Vec<PathBuf>,
+    /// Why the empty of the times of records would refuse the state file that stands, if it would.
+    times_unread: Option<String>,
     /// The side files of a database that stand as no file.
     side_blockers: Vec<PathBuf>,
     /// The record of the lists that a pass owes, where it stands as no file.
@@ -365,7 +412,7 @@ fn refusals_named(
     staged: &state::backup::Staged,
     pinned: &state::backup::PinnedRoot,
     roots: &Roots,
-    yes: bool,
+    (yes, times): (bool, TimesPlan),
     report: &mut dyn std::io::Write,
 ) -> Result<Named, String> {
     // The ledger here, which the check of the frozen zones opens and a restore of an archive with
@@ -381,25 +428,55 @@ fn refusals_named(
         }
         reported(report, &format!("with --yes, {refusal}"))?;
     }
-    // A name of the times of records that stands as no file, such as a directory, which their
-    // delete after the mark cannot remove: it refuses the restore before the mark, and the preview
-    // names it.
-    let times_blockers = state::backup::record_times_blockers(pinned)
-        .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
-    refused_or_named(yes, times_refusal(&times_blockers), &times_blockers, report)?;
+    // A name of the state file that stands as no regular file: it refuses the restore before the
+    // mark, and the preview names it.
+    let TimesPlan {
+        blockers: times_blockers,
+        emptying,
+    } = times;
+    refused_or_named(
+        yes,
+        times_refusal(&times_blockers),
+        &listing(
+            "the times of records cannot be emptied beside",
+            &times_blockers,
+            (
+                "entry that is no regular file",
+                "entries that are no regular file",
+            ),
+        ),
+        report,
+    )?;
+    // A state file that the empty after the mark refuses: it refuses the restore before the mark,
+    // and the preview names it.
+    let times_unread = emptying.and_then(Result::err);
+    refused_or_named(
+        yes,
+        times_unread.clone(),
+        &[format!(
+            "the times of records cannot be emptied in {}",
+            pinned.path().join(state::publish::FILE).display()
+        )],
+        report,
+    )?;
     // The side files of each database that the restore puts in place: one that is no file, such as
     // a directory, cannot be removed before the database goes in, so it refuses the restore before
     // the mark, and the preview names it.
     let side_blockers = state::backup::database_side_blockers(staged, pinned)
         .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
-    refused_or_named(yes, side_refusal(&side_blockers), &side_blockers, report)?;
+    refused_or_named(
+        yes,
+        side_refusal(&side_blockers),
+        &entry_blocker_lines(&side_blockers),
+        report,
+    )?;
     // The same for the record of the lists that a pass of the watcher owes.
     let pending_blockers = state::backup::pending_lists_blockers(pinned)
         .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
     refused_or_named(
         yes,
         pending_refusal(&pending_blockers),
-        &pending_blockers,
+        &entry_blocker_lines(&pending_blockers),
         report,
     )?;
     reported(
@@ -412,6 +489,7 @@ fn refusals_named(
     Ok(Named {
         ledger_here,
         times_blockers,
+        times_unread,
         side_blockers,
         pending_blockers,
     })
@@ -422,20 +500,20 @@ fn reported(report: &mut dyn std::io::Write, line: &str) -> Result<(), String> {
     writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))
 }
 
-/// The `refusal` of `blockers`, where there is one: the restore stops with `--yes`, and a dry run
-/// names each of them and says what `--yes` refuses.
+/// The `refusal` of some blockers, where there is one: the restore stops with `--yes`, and a dry
+/// run says `lines`, which name each of them, and what `--yes` refuses.
 fn refused_or_named(
     yes: bool,
     refusal: Option<String>,
-    blockers: &[PathBuf],
+    lines: &[String],
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     if let Some(refusal) = refusal {
         if yes {
             return Err(refusal);
         }
-        for line in times_blocker_lines(blockers) {
-            reported(report, &line)?;
+        for line in lines {
+            reported(report, line)?;
         }
         reported(report, &format!("with --yes, {refusal}"))?;
     }
@@ -503,6 +581,7 @@ fn dry_run(
         || query_log.is_none()
         || named.ledger_here.is_err()
         || !named.times_blockers.is_empty()
+        || named.times_unread.is_some()
         || !named.side_blockers.is_empty()
         || !named.pending_blockers.is_empty()
         || stub_refuses;
@@ -621,14 +700,39 @@ fn marked(
 /// place. It gives back the names of the files written.
 fn files_placed(
     pinned: &state::backup::PinnedRoot,
+    (accounts, backups): (
+        &state::auth_lock::AuthLock,
+        Option<&state::prune_lock::PruneLock>,
+    ),
     staged: &state::backup::Staged,
     query_log: Option<&state::backup::QueryLogPlan>,
 ) -> Result<Vec<PathBuf>, String> {
     // The times of records first, under the mark and before any file is replaced. They are this
     // node's, and no archive carries them, so a row of the installation that was here would stand
     // beside the records of the archive as a time that no change gave. At each run, so a run after
-    // a crash deletes what the run before left.
-    state::backup::remove_record_times(pinned).map_err(|error| error.to_string())?;
+    // a crash empties what the run before left.
+    let emptied = state::state_file::empty_record_times(pinned, accounts, backups)
+        .map_err(|error| format!("emptying the times of records: {error}"))?;
+    match emptied.finished {
+        None => {}
+        Some(state::publish::Finished::Published(published)) => println!(
+            "a publication of a new state file that a stop cut short is finished: {} went aside \
+             to {}",
+            names_of(&published.moved),
+            published.aside.display()
+        ),
+        Some(state::publish::Finished::MarkerDeleted) => println!(
+            "a publication of a new state file that a stop cut short is finished: its marker went"
+        ),
+    }
+    match emptied.times {
+        state::state_file::TimesEmptied::NoFile | state::state_file::TimesEmptied::Points(_) => {}
+        state::state_file::TimesEmptied::Salvaged { moved, problem } => println!(
+            "the times of records in the state file did not read ({problem}), so a new state \
+             file took its place with no time in it, and the old one went aside: {}",
+            names_of(&moved)
+        ),
+    }
     // The record of the lists that a pass of the watcher owes is of the config root that this
     // replaces, so it goes too, under the mark and at each run.
     restore_step("before the owed lists")?;
@@ -985,16 +1089,15 @@ fn deletions(files: &[PathBuf], directories: &[PathBuf]) -> Vec<String> {
     lines
 }
 
-/// The lines of what a restore deletes in `state_root`: the times of records first, in the order of
-/// their delete, so the cut of a long list never hides them, then the files that the sweep removes,
-/// then its directories. The preview takes its lines from here, so a test reads what it says.
+/// The lines of what a restore deletes in `state_root`: the record of the owed lists first, then
+/// the files that the sweep removes, then its directories, then the state file whose times of
+/// records it empties. The preview takes its lines from here, so a test reads what it says.
 pub(super) fn deletion_lines(
     staged: &state::backup::Staged,
     state_root: &Path,
+    times: Option<&state::state_file::Planned>,
 ) -> Result<Vec<String>, String> {
-    // The times of records, which no archive carries.
-    let mut removing = state::backup::would_remove_record_times(state_root);
-    removing.extend(state::backup::would_remove_pending_lists(state_root));
+    let mut removing = state::backup::would_remove_pending_lists(state_root);
     removing.extend(
         state::backup::would_remove(staged, state_root)
             .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?,
@@ -1003,12 +1106,43 @@ pub(super) fn deletion_lines(
     // generations past the archive's revision, so the preview and the sweep stay one plan.
     let emptied = state::backup::would_remove_directories(staged, state_root)
         .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
-    Ok(deletions(&removing, &emptied))
+    let mut lines = deletions(&removing, &emptied);
+    // The times of records, which no archive carries. A restore that finds no state file makes
+    // none, and the next start makes it with no time in it.
+    if let Some(finishing) = times.and_then(|times| times.finishing.as_ref()) {
+        lines.push(match finishing.moved.as_slice() {
+            [] => format!(
+                "it first finishes the publication of {} that a stop cut short, which puts it at \
+                 the name of the state file",
+                finishing.new.display()
+            ),
+            moved => format!(
+                "it first finishes the publication of {} that a stop cut short: it moves {} aside \
+                 to {}, and puts the new file in its place",
+                finishing.new.display(),
+                names_of(moved),
+                finishing.aside.display()
+            ),
+        });
+    }
+    match times.map(|times| &times.emptying) {
+        None | Some(state::state_file::Emptying::NoFile) => {}
+        Some(state::state_file::Emptying::InPlace { file }) => lines.push(format!(
+            "it empties the times of records in {}",
+            file.display()
+        )),
+        Some(state::state_file::Emptying::Salvage { file, problem }) => lines.push(format!(
+            "the times of records in {} do not read ({problem}), so a new state file with no time \
+             in it takes its place, and the old one goes aside",
+            file.display()
+        )),
+    }
+    Ok(lines)
 }
 
-/// The lines of the preview that name the names of the times of records that stand as no file:
-/// none where `blockers` is empty.
-fn times_blocker_lines(blockers: &[PathBuf]) -> Vec<String> {
+/// The lines of the preview that name the entries that stand as no file at a name that the restore
+/// deletes: none where `blockers` is empty.
+fn entry_blocker_lines(blockers: &[PathBuf]) -> Vec<String> {
     listing(
         "this cannot delete",
         blockers,
@@ -1016,16 +1150,49 @@ fn times_blocker_lines(blockers: &[PathBuf]) -> Vec<String> {
     )
 }
 
-/// The refusal of a restore where `blockers` stand at names of the times of records, naming the
-/// first, or `None` where nothing does.
+/// The refusal of a restore where `blockers` stand at names of the state file, naming the first,
+/// or `None` where nothing does.
 fn times_refusal(blockers: &[PathBuf]) -> Option<String> {
     let first = blockers.first()?;
     Some(format!(
-        "the restore cannot delete {}, because it is no file. A restore deletes the times of \
-         records and their side files, and removes no directory at their names. Remove it by \
-         hand, then run the same archive again",
+        "the restore cannot empty the times of records in the state file, because {} is no \
+         regular file. A restore opens the state file and its side files with no link followed, \
+         and moves nothing at their names. Move it away by hand, then run the same archive again",
         first.display()
     ))
+}
+
+/// The refusal of a restore whose empty of the times of records would refuse, for the reason of
+/// `error`, with the advice of its kind.
+fn unread_refusal(error: &state::state_file::StateFileError) -> String {
+    use state::StoreError;
+    use state::state_file::StateFileError;
+    let advice = match error {
+        // Its words hold their own advice.
+        StateFileError::RestoreBegun { .. } => {
+            return format!("the restore cannot empty the times of records, because {error}");
+        }
+        StateFileError::Publish(_) => {
+            "A restore finishes no publication of a new state file that would not finish. Look at \
+             the files that it names with every process stopped, then run the same archive again"
+        }
+        StateFileError::Store(StoreError::NotTheStateFile { .. })
+        | StateFileError::PartOfAnotherBuild { .. } => {
+            "A restore replaces nothing at the name of the state file that it cannot read as the \
+             state file of this build. Move the file away by hand, then run the same archive again"
+        }
+        _ => "Fix the cause, then run the same archive again",
+    };
+    format!("the restore cannot empty the times of records, because {error}. {advice}")
+}
+
+/// `paths`, each as it displays, in one line.
+fn names_of(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The lines that a restore says of its plan of the query log: why it leaves the log of the archive

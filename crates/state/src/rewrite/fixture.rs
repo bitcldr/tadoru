@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
-use super::{Check, Spec, hooks};
+use super::{Check, Spec, Versions, hooks};
 
 /// The name of the plain store of these tests.
 pub(super) const FILE: &str = "t.sqlite";
@@ -20,7 +20,7 @@ pub(super) const APPLICATION_ID: i64 = 0x5441_4452;
 /// with an `AUTOINCREMENT` key, so `sqlite_sequence` is copied too.
 pub(super) const SPEC: Spec = Spec {
     file: FILE,
-    newest: 1,
+    versions: Versions::Store(1),
     tables: &["things", "keyed", "counted"],
     application_id: APPLICATION_ID,
     check: Check::Integrity,

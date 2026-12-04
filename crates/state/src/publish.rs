@@ -27,19 +27,22 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use sqlite_base::part::{FILE, MARKER, MARKER_NEW};
+use sqlite_base::part::MARKER_NEW;
+/// The name of the state file, and of the marker of a publication, for the callers that name them.
+pub use sqlite_base::part::{FILE, MARKER};
 
 use crate::auth_lock::AuthLock;
 
-#[cfg(test)]
-mod hooks;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod hooks;
 mod marker;
 mod recovery;
 #[cfg(test)]
 mod tests;
 
 pub use marker::Marker;
-pub use recovery::{AtStart, Finished, at_start, clear_staged, finish};
+pub use recovery::{AtStart, Finished, at_start, clear_staged, finish, finishes};
 
 /// The name of the new file of a start, for a first start or a loss, and of a salvage.
 pub const NEW_FILE: &str = "state.sqlite.new";
@@ -226,7 +229,7 @@ impl std::error::Error for PublishError {
 
 /// One act of the steps, for the hooks of the tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Event {
+pub(crate) enum Event {
     /// Step 1: the sync of the new file.
     SyncedNew,
     /// Step 2: the write of the marker under its staging name.
@@ -315,6 +318,21 @@ pub fn publish(root: &Path, kind: Kind, held: &AuthLock) -> Result<Published, Pu
 /// cannot be looked at.
 pub fn pending(root: &Path) -> Result<Option<Marker>, PublishError> {
     Marker::read(root)
+}
+
+/// Stop the next publication of this thread once, right after it moves the old file aside, as a
+/// crash stops it there: for the tests of the binary that finish such a publication.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub fn stop_after_the_move_of_the_file() {
+    hooks::set(None, Some(Event::MovedFile));
+}
+
+/// Stop the next publication of this thread once, right after it placed its marker and before its
+/// first move, as a crash stops it there: for the tests of the binary that finish such a
+/// publication.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub fn stop_after_the_marker() {
+    hooks::set(None, Some(Event::SyncedPlaced));
 }
 
 /// Steps 4 to 6.
@@ -426,7 +444,7 @@ fn delete(path: &Path, doing: &'static str) -> Result<(), PublishError> {
 fn sync(path: &Path, event: Event, directory: bool) -> Result<(), PublishError> {
     use rustix::fs::{Mode, OFlags};
 
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     hooks::syncing(event, path)?;
     let flags = match directory {
         true => OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -440,7 +458,7 @@ fn sync(path: &Path, event: Event, directory: bool) -> Result<(), PublishError> 
 
 /// The point after the act `event`, where a test can stop the steps as a crash stops them.
 fn reached(event: Event) -> Result<(), PublishError> {
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     hooks::reached(event)?;
     let _ = event;
     Ok(())
@@ -460,7 +478,7 @@ fn write_synced(path: &Path, octets: &[u8]) -> Result<(), PublishError> {
     file.write_all(octets)
         .map_err(|error| disk("writing", path, error))?;
     reached(Event::WroteMarker)?;
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     hooks::syncing(Event::SyncedMarker, path)?;
     file.sync_all()
         .map_err(|error| disk("syncing", path, error))?;

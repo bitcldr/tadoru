@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use super::{
-    Check, Look, Rewritten, Root, Spec, Swept, aside_names, look_at, rewrite_spec, sweep_copies,
+    Check, Look, Rewritten, Root, Spec, Swept, Versions, aside_names, look_at, rewrite_spec,
+    sweep_copies,
 };
 use crate::error::StoreError;
 
@@ -13,7 +14,7 @@ pub enum Store {
     Auth,
     Control,
     Serials,
-    RecordTimes,
+    State,
     Telemetry,
 }
 
@@ -33,7 +34,7 @@ impl Store {
         Self::Auth,
         Self::Control,
         Self::Serials,
-        Self::RecordTimes,
+        Self::State,
         Self::Telemetry,
     ];
 
@@ -43,9 +44,16 @@ impl Store {
             Self::Auth => crate::auth::FILE,
             Self::Control => crate::control::FILE,
             Self::Serials => crate::witness::FILE,
-            Self::RecordTimes => crate::record_times::FILE,
+            Self::State => sqlite_base::part::FILE,
             Self::Telemetry => query_log::FILE,
         }
+    }
+
+    /// Whether the file holds the accounts, or replaces them as a whole file: a rewrite of it, and
+    /// the sweep of a publication of one that it held aside, hold `auth.gate` and `auth.lock`
+    /// exclusive. Every rewrite of the state file replaces each part with the file.
+    pub const fn holds_accounts(self) -> bool {
+        matches!(self, Self::Auth | Self::State)
     }
 
     /// The word that names it after `--only`.
@@ -54,20 +62,20 @@ impl Store {
             Self::Auth => "auth",
             Self::Control => "control",
             Self::Serials => "serials",
-            Self::RecordTimes => "record-times",
+            Self::State => "state",
             Self::Telemetry => "telemetry",
         }
     }
 
     pub(crate) fn spec(self) -> Spec {
         let newest = |migrations: &[crate::open::Migration]| {
-            migrations.iter().map(|m| m.version).max().unwrap_or(0)
+            Versions::Store(migrations.iter().map(|m| m.version).max().unwrap_or(0))
         };
         let file = self.file();
         match self {
             Self::Auth => Spec {
                 file,
-                newest: newest(crate::auth::MIGRATIONS),
+                versions: newest(crate::auth::MIGRATIONS),
                 // A prerelease build wrote version 1 too, with a `credentials` table, so the
                 // tables tell the two apart, as `AuthStore::open` does.
                 tables: &["accounts", "tokens", "sessions", "account_changes"],
@@ -78,7 +86,7 @@ impl Store {
             },
             Self::Control => Spec {
                 file,
-                newest: newest(crate::control::MIGRATIONS),
+                versions: newest(crate::control::MIGRATIONS),
                 tables: CONTROL_TABLES,
                 application_id: 0,
                 check: Check::Integrity,
@@ -87,7 +95,7 @@ impl Store {
             },
             Self::Serials => Spec {
                 file,
-                newest: newest(crate::witness::MIGRATIONS),
+                versions: newest(crate::witness::MIGRATIONS),
                 tables: &["witness", "store", "applied", "quarantine", "uncovered"],
                 application_id: 0,
                 check: Check::Integrity,
@@ -96,18 +104,25 @@ impl Store {
                 // would then act on the rewritten file.
                 blockers: &[crate::witness::NEW_FILE, crate::witness::ASIDE_FILE],
             },
-            Self::RecordTimes => Spec {
+            Self::State => Spec {
                 file,
-                newest: newest(crate::record_times::MIGRATIONS),
-                tables: &["points", "times"],
-                application_id: crate::record_times::APPLICATION_ID,
+                versions: Versions::Parts(&crate::state_file::PARTS),
+                tables: &["schema_parts", "points", "times"],
+                application_id: i64::from(sqlite_base::part::APPLICATION_ID),
                 check: Check::Integrity,
                 lists: false,
-                blockers: &[crate::record_times::NEW_FILE],
+                // A start or a restore that did not finish a publication or a build of the file
+                // would then act on the rewritten file.
+                blockers: &[
+                    crate::publish::NEW_FILE,
+                    crate::publish::RESTORE_FILE,
+                    sqlite_base::part::MARKER,
+                    sqlite_base::part::MARKER_NEW,
+                ],
             },
             Self::Telemetry => Spec {
                 file,
-                newest: TELEMETRY_NEWEST,
+                versions: Versions::Store(TELEMETRY_NEWEST),
                 tables: TELEMETRY_TABLES,
                 application_id: 0,
                 // A full check of a large log reads each index once per row. The row comparison
@@ -188,7 +203,7 @@ pub fn sweep_all(state_root: &Path) -> Result<Vec<Swept>, StoreError> {
         if store == Store::Telemetry && !telemetry_here {
             continue;
         }
-        let _accounts = match store == Store::Auth && root.holds_aside(store.file())? {
+        let _accounts = match store.holds_accounts() && root.holds_aside(store.file())? {
             true => Some(root.take_accounts_waiting(|| {})?),
             false => None,
         };

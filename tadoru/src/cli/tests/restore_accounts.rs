@@ -223,8 +223,9 @@ fn an_account_command_during_a_restore_is_refused() {
         for answer in seen.iter() {
             let refused = answer.as_ref().expect_err(point);
             assert!(
-                refused.contains("a restore or a rewrite of this state root holds")
-                    && refused.contains("neither read nor changed an account"),
+                refused.contains(
+                    "a restore, a rewrite or a start of the server that opens the state file holds"
+                ) && refused.contains("neither read nor changed an account"),
                 "{point}: {refused}"
             );
         }
@@ -311,8 +312,9 @@ fn a_restore_waits_for_an_account_command_to_end() {
     let second = with_store(add("bob", "viewer"), &roots, 250);
     let refused = second.expect_err("a command that starts while the restore waits");
     assert!(
-        refused.contains("a restore or a rewrite of this state root holds")
-            && refused.contains("neither read nor changed an account"),
+        refused.contains(
+            "a restore, a rewrite or a start of the server that opens the state file holds"
+        ) && refused.contains("neither read nor changed an account"),
         "{refused}"
     );
     resume.send(()).unwrap();

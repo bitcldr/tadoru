@@ -1,15 +1,18 @@
-//! The times of records over a backup and a restore: a backup does not copy `record_times.sqlite`,
-//! and a restore deletes it, then its `-wal`, its `-shm` and its `-journal`, under its mark and
-//! before any file is replaced, at each run.
+//! The times of records over a backup and a restore: a backup does not copy `state.sqlite`, which
+//! holds them, and a restore empties them in it, under its mark and before any file is replaced,
+//! at each run.
 
-use state::record_times::FILE;
-use state::{RecordTimes, Switch, Timed, TimesFound, TimesHead, TimesPoint, TimesWrite};
+use std::os::unix::fs::MetadataExt as _;
+
+use state::publish::FILE;
+use state::state_file::Emptying;
+use state::{Switch, Timed, TimesFound, TimesHead, TimesPoint, TimesStart, TimesWrite};
 
 use super::*;
 use crate::cli::archive::backup;
 use crate::cli::restore::{deletion_lines, restore, restore_reporting};
 
-/// The paths of the store and its side files under `root`.
+/// The paths of the state file and its side files under `root`.
 fn names(root: &Path) -> [PathBuf; 4] {
     [
         root.join(FILE),
@@ -19,12 +22,25 @@ fn names(root: &Path) -> [PathBuf; 4] {
     ]
 }
 
-/// A store under `root` with two rows of zone `home`, and beside it a `-wal` that holds those rows
-/// and a `-shm`, as a server stopped with the store open leaves them, and a `-journal`, as a switch
-/// of the journal mode that a crash cut short leaves it.
+/// What the check of a restore before its mark finds of the times under `root`, held open as a
+/// restore holds it.
+fn planned(root: &Path) -> Result<state::state_file::Planned, state::state_file::StateFileError> {
+    state::state_file::restore_can_empty(&state::backup::PinnedRoot::open(root).unwrap())
+}
+
+/// The part of the times under `root`, opened as a start opens it.
+fn started(root: &Path) -> TimesStart {
+    state::state_file::open_at_start(root, &mut |_| {})
+        .unwrap()
+        .record_times()
+        .unwrap()
+}
+
+/// The state file under `root` with two rows of zone `home`, and beside it a `-wal` that holds
+/// those rows and a `-shm`, as a server stopped with the part open leaves them.
 fn seeded(root: &Path) {
-    let [_, wal, shm, journal] = names(root);
-    let store = RecordTimes::open_at_start(root).unwrap().store;
+    let [_, wal, shm, _] = names(root);
+    let store = started(root).store;
     let rows = [
         (
             [1; 32],
@@ -51,13 +67,12 @@ fn seeded(root: &Path) {
     // The close checkpoints the log and deletes both side files, so they are put back.
     std::fs::write(&wal, &log).unwrap();
     std::fs::write(&shm, &shared).unwrap();
-    std::fs::write(&journal, b"a journal of a switch that a crash cut short").unwrap();
-    assert!(names(root).iter().all(|path| path.exists()));
+    assert!(names(root)[..3].iter().all(|path| path.exists()));
 }
 
-/// Each entry of `root` whose name starts with the name of the store, beside the store itself: a
-/// side file, or one that a start moved aside, which holds the rows that it found.
-fn beside_the_store(root: &Path) -> Vec<PathBuf> {
+/// Each entry of `root` whose name starts with the name of the state file, beside the file
+/// itself: a side file, or one that a publication moved aside, which holds the rows that it found.
+fn beside_the_file(root: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(root)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -69,11 +84,17 @@ fn beside_the_store(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// After a restore: no side file and no file moved aside, and a start of the store finds no row.
+/// After a restore: no file moved aside, and a start of the part finds no row.
 fn no_time_after(roots: &Roots, step: &str) {
     let root = &roots.state.path;
-    assert_eq!(beside_the_store(root), Vec::<PathBuf>::new(), "{step}");
-    let start = RecordTimes::open_at_start(root).unwrap();
+    assert!(
+        beside_the_file(root)
+            .iter()
+            .all(|path| !path.to_string_lossy().contains(".damaged")),
+        "{step}: {:?}",
+        beside_the_file(root)
+    );
+    let start = started(root);
     assert!(
         matches!(start.found, TimesFound::Made | TimesFound::Read),
         "{step}: {:?}",
@@ -82,7 +103,15 @@ fn no_time_after(roots: &Roots, step: &str) {
     assert!(start.zones.is_empty(), "{step}: {:?}", start.zones);
 }
 
-/// A node with the times of its records, and an archive of it taken with the store in place.
+/// The rows of the part under `root`, read as a start reads them.
+fn rows_of_home(root: &Path) -> usize {
+    started(root)
+        .zones
+        .get("home")
+        .map_or(0, |zone| zone.rows.len())
+}
+
+/// A node with the times of its records, and an archive of it taken with the state file in place.
 fn archived() -> (tempfile::TempDir, Roots, PathBuf) {
     let (dir, roots) = adopted();
     seeded(&roots.state.path);
@@ -91,8 +120,8 @@ fn archived() -> (tempfile::TempDir, Roots, PathBuf) {
     (dir, roots, archive)
 }
 
-/// A backup copies neither the store nor its side files, with the query log asked for too. The
-/// control: the archive carries `control.sqlite`. Break: list `record_times.sqlite` among the
+/// A backup copies neither the state file nor its side files, with the query log asked for too.
+/// The control: the archive carries `control.sqlite`. Break: list `state.sqlite` among the
 /// databases that a backup copies.
 #[test]
 fn a_backup_does_not_copy_the_times_of_records() {
@@ -108,48 +137,82 @@ fn a_backup_does_not_copy_the_times_of_records() {
         .entries
         .iter()
         .map(|entry| entry.path.as_path())
-        .filter(|path| path.to_string_lossy().starts_with("record_times"))
+        .filter(|path| path.to_string_lossy().starts_with(FILE))
         .collect();
     assert_eq!(carried, Vec::<&Path>::new());
 }
 
-/// A restore leaves no row and no side file: the store, its `-wal` that holds the rows, its `-shm`
-/// and its `-journal` are gone, and a start finds no time. Breaks: delete nothing (the rows stay),
-/// delete the store alone (the `-wal` stays), the store and its `-wal` alone (the `-shm` stays), or
-/// leave the `-journal`.
+/// A restore leaves no row: the rows in the file and in its `-wal` are gone, the file stays in
+/// place with no copy aside, and a start finds no time. Break: empty nothing (the rows stay).
 #[test]
-fn a_restore_leaves_no_row_and_no_side_file() {
+fn a_restore_leaves_no_row() {
     let (_dir, roots, archive) = archived();
+    let before = std::fs::metadata(roots.state.path.join(FILE))
+        .unwrap()
+        .ino();
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
     assert!(!state::backup::unfinished(&roots.state.path));
+    assert_eq!(
+        std::fs::metadata(roots.state.path.join(FILE))
+            .unwrap()
+            .ino(),
+        before,
+        "the restore empties the part in place"
+    );
     no_time_after(&roots, "a run with no stop");
 }
 
-/// A preview deletes nothing: the store and its side files stand, with their rows, and the listing
-/// names all four. The control of the test above.
+/// A restore over a state file whose part does not read makes the part again empty in a new file,
+/// and the damaged one goes aside. The control is the test above, whose file stays. Break: refuse
+/// the damage, after the mark, so no run again ends.
+#[test]
+fn a_restore_over_a_damaged_part_makes_it_again_empty() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    drop(started(root));
+    // The pages of the part after the first, overwritten, as a damaged disk leaves them.
+    let file = root.join(FILE);
+    let mut bytes = std::fs::read(&file).unwrap();
+    assert!(bytes.len() > 4096 * 2);
+    for byte in &mut bytes[4096 * 2..] {
+        *byte = 0x5a;
+    }
+    std::fs::write(&file, &bytes).unwrap();
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    assert!(
+        beside_the_file(root)
+            .iter()
+            .any(|path| path.to_string_lossy().ends_with(".damaged")),
+        "{:?}",
+        beside_the_file(root)
+    );
+    let start = started(root);
+    assert_eq!(start.found, TimesFound::Read);
+    assert!(start.zones.is_empty());
+}
+
+/// A preview empties nothing: the rows stand, and the deletion lines say that a run empties them
+/// in the state file. The control of the test above.
 #[test]
 fn a_preview_keeps_the_times_of_records() {
     let (_dir, roots, archive) = archived();
     restore(&roots, &archive, None, false, "0.1.0").unwrap();
-    assert!(names(&roots.state.path).iter().all(|path| path.exists()));
-    let [_, wal, shm, journal] = names(&roots.state.path);
-    let names = state::backup::would_remove_record_times(&roots.state.path);
-    assert_eq!(names.len(), 4, "{names:?}");
-    std::fs::remove_file(wal).unwrap();
-    std::fs::remove_file(shm).unwrap();
-    std::fs::remove_file(journal).unwrap();
-    let start = RecordTimes::open_at_start(&roots.state.path).unwrap();
-    assert_eq!(start.zones["home"].rows.len(), 2);
+    assert_eq!(
+        planned(&roots.state.path).unwrap().emptying,
+        Emptying::InPlace {
+            file: roots.state.path.join(FILE)
+        }
+    );
+    assert_eq!(rows_of_home(&roots.state.path), 2);
 }
 
-/// A restore that a crash cut short after its mark and before the delete leaves the store with its
-/// rows and its side files, and the same archive again deletes them. One cut after the delete and
-/// before the files finds them gone already, so the delete comes before any file is replaced, and
-/// the run again ends with no time. Breaks: delete only at a run that finds no mark (a run after
-/// a crash leaves the rows), or delete after the files are in place (the store stands at the stop
-/// before the files).
+/// A restore that a crash cut short after its mark and before the empty leaves the rows, and the
+/// same archive again empties them. One cut after the empty and before the files finds them gone
+/// already, so the empty comes before any file is replaced, and the run again ends with no time.
+/// Breaks: empty only at a run that finds no mark (a run after a crash leaves the rows), or empty
+/// after the files are in place (the rows stand at the stop before the files).
 #[test]
-fn a_restore_that_a_crash_cut_short_deletes_them_at_its_next_run() {
+fn a_restore_that_a_crash_cut_short_empties_them_at_its_next_run() {
     for step in ["after the mark", "before the files"] {
         let (_dir, roots, archive) = archived();
         super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some(step)));
@@ -157,13 +220,9 @@ fn a_restore_that_a_crash_cut_short_deletes_them_at_its_next_run() {
         super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
         assert!(stopped.unwrap_err().contains(step));
         assert!(state::backup::unfinished(&roots.state.path), "{step}");
-        let standing: Vec<bool> = names(&roots.state.path)
-            .iter()
-            .map(|path| path.exists())
-            .collect();
         match step {
-            "after the mark" => assert_eq!(standing, [true; 4], "{step}"),
-            _ => assert_eq!(standing, [false; 4], "{step}"),
+            "after the mark" => assert_eq!(rows_of_home(&roots.state.path), 2, "{step}"),
+            _ => assert_eq!(rows_of_home(&roots.state.path), 0, "{step}"),
         }
         restore(&roots, &archive, None, true, "0.1.0")
             .unwrap_or_else(|error| panic!("{step}: {error}"));
@@ -182,39 +241,47 @@ fn later_files(root: &Path) -> PathBuf {
     later
 }
 
-/// The deletion lines of the preview name the four names of the times of records first, in the
-/// order of their delete, ahead of more swept files than the list shows, so its cut never hides
-/// them. Breaks: leave the times out of the list, or sort it with the swept files, which puts
-/// `generations/` first.
+/// The deletion lines of the preview end with the line of the state file whose times the restore
+/// empties, after more swept files than the list shows, so the cut of the list never hides it.
+/// The state file is in no list of deletions. Breaks: leave the line out, or list the file among
+/// the deletions.
 #[test]
-fn the_preview_names_the_times_of_records_first() {
+fn the_preview_names_the_state_file_whose_times_it_empties() {
     let (_dir, roots, archive) = archived();
     let root = &roots.state.path;
     later_files(root);
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
-    let lines = deletion_lines(&staged, root).unwrap();
-    assert_eq!(lines[0], "this deletes 16 files, including:", "{lines:#?}");
-    let shown: Vec<String> = names(root)
-        .iter()
-        .map(|path| format!("  {}", path.display()))
-        .collect();
-    assert_eq!(lines[1..5], shown[..], "{lines:#?}");
+    let planned = planned(root).unwrap();
+    let lines = deletion_lines(&staged, root, Some(&planned)).unwrap();
+    assert_eq!(lines[0], "this deletes 12 files, including:", "{lines:#?}");
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some(
+            format!(
+                "it empties the times of records in {}",
+                root.join(FILE).display()
+            )
+            .as_str()
+        ),
+        "{lines:#?}"
+    );
     assert!(
-        lines.iter().any(|line| line.contains("and 6 more")),
+        lines[..lines.len() - 1]
+            .iter()
+            .all(|line| !line.ends_with(FILE)),
         "{lines:#?}"
     );
 }
 
-/// A directory at `record_times.sqlite-journal` refuses a restore with `--yes` before its mark:
-/// nothing is replaced or deleted, the store keeps its rows, and the mark is not written. The
-/// preview names it and the refusal. The control: with the directory gone, the same archive
-/// restores. Break: check the names at the delete alone, after the mark.
+/// A directory at `state.sqlite-journal` refuses a restore with `--yes` before its mark: nothing
+/// is replaced or deleted, the part keeps its rows, and the mark is not written. The preview names
+/// it and the refusal. The control: with the directory gone, the same archive restores. Break:
+/// check the names at the empty alone, after the mark.
 #[test]
-fn a_directory_at_a_name_of_the_times_of_records_refuses_before_the_mark() {
+fn a_directory_at_a_name_of_the_state_file_refuses_before_the_mark() {
     let (_dir, roots, archive) = archived();
     let root = &roots.state.path;
     let journal = root.join(format!("{FILE}-journal"));
-    std::fs::remove_file(&journal).unwrap();
     std::fs::create_dir(&journal).unwrap();
     let later = later_files(root);
 
@@ -222,25 +289,651 @@ fn a_directory_at_a_name_of_the_times_of_records_refuses_before_the_mark() {
     restore_reporting(&roots, &archive, None, false, "0.1.0", &mut report).unwrap();
     let report = String::from_utf8(report).unwrap();
     assert!(
-        report.contains("this cannot delete 1 entry that is no file, including:")
-            && report.contains(&format!("  {}", journal.display()))
-            && report.contains("with --yes, the restore cannot delete"),
+        report.contains(
+            "the times of records cannot be emptied beside 1 entry that is no regular file, \
+             including:"
+        ) && report.contains(&format!("  {}", journal.display()))
+            && report.contains("with --yes, the restore cannot empty the times of records"),
         "{report}"
     );
 
     let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
     assert!(
-        refused.contains("the restore cannot delete")
+        refused.contains("the restore cannot empty the times of records")
             && refused.contains(&journal.display().to_string()),
         "{refused}"
     );
     assert!(!state::backup::unfinished(root));
     assert!(later.join("f00.toml").exists());
-    assert!(names(root)[..3].iter().all(|path| path.exists()));
     assert!(journal.is_dir());
 
     std::fs::remove_dir(&journal).unwrap();
+    assert_eq!(rows_of_home(root), 2);
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
     no_time_after(&roots, "after the directory went");
     assert!(!later.exists());
+}
+
+/// The bytes of the state file and of each of its side files that stands under `root`.
+fn bytes_of_the_file(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    names(root)
+        .into_iter()
+        .filter(|path| path.exists())
+        .map(|path| {
+            let bytes = std::fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect()
+}
+
+/// Each name under a state root with its mode, and the bytes of each that starts with the name of
+/// the state file.
+type AsItWas = (Vec<(String, u32)>, Vec<(PathBuf, Vec<u8>)>);
+
+/// Each name under `root` with its mode, and the bytes of each that starts with the name of the
+/// state file: what a preview or a refusal before the mark leaves as it was.
+fn as_it_was(root: &Path) -> AsItWas {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut entries: Vec<(String, u32)> = std::fs::read_dir(root)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let mode = std::fs::symlink_metadata(entry.path())
+                .unwrap()
+                .permissions()
+                .mode();
+            (entry.file_name().to_string_lossy().into_owned(), mode)
+        })
+        .collect();
+    entries.sort();
+    let mut bytes: Vec<(PathBuf, Vec<u8>)> = std::fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(FILE)
+        })
+        .map(|path| {
+            let read = std::fs::read(&path).unwrap();
+            (path, read)
+        })
+        .collect();
+    bytes.sort();
+    (entries, bytes)
+}
+
+/// A restore of `archive` refuses before its mark for what stands at `state.sqlite`: the preview
+/// names the file and the refusal with `words`, the run with `--yes` refuses with them, no mark
+/// stands, nothing is swept, and every byte of the file and of its side files stays.
+fn refused_before_the_mark(roots: &Roots, archive: &Path, words: &str) {
+    let root = &roots.state.path;
+    let file = root.join(FILE);
+    let later = later_files(root);
+    let before = as_it_was(root);
+
+    let mut report = Vec::new();
+    restore_reporting(roots, archive, None, false, "0.1.0", &mut report).unwrap();
+    let report = String::from_utf8(report).unwrap();
+    assert!(
+        report.contains(&format!(
+            "the times of records cannot be emptied in {}",
+            file.display()
+        )) && report.contains("with --yes, the restore cannot empty the times of records, because")
+            && report.contains(words),
+        "{report}"
+    );
+    assert_eq!(as_it_was(root), before, "the preview");
+
+    let refused = restore(roots, archive, None, true, "0.1.0").unwrap_err();
+    assert!(
+        refused.starts_with("the restore cannot empty the times of records, because")
+            && refused.contains(&file.display().to_string())
+            && refused.contains(words),
+        "{refused}"
+    );
+    assert!(!state::backup::unfinished(root));
+    assert!(later.join("f00.toml").exists());
+    assert_eq!(as_it_was(root), before, "the run with --yes");
+}
+
+/// The state file of `root` gone, with its side files, and a database of another program in its
+/// place, application id 7, with the `-wal` and the `-shm` that it had open.
+fn another_programs_database(root: &Path) {
+    let [file, wal, shm, _] = names(root);
+    for path in names(root) {
+        let _ = std::fs::remove_file(path);
+    }
+    let other = rusqlite::Connection::open(&file).unwrap();
+    other
+        .execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA application_id = 7; \
+             CREATE TABLE notes (note TEXT); INSERT INTO notes VALUES ('kept');",
+        )
+        .unwrap();
+    let (log, shared) = (std::fs::read(&wal).unwrap(), std::fs::read(&shm).unwrap());
+    drop(other);
+    std::fs::write(&wal, &log).unwrap();
+    std::fs::write(&shm, &shared).unwrap();
+}
+
+/// A database of another program at `state.sqlite`, with its side files, refuses a restore before
+/// its mark with the words of a file that is not the state file, and the preview names it. Its
+/// bytes stay. The control: with it moved away, the same archive restores. Break: leave the look
+/// at the file to the empty after the mark (the run stops under its mark).
+#[test]
+fn a_database_of_another_program_at_the_state_file_refuses_a_restore_before_the_mark() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    another_programs_database(root);
+    refused_before_the_mark(
+        &roots,
+        &archive,
+        "is not the state file of this server: its application id is 0x7",
+    );
+    for path in names(root) {
+        let _ = std::fs::remove_file(path);
+    }
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    assert!(!state::backup::unfinished(root));
+}
+
+/// Bytes that are no database at `state.sqlite`, with a `-wal` of bytes too, refuse a restore
+/// before its mark, and the preview names the file. Break: as the test above.
+#[test]
+fn bytes_that_are_no_database_at_the_state_file_refuse_a_restore_before_the_mark() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    let [file, wal, _, _] = names(root);
+    for path in names(root) {
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::write(&file, vec![0x5a; 8192]).unwrap();
+    std::fs::write(&wal, vec![0xa5; 100]).unwrap();
+    refused_before_the_mark(
+        &roots,
+        &archive,
+        "is not the state file of this server: it is not a SQLite database",
+    );
+}
+
+/// A state file that a later build wrote, with the part `control` that this build keeps in a file
+/// of its own and the part of the times at version 9, refuses a restore before its mark: the
+/// salvage would put the part of the later build aside. Break: check the parts after the mark
+/// alone (the run stops under its mark), or count the part past the build as damage before the
+/// part that this build does not keep (the restore salvages the file).
+#[test]
+fn a_state_file_of_a_later_build_refuses_a_restore_before_the_mark() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    drop(started(root));
+    let raw = rusqlite::Connection::open(root.join(FILE)).unwrap();
+    raw.execute_batch(
+        "INSERT INTO schema_parts (part, version) VALUES ('control', 30); \
+         UPDATE schema_parts SET version = 9 WHERE part = 'record_times';",
+    )
+    .unwrap();
+    drop(raw);
+    refused_before_the_mark(
+        &roots,
+        &archive,
+        "it holds the part control, which this build keeps in a file of its own",
+    );
+    assert!(
+        beside_the_file(root).is_empty(),
+        "{:?}",
+        beside_the_file(root)
+    );
+}
+
+/// A part of the times at its version with a table gone, `times` or `points`, does not stop a
+/// restore under its mark: the check of a start finds the damage, and the restore makes the part
+/// again empty in a new file. The run ends with no mark, and a start finds no time. Break: empty
+/// the part with no check of its structure (the delete fails, and every run stops under the mark).
+#[test]
+fn a_restore_over_a_part_with_a_table_gone_makes_it_again_empty() {
+    for table in ["times", "points"] {
+        let (_dir, roots, archive) = archived();
+        let root = &roots.state.path;
+        drop(started(root));
+        let raw = rusqlite::Connection::open(root.join(FILE)).unwrap();
+        raw.execute_batch(&format!("DROP TABLE {table}")).unwrap();
+        drop(raw);
+        restore(&roots, &archive, None, true, "0.1.0")
+            .unwrap_or_else(|error| panic!("{table}: {error}"));
+        assert!(!state::backup::unfinished(root), "{table}");
+        assert!(
+            beside_the_file(root)
+                .iter()
+                .any(|path| path.to_string_lossy().ends_with(".damaged")),
+            "{table}: {:?}",
+            beside_the_file(root)
+        );
+        let start = started(root);
+        assert_eq!(start.found, TimesFound::Read, "{table}");
+        assert!(start.zones.is_empty(), "{table}: {:?}", start.zones);
+    }
+}
+
+/// A salvage of a start, here of a part whose table `times` is gone, that a stop cut short after it
+/// moved the damaged file aside leaves its marker and no state file. A restore finishes that
+/// publication under its mark, empties the new file, and ends: the marker is gone, and a start
+/// finds no time. Break: leave the publication to the next start (the marker stands after the
+/// restore).
+// The stop of a publication is a hook of a build with debug assertions alone.
+#[cfg(debug_assertions)]
+#[test]
+fn a_restore_finishes_a_salvage_that_a_stop_cut_short() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    drop(started(root));
+    let file = root.join(FILE);
+    let raw = rusqlite::Connection::open(&file).unwrap();
+    raw.execute_batch("DROP TABLE times").unwrap();
+    drop(raw);
+    state::publish::stop_after_the_move_of_the_file();
+    let stopped = state::state_file::open_at_start(root, &mut |_| {}).unwrap_err();
+    assert!(
+        stopped
+            .to_string()
+            .contains("the test stops the publication here"),
+        "{stopped}"
+    );
+    assert!(root.join(state::publish::MARKER).exists());
+    assert!(!file.exists());
+
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    assert!(!root.join(state::publish::MARKER).exists());
+    assert!(!state::backup::unfinished(root));
+    let start = started(root);
+    assert_eq!(start.found, TimesFound::Read);
+    assert!(start.zones.is_empty(), "{:?}", start.zones);
+}
+
+/// A restore that finds no state file makes none, and ends: the next start makes the file, with
+/// no time in it. Break: make the file at the restore (the start reads it, and does not make it).
+#[test]
+fn a_restore_with_no_state_file_makes_none() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    for path in names(root) {
+        let _ = std::fs::remove_file(path);
+    }
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    assert!(!state::backup::unfinished(root));
+    assert!(bytes_of_the_file(root).is_empty());
+    let start = started(root);
+    assert_eq!(start.found, TimesFound::Made);
+    assert!(start.zones.is_empty());
+}
+
+/// A preview over a state file with a commit in its `-wal` that no checkpoint took leaves every
+/// name of the state root with its mode, and the bytes of the file and of its side files. Its check
+/// of the times reads a copy. Break: run the checks on the file of the node (the close of the check
+/// folds the log into the file and deletes the side files).
+#[test]
+fn a_preview_leaves_the_state_file_and_its_side_files_as_they_were() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    let [_, wal, shm, _] = names(root);
+    assert!(std::fs::metadata(&wal).unwrap().len() > 0 && shm.exists());
+    let before = as_it_was(root);
+    let mut report = Vec::new();
+    restore_reporting(&roots, &archive, None, false, "0.1.0", &mut report).unwrap();
+    assert_eq!(as_it_was(root), before);
+    assert_eq!(rows_of_home(root), 2);
+}
+
+/// The state file of `root` closed, with its log folded in, and `sql` run on it with no check.
+fn changed(root: &Path, sql: &str) {
+    drop(started(root));
+    let raw = rusqlite::Connection::open(root.join(FILE)).unwrap();
+    raw.execute_batch(sql).unwrap();
+    drop(raw);
+}
+
+/// What the preview and the run with `--yes` say and do where the part, or a page that the parts
+/// share, does not read: the check before the mark says that a new state file takes the place of
+/// the old one, with `words` in its reason, the deletion lines of the preview say so, and the run
+/// ends with no mark, the old file aside and a start that finds no time.
+fn salvaged_by_the_restore(roots: &Roots, archive: &Path, words: &str) {
+    let root = &roots.state.path;
+    let file = root.join(FILE);
+    let planned = planned(root).unwrap();
+    let Emptying::Salvage {
+        file: named,
+        problem,
+    } = &planned.emptying
+    else {
+        panic!("{planned:?}");
+    };
+    assert_eq!(named, &file);
+    assert!(problem.contains(words), "{problem}");
+    // The words name the file of the node, never the copy that the check read.
+    assert!(
+        !problem.contains(FILE) || problem.contains(&file.display().to_string()),
+        "{problem}"
+    );
+    let staged = state::backup::stage(archive, "0.1.0", None).unwrap();
+    let lines = deletion_lines(&staged, root, Some(&planned)).unwrap();
+    assert_eq!(
+        lines.last().unwrap(),
+        &format!(
+            "the times of records in {} do not read ({problem}), so a new state file with no time \
+             in it takes its place, and the old one goes aside",
+            file.display()
+        ),
+        "{lines:#?}"
+    );
+    drop(staged);
+    restore(roots, archive, None, true, "0.1.0").unwrap();
+    assert!(!state::backup::unfinished(root));
+    assert!(
+        beside_the_file(root)
+            .iter()
+            .any(|path| path.to_string_lossy().ends_with(".damaged")),
+        "{:?}",
+        beside_the_file(root)
+    );
+    let start = started(root);
+    assert_eq!(start.found, TimesFound::Read);
+    assert!(start.zones.is_empty());
+}
+
+/// A version of the part that no build writes, past the range of a version, is damage of the part:
+/// the restore makes it again and ends, as its preview says. Break: read the version only as the
+/// open of a part reads it (the read fails after the mark, and every run stops under it).
+#[test]
+fn a_version_that_no_build_writes_is_made_again_by_a_restore() {
+    let (_dir, roots, archive) = archived();
+    changed(
+        &roots.state.path,
+        "UPDATE schema_parts SET version = 4294967296 WHERE part = 'record_times'",
+    );
+    salvaged_by_the_restore(
+        &roots,
+        &archive,
+        "at schema version 4294967296, which no build writes",
+    );
+}
+
+/// A damaged schema on page 1, a page that the parts share, refuses a start, and the preview of a
+/// restore says that a new state file takes the place of the old one, which the run does. Break:
+/// say that the run empties the part in place.
+#[test]
+fn the_preview_says_that_a_new_state_file_takes_the_place_of_a_damaged_one() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    drop(started(root));
+    let file = root.join(FILE);
+    let mut bytes = std::fs::read(&file).unwrap();
+    for byte in &mut bytes[100..4096] {
+        *byte = 0x5a;
+    }
+    std::fs::write(&file, &bytes).unwrap();
+    salvaged_by_the_restore(&roots, &archive, "malformed");
+}
+
+/// A row of `schema_parts` whose value is past the bound of a value is damage of a page that the
+/// parts share: a start refuses with those words, the check before the mark and the empty after it
+/// agree that a new file takes its place, and the restore ends. Break: take a value past the bound
+/// as no damage (the check before the mark refuses, the empty after it does too).
+#[test]
+fn a_value_past_the_bound_in_the_parts_is_made_again_by_a_restore() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    drop(started(root));
+    let raw = rusqlite::Connection::open(root.join(FILE)).unwrap();
+    // The CHECK of the column holds a name to 32 bytes, so the value comes in past it, as a damaged
+    // cell holds it.
+    raw.execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    raw.execute(
+        "INSERT INTO schema_parts (part, version) VALUES (?1, 1)",
+        ["x".repeat(17 << 20)],
+    )
+    .unwrap();
+    drop(raw);
+    let refused = state::state_file::open_at_start(root, &mut |_| {}).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("a page that the parts share does not read"),
+        "{refused}"
+    );
+    salvaged_by_the_restore(
+        &roots,
+        &archive,
+        "a page that the parts share does not read",
+    );
+}
+
+/// A marker of a salvage whose new file is gone, with no state file, refuses a restore with
+/// `--yes` before its mark, and the preview names the refusal: the finish of that publication
+/// after the mark would refuse it. Break: ask nothing more of a file where a marker stands.
+// The stop of a publication is a hook of a build with debug assertions alone.
+#[cfg(debug_assertions)]
+#[test]
+fn a_publication_that_cannot_finish_refuses_a_restore_before_the_mark() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    changed(root, "DROP TABLE times");
+    state::publish::stop_after_the_move_of_the_file();
+    state::state_file::open_at_start(root, &mut |_| {}).unwrap_err();
+    std::fs::remove_file(root.join(state::publish::NEW_FILE)).unwrap();
+    assert!(root.join(state::publish::MARKER).exists() && !root.join(FILE).exists());
+
+    let mut report = Vec::new();
+    restore_reporting(&roots, &archive, None, false, "0.1.0", &mut report).unwrap();
+    let report = String::from_utf8(report).unwrap();
+    assert!(
+        report.contains("with --yes, the restore cannot empty the times of records, because"),
+        "{report}"
+    );
+    let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(
+        refused.starts_with("the restore cannot empty the times of records, because")
+            && refused.contains(&root.join(state::publish::MARKER).display().to_string()),
+        "{refused}"
+    );
+    assert!(!state::backup::unfinished(root));
+    assert!(root.join(state::publish::MARKER).exists());
+}
+
+/// A marker of the publication of a restore, which no code of this build finishes, refuses this
+/// restore with `--yes` before its mark, with words that say a later build began it and how to go
+/// on, and no advice to run the same restore again. Breaks: let the check before the mark take a
+/// marker of a restore as one of a start (the finish after the mark refuses, under the mark), or
+/// refuse with the words of the start (`Run the same restore again`).
+// The stop of a publication is a hook of a build with debug assertions alone.
+#[cfg(debug_assertions)]
+#[test]
+fn a_marker_of_a_restore_refuses_a_restore_before_the_mark() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    drop(started(root));
+    std::fs::copy(root.join(FILE), root.join(state::publish::RESTORE_FILE)).unwrap();
+    let held = state::auth_lock::AuthLock::take_waiting(root, || {}).unwrap();
+    state::publish::stop_after_the_move_of_the_file();
+    let kind = state::publish::Kind::Restore(state::publish::Restored {
+        fingerprint: String::from("0123abcd"),
+        selection: Vec::new(),
+    });
+    state::publish::publish(root, kind, &held).unwrap_err();
+    drop(held);
+    assert!(root.join(state::publish::MARKER).exists());
+
+    let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(
+        refused.starts_with("the restore cannot empty the times of records, because")
+            && refused.contains("a later build began a restore here")
+            && refused.contains(&format!(
+                "move {} and {} aside",
+                root.join(state::publish::MARKER).display(),
+                root.join(state::publish::RESTORE_FILE).display()
+            ))
+            && !refused.contains("Run the same restore again"),
+        "{refused}"
+    );
+    assert!(!state::backup::unfinished(root));
+    assert!(root.join(state::publish::MARKER).exists());
+}
+
+/// A state file that the user of the restore cannot write, here mode 0400, refuses a restore with
+/// `--yes` before its mark, with words that name its mode and its owner, and the preview names it.
+/// The rows stand. A user that is root writes any file, so the test does not run as root. Break:
+/// copy the file with no look at what the empty after the mark writes (the delete fails under the
+/// mark).
+#[test]
+fn a_state_file_that_this_user_cannot_write_refuses_a_restore_before_the_mark() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    drop(started(root));
+    let file = root.join(FILE);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
+    refused_before_the_mark(
+        &roots,
+        &archive,
+        "this user cannot write it: its mode is 0400, and its owner is the user",
+    );
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(rows_of_home(root), 2);
+}
+
+/// The state file of `root`, here with its table `times` gone, salvaged by a start that a stop cut
+/// short right after it placed its marker: the marker and the new file stand beside the old file.
+#[cfg(debug_assertions)]
+fn salvage_stopped_after_its_marker(root: &Path) {
+    changed(root, "DROP TABLE times");
+    state::publish::stop_after_the_marker();
+    state::state_file::open_at_start(root, &mut |_| {}).unwrap_err();
+    assert!(
+        root.join(state::publish::MARKER).exists()
+            && root.join(state::publish::NEW_FILE).exists()
+            && root.join(FILE).exists()
+    );
+}
+
+/// The new file of a publication that waits, which holds the part `control` of a later build,
+/// refuses a restore before its mark, and the words name that new file, not the state file. Break:
+/// name each file of the copy as the state file.
+#[cfg(debug_assertions)]
+#[test]
+fn the_refusal_names_the_new_file_of_a_publication_that_waits() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    salvage_stopped_after_its_marker(root);
+    let new = root.join(state::publish::NEW_FILE);
+    let raw = rusqlite::Connection::open(&new).unwrap();
+    raw.execute_batch("INSERT INTO schema_parts (part, version) VALUES ('control', 30)")
+        .unwrap();
+    drop(raw);
+    let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(
+        refused.contains(&format!("{}: it holds the part control", new.display())),
+        "{refused}"
+    );
+    assert!(!state::backup::unfinished(root));
+}
+
+/// Where a salvage waits with its new file and the old file still stands, the preview says that
+/// the run first moves the old file aside and puts the new one in its place, then empties it, and
+/// the run does so and ends. Break: leave the finish out of the preview.
+#[cfg(debug_assertions)]
+#[test]
+fn the_preview_names_the_file_that_the_finish_of_a_salvage_moves_aside() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    salvage_stopped_after_its_marker(root);
+    let [file, wal, shm, journal] = names(root);
+    let moved: Vec<String> = [wal, shm, journal, file.clone()]
+        .iter()
+        .filter(|path| path.exists())
+        .map(|path| path.display().to_string())
+        .collect();
+    let planned = planned(root).unwrap();
+    let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+    let lines = deletion_lines(&staged, root, Some(&planned)).unwrap();
+    drop(staged);
+    let finish = format!(
+        "it first finishes the publication of {} that a stop cut short: it moves {} aside to {}, \
+         and puts the new file in its place",
+        root.join(state::publish::NEW_FILE).display(),
+        moved.join(", "),
+        root.join("state.sqlite.damaged").display()
+    );
+    assert_eq!(
+        lines[lines.len() - 2..],
+        [
+            finish,
+            format!("it empties the times of records in {}", file.display())
+        ],
+        "{lines:#?}"
+    );
+
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    assert!(!state::backup::unfinished(root));
+    assert!(!root.join(state::publish::MARKER).exists());
+    assert!(root.join("state.sqlite.damaged").exists());
+    let start = started(root);
+    assert_eq!(start.found, TimesFound::Read);
+    assert!(start.zones.is_empty());
+}
+
+/// A state file with a second name outside the state root, a hard link, refuses a restore with
+/// `--yes` before its mark: the empty would change the file under that name too. The preview names
+/// it, and the file under the other name keeps its bytes. Break: take a file with two names (the
+/// empty deletes the rows under both).
+#[test]
+fn a_state_file_with_a_second_name_refuses_a_restore_before_the_mark() {
+    let (dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    drop(started(root));
+    let other = dir.path().join("kept.sqlite");
+    std::fs::hard_link(root.join(FILE), &other).unwrap();
+    let kept = std::fs::read(&other).unwrap();
+    refused_before_the_mark(&roots, &archive, "it has 2 names");
+    assert_eq!(std::fs::read(&other).unwrap(), kept);
+    std::fs::remove_file(&other).unwrap();
+    assert_eq!(rows_of_home(root), 2);
+}
+
+/// A state root swapped for a link to a second root right after the claim of a restore: the
+/// preview and the run with `--yes` change nothing of the second root. Its state file keeps its
+/// rows, every name and mode, and the bytes of each name of the state file, and the folder of a
+/// copy that stands in it stays. The run with `--yes` refuses. Break: drop the look at the path in
+/// the check before the mark (the preview deletes the folder of the second root).
+#[test]
+fn a_state_root_swapped_after_the_claim_leaves_the_other_root_as_it_was() {
+    for yes in [false, true] {
+        let (dir, roots, archive) = archived();
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        seeded(&other);
+        std::fs::create_dir(other.join(format!("{}x", state::state_file::SCRATCH_PREFIX))).unwrap();
+        let before = as_it_was(&other);
+        let run: Box<dyn FnMut()> = {
+            let (root, other) = (roots.state.path.clone(), other.clone());
+            let moved = dir.path().join("moved");
+            Box::new(move || {
+                std::fs::rename(&root, &moved).unwrap();
+                std::os::unix::fs::symlink(&other, &root).unwrap();
+            })
+        };
+        super::super::restore::RESTORE_RUNS_AT
+            .with(|at| *at.borrow_mut() = Some(("after the claim", run)));
+        let mut report = Vec::new();
+        let ran = restore_reporting(&roots, &archive, None, yes, "0.1.0", &mut report);
+        super::super::restore::RESTORE_RUNS_AT.with(|at| *at.borrow_mut() = None);
+        if yes {
+            assert!(ran.is_err(), "{ran:?}");
+        }
+        assert_eq!(as_it_was(&other), before, "yes: {yes}");
+        assert_eq!(rows_of_home(&other), 2, "yes: {yes}");
+    }
 }

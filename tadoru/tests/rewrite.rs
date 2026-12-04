@@ -349,7 +349,7 @@ fn only_names_its_stores() {
 }
 
 /// The first store that refuses stops the run, and the lists say what it rewrote and what it did
-/// not reach. A start that did not finish with `record_times.sqlite` refuses at the look, before
+/// not reach. A start that did not finish a publication of `state.sqlite` refuses at the look, before
 /// any write, and `serials.sqlite`, which is not there, is not listed as not reached; a store of a
 /// later build refuses at its rewrite, after the stores before it. Breaks: the run goes on after a
 /// refusal; a store that is not there listed as not reached.
@@ -357,7 +357,7 @@ fn only_names_its_stores() {
 fn a_refusal_lists_what_was_rewritten_and_what_was_not_reached() {
     let dir = tempfile::tempdir().unwrap();
     let state = stores(dir.path());
-    std::fs::write(state.join(state::record_times::NEW_FILE), b"").unwrap();
+    std::fs::write(state.join(state::publish::NEW_FILE), b"").unwrap();
     let before = inodes(&state);
     let refused = rewrite(dir.path(), &[]);
     assert!(!refused.status.success());
@@ -367,7 +367,7 @@ fn a_refusal_lists_what_was_rewritten_and_what_was_not_reached() {
         "{said}"
     );
     assert!(
-        said.contains("rewrote: none\nrefused: record_times.sqlite\n"),
+        said.contains("rewrote: none\nrefused: state.sqlite\n"),
         "{said}"
     );
     assert!(
@@ -377,7 +377,7 @@ fn a_refusal_lists_what_was_rewritten_and_what_was_not_reached() {
     // `serials.sqlite` is not there, and the run said so: it is not a store left to reach.
     assert!(text(&refused.stdout).contains("no serials.sqlite, nothing to rewrite"));
     assert_eq!(inodes(&state), before);
-    std::fs::remove_file(state.join(state::record_times::NEW_FILE)).unwrap();
+    std::fs::remove_file(state.join(state::publish::NEW_FILE)).unwrap();
 
     rusqlite::Connection::open(state.join(state::control::FILE))
         .unwrap()
@@ -541,7 +541,9 @@ fn an_account_command_beside_a_rewrite_names_it() {
     assert!(!refused.status.success());
     let said = text(&refused.stderr);
     assert!(
-        said.contains("a restore or a rewrite of this state root holds"),
+        said.contains(
+            "a restore, a rewrite or a start of the server that opens the state file holds"
+        ),
         "{said}"
     );
 }

@@ -73,7 +73,7 @@ pub(super) fn objects(connection: &Connection, schema: &str) -> rusqlite::Result
 /// each in its own transaction with foreign keys off, as the migration of a part runs them. So the
 /// texts in its `sqlite_master` are the texts that a file migrated to `version` holds. The steps
 /// are code of the build, not input.
-pub(super) fn reference(steps: &[Migration], version: u32) -> rusqlite::Result<Connection> {
+pub(crate) fn reference(steps: &[Migration], version: u32) -> rusqlite::Result<Connection> {
     let reference = Connection::open_in_memory()?;
     reference.pragma_update(None, "foreign_keys", "OFF")?;
     for step in steps.iter().filter(|step| step.version <= version) {

@@ -258,7 +258,7 @@ enum Obstacle {
     Sweep,
     /// `control.sqlite` here a link.
     LedgerLink,
-    /// A directory at `record_times.sqlite-journal`.
+    /// A directory at `state.sqlite-journal`.
     Times,
     /// A directory at `auth.sqlite-journal`, a side file of a database that the restore puts in
     /// place.
@@ -285,7 +285,7 @@ impl Obstacle {
             Self::QueryLogPlace => root.join("telemetry.place.new"),
             Self::Sweep => root.join("generations/999/link"),
             Self::LedgerLink => root.join(state::control::FILE),
-            Self::Times => root.join(format!("{}-journal", state::record_times::FILE)),
+            Self::Times => root.join(format!("{}-journal", state::publish::FILE)),
             Self::Side => root.join(format!("{}-journal", state::auth::FILE)),
             Self::Pending => root.join(state::backup::PENDING_LISTS),
         }

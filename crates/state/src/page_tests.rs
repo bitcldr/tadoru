@@ -48,21 +48,27 @@ fn the_page_states_the_sync_and_the_delete_of_each_store() {
     OPENED.with(|opened| opened.borrow_mut().clear());
     let control = crate::ControlStore::open(root).unwrap();
     drop(crate::witness::SerialWitness::open(root).unwrap());
-    drop(crate::RecordTimes::open_at_start(root).unwrap());
+    drop(
+        crate::state_file::open_at_start(root, &mut |_| {})
+            .unwrap()
+            .record_times()
+            .unwrap(),
+    );
     drop(crate::AuthStore::open(root).unwrap());
     drop(query_log::TelemetryStore::open(root, Retention::default()).unwrap());
     drop(control);
 
     let page_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manual/server/databases.md");
     let page = std::fs::read_to_string(page_path).unwrap();
-    for file in [
-        "control.sqlite",
-        "serials.sqlite",
-        "record_times.sqlite",
-        "auth.sqlite",
-        "telemetry.sqlite",
+    // Each open by its file, or by its part for a part of the state file, and its row on the page.
+    for (opened_as, file) in [
+        ("control.sqlite", "control.sqlite"),
+        ("serials.sqlite", "serials.sqlite"),
+        ("record_times", "state.sqlite"),
+        ("auth.sqlite", "auth.sqlite"),
+        ("telemetry.sqlite", "telemetry.sqlite"),
     ] {
-        let (sync, secure_delete) = opened(file);
+        let (sync, secure_delete) = opened(opened_as);
         let cells = row(&page, file);
         // SQLite reports FULL as 2 and NORMAL as 1.
         let word = match sync {

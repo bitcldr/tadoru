@@ -1661,38 +1661,42 @@ fn the_record_of_owed_lists_goes_with_its_new_copy() {
     );
 }
 
-/// An archive that names the store of the times of records, a side file of it, or a name that a
-/// start moves it to, in any case, is refused, so a crafted archive cannot put rows of another
-/// installation in place after the restore deleted them. A backup carries
-/// none of them, the query log asked for too. The control: the archive as written stages.
-/// Breaks: drop the refusal of the name, or list the store among the databases.
+/// An archive that names the state file, a side file of it, or a name that a publication, a
+/// salvage, a build or a rewrite gives it, in any case, is refused, so a crafted archive cannot put
+/// rows of another installation in place after the restore emptied them. A backup carries none of
+/// them, the query log asked for too. The control: the archive as written stages. Breaks: drop the
+/// refusal of the name, or list the file among the databases.
 #[test]
-fn an_archive_does_not_carry_the_times_of_records() {
+fn an_archive_does_not_carry_the_state_file() {
     let (dir, mut what) = a_server();
     what.telemetry = true;
-    let store = crate::RecordTimes::open_at_start(&what.state_root)
-        .unwrap()
-        .store;
+    let mut opened = crate::state_file::open_at_start(&what.state_root, &mut |_| {}).unwrap();
+    let store = opened.record_times().unwrap().store;
     let archive = dir.path().join("backup.tar.gz");
     let backed = write(&what, &archive).unwrap();
     drop(store);
+    assert!(what.state_root.join("state.sqlite").exists());
     assert!(
         backed
             .manifest
             .entries
             .iter()
-            .all(|entry| !entry.path.to_string_lossy().starts_with("record_times")),
+            .all(|entry| !entry.path.to_string_lossy().starts_with("state.sqlite")),
         "{:?}",
         backed.manifest.entries
     );
     for name in [
-        "record_times.sqlite",
-        "Record_Times.SQLITE",
-        "record_times.sqlite-wal",
-        "record_times.sqlite-shm",
-        "record_times.sqlite-journal",
-        "record_times.sqlite.damaged",
-        "record_times.sqlite.new",
+        "state.sqlite",
+        "State.SQLITE",
+        "state.sqlite-wal",
+        "state.sqlite-shm",
+        "state.sqlite-journal",
+        "state.sqlite.damaged",
+        "state.sqlite.new",
+        "state.sqlite.restore",
+        "state.sqlite.aside",
+        "state.sqlite.aside.new",
+        "state.sqlite.rewrite",
     ] {
         let mut manifest = backed.manifest.clone();
         let mut planted = manifest.entries[0].clone();
@@ -1701,9 +1705,11 @@ fn an_archive_does_not_carry_the_times_of_records() {
         let crafted = dir.path().join("crafted.tar.gz");
         rewrite_with(&archive, &crafted, &manifest);
         let error = stage(&crafted, "0.1.0", what.passphrase.as_ref())
-            .expect_err("a name of the times of records");
+            .expect_err("a name of the state file");
         assert!(
-            error.to_string().contains("times of records of a node"),
+            error
+                .to_string()
+                .contains("is a name of the state file of a node, which no archive holds"),
             "{name}: {error}"
         );
     }
@@ -1761,12 +1767,12 @@ pub(super) fn with_listed(from: &Path, to: &Path, path: &str, bytes: &[u8]) {
     });
 }
 
-/// An entry under a name of the times of records that the manifest does not list is refused
-/// too: a regular file in another case, a directory, and a hard link to a listed file. The
-/// control: a listed file of that name below `generations/`, as a zone can name one, stages.
-/// Break: check the paths of the manifest alone.
+/// An entry under a name of the state file that the manifest does not list is refused too: a
+/// regular file in another case, a directory, and a hard link to a listed file. The control: a
+/// listed file of that name below `generations/`, as a zone can name one, stages. Break: check the
+/// paths of the manifest alone.
 #[test]
-fn an_unlisted_entry_of_the_times_of_records_is_refused() {
+fn an_unlisted_entry_of_the_state_file_is_refused() {
     let (dir, what) = a_server();
     let archive = dir.path().join("backup.tar.gz");
     let backed = write(&what, &archive).unwrap();
@@ -1790,11 +1796,7 @@ fn an_unlisted_entry_of_the_times_of_records_is_refused() {
         header.set_mode(0o700);
         header.set_cksum();
         writing
-            .append_data(
-                &mut header,
-                "state/record_times.sqlite-wal/",
-                std::io::empty(),
-            )
+            .append_data(&mut header, "state/state.sqlite-wal/", std::io::empty())
             .unwrap();
     };
     let link = |writing: &mut tar::Builder<Vec<u8>>| {
@@ -1803,12 +1805,12 @@ fn an_unlisted_entry_of_the_times_of_records_is_refused() {
         header.set_size(0);
         header.set_mode(0o600);
         writing
-            .append_link(&mut header, "state/record_times.sqlite", &listed)
+            .append_link(&mut header, "state/state.sqlite", &listed)
             .unwrap();
     };
     let crafted = dir.path().join("crafted.tar.gz");
     let cases: [(&str, Extra<'_>); 3] = [
-        ("a file", Box::new(file("state/Record_Times.SQLITE"))),
+        ("a file", Box::new(file("state/State.SQLITE"))),
         ("a directory", Box::new(directory)),
         ("a hard link", Box::new(link)),
     ];
@@ -1819,86 +1821,33 @@ fn an_unlisted_entry_of_the_times_of_records_is_refused() {
             .to_string();
         // A hard link is refused as a link before it is unpacked.
         let words = match case {
-            "a hard link" => "record_times.sqlite is a hard link, which no backup writes",
-            _ => "times of records of a node",
+            "a hard link" => "state.sqlite is a hard link, which no backup writes",
+            _ => "is a name of the state file of a node",
         };
         assert!(error.contains(words), "{case}: {error}");
     }
-    with_listed(
-        &archive,
-        &crafted,
-        "generations/1/record_times.sqlite",
-        b"x",
-    );
+    with_listed(&archive, &crafted, "generations/1/state.sqlite", b"x");
     stage(&crafted, "0.1.0", what.passphrase.as_ref()).unwrap();
 }
 
-/// A directory at a name of the times of records is a blocker, read with no link
-/// followed; a file, a link and a name that is not there are none. Break: take every entry
-/// that stands for a file.
+/// A directory or a link at a name of the state file is a blocker, read with no link followed: the
+/// open of the part that the restore empties refuses both. A regular file and a name that is not
+/// there are none. Breaks: take every entry that stands, or let a link pass.
 #[test]
-fn a_name_of_the_times_of_records_that_is_no_file_blocks_the_delete() {
+fn a_name_of_the_state_file_that_is_no_regular_file_blocks_the_restore() {
     let (dir, what) = a_server();
     let root = &what.state_root;
     let pinned = PinnedRoot::open(root).unwrap();
     assert!(record_times_blockers(&pinned).unwrap().is_empty());
-    std::fs::write(root.join(crate::record_times::FILE), "a store\n").unwrap();
-    std::os::unix::fs::symlink(dir.path(), root.join("record_times.sqlite-wal")).unwrap();
+    std::fs::write(root.join("state.sqlite"), "a file\n").unwrap();
     assert!(record_times_blockers(&pinned).unwrap().is_empty());
-    let shm = root.join("record_times.sqlite-shm");
-    let journal = root.join("record_times.sqlite-journal");
+    let wal = root.join("state.sqlite-wal");
+    let shm = root.join("state.sqlite-shm");
+    let journal = root.join("state.sqlite-journal");
+    std::os::unix::fs::symlink(dir.path(), &wal).unwrap();
     std::fs::create_dir(&shm).unwrap();
     std::fs::create_dir(&journal).unwrap();
-    assert_eq!(record_times_blockers(&pinned).unwrap(), [shm, journal]);
-}
-
-/// The delete of the times of records takes the store, its `-wal`, its `-shm` and its
-/// `-journal`, a link at a
-/// name as the link and not its target, and leaves a store moved aside as `.damaged`, which is
-/// kept for a person. A second run finds nothing and succeeds, as a run after a crash does. The
-/// listing of a preview names what stands, in the order of the delete. Breaks: delete the store
-/// alone, leave the `-journal`, or refuse a name that is not there.
-#[test]
-fn the_times_of_records_go_with_their_side_files() {
-    let (dir, what) = a_server();
-    let root = &what.state_root;
-    let store = root.join(crate::record_times::FILE);
-    let wal = root.join("record_times.sqlite-wal");
-    let shm = root.join("record_times.sqlite-shm");
-    let journal = root.join("record_times.sqlite-journal");
-    let damaged = root.join(crate::record_times::DAMAGED_FILE);
-    let target = dir.path().join("elsewhere");
-    std::fs::write(&store, "a store\n").unwrap();
-    std::fs::write(&wal, "a log\n").unwrap();
-    std::fs::write(&journal, "a journal\n").unwrap();
-    std::fs::write(&target, "not the state root's\n").unwrap();
-    std::os::unix::fs::symlink(&target, &shm).unwrap();
-    std::fs::write(&damaged, "kept\n").unwrap();
-    assert_eq!(
-        would_remove_record_times(root),
-        [store.clone(), wal.clone(), shm.clone(), journal.clone()]
-    );
-    let pinned = PinnedRoot::open(root).unwrap();
-    remove_record_times(&pinned).unwrap();
-    for path in [&store, &wal, &shm, &journal] {
-        assert!(std::fs::symlink_metadata(path).is_err(), "{path:?}");
-    }
-    assert_eq!(
-        std::fs::read_to_string(&target).unwrap(),
-        "not the state root's\n"
-    );
-    assert_eq!(std::fs::read_to_string(&damaged).unwrap(), "kept\n");
-    assert!(would_remove_record_times(root).is_empty());
-    remove_record_times(&pinned).unwrap();
-    // A directory at a name stops the delete, with the words and the path that
-    // `manual/server/troubleshooting.md` gives.
-    std::fs::create_dir(&journal).unwrap();
-    let error = remove_record_times(&pinned).unwrap_err().to_string();
-    assert!(
-        error.starts_with("deleting the times of records: ")
-            && error.contains(&journal.display().to_string()),
-        "{error}"
-    );
+    assert_eq!(record_times_blockers(&pinned).unwrap(), [wal, shm, journal]);
 }
 
 /// An archive holds `auth.sqlite` as the backup's copy of it ended. Sessions
@@ -2581,4 +2530,87 @@ fn no_archive_replaces_a_lock_of_the_node() {
         };
         assert!(error.to_string().contains(said), "{name}: {error}");
     }
+}
+
+/// An online backup that a hook pauses, with a read of `state.sqlite` open and the lock of the
+/// prune held as every backup holds it, and a server that ended before. A start that replaces
+/// nothing passes beside the backup and says no wait. A start that must salvage says that it
+/// waits for the backup, and moves no file while the backup holds it: the file keeps its inode,
+/// and nothing goes aside. Once the backup ends, the same start salvages. Breaks: take no lock of
+/// the prune before the salvage (the file moves under the read of the backup), or take it at every
+/// start (the start beside a backup waits).
+#[test]
+fn a_start_that_replaces_the_state_file_waits_for_a_backup() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let hang = std::time::Duration::from_secs(60);
+    let (dir, what) = a_server();
+    let root = what.state_root.clone();
+    crate::record_times::tests::written(&root);
+    let file = root.join(sqlite_base::part::FILE);
+
+    let (paused, is_paused) = std::sync::mpsc::channel();
+    let (resume, resumed) = std::sync::mpsc::channel::<()>();
+    let archive = dir.path().join("backup.tar.gz");
+    let read = file.clone();
+    let backup = std::thread::spawn(move || {
+        AFTER_DATABASES.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let reader = rusqlite::Connection::open_with_flags(
+                    &read,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .unwrap();
+                reader.execute_batch("BEGIN").unwrap();
+                let points: i64 = reader
+                    .query_row("SELECT count(*) FROM points", [], |row| row.get(0))
+                    .unwrap();
+                assert_eq!(points, 2);
+                paused.send(()).unwrap();
+                resumed.recv_timeout(hang).unwrap();
+                reader.execute_batch("COMMIT").unwrap();
+            }));
+        });
+        write(&what, &archive)
+    });
+    is_paused.recv_timeout(hang).unwrap();
+
+    let mut waits = Vec::new();
+    let mut opened =
+        crate::state_file::open_at_start(&root, &mut |waiting| waits.push(waiting)).unwrap();
+    assert_eq!(
+        waits,
+        Vec::new(),
+        "a start that replaces nothing waits for no backup"
+    );
+    drop(opened.record_times().unwrap());
+
+    crate::record_times::tests::unchecked(&root, "UPDATE times SET off = 2");
+    let inode = std::fs::metadata(&file).unwrap().ino();
+    let (waits, waited) = std::sync::mpsc::channel();
+    let starting_root = root.clone();
+    let starting = std::thread::spawn(move || {
+        crate::state_file::open_at_start(&starting_root, &mut |waiting| {
+            let _ = waits.send(waiting);
+        })
+        .map(|mut state| state.record_times().unwrap().found)
+    });
+    let first = waited.recv_timeout(hang).unwrap();
+    assert!(
+        matches!(first, crate::state_file::Waiting::Backup { .. }),
+        "{first:?}"
+    );
+    assert_eq!(std::fs::metadata(&file).unwrap().ino(), inode);
+    assert!(!root.join("state.sqlite.damaged").exists());
+    assert!(!root.join(crate::publish::NEW_FILE).exists());
+
+    resume.send(()).unwrap();
+    backup.join().unwrap().unwrap();
+    let found = starting.join().unwrap().unwrap();
+    assert!(
+        matches!(found, crate::TimesFound::Damaged { .. }),
+        "{found:?}"
+    );
+    assert_ne!(std::fs::metadata(&file).unwrap().ino(), inode);
+    assert!(root.join("state.sqlite.damaged").exists());
 }

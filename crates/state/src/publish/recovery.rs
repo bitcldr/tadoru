@@ -29,29 +29,27 @@ pub struct AtStart {
     pub finished: Option<Finished>,
 }
 
-/// Finish the publication of `marker`, which a stop cut short: where its new file stands, run the
-/// steps from 4 again, whatever stands under the name. Where it does not and the file stands, the
-/// rename of step 5 happened: sync the directory, then delete the marker as step 6 does. `held` is
-/// the hold of the accounts that the start or the restore took, as for [`publish`].
+/// The file that [`finish`] leaves at the name of the state file for `marker`, found by the looks
+/// of its checks, with nothing done: the new file of the marker where it stands, or else the state
+/// file, which the rename of step 5 put there. A restore asks it before its mark, so the checks of a
+/// finish that would refuse refuse while nothing is replaced.
 ///
 /// # Errors
 ///
-/// [`PublishError::Lost`] where neither the new file nor the file stands, which a person looks at,
-/// and the error of the step that failed.
-pub fn finish(root: &Path, marker: &Marker, held: &AuthLock) -> Result<Finished, PublishError> {
-    let _ = held;
+/// [`PublishError::NotReady`] where the new file stands as no regular file, or where a side file
+/// stands beside a state file that took the name, [`PublishError::FileStands`] where a publication
+/// of the kind made finds a state file, [`PublishError::Lost`] where neither stands, and
+/// [`PublishError::Disk`] where a look fails.
+pub fn finishes(root: &Path, marker: &Marker) -> Result<PathBuf, PublishError> {
     let new = root.join(marker.kind().new_file());
+    let file = root.join(FILE);
     if stands(&new)? {
         ready(&new)?;
-        if *marker.kind() == Kind::Made && stands(&root.join(FILE))? {
-            return Err(PublishError::FileStands {
-                path: root.join(FILE),
-            });
+        if *marker.kind() == Kind::Made && stands(&file)? {
+            return Err(PublishError::FileStands { path: file });
         }
-        closed(root, &new)?;
-        return steps(root, marker).map(Finished::Published);
+        return Ok(new);
     }
-    let file = root.join(FILE);
     if !stands(&file)? {
         return Err(PublishError::Lost {
             marker: root.join(MARKER),
@@ -70,6 +68,25 @@ pub fn finish(root: &Path, marker: &Marker, held: &AuthLock) -> Result<Finished,
                 ),
             });
         }
+    }
+    Ok(file)
+}
+
+/// Finish the publication of `marker`, which a stop cut short: where its new file stands, run the
+/// steps from 4 again, whatever stands under the name. Where it does not and the file stands, the
+/// rename of step 5 happened: sync the directory, then delete the marker as step 6 does. `held` is
+/// the hold of the accounts that the start or the restore took, as for [`publish`]. The checks are
+/// those of [`finishes`].
+///
+/// # Errors
+///
+/// The errors of [`finishes`], and the error of the step that failed.
+pub fn finish(root: &Path, marker: &Marker, held: &AuthLock) -> Result<Finished, PublishError> {
+    let _ = held;
+    let found = finishes(root, marker)?;
+    if found != root.join(FILE) {
+        closed(root, &found)?;
+        return steps(root, marker).map(Finished::Published);
     }
     sync(root, Event::SyncedRename, true)?;
     delete_marker(root)?;

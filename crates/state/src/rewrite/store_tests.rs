@@ -19,9 +19,12 @@ fn made(root: &Path, store: Store) {
         Store::Auth => drop(crate::AuthStore::open(root).unwrap()),
         Store::Control => drop(crate::ControlStore::open(root).unwrap()),
         Store::Serials => drop(open(&path, Durability::Flush, crate::witness::MIGRATIONS).unwrap()),
-        Store::RecordTimes => {
-            drop(open(&path, Durability::Relaxed, crate::record_times::MIGRATIONS).unwrap())
-        }
+        Store::State => drop(
+            crate::state_file::open_at_start(root, &mut |_| {})
+                .unwrap()
+                .record_times()
+                .unwrap(),
+        ),
         Store::Telemetry => {
             drop(query_log::TelemetryStore::open(root, query_log::Retention::default()).unwrap())
         }
@@ -47,7 +50,7 @@ fn marked(store: Store) -> (&'static str, &'static str) {
              VALUES (CAST(?1 AS BLOB), ?1, 1, ?2, 0, 'served', 1)",
             "DELETE FROM witness WHERE name LIKE 'dropped-%'",
         ),
-        Store::RecordTimes => (
+        Store::State => (
             "INSERT INTO points (zone, version, revision, record, files, journal, sequence)
              VALUES (substr(?1, 1, 40), zeroblob(16), ?2, zeroblob(32), zeroblob(32), NULL, 0)",
             "DELETE FROM points WHERE zone LIKE 'dropped-%'",
@@ -302,12 +305,14 @@ fn a_refused_query_log_keeps_its_count_of_the_lists() {
 }
 
 /// A store at an older schema, at a newer one, the prerelease `auth.sqlite`, and a database that
-/// holds the tables but another application id: each refused, with its rows. Breaks: the version
-/// alone (the prerelease file passes); no list of tables; no check of the application id.
+/// holds the tables but another application id: each refused, with its rows. The state file with a
+/// part past the build, and with a part that this build keeps in a file of its own, too. Breaks:
+/// the version alone (the prerelease file passes); no list of tables; no check of the application
+/// id; no check of each part.
 #[test]
 fn a_store_of_another_schema_is_refused() {
     type Change = fn(&Connection);
-    let cases: [(Store, Change, &str); 5] = [
+    let cases: [(Store, Change, &str); 7] = [
         (
             Store::Control,
             |c| {
@@ -343,9 +348,25 @@ fn a_store_of_another_schema_is_refused() {
             "not a database of this server",
         ),
         (
-            Store::RecordTimes,
+            Store::State,
             |c| c.execute_batch("PRAGMA application_id = 0").unwrap(),
             "not a database of this server",
+        ),
+        (
+            Store::State,
+            |c| {
+                c.execute_batch("UPDATE schema_parts SET version = 9 WHERE part = 'record_times'")
+                    .unwrap();
+            },
+            "its part record_times is at schema version 9, which a later build wrote",
+        ),
+        (
+            Store::State,
+            |c| {
+                c.execute_batch("INSERT INTO schema_parts (part, version) VALUES ('auth', 1)")
+                    .unwrap();
+            },
+            "it holds the part auth, which this build keeps in a file of its own",
         ),
     ];
     for (store, change, words) in cases {
@@ -375,7 +396,10 @@ fn the_files_of_a_start_refuse_their_store() {
     for (store, blocker) in [
         (Store::Serials, crate::witness::NEW_FILE),
         (Store::Serials, crate::witness::ASIDE_FILE),
-        (Store::RecordTimes, crate::record_times::NEW_FILE),
+        (Store::State, crate::publish::NEW_FILE),
+        (Store::State, crate::publish::RESTORE_FILE),
+        (Store::State, sqlite_base::part::MARKER),
+        (Store::State, sqlite_base::part::MARKER_NEW),
     ] {
         let dir = tempfile::tempdir().unwrap();
         fixture(dir.path(), store);
@@ -398,7 +422,11 @@ fn the_files_of_a_start_refuse_their_store() {
 fn every_store_is_rewritten_or_named_left() {
     let mut found = BTreeSet::new();
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut walk = vec![crate_dir.join("src"), crate_dir.join("../query-log/src")];
+    let mut walk = vec![
+        crate_dir.join("src"),
+        crate_dir.join("../query-log/src"),
+        crate_dir.join("../sqlite-base/src"),
+    ];
     while let Some(directory) = walk.pop() {
         for entry in std::fs::read_dir(&directory).unwrap() {
             let path = entry.unwrap().path();
@@ -438,11 +466,6 @@ fn each_store_names_its_newest_version_and_its_tables() {
         let dir = tempfile::tempdir().unwrap();
         made(dir.path(), store);
         let connection = Connection::open(dir.path().join(store.file())).unwrap();
-        let version: u32 = connection
-            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
         let tables: BTreeSet<String> = connection
             .prepare(
                 "SELECT name FROM sqlite_schema WHERE type = 'table'
@@ -454,7 +477,33 @@ fn each_store_names_its_newest_version_and_its_tables() {
             .collect::<Result<_, _>>()
             .unwrap();
         let spec = store.spec();
-        assert_eq!(spec.newest, version, "{store:?}");
+        match spec.versions {
+            Versions::Store(newest) => {
+                let version: u32 = connection
+                    .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                        row.get(0)
+                    })
+                    .unwrap();
+                assert_eq!(newest, version, "{store:?}");
+            }
+            Versions::Parts(parts) => {
+                let found: BTreeSet<(String, u32)> = connection
+                    .prepare("SELECT part, version FROM schema_parts")
+                    .unwrap()
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                let wanted: BTreeSet<(String, u32)> = parts
+                    .iter()
+                    .map(|(part, steps)| {
+                        let newest = steps.iter().map(|step| step.version).max().unwrap();
+                        (part.name().to_owned(), newest)
+                    })
+                    .collect();
+                assert_eq!(found, wanted, "{store:?}");
+            }
+        }
         let named: BTreeSet<String> = spec.tables.iter().map(|t| (*t).to_owned()).collect();
         assert_eq!(named, tables, "{store:?}");
         let id: i64 = connection

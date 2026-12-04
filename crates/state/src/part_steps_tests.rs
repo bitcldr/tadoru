@@ -18,11 +18,10 @@ fn stores() -> [(Part, &'static [Migration]); 4] {
     ]
 }
 
-/// The steps that write the header of the file, by part and version: the step of the times that
-/// sets the application id of its own file before the one file. It goes when the times move into
-/// the one file, and the test fails while it is listed and no longer writes the header, so the
-/// entry does not outlive the step.
-const HEADER_WRITERS: [(Part, u32); 1] = [(Part::RecordTimes, 1)];
+/// The steps that write the header of the file, by part and version. None: the one file has one
+/// application id, which its make sets. A step that writes the header fails the test, unless it is
+/// listed here, and an entry that no longer writes the header fails it too.
+const HEADER_WRITERS: [(Part, u32); 0] = [];
 
 /// A row in each table of each part of the file other than `part`, so a step that writes or deletes
 /// the rows of another part changes what [`outside`] reads. Each value has the type of its column,

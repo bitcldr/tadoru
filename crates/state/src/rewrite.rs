@@ -89,8 +89,8 @@ pub(crate) enum Check {
 pub(crate) struct Spec {
     /// The name of the store under the state root.
     pub(crate) file: &'static str,
-    /// The newest schema version of this build. A store at another refuses.
-    pub(crate) newest: u32,
+    /// The schema versions of this build. A store at another refuses.
+    pub(crate) versions: Versions,
     /// The tables that the store holds at that version, so a database of another kind under its
     /// name refuses.
     pub(crate) tables: &'static [&'static str],
@@ -102,6 +102,28 @@ pub(crate) struct Spec {
     pub(crate) lists: bool,
     /// The files of a start that did not finish with the store. Each refuses the store.
     pub(crate) blockers: &'static [&'static str],
+}
+
+/// Where a store keeps the version of its schema, and the newest of this build.
+#[derive(Clone, Copy)]
+pub(crate) enum Versions {
+    /// The table `schema_version` of a store of its own, at this newest version.
+    Store(u32),
+    /// The table `schema_parts` of the state file: each part that this build keeps in it, at the
+    /// newest of its steps, and no other part.
+    Parts(&'static [(sqlite_base::part::Part, &'static [crate::open::Migration])]),
+}
+
+impl std::fmt::Debug for Versions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Store(newest) => formatter.debug_tuple("Store").field(newest).finish(),
+            Self::Parts(parts) => formatter
+                .debug_list()
+                .entries(parts.iter().map(|(part, _)| part))
+                .finish(),
+        }
+    }
 }
 
 /// The auto-vacuum mode of a file, as its header says.

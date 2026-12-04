@@ -302,18 +302,32 @@ Each refusal of a name of the machine covers two things. One is a name of the ma
 a file that an archive unpacks and that its manifest does not list.
 [Troubleshooting](troubleshooting.md) says what they are and how to delete them.
 
-`record_times.sqlite` in the state root is the store of the time at which each record of a zone
-last changed. Each machine keeps its own times, from the changes that it saw. It is never in the
-archive, and its side files are not either. The server writes the store after each change of the
-records of a zone.
+`state.sqlite` in the state root is the state file. Its part `record_times` holds the time at which
+each record of a zone last changed. Each machine keeps its own times, from the changes that it saw.
+The file is never in the archive, and its side files are not either. The server writes the part
+after each change of the records of a zone.
 
-A restore with `--yes` deletes the file, then its `-wal`, its `-shm` and its `-journal`, before it
-replaces any other file. After the restore, every record shows no time until it changes again:
-`GET /api/zones/{id}/records` gives it no `modified_at`. The preview lists them first under `this
-deletes`. Where one of these names is no file, such as a directory, the restore refuses before it
-replaces anything, and the preview names it. Where a restore stopped, a run of the same archive
-deletes them again. A restore refuses an archive that holds one of these names in any case, in its
-manifest or not. That includes a copy that a start moved aside.
+A restore with `--yes` empties the part `record_times` of the file, before it replaces any other
+file. The file stays in place. After the restore, every record shows no time until it changes
+again: `GET /api/zones/{id}/records` gives it no `modified_at`. The preview says `it empties the
+times of records in` and the path of the file. Where the part does not read, or a page that the
+parts of the file share does not, the restore makes a new state file with the part empty, and
+moves the damaged one aside as `state.sqlite.damaged`. The preview then says `so a new state file
+with no time in it takes its place`. Where there is no state file, the restore makes none, and the
+next start makes it. Where a name of the file or of its side files is no regular file, such as a
+directory or a link, the restore refuses before it replaces anything, and the preview names it.
+The restore also refuses before it replaces anything where the file is not the state file of this
+build: a file of another program, a file that is no database, or a file that a later build wrote.
+It refuses too where a new state file of a start waits to be put in place and cannot be, and where
+the marker of another restore stands, where the user of the restore cannot write the file, by its
+owner and its mode, and where the file has a second name, a hard link, whose times the empty would
+change too. To find all of this, the preview and the run with `--yes` check a copy of
+the file and of its side files, in a folder of the state root that only the user of the restore can
+enter: `.state-check-` and a random part, mode 0700. So the file of the node stays as it was. The
+folder goes when the check ends, and the next restore deletes one that a crash left. Where a restore stopped, a run of the same
+archive empties the part again. A restore refuses an archive that holds a name that starts with
+`state.sqlite` in any case, in its manifest or not. That includes its side files and every name of
+a publication or a copy aside.
 
 The root keys file, `trust-anchors.toml`, is never in the archive either, and a restore leaves
 the file of the machine as it is. The root can withdraw a key because somebody else holds it. A

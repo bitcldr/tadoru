@@ -1,10 +1,11 @@
 //! Who opens each SQLite store, and who gets a raw connection.
 //!
 //! The open of this crate hands out a raw `rusqlite::Connection`. Each store has one owner, the
-//! crate whose type opens it for writes: `state` owns `control.sqlite`, `auth.sqlite`,
-//! `serials.sqlite` and `record_times.sqlite`, and `query-log` owns
-//! `telemetry.sqlite`. The backup, the restore and the rewrite of `state` reach every store as an
-//! administrator. And no production path of either crate hands a connection to another crate.
+//! crate whose type opens it for writes: `state` owns `control.sqlite`, `auth.sqlite` and
+//! `serials.sqlite`, and `query-log` owns `telemetry.sqlite`. The part `record_times` of the state
+//! file is opened by its owner type alone. The backup, the restore, the rewrite and the open of the
+//! state file at a start reach every store as an administrator. And no production path of either
+//! crate hands a connection to another crate.
 //!
 //! The test reads the sources of the two crates as text, with the code of the tests left out, and
 //! holds two lists to them. Where it cannot resolve a form, it refuses the form rather than let it
@@ -46,26 +47,30 @@ enum Role {
 }
 
 /// The files that may be an administrator: the backup, the restore and the rewrite of `state`, the
-/// attach of the source of a copy, and the part of the query log. An administrator may take a raw
-/// connection apart (the authorizer, the online backup) and may name the state file. Each entry is
-/// the start of the path of an `Administrator` row of `SITES`, and a test fails on an entry that no
-/// row uses. The publication of a new state file joins when its code lands.
+/// attach of the source of a copy, the part of the query log, and the open of the state file at a
+/// start. An administrator may take a raw connection apart (the authorizer, the online backup) and
+/// may name the state file. Each entry is the start of the path of an `Administrator` row of
+/// `SITES`, and a test fails on an entry that no row uses.
 ///
 /// The part of the query log keeps its own file, `telemetry/state.sqlite`, until the one state file
 /// holds it: it makes that file again where it is lost or damaged, so it names the file and makes
 /// it. Its rows are two functions of the one file.
-const ADMINISTRATORS: [&str; 4] = [
+const ADMINISTRATORS: [&str; 5] = [
     "crates/state/src/backup",
     "crates/state/src/rewrite",
     "crates/state/src/part_copy/attach.rs",
     "crates/query-log/src/part.rs",
+    "crates/state/src/state_file",
 ];
 
 /// The files of the administrators that may make the state file (`part::make`), open it as an
 /// administrator (`open_administrator`) or run the steps of a part (`migrate_part`): the make of
-/// the part of the query log, which makes its own file again where it is lost or damaged. The test
-/// fails on an entry that holds no such function.
-const MAKERS: [&str; 1] = ["crates/query-log/src/part.rs"];
+/// the part of the query log, which makes its own file again where it is lost or damaged, and the
+/// open of the state file at a start. The test fails on an entry that holds no such function.
+const MAKERS: [&str; 2] = [
+    "crates/query-log/src/part.rs",
+    "crates/state/src/state_file",
+];
 
 /// The module of each part of the one state file whose owner type opens it with `open_part`: the
 /// function of a `Part` row of that part is in a file of the module. A part adds one row here, and
@@ -145,20 +150,11 @@ const SITES: &[(&str, &str, Role)] = &[
         "version_read_only",
         Role::Owner("control.sqlite"),
     ),
+    // The first part of the one state file that its owner type opens.
     (
         "crates/state/src/record_times.rs",
-        "open_at_start",
-        Role::Owner("record_times.sqlite"),
-    ),
-    (
-        "crates/state/src/record_times.rs",
-        "read_whole",
-        Role::Owner("record_times.sqlite"),
-    ),
-    (
-        "crates/state/src/record_times.rs",
-        "make_new",
-        Role::Owner("record_times.sqlite"),
+        "open",
+        Role::Part("record_times"),
     ),
     (
         "crates/state/src/witness.rs",
@@ -193,6 +189,81 @@ const SITES: &[(&str, &str, Role)] = &[
     (
         "crates/state/src/rewrite/hold.rs",
         "rewrite_spec",
+        Role::Administrator,
+    ),
+    // The open of the state file at a start: its make, its check, its salvage, and the check before
+    // the mark of a restore and the empty of the times after it, each of which names the file.
+    (
+        "crates/state/src/state_file.rs",
+        "open_at_start",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/restore_check.rs",
+        "restore_can_empty",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/restore_check.rs",
+        "copied",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/restore_check.rs",
+        "path",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/restore_check.rs",
+        "words",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file.rs",
+        "emptied",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file.rs",
+        "salvage",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file.rs",
+        "fresh",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/check.rs",
+        "parts",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/check.rs",
+        "checked",
+        Role::Administrator,
+    ),
+    // The backup and the restore name the state file, whose times a restore empties and which no
+    // archive holds.
+    (
+        "crates/state/src/backup.rs",
+        "state_file_names",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/backup.rs",
+        "reserved",
+        Role::Administrator,
+    ),
+    // The rewrite names the state file, its store, and the files of a publication that block it.
+    (
+        "crates/state/src/rewrite/stores.rs",
+        "file",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/rewrite/stores.rs",
+        "spec",
         Role::Administrator,
     ),
     // The reference of a part that the copy of a part builds in memory: no store.
@@ -294,10 +365,9 @@ const SITES: &[(&str, &str, Role)] = &[
 ];
 
 /// The module of each store: the files whose path starts so may own it.
-const MODULES: [(&str, &str); 5] = [
+const MODULES: [(&str, &str); 4] = [
     ("auth.sqlite", "crates/state/src/auth"),
     ("control.sqlite", "crates/state/src/control"),
-    ("record_times.sqlite", "crates/state/src/record_times"),
     ("serials.sqlite", "crates/state/src/witness"),
     ("telemetry.sqlite", "crates/query-log/src/"),
 ];
@@ -754,8 +824,8 @@ fn role_problem(file: &str, function: &str, role: Role) -> Option<String> {
         Role::Administrator => {
             (!ADMINISTRATORS.iter().any(|admin| in_module(file, admin))).then(|| {
                 format!(
-                    "{file}: {function} is no backup, no restore, no rewrite and no attach of \
-                     the source of a copy"
+                    "{file}: {function} is no backup, no restore, no rewrite, no attach of the \
+                     source of a copy and no open of the state file at a start"
                 )
             })
         }

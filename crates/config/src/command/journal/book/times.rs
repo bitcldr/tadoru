@@ -236,7 +236,10 @@ mod tests {
 
     /// A book whose store is ready, with no zone known.
     fn ready_book(dir: &tempfile::TempDir) -> ZoneBook {
-        let start = RecordTimes::open_at_start(dir.path()).expect("a store");
+        let start = state::state_file::open_at_start(dir.path(), &mut |_| {})
+            .expect("the state file opens")
+            .record_times()
+            .expect("a store");
         let book = ZoneBook::default();
         book.times_open(BTreeMap::new(), Arc::new(start.store));
         book

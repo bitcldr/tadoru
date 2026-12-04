@@ -224,8 +224,8 @@ fn a_name_that_only_looks_like_a_side_file_is_taken() {
 
 /// Each reserved name of a node that the manifest does not list, which `tar` unpacks at the root of
 /// the state root, is refused with the words of its refusal in the manifest, in another case too.
-/// The control: the same name below `generations/`. Break: check only the times of records in the
-/// walk, as before, and every other name stages.
+/// The control: the same name below `generations/`. Break: check only the state file in the walk,
+/// and every other name stages.
 #[test]
 fn an_unpacked_reserved_name_is_refused() {
     let (dir, what) = a_server();
@@ -241,10 +241,7 @@ fn an_unpacked_reserved_name_is_refused() {
             "aging.clock.new",
             "is the file of the zone clock of the node",
         ),
-        (
-            "record_times.sqlite",
-            "is the store of the times of records",
-        ),
+        ("State.Sqlite", "is a name of the state file of a node"),
         ("projected.toml", "is a copy of an overwritten edit"),
         (
             "overwritten/server.toml",

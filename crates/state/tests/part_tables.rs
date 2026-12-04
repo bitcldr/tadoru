@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use rusqlite::Connection;
-use sqlite_base::part::Part;
+use sqlite_base::part::{Part, SCHEMA_PARTS};
 use tadoru_core::UnixSeconds;
 
 /// The parts whose tables stand in a file that a start makes, each with its file. A part adds one
@@ -23,7 +23,7 @@ const PARTS: [(Part, &str); 4] = [
     (Part::Auth, "auth.sqlite"),
     (Part::Control, "control.sqlite"),
     (Part::Serials, "serials.sqlite"),
-    (Part::RecordTimes, "record_times.sqlite"),
+    (Part::RecordTimes, "state.sqlite"),
 ];
 
 /// The parts that no start makes in a file of this list yet: their tables are not those of
@@ -34,9 +34,13 @@ const PENDING: [Part; 1] = [Part::QueryLog];
 const WITHIN_A_STEP: [&str; 1] = ["witness_commands_next"];
 
 /// The table of the version of a store file of its own. It belongs to no part: the one state file
-/// keeps the versions in `schema_parts`. Each file of today holds it, and the test fails on a file
-/// that does not, so the entry goes when the stores move into the one file.
+/// keeps the versions in `schema_parts`. Each store file that is not the state file holds it, and
+/// the test fails on one that does not, so the entry goes when the last store moves into the one
+/// file.
 const OF_A_STORE_FILE: [&str; 1] = ["schema_version"];
+
+/// The state file, whose table of the versions of its parts, `schema_parts`, belongs to no part.
+const STATE_FILE: &str = "state.sqlite";
 
 /// The names of the tables, and the pairs of the name and the table of each index and trigger,
 /// that stand in `connection`, without the tables of SQLite itself.
@@ -69,7 +73,7 @@ fn faults(part: Part, connection: &Connection) -> Vec<String> {
     let mut bad = Vec::new();
     for table in tables
         .iter()
-        .filter(|name| !OF_A_STORE_FILE.contains(&name.as_str()))
+        .filter(|name| !OF_A_STORE_FILE.contains(&name.as_str()) && *name != SCHEMA_PARTS)
     {
         match Part::of_table(table) {
             None => bad.push(format!("the table `{table}` is listed by no part")),
@@ -144,7 +148,12 @@ fn the_tables_of_each_file_are_the_tables_of_its_part() {
     drop(
         state::witness::SerialWitness::open_at_start(path, &control, UnixSeconds::new(1)).unwrap(),
     );
-    drop(state::RecordTimes::open_at_start(path).unwrap());
+    drop(
+        state::state_file::open_at_start(path, &mut |_| {})
+            .unwrap()
+            .record_times()
+            .unwrap(),
+    );
     drop(state::AuthStore::open(path).unwrap());
     drop(control);
     let mut bad = Vec::new();
@@ -155,10 +164,14 @@ fn the_tables_of_each_file_are_the_tables_of_its_part() {
             "{file} holds no table, so the read is wrong"
         );
         bad.extend(faults(part, &connection));
-        for table in OF_A_STORE_FILE {
+        let versions: &[&str] = match file {
+            STATE_FILE => &[SCHEMA_PARTS],
+            _ => &OF_A_STORE_FILE,
+        };
+        for table in versions {
             assert!(
-                objects(&connection).0.contains(table),
-                "{file} holds no `{table}`, so OF_A_STORE_FILE lists a table that no file has"
+                objects(&connection).0.contains(*table),
+                "{file} holds no `{table}`, the table of its versions"
             );
         }
     }

@@ -23,7 +23,7 @@ pub mod fuzzing;
 #[cfg(test)]
 mod hooks;
 mod scan;
-mod schema;
+pub(crate) mod schema;
 #[cfg(test)]
 mod tests;
 

@@ -1,10 +1,15 @@
+//! The tests of the part `record_times`: its writes, the checks of its rows, and the write queue
+//! of each write. The open of the state file at a start, which checks and salvages the part, has
+//! its own tests (`state_file::tests`).
+
 use super::*;
+use crate::state_file::open_at_start;
 
 fn timed(ttl: u32, off: bool, at: i64) -> Timed {
     Timed::new(ttl, Switch::from_off(off), UnixSeconds::new(at)).unwrap()
 }
 
-fn point(n: u8) -> TimesPoint {
+pub(crate) fn point(n: u8) -> TimesPoint {
     TimesPoint {
         version: [n; 16],
         revision: Revision::new(u64::from(n)),
@@ -20,12 +25,16 @@ fn point(n: u8) -> TimesPoint {
     }
 }
 
-fn start(root: &Path) -> TimesStart {
-    RecordTimes::open_at_start(root).unwrap()
+/// The part under `root`, opened as a start opens it: the open of the state file, then the part.
+pub(crate) fn start(root: &Path) -> TimesStart {
+    open_at_start(root, &mut |_| {})
+        .unwrap()
+        .record_times()
+        .unwrap()
 }
 
-/// A store with two zones: `a` with two rows, `b` with one.
-fn written(root: &Path) -> BTreeMap<String, ZoneTimes> {
+/// A part with two zones: `a` with two rows, `b` with one.
+pub(crate) fn written(root: &Path) -> BTreeMap<String, ZoneTimes> {
     let store = start(root).store;
     let a = [
         ([1; 32], timed(300, false, 10)),
@@ -41,25 +50,22 @@ fn written(root: &Path) -> BTreeMap<String, ZoneTimes> {
     store.read_all().unwrap()
 }
 
-fn raw(root: &Path) -> Connection {
-    Connection::open(root.join(FILE)).unwrap()
+/// A connection to the state file under `root` with no authorizer, as a damaged disk or another
+/// program reaches it.
+pub(crate) fn raw(root: &Path) -> Connection {
+    Connection::open(root.join(sqlite_base::part::FILE)).unwrap()
 }
 
-/// A deleted zone leaves no digest of its rows in the file: FAST zeroes the cells that the delete
-/// drops, inside the page that the other zone keeps in use. The store holds no
-/// secret, so the pages that a delete frees keep their bytes. Break: open it with the default of
-/// SQLite, and the digest stays in the free space of the page.
+/// A deleted zone leaves no digest of its rows in the file: `secure_delete = ON` zeroes the cells
+/// that the delete drops, inside the page that the other zone keeps in use, and the pages that it
+/// frees. Break: open the part with `secure_delete` off, and the digest stays in the free space of
+/// the page.
 #[test]
 fn a_deleted_zone_leaves_no_digest_in_the_file() {
     let root = tempfile::tempdir().unwrap();
     let marker = [0xA5; 32];
     {
         let store = start(root.path()).store;
-        let set: i64 = store
-            .lock()
-            .query_row("PRAGMA secure_delete", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(set, 2);
         let a = [(marker, timed(300, false, 10))];
         store
             .write("a", TimesWrite::Whole { rows: &a }, &point(1))
@@ -71,35 +77,18 @@ fn a_deleted_zone_leaves_no_digest_in_the_file() {
         store.delete_zone("a").unwrap();
     }
     // The close folds the log into the file, so the file holds the newest version of each page.
-    let bytes = std::fs::read(root.path().join(FILE)).unwrap();
+    let bytes = std::fs::read(root.path().join(sqlite_base::part::FILE)).unwrap();
     assert!(!bytes.windows(32).any(|window| window == marker));
     assert_eq!(written_zones(root.path()), ["b"]);
 }
 
-/// A start that reads a store that is there opens it through the read of the whole store, and that
-/// open zeroes the cells that a delete drops too. Break: open it there with the default
-/// of SQLite.
-#[test]
-fn a_second_start_zeroes_the_cells_that_it_drops() {
-    let root = tempfile::tempdir().unwrap();
-    drop(start(root.path()));
-    let again = start(root.path());
-    assert_eq!(again.found, TimesFound::Read);
-    let set: i64 = again
-        .store
-        .lock()
-        .query_row("PRAGMA secure_delete", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(set, 2);
-}
-
-/// The zones of the store under `root`, as a start reads them.
+/// The zones of the part under `root`, as a start reads them.
 fn written_zones(root: &Path) -> Vec<String> {
     start(root).zones.into_keys().collect()
 }
 
-/// Run `case` on the store of `root` with the checks of its schema and its keys off.
-fn unchecked(root: &Path, case: &str) {
+/// Run `case` on the state file of `root` with the checks of its schema and its keys off.
+pub(crate) fn unchecked(root: &Path, case: &str) {
     let connection = raw(root);
     connection
         .execute_batch("PRAGMA ignore_check_constraints = ON; PRAGMA foreign_keys = OFF;")
@@ -139,17 +128,6 @@ fn the_schema_refuses_each_value_that_the_read_refuses() {
             .unwrap();
         assert!(connection.execute_batch(case).is_err(), "{case}");
     }
-}
-
-/// What the test leaves under each name of `DAMAGED_FILE`.
-fn damaged(root: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(root)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with(DAMAGED_FILE))
-        .collect();
-    names.sort();
-    names
 }
 
 /// Rows and points read back as written, by a delta, a whole write, a move of points and a
@@ -212,202 +190,6 @@ fn a_write_out_of_range_is_refused() {
         Timed::new(1, Switch::On, UnixSeconds::new(MAX_TIME.value() + 1)),
         None
     );
-}
-
-/// Each value that the checks refuse makes the whole store damaged: it moves aside, the start
-/// gives no row, and the new store reads. A second damage takes the second name. The values go in
-/// with the checks of the schema off, as a damaged page holds them. Breaks: drop any one check of
-/// `point_of`, `row_of` or `read_whole`.
-#[test]
-fn a_value_that_fails_a_check_damages_the_whole_store() {
-    let cases = [
-        "UPDATE times SET digest = zeroblob(31) WHERE zone = 'b'",
-        "UPDATE times SET ttl = 2147483648",
-        "UPDATE times SET off = 2",
-        "UPDATE times SET at = 0",
-        "UPDATE times SET at = 253402300800",
-        "UPDATE points SET journal = zeroblob(15) WHERE zone = 'a'",
-        "UPDATE points SET journal = NULL WHERE zone = 'a'",
-        "UPDATE points SET revision = -1",
-        "PRAGMA foreign_keys = OFF; UPDATE points SET zone = 'A-Zone' WHERE zone = 'b'",
-        "PRAGMA foreign_keys = OFF; DELETE FROM points WHERE zone = 'a'",
-        "INSERT INTO schema_version (version) VALUES (2)",
-        "DROP TABLE schema_version",
-        "PRAGMA application_id = 7",
-    ];
-    for (n, case) in cases.iter().enumerate() {
-        let root = tempfile::tempdir().unwrap();
-        written(root.path());
-        unchecked(root.path(), case);
-        let again = start(root.path());
-        assert!(
-            matches!(&again.found, TimesFound::Damaged { moved, .. } if !moved.is_empty()),
-            "case {n}: {case}: {:?}",
-            again.found
-        );
-        assert!(again.zones.is_empty(), "case {n}: {case}");
-        assert!(again.store.read_all().unwrap().is_empty(), "case {n}");
-        drop(again);
-        written(root.path());
-        unchecked(root.path(), case);
-        assert!(matches!(
-            start(root.path()).found,
-            TimesFound::Damaged { .. }
-        ));
-        assert_eq!(
-            damaged(root.path()).first().map(String::as_str),
-            Some(DAMAGED_FILE)
-        );
-        assert!(
-            damaged(root.path()).contains(&format!("{DAMAGED_FILE}.2")),
-            "case {n}"
-        );
-    }
-}
-
-/// A file that is no database, and a store whose pages fail the quick check, are damage.
-#[test]
-fn a_file_that_does_not_read_is_damage() {
-    let root = tempfile::tempdir().unwrap();
-    std::fs::write(
-        root.path().join(FILE),
-        b"no database at all, not even close",
-    )
-    .unwrap();
-    assert!(matches!(
-        start(root.path()).found,
-        TimesFound::Damaged { .. }
-    ));
-
-    let root = tempfile::tempdir().unwrap();
-    let rows: Vec<([u8; 32], Timed)> = (0..2000u32)
-        .map(|n| {
-            (
-                blake3::hash(&n.to_le_bytes()).into(),
-                timed(n, false, 1 + i64::from(n)),
-            )
-        })
-        .collect();
-    start(root.path())
-        .store
-        .write("a", TimesWrite::Whole { rows: &rows }, &point(1))
-        .unwrap();
-    let path = root.path().join(FILE);
-    let mut bytes = std::fs::read(&path).unwrap();
-    assert!(bytes.len() > 4096 * 4);
-    bytes[4096 * 2..4096 * 3].fill(0x5a);
-    std::fs::write(&path, bytes).unwrap();
-    let again = start(root.path());
-    assert!(
-        matches!(again.found, TimesFound::Damaged { .. }),
-        "{:?}",
-        again.found
-    );
-    assert!(again.zones.is_empty());
-}
-
-/// A crash after each step of the move aside and of the remake: the next start opens no damaged
-/// file as the store, no new store beside an old `-wal`, gives no time, and leaves every old file
-/// under a name of `DAMAGED_FILE`. Breaks: move the `-wal` before the file, or open a store at a
-/// start that finds a `-wal` with no file.
-#[test]
-fn a_crash_at_each_step_of_the_move_gives_no_time() {
-    for step in [Step::File, Step::Wal, Step::Shm, Step::Journal, Step::Built] {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join(FILE);
-        let [wal, shm, journal] = sides(&path);
-        std::fs::write(&path, b"damaged").unwrap();
-        let sides = (wal.clone(), shm.clone(), journal.clone());
-        BEFORE_MOVE.with(|before| {
-            *before.borrow_mut() = Some(Box::new(move || {
-                std::fs::write(&sides.0, b"an old log").unwrap();
-                std::fs::write(&sides.1, b"an old index").unwrap();
-                std::fs::write(&sides.2, b"an old journal").unwrap();
-            }));
-        });
-        STOP_AFTER.with(|stop| stop.set(Some(step)));
-        assert!(RecordTimes::open_at_start(root.path()).is_err(), "{step:?}");
-        let again = start(root.path());
-        assert!(again.zones.is_empty(), "{step:?}");
-        assert_ne!(again.found, TimesFound::Read, "{step:?}");
-        assert!(!stands(&root.path().join(NEW_FILE)), "{step:?}");
-        let kept: Vec<Vec<u8>> = damaged(root.path())
-            .iter()
-            .map(|name| std::fs::read(root.path().join(name)).unwrap())
-            .collect();
-        for old in [
-            &b"damaged"[..],
-            b"an old log",
-            b"an old index",
-            b"an old journal",
-        ] {
-            assert!(kept.iter().any(|kept| kept == old), "{step:?}");
-        }
-        assert_ne!(std::fs::read(&path).unwrap(), b"damaged");
-        assert!(!std::fs::read(&wal).is_ok_and(|log| log == b"an old log"));
-        assert!(!stands(&journal), "{step:?}");
-        again
-            .store
-            .write("a", TimesWrite::Whole { rows: &[] }, &point(1))
-            .unwrap();
-    }
-}
-
-/// A `-wal` that holds rows of another store, left with no store, as a restore that a crash cut
-/// between its deletes leaves: the start moves it aside before it opens a new store, so none of
-/// its rows comes back. Breaks: make the new store with the `-wal` in place.
-#[test]
-fn a_log_with_no_store_is_moved_aside_before_the_new_store_opens() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join(FILE);
-    let [wal, ..] = sides(&path);
-    let store = start(root.path()).store;
-    let rows = [([7; 32], timed(5, false, 5))];
-    store
-        .write("a", TimesWrite::Whole { rows: &rows }, &point(1))
-        .unwrap();
-    let log = std::fs::read(&wal).unwrap();
-    assert!(!log.is_empty());
-    drop(store);
-    std::fs::remove_file(&path).unwrap();
-    std::fs::write(&wal, &log).unwrap();
-    let again = start(root.path());
-    assert!(matches!(&again.found, TimesFound::Orphans { moved } if moved.len() == 1));
-    assert!(again.zones.is_empty());
-    assert!(again.store.read_all().unwrap().is_empty());
-}
-
-/// A `-journal` with no store, as a switch of the journal mode that a crash cut short leaves, is
-/// moved aside before the new store opens, so SQLite replays none of it there. Breaks: leave
-/// `-journal` out of `sides`.
-#[test]
-fn a_journal_with_no_store_is_moved_aside() {
-    let root = tempfile::tempdir().unwrap();
-    let [.., journal] = sides(&root.path().join(FILE));
-    std::fs::write(&journal, b"a hot journal of another store").unwrap();
-    let again = start(root.path());
-    assert!(matches!(&again.found, TimesFound::Orphans { moved } if moved.len() == 1));
-    assert!(!stands(&journal));
-    assert!(again.zones.is_empty());
-}
-
-/// A store that does not read for a cause outside the file, here its permissions, stays where it
-/// is with its bytes, and the start answers an error and moves nothing. Breaks: read every error
-/// of the open as damage.
-#[test]
-fn a_store_that_cannot_be_opened_stays_in_place() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let root = tempfile::tempdir().unwrap();
-    written(root.path());
-    let path = root.path().join(FILE);
-    let bytes = std::fs::read(&path).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let refused = RecordTimes::open_at_start(root.path());
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(refused.is_err());
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    assert!(damaged(root.path()).is_empty());
-    assert_eq!(start(root.path()).found, TimesFound::Read);
 }
 
 /// A run of writes in a seeded order gives the rows of the final set, read back by a start.
@@ -490,51 +272,6 @@ fn a_run_of_writes_gives_the_rows_of_the_final_set() {
     assert_eq!(again.zones, model);
 }
 
-/// Bytes of the file changed at seeded places, as a damaged disk leaves them: each start answers,
-/// never panics, and gives only rows that pass the checks of their types.
-#[test]
-fn a_start_over_damaged_bytes_never_panics() {
-    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
-    for _ in 0..40 {
-        let root = tempfile::tempdir().unwrap();
-        written(root.path());
-        let path = root.path().join(FILE);
-        let mut bytes = std::fs::read(&path).unwrap();
-        for _ in 0..8 {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            let at = usize::try_from(seed % u64::try_from(bytes.len()).unwrap()).unwrap();
-            bytes[at] ^= u8::try_from(seed >> 56).unwrap() | 1;
-        }
-        std::fs::write(&path, bytes).unwrap();
-        let again = start(root.path());
-        // A store that reads gives what the checks let through: at most the two zones and three
-        // rows written, each a value of its range. A flip inside a value that keeps every rule can
-        // change it, as in every SQLite store of this server. Any other start gives no row.
-        match again.found {
-            TimesFound::Read => {
-                assert!(again.zones.len() <= 2);
-                assert!(
-                    again
-                        .zones
-                        .values()
-                        .map(|times| times.rows.len())
-                        .sum::<usize>()
-                        <= 3
-                );
-                for (zone, times) in &again.zones {
-                    assert!(valid_zone(zone));
-                    for timed in times.rows.values() {
-                        assert!(Timed::new(timed.ttl(), timed.switch(), timed.at()).is_some());
-                    }
-                }
-            }
-            _ => assert!(again.zones.is_empty()),
-        }
-    }
-}
-
 #[test]
 fn the_switch_of_a_row_is_the_off_flag_that_it_reads_back() {
     let on = Timed::new(300, Switch::On, UnixSeconds::new(5)).unwrap();
@@ -548,17 +285,24 @@ fn the_switch_of_a_row_is_the_off_flag_that_it_reads_back() {
 
 thread_local! {
     /// The state of the transaction of each write of the times on this thread, right after its
-    /// begin and before its first statement.
-    static BEGAN: std::cell::RefCell<Vec<rusqlite::TransactionState>> =
+    /// begin and before its first statement, and the instant of it.
+    static BEGAN: std::cell::RefCell<Vec<(rusqlite::TransactionState, std::time::Instant)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// How long each write of the times on this thread holds its transaction after its begin.
+    static HOLD: std::cell::Cell<std::time::Duration> =
+        const { std::cell::Cell::new(std::time::Duration::ZERO) };
 }
 
-/// The hook of [`RecordTimes::write`] right after its begin.
+/// The hook of each write of the times right after its begin: it notes the state of the
+/// transaction and the instant, and holds the transaction for the time that the test asks.
 pub(super) fn began(transaction: &rusqlite::Transaction<'_>) {
     let state = transaction
         .transaction_state(None::<&str>)
         .expect("the state of the transaction");
-    BEGAN.with(|began| began.borrow_mut().push(state));
+    BEGAN.with(|began| {
+        began.borrow_mut().push((state, std::time::Instant::now()));
+    });
+    std::thread::sleep(HOLD.with(std::cell::Cell::get));
 }
 
 /// The write of the times holds the write lock of the file from its begin, before its first
@@ -583,10 +327,164 @@ fn a_write_holds_the_write_lock_from_its_begin() {
             &point(2),
         )
         .unwrap();
-    let began = BEGAN.with(|began| began.borrow().clone());
+    let began: Vec<_> =
+        BEGAN.with(|began| began.borrow().iter().map(|(state, _)| *state).collect());
     assert_eq!(
         began,
         [rusqlite::TransactionState::Write; 2],
         "each write holds the write lock from its begin"
     );
+}
+
+/// A restore empties every point and row of the part in one write, and a second empty finds
+/// nothing. Break: delete the points alone with the keys off (the rows stay).
+#[test]
+fn the_empty_of_a_restore_leaves_no_row() {
+    let root = tempfile::tempdir().unwrap();
+    written(root.path());
+    let store = start(root.path()).store;
+    assert_eq!(store.empty().unwrap(), 2);
+    let left: i64 = store
+        .connection
+        .take()
+        .query_row(
+            "SELECT (SELECT count(*) FROM times) + (SELECT count(*) FROM points)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+    assert_eq!(store.empty().unwrap(), 0);
+}
+
+/// The longest that a test in a child process may run: only a hang meets it.
+const HANG: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Run the test `name` of this binary again in a child process of its own, with `variable` set, so
+/// it holds the write queue of a process and its long slot with no other test beside it. The test
+/// ends the child after [`HANG`].
+fn in_a_child(name: &str, variable: &str) {
+    let child = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env(variable, "1")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the child test");
+    let pid = child.id();
+    let (ended, has_ended) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let _ = ended.send(child.wait_with_output());
+    });
+    let output = match has_ended.recv_timeout(HANG) {
+        Ok(output) => output.expect("the output of the child"),
+        Err(_) => {
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+            let _ = waiter.join();
+            panic!("the child test {name} ran past {HANG:?}");
+        }
+    };
+    waiter.join().expect("the waiter of the child");
+    let out = String::from_utf8_lossy(&output.stdout);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && out.contains("1 passed"),
+        "{out}\n{err}"
+    );
+}
+
+/// The variable that runs [`a_write_behind_a_writer_in_the_queue_fails_at_its_deadline`] in its
+/// child process.
+const QUEUE_CHILD: &str = "TADORU_TEST_TIMES_QUEUE_CHILD";
+
+/// A write of the times behind another writer that holds its place in the write queue of the
+/// process fails "in the write queue" at its deadline, and writes nothing; once the place is free,
+/// the same write passes. Break: write the times outside the queue, and the write passes at once.
+#[test]
+fn a_write_behind_a_writer_in_the_queue_fails_at_its_deadline() {
+    if std::env::var_os(QUEUE_CHILD).is_none() {
+        in_a_child(
+            "record_times::tests::a_write_behind_a_writer_in_the_queue_fails_at_its_deadline",
+            QUEUE_CHILD,
+        );
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path()).store;
+    let (entered, has_entered) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let mut other = Connection::open_in_memory().unwrap();
+        WriteQueue::of_the_process()
+            .ask()
+            .write(&mut other, |_| {
+                entered.send(()).unwrap();
+                released.recv_timeout(HANG).unwrap();
+                Ok(())
+            })
+            .unwrap();
+    });
+    has_entered.recv_timeout(HANG).unwrap();
+    let rows = [([1; 32], timed(300, false, 10))];
+    let delta = TimesWrite::Delta {
+        set: &rows,
+        deleted: &[],
+    };
+    let asked = std::time::Instant::now();
+    let refused = store.write("a", delta, &point(1)).unwrap_err().to_string();
+    let waited = asked.elapsed();
+    assert!(refused.contains("in the write queue"), "{refused}");
+    assert!(
+        waited >= sqlite_base::write::WRITE_WAIT - std::time::Duration::from_millis(100),
+        "{waited:?}"
+    );
+    assert!(
+        store.read_all().unwrap().is_empty(),
+        "the write wrote nothing"
+    );
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    store.write("a", delta, &point(1)).unwrap();
+    assert_eq!(store.read_all().unwrap()["a"].rows.len(), 1);
+}
+
+/// The variable that runs [`a_whole_write_of_the_times_takes_the_long_slot`] in its child process.
+const SLOT_CHILD: &str = "TADORU_TEST_TIMES_SLOT_CHILD";
+
+/// The whole write of the times is a long write: a second whole write right after it begins only
+/// after the gap of the first, its hold, while two delta writes go one after the other. Break: run
+/// the whole write as a short write, and the second begins at once.
+#[test]
+fn a_whole_write_of_the_times_takes_the_long_slot() {
+    if std::env::var_os(SLOT_CHILD).is_none() {
+        in_a_child(
+            "record_times::tests::a_whole_write_of_the_times_takes_the_long_slot",
+            SLOT_CHILD,
+        );
+        return;
+    }
+    let hold = std::time::Duration::from_secs(1);
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path()).store;
+    let rows = [([1; 32], timed(300, false, 10))];
+    // The gap after each pair of writes, from the end of the first to the begin of the second.
+    let gap = |write: TimesWrite<'_>| {
+        BEGAN.with(|began| began.borrow_mut().clear());
+        HOLD.with(|held| held.set(hold));
+        store.write("a", write, &point(1)).unwrap();
+        let ended = std::time::Instant::now();
+        HOLD.with(|held| held.set(std::time::Duration::ZERO));
+        store.write("a", write, &point(2)).unwrap();
+        let began = BEGAN.with(|began| began.borrow()[1].1);
+        began.saturating_duration_since(ended)
+    };
+    let delta = gap(TimesWrite::Delta {
+        set: &rows,
+        deleted: &[],
+    });
+    let whole = gap(TimesWrite::Whole { rows: &rows });
+    assert!(whole >= hold / 2, "the whole writes: {whole:?}");
+    assert!(delta < hold / 2, "the delta writes: {delta:?}");
 }

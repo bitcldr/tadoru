@@ -1937,7 +1937,7 @@ A store is one of these, and the rewrite takes them in this order:
 | `auth`         | `auth.sqlite`         |
 | `control`      | `control.sqlite`      |
 | `serials`      | `serials.sqlite`      |
-| `record-times` | `record_times.sqlite` |
+| `state`        | `state.sqlite`        |
 | `telemetry`    | `telemetry.sqlite`    |
 
 SQLite leaves copies of old values inside the pages of a file that stay in use. Such copies sit in a
@@ -1951,8 +1951,8 @@ the accounts still works, and nobody is logged out. A store also gets incrementa
 it had none.
 
 Run it as the user of the server, with the server stopped. It takes the lock of the state root, and
-refuses while the server or another command holds it. Where `auth.sqlite` is chosen, it also waits
-for an `accounts` command that is running, and says so. It never makes a root: with no state root,
+refuses while the server or another command holds it. Where `auth.sqlite` or `state.sqlite` is
+chosen, it also waits for an `accounts` command that is running, and says so. It never makes a root: with no state root,
 it says so and ends.
 
 The command trusts its own process and the folders of the state root and the folders above it. It

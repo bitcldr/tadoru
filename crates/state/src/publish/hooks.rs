@@ -25,11 +25,11 @@ thread_local! {
 pub(super) const FAILED: &str = "the test fails this sync";
 
 /// The words of the error of a stop that a test asks for.
-pub(super) const STOPPED: &str = "the test stops the publication here";
+pub(crate) const STOPPED: &str = "the test stops the publication here";
 
 /// Fail the sync `event` once, and stop after the act `stop` once, on this thread. The record of
 /// the acts starts again.
-pub(super) fn set(fail: Option<Event>, stop: Option<Event>) {
+pub(crate) fn set(fail: Option<Event>, stop: Option<Event>) {
     HOOK.with(|hook| {
         *hook.borrow_mut() = Hook {
             acts: Vec::new(),
@@ -40,7 +40,7 @@ pub(super) fn set(fail: Option<Event>, stop: Option<Event>) {
 }
 
 /// The acts since the last [`set`], or the last call, and a new record.
-pub(super) fn acts() -> Vec<Event> {
+pub(crate) fn acts() -> Vec<Event> {
     HOOK.with(|hook| std::mem::take(&mut hook.borrow_mut().acts))
 }
 

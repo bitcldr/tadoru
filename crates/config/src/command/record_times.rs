@@ -1,12 +1,14 @@
-//! The rows of `record_times.sqlite` that a change of a zone writes at its time. `zone` says which
-//! identities a change sets and deletes; this gives them their time, in the range of `Refreshed`.
+//! The rows of the part `record_times` of the state file that a change of a zone writes at its
+//! time. `zone` says which identities a change sets and deletes; this gives them their time, in the
+//! range of `Refreshed`.
 //!
-//! The command applier writes them. The server start opens the store and judges the point of each
-//! zone against the zone that it serves. As the lock of the applier goes, the drain writes what the
-//! writers of that lock queued, and then the view is published, so the order commit, store, view
-//! holds for every writer. A known zone whose point moved with nothing queued for it is unrepaired:
-//! its records show no time for the rest of the process, and nothing more is written for it. A
-//! failure of the store does the same and never fails a change.
+//! The command applier writes them. The server start opens the part from the open of the state
+//! file and judges the point of each zone against the zone that it serves. As the lock of the
+//! applier goes, the drain writes what the writers of that lock queued, and then the view is
+//! published, so the order commit, store, view holds for every writer. A known zone whose point
+//! moved with nothing queued for it is unrepaired: its records show no time for the rest of the
+//! process, and nothing more is written for it. A failure of the store does the same and never
+//! fails a change.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -463,24 +465,25 @@ impl crate::command::Locked<'_> {
 }
 
 impl ZonesHandle<'_> {
-    /// Open the store of the times of the records and judge each point against the zones that the
-    /// start serves. The server calls it once, after the replay of the
-    /// start published the zones, under the lock of the applier, so its judgment and the first
-    /// view with times are one writer. A store that does not open leaves no time in this process.
+    /// Take the part of the times of the records that the open of the state file at the start
+    /// checked, `opened`, and judge each point against the zones that the start serves. The server
+    /// calls it once, after the replay of the start published the zones, under the lock of the
+    /// applier, so its judgment and the first view with times are one writer. A part that does not
+    /// open leaves no time in this process.
     ///
     /// A zone keeps its rows where its point is the zone: the version of its records, the digest
     /// of its files and its head, and the revision and its record, or a later revision where each
     /// record from the point to it holds the same files of the zone (rule 0 of the repair). A zone
     /// with no point starts with no rows. Any other zone is unrepaired: the rules of the repair that replay frames or read an older generation are task
     /// 4's.
-    pub fn start_record_times(self) {
-        let start = match RecordTimes::open_at_start(&self.manager.roots.state.path) {
+    pub fn start_record_times(self, opened: Result<TimesStart, state::StoreError>) {
+        let start = match opened {
             Ok(start) => start,
             Err(error) => {
                 tracing::warn!(
                     %error,
-                    "the store of the change times of records does not open, so no record shows \
-                     one. The zones answer as before"
+                    "the times of records in the state file do not open, so no record shows one. \
+                     The zones answer as before"
                 );
                 self.manager
                     .hold_plain()
@@ -494,8 +497,8 @@ impl ZonesHandle<'_> {
             tracing::warn!(
                 problem,
                 moved = moved.len(),
-                "the store of the change times of records is damaged, and was moved aside, so no \
-                 record shows a time until it changes"
+                "the times of records in the state file are damaged, and the start made them \
+                 again empty, so no record shows a time until it changes"
             );
         }
         let Ok(applying) = self.manager.hold_applying() else {
@@ -509,6 +512,19 @@ impl ZonesHandle<'_> {
         };
         applying.locked().zone_book().times_open(judged, store);
         drop(applying);
+    }
+}
+
+#[cfg(test)]
+impl ZonesHandle<'_> {
+    /// [`ZonesHandle::start_record_times`] as the server start runs it: the open of the state file
+    /// first, then the part from its result.
+    #[allow(clippy::expect_used)]
+    pub(crate) fn start_record_times_as_a_start(self) {
+        let opened = state::state_file::open_at_start(&self.manager.roots.state.path, &mut |_| {})
+            .expect("the state file opens")
+            .record_times();
+        self.start_record_times(opened);
     }
 }
 

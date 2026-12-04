@@ -10,7 +10,7 @@ use tadoru_core::acme::acme_id;
 #[test]
 fn a_challenge_record_takes_a_row_and_its_removal_deletes_it() {
     let (_dir, manager, live) = serving();
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
     let add = acme_id();
     assert_eq!(

@@ -24,7 +24,7 @@ pub(super) fn example() -> zone::ZoneId {
 /// server start leaves it.
 pub(super) fn ready() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, live) = serving();
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     (dir, manager, live)
 }
 
@@ -37,19 +37,29 @@ pub(super) fn known(manager: &ConfigManager) -> Option<Arc<KnownTimes>> {
 /// The rows and the point of `example-test` that the store on the disk holds, read as a start
 /// reads them.
 pub(super) fn stored(dir: &tempfile::TempDir) -> Option<state::record_times::ZoneTimes> {
-    let start = RecordTimes::open_at_start(&dir.path().join("state")).unwrap();
+    let start = state::state_file::open_at_start(&dir.path().join("state"), &mut |_| {})
+        .unwrap()
+        .record_times()
+        .unwrap();
     start.zones.get("example-test").cloned()
 }
 
-/// A store that does not open leaves the times of the process unavailable, which the start sets
-/// with the gate of the applier held. Here a directory stands at the place of the file. Break: the
-/// start leaves the mode as it found it where the open fails.
+/// A part that does not open leaves the times of the process unavailable, which the start sets
+/// with the gate of the applier held. Here the marker of a publication stands after the open of the
+/// state file, which the open of the part refuses. Break: the start leaves the mode as it found it
+/// where the open fails.
 #[test]
 fn a_store_that_does_not_open_leaves_the_times_unavailable() {
     let (dir, manager, _live) = serving();
-    let file = dir.path().join("state").join(state::record_times::FILE);
-    std::fs::create_dir_all(file.join("inside")).unwrap();
-    manager.zones().start_record_times();
+    let state_root = dir.path().join("state");
+    let mut opened = state::state_file::open_at_start(&state_root, &mut |_| {}).unwrap();
+    std::fs::create_dir_all(state_root.join(state::publish::MARKER)).unwrap();
+    let times = opened.record_times();
+    assert!(
+        matches!(times, Err(state::StoreError::PublicationPending { .. })),
+        "{times:?}"
+    );
+    manager.zones().start_record_times(times);
     let mode = manager.locked_for_tests(|locked| locked.zone_book().times_mode_for_tests());
     assert_eq!(
         mode,
@@ -105,13 +115,8 @@ fn a_zone_with_no_point_starts_with_no_rows_and_no_start_writes_nothing() {
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     assert!(manager.locked_for_tests(|locked| locked.times_known(&example()).is_none()));
-    assert!(
-        !dir.path()
-            .join("state")
-            .join(state::record_times::FILE)
-            .exists()
-    );
-    manager.zones().start_record_times();
+    assert!(!dir.path().join("state").join(state::publish::FILE).exists());
+    manager.zones().start_record_times_as_a_start();
     let known = known(&manager).expect("known");
     assert!(known.rows.is_empty() && known.point.is_none());
 }
@@ -126,7 +131,7 @@ fn the_start_keeps_a_point_at_the_zone_alone() {
     seed(&manager, &[row(150)]);
     drop(manager);
     let (manager, _live, _replayed) = restarted(&dir);
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     assert_eq!(known(&manager).unwrap().rows.len(), 1, "kept");
     drop(manager);
 
@@ -138,7 +143,7 @@ fn the_start_keeps_a_point_at_the_zone_alone() {
         .unwrap();
     drop(manager);
     let (manager, _live, _replayed) = restarted(&dir);
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     assert_eq!(
         manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),
@@ -155,13 +160,13 @@ fn the_start_keeps_a_point_at_the_zone_alone() {
         .zones()
         .submit_update(command("u2", add("b", 8)), 210)
         .unwrap();
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     seed(&manager, &[row(150)]);
     drop(manager);
     let bytes = std::fs::read(journal(&dir)).unwrap();
     std::fs::write(journal(&dir), &bytes[..bytes.len() - 1]).unwrap();
     let (manager, _live, _replayed) = restarted(&dir);
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     assert_eq!(
         manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),
@@ -189,7 +194,7 @@ fn a_zone_that_the_start_stops() {
     damage(&dir);
     let (manager, _live, replayed) = restarted(&dir);
     assert_eq!(replayed.stopped.len(), 1, "control: the zone is stopped");
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     assert_eq!(
         manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),
@@ -204,7 +209,7 @@ fn a_zone_that_the_start_stops() {
     drop(manager);
     damage(&dir);
     let (manager, live, _replayed) = restarted(&dir);
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     assert!(
         known(&manager).unwrap().rows.is_empty(),
         "no rows and no point"
@@ -268,7 +273,7 @@ fn a_start_judges_the_changes_made_with_the_server_stopped() {
     drop(manager);
     offline(&dir, "note", note(), 300);
     let (manager, _live, _replayed) = restarted(&dir);
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     assert_eq!(
         known(&manager).unwrap().rows.len(),
         1,
@@ -283,7 +288,7 @@ fn a_start_judges_the_changes_made_with_the_server_stopped() {
         400,
     );
     let (manager, _live, _replayed) = restarted(&dir);
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     assert_eq!(
         manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),
@@ -301,7 +306,7 @@ fn a_start_judges_the_changes_made_with_the_server_stopped() {
     );
     offline(&dir, "undo", replace(records_path, ZONE_RECORDS), 310);
     let (manager, _live, _replayed) = restarted(&dir);
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     assert_eq!(
         manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),

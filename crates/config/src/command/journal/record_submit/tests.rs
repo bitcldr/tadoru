@@ -34,7 +34,7 @@ pub(in crate::command) fn adds(count: usize) -> zone::Lists {
 #[test]
 fn a_record_change_writes_the_times_of_what_it_changes() {
     let (_dir, manager, live) = serving();
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     let item = || {
         zone::Item::new(
             Name::from_text("h0.example.test.").unwrap(),

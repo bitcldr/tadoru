@@ -57,6 +57,7 @@ lists the common cases first.
 **A start stops**
 
 - [A start that stops](#a-start-that-stops)
+- [The state file does not open](#the-state-file-does-not-open)
 - [A first start that does not adopt the files](#a-first-start-that-does-not-adopt-the-files)
 - [A start that a secret of the node stops](#a-start-that-a-secret-of-the-node-stops)
 - [A restore that did not finish](#a-restore-that-did-not-finish)
@@ -1747,8 +1748,8 @@ witness. Each refusal names its way out.
 
 ## Change times of records that are not known
 
-The server keeps the time that each record of a zone last changed in `record_times.sqlite` in the
-state root. `GET /api/zones/{id}/records` gives it as `modified_at` ([Local zones](zones.md)), and
+The server keeps the time that each record of a zone last changed in the part `record_times` of
+`state.sqlite` in the state root. `GET /api/zones/{id}/records` gives it as `modified_at` ([Local zones](zones.md)), and
 a later release prints it in `tadoru zone records`. Where the server cannot keep a time exact, it
 keeps none, and the log says so once for the zone:
 
@@ -1758,13 +1759,13 @@ WARN zone=home cause="..." the change times of the records of the zone are not k
 
 The zone answers DNS questions and takes updates as before. Only the change times are gone for
 it. The most common cause is a change of the records made with the server stopped, such as a hand
-edit of `records.zone` that the next start adopts. Others are a write of `record_times.sqlite`
-that failed, such as a full disk, a start that finds the file behind or ahead of the zone, as
-after a crash, and a change that the server made with no time. Nothing needs doing for DNS. A
-record shows a time again once a later release repairs the zone, or once the file is deleted with
-the server stopped and each record changes again.
+edit of `records.zone` that the next start adopts. Others are a write of the times that failed,
+such as a full disk, a start that finds the times behind or ahead of the zone, as after a crash,
+and a change that the server made with no time. Nothing needs doing for DNS. A record shows a time
+again once a later release repairs the zone, or once the record changes again. Do not delete
+`state.sqlite` to drop the times: it is the state file, and the other stores move into it.
 
-A write of `record_times.sqlite` that fails stops the times of its own zone alone. A writer of the
+A write of the times that fails stops the times of its own zone alone. A writer of the
 configuration, or the write of the times itself, that fails part way, a defect of the server,
 stops the times of every zone until the next start, with one of these lines:
 
@@ -1773,8 +1774,18 @@ ERROR a writer of the configuration failed, so no record shows a change time in 
 ERROR the write of the change times of the records failed, so no record shows one in this process. The zones answer as before
 ```
 
-A file that does not open at all leaves no time for any zone, with one line at the start; a
-damaged file moves aside as `record_times.sqlite.damaged`.
+Where the times do not open at all, no zone has a time, with one line at the start:
+
+```
+WARN the times of records in the state file do not open, so no record shows one. The zones answer as before
+```
+
+Where the start finds the times damaged, it makes them again empty in a new state file, and moves the damaged one
+aside as `state.sqlite.damaged`. The start then serves, with this line:
+
+```
+WARN the times of records in the state file are damaged, and the start made them again empty, so no record shows a time until it changes
+```
 
 ## An `$INCLUDE` that is refused
 
@@ -3536,6 +3547,36 @@ A read of `GET /api/server` answers from the snapshot the query path is using. I
 not show your edit, the edit is not a revision yet. `GET /api/revisions` says whether it was
 refused, and why.
 
+## The state file does not open
+
+A start opens `state.sqlite` first, before any other store, and stops where it cannot. The message
+starts with `the state file does not open:` and names the file and the cause:
+
+- `its application id is ...`, or another sign that the file is not the state file: a file of
+  another program, or a file that is no database, stands at the name. The start changed nothing.
+  Move it away with the server stopped. A restore refuses such a file too, before it replaces
+  anything.
+- `it holds the part NAME, which this build keeps in a file of its own, so a later build wrote it`:
+  a later build ran on this state root. Start that build again. A restore refuses such a file too,
+  because the file keeps the part of the later build.
+- A damaged page that the parts share, such as the schema: the start changed nothing, and a
+  restore is the way back. The restore makes a new state file, and moves the damaged one aside as
+  `state.sqlite.damaged`.
+- A cause outside the file, such as its permissions or a full disk: fix it, and start again.
+- A publication of a new state file that a crash cut short and that cannot finish, such as
+  `names a publication whose new file is gone, and no state file stands`: look at the files that it
+  names with the server stopped. The marker of a restore says to run the same restore again.
+
+A damaged part of the times does not stop the start: the start makes it again empty, as
+[Change times of records that are not known](#change-times-of-records-that-are-not-known) says.
+
+While an `accounts` command runs, the start waits for it, and logs `the start waits for an account
+command to end before it opens the state file`. Where the start must replace the file and a backup
+reads it, the start waits for the backup, and logs `the start waits for a backup that reads the
+state file to end, before it replaces the file` every 10 seconds. An `accounts` command that runs
+while the start opens the state file is refused, with words that name a start of the server that
+opens the state file. Run it again when the start logs that the state file is open.
+
 ## A start that stops
 
 The server serves the generation its pointer names, and it checks that generation against
@@ -3966,11 +4007,11 @@ finishes it.
 
 ### An account command beside a restore
 
-`tadoru accounts` refuses while a restore or a `tadoru rewrite` of `auth.sqlite` runs, and after a
-restore that stopped half-way. The command reads and changes no account then:
+`tadoru accounts` refuses while a restore or a `tadoru rewrite` of `auth.sqlite` runs, while a start
+of the server opens the state file, and after a restore that stopped half-way. The command reads and changes no account then:
 
 ```
-tadoru accounts: a restore or a rewrite of this state root holds ./data/state/auth.gate, and it can replace ./data/state/auth.sqlite, so this command neither read nor changed an account. Run it again when it has finished
+tadoru accounts: a restore, a rewrite or a start of the server that opens the state file holds ./data/state/auth.gate, and a restore or a rewrite can replace ./data/state/auth.sqlite, so this command neither read nor changed an account. Run it again when it has finished
 ```
 
 ```
@@ -4089,32 +4130,74 @@ the server, with the server stopped, as in `sudo -u tadoru tadoru restore <archi
 
 ### A restore and the times of records
 
-No archive carries the times of records. A restore deletes `record_times.sqlite`, then its `-wal`,
-its `-shm` and its `-journal`, as [Backup and restore](backup.md#what-is-in-the-archive-and-what-is-not)
-says. Three messages come from this.
+No archive carries the times of records. A restore empties the part `record_times` of
+`state.sqlite`, as [Backup and restore](backup.md#what-is-in-the-archive-and-what-is-not) says.
+Three messages come from this.
 
-An archive with an entry under one of these names is refused before the mark, and nothing is
+An archive with an entry under a name of the state file is refused before the mark, and nothing is
 replaced. The entry can be in the manifest or only in the archive:
 
 ```
-tadoru: checking the archive: record_times.sqlite is the store of the times of records of a node, which no archive holds and a restore deletes, so this archive is not one to unpack
+tadoru: checking the archive: state.sqlite is a name of the state file of a node, which no archive holds and a restore never replaces from an archive, so this archive is not one to unpack
 ```
 
 `tadoru backup` never writes such an entry, in any case. Another tool wrote the archive or changed
 it. Restore an archive that `tadoru backup` wrote.
 
-A name of these files that is no file, such as a directory, refuses the restore before the mark,
-and nothing is replaced. The preview names it under `this cannot delete`:
+A name of the state file or of its side files that is no regular file, such as a directory or a
+link, refuses the restore before the mark, and nothing is replaced. The preview names it under `the
+times of records cannot be emptied beside`:
 
 ```
-tadoru: the restore cannot delete ./data/state/record_times.sqlite-journal, because it is no file. A restore deletes the times of records and their side files, and removes no directory at their names. Remove it by hand, then run the same archive again
+tadoru: the restore cannot empty the times of records in the state file, because ./data/state/state.sqlite-journal is no regular file. A restore opens the state file and its side files with no link followed, and moves nothing at their names. Move it away by hand, then run the same archive again
 ```
 
-Remove what stands at that name, then run the same archive again.
+Move what stands at that name away, then run the same archive again.
 
-A delete that fails after the mark, such as for the permissions of the state root, stops the
-restore before it replaces a file. The message starts with `deleting the times of records:` and
-names the file. Fix the cause that it names, then run the same archive again.
+A file at `state.sqlite` that is not the state file of this build refuses the restore before the
+mark too, and nothing is replaced: a file of another program, a file that is no database, or a
+state file that a later build wrote. The preview names it under `the times of records cannot be
+emptied in`:
+
+```
+tadoru: the restore cannot empty the times of records, because ./data/state/state.sqlite is not the state file of this server: its application id is 0x7. Nothing was changed. A restore replaces nothing at the name of the state file that it cannot read as the state file of this build. Move the file away by hand, then run the same archive again
+```
+
+For a file of a later build, start that build again instead, or move the file away to keep it.
+
+A publication of a new state file that a stop cut short, whose marker `state.sqlite.aside` stands,
+refuses the restore before the mark where the restore could not finish it, with the words of that
+finish, such as `names a publication whose new file is gone, and no state file stands`. Look at the
+files that it names with the server stopped, as [The state file does not open](#the-state-file-does-not-open)
+says. Where the restore can finish it, the restore does, under its mark.
+
+The preview and the run with `--yes` find all of this on a copy of the state file and its side
+files, in a folder of the state root, `.state-check-` and a random part, mode 0700. So the file of
+the node stays as it was. A copy that a crash left goes at the next restore.
+
+A state file or a side file that the user of the restore cannot write refuses the restore before
+the mark too, with words such as `this user cannot write it: its mode is 0400, and its owner is the
+user 998`. A file with a mode wider than 0600 that another user owns refuses with `this user cannot
+narrow its mode to 0600, as every open does`. Give the file back to the user of the server with
+mode 0600, then run the same archive again.
+
+A state file or a side file with a second name, a hard link, refuses the restore before the mark
+with `it has 2 names`: the restore empties the times in place, so it would empty them under the
+other name too. Copy the file to a file of its own where you keep the other name, delete that name,
+then run the same archive again.
+
+A marker of a restore that a later build began, `state.sqlite.aside` with `state.sqlite.restore`,
+refuses the restore with `a later build began a restore here`. Finish it with that build. Or, with
+every process stopped, move the marker and `state.sqlite.restore` aside, then run the archive
+again. Where the part of the
+times, or a page that the parts of the file share, does not read, the preview says `so a new state
+file with no time in it takes its place, and the old one goes aside`.
+
+An empty that fails after the mark, such as for the permissions of the state root, stops the
+restore before it replaces a file. The message starts with `emptying the times of records:` and
+names the cause. Fix it, then run the same archive again. Where the part does not read, the restore
+does not stop: it makes a new state file with no time in it, moves the damaged one aside as
+`state.sqlite.damaged`, and says so.
 
 ### A restore and the record of owed lists
 
@@ -4725,7 +4808,9 @@ store again, which costs only time.
 | `it would not leave write-ahead logging`                     | The same: something else holds the file. Close it |
 | `it is a link, and the rewrite follows none`, `is not a regular file`, `is a link or no directory` | Put the file, or the state root, back as a plain file or a plain directory. The rewrite follows no link |
 | `it belongs to user N, and this runs as user M`              | Run it as the user of the server, as in `sudo -u tadoru tadoru rewrite` |
-| `a start of the server did not finish with it, and left serials.sqlite.new` (or `serials.sqlite.aside`, or `record_times.sqlite.new`) | Start the server once, so it finishes, stop it, and run the rewrite again |
+| `a start of the server did not finish with it, and left serials.sqlite.new` (or `serials.sqlite.aside`, or `state.sqlite.new`, `state.sqlite.restore`, `state.sqlite.aside` or `state.sqlite.aside.new`) | Start the server once, so it finishes, stop it, and run the rewrite again. For `state.sqlite.restore`, run the same restore again first |
+| `its part record_times is at schema version N, and this build writes M`, or `it holds no part record_times` | Start the server once, so it brings the state file up, stop it, and run the rewrite again |
+| `it holds the part NAME, which this build keeps in a file of its own, so a later build wrote it` | A later build wrote the state file. Run the rewrite of that build |
 | `it is at schema version N, and this build writes M`         | Start the server once, so it brings the store up, stop it, and run the rewrite again. The start serves, so the query log can take new rows meanwhile |
 | `it is at schema version N, which a later build wrote`       | A later build wrote the file. Run the rewrite of that build, or restore an archive of this one |
 | `it is not a database of this server`                        | The file under the name of the store is another database, or one that a prerelease build wrote. Move it away; the server makes the store again where it can |

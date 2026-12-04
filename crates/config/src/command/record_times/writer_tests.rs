@@ -66,7 +66,7 @@ fn an_update_sets_the_row_of_its_record_at_the_time_of_its_frame() {
         Some(UnixSeconds::new(200))
     );
     let (manager, _live, _replayed) = restarted(&dir);
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     assert_eq!(
         time_of(&manager, &digest),
         Some(200),
@@ -260,7 +260,7 @@ fn a_write_that_fails_sends_the_zone_unrepaired() {
     let held = stored(&dir).unwrap();
     assert_eq!(held.rows.len(), rows, "nothing written after the failure");
     let (manager, _live, _replayed) = restarted(&dir);
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     assert_eq!(
         manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),

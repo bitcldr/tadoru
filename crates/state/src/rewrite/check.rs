@@ -3,7 +3,9 @@
 
 use rusqlite::Connection;
 
-use super::{Check, Spec};
+use sqlite_base::part::SCHEMA_PARTS;
+
+use super::{Check, Spec, Versions};
 
 /// The bytes of the pages in use of `schema`.
 pub(super) fn live_bytes(connection: &Connection, schema: &str) -> Result<u64, String> {
@@ -35,29 +37,51 @@ pub(super) fn schema(connection: &Connection, spec: &Spec) -> Result<(), String>
             )
             .map_err(|error| format!("reading its schema: {error}"))
     };
-    if !has("schema_version")? {
-        return Err(not_ours());
-    }
-    let version: Option<u32> = connection
-        .query_row("SELECT MAX(version) FROM main.schema_version", [], |row| {
-            row.get(0)
-        })
-        .map_err(|error| format!("reading its version: {error}"))?;
-    let version = version.unwrap_or(0);
-    if version < spec.newest {
-        return Err(format!(
-            "it is at schema version {version}, and this build writes {}. Start the server once, \
-             so that it brings the store up, stop it, and run this again. The start serves, so \
-             the query log can take new rows meanwhile, which the rewrite then keeps as rows",
-            spec.newest
-        ));
-    }
-    if version > spec.newest {
-        return Err(format!(
-            "it is at schema version {version}, which a later build wrote, and this build knows \
-             {}",
-            spec.newest
-        ));
+    match spec.versions {
+        Versions::Store(newest) => {
+            if !has("schema_version")? {
+                return Err(not_ours());
+            }
+            let version: Option<u32> = connection
+                .query_row("SELECT MAX(version) FROM main.schema_version", [], |row| {
+                    row.get(0)
+                })
+                .map_err(|error| format!("reading its version: {error}"))?;
+            versioned(version.unwrap_or(0), newest, "it")?;
+        }
+        Versions::Parts(parts) => {
+            if !has(SCHEMA_PARTS)? {
+                return Err(not_ours());
+            }
+            let mut statement = connection
+                .prepare(&format!("SELECT part, version FROM main.{SCHEMA_PARTS}"))
+                .map_err(|error| format!("reading its versions: {error}"))?;
+            let found = statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+                })
+                .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+                .map_err(|error| format!("reading its versions: {error}"))?;
+            for (name, version) in &found {
+                let Some((part, steps)) = parts.iter().find(|(part, _)| part.name() == name) else {
+                    return Err(format!(
+                        "it holds the part {name}, which this build keeps in a file of its own, \
+                         so a later build wrote it"
+                    ));
+                };
+                let newest = steps.iter().map(|step| step.version).max().unwrap_or(0);
+                versioned(*version, newest, &format!("its part {part}"))?;
+            }
+            if let Some((part, _)) = parts
+                .iter()
+                .find(|(part, _)| !found.iter().any(|(name, _)| name == part.name()))
+            {
+                return Err(format!(
+                    "it holds no part {part}. Start the server once, so that it brings the file \
+                     up, stop it, and run this again"
+                ));
+            }
+        }
     }
     for table in spec.tables {
         if !has(table)? {
@@ -66,6 +90,26 @@ pub(super) fn schema(connection: &Connection, spec: &Spec) -> Result<(), String>
     }
     if pragma_i64(connection, "main", "application_id")? != spec.application_id {
         return Err(not_ours());
+    }
+    Ok(())
+}
+
+/// Refuse a version of a schema that is not `newest`, the newest of this build. `what` names the
+/// store, `it`, or a part of the state file.
+fn versioned(version: u32, newest: u32, what: &str) -> Result<(), String> {
+    if version < newest {
+        return Err(format!(
+            "{what} is at schema version {version}, and this build writes {newest}. Start the \
+             server once, so that it brings the store up, stop it, and run this again. The start \
+             serves, so the query log can take new rows meanwhile, which the rewrite then keeps as \
+             rows"
+        ));
+    }
+    if version > newest {
+        return Err(format!(
+            "{what} is at schema version {version}, which a later build wrote, and this build \
+             knows {newest}"
+        ));
     }
     Ok(())
 }

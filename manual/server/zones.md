@@ -1467,7 +1467,7 @@ server stopped leaves the zone with no times in this release.
 
 Where the time is not known, the record has no `modified_at` at all, never `null` or 0. That holds
 for a record from before this release, until it changes. It holds for every record after a restore
-or a loss of `record_times.sqlite`. It holds for a zone where the server could not keep a time exact
+or a loss of the times in `state.sqlite`. It holds for a zone where the server could not keep a time exact
 ([Change times of records that are not
 known](troubleshooting.md#change-times-of-records-that-are-not-known)). The server never shows a
 guess. Each machine keeps its own times, from the changes that it saw, so two servers can give two

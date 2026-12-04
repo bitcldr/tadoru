@@ -18,7 +18,7 @@ use query_log::Retention;
 const STORES: [&str; 5] = [
     "control.sqlite",
     "serials.sqlite",
-    "record_times.sqlite",
+    "state.sqlite",
     "auth.sqlite",
     "telemetry.sqlite",
 ];
@@ -73,7 +73,8 @@ fn the_page_names_every_store_and_table() {
     let path = root.path();
     // The server opens these stores at a start, in this order, after `Owner::take`, which makes
     // `owner.lock`, no database: `ControlStore::open`,
-    // `SerialWitness::open_at_start`, `RecordTimes::open_at_start`, `AuthStore::open`, and
+    // `SerialWitness::open_at_start`, the open of the state file and its part `record_times`,
+    // `AuthStore::open`, and
     // `TelemetryStore::start`, which opens on a thread of its own. The whole server start is too
     // heavy for a test of the state crate, so a new store must be added here, and the check of the
     // files below fails on one that a start makes and the page lacks.
@@ -82,7 +83,12 @@ fn the_page_names_every_store_and_table() {
     drop(
         state::witness::SerialWitness::open_at_start(path, &control, UnixSeconds::new(1)).unwrap(),
     );
-    drop(state::RecordTimes::open_at_start(path).unwrap());
+    drop(
+        state::state_file::open_at_start(path, &mut |_| {})
+            .unwrap()
+            .record_times()
+            .unwrap(),
+    );
     drop(state::AuthStore::open(path).unwrap());
     let telemetry = query_log::TelemetryStore::start(path, Retention::default());
     let began = std::time::Instant::now();

@@ -9,12 +9,16 @@ You never write these files by hand. Every change goes through a command of the 
 
 Each file has its own database, so a busy or damaged one cannot stop another. A failed query log does not stop DNS.
 
+The state file, `state.sqlite`, is the file that takes the other stores in as parts. A part is a set of tables with
+one owner and one schema version. Today it holds one part, `record_times`, the times of records.
+
 ## The files
 
 Every file uses WAL ([write-ahead logging](https://www.sqlite.org/wal.html)), so a reader does not block the writer. Each of them has the
-side files `-wal` and `-shm` while the server runs, and mode 0600. Each of them has a
-table `schema_version`. It holds the number of each step that made the schema. A build refuses a file with a newer
-schema than its own.
+side files `-wal` and `-shm` while the server runs, and mode 0600. Each file but `state.sqlite` has a
+table `schema_version`. It holds the number of each step that made the schema. `state.sqlite` has a table
+`schema_parts` instead, with the version of each part. A build refuses a file with a newer schema than its own. A part
+of `state.sqlite` that the server can make again, such as `record_times`, comes back empty instead.
 
 `synchronous` says how much a power cut can lose. `FULL` flushes on every commit, so a committed write survives.
 `NORMAL` leaves the flush to the operating system, so a power cut can lose the last rows.
@@ -23,7 +27,7 @@ schema than its own.
 | --------------------- | ----------------------------------------------------------- | ------------------------------- | ------------------------------------ | ------ | ---------------- | ------------------------------ |
 | `control.sqlite`      | The history of changes and the audit of the [serial witness](glossary.md#serial-witness)  | Yes                             | Replaces it with the copy            | No     | WAL, `FULL`      | Cells in pages still in use    |
 | `serials.sqlite`      | The serial witness of the zones of this node                | A copy, in `witness-copy/`      | Merges the copy into the file        | No     | WAL, `FULL`      | Cells in pages still in use    |
-| `record_times.sqlite` | When each record of a zone last changed on this node        | No                              | Deletes it and its side files        | No     | WAL, `NORMAL`    | Cells in pages still in use    |
+| `state.sqlite`        | The state file. Its part `record_times`: when each record of a zone last changed on this node | No | Empties the part `record_times` | No | WAL, `NORMAL` | Cells and the pages it frees   |
 | `auth.sqlite`         | The accounts, the API tokens and the sessions               | Yes                             | Replaces it with the copy            | Yes    | WAL, `FULL`      | Cells and the pages it frees   |
 | `telemetry.sqlite`    | The query log and the hourly statistics                     | Only with `--include-telemetry` | Replaces it where the archive has it | No     | WAL, `NORMAL`    | Cells in pages still in use    |
 
@@ -32,9 +36,10 @@ own salt. It keeps a SHA-256 hash of each token and of each session cookie. The 
 in plain text, so the file is secret. The backup encrypts the file when you give it a passphrase. `telemetry.sqlite` is
 not secret, but it can hold names and client addresses. [The query log](query-log.md) says how to limit that.
 
-What a delete leaves differs by file. Only `auth.sqlite` zeroes the pages that a delete frees. It also tries to cut its `-wal` after each delete of a
+What a delete leaves differs by file. `auth.sqlite` and `state.sqlite` zero the pages that a delete frees. `auth.sqlite`
+also tries to cut its `-wal` after each delete of a
 verifier or a session. A reader or a failure can block the cut. Older copies then stay in the `-wal`, and the server
-retries at its start and every minute. The other four zero only the cells inside pages that stay in use. A freed
+retries at its start and every minute. The other three zero only the cells inside pages that stay in use. A freed
 page, an overflow page and an old frame of the `-wal` keep their bytes until the space is reused. A redaction of the query
 log scrubs its free pages and cuts its `-wal` ([The query log](query-log.md) says how). In every file, the unused space
 inside a page that stays in use can keep a copy of old bytes until the file is rewritten.
@@ -54,9 +59,15 @@ These names can appear next to a file. The server and `tadoru rewrite` make them
 | `<file>.rewrite`      | The copy of a file that `tadoru rewrite` writes and checks before it takes the name of the file, with its `-journal` for a moment. A copy of `auth.sqlite` is secret. The next rewrite and the next start delete one that a rewrite left. |
 | `<file>.rewrite-aside-...` | For a moment while `tadoru rewrite` puts its copy in place: the copy, or the file it replaced. The next rewrite and the next start delete it, or put it back where another program wrote that file. Where they cannot prove which file holds the rows, both stay, a rewrite refuses the store, and the server does not start until you keep one. |
 | `serials.sqlite.aside` | The name that a start picks for a serial witness it moves aside. A start after a crash reads it to finish the move, so leave it. |
+| `state.sqlite.new`    | The new state file that a start makes, on a first start or for a salvage, before it puts it in place. A start deletes one that no publication names. |
+| `state.sqlite.aside`  | The marker of a publication: a new state file takes the place of the old one while it stands. A start after a crash reads it to finish the publication, so leave it. While it stands, nothing opens the state file. |
+| `state.sqlite.aside.new` | The marker before it takes its name. A start deletes it. |
 
-A damaged `serials.sqlite` or `record_times.sqlite` moves aside and a new one takes its place. A damaged `control.sqlite`
-or `auth.sqlite` stops the start with a message, because those two cannot be rebuilt.
+A damaged `serials.sqlite` moves aside and a new one takes its place. A damaged part `record_times` of `state.sqlite`
+comes back empty: a start makes a new state file, and moves the damaged one and its side files aside as
+`state.sqlite.damaged`. A damaged `control.sqlite` or `auth.sqlite` stops the start with a message, because those two
+cannot be rebuilt. So does a `state.sqlite` of another program, or one whose shared pages, such as its schema, do not
+read. The start then changes nothing, and a restore is the way back.
 
 ## The lock of the state root
 
@@ -123,26 +134,32 @@ A damaged file moves aside to `serials.sqlite.damaged`, and the server makes a n
 | `quarantine`     | One apex after a new history: the time before which IXFR sends no differences, the EXPIRE it counts, and the old serials | Stops IXFR from sending differences that a secondary could mix with the old history                | A row stays while a witness row stands at its apex. After a `reset` deletes the witness row, it stays until its deadline passes. At most 100,000 rows |
 | `uncovered`      | One apex whose old serials no quarantine row covers                                                        | Marks that the zone must serve past every old serial before IXFR sends differences                 | Stays until an `accept`, `raise` or `reset` of the apex removes it                                                              |
 
-## `record_times.sqlite`
+## `state.sqlite`
 
-This file holds the time at which each record of a zone of the operator last changed on this node. The times belong to
-this node and are derived, so a backup does not carry them and a restore deletes the file with its side files.
+The state file. It holds one part today, `record_times`: the time at which each record of a zone of the operator last
+changed on this node. The times belong to this node and are derived, so a backup does not carry them and a restore
+empties the part.
 
-The server opens the file at each start and writes it after each change of the records of a zone commits, before the new
-view is published. A change writes the rows of the records that it changed, and the point of the zone moves with it. A start checks the point of each zone against the zone. Where the files of the zone are unchanged, it
-moves the point forward. For any other mismatch it shows no times for that zone. Where the server cannot keep a time exact, it keeps
-none for that zone and logs it once ([Troubleshooting](troubleshooting.md) has the line). DNS answers do not
-change.
+A start opens the file first, before any other store and before the server answers: it finishes a publication that a
+crash cut short, makes the file on a first start, checks the part, and makes it again empty where it is damaged. The
+check reads each table of the part once, and every row. The server writes the part after each change of the records of
+a zone commits, before the new view is published. A change writes the rows of the records that it changed, and the
+point of the zone moves with it. A start checks the point of each zone against the zone. Where the files of the zone
+are unchanged, it moves the point forward. For any other mismatch it shows no times for that zone. Where the server
+cannot keep a time exact, it keeps none for that zone and logs it once ([Troubleshooting](troubleshooting.md) has the
+line). DNS answers do not change.
 
-If you delete the file, only the times go. Every record shows no time until it changes again, and the server makes a new
-empty file at the next start. A damaged file has the same effect.
+A damaged part, or a part that a newer build wrote, has the effect of a loss of the times: every record shows no time
+until it changes again. A start makes a new file with the part empty as `state.sqlite.new`, and puts it in place
+through the marker `state.sqlite.aside`. The damaged file goes to `state.sqlite.damaged`, a second one to
+`state.sqlite.damaged.2`, and on. The server never reads them.
 
-A start moves a file that is no database, fails its checks or holds a newer schema to `record_times.sqlite.damaged`. It
-makes the new file as `record_times.sqlite.new` and renames it into place.
+Never delete `state.sqlite` by hand. The other stores move into it as parts, and their loss is not the loss of the
+times alone.
 
 | Table            | What one row stores                                                                                    | Why it exists                                                                           | How long a row stays                                                              |
 | ---------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `schema_version` | The number of one step that made the schema                                                            | Tells a start which steps still must run                                                | Forever                                                                           |
+| `schema_parts`   | One part: its name and the number of the last step that made its schema                                | Tells a start which steps of each part still must run                                   | Forever                                                                           |
 | `points`         | One zone: its id, the version and revision of its records, two digests, and the journal and sequence that the rows match | Tells a start whether the rows match the zone as it is now, or must be mended or dropped | Until the zone is removed. The rows of `times` go with it                          |
 | `times`          | One record: the zone id, a digest of the identity of the record, its lifetime, its off flag and the time of its last change, about 100 bytes with its key | Shows when a record last changed                                                        | Goes with its zone. A record with no row has no known time                         |
 

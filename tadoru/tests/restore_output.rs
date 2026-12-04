@@ -83,8 +83,8 @@ const DRY_RUN: &[&str] = &[
     "  <dir>/state/generations/1/zones/lab-test/records.zone",
     "  <dir>/state/generations/1/zones/lab-test/zone.toml",
     "  <dir>/state/generations/current",
-    "this deletes 1 file, including:",
-    "  <dir>/state/record_times.sqlite",
+    "nothing here will be deleted",
+    "it empties the times of records in <dir>/state/state.sqlite",
     "and it writes <dir>/config from the restored configuration",
     "1 of the rows of the copy change nothing here",
     "nothing was replaced. Run it again with --yes to do it",
@@ -104,8 +104,8 @@ const RUN: &[&str] = &[
     "  <dir>/state/generations/1/zones/lab-test/records.zone",
     "  <dir>/state/generations/1/zones/lab-test/zone.toml",
     "  <dir>/state/generations/current",
-    "this deletes 1 file, including:",
-    "  <dir>/state/record_times.sqlite",
+    "nothing here will be deleted",
+    "it empties the times of records in <dir>/state/state.sqlite",
     "and it writes <dir>/config from the restored configuration",
     "1 of the rows of the copy change nothing here",
     "restored 9 files",
@@ -154,10 +154,9 @@ const BLOCKED: &[&str] = &[
     "  <dir>/state/generations/1/zones/lab-test/records.zone",
     "  <dir>/state/generations/1/zones/lab-test/zone.toml",
     "  <dir>/state/generations/current",
-    "this deletes 1 file, including:",
-    "  <dir>/state/record_times.sqlite",
-    "and it removes 1 directory, including:",
+    "this removes 1 directory, including:",
     "  <dir>/state/generations/999",
+    "it empties the times of records in <dir>/state/state.sqlite",
     "this cannot remove 1 entry that is neither a file nor a directory, including:",
     "  <dir>/state/generations/999/link",
     "with --yes, the restore cannot remove the directories that hold \
@@ -182,10 +181,9 @@ const BLOCKED_RUN: &[&str] = &[
     "  <dir>/state/generations/1/zones/lab-test/records.zone",
     "  <dir>/state/generations/1/zones/lab-test/zone.toml",
     "  <dir>/state/generations/current",
-    "this deletes 1 file, including:",
-    "  <dir>/state/record_times.sqlite",
-    "and it removes 1 directory, including:",
+    "this removes 1 directory, including:",
     "  <dir>/state/generations/999",
+    "it empties the times of records in <dir>/state/state.sqlite",
 ];
 
 /// What the run with `--yes` over that link prints on standard error.
@@ -220,7 +218,7 @@ fn a_dry_run_over_a_blocker_of_the_sweep_prints_it_in_its_place() {
     assert!(!state::backup::unfinished(&dir.path().join("state")));
 }
 
-/// What the dry run over the link and a directory at `record_times.sqlite-journal` prints on
+/// What the dry run over the link and a directory at `state.sqlite-journal` prints on
 /// standard output.
 const TWO_BLOCKED: &[&str] = &[
     "<dir>/backup.tar.gz holds revision 1, written by version <version>",
@@ -235,21 +233,19 @@ const TWO_BLOCKED: &[&str] = &[
     "  <dir>/state/generations/1/zones/lab-test/records.zone",
     "  <dir>/state/generations/1/zones/lab-test/zone.toml",
     "  <dir>/state/generations/current",
-    "this deletes 2 files, including:",
-    "  <dir>/state/record_times.sqlite",
-    "  <dir>/state/record_times.sqlite-journal",
-    "and it removes 1 directory, including:",
+    "this removes 1 directory, including:",
     "  <dir>/state/generations/999",
     "this cannot remove 1 entry that is neither a file nor a directory, including:",
     "  <dir>/state/generations/999/link",
     "with --yes, the restore cannot remove the directories that hold \
      <dir>/state/generations/999/link, because a restore follows no link and removes only files \
      and directories. Remove it by hand, then run the same archive again",
-    "this cannot delete 1 entry that is no file, including:",
-    "  <dir>/state/record_times.sqlite-journal",
-    "with --yes, the restore cannot delete <dir>/state/record_times.sqlite-journal, because it is \
-     no file. A restore deletes the times of records and their side files, and removes no \
-     directory at their names. Remove it by hand, then run the same archive again",
+    "the times of records cannot be emptied beside 1 entry that is no regular file, including:",
+    "  <dir>/state/state.sqlite-journal",
+    "with --yes, the restore cannot empty the times of records in the state file, because \
+     <dir>/state/state.sqlite-journal is no regular file. A restore opens the state file and its \
+     side files with no link followed, and moves nothing at their names. Move it away by hand, \
+     then run the same archive again",
     "and it writes <dir>/config from the restored configuration",
     "1 of the rows of the copy change nothing here",
     "nothing was replaced. Run it again with --yes to do it",
@@ -258,15 +254,16 @@ const TWO_BLOCKED: &[&str] = &[
 /// The dry run over a link that stops the sweep and a directory at a name of the times of records,
 /// whose refusal goes to the report, prints both where the plan names them: the line of the sweep
 /// on standard output, then the lines of the times in the report, which is standard output too, then
-/// the line of the config root. The control is the test above, with the link alone. Break: print
-/// the refusal of the times before the line of what the sweep cannot remove.
+/// the line of the config root. The control is the test above, with the link alone. The directory
+/// at a side file stops the check of the empty, so no line says what the empty does: the refusal
+/// says why. Break: print the refusal of the times before the line of what the sweep cannot remove.
 #[test]
 fn a_dry_run_over_two_blockers_prints_them_in_the_order_of_the_plan() {
     let (dir, archive) = backed_up();
     let going = dir.path().join("state/generations/999");
     std::fs::create_dir_all(&going).expect("a directory of the generations");
     std::os::unix::fs::symlink("/nowhere", going.join("link")).expect("a link");
-    std::fs::create_dir(dir.path().join("state/record_times.sqlite-journal"))
+    std::fs::create_dir(dir.path().join("state/state.sqlite-journal"))
         .expect("a directory at a name of the times of records");
     let path = archive.to_str().expect("a path");
     let dry = command(dir.path(), &["restore", path]);

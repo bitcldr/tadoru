@@ -88,7 +88,7 @@ fn a_restore_deletes_the_record_of_owed_lists() {
     );
     let record = roots.state.path.join(PENDING_LISTS);
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
-    let lines = deletion_lines(&staged, &roots.state.path).unwrap();
+    let lines = deletion_lines(&staged, &roots.state.path, None).unwrap();
     assert!(
         lines.contains(&format!("  {}", record.display())),
         "{lines:#?}"

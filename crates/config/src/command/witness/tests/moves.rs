@@ -130,7 +130,7 @@ fn a_move_of_three_steps_times_its_soa_alone() {
         manager.set_wall_clock_for_tests(|| CLOCK);
     });
     replayed.unwrap();
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     let lab = zone::ZoneId::new("lab-test").unwrap();
     assert!(matches!(
         manager.witness().run_serial_moves(NOW + 150)[0].1,
@@ -159,7 +159,7 @@ fn a_move_of_three_steps_times_its_soa_alone() {
         manager.set_wall_clock_for_tests(|| CLOCK);
     });
     replayed.unwrap();
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     assert_eq!(
         manager.locked_for_tests(|locked| locked
             .times_known(&lab)
@@ -178,7 +178,7 @@ fn a_move_of_three_steps_times_its_soa_alone() {
 #[test]
 fn a_generation_that_lifts_a_wait_times_no_record() {
     let (_dir, manager, live) = waiting();
-    manager.zones().start_record_times();
+    manager.zones().start_record_times_as_a_start();
     edit_lab(&manager, 5, 9, NOW + 200);
     assert_eq!(
         stop_in(&live, "lab-test"),

@@ -1,8 +1,10 @@
-//! The order of the steps of a start: the recovery settles what the last run left, the pass over
-//! the config root follows, the replay publishes the revision, the moves of the serial witness run,
-//! then the prunes run one batch of each arm, the ledger among them, then the updates are answered,
-//! then the timer of the checkpoints starts. The start names each step in a line at debug of target
-//! `tadoru::start`, and this test reads their order from a real start of the binary.
+//! The order of the steps of a start: the open of the state file comes first, before the serial
+//! witness, the store of the accounts and every task, then the recovery settles what the last run
+//! left, the pass over the config root follows, the replay publishes the revision, the moves of the
+//! serial witness run, then the prunes run one batch of each arm, the ledger among them, then the
+//! updates are answered, then the timer of the checkpoints starts. The start names each step in a
+//! line at debug of target `tadoru::start`, and this test reads their order from a real start of
+//! the binary. The new state root holds `state.sqlite` after it, and no `record_times.sqlite`.
 
 #![allow(clippy::expect_used)]
 
@@ -14,7 +16,8 @@ use std::process::{Command, Stdio};
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
 /// The steps, in the order the start must reach them.
-const STEPS: [&str; 8] = [
+const STEPS: [&str; 9] = [
+    "state",
     "witness",
     "recovered",
     "reconciled",
@@ -85,4 +88,9 @@ fn the_start_prunes_after_the_publish_and_before_the_updates_and_the_timer() {
         seen, STEPS,
         "the steps of the start, in the order of the log"
     );
+    // A new state root holds the state file, with the times of records in it, and no store of
+    // the times of its own.
+    let state = dir.path().join("state");
+    assert!(state.join("state.sqlite").is_file());
+    assert!(!state.join("record_times.sqlite").exists());
 }

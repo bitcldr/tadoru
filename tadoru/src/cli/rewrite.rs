@@ -2,7 +2,8 @@
 //! deleted and cleared values that the pages still in use keep go with the old file.
 //!
 //! The locks come in the order of a restore: the claim of the state root, the mark of a
-//! restore, then the gate and the lock of the accounts where `auth.sqlite` is chosen. The state
+//! restore, then the gate and the lock of the accounts where `auth.sqlite` or `state.sqlite` is
+//! chosen. The state
 //! crate holds each file itself, from before its copy to after its rename.
 
 use std::time::{Duration, Instant};
@@ -21,8 +22,8 @@ pub enum RewriteStore {
     Control,
     /// `serials.sqlite`: the serial witness.
     Serials,
-    /// `record_times.sqlite`: the time each record last changed.
-    RecordTimes,
+    /// `state.sqlite`: the state file, which holds the time each record last changed.
+    State,
     /// `telemetry.sqlite`: the query log and the statistics.
     Telemetry,
 }
@@ -33,7 +34,7 @@ impl RewriteStore {
             Self::Auth => Store::Auth,
             Self::Control => Store::Control,
             Self::Serials => Store::Serials,
-            Self::RecordTimes => Store::RecordTimes,
+            Self::State => Store::State,
             Self::Telemetry => Store::Telemetry,
         }
     }
@@ -111,9 +112,10 @@ fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<(), String>
         ));
     }
     // An account command writes `auth.sqlite` beside a running server with no claim of the root,
-    // so the claim alone does not keep it out. Only where `auth.sqlite` is chosen, so a
-    // rewrite of the query log does not wait for one.
-    let _accounts = match chosen.contains(&Store::Auth) {
+    // so the claim alone does not keep it out. Only where a file that holds the accounts or
+    // replaces them with the whole file is chosen, `auth.sqlite` or `state.sqlite`, so a rewrite of
+    // the query log does not wait for one.
+    let _accounts = match chosen.iter().any(|store| store.holds_accounts()) {
         true => Some(accounts_lock(roots, "rewrite", |waiting| {
             root.take_accounts_waiting(waiting)
         })?),

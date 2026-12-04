@@ -1650,14 +1650,6 @@ const CARRIERS: &[(&str, &str, &str, Reach, bool, &str)] = &[
         "the one writer holds the ledger",
     ),
     (
-        "RewriteStore",
-        "variant",
-        "RecordTimes",
-        Reach::Public,
-        false,
-        "the stores that the rewrite walks",
-    ),
-    (
         "Opened",
         "auth",
         "AuthStore",
@@ -2017,28 +2009,10 @@ const PART_WRITES: &[PartWrite] = &[
     (
         "RecordTimes",
         "record_times",
-        &[
-            (
-                "tadoru/src/cli.rs",
-                "the command line runs the command `rewrite`, which walks the stores",
-            ),
-            (
-                "tadoru/src/main.rs",
-                "the start walks the stores of the command `rewrite`",
-            ),
-            (
-                "crates/config/src/command/",
-                "the steps of the commands that change the times of records, in the one write path of the configuration, and their tests",
-            ),
-            (
-                "tadoru/src/cli/rewrite.rs",
-                "the rewrite of each store with the server stopped",
-            ),
-            (
-                "tadoru/src/cli/tests/restore_times.rs",
-                "a test of a command of the binary that builds the store",
-            ),
-        ],
+        &[(
+            "crates/config/src/command/",
+            "the steps of the commands that change the times of records, in the one write path of the configuration, and their tests",
+        )],
     ),
     (
         "SerialWitness",

@@ -255,8 +255,9 @@ const SECRET_DIRECTORIES: &[&str] = &["secrets", "pki", "cluster"];
 ///
 /// The cache snapshot, the compiled blocklists, the signed zone output and the
 /// secondary zone data are all left out, because the server rebuilds them.
-/// `record_times.sqlite` is left out too: the times are this node's, and a restore deletes the
-/// store, so every time after it is unknown rather than a time of another installation.
+/// `state.sqlite`, which holds the times of records, is left out too: the times are this node's,
+/// and a restore empties them, so every time after it is unknown rather than a time of another
+/// installation.
 /// `trust-anchors.toml` is left out too, because each machine tracks the root's keys for
 /// itself, and a copy from before a revocation trusts the revoked key again.
 ///
@@ -1714,36 +1715,21 @@ pub fn remove_pending_lists(root: &PinnedRoot) -> Result<(), StoreError> {
         .map_err(|error| failed_at("deleting the record of owed lists", root.path(), error))
 }
 
-/// The names of the store of the times of records and of its side files, in the order a restore
-/// deletes them: the store first, then its `-wal`, its `-shm` and its
-/// `-journal`. The store is in WAL mode, so a `-journal` is what a switch of the journal mode that
-/// a crash cut short leaves, and SQLite replays it into a store that opens beside it. A crash
-/// between the deletes leaves side files with no store, which the next start moves aside before
-/// it makes a new store, and never a store with a log of rows that the restore meant to delete.
-fn record_times_names() -> [String; 4] {
-    let store = crate::record_times::FILE;
+/// The names of the state file and of its side files, which hold the part of the times of records.
+fn state_file_names() -> [String; 4] {
+    let file = sqlite_base::part::FILE;
     [
-        String::from(store),
-        format!("{store}-wal"),
-        format!("{store}-shm"),
-        format!("{store}-journal"),
+        String::from(file),
+        format!("{file}-wal"),
+        format!("{file}-shm"),
+        format!("{file}-journal"),
     ]
 }
 
-/// The store of the times of records and its side files that stand under `state_root`, for
-/// saying that a restore deletes them. A link at a name is listed as the link, which the delete
-/// removes.
-pub fn would_remove_record_times(state_root: &Path) -> Vec<PathBuf> {
-    record_times_names()
-        .iter()
-        .map(|name| state_root.join(name))
-        .filter(|path| std::fs::symlink_metadata(path).is_ok())
-        .collect()
-}
-
-/// The names of the times of records under the pinned state root `root` that stand as no file and
-/// no link, such as a directory, which the delete cannot remove: read with no link followed, before
-/// the mark, so the restore refuses while nothing is replaced.
+/// The names of the state file and of its side files under the pinned state root `root` that stand
+/// as no regular file, such as a directory or a link, which the open of the part that the restore
+/// empties refuses: read with no link followed, before the mark, so the restore refuses while
+/// nothing is replaced.
 ///
 /// # Errors
 ///
@@ -1751,7 +1737,7 @@ pub fn would_remove_record_times(state_root: &Path) -> Vec<PathBuf> {
 pub fn record_times_blockers(root: &PinnedRoot) -> Result<Vec<PathBuf>, StoreError> {
     use rustix::fs::FileType;
     let mut found = Vec::new();
-    for name in record_times_names() {
+    for name in state_file_names() {
         let path = root.path().join(&name);
         match rustix::fs::statat(
             root.handle(),
@@ -1759,7 +1745,7 @@ pub fn record_times_blockers(root: &PinnedRoot) -> Result<Vec<PathBuf>, StoreErr
             rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
         ) {
             Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
-                FileType::RegularFile | FileType::Symlink => {}
+                FileType::RegularFile => {}
                 _ => found.push(path),
             },
             Err(rustix::io::Errno::NOENT) => {}
@@ -1767,33 +1753,6 @@ pub fn record_times_blockers(root: &PinnedRoot) -> Result<Vec<PathBuf>, StoreErr
         }
     }
     Ok(found)
-}
-
-/// Delete the store of the times of records, then its `-wal`, its `-shm` and its `-journal`, through the pinned
-/// state root, and flush the state root, under the mark of the restore and before any file is
-/// replaced. The times are this node's: an archive carries none, so after a
-/// restore every time is unknown, and no row of the installation that was here stays beside the
-/// records of the archive. A name that is not there is passed over, so a run after a crash
-/// deletes what the run before left, and flushes the deletes that it made and did not flush.
-///
-/// # Errors
-///
-/// Where a name stands and cannot be deleted, such as a directory under it, or the flush fails.
-pub fn remove_record_times(root: &PinnedRoot) -> Result<(), StoreError> {
-    for name in record_times_names() {
-        match rustix::fs::unlinkat(root.handle(), name.as_str(), rustix::fs::AtFlags::empty()) {
-            Ok(()) | Err(rustix::io::Errno::NOENT) => {}
-            Err(error) => {
-                return Err(failed_at(
-                    "deleting the times of records",
-                    &root.path().join(&name),
-                    error,
-                ));
-            }
-        }
-    }
-    rustix::fs::fsync(root.handle())
-        .map_err(|error| failed_at("deleting the times of records", root.path(), error))
 }
 
 /// The entries that would stop the sweep of a restore, for refusing before anything goes: each
@@ -1928,8 +1887,9 @@ impl PinnedRoot {
     /// Whether the path still names the directory that was opened, and no link. The checks of a
     /// restore read the state root by the path before the sweep, and the databases open by the
     /// path after the files are in place, so the restore goes on only where the path names the
-    /// root that it changes: before the sweep and after the last file.
-    fn still_at_its_path(&self) -> Result<(), StoreError> {
+    /// root that it changes: before the sweep and after the last file, and before each act of the
+    /// check and the empty of the times of records (`crate::state_file`).
+    pub(crate) fn still_at_its_path(&self) -> Result<(), StoreError> {
         let opened = rustix::fs::fstat(&self.handle)
             .map_err(|error| failed_at("reading the state root", &self.path, error))?;
         // A path that names nothing now, or whose parent is no directory, is a root that moved as
@@ -2486,9 +2446,9 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
 /// cannot depend on `config`, so a test of `config` holds the two names equal.
 pub const ZONE_CLOCK_FILE: &str = "aging.clock";
 
-/// Why an archive that holds a name of the times of records is refused, after the name.
-const RECORD_TIMES_REFUSAL: &str = "is the store of the times of records of a node, which no \
-     archive holds and a restore deletes";
+/// Why an archive that holds a name of the state file is refused, after the name.
+const STATE_FILE_REFUSAL: &str = "is a name of the state file of a node, which no archive holds \
+     and a restore never replaces from an archive";
 
 /// Why an archive that holds a side file of a database is refused, after the name.
 const SIDE_FILE_REFUSAL: &str = "is a side file of a database, which no backup writes";
@@ -2544,12 +2504,12 @@ fn reserved(first: &str) -> Option<&'static str> {
             "is the file of the zone clock of the node, which no archive holds and a restore keeps",
         );
     }
-    // The times of records, under each name of the store, its side files and the names that a
-    // start moves it to: they are this node's, no backup writes them, and a restore deletes them.
-    // A planted entry would put rows of another installation in place, as times
-    // that no change of this node gave.
-    if first.starts_with(crate::record_times::FILE) {
-        return Some(RECORD_TIMES_REFUSAL);
+    // The state file, under its name, its side files and every name of a publication, a salvage,
+    // a build and a rewrite of it: it is this node's, no backup writes it whole, and a restore
+    // empties the times of records in it. A planted entry would put rows of another installation in
+    // place, as times that no change of this node gave, or stand where a publication moves a file.
+    if first.starts_with(sqlite_base::part::FILE) {
+        return Some(STATE_FILE_REFUSAL);
     }
     // The copies of overwritten edits and the record of what this server wrote into the config root
     // belong to the node, and no backup writes them. A restore leaves both as they are, so a

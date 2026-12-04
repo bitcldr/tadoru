@@ -42,8 +42,8 @@ impl PartLock {
         }
     }
 
-    /// Take the connection, with no deadline: for a read, and for a write that runs no transaction
-    /// of the queue yet.
+    /// Take the connection, with no deadline: for a read, and for a write of a store that runs no
+    /// transaction of the queue yet.
     ///
     /// # Panics
     ///
@@ -96,13 +96,6 @@ impl PartLock {
     /// # Panics
     ///
     /// As [`PartLock::take`].
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "the writes of a store take it by their deadline once the store writes through the queue"
-        )
-    )]
     pub(crate) fn take_by(&self, deadline: Deadline) -> Result<Taken<'_>, StoreError> {
         write::taking(self.part, self.identity(), Take::Alone);
         let mut free = self.free();
