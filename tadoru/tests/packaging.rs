@@ -1515,7 +1515,7 @@ fn the_workflow_lint_checks_each_script_of_the_release() {
 /// hash, and checks that the version names that hash. `ci passed` needs every other job, this one
 /// included, and fails where this one failed.
 #[test]
-fn image_source_builds_the_dockerfile_and_is_outside_the_gate() {
+fn image_source_builds_the_dockerfile_and_is_inside_the_gate() {
     let ci = workflow("ci.yml");
     let jobs = jobs(&ci);
     let (_, job) = jobs
@@ -1532,28 +1532,12 @@ fn image_source_builds_the_dockerfile_and_is_outside_the_gate() {
     ] {
         assert!(lines.contains(&line), "image-source lacks `{line}`");
     }
-    assert!(
-        job.contains("\n    if: github.event_name != 'pull_request'\n"),
-        "image-source runs on a pull request"
-    );
     gate_holds_every_job(&ci);
 }
 
-/// The jobs of ci.yml that a pull request skips on purpose.
-const PUSH_ONLY: [&str; 2] = ["fuzz-replay", "image-source"];
-
-/// The jobs of ci.yml that a pull request skips where it changes no file of their part, by the
-/// output of `changes` that says so.
-const PARTS: [(&str, &str, &[&str]); 2] = [
-    ("RUST", "rust", &["check", "advisories"]),
-    ("CONSOLE", "console", &["console"]),
-];
-
-/// `ci passed` needs every other job of ci.yml and names each once: in ALWAYS where it runs on
-/// every event, in RUST or CONSOLE where a pull request skips it when it changes no file of that
-/// part, and in PUSH_ONLY where a pull request skips it. Its script fails on a job that did not
-/// succeed. On a pull request alone it lets a job of PUSH_ONLY be skipped, and a job of a part where
-/// `changes` found no file of that part.
+/// `ci passed` needs every other job of ci.yml, names each once in RESULTS, and runs whatever they
+/// ended with. No job of ci.yml has a condition, so a pull request and a push run every job. Its
+/// script passes only where every job succeeded: a skipped job is not a passed one.
 fn gate_holds_every_job(ci: &str) {
     let jobs = jobs(ci);
     let others: Vec<&str> = jobs
@@ -1574,279 +1558,57 @@ fn gate_holds_every_job(ci: &str) {
         .and_then(|rest| rest.strip_suffix(']'))
         .expect("ci passed needs a list");
     assert_eq!(needs.split(", ").collect::<Vec<_>>(), others);
-    let named = |key: &str| -> Vec<String> {
-        let line = gate
-            .lines()
-            .find_map(|line| line.trim().strip_prefix(&format!("{key}: ")))
-            .unwrap_or_else(|| panic!("ci passed has no {key}"));
-        line.split_whitespace()
-            .filter(|word| !matches!(*word, "${{" | "}}"))
-            .map(|word| {
-                word.strip_prefix("needs.")
-                    .and_then(|rest| rest.strip_suffix(".result"))
-                    .unwrap_or_else(|| panic!("{key} holds `{word}`"))
-                    .to_owned()
-            })
-            .collect()
-    };
-    let always = named("ALWAYS");
-    assert!(
-        always.contains(&"changes".to_owned()),
-        "ci passed fails where the job that reads the changed files fails"
-    );
-    let push_only = named("PUSH_ONLY");
-    assert_eq!(push_only, PUSH_ONLY, "PUSH_ONLY of ci passed");
-    let mut all: Vec<String> = always.iter().chain(&push_only).cloned().collect();
-    for (key, output, members) in PARTS {
-        assert_eq!(named(key), members.to_vec(), "{key} of ci passed");
-        assert!(
-            gate.contains(&format!(
-                "{key}_CHANGED: ${{{{ needs.changes.outputs.{output} }}}}"
-            )),
-            "ci passed reads whether the {output} part changed"
-        );
-        all.extend(members.iter().map(|name| (*name).to_owned()));
-    }
-    all.sort_unstable();
-    let mut sorted: Vec<String> = others.iter().map(|name| (*name).to_owned()).collect();
-    sorted.sort_unstable();
-    assert_eq!(all, sorted, "ci passed names each job it needs once");
-    // A job of ALWAYS runs on every event, a job of PUSH_ONLY on no pull request, and a job of a
-    // part where `changes` says that part changed.
+    let results: Vec<String> = gate
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("RESULTS: "))
+        .expect("ci passed has RESULTS")
+        .split_whitespace()
+        .filter(|word| !matches!(*word, "${{" | "}}"))
+        .map(|word| {
+            word.strip_prefix("needs.")
+                .and_then(|rest| rest.strip_suffix(".result"))
+                .unwrap_or_else(|| panic!("RESULTS holds `{word}`"))
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(results, others, "ci passed names each job it needs once");
     for (name, job) in &jobs {
-        if push_only.contains(name) {
-            assert!(
-                job.contains("\n    if: github.event_name != 'pull_request'\n"),
-                "{name} runs on a pull request"
-            );
-        } else if let Some((_, output, _)) = PARTS
-            .iter()
-            .find(|(_, _, members)| members.contains(&name.as_str()))
-        {
-            assert!(
-                job.contains(&format!(
-                    "\n    needs: changes\n    if: needs.changes.outputs.{output} == 'true'\n"
-                )),
-                "{name} runs whatever the pull request changes"
-            );
-        } else if name != "ci-passed" {
+        if name != "ci-passed" {
             assert!(!job.contains("\n    if:"), "{name} can skip");
         }
     }
+    assert!(
+        gate.contains("\n    if: always()\n"),
+        "ci passed runs after a failed job"
+    );
     let check = gate
         .split("\n      - ")
         .nth(1)
         .expect("ci passed has a step")
         .to_owned();
     let script = publish_job::script(&check);
-    let ok = "success success";
-    // The event, ALWAYS, RUST and whether it changed, CONSOLE and whether it changed, PUSH_ONLY,
-    // and whether the gate passes.
-    for (event, always, rust, rust_changed, console, console_changed, push_only, passes) in [
-        ("push", ok, ok, "true", "success", "true", ok, true),
-        (
-            "push",
-            ok,
-            ok,
-            "true",
-            "success",
-            "true",
-            "success skipped",
-            false,
-        ),
-        (
-            "push",
-            ok,
-            ok,
-            "true",
-            "success",
-            "true",
-            "failure success",
-            false,
-        ),
-        (
-            "push",
-            "success failure",
-            ok,
-            "true",
-            "success",
-            "true",
-            ok,
-            false,
-        ),
-        (
-            "push",
-            ok,
-            "success skipped",
-            "true",
-            "success",
-            "true",
-            ok,
-            false,
-        ),
-        ("push", ok, ok, "true", "skipped", "false", ok, false),
-        (
-            "workflow_dispatch",
-            ok,
-            ok,
-            "true",
-            "success",
-            "true",
-            "skipped success",
-            false,
-        ),
-        (
-            "pull_request",
-            ok,
-            ok,
-            "true",
-            "success",
-            "true",
-            "skipped skipped",
-            true,
-        ),
-        (
-            "pull_request",
-            ok,
-            ok,
-            "true",
-            "success",
-            "true",
-            "success skipped",
-            true,
-        ),
-        (
-            "pull_request",
-            ok,
-            ok,
-            "true",
-            "success",
-            "true",
-            "failure skipped",
-            false,
-        ),
-        (
-            "pull_request",
-            "success skipped",
-            ok,
-            "true",
-            "success",
-            "true",
-            "skipped skipped",
-            false,
-        ),
-        (
-            "pull_request",
-            "cancelled success",
-            ok,
-            "true",
-            "success",
-            "true",
-            "skipped skipped",
-            false,
-        ),
-        // Only the console changed: the Rust jobs skip.
-        (
-            "pull_request",
-            ok,
-            "skipped skipped",
-            "false",
-            "success",
-            "true",
-            "skipped skipped",
-            true,
-        ),
-        // No file of the console changed: the console checks skip.
-        (
-            "pull_request",
-            ok,
-            ok,
-            "true",
-            "skipped",
-            "false",
-            "skipped skipped",
-            true,
-        ),
-        // A part that changed must run.
-        (
-            "pull_request",
-            ok,
-            "skipped skipped",
-            "true",
-            "success",
-            "true",
-            "skipped skipped",
-            false,
-        ),
-        (
-            "pull_request",
-            ok,
-            ok,
-            "true",
-            "skipped",
-            "true",
-            "skipped skipped",
-            false,
-        ),
-        // A part that did not change may still fail, and a failure counts.
-        (
-            "pull_request",
-            ok,
-            "failure skipped",
-            "false",
-            "success",
-            "true",
-            "skipped skipped",
-            false,
-        ),
-        // No answer from `changes` is no leave to skip.
-        (
-            "pull_request",
-            ok,
-            "skipped skipped",
-            "",
-            "success",
-            "",
-            "skipped skipped",
-            false,
-        ),
+    for (results, passes) in [
+        ("success success success success success success", true),
+        ("success success success success success skipped", false),
+        ("skipped success success success success success", false),
+        ("success failure success success success success", false),
+        ("success success cancelled success success success", false),
     ] {
         let ran = std::process::Command::new("bash")
             .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &script])
-            .env("EVENT", event)
-            .env("ALWAYS", always)
-            .env("RUST", rust)
-            .env("RUST_CHANGED", rust_changed)
-            .env("CONSOLE", console)
-            .env("CONSOLE_CHANGED", console_changed)
-            .env("PUSH_ONLY", push_only)
+            .env("RESULTS", results)
             .output()
             .expect("bash starts");
-        assert_eq!(
-            ran.status.success(),
-            passes,
-            "{event}: {always}, rust {rust_changed} {rust}, console {console_changed} {console}, \
-             {push_only}"
-        );
+        assert_eq!(ran.status.success(), passes, "{results}");
     }
 }
 
-/// A pull request runs no fuzz, not even a build: each job of ci.yml that runs cargo-fuzz is a
-/// job of PUSH_ONLY. The console job runs the five checks of manual/console/building.md, with a
-/// mise that its digest checks before it runs, and `ci passed` needs it.
+/// The console job runs the five checks of manual/console/building.md, with a mise that its digest
+/// checks before it runs, and `ci passed` needs it.
 #[test]
-fn a_pull_request_runs_no_fuzz_and_the_console_checks() {
+fn the_console_checks_run_with_a_checked_mise() {
     let ci = workflow("ci.yml");
     let jobs = jobs(&ci);
-    for (name, job) in &jobs {
-        let job = steps(job).join("\n");
-        if job.contains("fuzz run") || job.contains("fuzz build") || job.contains("cargo-fuzz") {
-            assert!(
-                PUSH_ONLY.contains(&name.as_str()),
-                "{name} fuzzes on a pull request"
-            );
-        }
-    }
     let (_, console) = jobs
         .iter()
         .find(|(name, _)| name == "console")
@@ -2071,97 +1833,6 @@ fn a_pull_request_runs_each_job_of_ci_on_a_hosted_runner() {
         ["push:", "pull_request:", "workflow_dispatch:"],
         "ci.yml starts on another event"
     );
-}
-
-/// The gate of `image-source` runs against a repository made here. A change under `console/` or of
-/// `Cargo.lock` builds, a change under `crates/` alone does not, and a push with no earlier commit
-/// builds. A push back to an older commit, and a push to a commit of another line, build where they
-/// take a change away. A pull request compares its head with its base.
-#[cfg(unix)]
-#[test]
-fn the_path_gate_of_image_source() {
-    use std::process::Command;
-    let ci = workflow("ci.yml");
-    let (_, job) = jobs(&ci)
-        .into_iter()
-        .find(|(name, _)| name == "image-source")
-        .expect("ci.yml has a job image-source");
-    let gate = steps(&job)
-        .into_iter()
-        .find(|step| step.starts_with("name: Did a file of the image change"))
-        .expect("the gate");
-    let gate = publish_job::script(&gate);
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .args([
-                "-c",
-                "user.name=test",
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .current_dir(dir.path())
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .output()
-            .expect("git starts");
-        assert!(out.status.success(), "git {args:?}");
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
-    };
-    let commit = |path: &str| {
-        let file = dir.path().join(path);
-        std::fs::create_dir_all(file.parent().expect("a directory")).expect("a directory");
-        std::fs::write(&file, path).expect("a file");
-        git(&["add", "-A"]);
-        git(&["commit", "-q", "-m", path]);
-        git(&["rev-parse", "HEAD"])
-    };
-    git(&["init", "-q"]);
-    let base = commit("README.md");
-    let console = commit("console/src/main.ts");
-    let crates = commit("crates/zone/src/lib.rs");
-    let lock = commit("Cargo.lock");
-    git(&["checkout", "-q", "-b", "other", &base]);
-    let other = commit("crates/state/src/lib.rs");
-    let zero = "0".repeat(40);
-    for (event, before, after, build) in [
-        ("push", base.as_str(), console.as_str(), "true"),
-        ("push", console.as_str(), crates.as_str(), "false"),
-        ("push", crates.as_str(), lock.as_str(), "true"),
-        ("push", zero.as_str(), crates.as_str(), "true"),
-        ("push", "", crates.as_str(), "true"),
-        // Backward: the push takes the change of the console away.
-        ("push", crates.as_str(), base.as_str(), "true"),
-        // Divergent: the push moves to a line without the change of the console.
-        ("push", crates.as_str(), other.as_str(), "true"),
-        ("pull_request", base.as_str(), other.as_str(), "false"),
-        ("pull_request", other.as_str(), crates.as_str(), "true"),
-        ("pull_request", console.as_str(), crates.as_str(), "false"),
-    ] {
-        let output = dir.path().join("output");
-        let _ = std::fs::remove_file(&output);
-        let ran = Command::new("bash")
-            .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &gate])
-            .current_dir(dir.path())
-            .env("EVENT", event)
-            .env("BEFORE", before)
-            .env("AFTER", after)
-            .env("GITHUB_OUTPUT", &output)
-            .env_remove("GIT_DIR")
-            .status()
-            .expect("bash starts");
-        assert!(ran.success());
-        let said = std::fs::read_to_string(&output).expect("an output");
-        assert_eq!(
-            said,
-            format!("build={build}\n"),
-            "{event} {before}..{after}"
-        );
-    }
 }
 
 /// glibc 2.31 is the Debian 11 of one index digest, so only a commit moves it.

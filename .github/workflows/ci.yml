@@ -1,8 +1,8 @@
 name: CI
 
-# The gate. A pull request runs format, clippy, the Rust tests, the console checks, the workflow
-# lint and the advisories of the dependencies, and no fuzz. A push to main runs the same, and adds
-# the build and replay of each fuzz target and the image from source. Every job runs on a hosted
+# The gate. A pull request and a push to main run every job: format, clippy, the Rust tests, the
+# console checks, the workflow lint, the advisories of the dependencies, the build and replay of
+# each fuzz target, and the image from source. Every job runs on a hosted
 # runner. `ci passed` is the one status that a release reads. The search of the fuzzers, a minute or
 # 30 of each target, runs at night in scheduled.yml, which reads the advisories each night too.
 on:
@@ -28,60 +28,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Which parts a pull request changes. A pull request that changes only the console skips the Rust
-  # jobs, and one that changes no file of the console skips the console checks. The Rust jobs still
-  # run for a change under console/i18n/, because a Rust test reads its locale files. The console
-  # checks still run for a change of mise.toml or mise.lock, which pick its Node and pnpm. A change
-  # of this file runs every job. A push and a run by hand run every job too.
-  changes:
-    name: changed parts
-    runs-on: ubuntu-24.04
-    outputs:
-      rust: ${{ steps.parts.outputs.rust }}
-      console: ${{ steps.parts.outputs.console }}
-    steps:
-      # The merge commit of a pull request, and its first parent, the tip of the base branch. Their
-      # diff is what the pull request changes.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'pull_request'
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - name: Read the changed files
-        id: parts
-        env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT" != pull_request ]; then
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-            echo "console=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/files"
-          rust=false
-          console=false
-          while IFS= read -r file; do
-            case "$file" in
-              .github/workflows/ci.yml) rust=true; console=true ;;
-              console/i18n/*) rust=true; console=true ;;
-              console/*) console=true ;;
-              mise.toml | mise.lock) rust=true; console=true ;;
-              *) rust=true ;;
-            esac
-          done < "$RUNNER_TEMP/files"
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
-          echo "console=$console" >> "$GITHUB_OUTPUT"
-          echo "changed: $(wc -l < "$RUNNER_TEMP/files") files, rust=$rust, console=$console"
-
   check:
     name: test, clippy, fmt
     # Ubuntu 24.04 by name, not ubuntu-latest: Ubuntu 26.04 and later ship the
     # uutils coreutils, and the release scripts that the tests run read the
     # output of GNU sha256sum and GNU stat. Every job of the workflows names
     # its image the same way.
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     env:
       # A warning that only shows up on a developer's machine is a warning
@@ -211,8 +163,6 @@ jobs:
   # one before it failed, so one failure hides no other.
   console:
     name: console checks
-    needs: changes
-    if: needs.changes.outputs.console == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -287,13 +237,12 @@ jobs:
   # The fuzz targets of a push: each one builds, and replays its seeds and every input that ever
   # crashed it, under the sanitizer of the fuzz build. libFuzzer runs each input once (`-runs=0`)
   # and searches nothing, so a target takes seconds. The search, a minute and 30 minutes of each
-  # target, runs at night in scheduled.yml. A pull request runs no fuzz. One job per fuzz workspace:
+  # target, runs at night in scheduled.yml. One job per fuzz workspace:
   # it builds the crate once (the maintainer, 2026-11-13). The time limit covers a cold cache: the
   # install of cargo-fuzz and a sanitizer build of up to 18 targets, which takes several gigabytes,
   # so the job frees disk first, as `check` does.
   fuzz-replay:
     name: fuzz replay ${{ matrix.crate }}
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -553,8 +502,6 @@ jobs:
   # commit that changed nothing. Move the pin of cargo-deny in a commit of its own.
   advisories:
     name: advisories
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -604,56 +551,19 @@ jobs:
 
   # The image of packaging/Dockerfile, built from the source of this commit, as manual/server/install.md
   # builds it. It starts, answers its own health check and one query, and names its commit. It
-  # builds only where a change touches a file of the image. `ci passed` needs this job, so a broken
-  # source image blocks the release of that push. A release builds its own image from
+  # builds on every event. `ci passed` needs this job, so a broken source image blocks the release
+  # of that push. A release builds its own image from
   # packaging/release/Release.Dockerfile.
   image-source:
     name: the image builds from source and answers
-    # A push and a run by hand. A pull request builds no image.
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      # The commits of the event. A push compares the commit before it with its own commit, end to
-      # end, so a push back to an older commit still sees what it takes away. A pull request
-      # compares its head with the point where it left its base. A run by hand, and a push with no
-      # `before` such as a new branch, build. The files are those of the image and the tools that
-      # build it. `crates/` is not here: it changes on almost every push, and the job `check`
-      # compiles the server already.
-      - name: Did a file of the image change
-        id: changed
-        env:
-          EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event_name == 'push' && github.event.before || github.event.pull_request.base.sha }}
-          AFTER: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          if ! [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] || [[ "$BEFORE" =~ ^0+$ ]] \
-            || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            echo "no earlier commit to compare with, so the image builds"
-            echo "build=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "$EVENT" = push ]; then
-            range=("$BEFORE" "$AFTER")
-          else
-            range=("$BEFORE...$AFTER")
-          fi
-          if git diff --quiet "${range[@]}" -- packaging .dockerignore console .github/workflows/ci.yml \
-            mise.toml rust-toolchain.toml Cargo.lock; then
-            echo "no file of the image changed, so the image does not build"
-            echo "build=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "build=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Make sure that dig is there
-        if: steps.changed.outputs.build == 'true'
         run: |
           command -v dig >/dev/null || {
             sudo apt-get update
@@ -663,7 +573,6 @@ jobs:
       # The commit time gives the binary its clock floor, and the hash names the build. The build
       # context holds no `.git`, so both go in as arguments.
       - name: Build the image
-        if: steps.changed.outputs.build == 'true'
         run: |
           docker build -f packaging/Dockerfile -t tadoru-test:source \
             --build-arg SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
@@ -672,7 +581,6 @@ jobs:
       # Host networking, as manual/server/install.md says. The default listener is the loopback of the
       # host at port 5300.
       - name: Start the image and ask it
-        if: steps.changed.outputs.build == 'true'
         run: |
           set -euo pipefail
           docker volume create tadoru-source-data
@@ -707,55 +615,24 @@ jobs:
           }
 
       - name: Show the log
-        if: always() && steps.changed.outputs.build == 'true'
+        if: always()
         run: docker logs tadoru-source 2>&1 || true
 
   # The one status check that a branch rule needs, and that a release reads. It runs when a job it
   # needs fails or is skipped, and it fails then, because a skipped job is not a passed one. A
-  # pull request skips the jobs of PUSH_ONLY on purpose, so there and only there a skip of one of
-  # them passes. A matrix, or a rename of a job above, does not change the name that the rule
-  # waits for. It needs every other job, and names each in ALWAYS or in PUSH_ONLY.
+  # matrix, or a rename of a job above, does not change the name that the rule waits for. It needs
+  # every other job, and names each in RESULTS.
   ci-passed:
     name: ci passed
-    needs: [changes, check, console, fuzz-replay, workflows, advisories, image-source]
+    needs: [check, console, fuzz-replay, workflows, advisories, image-source]
     if: always()
     runs-on: ubuntu-24.04
     steps:
       - name: Every job passed
         env:
-          EVENT: ${{ github.event_name }}
-          ALWAYS: ${{ needs.changes.result }} ${{ needs.workflows.result }}
-          RUST: ${{ needs.check.result }} ${{ needs.advisories.result }}
-          CONSOLE: ${{ needs.console.result }}
-          PUSH_ONLY: ${{ needs.fuzz-replay.result }} ${{ needs.image-source.result }}
-          RUST_CHANGED: ${{ needs.changes.outputs.rust }}
-          CONSOLE_CHANGED: ${{ needs.changes.outputs.console }}
+          RESULTS: ${{ needs.check.result }} ${{ needs.console.result }} ${{ needs.fuzz-replay.result }} ${{ needs.workflows.result }} ${{ needs.advisories.result }} ${{ needs.image-source.result }}
         run: |
-          echo "every event: $ALWAYS"
-          echo "rust ($RUST_CHANGED): $RUST"
-          echo "console ($CONSOLE_CHANGED): $CONSOLE"
-          echo "push and by hand: $PUSH_ONLY"
-          for result in $ALWAYS; do
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
             [ "$result" = success ] || { echo "::error::a job ended with $result"; exit 1; }
-          done
-          # A pull request that changes no file of a part skips the jobs of that part.
-          scoped() {
-            for result in $3; do
-              [ "$result" = success ] && continue
-              if [ "$EVENT" = pull_request ] && [ "$2" = false ] && [ "$result" = skipped ]; then
-                continue
-              fi
-              echo "::error::a job of the $1 part ended with $result"
-              exit 1
-            done
-          }
-          scoped rust "$RUST_CHANGED" "$RUST"
-          scoped console "$CONSOLE_CHANGED" "$CONSOLE"
-          for result in $PUSH_ONLY; do
-            [ "$result" = success ] && continue
-            if [ "$EVENT" = pull_request ] && [ "$result" = skipped ]; then
-              continue
-            fi
-            echo "::error::a job ended with $result"
-            exit 1
           done
