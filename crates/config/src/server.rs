@@ -856,654 +856,53 @@ impl Server {
     ) -> Result<Unrouted, ConfigError> {
         let defaults = Self::default();
 
-        let forwarders = match raw.forwarders {
-            None => defaults
-                .forwarders()
-                .iter()
-                .enumerate()
-                .map(|(at, entry)| Entry {
-                    setting: format!("forwarders[{at}]"),
-                    text: entry.to_string(),
-                    read: Some(entry.clone()),
-                })
-                .collect(),
-            Some(entries) => {
-                if entries.len() > Server::MAX_FORWARDERS {
-                    return Err(ConfigError::invalid(
-                        file,
-                        "forwarders",
-                        format!(
-                            "holds {} entries, and this file carries {}",
-                            entries.len(),
-                            Server::MAX_FORWARDERS
-                        ),
-                    ));
-                }
-                let mut forwarders = Vec::with_capacity(entries.len());
-                // The index is in the setting, so a refusal about the third entry says
-                // three rather than leaving an operator to read the whole list. Review
-                // found the first version naming the list alone.
-                for (at, entry) in entries.iter().enumerate() {
-                    forwarders.push(unrouted_entry(file, format!("forwarders[{at}]"), entry)?);
-                }
-                forwarders
-            }
-        };
-
-        // The mode and the list are read into one value, and a file that asks for both is refused.
-        // An operator who wrote both means one of them, and the file cannot say which. An empty
-        // list beside `recurse` says the same thing twice, so it is allowed.
-        let resolving = match raw.resolution.as_deref() {
-            None | Some("forward") => Some(forwarders),
-            // Every entry counts, the ones held for their route too.
-            Some("recurse") if forwarders.is_empty() => None,
-            Some("recurse") => {
-                return Err(ConfigError::invalid(
-                    file,
-                    "resolution",
-                    "recurse walks from the root, and forwarders names resolvers to hand every \
-                     question to. Write one of them: remove forwarders to recurse, or set \
-                     resolution to forward"
-                        .to_string(),
-                ));
-            }
-            Some(other) => {
-                return Err(ConfigError::invalid(
-                    file,
-                    "resolution",
-                    format!("{other} is not a mode. Write forward or recurse"),
-                ));
-            }
-        };
-
-        // Read in the forwarding mode as well, and inert there. An operator who switches to
-        // `recurse` later wants the setting they wrote to take effect.
-        let minimization = match raw.qname_minimization.as_deref() {
-            None => defaults.minimization,
-            Some("relaxed") => Minimization::Relaxed,
-            Some("strict") => Minimization::Strict,
-            Some("off") => Minimization::Off,
-            Some(other) => {
-                return Err(ConfigError::invalid(
-                    file,
-                    "qname_minimization",
-                    format!("{other} is not a mode. Write relaxed, strict or off"),
-                ));
-            }
-        };
-
-        // The words of `[[forward]] dnssec`, read by the same parser, so one vocabulary covers
-        // both.
-        let dnssec_sha1 = match raw.dnssec_sha1.as_deref() {
-            None => defaults.dnssec_sha1,
-            Some(word) => match tadoru_core::Dnssec::parse(word) {
-                Some(tadoru_core::Dnssec::Insecure { .. }) => Sha1::Insecure,
-                Some(tadoru_core::Dnssec::Validate) => Sha1::Validate,
-                None => {
-                    return Err(ConfigError::invalid(
-                        file,
-                        "dnssec_sha1",
-                        format!(
-                            "is {word:?}, and the words are {}",
-                            tadoru_core::Dnssec::WORDS.join(" or ")
-                        ),
-                    ));
-                }
-            },
-        };
-
+        let forwarders = unrouted::forwarders(raw.forwarders, file, &defaults)?;
+        let resolving = unrouted::resolving(raw.resolution.as_deref(), forwarders, file)?;
+        let minimization =
+            unrouted::minimization(raw.qname_minimization.as_deref(), file, &defaults)?;
+        let dnssec_sha1 = unrouted::dnssec_sha1(raw.dnssec_sha1.as_deref(), file, &defaults)?;
         let root_hints = match raw.root_hints {
             None => None,
             Some(entries) => Some(root_hints(file, &entries)?),
         };
-
-        let delegation_bytes = match raw.delegation_bytes {
-            None => defaults.delegation_bytes,
-            Some(bytes) => {
-                let bytes = check::at_least(
-                    file,
-                    "delegation_bytes",
-                    bytes,
-                    Self::LEAST_DELEGATION_BYTES,
-                    " bytes",
-                )?;
-                usize::try_from(bytes).map_err(|_| {
-                    ConfigError::invalid(
-                        file,
-                        "delegation_bytes",
-                        format!("{bytes} bytes is more than this machine can address"),
-                    )
-                })?
-            }
-        };
-
-        let deadline_ms = match raw.resolution_deadline_ms {
-            None => as_millis(defaults.resolution_deadline),
-            Some(ms) => check::in_range(
-                file,
-                "resolution_deadline_ms",
-                ms,
-                Self::DEADLINE_MS,
-                " milliseconds",
-            )?,
-        };
-
-        let timeout_ms = match raw.upstream_timeout_ms {
-            None => as_millis(defaults.upstream_timeout),
-            Some(ms) => check::in_range(
-                file,
-                "upstream_timeout_ms",
-                ms,
-                Self::DEADLINE_MS,
-                " milliseconds",
-            )?,
-        };
-
-        // A timeout longer than the deadline is a timeout that never fires: the
-        // resolution is abandoned first, so the second upstream is never tried.
-        check::not_larger_than(
-            file,
-            "upstream_timeout_ms",
-            timeout_ms,
-            deadline_ms,
-            "resolution_deadline_ms",
-            " milliseconds",
-        )?;
-
-        let max_retries = match raw.max_retries {
-            None => u32::try_from(defaults.max_retries).unwrap_or(u32::MAX),
-            Some(n) => check::in_range(file, "max_retries", n, Self::RETRIES, "")?,
-        };
-
-        // A forwarder of its own wait and retries. Absent, each stays `None`, so a forwarder takes
-        // the two settings above, as before the keys existed, and a change of them reaches it.
-        let forwarder_timeout = match raw.forwarder_timeout_ms {
-            None => None,
-            Some(ms) => {
-                let ms = check::in_range(
-                    file,
-                    "forwarder_timeout_ms",
-                    ms,
-                    Self::DEADLINE_MS,
-                    " milliseconds",
-                )?;
-                // The rule of `upstream_timeout_ms`, for the same reason: a wait past the deadline
-                // never ends, so the next forwarder is never asked.
-                check::not_larger_than(
-                    file,
-                    "forwarder_timeout_ms",
-                    ms,
-                    deadline_ms,
-                    "resolution_deadline_ms",
-                    " milliseconds",
-                )?;
-                Some(Duration::from_millis(ms))
-            }
-        };
-        let forwarder_retries = match raw.forwarder_retries {
-            None => None,
-            Some(n) => {
-                Some(check::in_range(file, "forwarder_retries", n, Self::RETRIES, "")? as usize)
-            }
-        };
-        let forwarder_concurrency = match raw.forwarder_concurrency {
-            None => defaults.forwarder_concurrency,
-            Some(n) => {
-                match check::in_range(file, "forwarder_concurrency", n, Self::CONCURRENCY, "")? {
-                    1 => Concurrency::One,
-                    // The range leaves 2 alone.
-                    _ => Concurrency::Two,
-                }
-            }
-        };
-
-        let latency_alpha = match raw.latency_alpha {
-            None => defaults.latency_alpha,
-            Some(n) => check::in_range(file, "latency_alpha", n, Self::ALPHA, " hundredths")?,
-        };
-
-        let cache_bytes = match raw.cache_bytes {
-            None => defaults.cache_bytes,
-            Some(bytes) => {
-                let bytes = check::at_least(
-                    file,
-                    "cache_bytes",
-                    bytes,
-                    Self::LEAST_CACHE_BYTES,
-                    " bytes",
-                )?;
-                // A 64-bit number in a file and a `usize` in the program. On a
-                // 32-bit machine the file can say more memory than the machine
-                // can address, and saying so beats wrapping to something small.
-                usize::try_from(bytes).map_err(|_| {
-                    ConfigError::invalid(
-                        file,
-                        "cache_bytes",
-                        format!("{bytes} bytes is more than this machine can address"),
-                    )
-                })?
-            }
-        };
-
-        let minimum_ttl = match raw.minimum_ttl {
-            None => defaults.minimum_ttl,
-            Some(ttl) => check::in_range(file, "minimum_ttl", ttl, Self::MINIMUM_TTL, " seconds")?,
-        };
-
-        let maximum_ttl = match raw.maximum_ttl {
-            None => defaults.maximum_ttl,
-            Some(ttl) => check::in_range(file, "maximum_ttl", ttl, Self::MAXIMUM_TTL, " seconds")?,
-        };
-
-        // A floor above the ceiling is not a policy, it is two rules that
-        // cannot both hold. The clamp would apply them in whichever order it
-        // happens to be written, which is not something to leave to chance.
-        check::not_larger_than(
-            file,
-            "minimum_ttl",
-            minimum_ttl,
-            maximum_ttl,
-            "maximum_ttl",
-            " seconds",
-        )?;
-
-        let failure_ttl = match raw.failure_ttl {
-            None => defaults.failure_ttl,
-            Some(ttl) => check::in_range(file, "failure_ttl", ttl, Self::FAILURE_TTL, " seconds")?,
-        };
-        let denial_without_soa_ttl = match raw.denial_without_soa_ttl {
-            None => defaults.denial_without_soa_ttl,
-            Some(ttl) => check::in_range(
-                file,
-                "denial_without_soa_ttl",
-                ttl,
-                Self::DENIAL_WITHOUT_SOA_TTL,
-                " seconds",
-            )?,
-        };
-        let stale_ttl = match raw.stale_ttl {
-            None => defaults.stale_ttl,
-            Some(ttl) => check::in_range(file, "stale_ttl", ttl, Self::STALE_TTL, " seconds")?,
-        };
-        let stale_answer_ttl = match raw.stale_answer_ttl {
-            None => defaults.stale_answer_ttl,
-            Some(ttl) => check::in_range(
-                file,
-                "stale_answer_ttl",
-                ttl,
-                Self::STALE_ANSWER_TTL,
-                " seconds",
-            )?,
-        };
-        let stale_reset_ttl = match raw.stale_reset_ttl {
-            None => defaults.stale_reset_ttl,
-            Some(ttl) => check::in_range(
-                file,
-                "stale_reset_ttl",
-                ttl,
-                Self::STALE_RESET_TTL,
-                " seconds",
-            )?,
-        };
-        let stale_max_wait_ms = match raw.stale_max_wait_ms {
-            None => defaults.stale_max_wait_ms,
-            Some(wait) => check::in_range(
-                file,
-                "stale_max_wait_ms",
-                wait,
-                Self::STALE_MAX_WAIT,
-                " milliseconds",
-            )?,
-        };
-        let prefetch_trigger_percent = match raw.prefetch_trigger_percent {
-            None => defaults.prefetch_trigger_percent,
-            Some(percent) => check::in_range(
-                file,
-                "prefetch_trigger_percent",
-                percent,
-                Self::PREFETCH_TRIGGER,
-                " percent",
-            )?,
-        };
-        let prefetch_minimum_ttl = match raw.prefetch_minimum_ttl {
-            None => defaults.prefetch_minimum_ttl,
-            Some(ttl) => check::in_range(
-                file,
-                "prefetch_minimum_ttl",
-                ttl,
-                Self::PREFETCH_MINIMUM_TTL,
-                " seconds",
-            )?,
-        };
-        // A minimum above the ceiling makes no entry eligible, and the setting then reads like it
-        // does something. The same rule `minimum_ttl` follows.
-        check::not_larger_than(
-            file,
-            "prefetch_minimum_ttl",
-            prefetch_minimum_ttl,
-            maximum_ttl,
-            "maximum_ttl",
-            " seconds",
-        )?;
-
-        let ecs_send = match raw.ecs_send.as_deref() {
-            None => defaults.ecs_send,
-            Some("off") => None,
-            Some(text) => Some(send_bits(file, text)?),
-        };
-        let ecs_accept = match raw.ecs_accept.as_deref() {
-            None => defaults.ecs_accept,
-            Some("off") => false,
-            Some("trusted") => true,
-            Some(other) => {
-                return Err(ConfigError::invalid(
-                    file,
-                    "ecs_accept",
-                    format!("is \"{other}\", and it takes \"off\" or \"trusted\""),
-                ));
-            }
-        };
-
-        let ecs_exclude = match raw.ecs_exclude {
-            None => Vec::new(),
-            Some(entries) => {
-                if entries.len() > Self::MAX_ECS_EXCLUDE {
-                    return Err(ConfigError::invalid(
-                        file,
-                        "ecs_exclude",
-                        format!(
-                            "holds {} names, and this file carries {}",
-                            entries.len(),
-                            Self::MAX_ECS_EXCLUDE
-                        ),
-                    ));
-                }
-                let mut excluded = Vec::with_capacity(entries.len());
-                for entry in &entries {
-                    let name = dns_proto::Name::from_text(entry).ok_or_else(|| {
-                        ConfigError::invalid(file, "ecs_exclude", format!("{entry} is not a name"))
-                    })?;
-                    excluded.push(name);
-                }
-                excluded
-            }
-        };
-
-        let ecs_network = match &raw.ecs_network {
-            None => defaults.ecs_network,
-            Some(entries) => declared_network(file, entries, ecs_send)?,
-        };
-
-        let lame_interval = match raw.lame_interval_minutes {
-            None => defaults.lame_interval,
-            Some(minutes) => {
-                let minutes = check::in_range(
-                    file,
-                    "lame_interval_minutes",
-                    minutes,
-                    Self::LAME_INTERVAL,
-                    " minutes",
-                )?;
-                Duration::from_secs(u64::from(minutes) * 60)
-            }
-        };
-
-        // A name rather than an address, because it is read against the name a client asked for.
-        // Checked here so a typed name that is not a name fails the revision, rather than
-        // becoming an exception that silently covers nothing.
-        let allowed = match raw.rebind_allow {
-            None => Vec::new(),
-            Some(entries) => {
-                if entries.len() > Self::MAX_REBIND_ALLOW {
-                    return Err(ConfigError::invalid(
-                        file,
-                        "rebind_allow",
-                        format!(
-                            "holds {} names, and this file carries {}",
-                            entries.len(),
-                            Self::MAX_REBIND_ALLOW
-                        ),
-                    ));
-                }
-                let mut allowed = Vec::with_capacity(entries.len());
-                for entry in &entries {
-                    let name = dns_proto::Name::from_text(entry).ok_or_else(|| {
-                        ConfigError::invalid(file, "rebind_allow", format!("{entry} is not a name"))
-                    })?;
-                    allowed.push(name);
-                }
-                allowed
-            }
-        };
-
-        // A prefix rather than a name, because it is read against the address an answer carries.
-        // Checked here for the same reason `allow_recursion` is: a prefix that is not one has to
-        // fail the revision rather than widen nothing.
-        let inside = match raw.rebind_inside {
-            None => Vec::new(),
-            Some(entries) => {
-                if entries.len() > Self::MAX_REBIND_INSIDE {
-                    return Err(ConfigError::invalid(
-                        file,
-                        "rebind_inside",
-                        format!(
-                            "holds {} entries, and this file carries {}",
-                            entries.len(),
-                            Self::MAX_REBIND_INSIDE
-                        ),
-                    ));
-                }
-                let mut inside: Vec<dns_proto::IpNet> = Vec::with_capacity(entries.len());
-                for entry in &entries {
-                    let range = dns_proto::IpNet::parse(entry).ok_or_else(|| {
-                        ConfigError::invalid(
-                            file,
-                            "rebind_inside",
-                            format!("{entry} is not an address or a prefix"),
-                        )
-                    })?;
-                    // A prefix of length zero holds every address of its family, so it turns every
-                    // answer of that family into a refusal. That is a server that resolves nothing
-                    // for half the internet, and no operator writes it on purpose.
-                    if range.prefix() == 0 {
-                        return Err(ConfigError::invalid(
-                            file,
-                            "rebind_inside",
-                            format!(
-                                "{range} holds every address of its family, and this server \
-                                 would refuse every answer that carries one"
-                            ),
-                        ));
-                    }
-                    // An entry inside the part of IPv6 that holds an IPv4 address is refused, and
-                    // the test is whether the range overlaps either of those two spaces rather
-                    // than what its own address converts to. `points_inside` reads the IPv4 address
-                    // out of such an answer and asks the IPv4 ranges, so an entry written that way
-                    // answers one spelling of an address and not the other. Review found an entry
-                    // like `::ffff:10.0.0.0/104` accepted and doing nothing, and then found the
-                    // first fix reading the entry's own address, which `::fffe:0:0/95` walks past.
-                    //
-                    // `::` and `::1` fall in that space and are refused with the rest. Both are
-                    // decided by the rule itself whatever an entry says: `::1` is loopback and
-                    // always inside, and `::` is always served, so an entry for either buys
-                    // nothing. The same refusal `check::not_mapped_ipv4` gives a listener, for the
-                    // same reason: one spelling per rule.
-                    if embeds_ipv4(&range) {
-                        return Err(ConfigError::invalid(
-                            file,
-                            "rebind_inside",
-                            format!(
-                                "{range} is inside the part of IPv6 that holds an IPv4 address. \
-                                 This check reads such an answer as the IPv4 address it carries, \
-                                 so write that range in its IPv4 form instead"
-                            ),
-                        ));
-                    }
-                    // The rule `allow_recursion` follows. A range named twice is read twice and
-                    // means once, so it is a typo rather than a list an operator meant to write.
-                    if inside.contains(&range) {
-                        return Err(ConfigError::invalid(
-                            file,
-                            "rebind_inside",
-                            format!("{range} is named twice, and one prefix holds an address once"),
-                        ));
-                    }
-                    inside.push(range);
-                }
-                inside
-            }
-        };
-
-        // A different rule from the list above, so a different setting. An address inside one of
-        // these prefixes carries an IPv4 address, and that address is what the check reads.
-        let nat64 = match raw.rebind_nat64 {
-            None => Vec::new(),
-            Some(entries) => {
-                if entries.len() > Self::MAX_REBIND_NAT64 {
-                    return Err(ConfigError::invalid(
-                        file,
-                        "rebind_nat64",
-                        format!(
-                            "holds {} entries, and this file carries {}",
-                            entries.len(),
-                            Self::MAX_REBIND_NAT64
-                        ),
-                    ));
-                }
-                let mut nat64: Vec<dns_proto::IpNet> = Vec::with_capacity(entries.len());
-                for entry in &entries {
-                    let range = dns_proto::IpNet::parse(entry).ok_or_else(|| {
-                        ConfigError::invalid(
-                            file,
-                            "rebind_nat64",
-                            format!("{entry} is not a prefix"),
-                        )
-                    })?;
-                    // RFC 6052 section 2.2 defines where the IPv4 address sits for six prefix
-                    // lengths and no others. A length outside that list gives the check nowhere to
-                    // read the address from, so it is refused here rather than ignored there.
-                    if matches!(range.address(), std::net::IpAddr::V4(_))
-                        || !NAT64_PREFIX_LENGTHS.contains(&range.prefix())
-                    {
-                        return Err(ConfigError::invalid(
-                            file,
-                            "rebind_nat64",
-                            format!(
-                                "{range} is not a NAT64 prefix. It has to be an IPv6 prefix of \
-                                 length 32, 40, 48, 56, 64 or 96, which is where RFC 6052 puts \
-                                 the IPv4 address"
-                            ),
-                        ));
-                    }
-                    if nat64.contains(&range) {
-                        return Err(ConfigError::invalid(
-                            file,
-                            "rebind_nat64",
-                            format!("{range} is named twice, and one prefix holds an address once"),
-                        ));
-                    }
-                    // The well-known prefix is defined at one length (RFC 6052 section 2.1), and
-                    // section 3.1 forbids it with a non-global IPv4 address. An entry that reaches
-                    // it at another length is a prefix no translator uses. The local-use prefixes
-                    // of RFC 8215 do not reach it, so this refuses none of those.
-                    let well_known =
-                        dns_proto::IpNet::parse(WELL_KNOWN_NAT64).ok_or_else(|| {
-                            ConfigError::invalid(
-                                file,
-                                "rebind_nat64",
-                                String::from("the well-known prefix did not read back"),
-                            )
-                        })?;
-                    if overlapping(&range, &well_known) && range != well_known {
-                        return Err(ConfigError::invalid(
-                            file,
-                            "rebind_nat64",
-                            format!(
-                                "{range} reaches the well-known prefix, which is {WELL_KNOWN_NAT64} and no other length"
-                            ),
-                        ));
-                    }
-                    // The octet RFC 6052 reserves has to be clear. At 96 it is part of the prefix,
-                    // so an entry can fill it, and then no address of that prefix is one the
-                    // document allows. At the shorter lengths it sits outside the prefix and the
-                    // reading ignores it, which is deliberate.
-                    if range.prefix() == 96 && reserved_octet_of(&range) != 0 {
-                        return Err(ConfigError::invalid(
-                            file,
-                            "rebind_nat64",
-                            format!(
-                                "{range} fills the octet RFC 6052 section 2.2 reserves, which is bits 64 to 71, and no translated address carries it"
-                            ),
-                        ));
-                    }
-                    // A NAT64 prefix has to be one of the three kinds a translator can have, and
-                    // this is written as a list of what is allowed rather than a list of what is
-                    // not. The refused half is every other part of IPv6: multicast, link-local,
-                    // unique-local, loopback and the space that already holds an IPv4 address. The
-                    // NAT64 rule is read before the built-in ranges, so an entry in one of those
-                    // would decide an address by what it carries and serve what the ranges refuse.
-                    // Review found multicast accepted, and then the same hole under `fe80::/10`.
-                    if !nat64_space(&range) {
-                        return Err(ConfigError::invalid(
-                            file,
-                            "rebind_nat64",
-                            format!(
-                                "{range} is not a prefix a translator can have. It has to be {WELL_KNOWN_NAT64}, or inside {LOCAL_USE_NAT64} (RFC 8215), or a global unicast prefix inside {GLOBAL_UNICAST}"
-                            ),
-                        ));
-                    }
-                    // 6to4 (`2002::/16`) and `2001::/23`, which holds Teredo, carry an address of
-                    // their own already, so a NAT64 prefix there gives one address two readings.
-                    // The fetch of a list takes the worse of the two, and a prefix there is a
-                    // prefix no translator uses.
-                    if let Some(carrier) = CARRIERS
-                        .iter()
-                        .filter_map(|text| dns_proto::IpNet::parse(text))
-                        .find(|carrier| overlapping(&range, carrier))
-                    {
-                        return Err(ConfigError::invalid(
-                            file,
-                            "rebind_nat64",
-                            format!(
-                                "{range} is inside {carrier}, whose addresses carry an IPv4 address of their own (6to4 or Teredo), so it is not a prefix a translator uses"
-                            ),
-                        ));
-                    }
-                    // Two prefixes that overlap read the address out of different octets, so the
-                    // answer would depend on which entry came first in the file. Review found the
-                    // order deciding whether a translated address was public or private.
-                    if let Some(first) = nat64.iter().find(|held| overlapping(held, &range)) {
-                        return Err(ConfigError::invalid(
-                            file,
-                            "rebind_nat64",
-                            format!(
-                                "{range} and {first} hold the same addresses, and each one reads a different address out of them"
-                            ),
-                        ));
-                    }
-                    // A NAT64 prefix that swallows a `rebind_inside` prefix turns that entry off,
-                    // because the NAT64 rule is read first and decides the answer by the address it
-                    // reads out. The two settings then say opposite things about one range. The
-                    // other nesting is the usual one and is allowed: a network-specific NAT64 prefix
-                    // sits inside the delegation an operator called their own. Review found this
-                    // one.
-                    if let Some(swallowed) = inside.iter().find(|held| {
-                        range.contains(held.address()) && range.prefix() <= held.prefix()
-                    }) {
-                        return Err(ConfigError::invalid(
-                            file,
-                            "rebind_nat64",
-                            format!(
-                                "{range} holds {swallowed}, which rebind_inside names, and a translated address is read before that list. Narrow this prefix to the one your translator uses"
-                            ),
-                        ));
-                    }
-                    nat64.push(range);
-                }
-                nat64
-            }
-        };
-
+        let delegation_bytes = unrouted::delegation_bytes(raw.delegation_bytes, file, &defaults)?;
+        let deadline_ms =
+            unrouted::resolution_deadline_ms(raw.resolution_deadline_ms, file, &defaults)?;
+        let timeout_ms = unrouted::upstream_timeout_ms(raw.upstream_timeout_ms, file, &defaults)?;
+        unrouted::upstream_timeout_within_deadline(file, timeout_ms, deadline_ms)?;
+        let max_retries = unrouted::max_retries(raw.max_retries, file, &defaults)?;
+        let forwarder_timeout =
+            unrouted::forwarder_timeout(raw.forwarder_timeout_ms, file, deadline_ms)?;
+        let forwarder_retries = unrouted::forwarder_retries(raw.forwarder_retries, file)?;
+        let forwarder_concurrency =
+            unrouted::forwarder_concurrency(raw.forwarder_concurrency, file, &defaults)?;
+        let latency_alpha = unrouted::latency_alpha(raw.latency_alpha, file, &defaults)?;
+        let cache_bytes = unrouted::cache_bytes(raw.cache_bytes, file, &defaults)?;
+        let minimum_ttl = unrouted::minimum_ttl(raw.minimum_ttl, file, &defaults)?;
+        let maximum_ttl = unrouted::maximum_ttl(raw.maximum_ttl, file, &defaults)?;
+        unrouted::minimum_ttl_within_maximum(file, minimum_ttl, maximum_ttl)?;
+        let failure_ttl = unrouted::failure_ttl(raw.failure_ttl, file, &defaults)?;
+        let denial_without_soa_ttl =
+            unrouted::denial_without_soa_ttl(raw.denial_without_soa_ttl, file, &defaults)?;
+        let stale_ttl = unrouted::stale_ttl(raw.stale_ttl, file, &defaults)?;
+        let stale_answer_ttl = unrouted::stale_answer_ttl(raw.stale_answer_ttl, file, &defaults)?;
+        let stale_reset_ttl = unrouted::stale_reset_ttl(raw.stale_reset_ttl, file, &defaults)?;
+        let stale_max_wait_ms =
+            unrouted::stale_max_wait_ms(raw.stale_max_wait_ms, file, &defaults)?;
+        let prefetch_trigger_percent =
+            unrouted::prefetch_trigger_percent(raw.prefetch_trigger_percent, file, &defaults)?;
+        let prefetch_minimum_ttl =
+            unrouted::prefetch_minimum_ttl(raw.prefetch_minimum_ttl, file, &defaults)?;
+        unrouted::prefetch_minimum_within_maximum(file, prefetch_minimum_ttl, maximum_ttl)?;
+        let ecs_send = unrouted::ecs_send(raw.ecs_send.as_deref(), file, &defaults)?;
+        let ecs_accept = unrouted::ecs_accept(raw.ecs_accept.as_deref(), file, &defaults)?;
+        let ecs_exclude = unrouted::ecs_exclude(raw.ecs_exclude, file)?;
+        let ecs_network =
+            unrouted::ecs_network(raw.ecs_network.as_ref(), file, &defaults, ecs_send)?;
+        let lame_interval = unrouted::lame_interval(raw.lame_interval_minutes, file, &defaults)?;
+        let allowed = unrouted::rebind_allow(raw.rebind_allow, file)?;
+        let inside = unrouted::rebind_inside(raw.rebind_inside, file)?;
+        let nat64 = unrouted::rebind_nat64(raw.rebind_nat64, file, &inside)?;
         let (retention_mib, stats_retention_days) =
             statistics_room(raw.retention_mib, raw.stats_retention_days, file)?;
 
@@ -1528,163 +927,64 @@ impl Server {
             ecs_accept,
             ecs_exclude,
             ecs_network,
-            ipv6: match raw.ipv6.as_deref() {
-                None => defaults.ipv6,
-                Some("enabled") => Ipv6::Enabled,
-                Some("disabled") => Ipv6::Disabled,
-                Some("preferred") => Ipv6::Preferred,
-                Some(other) => {
-                    return Err(ConfigError::invalid(
-                        file,
-                        "ipv6",
-                        format!(
-                            "is \"{other}\", and it takes \"enabled\", \"disabled\" or \"preferred\""
-                        ),
-                    ));
-                }
-            },
-            max_concurrent_resolutions: match raw.max_concurrent_resolutions {
-                None => defaults.max_concurrent_resolutions,
-                Some(count) => check::in_range(
-                    file,
-                    "max_concurrent_resolutions",
-                    count,
-                    Self::MAX_RESOLUTIONS,
-                    "",
-                )?,
-            },
+            ipv6: unrouted::ipv6(raw.ipv6.as_deref(), file, &defaults)?,
+            max_concurrent_resolutions: unrouted::max_concurrent_resolutions(
+                raw.max_concurrent_resolutions,
+                file,
+                &defaults,
+            )?,
             hedge: raw.hedge.unwrap_or(defaults.hedge),
-            recursion_parallel: match raw.recursion_parallel {
-                None => defaults.recursion_parallel,
-                Some(n) => {
-                    match check::in_range(file, "recursion_parallel", n, Self::PARALLEL, "")? {
-                        1 => RecursionParallel::One,
-                        2 => RecursionParallel::Two,
-                        // The range leaves 3 alone.
-                        _ => RecursionParallel::Three,
-                    }
-                }
-            },
-            rate_queries_per_minute: match raw.rate_queries_per_minute {
-                None => defaults.rate_queries_per_minute,
-                Some(rate) => check::in_range(
-                    file,
-                    "rate_queries_per_minute",
-                    rate,
-                    Self::RATE_QUERIES,
-                    "",
-                )?,
-            },
-            rate_udp_queries_per_minute: match raw.rate_udp_queries_per_minute {
-                None => None,
-                Some(rate) => Some(check::in_range(
-                    file,
-                    "rate_udp_queries_per_minute",
-                    rate,
-                    Self::RATE_QUERIES,
-                    "",
-                )?),
-            },
-            rate_stranger_answers_per_minute: match raw.rate_stranger_answers_per_minute {
-                None => defaults.rate_stranger_answers_per_minute,
-                Some(rate) => check::in_range(
-                    file,
-                    "rate_stranger_answers_per_minute",
-                    rate,
-                    Self::RATE_QUERIES,
-                    "",
-                )?,
-            },
-            rate_stranger_answers_per_second: match raw.rate_stranger_answers_per_second {
-                None => defaults.rate_stranger_answers_per_second,
-                Some(rate) => check::in_range(
-                    file,
-                    "rate_stranger_answers_per_second",
-                    rate,
-                    Self::RATE_STRANGER_SECOND,
-                    "",
-                )?,
-            },
-            rate_resolutions_per_minute: match raw.rate_resolutions_per_minute {
-                None => defaults.rate_resolutions_per_minute,
-                Some(rate) => check::in_range(
-                    file,
-                    "rate_resolutions_per_minute",
-                    rate,
-                    Self::RATE_RESOLUTIONS,
-                    "",
-                )?,
-            },
-            rate_resolutions_in_flight: match raw.rate_resolutions_in_flight {
-                None => defaults.rate_resolutions_in_flight,
-                Some(count) => {
-                    let count = check::in_range(
-                        file,
-                        "rate_resolutions_in_flight",
-                        count,
-                        Self::RATE_IN_FLIGHT,
-                        "",
-                    )?;
-                    u16::try_from(count).unwrap_or(u16::MAX)
-                }
-            },
-            rate_connections: match raw.rate_connections {
-                None => defaults.rate_connections,
-                Some(count) => {
-                    let count = check::in_range(
-                        file,
-                        "rate_connections",
-                        count,
-                        Self::RATE_CONNECTIONS,
-                        "",
-                    )?;
-                    u16::try_from(count).unwrap_or(u16::MAX)
-                }
-            },
-            // The raw number is checked before it narrows, so 256 is refused rather than read as 0.
-            rate_window_minutes: match raw.rate_window_minutes {
-                None => defaults.rate_window_minutes,
-                Some(minutes) => {
-                    let minutes = check::in_range(
-                        file,
-                        "rate_window_minutes",
-                        minutes,
-                        Self::RATE_WINDOW,
-                        " minutes",
-                    )?;
-                    u8::try_from(minutes).unwrap_or(u8::MAX)
-                }
-            },
-            rate_prefix: match raw.rate_prefix.as_deref() {
-                None => defaults.rate_prefix,
-                Some(text) => RatePrefix::read(file, text)?,
-            },
-            edns_answer_payload: match raw.edns_answer_payload {
-                None => defaults.edns_answer_payload,
-                Some(bytes) => {
-                    let bytes = check::in_range(
-                        file,
-                        "edns_answer_payload",
-                        bytes,
-                        Self::EDNS_PAYLOAD,
-                        " bytes",
-                    )?;
-                    u16::try_from(bytes).unwrap_or(u16::MAX)
-                }
-            },
-            edns_upstream_payload: match raw.edns_upstream_payload {
-                None => defaults.edns_upstream_payload,
-                Some(bytes) => {
-                    let bytes = check::in_range(
-                        file,
-                        "edns_upstream_payload",
-                        bytes,
-                        Self::EDNS_PAYLOAD,
-                        " bytes",
-                    )?;
-                    u16::try_from(bytes).unwrap_or(u16::MAX)
-                }
-            },
+            recursion_parallel: unrouted::recursion_parallel(
+                raw.recursion_parallel,
+                file,
+                &defaults,
+            )?,
+            rate_queries_per_minute: unrouted::rate_queries_per_minute(
+                raw.rate_queries_per_minute,
+                file,
+                &defaults,
+            )?,
+            rate_udp_queries_per_minute: unrouted::rate_udp_queries_per_minute(
+                raw.rate_udp_queries_per_minute,
+                file,
+            )?,
+            rate_stranger_answers_per_minute: unrouted::rate_stranger_answers_per_minute(
+                raw.rate_stranger_answers_per_minute,
+                file,
+                &defaults,
+            )?,
+            rate_stranger_answers_per_second: unrouted::rate_stranger_answers_per_second(
+                raw.rate_stranger_answers_per_second,
+                file,
+                &defaults,
+            )?,
+            rate_resolutions_per_minute: unrouted::rate_resolutions_per_minute(
+                raw.rate_resolutions_per_minute,
+                file,
+                &defaults,
+            )?,
+            rate_resolutions_in_flight: unrouted::rate_resolutions_in_flight(
+                raw.rate_resolutions_in_flight,
+                file,
+                &defaults,
+            )?,
+            rate_connections: unrouted::rate_connections(raw.rate_connections, file, &defaults)?,
+            rate_window_minutes: unrouted::rate_window_minutes(
+                raw.rate_window_minutes,
+                file,
+                &defaults,
+            )?,
+            rate_prefix: unrouted::rate_prefix(raw.rate_prefix.as_deref(), file, &defaults)?,
+            edns_answer_payload: unrouted::edns_answer_payload(
+                raw.edns_answer_payload,
+                file,
+                &defaults,
+            )?,
+            edns_upstream_payload: unrouted::edns_upstream_payload(
+                raw.edns_upstream_payload,
+                file,
+                &defaults,
+            )?,
             delegation_bytes,
             resolution_deadline: Duration::from_millis(deadline_ms),
             upstream_timeout: Duration::from_millis(timeout_ms),
@@ -1725,18 +1025,10 @@ impl Server {
             negative_anchors: negative_anchors(raw.negative_trust_anchor, file)?,
             store_names: raw.store_names.unwrap_or(defaults.store_names),
             store_clients: raw.store_clients.unwrap_or(defaults.store_clients),
-            retention_days: match raw.retention_days {
-                None => defaults.retention_days,
-                Some(days) => {
-                    check::in_range(file, "retention_days", days, Self::RETENTION, " days")?
-                }
-            },
+            retention_days: unrouted::retention_days(raw.retention_days, file, &defaults)?,
             retention_mib,
             stats_retention_days,
-            keep_one_row_in: match raw.keep_one_row_in {
-                None => defaults.keep_one_row_in,
-                Some(n) => check::in_range(file, "keep_one_row_in", n, Self::KEEP_ONE_ROW_IN, "")?,
-            },
+            keep_one_row_in: unrouted::keep_one_row_in(raw.keep_one_row_in, file, &defaults)?,
             zone_defaults: crate::zone_defaults::ZoneDefaults::validate(raw.zones, file)?,
         };
         Ok(Unrouted {
@@ -3040,6 +2332,7 @@ impl From<&tadoru_core::NegativeAnchor> for raw::NegativeTrustAnchor {
 
 mod log_settings;
 mod rate_settings;
+mod unrouted;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
