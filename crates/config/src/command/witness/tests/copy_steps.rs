@@ -324,6 +324,49 @@ fn a_rename_that_fails_keeps_the_copy_before() {
     assert!(path.join("kept").is_file());
 }
 
+/// A copy that the zone in force serves already, whose install fails, still writes the check of
+/// its try, as the file that stands holds the same serial and digest: the install deletes the
+/// check before its rename. The load fails, the zone and the book keep the copy, and no temporary
+/// file stays. Both a failure that the test asks for before the install, and a rename over a
+/// directory that stands at `secondary.zone`, after the deletion of the check. The control: the
+/// check before the load. Break: the check written only where the install worked.
+#[test]
+fn a_current_copy_whose_install_fails_keeps_a_check() {
+    for real in [false, true] {
+        let (_dir, manager, live) = secondary();
+        load(&manager, copy_of(5, ""), NOW + 200).unwrap();
+        let before = check_on_disk(&manager);
+        assert!(before.is_some(), "{real}");
+        let path = zone_store::secondary_copies::path(&manager.roots.state.path, &copy_id());
+        if real {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("kept"), "a directory that is not empty").unwrap();
+        } else {
+            hooks::fail_next_load_at(Step::Source);
+        }
+        let failed = load(&manager, copy_of(5, ""), NOW + 300);
+        assert!(
+            matches!(failed, Err(LoadRefused::Source(_))),
+            "{real}: {failed:?}"
+        );
+        let (zone, on_disk, check, row) = standing(&manager, &live);
+        assert_eq!(zone, Some((5, None)), "{real}");
+        assert_eq!(on_disk, if real { None } else { Some(5) }, "{real}");
+        assert!(
+            check
+                .as_ref()
+                .is_some_and(|text| text.contains("serial = 5\n")),
+            "{real}"
+        );
+        assert_ne!(check, before, "{real}");
+        assert_eq!(row.map(|row| row.serial.value()), Some(5), "{real}");
+        let held = manager.zones().held_copy(&copy_id()).unwrap();
+        assert_eq!(held.copy().zone().soa().serial.value(), 5, "{real}");
+        assert_eq!(temporaries(&manager), Vec::<String>::new(), "{real}");
+    }
+}
+
 /// The book holds the copy that loaded last, and its charge counts the records as the primary
 /// sent them beside the zone that the copy serves. The control: before any load the book holds
 /// nothing and charges nothing. Break: the book charged with the zone of the copy alone.

@@ -9,6 +9,7 @@ use dns_proto::{Class, Name, RData, Record, RecordType, Serial, Ttl};
 
 use super::{
     HashAlgorithm, Scheme, ZonemdFailure, ZonemdOutcome, hooks, no_soa, simple_digest, verify,
+    verify_hashing,
 };
 use crate::ZoneId;
 use crate::copy::Copy;
@@ -198,6 +199,48 @@ fn the_first_failure_in_the_order_of_the_data_names_the_reason() {
             );
         }
     }
+}
+
+/// The verification says whether it hashed, apart from its outcome: a SHA-384 record of a wrong
+/// serial before a SHA-512 record of the right serial and a wrong digest gives the reason
+/// `serial`, and hashed. The control: a wrong serial alone, no ZONEMD, and a private pair alone
+/// hash nothing, and a record that verifies hashed. Break: `hashed` taken from the outcome.
+#[test]
+fn the_verification_says_whether_it_hashed_apart_from_its_outcome() {
+    let zone = zone_with_soa_at("example.");
+    let sha384 = simple_digest(&example(), &zone, HashAlgorithm::Sha384);
+    let mut wrong512 = simple_digest(&example(), &zone, HashAlgorithm::Sha512);
+    wrong512[0] ^= 0x01;
+    let serial = ZonemdFailure::Serial {
+        zonemd: Serial::new(SERIAL - 1),
+        soa: Serial::new(SERIAL),
+    };
+    let with = |added: Vec<Record<'static>>| {
+        let mut records = zone.clone();
+        records.extend(added);
+        verify_hashing(&example(), &records)
+    };
+    let mixed = with(vec![
+        zonemd(SERIAL - 1, (1, 1), &sha384),
+        zonemd(SERIAL, (1, 2), &wrong512),
+    ]);
+    assert_eq!(mixed, (ZonemdOutcome::Failed(serial.clone()), true));
+    let alone = with(vec![zonemd(SERIAL - 1, (1, 1), &sha384)]);
+    assert_eq!(alone, (ZonemdOutcome::Failed(serial), false));
+    assert_eq!(with(Vec::new()), (ZonemdOutcome::Absent, false));
+    let private = with(vec![zonemd(SERIAL, (1, 240), &sha384)]);
+    assert!(!private.1, "{private:?}");
+    let verified = with(vec![zonemd(SERIAL, (1, 1), &sha384)]);
+    assert_eq!(
+        verified,
+        (
+            ZonemdOutcome::Verified {
+                scheme: Scheme::Simple,
+                algorithm: HashAlgorithm::Sha384,
+            },
+            true
+        )
+    );
 }
 
 /// A record of a pair that this build does not support is passed over before its serial is read:

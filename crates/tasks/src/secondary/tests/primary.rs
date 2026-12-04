@@ -1,7 +1,8 @@
 //! A primary on loopback for the tests of the refresh task: the SOA over UDP, and AXFR and IXFR
 //! over TCP on the same port, for each zone that it serves. Each zone of it holds its SOA, its NS,
 //! the address of `ns`, and `www` at an address that follows the serial, so one serial always
-//! names the same records.
+//! names the same records. A zone can hold a ZONEMD record at its apex too. The differences of an
+//! IXFR never touch it, so a copy that an IXFR gives holds the ZONEMD of the serial before.
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -13,6 +14,7 @@ use dns_proto::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Semaphore;
+use zone::zonemd::HashAlgorithm;
 
 pub(super) fn name(text: &str) -> Name<'static> {
     Name::from_text(text).unwrap()
@@ -32,6 +34,19 @@ pub(super) enum Ixfr {
     Deleting(u32),
 }
 
+/// The ZONEMD record at the apex of a zone of the primary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Digest {
+    /// No ZONEMD record.
+    None,
+    /// A record of the scheme SIMPLE and this algorithm, whose digest matches the records.
+    Good(HashAlgorithm),
+    /// A record of SIMPLE and SHA-384 whose digest has one octet changed.
+    Wrong,
+    /// A record of the private scheme 241, which this server cannot verify.
+    Private,
+}
+
 /// What the primary serves for one zone.
 #[derive(Debug, Clone)]
 pub(super) struct Served {
@@ -49,6 +64,8 @@ pub(super) struct Served {
     pub(super) refused: bool,
     /// The code of each answer to IXFR, with no record, where one is set.
     pub(super) ixfr_code: Option<Rcode>,
+    /// The ZONEMD record of the apex.
+    pub(super) zonemd: Digest,
 }
 
 impl Served {
@@ -62,6 +79,7 @@ impl Served {
             silent: false,
             refused: false,
             ixfr_code: None,
+            zonemd: Digest::None,
         }
     }
 }
@@ -117,6 +135,39 @@ fn records(apex: &Name<'static>, serial: u32) -> Vec<Record<'static>> {
         ),
         www(apex, serial),
     ]
+}
+
+/// The ZONEMD record of `apex` at `serial` by `digest`, over its SOA with `timers` and its records.
+fn zonemd(
+    apex: &Name<'static>,
+    serial: u32,
+    timers: (u32, u32, u32),
+    digest: Digest,
+) -> Option<Record<'static>> {
+    let (scheme, algorithm, wrong) = match digest {
+        Digest::None => return None,
+        Digest::Good(algorithm) => (1, algorithm, false),
+        Digest::Wrong => (1, HashAlgorithm::Sha384, true),
+        Digest::Private => (241, HashAlgorithm::Sha384, false),
+    };
+    let mut zone = records(apex, serial);
+    zone.push(soa(apex, serial, timers));
+    let mut hash = zone::zonemd::simple_digest(apex, &zone, algorithm);
+    if wrong {
+        hash[0] ^= 1;
+    }
+    let mut data = serial.to_be_bytes().to_vec();
+    data.extend_from_slice(&[scheme, algorithm.value()]);
+    data.extend(hash);
+    let rdata = RData::parse(&data, RecordType::ZONEMD, 0..data.len())
+        .unwrap()
+        .into_owned();
+    Some(Record::new(
+        apex.clone(),
+        Class::IN,
+        Ttl::new(300).unwrap(),
+        rdata,
+    ))
 }
 
 /// The places of the gate of the transfers, which a test can take all of to hold them.
@@ -279,6 +330,12 @@ impl Primary {
                 let whole = |reply: &mut Message<'static>| {
                     reply.answers.push(soa(&apex, served.serial, served.timers));
                     reply.answers.extend(records(&apex, served.serial));
+                    reply.answers.extend(zonemd(
+                        &apex,
+                        served.serial,
+                        served.timers,
+                        served.zonemd,
+                    ));
                     reply.answers.push(soa(&apex, served.serial, served.timers));
                 };
                 let asked = query

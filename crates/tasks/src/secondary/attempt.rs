@@ -3,21 +3,29 @@
 //! 1. The SOA check. An equal serial is a check that worked: the applier writes it, and the try
 //!    ends `current`. A serial ahead, or a zone with no copy, goes on to the transfer from the
 //!    same primary. A serial behind, or 2^31 away, fails this primary with the reason `behind`.
+//!    A full try, after a revision that changed `zonemd`, asks for AXFR at the serial of the copy
+//!    or ahead of it, so the copy meets the new value.
 //! 2. The transfer: IXFR from the SOA of the copy, or AXFR where the zone holds none, in a place
 //!    of the primary. An answer of the SOA alone is a check that worked only at the serial of the
 //!    copy, and one behind fails this primary. The differences of an IXFR apply to the copy in
 //!    memory. A fault of the apply, and an answer of FORMERR, NOTIMP or REFUSED to IXFR, ask for
 //!    AXFR once from the same primary.
-//! 3. The load: the temporary file of the copy outside the lock, then the load under the lock of
-//!    the applier, which the try waits for to its end, past [`TRY_LIMIT`] too. A check that works
-//!    waits for the lock the same way. Under the lock, the applier asks the try whether it still
-//!    holds: within its time, and for the incarnation and the generation of its zone. It also
-//!    refuses a zone that is turned off in the revision in force. A try that no longer holds, or
-//!    whose zone is off, changes nothing.
+//! 3. The build of the copy and its ZONEMD verification, where `zonemd` is not `off`, together on
+//!    one blocking thread, outside the lock and within the time of the try ([`super::zonemd`]). A
+//!    copy that its verification refuses writes nothing: after IXFR the try asks for AXFR once
+//!    from the same primary, and after AXFR this primary fails with the reason `zonemd`.
+//! 4. The load: the temporary file of the copy with its mark outside the lock, then the load under
+//!    the lock of the applier, which the try waits for to its end, past [`TRY_LIMIT`] too. A check
+//!    that works waits for the lock the same way. Under the lock, the applier asks the try whether
+//!    it still holds: within its time, and for the incarnation and the generation of its zone. It
+//!    also refuses a zone that is turned off in the revision in force, a copy whose `zonemd` a
+//!    revision changed since its verification, and a check of a try whose `zonemd` a revision
+//!    changed. A try that no longer holds, or whose zone is off, changes nothing.
 //!
 //! A failure of the check, the transfer, the build or the load goes to the next primary. A load
 //! that the applier refuses as late, for a zone that left or that a revision took away, for a zone
-//! that is turned off, or for a server that stops ends the try, as does a temporary file that does not write: the next primary would meet
+//! that is turned off, for a value of `zonemd` that a revision changed, or for a server that
+//! stops ends the try, as does a temporary file that does not write: the next primary would meet
 //! the same.
 
 use std::collections::HashMap;
@@ -25,6 +33,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use config::zones::ZonemdPolicy;
 use config::{
     AskHolds, CheckAsk, CheckRefused, CopyAsk, CopyLoad, CopyLoaded, CopyTransfer, HeldCopy,
     LoadRefused,
@@ -35,8 +44,10 @@ use resolver::{TransferAsk, TransferFailed};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 use zone::ZoneId;
-use zone::copy::{Copy, CopyMark, CopyOutcome, CopyTimers, CopyTransferKind};
+use zone::copy::{Copy, CopyMark, CopyOutcome, CopyTimers, CopyTransferKind, CopyVerification};
+use zone::zonemd::ZonemdOutcome;
 
+use super::zonemd::{self, Judged, Refusal, Verification};
 use super::{BOOK_WAIT, Definition, PER_PRIMARY, Seen, Shared, TRY_LIMIT, on_manager, seconds};
 
 /// The target of the log events of this module: the path that it would have in the crate
@@ -83,6 +94,8 @@ pub(super) enum Why {
     /// The primary changed its zone and kept its serial: the serial witness holds other records
     /// at it.
     KeptSerial { serial: Serial },
+    /// The ZONEMD verification refused the whole copy of the primary.
+    Zonemd(Refusal),
     /// Any other failure, in the words that a viewer of the zone reads.
     Other(String),
 }
@@ -95,6 +108,7 @@ impl fmt::Display for Why {
                 out,
                 "kept serial {serial} with other records than this server served"
             ),
+            Self::Zonemd(refusal) => refusal.fmt(out),
             Self::Other(words) => out.write_str(words),
         }
     }
@@ -131,6 +145,17 @@ pub(super) struct Tried {
     pub(super) failures: Vec<Failure>,
     /// The copy that the applier held at the end of the try, where the try could read it.
     pub(super) book: Option<Option<Seen>>,
+    /// The last ZONEMD verification of a copy in the try.
+    pub(super) verification: Option<CopyVerification>,
+    /// The mark of the copy that loaded, or that a transfer found current.
+    pub(super) mark: Option<CopyMark>,
+    /// The value of `zonemd` of the try, where it wrote [`Tried::mark`].
+    pub(super) marked_under: Option<ZonemdPolicy>,
+    /// Each copy of the try that its verification refused, with the primary that gave it.
+    pub(super) refusals: Vec<(SocketAddr, Refusal)>,
+    /// The pairs of the ZONEMD records of the copy that loaded or that a transfer found current,
+    /// where this build supports none of them.
+    pub(super) unsupported: Vec<(u8, u8)>,
 }
 
 impl Tried {
@@ -144,6 +169,11 @@ impl Tried {
             warnings: 0,
             failures,
             book: None,
+            verification: None,
+            mark: None,
+            marked_under: None,
+            refusals: Vec::new(),
+            unsupported: Vec::new(),
         }
     }
 
@@ -188,8 +218,16 @@ impl Tried {
 
 /// How the try with one primary ended where it worked.
 enum Done {
-    Loaded { serial: Serial, warnings: usize },
-    Current { serial: Serial },
+    Loaded {
+        serial: Serial,
+        warnings: usize,
+        mark: CopyMark,
+    },
+    /// The copy is current: a check, or a transfer of the copy that serves, which wrote `mark`.
+    Current {
+        serial: Serial,
+        mark: Option<CopyMark>,
+    },
 }
 
 /// How the try with one primary ended where it failed: the try asks the next primary, or ends.
@@ -225,6 +263,18 @@ fn spoken(id: &ZoneId, refused: &dyn fmt::Display, names_a_file: bool) -> String
     String::from("the copy was not kept on the disk. The log says why")
 }
 
+/// Run `count`, which counts in the metrics. A test can give the blocking threads of the tries a
+/// recorder, as they hold no recorder of the test.
+fn metered<T>(shared: &Shared, count: impl FnOnce() -> T) -> T {
+    #[cfg(test)]
+    if let Some(recorder) = shared.hooks.recorder.get() {
+        return metrics::with_local_recorder(recorder, count);
+    }
+    #[cfg(not(test))]
+    let _ = shared;
+    count()
+}
+
 /// The stop of a try for a refusal of a load.
 fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
     match refused {
@@ -251,13 +301,15 @@ fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
     }
 }
 
-/// One try of the zone `id` of `definition`, with `client`.
+/// One try of the zone `id` of `definition`, with `client`. A `full` try asks each primary for AXFR
+/// where its serial is not behind the copy.
 pub(super) async fn attempt(
     shared: Arc<Shared>,
     client: resolver::UpstreamClient,
     id: ZoneId,
     (incarnation, generation): (u64, u64),
     definition: Definition,
+    full: bool,
 ) -> Tried {
     let until = Instant::now() + TRY_LIMIT;
     #[cfg(test)]
@@ -303,15 +355,33 @@ pub(super) async fn attempt(
             primary,
             until,
             transfer: tried.transfer,
+            verification: None,
+            refusals: Vec::new(),
+            unsupported: Vec::new(),
         };
-        let asked = with.ask(held.as_ref()).await;
+        let asked = with.ask(held.as_ref(), full).await;
         tried.transfer = with.transfer;
+        if let Some(verification) = with.verification.take() {
+            tried.verification = Some(verification);
+        }
+        tried
+            .refusals
+            .extend(with.refusals.drain(..).map(|refusal| (primary, refusal)));
         match asked {
             Ok(done) => {
-                let (outcome, serial, warnings) = match done {
-                    Done::Loaded { serial, warnings } => (CopyOutcome::Loaded, serial, warnings),
-                    Done::Current { serial } => (CopyOutcome::Current, serial, 0),
+                let (outcome, serial, warnings, mark) = match done {
+                    Done::Loaded {
+                        serial,
+                        warnings,
+                        mark,
+                    } => (CopyOutcome::Loaded, serial, warnings, Some(mark)),
+                    Done::Current { serial, mark } => (CopyOutcome::Current, serial, 0, mark),
                 };
+                if mark.is_some() {
+                    tried.mark = mark;
+                    tried.marked_under = Some(definition.zonemd);
+                    tried.unsupported = std::mem::take(&mut with.unsupported);
+                }
                 tried.outcome = outcome;
                 tried.primary = Some(primary);
                 tried.serial = Some(serial);
@@ -358,6 +428,12 @@ struct With<'a> {
     until: Instant,
     /// The last transfer that the try asked for.
     transfer: CopyTransferKind,
+    /// The last ZONEMD verification of a copy of this primary.
+    verification: Option<CopyVerification>,
+    /// Each copy of this primary that its verification refused.
+    refusals: Vec<Refusal>,
+    /// The pairs of the last copy that its verification let load with no supported pair.
+    unsupported: Vec<(u8, u8)>,
 }
 
 impl With<'_> {
@@ -387,8 +463,9 @@ impl With<'_> {
         }
     }
 
-    /// The check, then the transfer where the serial moved ahead or the zone holds no copy.
-    async fn ask(&mut self, held: Option<&HeldCopy>) -> Result<Done, Stop> {
+    /// The check, then the transfer where the serial moved ahead or the zone holds no copy. A
+    /// `full` try asks for AXFR at the serial of the copy too.
+    async fn ask(&mut self, held: Option<&HeldCopy>, full: bool) -> Result<Done, Stop> {
         let checked = self
             .client
             .check_soa(self.primary, &self.definition.apex, self.until)
@@ -398,16 +475,17 @@ impl With<'_> {
             return self.transfer(None, checked.edns()).await;
         };
         let copy = held.copy().zone().soa().serial;
-        if checked.serial() == copy {
+        if checked.serial() == copy && !full {
             return self.checked(held, checked.expire()).await;
         }
-        if !checked.serial().is_ahead_of(copy) {
+        if checked.serial() != copy && !checked.serial().is_ahead_of(copy) {
             return Err(Stop::Next(Why::Behind {
                 serial: checked.serial(),
                 copy,
             }));
         }
-        self.transfer(Some(held), checked.edns()).await
+        let incremental = if full { None } else { Some(held) };
+        self.transfer(incremental, checked.edns()).await
     }
 
     /// IXFR from `held`, or AXFR where it is `None`, and AXFR once more where the answer to IXFR
@@ -479,21 +557,34 @@ impl With<'_> {
                 }
                 Transferred::Whole { soa, mut records } => {
                     records.push(soa);
-                    let copy = Copy::whole(self.id.clone(), self.definition.apex.clone(), records)
+                    let (id, apex) = (self.id.clone(), self.definition.apex.clone());
+                    let (copy, judged) = self
+                        .built(move || Copy::whole(id, apex, records))
+                        .await?
                         .map_err(|refused| {
                             failed(&format_args!("the copy is refused: {refused}"))
                         })?;
-                    return self.load(copy, CopyTransfer::Whole, expire).await;
+                    let mark = self
+                        .judged(judged)
+                        .map_err(|refusal| Stop::Next(Why::Zonemd(refusal)))?;
+                    return self.load(copy, CopyTransfer::Whole, expire, mark).await;
                 }
                 Transferred::Incremental { differences, .. } => {
                     let Some(from) = incremental else {
                         return Err(failed(&"the primary answered AXFR with differences"));
                     };
-                    match from.copy().apply(&differences) {
-                        Ok(copy) => {
-                            let transfer = CopyTransfer::incremental(&differences);
-                            return self.load(copy, transfer, expire).await;
-                        }
+                    let transfer = CopyTransfer::incremental(&differences);
+                    let base = Arc::clone(from.copy());
+                    match self.built(move || base.apply(&differences)).await? {
+                        Ok((copy, judged)) => match self.judged(judged) {
+                            Ok(mark) => return self.load(copy, transfer, expire, mark).await,
+                            // A primary whose differences were wrong can still hold the true
+                            // zone, so the try asks it for AXFR once.
+                            Err(refusal) => {
+                                tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %refusal, "the copy of an IXFR fails its ZONEMD verification, so the try asks for AXFR");
+                                incremental = None;
+                            }
+                        },
                         Err(fault) => {
                             tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %fault, "the differences of an IXFR do not apply to the copy, so the try asks for AXFR");
                             incremental = None;
@@ -508,9 +599,10 @@ impl With<'_> {
     }
 
     /// A check that worked at the serial of `held`, whose answer carried the EDNS EXPIRE
-    /// `expire`: the applier writes it and moves the deadline.
+    /// `expire`: the applier writes it and moves the deadline, unless a revision changed `zonemd`
+    /// since the start of the try.
     async fn checked(&self, held: &HeldCopy, expire: Option<u32>) -> Result<Done, Stop> {
-        let (id, primary) = (self.id.clone(), self.primary);
+        let (id, primary, zonemd) = (self.id.clone(), self.primary, self.definition.zonemd);
         let serial = held.copy().zone().soa().serial;
         let ask = self.copy_ask(expire);
         let done = on_manager(self.shared, move |manager, shared| {
@@ -523,13 +615,14 @@ impl With<'_> {
                 from: primary,
                 at,
                 ask,
+                zonemd,
             };
             manager.zones().checked_asked(&id, &checked, seconds(at))
         })
         .await
         .map_err(Stop::End)?;
         match done {
-            Ok(_) => Ok(Done::Current { serial }),
+            Ok(_) => Ok(Done::Current { serial, mark: None }),
             // The words of a check, not of a load, where the try no longer holds.
             Err(CheckRefused::Refused(LoadRefused::Late)) => {
                 Err(Stop::End(Why::Other(String::from(
@@ -544,6 +637,14 @@ impl With<'_> {
             Err(CheckRefused::Refused(LoadRefused::Off)) => Err(Stop::End(Why::Other(
                 String::from("the zone is turned off, so the check is not taken"),
             ))),
+            Err(CheckRefused::Refused(LoadRefused::Changed { verified, in_force })) => {
+                Err(Stop::End(Why::Other(format!(
+                    "a revision changed zonemd from {} to {} while the check came, so the check \
+                     is not taken",
+                    verified.as_str(),
+                    in_force.as_str()
+                ))))
+            }
             Err(CheckRefused::Refused(refused)) => Err(load_stop(self.id, &refused)),
             Err(refused @ CheckRefused::Stopping) => {
                 Err(Stop::End(Why::Other(refused.to_string())))
@@ -557,16 +658,92 @@ impl With<'_> {
         }
     }
 
-    /// The load of `copy`, which came by `transfer` with the EDNS EXPIRE `expire`: its temporary
-    /// file, then the load under the lock of the applier, to its end.
+    /// The build of a copy by `build`, and its ZONEMD verification where the value of the try is
+    /// not `off`, together on one blocking thread, outside the lock of the applier and within the
+    /// time of the try. The judge of the verification and its count in the metrics run on that
+    /// thread too. A build that runs past the time ends the try: its work runs on, its
+    /// verification still counts, and what it gives is dropped. Nothing is written.
+    async fn built<E: Send + 'static>(
+        &self,
+        build: impl FnOnce() -> Result<Copy, E> + Send + 'static,
+    ) -> Result<Result<(Copy, Option<Judged>), E>, Stop> {
+        let policy = self.definition.zonemd;
+        let shared = Arc::clone(self.shared);
+        let work = tokio::task::spawn_blocking(move || {
+            let copy = build()?;
+            let judged = (policy != ZonemdPolicy::Off).then(|| {
+                #[cfg(test)]
+                shared.hooks.before_verification();
+                let verification = Verification::of(&copy);
+                let serial = copy.zone().soa().serial;
+                metered(&shared, || {
+                    zonemd::judged(policy, verification, serial, shared.wall.now())
+                })
+            });
+            Ok((copy, judged))
+        });
+        match tokio::time::timeout_at(self.until, work).await {
+            Ok(Ok(built)) => Ok(built),
+            Ok(Err(_)) => Err(Stop::Next(Why::Other(String::from(
+                "the build of the copy stopped without an answer",
+            )))),
+            Err(_) => Err(Stop::End(Why::Other(String::from(
+                "the build and the ZONEMD verification of the copy ran past the time of the try",
+            )))),
+        }
+    }
+
+    /// The mark of a copy whose verification was judged as `judged`, or `off` where none ran,
+    /// with the report and the words of the verification. A copy that does not pass gives its
+    /// refusal.
+    fn judged(&mut self, judged: Option<Judged>) -> Result<CopyMark, Refusal> {
+        let Some(Judged {
+            verification,
+            judged,
+            reported,
+        }) = judged
+        else {
+            return Ok(CopyMark::Off);
+        };
+        let serial = reported.serial;
+        let detail = reported.detail.clone();
+        self.verification = Some(reported);
+        match (judged, &verification.outcome) {
+            (Ok(mark), ZonemdOutcome::Verified { scheme, algorithm }) => {
+                tracing::debug!(target: TARGET, zone = %self.id, apex = %self.definition.apex, serial = serial.value(), %scheme, %algorithm, records = verification.records, seconds = verification.took.as_secs_f64(), "verified the ZONEMD of a copy");
+                Ok(mark)
+            }
+            (Ok(mark), ZonemdOutcome::Unsupported { pairs }) => {
+                self.unsupported.clone_from(pairs);
+                Ok(mark)
+            }
+            (Ok(mark), _) => Ok(mark),
+            (Err(reason), _) => {
+                let refusal = Refusal {
+                    serial,
+                    transfer: self.transfer,
+                    reason,
+                    detail,
+                };
+                self.refusals.push(refusal.clone());
+                Err(refusal)
+            }
+        }
+    }
+
+    /// The load of `copy`, which came by `transfer` with the EDNS EXPIRE `expire`, and whose
+    /// verification gave `mark`: its temporary file with the mark, then the load under the lock of
+    /// the applier, to its end.
     async fn load(
         &self,
         copy: Copy,
         transfer: CopyTransfer,
         expire: Option<u32>,
+        mark: CopyMark,
     ) -> Result<Done, Stop> {
         let (id, primary, bounds) = (self.id.clone(), self.primary, self.definition.bounds);
         let zonemd = self.definition.zonemd;
+
         let deadline = self.until.into_std();
         let ask = self.copy_ask(expire);
         let loaded = on_manager(self.shared, move |manager, shared| {
@@ -574,7 +751,6 @@ impl With<'_> {
             // The deadline of the bounds of the start of the try, which the load puts right in
             // the header under the lock, from the bounds in force then.
             let expires = CopyTimers::of(copy.zone().soa(), bounds).after_load(now, expire);
-            // The mark of ZONEMD is off until the copy is verified before its load.
             let staged = zone_store::secondary_copies::stage(
                 &shared.state_root,
                 &id,
@@ -582,9 +758,11 @@ impl With<'_> {
                 primary,
                 now,
                 expires,
-                CopyMark::Off,
+                mark,
             )
             .map_err(|error| Stop::End(Why::Other(spoken(&id, &error, true))))?;
+            #[cfg(test)]
+            let _held = shared.hooks.before_load();
             let load = CopyLoad {
                 id: id.clone(),
                 copy,
@@ -596,10 +774,10 @@ impl With<'_> {
                 deadline,
                 zonemd,
             };
-            manager
-                .zones()
-                .load_copy_asked(load, &ask, seconds(now))
-                .map_err(|refused| load_stop(&id, &refused))
+            let loaded = manager.zones().load_copy_asked(load, &ask, seconds(now));
+            #[cfg(test)]
+            let _answered = shared.hooks.after_load();
+            loaded.map_err(|refused| load_stop(&id, &refused))
         })
         .await
         .map_err(Stop::End)??;
@@ -607,8 +785,12 @@ impl With<'_> {
             CopyLoaded::Served { serial, warnings } => Done::Loaded {
                 serial,
                 warnings: warnings.len(),
+                mark,
             },
-            CopyLoaded::Current { serial } => Done::Current { serial },
+            CopyLoaded::Current { serial } => Done::Current {
+                serial,
+                mark: Some(mark),
+            },
         })
     }
 }

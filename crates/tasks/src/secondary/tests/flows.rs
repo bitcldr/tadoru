@@ -155,7 +155,8 @@ async fn a_try_waits_for_its_load_past_its_limit() {
 /// A zone that is off runs no try: an hour passes with no query to its primary, and the task does
 /// not follow it. Turned on, it is tried at once and loads. Turned off again past the deadline of
 /// its copy, it asks nothing more. Turned on again, a try starts at once, and the copy that it kept
-/// is current, with a new deadline. Break: a zone that is off followed as one that is on.
+/// is current, with a new deadline. The zone is under `zonemd = "off"`, as under another value the
+/// try after it is turned on asks for AXFR. Break: a zone that is off followed as one that is on.
 #[tokio::test(start_paused = true)]
 async fn a_zone_that_is_off_runs_no_try() {
     let primary = Primary::new(&[(
@@ -166,8 +167,12 @@ async fn a_zone_that_is_off_runs_no_try() {
         },
     )])
     .await;
-    let off = meta("copy.test", &[primary.address], "enabled = false\n");
-    let on = meta("copy.test", &[primary.address], "");
+    let off = meta(
+        "copy.test",
+        &[primary.address],
+        "zonemd = \"off\"\nenabled = false\n",
+    );
+    let on = meta("copy.test", &[primary.address], "zonemd = \"off\"\n");
     let running = started(&[("copy.test", off.clone())]);
     tokio::time::sleep(Duration::from_secs(3600)).await;
     assert_eq!(primary.queries(), 0);

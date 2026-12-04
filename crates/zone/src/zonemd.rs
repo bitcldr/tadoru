@@ -260,12 +260,22 @@ pub fn verify<'r>(
     apex: &Name<'_>,
     records: impl IntoIterator<Item = &'r Record<'static>> + Clone,
 ) -> ZonemdOutcome {
+    verify_hashing(apex, records).0
+}
+
+/// [`verify`], and whether it computed a digest of the zone: `true` where a candidate came to the
+/// compare of its digest, whatever the outcome. A record of a wrong serial before one whose digest
+/// differs gives the reason `serial`, and still hashed.
+pub fn verify_hashing<'r>(
+    apex: &Name<'_>,
+    records: impl IntoIterator<Item = &'r Record<'static>> + Clone,
+) -> (ZonemdOutcome, bool) {
     let (serial, candidates) = match apex_records(apex, records.clone()) {
         Ok(read) => read,
-        Err(count) => return ZonemdOutcome::Failed(ZonemdFailure::NoSoa { count }),
+        Err(count) => return (ZonemdOutcome::Failed(ZonemdFailure::NoSoa { count }), false),
     };
     if candidates.is_empty() {
-        return ZonemdOutcome::Absent;
+        return (ZonemdOutcome::Absent, false);
     }
     // Step 4 asks how many records hold each pair. A primary can send many apex records, so the
     // count is made once, and each candidate looks its pair up.
@@ -309,13 +319,15 @@ pub fn verify<'r>(
             // and the forms of the records are built once for both.
             let forms = forms.get_or_insert_with(|| Forms::of(apex, records.clone()));
             if forms.digest(algorithm) == fields.digest {
-                return ZonemdOutcome::Verified { scheme, algorithm };
+                return (ZonemdOutcome::Verified { scheme, algorithm }, true);
             }
             ZonemdFailure::Digest { scheme, algorithm }
         };
         failure.get_or_insert(found);
     }
-    match failure {
+    // The forms are built right before the first digest, so they stand where it hashed.
+    let hashed = forms.is_some();
+    let outcome = match failure {
         Some(failure) => ZonemdOutcome::Failed(failure),
         None => {
             unsupported.sort_unstable();
@@ -323,15 +335,22 @@ pub fn verify<'r>(
             unsupported.truncate(ZonemdOutcome::MAX_PAIRS);
             ZonemdOutcome::Unsupported { pairs: unsupported }
         }
-    }
+    };
+    (outcome, hashed)
 }
 
 impl crate::copy::Copy {
     /// [`verify`] over [`Copy::received`](crate::copy::Copy::received): each record as the
     /// primary sent it, at its own lifetime, which the digest covers.
     pub fn verify_zonemd(&self) -> ZonemdOutcome {
+        self.verify_zonemd_hashing().0
+    }
+
+    /// [`verify_hashing`] over [`Copy::received`](crate::copy::Copy::received): the outcome, and
+    /// whether the verification computed a digest of the copy.
+    pub fn verify_zonemd_hashing(&self) -> (ZonemdOutcome, bool) {
         let records: Vec<&Record<'static>> = self.received().collect();
-        verify(self.zone().apex(), records.iter().copied())
+        verify_hashing(self.zone().apex(), records.iter().copied())
     }
 }
 

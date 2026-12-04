@@ -90,13 +90,14 @@ impl ZonesHandle<'_> {
     /// The steps of a check of the copy of zone `id` at `serial` from the primary `from`, where
     /// `make` gives the check under the lock, from the copy that the book holds and the secondary
     /// of the revision in force. Where `ask` is some, the lock asks it first whether the try
-    /// holds.
+    /// holds, and the check is refused as [`LoadRefused::Changed`] where the `zonemd` of the try
+    /// is not the one in force.
     pub(super) fn checked_by(
         self,
         id: &ZoneId,
         serial: Serial,
         from: std::net::SocketAddr,
-        ask: Option<&super::CopyAsk>,
+        ask: Option<(&super::CopyAsk, crate::zones::ZonemdPolicy)>,
         now: i64,
         make: impl FnOnce(&super::HeldCopy, &crate::zones::SecondaryZone) -> Checked,
     ) -> Result<CheckDone, CheckRefused> {
@@ -114,7 +115,7 @@ impl ZonesHandle<'_> {
             .hold_applying()
             .map_err(|_| CheckRefused::Stopping)?;
         let locked = applying.locked();
-        if let Some(ask) = ask {
+        if let Some((ask, _)) = ask {
             ask.refusal().map_err(CheckRefused::Refused)?;
         }
         let not_held = || CheckRefused::NotHeld {
@@ -128,7 +129,7 @@ impl ZonesHandle<'_> {
             return Err(not_held());
         }
         let published = live.snapshot();
-        if let Some(ask) = ask {
+        if let Some((ask, _)) = ask {
             ask.generation_refusal(&locked, &published, id)
                 .map_err(CheckRefused::Refused)?;
         }
@@ -136,6 +137,16 @@ impl ZonesHandle<'_> {
         let secondary = locked
             .asks(&published, id, copy.apex(), from)
             .map_err(CheckRefused::Refused)?;
+        // A try of another `zonemd` than the one in force moves no deadline: the revision that
+        // changed it asks for a try of its own.
+        if let Some((_, zonemd)) = ask
+            && secondary.zonemd() != zonemd
+        {
+            return Err(CheckRefused::Refused(LoadRefused::Changed {
+                verified: zonemd,
+                in_force: secondary.zonemd(),
+            }));
+        }
         let checked = &make(&held, &secondary);
         let expire =
             expire_of(&secondary, copy).max(seconds_until(checked.checked(), checked.expires()));

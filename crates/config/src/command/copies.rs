@@ -17,8 +17,14 @@
 //! 6. The row of the witness, with its sync.
 //! 7. The publish of the set of step 3, and the copy in memory becomes the new copy.
 //!
-//! Where the zone in force serves the serial and the digest of the copy already, nothing loads:
-//! step 2 writes `secondary.checked` alone, and the try is a check that worked.
+//! Where the zone in force serves the serial and the digest of the copy already, nothing new
+//! serves: step 2 writes the row where it moves, puts the copy in place as step 4 does, so the
+//! file holds the mark of the ZONEMD verification of this copy, and writes `secondary.checked`.
+//! Nothing is published, and the try is a check that worked. A rename that fails still writes the
+//! check, as the file that stands holds the same serial and digest, and the load fails. A crash
+//! between the deletion of the check, which comes before the rename, and the write of the new
+//! check leaves the copy with no check: the next start takes the deadline of its load, which is no
+//! later, and a try comes sooner. That window is the cost of the mark of such a copy.
 //!
 //! A refusal at steps 1 to 3 writes nothing, and the temporary file goes. A failure at steps 4 to 6
 //! ends the load there, and the zone serves the copy before it, which its row covers. The copy
@@ -132,8 +138,9 @@ pub enum CopyLoaded {
         serial: Serial,
         warnings: Vec<ZoneWarning>,
     },
-    /// The zone already serves the serial and the digest of the copy, so nothing loaded: the try
-    /// is a check that worked, and `secondary.checked` holds it.
+    /// The zone already serves the serial and the digest of the copy, so nothing new serves: the
+    /// try is a check that worked, `secondary.checked` holds it, and `secondary.zone` holds the
+    /// copy with the mark of its verification.
     Current { serial: Serial },
 }
 
@@ -176,8 +183,9 @@ pub enum LoadRefused {
     /// A revision took the zone away, or changed it, while the copy came.
     #[error("{0}, so the copy does not load")]
     Gone(CopyGone),
-    /// A revision changed `zonemd` of the zone after the verification of the copy: the copy was
-    /// judged by a value that is no longer in force. That revision asks for a try of its own.
+    /// A revision changed `zonemd` of the zone after the verification of the copy, or after the
+    /// start of the try of a check: the copy was judged by a value that is no longer in force.
+    /// That revision asks for a try of its own.
     #[error(
         "a revision changed zonemd from {verified} to {in_force} after the copy was verified, so \
          the copy does not load",
@@ -397,13 +405,24 @@ impl ConfigManager {
         let serving = serving_under_lock(&published, early.as_deref(), early_serving, id, serial);
         let row = match judged {
             CopyJudged::Same { expire } if serving == Some(digest) => {
-                // The row first, then the check, as a load writes them.
+                // The row first, as a load writes it after a copy of this serial, which the file
+                // on the disk holds already. Then the copy with the mark of its verification,
+                // which that file of an older load does not hold. The install deletes the check
+                // before its rename, so the check comes last, and also where the install failed:
+                // the file that stands then holds the same serial and digest.
                 if let Some(row) = &expire {
                     locked.write_copy_row(id, row).map_err(LoadRefused::Row)?;
                 }
+                #[cfg(test)]
+                let installed =
+                    hooks::fail_at(hooks::Step::Source).and_then(|()| load.staged.install());
+                #[cfg(not(test))]
+                let installed = load.staged.install();
                 let check = Checked::new(serial, load.transferred, load.expires, load.from);
-                zone_store::secondary_copies::write_checked(&self.roots.state.path, id, &check)
-                    .map_err(LoadRefused::Check)?;
+                let checked =
+                    zone_store::secondary_copies::write_checked(&self.roots.state.path, id, &check);
+                installed.map_err(LoadRefused::Source)?;
+                checked.map_err(LoadRefused::Check)?;
                 let kept = served_copy(&published, locked.held_copy(id).as_ref(), id);
                 locked.keep_copy(id, kept.unwrap_or(copy), digest, load.expires, load.from);
                 return Ok(CopyLoaded::Current { serial });

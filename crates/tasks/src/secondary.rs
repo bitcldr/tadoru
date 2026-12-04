@@ -32,7 +32,17 @@
 //!   revision since which it has been a secondary at its apex. The lock refuses a try of another
 //!   incarnation or generation.
 //! - **The report.** The task publishes `zone::copy::CopyTries` at the start and the end of each
-//!   try, and at each turn where a state changed.
+//!   try, and at each turn where a state changed. It holds the last ZONEMD verification of a copy
+//!   of each zone, where the value of `zonemd` in force is not `off`.
+//! - **ZONEMD.** A try verifies each copy that a transfer brings, between its build and its load
+//!   ([`zonemd`]). A revision that changes `zonemd` keeps the copy that serves, and starts a full
+//!   try at once: AXFR from each primary whose serial is not behind, so the copy meets the new
+//!   value. The task knows the value under which the copy took its mark from the last try that
+//!   loaded a copy, or that found it current by a transfer. Each try is full while that value is
+//!   not the one in force. A check of the serial, and a try that started under the value before,
+//!   leave the tries full. Where the task does not know the value, at its start and for a zone
+//!   that it begins to follow again, each try is full until one marks the copy, unless `zonemd`
+//!   is `off`.
 //!
 //! A zone that is off is not followed: it runs no try and gets no expiry, and its deadline runs
 //! on. Turned on again, it is followed as a new zone: a copy past its deadline expires, and a try
@@ -47,10 +57,11 @@ use std::time::{Duration, SystemTime};
 
 use config::zones::ZonemdPolicy;
 use config::{ConfigManager, CopyExpired, HeldCopy};
-use dns_proto::{Name, Soa};
+use dns_proto::{Name, Serial, Soa};
 use zone::ZoneId;
 use zone::copy::{
     CopyBounds, CopyDeadline, CopyLastTry, CopyOutcome, CopyState, CopyTimers, CopyTries, CopyTry,
+    CopyVerification,
 };
 
 mod attempt;
@@ -59,6 +70,7 @@ mod attempt;
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+mod zonemd;
 
 use attempt::{Places, Tried, Why};
 
@@ -186,6 +198,24 @@ struct Hooks {
     fail_reads_from: std::sync::atomic::AtomicUsize,
     /// The turns of the loop of the task.
     turns: std::sync::atomic::AtomicUsize,
+    /// The revisions that the task followed.
+    follows: std::sync::atomic::AtomicUsize,
+    /// The ZONEMD verifications that a try ran.
+    verifications: std::sync::atomic::AtomicUsize,
+    /// Each load holds this after its temporary file and before the lock, so a test can hold it.
+    before_load: std::sync::Mutex<()>,
+    /// The loads that reached [`Hooks::before_load`].
+    loads: std::sync::atomic::AtomicUsize,
+    /// Each load holds this after the applier answered it, before the try goes on, so a test can
+    /// land a revision between a load and the end of its try.
+    after_load: std::sync::Mutex<()>,
+    /// The loads that reached [`Hooks::after_load`].
+    answered: std::sync::atomic::AtomicUsize,
+    /// Each ZONEMD verification holds this before it runs, on its blocking thread.
+    before_verification: std::sync::Mutex<()>,
+    /// The recorder of the metrics that the blocking threads of the tries count in, which hold no
+    /// recorder of the test.
+    recorder: std::sync::OnceLock<metrics_exporter_prometheus::PrometheusRecorder>,
 }
 
 #[cfg(test)]
@@ -204,6 +234,14 @@ impl Default for Hooks {
             panic_remove: std::sync::atomic::AtomicBool::new(false),
             fail_reads_from: std::sync::atomic::AtomicUsize::new(0),
             turns: std::sync::atomic::AtomicUsize::new(0),
+            follows: std::sync::atomic::AtomicUsize::new(0),
+            verifications: std::sync::atomic::AtomicUsize::new(0),
+            before_load: std::sync::Mutex::new(()),
+            loads: std::sync::atomic::AtomicUsize::new(0),
+            after_load: std::sync::Mutex::new(()),
+            answered: std::sync::atomic::AtomicUsize::new(0),
+            before_verification: std::sync::Mutex::new(()),
+            recorder: std::sync::OnceLock::new(),
         }
     }
 }
@@ -255,6 +293,34 @@ impl Hooks {
         self.before_remove
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Count a load that wrote its temporary file, and wait for the test to let it go.
+    fn before_load(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.before_load
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Count a load that the applier answered, and wait for the test to let it go.
+    fn after_load(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.answered
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.after_load
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Count a ZONEMD verification, and wait for the test to let it go.
+    fn before_verification(&self) {
+        self.verifications
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        drop(
+            self.before_verification
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
     }
 
     /// Count a check that reached its call of the applier, and wait for the test to let it go.
@@ -327,6 +393,8 @@ struct Warned {
     failed: bool,
     behind: bool,
     kept: bool,
+    /// The reason of the last ZONEMD refusal that was logged: another reason logs again.
+    zonemd: Option<&'static str>,
 }
 
 /// One secondary of the revision in force that is on.
@@ -356,6 +424,15 @@ struct Followed {
     /// The deadline at which the task last stopped the copy, so it asks once for each.
     expired: Option<SystemTime>,
     warned: Warned,
+    /// The value of `zonemd` under which the copy that the applier holds took its mark: the value
+    /// of the last try that loaded a copy or found it current by a transfer. `None` where the task
+    /// does not know it: a copy that it found held when it began to follow the zone.
+    marked: Option<ZonemdPolicy>,
+    /// The last ZONEMD verification of a copy of the zone.
+    verification: Option<CopyVerification>,
+    /// The serial of the last copy that loaded with no supported ZONEMD pair and was logged, so
+    /// the warning comes once for each serial.
+    unsupported: Option<Serial>,
 }
 
 impl Followed {
@@ -394,6 +471,19 @@ impl Followed {
             last_try: None,
             expired: None,
             warned: Warned::default(),
+            marked: None,
+            verification: None,
+            unsupported: None,
+        }
+    }
+
+    /// Whether the next try is full, so it asks for AXFR at the serial of the copy too: the copy
+    /// took its mark under another value of `zonemd` than the one in force, or under a value that
+    /// the task does not know where the value in force is not `off`.
+    fn full(&self) -> bool {
+        match self.marked {
+            Some(marked) => marked != self.definition.zonemd,
+            None => self.definition.zonemd != ZonemdPolicy::Off,
         }
     }
 
@@ -599,11 +689,16 @@ impl Task {
             match self.followed.get_mut(id) {
                 Some(followed) => {
                     // A revision that changes the primaries starts a try at once. So does one that
-                    // publishes the zone with no copy where the applier held one.
+                    // publishes the zone with no copy where the applier held one. One that changes
+                    // `zonemd` starts a try, which is full while the mark of the copy is of
+                    // another value, and the copy that serves stays.
                     let unserved = zone.is_none_or(|zone| zone.held_soa().is_none());
                     if followed.definition.primaries != definition.primaries
                         || (unserved && followed.seen.is_some())
                     {
+                        followed.again = true;
+                    }
+                    if followed.definition.zonemd != definition.zonemd {
                         followed.again = true;
                     }
                     followed.definition = definition.clone();
@@ -793,7 +888,7 @@ impl Task {
             followed.started = Some(now);
             followed.again = false;
             let (definition, incarnation) = (followed.definition.clone(), followed.incarnation);
-            let generation = followed.generation;
+            let (generation, full) = (followed.generation, followed.full());
             let (shared, client) = (Arc::clone(shared), client.clone());
             let zone = id.clone();
             let handle = self.jobs.spawn(async move {
@@ -803,6 +898,7 @@ impl Task {
                     zone.clone(),
                     (incarnation, generation),
                     definition.clone(),
+                    full,
                 )
                 .await;
                 Job::Tried(zone, incarnation, Box::new(tried))
@@ -825,7 +921,10 @@ impl Task {
                     running,
                     next_check_at: (!running).then(|| followed.due(now)),
                     started: followed.started,
-                    verification: None,
+                    verification: followed
+                        .verification
+                        .clone()
+                        .filter(|_| followed.definition.zonemd != ZonemdPolicy::Off),
                 };
                 (id.clone(), tried)
             })
@@ -952,6 +1051,9 @@ impl Task {
         if let Some(seen) = tried.book.clone() {
             followed.seen = seen;
         }
+        if let Some(verification) = tried.verification.clone() {
+            followed.verification = Some(verification);
+        }
         let detail = tried.detail();
         match tried.outcome {
             CopyOutcome::Loaded | CopyOutcome::Current => {
@@ -959,6 +1061,10 @@ impl Task {
                 followed.failed = None;
                 followed.backoff = followed.definition.bounds.min_retry();
                 followed.warned = Warned::default();
+                // A check, or a copy that took no mark, leaves the mark as it was.
+                if let Some(marked) = tried.marked_under {
+                    followed.marked = Some(marked);
+                }
             }
             CopyOutcome::Failed => {
                 let wait = followed.backoff;
@@ -968,13 +1074,7 @@ impl Task {
                 followed.failed = Some(Failed { at: now, wait });
             }
         }
-        logged(
-            id,
-            &followed.definition,
-            &tried,
-            &detail,
-            &mut followed.warned,
-        );
+        logged(id, followed, &tried, &detail);
         followed.last_try = Some(CopyLastTry::new(
             now,
             tried.outcome,
@@ -984,9 +1084,31 @@ impl Task {
     }
 }
 
-/// The log of the end of a try of `id`, each warning of a kind once in a row.
-fn logged(id: &ZoneId, definition: &Definition, tried: &Tried, detail: &str, warned: &mut Warned) {
-    let apex = &definition.apex;
+/// The log of the end of a try of `id`, which `followed` follows, each warning of a kind once in a
+/// row. A copy that loaded with no supported ZONEMD pair warns once for each serial.
+fn logged(id: &ZoneId, followed: &mut Followed, tried: &Tried, detail: &str) {
+    let apex = &followed.definition.apex;
+    let warned = &mut followed.warned;
+    for (primary, refusal) in &tried.refusals {
+        if warned.zonemd != Some(refusal.reason) {
+            warned.zonemd = Some(refusal.reason);
+            tracing::warn!(target: TARGET, zone = %id, %apex, serial = refusal.serial.value(), %primary, reason = refusal.reason, transfer = ?refusal.transfer, detail = %refusal.detail, "the ZONEMD verification of a copy failed");
+        }
+    }
+    // A try that worked ends the row, also where it refused a copy before the one that worked.
+    if tried.outcome != CopyOutcome::Failed {
+        warned.zonemd = None;
+    }
+    // A copy that loaded, or that a full try found current, with only pairs of no support.
+    if let (CopyOutcome::Loaded | CopyOutcome::Current, Some(serial), false) =
+        (tried.outcome, tried.serial, tried.unsupported.is_empty())
+        && followed.unsupported != Some(serial)
+    {
+        followed.unsupported = Some(serial);
+        let pairs = zonemd::pairs_of(&tried.unsupported);
+        tracing::warn!(target: TARGET, zone = %id, %apex, serial = serial.value(), %pairs, "a copy holds only ZONEMD records that this server cannot verify");
+    }
+    let warned = &mut followed.warned;
     for failure in &tried.failures {
         match failure.why {
             Why::Behind { serial, copy } if !warned.behind => {
@@ -1002,7 +1124,8 @@ fn logged(id: &ZoneId, definition: &Definition, tried: &Tried, detail: &str, war
     }
     match tried.outcome {
         CopyOutcome::Loaded => {
-            tracing::info!(target: TARGET, zone = %id, %apex, serial = ?tried.serial.map(dns_proto::Serial::value), primary = ?tried.primary, transfer = ?tried.transfer, "loaded a copy of a zone");
+            let zonemd = tried.mark.map_or("off", zonemd::mark_word);
+            tracing::info!(target: TARGET, zone = %id, %apex, serial = ?tried.serial.map(dns_proto::Serial::value), primary = ?tried.primary, transfer = ?tried.transfer, zonemd, "loaded a copy of a zone");
             if tried.warnings > 0 {
                 tracing::warn!(target: TARGET, zone = %id, %apex, warnings = tried.warnings, "a copy of a zone loads with warnings");
             }
@@ -1086,6 +1209,11 @@ fn run(
                     Ok(read) => {
                         task.unread = false;
                         task.follow(&snapshot, read, shared.wall.now());
+                        #[cfg(test)]
+                        shared
+                            .hooks
+                            .follows
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         *shared
                             .incarnations
                             .lock()

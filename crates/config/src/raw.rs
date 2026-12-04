@@ -779,7 +779,8 @@ pub struct ZoneDefaults {
     /// secondary whose `zone.toml` names none: `off`, `verify` or `require`. `verify` by default:
     /// a copy whose ZONEMD record this build can check must match it, and a copy with none loads.
     /// Under `require`, only a copy that matches its ZONEMD record loads. `off` checks nothing.
-    /// This build reads the key and checks no copy yet.
+    /// This build checks each copy that a transfer brings, and does not check a saved copy at a
+    /// start yet.
     pub zonemd: Option<String>,
     /// Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]`
     /// rules, written after every other key of `[zones]`. No rule by default, so no address can

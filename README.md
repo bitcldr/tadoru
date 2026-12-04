@@ -50,7 +50,7 @@ Not built yet: secondary zones, incremental zone transfers and TSIG.
 
 ## Supported RFCs
 
-Tadoru implements 98 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](manual/server/rfcs.md) lists each one
+Tadoru implements 99 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](manual/server/rfcs.md) lists each one
 with a link, what it defines, and its state.
 
 ## Installation

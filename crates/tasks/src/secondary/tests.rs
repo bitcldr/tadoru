@@ -21,6 +21,7 @@ mod flows;
 mod primary;
 mod retries;
 mod waits;
+mod zonemd;
 
 use primary::{Ixfr, Primary, Served};
 

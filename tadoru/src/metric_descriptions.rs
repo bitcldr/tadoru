@@ -27,6 +27,10 @@ pub(crate) fn with_buckets(builder: PrometheusBuilder) -> Result<PrometheusBuild
         .set_buckets_for_metric(
             Matcher::Full(witness::WITNESS_SYNC.to_owned()),
             witness::WITNESS_SYNC_BUCKETS,
+        )?
+        .set_buckets_for_metric(
+            Matcher::Full(config::ZONEMD_SECONDS.to_owned()),
+            config::ZONEMD_SECONDS_BUCKETS,
         )
 }
 
@@ -166,6 +170,8 @@ pub(crate) fn register() {
         api::QUIC_RETRIES => "QUIC attempts on the UDP doors of the console that got a Retry first, at the handshake threshold or the cap of a client.",
         api::QUIC_REFUSED => "QUIC attempts and requests that the UDP doors of the console refused, by reason: budget, client, requests, or untracked.",
         config::RECORDS_EXPIRED => "Records that expiry sweeps removed, by zone identifier, since the process started.",
+        config::ZONEMD_VERIFICATIONS => "ZONEMD verifications of a copy of a secondary zone, by outcome: verified, absent, unsupported, or refused.",
+        config::ZONEMD_REFUSALS => "Copies of a secondary zone that their ZONEMD verification refused, by reason.",
     );
     descriptions!(describe_gauge,
         pipeline::TRANSFERS_IN_FLIGHT => "Zone transfers that stream now.",
@@ -214,6 +220,7 @@ pub(crate) fn register() {
         pipeline::QUERY_DURATION => "Time from a DNS query arriving to its answer being written, in seconds, by transport.",
         resolver::UPSTREAM_DURATION => "Time an upstream takes to answer, in seconds, by upstream address and protocol. The quantile label identifies each summary quantile.",
         witness::WITNESS_SYNC => "Time of each write of the serial witness that reaches its commit, including its sync, in seconds.",
+        config::ZONEMD_SECONDS => "Time of each ZONEMD verification that hashed a copy of a zone, in seconds.",
     );
 }
 
@@ -272,9 +279,10 @@ mod tests {
         ));
     }
 
-    /// The exporter of the binary shows both histograms with their bucket edges, and the time of
-    /// the upstreams, which has none, as a summary. Break: drop the edges of the witness, and its
-    /// time comes as a summary.
+    /// The exporter of the binary shows the histograms of the queries, of the witness and of
+    /// ZONEMD with their bucket edges, and the time of the upstreams, which has none, as a
+    /// summary. Break: drop the edges of the witness or of ZONEMD, and its time comes as a
+    /// summary.
     #[test]
     fn the_histograms_carry_their_buckets() {
         let recorder = with_buckets(PrometheusBuilder::new())
@@ -283,6 +291,7 @@ mod tests {
         let handle = recorder.handle();
         with_local_recorder(&recorder, || {
             histogram!("dns_zone_witness_sync_seconds").record(0.002);
+            histogram!("dns_zonemd_verification_seconds").record(0.2);
             histogram!("dns_query_duration_seconds", "transport" => "udp").record(0.002);
             histogram!("dns_upstream_duration_seconds").record(0.002);
         });
@@ -297,6 +306,14 @@ mod tests {
         );
         assert!(
             text.contains("dns_zone_witness_sync_seconds_bucket{le=\"0.001\"} 0\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("dns_zonemd_verification_seconds_bucket{le=\"0.25\"} 1\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("dns_zonemd_verification_seconds_bucket{le=\"0.1\"} 0\n"),
             "{text}"
         );
         assert!(

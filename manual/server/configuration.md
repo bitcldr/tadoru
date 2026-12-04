@@ -3242,8 +3242,16 @@ A secondary that writes no `zonemd` takes the `zonemd` of [`[zones]`](#defaults-
 `verify` where the table writes none either. A value here takes the place of the value of the
 table. Another word is refused, and the refusal names the key: `zones.zonemd` in `server.toml`, and
 `zonemd` in `zone.toml`. A primary, a stub and a catalog zone take no copy, so each of them refuses
-the key in `zone.toml`, with the words of a key of a secondary. This build reads and checks the
-key, and checks no copy yet.
+the key in `zone.toml`, with the words of a key of a secondary. This build checks each copy that a
+transfer brings, and does not check a saved copy at a start yet.
+
+A change of `zonemd` keeps the copy that the zone serves, and the next try asks the primary for the
+whole zone (AXFR), also at the serial of the copy, so the copy meets the new value. The tries go on
+that way until one of them gets a copy that meets it. Where `zonemd` is not `off`, the first try
+after a start, and after the zone is turned on again, does the same, as the server does not know
+yet what its saved copy met. While those tries fail, no check of the serial moves the deadline of
+the copy, so the copy expires at its deadline. That happens, for example, where the primary gives
+this server no AXFR, or where the zone of the primary does not meet the value.
 
 ### A local root
 

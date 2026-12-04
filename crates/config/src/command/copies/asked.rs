@@ -92,13 +92,14 @@ pub struct SecondaryBook {
 }
 
 /// A check of the copy that worked, as the task asks for it: the serial that the primary holds,
-/// the primary, and the moment of the check.
+/// the primary, the moment of the check, and the value of `zonemd` of the try.
 #[derive(Debug)]
 pub struct CheckAsk {
     pub serial: Serial,
     pub from: SocketAddr,
     pub at: SystemTime,
     pub ask: CopyAsk,
+    pub zonemd: crate::zones::ZonemdPolicy,
 }
 
 impl ZonesHandle<'_> {
@@ -157,8 +158,9 @@ impl ZonesHandle<'_> {
     /// # Errors
     ///
     /// As [`ZonesHandle::checked`], and [`CheckRefused::Refused`] with [`LoadRefused::Late`] or
-    /// [`LoadRefused::Left`] where the try no longer holds, or with [`LoadRefused::Off`] where the
-    /// zone is turned off in the revision in force.
+    /// [`LoadRefused::Left`] where the try no longer holds, with [`LoadRefused::Off`] where the
+    /// zone is turned off in the revision in force, or with [`LoadRefused::Changed`] where the
+    /// `zonemd` of the try is not the one in force.
     pub fn checked_asked(
         self,
         id: &ZoneId,
@@ -166,7 +168,8 @@ impl ZonesHandle<'_> {
         now: i64,
     ) -> Result<CheckDone, CheckRefused> {
         let (serial, at, from, expire) = (ask.serial, ask.at, ask.from, ask.ask.expire);
-        self.checked_by(id, serial, from, Some(&ask.ask), now, |held, secondary| {
+        let asked = Some((&ask.ask, ask.zonemd));
+        self.checked_by(id, serial, from, asked, now, |held, secondary| {
             let timers = CopyTimers::of(held.copy.zone().soa(), secondary.bounds());
             let expires = timers.after_check(at, expire, held.deadline.at());
             Checked::new(serial, at, expires, from)

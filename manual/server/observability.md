@@ -598,7 +598,8 @@ These queries answer the usual questions:
 
 The histogram of `dns_query_duration_seconds` has bucket edges from 50 microseconds to 5 seconds,
 so a cached answer and a slow walk fall in different buckets. The histogram of
-`dns_zone_witness_sync_seconds` has edges from 0.5 milliseconds to 5 seconds.
+`dns_zone_witness_sync_seconds` has edges from 0.5 milliseconds to 5 seconds, and the one of
+`dns_zonemd_verification_seconds` from 1 millisecond to 30 seconds.
 
 These alerts catch what goes wrong most often:
 
@@ -633,7 +634,8 @@ These alerts catch what goes wrong most often:
 
 A counter only goes up, and its name ends in `_total`. A gauge says a value now. A histogram counts
 how long something took, in buckets, and Prometheus reads it as `_bucket`, `_sum` and `_count`.
-`dns_query_duration_seconds` and `dns_zone_witness_sync_seconds` are the two histograms. A summary
+`dns_query_duration_seconds`, `dns_zone_witness_sync_seconds` and `dns_zonemd_verification_seconds`
+are the three histograms. A summary
 also measures how long something took, but the server works out its quantiles itself. It comes as
 series with a `quantile` label, from 0 to 1, beside `_sum` and `_count`, and it has no `_bucket`
 series. A summary of one server cannot be added to the summary of another. A time is in seconds, and
@@ -998,6 +1000,26 @@ gives the way out of each reason.
 Alert on it, and on a rise of `dns_zone_witness_failures_total`: a write that fails refuses the
 change of a zone. A sync that takes long makes every change of a zone slow, because each change
 writes the witness first. Look at the disk of the state root then.
+
+### ZONEMD
+
+A secondary zone checks each copy that a transfer brings against the ZONEMD record of its apex,
+where its setting `zonemd` is not `off`. [ZONEMD](https://datatracker.ietf.org/doc/html/rfc8976)
+is a digest of the zone that its publisher adds.
+
+| Metric                            | Type      | Labels    | What it counts                                                    |
+| --------------------------------- | --------- | --------- | ----------------------------------------------------------------- |
+| `dns_zonemd_verifications_total`  | counter   | `outcome` | Each check of a copy: `verified`, `absent` where the apex holds no ZONEMD record, `unsupported` where each of its ZONEMD records uses a pair that this server cannot check, and `refused` |
+| `dns_zonemd_refusals_total`       | counter   | `reason`  | Each copy that its check refused: `digest`, `serial`, `length`, `twice`, `malformed`, `soa`, and `absent` or `unsupported` where `zonemd` is `require` |
+| `dns_zonemd_verification_seconds` | histogram |           | How long each check took that computed the digest of a copy       |
+
+Each check counts, also one that ends after the time of its try. A refused copy does not load, and
+the zone serves the copy that it had. The check logs `the ZONEMD
+verification of a copy failed` at the level `warn`, with the zone, the serial, the primary, the
+reason and the transfer. It logs that once in a row for each reason. A copy whose ZONEMD records use
+only pairs that this server cannot check loads, and logs `a copy holds only ZONEMD records that this
+server cannot verify` once for each serial. `loaded a copy of a zone` holds `zonemd`: `verified
+sha384`, `verified sha512`, `absent`, `unsupported` or `off`.
 
 ### The query log and the configuration
 
