@@ -699,7 +699,7 @@ jobs:
       # The corpora of the last turn of this night and part.
       - name: Restore the corpora
         if: steps.plan.outputs.targets != ''
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/tadoru-fuzz-corpus
           key: fuzz-corpus-${{ steps.plan.outputs.slot }}-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -903,7 +903,7 @@ jobs:
       # a cancel cut is put back at the start of the next turn.
       - name: Save the corpora
         if: always() && steps.plan.outputs.targets != ''
-        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/tadoru-fuzz-corpus
           key: fuzz-corpus-${{ steps.plan.outputs.slot }}-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
