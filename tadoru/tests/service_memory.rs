@@ -413,12 +413,23 @@ fn stores_in_memory() -> Result<Vec<PathBuf>, String> {
 }
 
 /// The directory of the store that `telemetry.place` names, with its root.
-fn recorded_store() -> Result<(Root, PathBuf), String> {
+///
+/// `old` is the root where the record may keep the cleanup of an old place. The server never
+/// deletes the store that it leaves, so a change from the disk to memory keeps the store of the
+/// state root as a cleanup. Any other cleanup fails.
+fn recorded_store(old: Option<Root>) -> Result<(Root, PathBuf), String> {
     match place_file::read(Path::new(STATE_ROOT)) {
         PlaceFile::Missing => Ok((Root::State, PathBuf::from(STATE_ROOT))),
-        PlaceFile::Read(recorded) if recorded.cleanup.is_some() => Err(format!(
-            "telemetry.place holds the cleanup of an old place: {recorded:?}"
-        )),
+        PlaceFile::Read(recorded)
+            if recorded
+                .cleanup
+                .as_ref()
+                .is_some_and(|cleanup| Some(cleanup.place.root()) != old) =>
+        {
+            Err(format!(
+                "telemetry.place holds the cleanup of an old place: {recorded:?}"
+            ))
+        }
         PlaceFile::Read(recorded) => Ok((
             recorded.place.root(),
             recorded
@@ -625,7 +636,7 @@ fn refuse_a_host_that_is_not_for_tests() -> serde_json::Value {
         stores.is_empty(),
         "this test needs no store in memory in {RUNTIME_ROOT}: {stores:?}"
     );
-    let (root, _) = recorded_store().unwrap_or_else(|problem| panic!("{problem}"));
+    let (root, _) = recorded_store(None).unwrap_or_else(|problem| panic!("{problem}"));
     assert_eq!(root, Root::State, "telemetry.place names the state root");
     telemetry["requested"]["storage"].clone()
 }
@@ -723,7 +734,8 @@ fn the_service_keeps_the_query_log_in_memory_across_a_restart_and_a_stop() {
     systemctl("start").unwrap_or_else(|problem| panic!("{problem}"));
     let telemetry = wait_ready_in_memory();
     assert_eq!(telemetry["requested"]["storage"], "memory", "{telemetry}");
-    let (root, store) = recorded_store().unwrap_or_else(|problem| panic!("{problem}"));
+    let (root, store) =
+        recorded_store(Some(Root::State)).unwrap_or_else(|problem| panic!("{problem}"));
     assert_eq!(
         root,
         Root::Runtime,

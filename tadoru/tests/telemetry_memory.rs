@@ -572,7 +572,7 @@ fn a_tmpfs_with_too_little_room_turns_telemetry_off_and_dns_answers() {
 }
 
 /// A store in memory at `ready` on a small tmpfs of its own, which a file of the test then fills:
-/// the store is `full` with the reason `mount`, and DNS answers. Once the file goes, the store
+/// the store is `full` with a reason of a full mount, and DNS answers. Once the file goes, the store
 /// writes again.
 #[test]
 #[ignore = "needs TADORU_TEST_SMALL_TMPFS, a writable directory on a tmpfs of 64 to 128 MiB"]
@@ -602,7 +602,12 @@ fn dns_answers_while_the_store_in_memory_is_full() {
         full = roots.telemetry()["full"].clone();
         !full.is_null()
     });
-    assert_eq!(full["reason"], "mount", "{full}");
+    // The writer finds the mount without room first. Its checkpoint then fails on the same full
+    // mount, and that reason replaces the first one. SQLite can also find the mount full first.
+    assert!(
+        ["mount", "checkpoint", "sqlite"].contains(&full["reason"].as_str().unwrap_or_default()),
+        "{full}"
+    );
     assert_eq!(ask(&listen), 3, "DNS answers while the store is full");
 
     std::fs::remove_file(&filler).expect("the filler goes");
