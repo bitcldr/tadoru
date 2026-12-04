@@ -51,6 +51,7 @@ pub mod tcp;
 pub mod telemetry;
 pub mod telemetry_health;
 pub mod tls;
+pub mod tsig_keys;
 mod unsigned;
 pub mod zone_catalog;
 pub mod zone_changes;
@@ -210,6 +211,10 @@ pub struct ApiState {
     /// secret task, the one writer of `secrets/node/`.
     /// `None` where nothing answers it, and the three routes of the secrets then answer 503.
     pub node_secrets: Option<node_secrets::SecretControl>,
+    /// The channel to the task of the binary that hands the changes of the TSIG keys to the secret
+    /// task, the one writer of `secrets/tsig/`. `None` where nothing answers it, and the three
+    /// routes of the keys then answer 503.
+    pub tsig_control: Option<tsig_keys::TsigControl>,
     /// The stub routes that the query path has in force, which it publishes with each policy that
     /// it puts in force, for `GET /api/zones/{id}`. So
     /// the route shows the servers that the walk starts at, of the revision it names. Empty where
@@ -1213,6 +1218,7 @@ pub(crate) mod testing {
             tsig_keys: None,
             listener_devices: None,
             node_secrets: None,
+            tsig_control: None,
             stubs_in_force: Published::default(),
             stub_refresh: None,
             anames: Published::default(),
@@ -1510,6 +1516,7 @@ pub(crate) mod testing {
             tsig_keys: None,
             listener_devices: None,
             node_secrets: None,
+            tsig_control: None,
             stubs_in_force: Published::default(),
             stub_refresh: None,
             anames: Published::default(),

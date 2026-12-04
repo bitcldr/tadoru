@@ -149,8 +149,12 @@ pub enum ChangeFailed {
     Refused(Refusal),
     /// A step before the commit failed, and the value of before stands.
     Unwritten,
-    /// Whether the change took is not known.
+    /// Whether the change took is not known, and the name reads as unsettled until the next
+    /// change reads the disk again.
     Unknown,
+    /// The writer took the change and ended before it answered, so whether the change took is
+    /// not known.
+    Lost,
     /// The server is stopping, and this change did not start.
     Stopping,
 }
@@ -559,6 +563,11 @@ fn answer_of(answered: ChangeAnswer) -> axum::response::Response {
         Err(ChangeFailed::Unknown) => uncertain(
             "the server does not know whether the change took. The list shows the secret as not \
              readable, with the reason unsettled, until the next change reads the disk",
+        )
+        .into_response(),
+        Err(ChangeFailed::Lost) => uncertain(
+            "the writer of the secrets took the change and ended before it answered, so whether \
+             the change took is not known. The list shows what is in place",
         )
         .into_response(),
     }

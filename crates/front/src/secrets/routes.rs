@@ -183,6 +183,7 @@ fn answer_of(answered: Answer) -> ChangeAnswer {
         Err(Failure::Refused(refusal)) => Err(ChangeFailed::Refused(refusal)),
         Err(Failure::Unwritten(_)) => Err(ChangeFailed::Unwritten),
         Err(Failure::Unknown(_)) => Err(ChangeFailed::Unknown),
+        Err(Failure::Lost) => Err(ChangeFailed::Lost),
         Err(Failure::Stopping) => Err(ChangeFailed::Stopping),
     }
 }
@@ -207,8 +208,9 @@ fn logged(secret: NodeSecret, actor: &str, kind: Kind, answer: &ChangeAnswer) {
             %secret, caller = %actor, change, reload = reload.word(), result = "uncertain",
             "a change of a secret of the node is in place, and a crash can still lose it"
         ),
-        // Unknown: the change may be in place. Every other failure left the value of before.
-        Err(failed @ ChangeFailed::Unknown) => tracing::warn!(
+        // Unknown and lost: the change may be in place. Every other failure left the value of
+        // before.
+        Err(failed @ (ChangeFailed::Unknown | ChangeFailed::Lost)) => tracing::warn!(
             target: TARGET,
             %secret, caller = %actor, change, result = failed_word(*failed),
             "a change of a secret of the node is not certain"
@@ -227,6 +229,7 @@ fn failed_word(failed: ChangeFailed) -> &'static str {
         ChangeFailed::Refused(_) => "refused",
         ChangeFailed::Unwritten => "unwritten",
         ChangeFailed::Unknown => "unknown",
+        ChangeFailed::Lost => "lost",
         ChangeFailed::Stopping => "stopping",
     }
 }

@@ -1749,6 +1749,121 @@ curl -s -X POST --unix-socket $S -H "$A" \
 }
 ```
 
+### GET /api/tsig-keys
+
+The TSIG keys of the server, with no secret.
+
+This takes no parameters and no body.
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`TsigKeyList`](#schema-tsigkeylist) as `application/json` | Every key, with no secret |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an operator or an admin. A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `unavailable`: nothing answers the routes of the keys, the server is stopping, or the list did not come within its wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/tsig-keys
+```
+
+```json
+{
+  "fault": null,
+  "keys": [
+    {
+      "algorithm": "hmac-sha256",
+      "created_at": 1796032800,
+      "made": true,
+      "name": "xfr.example.com",
+      "secret_octets": 32,
+      "used_by": []
+    }
+  ]
+}
+```
+
+### POST /api/tsig-keys
+
+Add a TSIG key. With no secret in the body, the server makes one, and this answer alone holds
+it. The route reads no `Idempotency-Key`: a retry of a key that is in place gets `409
+tsig-key-exists`, with no secret.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| body | `algorithm` | [`TsigAlgorithmName`](#schema-tsigalgorithmname) | no | `hmac-sha256` where it is absent. |
+| body | `name` | string | yes | A domain name of at most 128 octets in wire format, not the root, with or without its last dot. Kept and compared in lower case. |
+| body | `secret_base64` | string | no | The secret as the base64 of RFC 4648 section 4, with its padding: 16 to 512 octets. |
+| body | `secret_text` | string | no | The secret as text, whose octets are its UTF-8: 16 to 512 octets, with no NUL and no line break. At most one of the two forms. With neither, the server makes the secret. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 201 | [`TsigKeyAdded`](#schema-tsigkeyadded) as `application/json` | The key is in place. `secret_base64` is there only where the server made the secret, and no later answer holds it |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | `unreadable-body`: the body is not one JSON object of the four string members alone, each at most once, with `name`. The problem holds nothing of the body. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | `forbidden`: a caller who is not an admin. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | `tsig-key-exists`: a key of this name is in place, in any case |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 4 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | `tsig-key-name`, `tsig-algorithm`, `tsig-secret` or `tsig-keys-full`, with `setting` where a member caused it. A problem names the rule, never the value |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another change of a TSIG key is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: whether the key is in place is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"algorithm":"hmac-sha256","name":"xfr.example.com"}' \
+  http://localhost/api/tsig-keys
+```
+
+```json
+{
+  "algorithm": "hmac-sha256",
+  "created_at": 1796032800,
+  "durable": true,
+  "made": true,
+  "name": "xfr.example.com",
+  "secret_base64": "<the secret, this answer alone>",
+  "secret_octets": 32
+}
+```
+
+### DELETE /api/tsig-keys/{name}
+
+Remove a TSIG key, by its name in any case. A key that the revision in force names is refused.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `name` | string | yes | The name of the key, percent-encoded where it needs it, with or without its last dot, in any case |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`TsigKeyRemoved`](#schema-tsigkeyremoved) as `application/json` | The key is gone, and durable |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | `forbidden`: a caller who is not an admin. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | `tsig-key-unknown`: no key has this name, or the path cannot be the name of a key |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`TsigKeyInUse`](#schema-tsigkeyinuse) as `application/problem+json` | `tsig-key-in-use`: the revision in force names the key, at each setting of `used_by` |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another change of a TSIG key is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: the key is gone and a crash can still bring it back, or whether it is gone is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X DELETE --unix-socket $S -H "$A" \
+  http://localhost/api/tsig-keys/{name}
+```
+
+```json
+{
+  "name": "xfr.example.com",
+  "removed": true
+}
+```
+
 ## Clients
 
 ### GET /api/clients
@@ -6467,6 +6582,20 @@ What a new token is asked for.
 | `label` | string | no | What it is for, in your words, at most 200 characters. Shown in the list, so that revoking the right one does not need a guess. |
 | `password` | string | yes | The current password of your account. Required: a session or a token alone cannot make a token, so a stolen cookie does not become a token of its own account that outlives the session. A wrong one counts as a failed login. |
 
+<a id="schema-newtsigkey"></a>
+
+### NewTsigKey
+
+The body of `POST /api/tsig-keys`. The route reads it with a fixed reader of its own, which
+decodes each member into a buffer that is wiped, so this type is for the document alone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `algorithm` | [`TsigAlgorithmName`](#schema-tsigalgorithmname) | no | `hmac-sha256` where it is absent. |
+| `name` | string | yes | A domain name of at most 128 octets in wire format, not the root, with or without its last dot. Kept and compared in lower case. |
+| `secret_base64` | string | no | The secret as the base64 of RFC 4648 section 4, with its padding: 16 to 512 octets. |
+| `secret_text` | string | no | The secret as text, whose octets are its UTF-8: 16 to 512 octets, with no NUL and no line break. At most one of the two forms. With neither, the server makes the secret. |
+
 <a id="schema-newzone"></a>
 
 ### NewZone
@@ -8043,6 +8172,94 @@ transfer the zone.
 How a try of a learned stub ended.
 
 One of `succeeded`, `failed`.
+
+<a id="schema-tsigalgorithmname"></a>
+
+### TsigAlgorithmName
+
+The name of an algorithm, as RFC 8945 table 3 spells it. `hmac-sha1-96` is a name of this build
+alone, for the truncation that section 6 asks for.
+
+One of `hmac-sha1`, `hmac-sha1-96`, `hmac-sha224`, `hmac-sha256`, `hmac-sha256-128`, `hmac-sha384`, `hmac-sha384-192`, `hmac-sha512`, `hmac-sha512-256`.
+
+<a id="schema-tsigkeyadded"></a>
+
+### TsigKeyAdded
+
+What `POST /api/tsig-keys` answers.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `algorithm` | [`TsigAlgorithmName`](#schema-tsigalgorithmname) | yes | The algorithm of the key. |
+| `created_at` | integer | yes | When the key was added, in Unix seconds. |
+| `durable` | boolean | yes | False where the key is in place and serves, and the sync after it failed, so a crash can still lose it. Read the list after a crash, and make the key again where it is gone. |
+| `made` | boolean | yes | Whether the server made the secret. |
+| `name` | string | yes | The name in lower case, in presentation form with its escapes and without its last dot. |
+| `secret_base64` | string | no | The secret that the server made, as base64. Present only where the server made it, in this answer alone: no later answer holds it. |
+| `secret_octets` | integer | yes | The length of the secret, in octets. |
+
+<a id="schema-tsigkeyentry"></a>
+
+### TsigKeyEntry
+
+One key. No member holds its secret, and no route but the `POST` that made it returns one.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `algorithm` | [`TsigAlgorithmName`](#schema-tsigalgorithmname) | yes | The algorithm of the key. |
+| `created_at` | integer | yes | When the key was added, in Unix seconds. |
+| `made` | boolean | yes | Whether the server made the secret. |
+| `name` | string | yes | The name in lower case, in presentation form with its escapes and without its last dot. |
+| `secret_octets` | integer | yes | The length of the secret, in octets. |
+| `used_by` | array of [`TsigKeyUse`](#schema-tsigkeyuse) | yes | Each setting of the revision in force that names the key. Empty while no rule can name a key. |
+
+<a id="schema-tsigkeyinuse"></a>
+
+### TsigKeyInUse
+
+The answer of `409 tsig-key-in-use`: the members of a problem, and each setting that names the
+key. Its own type, so the type of every other problem does not grow.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `detail` | string | yes | What to do, in words. |
+| `status` | integer | yes | 409. |
+| `title` | string | yes | The refusal, in a few words. |
+| `type` | string | yes | `/problems/tsig-key-in-use`. |
+| `used_by` | array of [`TsigKeyUse`](#schema-tsigkeyuse) | yes | Each setting of the revision in force that names the key. |
+
+<a id="schema-tsigkeylist"></a>
+
+### TsigKeyList
+
+What `GET /api/tsig-keys` answers.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `fault` | [`TsigKeysReason`](#schema-tsigkeysreason) or `null` | yes | Why the key file does not read, the word of `tsig_keys` in the health. `null` where it reads or where there is no file. Always there. |
+| `keys` | array of [`TsigKeyEntry`](#schema-tsigkeyentry) | yes | The keys, in the order of their names. Empty where the file does not read. |
+
+<a id="schema-tsigkeyremoved"></a>
+
+### TsigKeyRemoved
+
+What `DELETE /api/tsig-keys/{name}` answers.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | yes | The name in lower case, in presentation form with its escapes and without its last dot. |
+| `removed` | boolean | yes | Always true: a key that is not gone answers a problem. |
+
+<a id="schema-tsigkeyuse"></a>
+
+### TsigKeyUse
+
+One setting that names a key.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `setting` | string | yes | The setting, as it is spelled in its file, such as `transfer.allow[0].key`. |
+| `zone` | string | no | The id of the zone whose `zone.toml` names the key. Absent for `server.toml`. |
 
 <a id="schema-tsigkeyshealth"></a>
 

@@ -76,6 +76,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "utoipa",
+ "zeroize",
  "zone",
  "zone-store",
 ]

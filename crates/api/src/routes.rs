@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use config::{Command, CommandError, Payload};
 use serde::Serialize;
@@ -88,8 +88,8 @@ pub use health::{
     AnchorsHealth, BlockingHealth, CertificateFingerprints, CertificateHealth, ClockHealth,
     DiscoveryAnswered, DiscoveryCertificate, DiscoveryHealth, DiscoveryUpgrade, DnssecHealth,
     EmptySource, Failure, Health, Liveness, NegativeTrustAnchorHealth, PendingKeyHealth,
-    QueryLogHealth, SecretHealth, SecretHealthReason, SecretName, ZoneHealth, ZoneHealthState,
-    ZoneState,
+    QueryLogHealth, SecretHealth, SecretHealthReason, SecretName, TsigKeysReason, ZoneHealth,
+    ZoneHealthState, ZoneState,
 };
 pub use queries::{Queries, Query, QueryTransport, Range, Redact, Redacted};
 pub use query_cursor::{QueryOrder, QuerySort};
@@ -141,6 +141,14 @@ pub fn router() -> Router<ApiState> {
             "/node/secrets/{name}",
             put(crate::node_secrets::write_node_secret)
                 .delete(crate::node_secrets::clear_node_secret),
+        )
+        .route(
+            "/tsig-keys",
+            get(crate::tsig_keys::read_tsig_keys).post(crate::tsig_keys::add_tsig_key),
+        )
+        .route(
+            "/tsig-keys/{name}",
+            delete(crate::tsig_keys::remove_tsig_key),
         )
         .route("/blocking/check", post(crate::dry_run::check_blocking))
         .route("/clients/check", post(crate::dry_run::check_clients))
@@ -255,6 +263,8 @@ const OTHER_PATHS: &[&str] = &[
     "/api/node/check",
     "/api/node/secrets",
     "/api/node/secrets/{name}",
+    "/api/tsig-keys",
+    "/api/tsig-keys/{name}",
     "/api/blocking",
     "/api/blocking/check",
     "/api/accounts",
@@ -1154,6 +1164,9 @@ pub(crate) fn now_seconds() -> i64 {
         crate::node_secrets::read_node_secrets,
         crate::node_secrets::write_node_secret,
         crate::node_secrets::clear_node_secret,
+        crate::tsig_keys::read_tsig_keys,
+        crate::tsig_keys::add_tsig_key,
+        crate::tsig_keys::remove_tsig_key,
     ),
     components(schemas(
         crate::node_secrets::NodeSecrets,
@@ -1162,6 +1175,14 @@ pub(crate) fn now_seconds() -> i64 {
         crate::node_secrets::SecretChanged,
         crate::node_secrets::SecretReload,
         crate::node_secrets::SecretReloadReason,
+        crate::tsig_keys::TsigKeyList,
+        crate::tsig_keys::TsigKeyEntry,
+        crate::tsig_keys::TsigKeyUse,
+        crate::tsig_keys::TsigAlgorithmName,
+        crate::tsig_keys::NewTsigKey,
+        crate::tsig_keys::TsigKeyAdded,
+        crate::tsig_keys::TsigKeyRemoved,
+        crate::tsig_keys::TsigKeyInUse,
         config::raw::Server,
         ServerPatch,
         config::raw::ZoneDefaults,

@@ -78,6 +78,8 @@ metrics.workspace = true
 toml_edit.workspace = true
 # `clients.toml` of the running revision read back as its raw type, for `GET /api/clients`.
 toml.workspace = true
+# The buffers of a TSIG secret, from the body of a creation to its answer, wiped at their drop.
+zeroize.workspace = true
 
 [dev-dependencies]
 # The table of console files without `embed`, so the tests of `console` build a table by hand.

@@ -897,12 +897,18 @@ fn answers() -> Vec<(ChangeAnswer, StatusCode, &'static str)> {
             StatusCode::SERVICE_UNAVAILABLE,
             "/problems/secret-uncertain",
         ),
+        (
+            Err(ChangeFailed::Lost),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "/problems/secret-uncertain",
+        ),
     ]
 }
 
 /// Each answer of the task, for a write and for a clear: its status, and its body or its type.
-/// A reply that the task drops is 503 `secret-uncertain`. Break: map `Unknown` to
-/// `secret-unwritten`, or drop `reason`.
+/// A reply that the task drops is 503 `secret-uncertain`, and so is `Lost`, whose detail claims
+/// neither that the value of before stands nor that the name reads as unsettled. Break: map
+/// `Unknown` or `Lost` to `secret-unwritten`, or drop `reason`.
 #[tokio::test]
 async fn each_answer_of_the_task_has_its_status() {
     let (_dir, state, token, script) = served(Role::Admin);
@@ -921,6 +927,11 @@ async fn each_answer_of_the_task_has_its_status() {
             match status {
                 StatusCode::OK => assert_eq!(body, said),
                 _ => assert_eq!(kind(&body), said, "{body}"),
+            }
+            if answer == Err(ChangeFailed::Lost) {
+                assert!(body.contains("ended before it answered"), "{body}");
+                assert!(!body.contains("stand"), "{body}");
+                assert!(!body.contains("unsettled"), "{body}");
             }
         }
     }

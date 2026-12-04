@@ -163,6 +163,9 @@ pub(crate) enum Failure {
     /// A step failed where a look could not tell whether the change took. The name reads as
     /// unreadable until the next change reads the disk again.
     Unknown(Failed),
+    /// The task took the change and ended before it answered, as in a panic or a cancel of its
+    /// own, so whether the change took is not known.
+    Lost,
     /// The task stopped before it took the change.
     Stopping,
 }
@@ -537,14 +540,14 @@ impl Secrets {
             answer,
         )
         .await
-        .unwrap_or(Err(Failure::Stopping))
+        .unwrap_or_else(|unanswered| Err(unanswered.of(Failure::Stopping, Failure::Lost)))
     }
 
     pub(crate) async fn clear(&self, secret: NodeSecret) -> Answer {
         let (reply, answer) = oneshot::channel();
         self.ask(Ask::Node(NodeAsk::Clear { secret, reply }), answer)
             .await
-            .unwrap_or(Err(Failure::Stopping))
+            .unwrap_or_else(|unanswered| Err(unanswered.of(Failure::Stopping, Failure::Lost)))
     }
 
     /// Add a key of TSIG: the whole key file written, then the new set in place, before the
@@ -553,7 +556,9 @@ impl Secrets {
         let (reply, answer) = oneshot::channel();
         self.ask(Ask::AddKey { key, reply }, answer)
             .await
-            .unwrap_or(Err(tsig::KeyFailure::Stopping))
+            .unwrap_or_else(|unanswered| {
+                Err(unanswered.of(tsig::KeyFailure::Stopping, tsig::KeyFailure::Lost))
+            })
     }
 
     /// Remove the key of TSIG of `name`, in any case, and its entries of the replay book.
@@ -564,18 +569,44 @@ impl Secrets {
         let (reply, answer) = oneshot::channel();
         self.ask(Ask::RemoveKey { name, reply }, answer)
             .await
-            .unwrap_or(Err(tsig::KeyFailure::Stopping))
+            .unwrap_or_else(|unanswered| {
+                Err(unanswered.of(tsig::KeyFailure::Stopping, tsig::KeyFailure::Lost))
+            })
     }
 
-    /// The answer of the task, or `None` where it stopped before it answered.
-    async fn ask<T>(&self, ask: Ask, answer: oneshot::Receiver<T>) -> Option<T> {
-        self.asks.send(ask).await.ok()?;
-        answer.await.ok()
+    /// The answer of the task, or why none came: the task refused the ask before it took it, or
+    /// it took the ask and its reply went with no answer.
+    async fn ask<T>(&self, ask: Ask, answer: oneshot::Receiver<T>) -> Result<T, Unanswered> {
+        self.asks
+            .send(ask)
+            .await
+            .map_err(|_| Unanswered::NotTaken)?;
+        answer.await.map_err(|_| Unanswered::Lost)
     }
 
     /// The book of now, for a list and for a reader of a secret.
     pub(crate) fn book(&self) -> &Arc<SecretBook> {
         &self.book
+    }
+}
+
+/// Why an ask got no answer of the task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unanswered {
+    /// The task no longer takes asks, so this one never reached it, and nothing changed.
+    NotTaken,
+    /// The channel took the ask, and its reply went with no answer: the task may have done the
+    /// change, or may still do it.
+    Lost,
+}
+
+impl Unanswered {
+    /// `not_taken` or `lost`, by what became of the ask.
+    fn of<F>(self, not_taken: F, lost: F) -> F {
+        match self {
+            Self::NotTaken => not_taken,
+            Self::Lost => lost,
+        }
     }
 }
 

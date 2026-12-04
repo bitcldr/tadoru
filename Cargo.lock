@@ -181,6 +181,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "utoipa",
+ "zeroize",
  "zone",
  "zone-store",
 ]

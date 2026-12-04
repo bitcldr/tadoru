@@ -53,6 +53,7 @@ lists the common cases first.
 - [A rollback that is refused](#a-rollback-that-is-refused)
 - [A file that is too large](#a-file-that-is-too-large)
 - [A file name the configuration skips](#a-file-name-the-configuration-skips)
+- [A TSIG key the server will not add or remove](#a-tsig-key-the-server-will-not-add-or-remove)
 
 **A start stops**
 
@@ -2705,6 +2706,9 @@ WARN tadoru::secrets::routes: a change of a secret of the node is not certain se
 WARN tadoru::secrets::routes: a change of a secret of the node is in place, and a crash can still lose it secret=tls_pkcs12_password caller=7f3a9c01 change="write" reload="none" result="uncertain"
 ```
 
+A line with `result="lost"` means that the writer of the secrets took the change and ended before
+it answered, so it is not known whether the change took.
+
 The refusals of the route, which write no line:
 
 | Answer                | Means                                                    | What to do                                                                                       |
@@ -2722,7 +2726,7 @@ The answers of the writer of the secrets:
 | 422 `secret-refused`   | The running certificate source cannot serve with the value: the file does not read, or it holds a key that is not the key of its leaf | Fix the file first. [A PKCS #12 file the server will not take](#a-pkcs-12-file-the-server-will-not-take) gives each cause. The value of before stays |
 | 503 `secret-unwritten` | A step before the change took failed                                  | The value of before stands. A `warn` line of `tadoru::secrets` names the step and the code of the system      |
 | 503 `secret-unwritten` | The change did not reach the writer: the server is stopping, or the writer was busy for 20 seconds | The value of before stands, and no line is written. The detail says which. Send it again, after the start where the server stopped |
-| 503 `secret-uncertain` | It is not known whether the change took, or whether it lasts a crash  | Read `GET /api/node/secrets`, and send the change again                                                       |
+| 503 `secret-uncertain` | It is not known whether the change took, also where the writer took it and ended before it answered, or whether it lasts a crash | Read `GET /api/node/secrets`, and send the change again                                                       |
 | 503 `secret-uncertain` | The writer took the change, and its result did not come: 20 seconds passed, or the task that hands it on ended | Read `GET /api/node/secrets`. The change may still finish, with its line, or it may not |
 
 A change that is in place answers 200 with `reload`. For `tls_pkcs12_password` while
@@ -2790,6 +2794,81 @@ of that account, it refuses, because a file of root stops the next start again.
 | `Nothing here changes the owner or the mode of a directory`                                                                     | Fix `secrets/` or `secrets/node/` as "A secret of the node that is unreadable" says        |
 | `a crash can still lose it`, `a crash can still bring it back`, `it is not known whether`                                       | Run the same command again. It ends in the same state                                      |
 | `the terminal did not turn its echo off`, `the question could not be shown`, `the signals of the terminal could not be handled` | Pipe the value in from a file                                                              |
+
+## A TSIG key the server will not add or remove
+
+A TSIG key (a shared secret that signs a DNS message) has a name, an algorithm and a secret. The
+server keeps its keys in `secrets/tsig/keys.toml` under the state root, which only the server
+writes. Three routes manage the keys:
+
+| Route                          | Who can call it                                                   |
+| ------------------------------ | ----------------------------------------------------------------- |
+| `GET /api/tsig-keys`           | An operator or an admin, or a caller on the management socket that is root or the user of the server |
+| `POST /api/tsig-keys`          | An admin, or that caller on the socket                            |
+| `DELETE /api/tsig-keys/{name}` | An admin, or that caller on the socket                            |
+
+On the socket, a caller with a token or a session is checked by it instead. A session that changes
+a key sends its forgery token, or the answer is 403 `forgery-token`.
+
+In this build, nothing answers the routes yet, so each of the three answers 503 `unavailable`.
+
+A `POST` with no secret makes one, and its 201 answer alone holds it, in `secret_base64`. No later
+answer, no log line and no other route gives it again. If the answer is lost, the secret is lost
+too: remove the key, and make it again. A `POST` sent again gets 409 `tsig-key-exists`, with no
+secret. The route reads no `Idempotency-Key`. No answer, problem or log line holds a secret that
+the request gave.
+
+The route checks a change before it hands it on: the role, the body, the name, the algorithm and
+the secret, and whether another change runs. A change that one of these checks refuses writes no
+line. A change that passes them goes to the writer of the secrets. It writes one line, with the
+name of the key, the algorithm, whether the server made the secret, the account that asked, or
+`uid:N` for a caller on the socket, and the result:
+
+```
+INFO tadoru::secrets::tsig::routes: added a TSIG key key=xfr.example.com algorithm="hmac-sha256" made=true caller=7f3a9c01
+INFO tadoru::secrets::tsig::routes: removed a TSIG key key=xfr.example.com caller=7f3a9c01
+WARN tadoru::secrets::tsig::routes: a change of a TSIG key was not made key=xfr.example.com caller=7f3a9c01 change="add" result="exists"
+WARN tadoru::secrets::tsig::routes: a change of a TSIG key is not certain key=xfr.example.com caller=7f3a9c01 change="add" result="unknown"
+WARN tadoru::secrets::tsig::routes: a change of a TSIG key is in place, and a crash can still undo it key=xfr.example.com caller=7f3a9c01 change="add"
+```
+
+A line with `result="lost"` means that the writer of the secrets took the change and ended before
+it answered, so it is not known whether the change took.
+
+The refusals of the route, which write no line:
+
+| Answer                   | Means                                                                    | What to do                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| 400 `unreadable-body`    | The body is not one JSON object of the string members `name`, `algorithm`, `secret_base64` and `secret_text`, each at most once, with `name` | Send that body. The problem holds nothing of the body |
+| 404 `tsig-key-unknown`   | A `DELETE` path that cannot be the name of a key: not UTF-8 once its percent escapes are read, not a domain name, the root, or longer than 128 octets | Send the name as the list shows it, percent-encoded where it needs it |
+| 413 `body-too-large`     | The body is longer than 4 KiB                                            | Send a shorter body                                                                        |
+| 415 `wrong-content-type` | The body is not `application/json`                                       | Send `content-type: application/json`                                                     |
+| 422 `tsig-key-name`      | The name is not a domain name, is the root, or is longer than 128 octets in wire format | Use another name                                                                 |
+| 422 `tsig-algorithm`     | This build carries no such algorithm, or `hmac-sha1` or `hmac-sha1-96` came with no secret | Use a name of the list in the detail. For `hmac-sha1`, give the secret of the old peer |
+| 422 `tsig-secret`        | Both forms of the secret, base64 that does not read, text with a NUL or a line break, or a secret shorter than 16 or longer than 512 octets | Give one form. Base64 needs its padding. A value copied from a file often ends with a line break |
+| 429 `busy`               | Another change of a TSIG key is running                                  | Send it again after a second                                                               |
+| 503 `busy`               | The bodies in flight filled their budget for 5 seconds                   | Send it again in a moment                                                                  |
+
+The answers of the writer of the secrets:
+
+| Answer                     | Means                                                                 | What to do                                                                                     |
+| -------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| 404 `tsig-key-unknown`     | No key has this name, in any case                                     | Read `GET /api/tsig-keys`                                                                      |
+| 409 `tsig-key-exists`      | A key of this name is in place, in any case                           | Remove it first to replace it                                                                  |
+| 409 `tsig-key-in-use`      | The revision in force names the key, at each setting of `used_by`     | Take the key out of each setting first                                                         |
+| 422 `tsig-keys-full`       | The server holds 256 keys, the most it takes                          | Remove a key first                                                                             |
+| 503 `tsig-keys-unreadable` | The key file does not read, so a change would replace keys that the server cannot see | Fix the file. The detail and `tsig_keys` in the health report name the cause. The next change reads it again |
+| 503 `tsig-keys-unwritten`  | A step before the change took failed, or the change did not reach the writer: the server is stopping, or the writer was busy for the whole wait | The keys of before stand. A `warn` line of `tadoru::secrets` names a failed step. Send it again |
+| 503 `tsig-keys-uncertain`  | It is not known whether the change took: the writer took it and ended before it answered, or its result did not come, or a step failed where a look could not tell | Read `GET /api/tsig-keys`. A secret that the server made for this change is lost: remove the key, and make it again |
+| 503 `tsig-keys-uncertain`  | A `DELETE` took, and the sync after it failed, so a crash can still bring the key back | Read the list after a crash, and remove the key again where it came back |
+| 503 `unavailable`          | Nothing answers the routes of the keys                                | Restart the server                                                                             |
+
+A 201 with `durable: false` means that the key is in place and serves, and the sync after it
+failed. A crash can still lose the key. The answer still holds a made secret, because no later
+answer can give it. After a crash, read the list, and add the key again where it is gone.
+
+A list whose `fault` is not `null` holds no key, because the key file does not read. The word is
+the word of `tsig_keys` in the health report.
 
 ## An ACME setting the server will not take
 

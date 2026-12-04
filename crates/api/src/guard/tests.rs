@@ -142,6 +142,8 @@ fn guarded(state: crate::ApiState, door: Door) -> axum::Router {
             "/api/node/secrets/{name}",
             axum::routing::put(ran).delete(ran),
         )
+        .route("/api/tsig-keys", axum::routing::get(ran).post(ran))
+        .route("/api/tsig-keys/{name}", axum::routing::delete(ran))
         .route_layer(axum::middleware::from_fn_with_state(state, role))
         .layer(axum::Extension(door))
 }
@@ -357,14 +359,19 @@ async fn the_socket_counts_for_a_row_that_takes_it() {
 /// match of `admit`, its check of the door, or its check of `presented`, one at a time.
 #[tokio::test]
 async fn the_guard_admits_the_socket_for_the_secrets_alone() {
-    let (_dir, state, _manager, _) = crate::testing::served();
-    let socket = guarded(state.clone(), Door::Socket);
     let routes = [
         ("GET", "/api/node/secrets"),
         ("PUT", "/api/node/secrets/tls_pkcs12_password"),
         ("DELETE", "/api/node/secrets/tls_pkcs12_password"),
+        ("GET", "/api/tsig-keys"),
+        ("POST", "/api/tsig-keys"),
+        ("DELETE", "/api/tsig-keys/xfr.example.com"),
     ];
     for (method, path) in routes {
+        // A server of its own for each route, so the bad tokens of one never reach the limit of
+        // bad tokens of a client.
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let socket = guarded(state.clone(), Door::Socket);
         assert_eq!(
             ask(&socket, method, path, None, true).await,
             (StatusCode::OK, true),
@@ -399,6 +406,8 @@ async fn the_guard_admits_the_socket_for_the_secrets_alone() {
         }
     }
     // An admin row with no socket keeps refusing the word.
+    let (_dir, state, _manager, _) = crate::testing::served();
+    let socket = guarded(state, Door::Socket);
     assert_eq!(
         ask(&socket, "POST", "/api/accounts", None, true).await,
         (StatusCode::UNAUTHORIZED, false)
@@ -1145,9 +1154,10 @@ fn a_read_takes_no_body_and_a_change_has_a_limit() {
     }
 }
 
-/// The socket's word counts for a route that needs a viewer or an operator, and for the two
-/// rows of an admin that change a secret of the node, never for an open route or for one of an
-/// account's own credentials. Break: give `POST /api/accounts` the socket.
+/// The socket's word counts for a route that needs a viewer or an operator, and for the four
+/// rows of an admin that change a secret of the node or a TSIG key, never for an open route or for
+/// one of an account's own credentials. Break: give `POST /api/accounts` the socket, or take it
+/// from a row of the TSIG keys.
 #[test]
 fn the_socket_counts_for_viewer_and_operator_rows_and_the_secret_changes() {
     let mut admin = Vec::new();
@@ -1166,6 +1176,178 @@ fn the_socket_counts_for_viewer_and_operator_rows_and_the_secret_changes() {
         [
             (Method::PUT, "/api/node/secrets/{name}"),
             (Method::DELETE, "/api/node/secrets/{name}"),
+            (Method::POST, "/api/tsig-keys"),
+            (Method::DELETE, "/api/tsig-keys/{name}"),
         ]
     );
+}
+
+/// The body of one row alone goes through the wiped path: the `POST` of a TSIG key, whose body
+/// holds a secret, at 4 KiB. Break: set `wiped` on another row, or take it from this one.
+#[test]
+fn only_the_body_of_a_new_tsig_key_is_wiped() {
+    let wiped: Vec<_> = ROUTES
+        .iter()
+        .filter(|route| route.wiped)
+        .map(|route| (route.method.clone(), route.path, route.body))
+        .collect();
+    assert_eq!(wiped, [(Method::POST, "/api/tsig-keys", KEY_BODY)]);
+    assert_eq!(KEY_BODY, 4096);
+}
+
+/// A wiped read of `parts`, with a limit of [`KEY_BODY`], from a budget of `budget` bytes.
+async fn wiped(
+    parts: Parts,
+    budget: &std::sync::Arc<tokio::sync::Semaphore>,
+) -> Result<(axum::body::Bytes, Option<tokio::sync::OwnedSemaphorePermit>), Problem> {
+    let deadline = tokio::time::Instant::now() + BODY_WAIT;
+    read_wiped(Body::new(parts), KEY_BODY, budget, deadline).await
+}
+
+/// A body of one-byte parts, and one of exactly the limit, read whole into a buffer of the
+/// limit, which the budget paid for whole, and the bytes go back with the permit. Break: charge
+/// the length of the parts.
+#[tokio::test]
+async fn a_wiped_body_is_charged_its_limit_and_read_whole() {
+    let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(PROTECTED_BUDGET));
+    let text = br#"{"name":"xfr.example.com","secret_text":"a phrase of the peer"}"#;
+    let parts = Parts {
+        parts: text
+            .iter()
+            .map(|byte| hyper::body::Bytes::from(vec![*byte]))
+            .collect(),
+        then_stall: false,
+    };
+    let (bytes, held) = wiped(parts, &budget).await.unwrap();
+    assert_eq!(bytes.as_ref(), text);
+    assert_eq!(PROTECTED_BUDGET - budget.available_permits(), KEY_BODY);
+    drop(bytes);
+    drop(held);
+    assert_eq!(budget.available_permits(), PROTECTED_BUDGET);
+    let parts = Parts {
+        parts: [
+            hyper::body::Bytes::from(vec![b' '; 4000]),
+            hyper::body::Bytes::from(vec![b' '; KEY_BODY - 4000]),
+        ]
+        .into(),
+        then_stall: false,
+    };
+    let (bytes, held) = wiped(parts, &budget).await.unwrap();
+    assert_eq!(bytes.len(), KEY_BODY);
+    drop((bytes, held));
+    assert_eq!(budget.available_permits(), PROTECTED_BUDGET);
+}
+
+/// The budget is taken whole before the first byte: a read that waits for its body already holds
+/// it, and gives it back when it is dropped. Break: take the budget at the first part.
+#[tokio::test]
+async fn a_wiped_read_holds_its_budget_from_the_start_and_gives_it_back_when_dropped() {
+    let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(PROTECTED_BUDGET));
+    let reading = {
+        let budget = std::sync::Arc::clone(&budget);
+        tokio::spawn(async move { wiped(Parts::stalled(), &budget).await.map(|_| ()) })
+    };
+    for _ in 0..1000 {
+        if budget.available_permits() < PROTECTED_BUDGET {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(PROTECTED_BUDGET - budget.available_permits(), KEY_BODY);
+    reading.abort();
+    assert!(reading.await.unwrap_err().is_cancelled());
+    assert_eq!(budget.available_permits(), PROTECTED_BUDGET);
+}
+
+/// One byte past the limit is 413, streamed in parts with no length declared, and its budget goes
+/// back. Break: take the limit as room for one more part.
+#[tokio::test]
+async fn a_wiped_body_past_its_limit_is_413() {
+    let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(PROTECTED_BUDGET));
+    let parts = Parts {
+        parts: [
+            hyper::body::Bytes::from(vec![b' '; KEY_BODY]),
+            hyper::body::Bytes::from(vec![b' '; 1]),
+        ]
+        .into(),
+        then_stall: false,
+    };
+    let refused = wiped(parts, &budget).await.unwrap_err();
+    assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE.as_u16());
+    assert_eq!(budget.available_permits(), PROTECTED_BUDGET);
+}
+
+/// A budget with less room than the limit holds the read for 5 seconds, then answers 503 `busy`,
+/// before a byte is read. Break: read before the budget is taken.
+#[tokio::test(start_paused = true)]
+async fn a_wiped_body_with_no_budget_is_503() {
+    let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(KEY_BODY - 1));
+    let start = tokio::time::Instant::now();
+    let refused = wiped(Parts::trickle(10), &budget).await.unwrap_err();
+    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE.as_u16());
+    assert_eq!(refused.kind, "/problems/busy");
+    assert_eq!(start.elapsed(), BUDGET_WAIT);
+    assert_eq!(budget.available_permits(), KEY_BODY - 1);
+}
+
+/// A wiped body that stalls is 408 at its deadline, and its budget goes back.
+#[tokio::test(start_paused = true)]
+async fn a_wiped_body_that_stalls_is_408() {
+    let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(PROTECTED_BUDGET));
+    let start = tokio::time::Instant::now();
+    let refused = wiped(Parts::trickle(100), &budget).await.unwrap_err();
+    assert_eq!(refused.status, StatusCode::REQUEST_TIMEOUT.as_u16());
+    assert_eq!(start.elapsed(), BODY_WAIT);
+    assert_eq!(budget.available_permits(), PROTECTED_BUDGET);
+}
+
+/// Through the guard, the handler reads the body in the wiped buffer itself, not in a copy, and
+/// the charge of its bytes stays while a clone of it is held after the answer, as an ask of a
+/// change holds it. Break: copy the body into a `Vec` before the handler, or drop the charge
+/// with the answer whatever holds it.
+#[tokio::test]
+async fn the_handler_reads_the_wiped_buffer_itself_and_its_charge_stays_with_a_clone() {
+    type Kept = std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<Charge>>>>;
+    async fn handler(
+        axum::Extension(at): axum::Extension<WipedAt>,
+        axum::Extension(charge): axum::Extension<std::sync::Arc<Charge>>,
+        axum::Extension(kept): axum::Extension<Kept>,
+        body: axum::body::Bytes,
+    ) -> String {
+        *kept.lock().unwrap() = Some(charge);
+        format!("{}", usize::from(body.as_ptr() as usize == at.0))
+    }
+    let (_dir, state, _manager, _) = crate::testing::served();
+    let kept: Kept = std::sync::Arc::default();
+    let router = axum::Router::new()
+        .route("/api/tsig-keys", axum::routing::post(handler))
+        .route_layer(axum::middleware::from_fn_with_state(state.clone(), body))
+        .route_layer(axum::middleware::from_fn_with_state(state.clone(), role))
+        .layer(axum::Extension(Door::Socket))
+        .layer(axum::Extension(std::sync::Arc::clone(&kept)));
+    let text = br#"{"name":"xfr.example.com"}"#;
+    let parts = Parts {
+        parts: text
+            .iter()
+            .map(|byte| hyper::body::Bytes::from(vec![*byte]))
+            .collect(),
+        then_stall: false,
+    };
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/api/tsig-keys")
+        .header("content-type", "application/json")
+        .body(Body::new(parts))
+        .unwrap();
+    request.extensions_mut().insert(crate::Local {
+        uid: 998,
+        pid: None,
+    });
+    let answer = router.oneshot(request).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    let said = axum::body::to_bytes(answer.into_body(), 64).await.unwrap();
+    assert_eq!(said.as_ref(), b"1", "the handler read a copy");
+    assert_eq!(state.bodies.left().1, PROTECTED_BUDGET - KEY_BODY);
+    kept.lock().unwrap().take();
+    assert_eq!(state.bodies.left(), (OPEN_BUDGET, PROTECTED_BUDGET));
 }

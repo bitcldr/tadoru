@@ -101,6 +101,7 @@ fn admin_state(dir: &Path, control: SecretControl) -> (api::ApiState, String) {
         tsig_keys: None,
         listener_devices: None,
         node_secrets: Some(control),
+        tsig_control: None,
         stubs_in_force: api::Published::default(),
         stub_refresh: None,
         anames: api::Published::default(),
@@ -679,6 +680,57 @@ fn after_the_stop_of_the_routes_a_change_keeps_the_value_of_before() {
     });
     // The write before the stop alone.
     assert_eq!(changes_of(&text, &actor).len(), 1, "{text}");
+}
+
+/// A write and a clear that the secret task takes and whose reply goes with no answer, as where
+/// its work panics or is cancelled after it took the ask: each is 503 `secret-uncertain`, claims
+/// neither that the value of before stands nor that the name reads as unsettled, and its line
+/// says that the change is not certain. Break: map `Lost` to `Stopping`.
+#[test]
+fn a_change_whose_reply_is_lost_is_uncertain() {
+    let mut actor = String::new();
+    let kept = &mut actor;
+    let text = traced(false, |_| async move {
+        let (secrets, reader) = super::super::tests::dropping();
+        let (control, asks) = SecretControl::channel();
+        let forwarder = spawn(&tokio::runtime::Handle::current(), secrets, asks);
+        let api = tempfile::tempdir().unwrap();
+        let (state, account) = admin_state(api.path(), control.with_wait(DEADLINE));
+        *kept = account;
+        let runtime_dir = api.path().join("run");
+        let socket = runtime_dir.join(api::SOCKET);
+        let serving = tokio::spawn(async move { api::serve(&runtime_dir, state).await });
+        tokio::time::timeout(DEADLINE, async {
+            while !socket.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the socket is served");
+        let value = serde_json::json!({ "value": "lost" }).to_string();
+        for (method, body) in [("PUT", Some(value)), ("DELETE", None)] {
+            let (status, body) = sent(&socket, method, PATH, body).await;
+            assert_eq!(
+                (status, kind(&body)),
+                (503, String::from("/problems/secret-uncertain")),
+                "{method}: {body}"
+            );
+            assert!(body.contains("ended before it answered"), "{body}");
+            assert!(!body.contains("stand"), "{body}");
+            assert!(!body.contains("unsettled"), "{body}");
+        }
+        tokio::time::timeout(DEADLINE, forwarder.stop())
+            .await
+            .expect("the stop ended");
+        reader.abort();
+        serving.abort();
+    });
+    let lines = changes_of(&text, &actor);
+    assert_eq!(lines.len(), 2, "{text}");
+    for line in lines {
+        assert!(line.contains("is not certain"), "{text}");
+        assert!(line.contains("result=\"lost\""), "{text}");
+    }
 }
 
 /// The stop of this task with a write held whose client went away, a change and a list waiting in

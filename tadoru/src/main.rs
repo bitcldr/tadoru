@@ -3754,6 +3754,7 @@ async fn run(
         tsig_keys: Some(api::Published::new(secrets.tsig)),
         listener_devices: Some(api::Published::new(listeners.device_report())),
         node_secrets: Some(node_secrets),
+        tsig_control: None,
         stubs_in_force,
         anames,
         stub_refresh: Some(stub_refresh),

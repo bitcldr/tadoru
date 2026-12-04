@@ -157,6 +157,19 @@ impl Caller {
         )))
     }
 
+    /// Refuse unless this caller may add or remove a TSIG key.
+    pub fn may_change_tsig_keys(&self) -> Result<(), Problem> {
+        if self.role.may_manage_accounts() {
+            return Ok(());
+        }
+        Err(Problem::forbidden(format!(
+            "{} is {} and changing a TSIG key needs {}",
+            self.name,
+            self.role.with_article(),
+            Role::Admin.label()
+        )))
+    }
+
     /// Refuse unless this caller may change who exists.
     pub fn may_manage_accounts(&self) -> Result<(), Problem> {
         if self.role.may_manage_accounts() {

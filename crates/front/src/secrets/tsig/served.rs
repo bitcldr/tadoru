@@ -192,6 +192,9 @@ pub enum KeyFailure {
     /// A step failed where a look could not tell whether the change took. No key serves until
     /// the next change reads the disk again.
     Unknown(Failed),
+    /// The task took the change and ended before it answered, so whether the change took is not
+    /// known.
+    Lost,
     /// The task stopped before it took the change.
     Stopping,
 }

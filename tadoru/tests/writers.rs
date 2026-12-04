@@ -1730,6 +1730,10 @@ const PART_WRITES: &[PartWrite] = &[
                 "through ApiState::auth",
             ),
             (
+                "crates/api/src/tsig_keys/tests.rs",
+                "through ApiState::auth",
+            ),
+            (
                 "crates/api/src/routes/account_failures_tests.rs",
                 "a test that builds the store",
             ),

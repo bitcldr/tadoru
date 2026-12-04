@@ -1,6 +1,7 @@
-//! Fuzz the reader of the body of a write of a secret of the node:
-//! `api::node_secrets::body::read`, which `PUT /api/node/secrets/{name}` runs. It never panics,
-//! and its answer holds the oracle of `tests/support/secret_body.rs`.
+//! Fuzz the two readers of a body that holds a secret: `api::node_secrets::body::read`, which
+//! `PUT /api/node/secrets/{name}` runs, and `api::tsig_keys::body::read`, which `POST
+//! /api/tsig-keys` runs. Neither panics, and each answer holds the oracle of
+//! `tests/support/secret_body.rs`.
 
 #![no_main]
 

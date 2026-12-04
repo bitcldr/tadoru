@@ -1,0 +1,1 @@
+ { "algorithm" : "hmac-sha512" , "secret_base64" : "QUJDD" , "name" : "k" } 

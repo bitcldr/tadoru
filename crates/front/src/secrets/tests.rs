@@ -549,6 +549,74 @@ async fn a_panic_of_the_work_answers_unknown_and_unsettles_the_name() {
     running.stopper.stop().await;
 }
 
+/// A handle over a channel that the test reads: each ask that comes is taken and dropped with its
+/// reply, as where the task panics or is cancelled after it took the ask.
+pub(super) fn dropping() -> (Secrets, tokio::task::JoinHandle<usize>) {
+    let (asks, mut taken) = mpsc::channel(1);
+    let secrets = Secrets {
+        asks,
+        book: SecretBook::unset(),
+    };
+    let reader = tokio::spawn(async move {
+        let mut count = 0;
+        while let Some(ask) = taken.recv().await {
+            drop(ask);
+            count += 1;
+        }
+        count
+    });
+    (secrets, reader)
+}
+
+fn new_key() -> tsig::NewKey {
+    tsig::NewKey {
+        name: dns_proto::Name::from_text("lost.example").unwrap(),
+        algorithm: tadoru_core::TsigAlgorithm::HmacSha256,
+        secret: tsig::KeySecret::Make,
+    }
+}
+
+/// An ask that the task took and whose reply went with no answer is `Lost`, not `Stopping`, for
+/// each of the four changes: the change may have taken. An ask that the channel refused, because
+/// the task ended, is `Stopping`. Break: answer `Stopping` for both, as a bare `Option` does.
+#[tokio::test]
+async fn a_taken_ask_with_no_reply_is_lost_and_a_refused_one_is_stopping() {
+    let (secrets, reader) = dropping();
+    assert_eq!(
+        secrets.write(SECRET, Secret::new("lost")).await,
+        Err(Failure::Lost)
+    );
+    assert_eq!(secrets.clear(SECRET).await, Err(Failure::Lost));
+    assert!(matches!(
+        secrets.add_key(new_key()).await,
+        Err(tsig::KeyFailure::Lost)
+    ));
+    assert!(matches!(
+        secrets
+            .remove_key(dns_proto::Name::from_text("lost.example").unwrap())
+            .await,
+        Err(tsig::KeyFailure::Lost)
+    ));
+    // The task ends, and the channel takes no more asks.
+    reader.abort();
+    assert!(reader.await.unwrap_err().is_cancelled());
+    assert_eq!(
+        secrets.write(SECRET, Secret::new("late")).await,
+        Err(Failure::Stopping)
+    );
+    assert_eq!(secrets.clear(SECRET).await, Err(Failure::Stopping));
+    assert!(matches!(
+        secrets.add_key(new_key()).await,
+        Err(tsig::KeyFailure::Stopping)
+    ));
+    assert!(matches!(
+        secrets
+            .remove_key(dns_proto::Name::from_text("lost.example").unwrap())
+            .await,
+        Err(tsig::KeyFailure::Stopping)
+    ));
+}
+
 /// The check of a generation runs under the read lock, and a publish after it makes the same check
 /// answer `None`.
 /// Break: run `run` whatever the generation.

@@ -250,6 +250,10 @@ pub struct Route {
     pub socket: bool,
     /// The most body, in bytes, that the route reads. Zero for a route that reads none.
     pub body: usize,
+    /// Whether the body holds a secret. The guard then takes the budget of the whole limit first,
+    /// reads the body into one buffer of that room that never grows, and hands it on wiped at the
+    /// drop of its last handle.
+    pub wiped: bool,
 }
 
 /// The most body of a change of the configuration: a file of text, or an object of settings.
@@ -272,6 +276,10 @@ const IMPORT_BODY: usize = crate::IMPORT_BODY;
 /// line.
 const RECORDS_BODY: usize = 1024 * 1024;
 
+/// The most body of the creation of a TSIG key: its name, its algorithm and one form of a secret of
+/// 512 octets, with room to spare.
+pub(crate) const KEY_BODY: usize = 4 * 1024;
+
 const fn read(path: &'static str, needs: Needs, socket: bool) -> Route {
     Route {
         method: Method::GET,
@@ -279,6 +287,7 @@ const fn read(path: &'static str, needs: Needs, socket: bool) -> Route {
         needs,
         socket,
         body: 0,
+        wiped: false,
     }
 }
 
@@ -295,6 +304,25 @@ const fn change(
         needs,
         socket,
         body,
+        wiped: false,
+    }
+}
+
+/// A change whose body holds a secret: [`Route::wiped`].
+const fn secret_change(
+    method: Method,
+    path: &'static str,
+    needs: Needs,
+    socket: bool,
+    body: usize,
+) -> Route {
+    Route {
+        method,
+        path,
+        needs,
+        socket,
+        body,
+        wiped: true,
     }
 }
 
@@ -603,10 +631,11 @@ pub const ROUTES: &[Route] = &[
         false,
         SMALL_BODY,
     ),
-    // The secrets of the node. The socket's word counts for all three: its two uids can write
-    // `secrets/node/` on the disk already. They are the only rows of an admin that take it, and a
-    // test holds the table to that. A `DELETE` keeps a limit, and the guard reads and drops what it
-    // sends.
+    // The secrets of the node and the TSIG keys. The socket's word counts for all six: its two uids
+    // can write `secrets/node/` and `secrets/tsig/` on the disk already. The two changes of a
+    // secret of the node and the two changes of a TSIG key are the only rows of an admin that take
+    // it, and a test holds the table to that. A `DELETE` keeps a limit, and the guard reads and
+    // drops what it sends.
     read("/api/node/secrets", Needs::Operator, true),
     change(
         Method::PUT,
@@ -618,6 +647,15 @@ pub const ROUTES: &[Route] = &[
     change(
         Method::DELETE,
         "/api/node/secrets/{name}",
+        Needs::Admin,
+        true,
+        SMALL_BODY,
+    ),
+    read("/api/tsig-keys", Needs::Operator, true),
+    secret_change(Method::POST, "/api/tsig-keys", Needs::Admin, true, KEY_BODY),
+    change(
+        Method::DELETE,
+        "/api/tsig-keys/{name}",
         Needs::Admin,
         true,
         SMALL_BODY,
@@ -683,6 +721,7 @@ pub fn row(method: &Method, template: &str) -> Option<&'static Route> {
             needs: Needs::Open,
             socket: false,
             body: 0,
+            wiped: false,
         });
     }
     ROUTES
@@ -803,9 +842,9 @@ fn admit(request: &axum::extract::Request) -> Result<Admission, Problem> {
         && !crate::auth::presented(door, headers)
     {
         // The kernel's word stands for an operator, so it serves a row that needs a viewer or an
-        // operator. It serves a row of an admin only for the two changes of a secret of the node,
-        // which a test holds the table to. Never a row of one's own credentials, which has no
-        // account behind the word.
+        // operator. It serves a row of an admin only for the two changes of a secret of the node
+        // and the two changes of a TSIG key, which a test holds the table to. Never a row of one's
+        // own credentials, which has no account behind the word.
         return Ok(Admission::Open);
     }
     let changes = if matches!(*request.method(), Method::GET | Method::HEAD) {
@@ -1033,10 +1072,22 @@ pub async fn body(
         None
     };
     let (mut parts, body) = request.into_parts();
-    let (bytes, held) = match read_whole(body, route.body, declared, budget, deadline).await {
+    let read = if route.wiped {
+        read_wiped(body, route.body, budget, deadline).await
+    } else {
+        read_whole(body, route.body, declared, budget, deadline)
+            .await
+            .map(|(bytes, held)| (axum::body::Bytes::from(bytes), held))
+    };
+    let (bytes, held) = match read {
         Ok(read) => read,
         Err(problem) => return problem.into_response(),
     };
+    // Where the buffer of a wiped body is, for the test that the handler reads it in place.
+    #[cfg(test)]
+    if route.wiped {
+        parts.extensions.insert(WipedAt(bytes.as_ptr() as usize));
+    }
     if expired() {
         // The place and the bytes go back as they drop here.
         return too_slow().into_response();
@@ -1125,6 +1176,75 @@ async fn read_whole(
         bytes.extend_from_slice(&data);
     }
 }
+
+/// Read the body of a row whose body holds a secret, at most `limit` bytes, by `deadline`.
+///
+/// The budget of the whole limit is taken first, before any allocation, and the buffer is made at
+/// that room once and never grows. So no growth frees a copy of a part unwiped, and the memory that
+/// the buffer holds is charged whole from its making. Where the read fails or is dropped, the
+/// buffer is wiped as it drops, and the permit goes back with it. The body that the read gives owns
+/// the buffer, which is wiped when its last handle drops. The parts that hyper reads into are its
+/// own, and are not wiped.
+async fn read_wiped(
+    mut body: axum::body::Body,
+    limit: usize,
+    budget: &std::sync::Arc<tokio::sync::Semaphore>,
+    deadline: tokio::time::Instant,
+) -> Result<(axum::body::Bytes, Option<tokio::sync::OwnedSemaphorePermit>), Problem> {
+    use http_body_util::BodyExt;
+    // Every limit of a wiped row is far below `u32::MAX`.
+    let wanted = u32::try_from(limit).unwrap_or(u32::MAX);
+    let waiting = deadline.min(tokio::time::Instant::now() + BUDGET_WAIT);
+    let Ok(Ok(held)) = tokio::time::timeout_at(
+        waiting,
+        std::sync::Arc::clone(budget).acquire_many_owned(wanted),
+    )
+    .await
+    else {
+        return Err(busy());
+    };
+    let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(limit));
+    let reserved = bytes.capacity();
+    loop {
+        let frame = match tokio::time::timeout_at(deadline, body.frame()).await {
+            Err(_) => return Err(too_slow()),
+            Ok(None) => break,
+            Ok(Some(Err(_))) => {
+                return Err(Problem::bad_request(
+                    "the body of the request could not be read",
+                ));
+            }
+            Ok(Some(Ok(frame))) => frame,
+        };
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        if bytes.len() + data.len() > limit {
+            return Err(too_large(limit));
+        }
+        bytes.extend_from_slice(&data);
+    }
+    debug_assert_eq!(
+        bytes.capacity(),
+        reserved,
+        "the buffer of a wiped body grew"
+    );
+    Ok((axum::body::Bytes::from_owner(Wiped(bytes)), Some(held)))
+}
+
+/// A buffer that the last handle of a body owns, wiped at its drop.
+pub(crate) struct Wiped(pub(crate) zeroize::Zeroizing<Vec<u8>>);
+
+impl AsRef<[u8]> for Wiped {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// The address of the buffer of a wiped body, which the guard puts on the request in a test.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WipedAt(pub(crate) usize);
 
 /// The answer to a body past the limit of its route.
 fn too_large(limit: usize) -> Problem {
