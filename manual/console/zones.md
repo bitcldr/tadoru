@@ -71,14 +71,16 @@ such as home.arpa."
 
 An operator and an admin click "Add zone". A panel opens at the right side of the page, beside the
 list. On a phone, it rises from the bottom. The buttons stay at the bottom of the panel, and the
-fields scroll above them. The panel starts with a "Kind" bar of two parts,
-"Primary" and "Stub". It starts on "Primary". Use the arrow keys to change the part. Then fill in
+fields scroll above them. The panel starts with a "Kind" bar of three parts,
+"Primary", "Stub" and "Catalog". It starts on "Primary". Use the arrow keys to change the part. Then fill in
 the fields of the kind that you chose. A field that the chosen kind hides keeps what you typed, but
 the panel does not send it.
 
-These fields are for both kinds:
+These fields are for each kind:
 
-- "Name": the name of the zone, such as `home.arpa`. The server checks it.
+- "Name": the name of the zone, such as `home.arpa`. The server checks it. For a catalog zone,
+  use a name that nobody asks for, such as `catalog.invalid`. The catalog cannot list a zone at
+  its own name or below it.
 - "Id": the name of the folder of the zone on the server. It fills in as you type the name. For
   `home.arpa` it is `home-arpa`. You can change it. If you edit the id, the name stops filling
   it. If the name of the zone changes later, the id stays the same.
@@ -158,6 +160,10 @@ If no server can be reached, the server refuses a static stub.
 A new stub tests its answers with DNSSEC, and it refuses answers with private addresses, such as
 `10.0.0.53`. The dialog cannot set that, and the page of the stub shows the two settings after you add it.
 To change them, edit `rebind_protection` and `dnssec` in the `zone.toml` of the zone on the server.
+
+A catalog zone has only "Name" and "Id". Under the bar, a gray line says: "The server builds the
+records of a catalog zone from the zones that you add to it. A secondary that reads it copies
+each of those zones." The new catalog lists no zone. Open its page to add its members.
 
 Click "Add zone" in the panel. The page then shows the toast "Zone home.arpa added" with "Show in
 History", closes the panel and reads the list again.

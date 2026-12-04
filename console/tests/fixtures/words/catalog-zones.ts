@@ -5,6 +5,14 @@
 export const CATALOG_ZONES_WORDS: readonly (readonly [string, string])[] = [
   ["zones.kindWord.catalog", "Catalog"],
   ["zones.stateWord.catalog", "Built from its members"],
+  [
+    "zones.catalog.addLine",
+    "The server builds the records of a catalog zone from the zones that you add to it. A secondary that reads it copies each of those zones.",
+  ],
+  [
+    "zones.catalog.nameHelp",
+    "Any name that nobody asks for, such as catalog.invalid. The catalog cannot list a zone at its name or below it.",
+  ],
   ["zones.catalog.header_one", "Catalog. {{count}} member. Serial {{serial}}."],
   ["zones.catalog.header", "Catalog. {{count}} members. Serial {{serial}}."],
   ["zones.catalog.headerState_one", "Catalog. {{state}}. {{count}} member. Serial {{serial}}."],

@@ -3768,7 +3768,9 @@
       "left": "{{name}} taken out of {{catalog}}.",
       "thawFirst": "Thaw {{name}} first.",
       "salt": "Its label has a salt, because without one it meets the label of {{name}}.",
-      "saltAlone": "Its label has a salt, because without one it meets the label of another member."
+      "saltAlone": "Its label has a salt, because without one it meets the label of another member.",
+      "addLine": "The server builds the records of a catalog zone from the zones that you add to it. A secondary that reads it copies each of those zones.",
+      "nameHelp": "Any name that nobody asks for, such as catalog.invalid. The catalog cannot list a zone at its name or below it."
     }
   },
   "settingsTableMembers": {

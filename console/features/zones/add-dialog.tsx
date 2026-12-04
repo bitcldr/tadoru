@@ -243,6 +243,7 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
           />
           <TextField
             label="zones.name"
+            help={draft.kind === "catalog" ? "zones.catalog.nameHelp" : undefined}
             value={draft.name}
             onChange={(name) => setDraft(withName(draft, name))}
             autoComplete="off"
@@ -260,7 +261,7 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
             error={idError}
             inputRef={idRef}
           />
-          {draft.kind === "stub" ? (
+          {draft.kind === "catalog" ? null : draft.kind === "stub" ? (
             <StubSource draft={draft} onDraft={setDraft} missing={missing} idPrefix={SERVER_ID} />
           ) : (
             <>
