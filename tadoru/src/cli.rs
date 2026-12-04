@@ -450,14 +450,27 @@ fn unix_time() -> i64 {
 ///
 /// The lock file is opened with no create: only the start of the server and a restore make it
 /// ([`claim_or_make`]), so a state root that no server took is refused, and gets no file.
+///
+/// A test build tries again for a moment while another process holds the lock, because a child
+/// that another test forks holds a copy of every lock of the process until it runs its program.
 fn claim(roots: &Roots, way_out: &str) -> Result<Owner, String> {
-    worded(Owner::take_existing(&roots.state.path), way_out)
+    #[cfg(test)]
+    let taken = state::owner::testing::take_existing(&roots.state.path);
+    #[cfg(not(test))]
+    let taken = Owner::take_existing(&roots.state.path);
+    worded(taken, way_out)
 }
 
 /// [`claim`], making the lock file where it is missing: for a restore, which can run on a state
 /// root that no server took.
+///
+/// A test build tries again as [`claim`] says.
 fn claim_or_make(roots: &Roots, way_out: &str) -> Result<Owner, String> {
-    worded(Owner::take(&roots.state.path), way_out)
+    #[cfg(test)]
+    let taken = state::owner::testing::take(&roots.state.path);
+    #[cfg(not(test))]
+    let taken = Owner::take(&roots.state.path);
+    worded(taken, way_out)
 }
 
 /// The words of a take of the state root that failed.

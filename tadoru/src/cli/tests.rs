@@ -171,6 +171,8 @@ mod import_serial;
 mod journal_place;
 /// `zone import --merge`.
 mod merge_run;
+/// The claim of the state root against a forked child of another test that holds its lock.
+mod owner_lock_fork;
 /// The routes of `server.toml` in `config check`, `apply` and `edit`.
 mod proxy_routes;
 /// A restore against the commands that can run beside it.
