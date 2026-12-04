@@ -3600,8 +3600,9 @@ struct Parts<'a> {
     certificates: Arc<arc_swap::ArcSwap<Vec<tadoru_core::CertificateReport>>>,
     /// What each commit knows about discovery, for the health report.
     discovery: Arc<arc_swap::ArcSwap<tadoru_core::DiscoveryReport>>,
-    /// Each unreadable secret of the node, which the secret task publishes, for the health report.
-    secrets: Arc<arc_swap::ArcSwap<Vec<tadoru_core::SecretProblem>>>,
+    /// Each unreadable secret of the node and the fault of the TSIG key file, which the secret task
+    /// publishes, for the health report.
+    secrets: secret_tasks::SecretHealth,
     /// The channel to the task that hands the changes of a secret of the node to the secret task.
     node_secrets: api::node_secrets::SecretControl,
     /// The listener set, which serves the doors of the API once the API exists.
@@ -3749,7 +3750,8 @@ async fn run(
         anchors: Some(Arc::clone(anchors)),
         certificates: Some(certificates),
         discovery: Some(discovery),
-        secrets: Some(api::Published::new(secrets)),
+        secrets: Some(api::Published::new(secrets.node)),
+        tsig_keys: Some(api::Published::new(secrets.tsig)),
         listener_devices: Some(api::Published::new(listeners.device_report())),
         node_secrets: Some(node_secrets),
         stubs_in_force,

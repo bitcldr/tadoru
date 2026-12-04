@@ -89,6 +89,7 @@ fn operator_state(dir: &Path, control: DnsClientControl) -> api::ApiState {
         certificates: None,
         discovery: None,
         secrets: None,
+        tsig_keys: None,
         listener_devices: None,
         node_secrets: None,
         stubs_in_force: api::Published::default(),

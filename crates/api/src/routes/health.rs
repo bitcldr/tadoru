@@ -91,6 +91,16 @@ pub struct Health {
     /// every secret is set or not set, and on the answer that needs no credential.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<SecretHealth>,
+    /// Why the key file of TSIG, `secrets/tsig/keys.toml` under the state root, does not read.
+    /// While it does not, the server holds no TSIG key at all, and a change of the keys is refused
+    /// until a read of the file passes again. Fix the owner, the mode or the text of the file, or
+    /// remove it. A fix by hand takes effect at the next start, or at the next change of the keys,
+    /// which reads the file again first. `unsettled` clears the same way: the next start or the
+    /// next change of the keys reads the disk again. Absent where the file reads or is absent, and
+    /// on the answer that needs no credential.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub tsig_keys: Option<TsigKeysHealth>,
     /// Each served listener with a device whose sockets do not all hold the index of the device
     /// of the name of its entry, as the server last read them, every 10 seconds.
     /// It lists the faults that a read saw, not
@@ -305,6 +315,82 @@ impl From<tadoru_core::SecretFault> for SecretHealthReason {
             SecretFault::DirectoryWrongMode => Self::DirectoryWrongMode,
             SecretFault::DirectoryUnread => Self::DirectoryUnread,
             SecretFault::Unsettled => Self::Unsettled,
+        }
+    }
+}
+
+/// Why the key file of TSIG does not read. It holds a word of a closed set, and nothing of the
+/// file: no path, mode, user, name of a key or octet of a secret.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct TsigKeysHealth {
+    /// Why the file does not read.
+    pub reason: TsigKeysReason,
+}
+
+/// Why the key file of TSIG does not read. The words that start with `directory_` are about
+/// `secrets/` or `secrets/tsig/` under the state root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TsigKeysReason {
+    /// The file is a symbolic link.
+    Link,
+    /// The file is not a regular file.
+    NotAFile,
+    /// Another user than the one that runs the server owns the file.
+    WrongOwner,
+    /// The mode of the file is not 0600.
+    WrongMode,
+    /// The file is larger than 512 KiB.
+    TooLarge,
+    /// The file does not open or read.
+    Unread,
+    /// The file is not UTF-8, or not TOML.
+    NotToml,
+    /// `version` is absent, or not 1.
+    Version,
+    /// A key has a bad name, algorithm, base64 or length, or the file has a member that it does
+    /// not take.
+    BadEntry,
+    /// Two keys have one name, in any case.
+    Duplicate,
+    /// The file holds more than 256 keys.
+    TooMany,
+    /// A directory of the key file is a symbolic link.
+    DirectoryLink,
+    /// A directory of the key file is not a directory.
+    DirectoryNotADirectory,
+    /// Another user than the one that runs the server owns a directory of the key file.
+    DirectoryWrongOwner,
+    /// The mode of a directory of the key file is not 0700.
+    DirectoryWrongMode,
+    /// A directory of the key file does not open.
+    DirectoryUnread,
+    /// The last change of the keys did not end in a known state. The next start or the next change
+    /// of the keys reads the file again.
+    Unsettled,
+}
+
+impl From<tadoru_core::TsigFileFault> for TsigKeysReason {
+    fn from(fault: tadoru_core::TsigFileFault) -> Self {
+        use tadoru_core::TsigFileFault;
+        match fault {
+            TsigFileFault::Link => Self::Link,
+            TsigFileFault::NotAFile => Self::NotAFile,
+            TsigFileFault::WrongOwner => Self::WrongOwner,
+            TsigFileFault::WrongMode => Self::WrongMode,
+            TsigFileFault::TooLarge => Self::TooLarge,
+            TsigFileFault::Unread => Self::Unread,
+            TsigFileFault::NotToml => Self::NotToml,
+            TsigFileFault::Version => Self::Version,
+            TsigFileFault::BadEntry => Self::BadEntry,
+            TsigFileFault::Duplicate => Self::Duplicate,
+            TsigFileFault::TooMany => Self::TooMany,
+            TsigFileFault::DirectoryLink => Self::DirectoryLink,
+            TsigFileFault::DirectoryNotADirectory => Self::DirectoryNotADirectory,
+            TsigFileFault::DirectoryWrongOwner => Self::DirectoryWrongOwner,
+            TsigFileFault::DirectoryWrongMode => Self::DirectoryWrongMode,
+            TsigFileFault::DirectoryUnread => Self::DirectoryUnread,
+            TsigFileFault::Unsettled => Self::Unsettled,
         }
     }
 }
@@ -1011,6 +1097,11 @@ pub(super) async fn health(
                 })
                 .collect()
         }),
+        tsig_keys: state.tsig_keys.as_ref().and_then(|published| {
+            published.load().map(|fault| TsigKeysHealth {
+                reason: fault.into(),
+            })
+        }),
         listener_devices: state
             .listener_devices
             .as_ref()
@@ -1218,6 +1309,11 @@ mod secret_health_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "telemetry_health_tests.rs"]
 mod telemetry_health_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "tsig_health_tests.rs"]
+mod tsig_health_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

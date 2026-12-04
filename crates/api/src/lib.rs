@@ -196,6 +196,10 @@ pub struct ApiState {
     /// the start and after each change. `None` where the
     /// state is built by hand, and then the `secrets` list is absent.
     pub secrets: Option<Published<Vec<tadoru_core::SecretProblem>>>,
+    /// Why the key file of TSIG does not read, which the secret task of the binary publishes at
+    /// the start and after each change, and `None` inside where it reads or is absent. `None`
+    /// where the state is built by hand, and then the `tsig_keys` object is absent.
+    pub tsig_keys: Option<Published<Option<tadoru_core::TsigFileFault>>>,
     /// Each served listener whose sockets do not all hold the device of the name of their entry,
     /// which the binary publishes after each pass of its watch of the devices and each commit.
     /// `None` where the state is built
@@ -1205,6 +1209,7 @@ pub(crate) mod testing {
             certificates: None,
             discovery: None,
             secrets: None,
+            tsig_keys: None,
             listener_devices: None,
             node_secrets: None,
             stubs_in_force: Published::default(),
@@ -1501,6 +1506,7 @@ pub(crate) mod testing {
             certificates: None,
             discovery: None,
             secrets: None,
+            tsig_keys: None,
             listener_devices: None,
             node_secrets: None,
             stubs_in_force: Published::default(),

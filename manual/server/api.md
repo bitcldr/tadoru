@@ -5929,6 +5929,7 @@ Whether the server is answering, and what it is answering with.
 | `revision` | integer | yes | The generation the query path is using. |
 | `secrets` | array of [`SecretHealth`](#schema-secrethealth) | no | Each secret of the node that is unreadable, not absent, with the word of why. No setting reads a secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where every secret is set or not set, and on the answer that needs no credential. |
 | `telemetry` | [`TelemetryHealth`](#schema-telemetryhealth) | no | Where the query log is asked to run and where it runs, and why it is off, full, unmeasured, started empty or beside an old copy. Absent on the answer that needs no credential, and where this build has no query log. |
+| `tsig_keys` | [`TsigKeysHealth`](#schema-tsigkeyshealth) | no | Why the key file of TSIG, `secrets/tsig/keys.toml` under the state root, does not read. While it does not, the server holds no TSIG key at all, and a change of the keys is refused until a read of the file passes again. Fix the owner, the mode or the text of the file, or remove it. A fix by hand takes effect at the next start, or at the next change of the keys, which reads the file again first. `unsettled` clears the same way: the next start or the next change of the keys reads the disk again. Absent where the file reads or is absent, and on the answer that needs no credential. |
 | `upstreams` | integer | yes | How many upstreams are configured. |
 | `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. Absent where every zone takes updates. |
 
@@ -8014,6 +8015,26 @@ transfer the zone.
 How a try of a learned stub ended.
 
 One of `succeeded`, `failed`.
+
+<a id="schema-tsigkeyshealth"></a>
+
+### TsigKeysHealth
+
+Why the key file of TSIG does not read. It holds a word of a closed set, and nothing of the
+file: no path, mode, user, name of a key or octet of a secret.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `reason` | [`TsigKeysReason`](#schema-tsigkeysreason) | yes | Why the file does not read. |
+
+<a id="schema-tsigkeysreason"></a>
+
+### TsigKeysReason
+
+Why the key file of TSIG does not read. The words that start with `directory_` are about
+`secrets/` or `secrets/tsig/` under the state root.
+
+One of `link`, `not_a_file`, `wrong_owner`, `wrong_mode`, `too_large`, `unread`, `not_toml`, `version`, `bad_entry`, `duplicate`, `too_many`, `directory_link`, `directory_not_a_directory`, `directory_wrong_owner`, `directory_wrong_mode`, `directory_unread`, `unsettled`.
 
 <a id="schema-unfithealth"></a>
 

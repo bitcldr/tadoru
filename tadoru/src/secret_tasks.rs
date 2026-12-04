@@ -17,9 +17,10 @@ pub(super) fn spawn_secrets(
     reloading: &Reloading,
 ) -> SecretTasks {
     // The keys of TSIG, read under the owner lock, with the temporary file of a stopped write
-    // removed. A key file that does not read is a warning, never a stop: the server then holds no
-    // key.
+    // removed. A key file that does not read is a warning and the word of the health, never a
+    // stop: the server then holds no key.
     let tsig = secrets::tsig::TsigServed::open(&secret_files);
+    let tsig_health = tsig.health();
     // The one writer of `secrets/node/` while the server runs. Spawned after the last way out of
     // the start, so each stop below passes its own. The handle lives to the end of the start.
     let (secrets, secret_task, secret_health) = secrets::spawn(
@@ -42,7 +43,10 @@ pub(super) fn spawn_secrets(
     SecretTasks {
         secret_routes,
         secret_control,
-        secret_health,
+        secret_health: SecretHealth {
+            node: secret_health,
+            tsig: tsig_health,
+        },
         secret_task,
     }
 }
@@ -59,7 +63,15 @@ pub(super) struct SecretTasks {
     /// The end of the routes of the secrets, which the API takes.
     pub(super) secret_control: api::node_secrets::SecretControl,
     /// The problems of the secrets, for the health report.
-    pub(super) secret_health: Arc<arc_swap::ArcSwap<Vec<tadoru_core::SecretProblem>>>,
+    pub(super) secret_health: SecretHealth,
     /// The stop of the secret task.
     pub(super) secret_task: secrets::Stopper,
+}
+
+/// What the secret task publishes for the health report.
+pub(super) struct SecretHealth {
+    /// Each unreadable secret of the node.
+    pub(super) node: Arc<arc_swap::ArcSwap<Vec<tadoru_core::SecretProblem>>>,
+    /// Why the key file of TSIG does not read, and `None` where it reads or is absent.
+    pub(super) tsig: Arc<arc_swap::ArcSwap<Option<tadoru_core::TsigFileFault>>>,
 }

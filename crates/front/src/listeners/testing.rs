@@ -203,6 +203,7 @@ pub fn api_state() -> (tempfile::TempDir, api::ApiState) {
         certificates: None,
         discovery: None,
         secrets: None,
+        tsig_keys: None,
         listener_devices: None,
         node_secrets: None,
         stubs_in_force: api::Published::default(),
