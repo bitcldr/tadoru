@@ -32,6 +32,11 @@ const TARGET: &str = "tadoru::notify::task";
 /// The zones of `snapshot` that send: an operator's zone that is on, not stopped, holds no ANAME,
 /// and has a target. A stub zone is not in the zones of a snapshot, and a zone that this build
 /// serves itself is not an operator's.
+///
+/// A catalog zone is an operator's zone too, so it sends at each change of its serial, which its
+/// build moves where its members, their groups, a `coo` or an epoch change. It sends to its own
+/// list, or to the list of `[zones]` where it names none, as a primary does. A member keeps its
+/// own list, and the catalog adds nothing to it.
 fn senders(snapshot: &config::Snapshot) -> Vec<Sender> {
     let defaults = snapshot.server.zone_defaults();
     snapshot

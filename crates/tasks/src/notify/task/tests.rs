@@ -15,6 +15,7 @@ use zone::{NotifyTargets, Overrides, Zone, ZoneId, Zones};
 use super::*;
 use crate::aname::testing::Kept;
 
+mod catalogs;
 mod transfers;
 
 /// One NOTIFY that a secondary got: its apex, and the serial of its SOA, where it carries one.
