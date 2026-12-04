@@ -51,6 +51,7 @@ mod walk;
 pub mod watcher;
 pub mod zone_defaults;
 pub mod zone_import;
+pub mod zonemd_check;
 pub mod zones;
 // How far a step raises the resident memory, for the tests that bound what a reader holds. The
 // harness lives with the memory tests of `zone`, which `config` depends on.
