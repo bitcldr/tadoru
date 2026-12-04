@@ -2810,8 +2810,6 @@ writes. Three routes manage the keys:
 On the socket, a caller with a token or a session is checked by it instead. A session that changes
 a key sends its forgery token, or the answer is 403 `forgery-token`.
 
-In this build, nothing answers the routes yet, so each of the three answers 503 `unavailable`.
-
 A `POST` with no secret makes one, and its 201 answer alone holds it, in `secret_base64`. No later
 answer, no log line and no other route gives it again. If the answer is lost, the secret is lost
 too: remove the key, and make it again. A `POST` sent again gets 409 `tsig-key-exists`, with no

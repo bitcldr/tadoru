@@ -1750,6 +1750,7 @@ fn serve_and_stop(
                 discovery: reloading.listeners.discovery_report(),
                 secrets: secret_tasks.secret_health,
                 node_secrets: secret_tasks.secret_control,
+                tsig_control: secret_tasks.tsig_control,
                 listeners: &reloading.listeners,
                 zones: zone_handles(&path.service, reloading.aname_read, stub_refresh),
                 started,
@@ -2074,7 +2075,7 @@ fn stop_serving(
 fn stop_snapshots_and_secrets(
     snapshots: snapshots::Snapshots,
     runtime: &tokio::runtime::Runtime,
-    secret_routes: secrets::routes::Forwarder,
+    secret_routes: secret_tasks::RouteTasks,
     secret_task: secrets::Stopper,
 ) {
     // The cache snapshot before all of it, while the listeners still answer, with its own deadline.
@@ -3605,6 +3606,8 @@ struct Parts<'a> {
     secrets: secret_tasks::SecretHealth,
     /// The channel to the task that hands the changes of a secret of the node to the secret task.
     node_secrets: api::node_secrets::SecretControl,
+    /// The channel to the task that hands the changes of a TSIG key to the secret task.
+    tsig_control: api::tsig_keys::TsigControl,
     /// The listener set, which serves the doors of the API once the API exists.
     listeners: &'a Arc<listeners::Listeners>,
     /// What `GET /api/zones/{id}` reads beside the view of the zones ([`zone_handles`]).
@@ -3651,6 +3654,7 @@ async fn run(
         discovery,
         secrets,
         node_secrets,
+        tsig_control,
         listeners,
         zones: (stubs_in_force, anames, stub_refresh),
         started,
@@ -3754,7 +3758,7 @@ async fn run(
         tsig_keys: Some(api::Published::new(secrets.tsig)),
         listener_devices: Some(api::Published::new(listeners.device_report())),
         node_secrets: Some(node_secrets),
-        tsig_control: None,
+        tsig_control: Some(tsig_control),
         stubs_in_force,
         anames,
         stub_refresh: Some(stub_refresh),

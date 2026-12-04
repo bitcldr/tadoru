@@ -32,6 +32,7 @@ use zeroize::Zeroizing;
 
 use super::files::{Cause, Failed, Files, Found, Leaf, Outcome, Step, Walk, is_link, service};
 
+pub mod routes;
 mod served;
 
 pub(crate) use served::Changes;
@@ -178,6 +179,11 @@ impl MadeSecret {
     /// The base64 itself. Named so that each call says that a secret leaves the type.
     pub fn expose(&self) -> &str {
         &self.0
+    }
+
+    /// The buffer of the base64, moved out with no copy, for the one answer that holds it.
+    pub fn into_text(self) -> Zeroizing<String> {
+        self.0
     }
 }
 

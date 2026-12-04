@@ -1813,6 +1813,10 @@ const PART_WRITES: &[PartWrite] = &[
                 "a test of the routes of the secrets that builds a store for a login",
             ),
             (
+                "crates/front/src/secrets/tsig/routes/tests.rs",
+                "a test of the routes of the TSIG keys that builds a store for a login",
+            ),
+            (
                 "crates/tasks/src/auth_log.rs",
                 "the retry of the cut of the log of the store",
             ),
