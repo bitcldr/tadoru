@@ -7,6 +7,9 @@
 //! that name moves. A value that a source of the running revision reads is tried on it first,
 //! through `Readers`, and that source reloads after each commit, also where a sync failed.
 //!
+//! The task is also the one writer of `secrets/tsig/`: each change of the keys of TSIG writes the
+//! whole key file, then puts the new set in place in [`tsig::TsigServed`].
+//!
 //! Nothing here keeps a value out of a core dump: a value that is held is in the memory of the
 //! process. The drop of [`Secret`] wipes a value that the process lets go.
 
@@ -168,6 +171,19 @@ pub(crate) type Answer = Result<Done, Failure>;
 
 /// A change that the task takes.
 enum Ask {
+    Node(NodeAsk),
+    AddKey {
+        key: tsig::NewKey,
+        reply: oneshot::Sender<Result<tsig::KeyAdded, tsig::KeyFailure>>,
+    },
+    RemoveKey {
+        name: dns_proto::Name<'static>,
+        reply: oneshot::Sender<Result<tsig::KeyRemoved, tsig::KeyFailure>>,
+    },
+}
+
+/// A change of a secret of the node.
+enum NodeAsk {
     Write {
         secret: NodeSecret,
         value: Secret,
@@ -179,7 +195,7 @@ enum Ask {
     },
 }
 
-impl Ask {
+impl NodeAsk {
     fn secret(&self) -> NodeSecret {
         match self {
             Self::Write { secret, .. } | Self::Clear { secret, .. } => *secret,
@@ -189,6 +205,23 @@ impl Ask {
     fn reply(self) -> oneshot::Sender<Answer> {
         match self {
             Self::Write { reply, .. } | Self::Clear { reply, .. } => reply,
+        }
+    }
+}
+
+impl Ask {
+    /// Answer that the task stopped before it took the change.
+    fn refuse(self) {
+        match self {
+            Self::Node(ask) => {
+                let _ = ask.reply().send(Err(Failure::Stopping));
+            }
+            Self::AddKey { reply, .. } => {
+                let _ = reply.send(Err(tsig::KeyFailure::Stopping));
+            }
+            Self::RemoveKey { reply, .. } => {
+                let _ = reply.send(Err(tsig::KeyFailure::Stopping));
+            }
         }
     }
 }
@@ -301,6 +334,8 @@ impl Readers {
 /// What the task and its blocking work share.
 struct Inner {
     files: Files,
+    /// The key file of TSIG of the same state root, and what the server serves of it.
+    tsig: (tsig::TsigFile, tsig::TsigServed),
     book: Arc<SecretBook>,
     health: Arc<ArcSwap<Vec<SecretProblem>>>,
     /// The certificate that reads `tls_pkcs12_password`, or `None` for a task with no listeners.
@@ -433,6 +468,15 @@ impl Inner {
     }
 }
 
+impl Inner {
+    fn keys(&self) -> tsig::Changes<'_> {
+        tsig::Changes {
+            file: &self.tsig.0,
+            served: &self.tsig.1,
+        }
+    }
+}
+
 fn answer(reload: Reload, synced: Result<(), Failed>) -> Done {
     match synced {
         Ok(()) => Done::Committed { reload },
@@ -485,26 +529,48 @@ impl Secrets {
     pub(crate) async fn write(&self, secret: NodeSecret, value: Secret) -> Answer {
         let (reply, answer) = oneshot::channel();
         self.ask(
-            Ask::Write {
+            Ask::Node(NodeAsk::Write {
                 secret,
                 value,
                 reply,
-            },
+            }),
             answer,
         )
         .await
+        .unwrap_or(Err(Failure::Stopping))
     }
 
     pub(crate) async fn clear(&self, secret: NodeSecret) -> Answer {
         let (reply, answer) = oneshot::channel();
-        self.ask(Ask::Clear { secret, reply }, answer).await
+        self.ask(Ask::Node(NodeAsk::Clear { secret, reply }), answer)
+            .await
+            .unwrap_or(Err(Failure::Stopping))
     }
 
-    async fn ask(&self, ask: Ask, answer: oneshot::Receiver<Answer>) -> Answer {
-        if self.asks.send(ask).await.is_err() {
-            return Err(Failure::Stopping);
-        }
-        answer.await.unwrap_or(Err(Failure::Stopping))
+    /// Add a key of TSIG: the whole key file written, then the new set in place, before the
+    /// answer.
+    pub async fn add_key(&self, key: tsig::NewKey) -> Result<tsig::KeyAdded, tsig::KeyFailure> {
+        let (reply, answer) = oneshot::channel();
+        self.ask(Ask::AddKey { key, reply }, answer)
+            .await
+            .unwrap_or(Err(tsig::KeyFailure::Stopping))
+    }
+
+    /// Remove the key of TSIG of `name`, in any case, and its entries of the replay book.
+    pub async fn remove_key(
+        &self,
+        name: dns_proto::Name<'static>,
+    ) -> Result<tsig::KeyRemoved, tsig::KeyFailure> {
+        let (reply, answer) = oneshot::channel();
+        self.ask(Ask::RemoveKey { name, reply }, answer)
+            .await
+            .unwrap_or(Err(tsig::KeyFailure::Stopping))
+    }
+
+    /// The answer of the task, or `None` where it stopped before it answered.
+    async fn ask<T>(&self, ask: Ask, answer: oneshot::Receiver<T>) -> Option<T> {
+        self.asks.send(ask).await.ok()?;
+        answer.await.ok()
     }
 
     /// The book of now, for a list and for a reader of a secret.
@@ -531,15 +597,18 @@ impl Stopper {
     }
 }
 
-/// Start the task over the book that [`open`] read: the handle, the stop, and the problems of the
-/// health, which the task keeps current.
+/// Start the task over the book that [`open`] read and the keys of TSIG that
+/// [`tsig::TsigServed::open`] read: the handle, the stop, and the problems of the health of the
+/// node secrets, which the task keeps current. The task keeps the handle of the keys current.
 pub fn spawn(
     runtime: &tokio::runtime::Handle,
     files: Files,
     book: Arc<SecretBook>,
     (certificate, ways): (Option<Certificate>, Option<crate::outbound_ways::Ways>),
+    tsig: tsig::TsigServed,
 ) -> (Secrets, Stopper, Arc<ArcSwap<Vec<SecretProblem>>>) {
     spawn_with(runtime, files, book, |inner| {
+        inner.tsig.1 = tsig;
         inner.certificate = certificate;
         inner.ways = ways;
     })
@@ -568,6 +637,7 @@ fn spawn_with(
 ) -> (Secrets, Stopper, Arc<ArcSwap<Vec<SecretProblem>>>) {
     let health = Arc::new(ArcSwap::from_pointee(book.load().problems()));
     let mut inner = Inner {
+        tsig: (files.tsig(), tsig::TsigServed::of(tsig::Held::Unset)),
         files,
         book: Arc::clone(&book),
         health: Arc::clone(&health),
@@ -598,54 +668,110 @@ async fn run(inner: Arc<Inner>, mut asks: mpsc::Receiver<Ask>, mut stopped: ones
                 None => return,
             },
         };
-        let secret = ask.secret();
         let working = Arc::clone(&inner);
-        let (reply, answer) = match ask {
-            Ask::Write {
-                secret,
-                value,
-                reply,
-            } => (
-                reply,
-                tokio::task::spawn_blocking(move || working.write(secret, value)).await,
-            ),
-            Ask::Clear { secret, reply } => (
-                reply,
-                tokio::task::spawn_blocking(move || working.clear(secret)).await,
-            ),
-        };
-        let answer = match answer {
-            Ok(answer) => answer,
-            Err(error) => {
-                // No payload: the panic hook writes it, and a value can be in it.
-                tracing::error!(target: TARGET, %secret, error = %crate::ended(&error), "a change of a secret of the node ended without its answer");
-                let unsettling = Arc::clone(&inner);
-                let _ = tokio::task::spawn_blocking(move || unsettling.unsettle(secret)).await;
-                // Nothing tells how far the work went, so the result is not known.
-                Err(Failure::Unknown(Failed {
-                    step: Step::Ended,
-                    cause: Cause::System(None),
-                }))
+        match ask {
+            Ask::Node(ask) => node(&inner, ask).await,
+            Ask::AddKey { key, reply } => {
+                let joined =
+                    tokio::task::spawn_blocking(move || working.keys().add(key, now_seconds()))
+                        .await;
+                let _ = reply.send(keyed(&inner, joined).await);
             }
-        };
-        match &answer {
-            Err(Failure::Unwritten(failed)) => {
-                tracing::warn!(target: TARGET, %secret, error = %failed, "a change of a secret of the node was not written");
+            Ask::RemoveKey { name, reply } => {
+                let joined =
+                    tokio::task::spawn_blocking(move || working.keys().remove(&name)).await;
+                let _ = reply.send(keyed(&inner, joined).await);
             }
-            Err(Failure::Unknown(failed)) => {
-                tracing::warn!(target: TARGET, %secret, error = %failed, "a change of a secret of the node ended in a state that is not known; the next change reads the disk again");
-            }
-            Ok(Done::Uncertain { failed, .. }) => {
-                tracing::warn!(target: TARGET, %secret, error = %failed, "a change of a secret of the node is in place, and the sync after it failed, so a crash can still lose it");
-            }
-            _ => {}
         }
-        let _ = reply.send(answer);
     }
     asks.close();
     while let Ok(ask) = asks.try_recv() {
-        let _ = ask.reply().send(Err(Failure::Stopping));
+        ask.refuse();
     }
+}
+
+/// One change of a secret of the node, to its answer.
+async fn node(inner: &Arc<Inner>, ask: NodeAsk) {
+    let secret = ask.secret();
+    let working = Arc::clone(inner);
+    let (reply, answer) = match ask {
+        NodeAsk::Write {
+            secret,
+            value,
+            reply,
+        } => (
+            reply,
+            tokio::task::spawn_blocking(move || working.write(secret, value)).await,
+        ),
+        NodeAsk::Clear { secret, reply } => (
+            reply,
+            tokio::task::spawn_blocking(move || working.clear(secret)).await,
+        ),
+    };
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(error) => {
+            // No payload: the panic hook writes it, and a value can be in it.
+            tracing::error!(target: TARGET, %secret, error = %crate::ended(&error), "a change of a secret of the node ended without its answer");
+            let unsettling = Arc::clone(inner);
+            let _ = tokio::task::spawn_blocking(move || unsettling.unsettle(secret)).await;
+            // Nothing tells how far the work went, so the result is not known.
+            Err(Failure::Unknown(Failed {
+                step: Step::Ended,
+                cause: Cause::System(None),
+            }))
+        }
+    };
+    match &answer {
+        Err(Failure::Unwritten(failed)) => {
+            tracing::warn!(target: TARGET, %secret, error = %failed, "a change of a secret of the node was not written");
+        }
+        Err(Failure::Unknown(failed)) => {
+            tracing::warn!(target: TARGET, %secret, error = %failed, "a change of a secret of the node ended in a state that is not known; the next change reads the disk again");
+        }
+        Ok(Done::Uncertain { failed, .. }) => {
+            tracing::warn!(target: TARGET, %secret, error = %failed, "a change of a secret of the node is in place, and the sync after it failed, so a crash can still lose it");
+        }
+        _ => {}
+    }
+    let _ = reply.send(answer);
+}
+
+/// The answer of a change of the keys of TSIG, with its log line where it failed.
+async fn keyed<T>(
+    inner: &Arc<Inner>,
+    joined: Result<Result<T, tsig::KeyFailure>, tokio::task::JoinError>,
+) -> Result<T, tsig::KeyFailure> {
+    let answer = match joined {
+        Ok(answer) => answer,
+        Err(error) => {
+            // No payload: the panic hook writes it, and a secret can be in it.
+            tracing::error!(target: TARGET, error = %crate::ended(&error), "a change of the TSIG keys ended without its answer");
+            let unsettling = Arc::clone(inner);
+            let _ = tokio::task::spawn_blocking(move || unsettling.keys().ended()).await;
+            Err(tsig::KeyFailure::Unknown(Failed {
+                step: Step::Ended,
+                cause: Cause::System(None),
+            }))
+        }
+    };
+    match &answer {
+        Err(tsig::KeyFailure::Unwritten(failed)) => {
+            tracing::warn!(target: TARGET, error = %failed, "a change of the TSIG keys was not written");
+        }
+        Err(tsig::KeyFailure::Unknown(failed)) => {
+            tracing::warn!(target: TARGET, error = %failed, "a change of the TSIG keys ended in a state that is not known, so no TSIG key serves; the next change reads the disk again");
+        }
+        _ => {}
+    }
+    answer
+}
+
+/// The wall clock in seconds since the Unix epoch, 0 before it.
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 #[cfg(test)]

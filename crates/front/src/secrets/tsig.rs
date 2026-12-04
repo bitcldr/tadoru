@@ -32,6 +32,11 @@ use zeroize::Zeroizing;
 
 use super::files::{Cause, Failed, Files, Found, Leaf, Outcome, Step, Walk, is_link, service};
 
+mod served;
+
+pub(crate) use served::Changes;
+pub use served::{KeyAdded, KeyFailure, KeyRemoved, KeySecret, NewKey, TsigServed};
+
 /// The name of the key file in `secrets/tsig/`, and of its temporary file.
 pub(crate) const NAME: &str = "keys.toml";
 pub(crate) const TEMPORARY: &str = ".keys.toml.tmp";
@@ -111,9 +116,74 @@ impl FileKey {
         self.made
     }
 
+    /// A key whose secret the server makes: `output_len` octets of the algorithm from the
+    /// generator of the system, as long as the output of the hash, and the base64 of them for the
+    /// one answer that holds it. `hmac-sha1` and `hmac-sha1-96` exist for an old peer, so a key of
+    /// them takes the secret of that peer, and none is made.
+    pub fn make(
+        name: &Name<'_>,
+        algorithm: TsigAlgorithm,
+        created_at: u64,
+    ) -> Result<(Self, MadeSecret), NotMade> {
+        use rand::Rng as _;
+
+        if matches!(
+            algorithm,
+            TsigAlgorithm::HmacSha1 | TsigAlgorithm::HmacSha1Trunc96
+        ) {
+            return Err(NotMade::Old(algorithm));
+        }
+        let mut octets = Zeroizing::new(vec![0u8; algorithm.output_len()]);
+        rand::rng().fill(&mut octets[..]);
+        let key = Self::new(name, algorithm, &octets, created_at, true).map_err(NotMade::Key)?;
+        // Made at its final size, so no growth frees a part of it unwiped.
+        let mut text = Zeroizing::new(String::with_capacity(
+            base64::encoded_len(octets.len(), true).unwrap_or(0),
+        ));
+        STANDARD.encode_string(&octets[..], &mut text);
+        Ok((key, MadeSecret(text)))
+    }
+
     /// The key of the set that the server serves.
     fn key(&self) -> Option<TsigKey> {
         TsigKey::new(&self.name, self.algorithm, &self.secret).ok()
+    }
+
+    /// Another key with the same fields, and its own buffer of the secret, wiped at its drop.
+    fn copy(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            algorithm: self.algorithm,
+            secret: Zeroizing::new(Box::from(&self.secret[..])),
+            created_at: self.created_at,
+            made: self.made,
+        }
+    }
+}
+
+/// Why the server makes no secret for a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NotMade {
+    #[error("the server makes no secret for {}, which takes the secret of the old peer", .0.name())]
+    Old(TsigAlgorithm),
+    #[error(transparent)]
+    Key(TsigKeyProblem),
+}
+
+/// A secret that the server made, as the base64 of RFC 4648 section 4 with its padding, for the
+/// one answer that holds it. It prints as `<redacted>` and is wiped at its drop.
+pub struct MadeSecret(Zeroizing<String>);
+
+impl MadeSecret {
+    /// The base64 itself. Named so that each call says that a secret leaves the type.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for MadeSecret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("MadeSecret(<redacted>)")
     }
 }
 
@@ -177,6 +247,18 @@ impl KeyFile {
     /// Every key, in the order of the set.
     pub fn iter(&self) -> impl Iterator<Item = &FileKey> {
         self.keys.values()
+    }
+
+    /// Another file with the same keys, each with its own buffer of its secret, as the base of
+    /// the next write.
+    fn copy(&self) -> Self {
+        Self {
+            keys: self
+                .keys
+                .iter()
+                .map(|(folded, key)| (folded.clone(), key.copy()))
+                .collect(),
+        }
     }
 
     /// The set of these keys, which the server serves.

@@ -87,6 +87,8 @@ zeroize.workspace = true
 # The key file of TSIG, `secrets/tsig/keys.toml`, which the secret task reads and writes. The
 # fixtures of `test-support` write settings with it, and the tests read the manifests.
 toml.workspace = true
+# The secret of a new key of TSIG that the server makes, from the generator of the system.
+rand.workspace = true
 thiserror.workspace = true
 # A fixture behind `test-support` can name normal dependencies alone, because the binary builds
 # this crate as a library, without its dev-dependencies. The feature turns these on: the
@@ -126,6 +128,8 @@ http.workspace = true
 bytes.workspace = true
 # The text and the JSON forms of the log, for the tests that no value of a secret is in a line.
 tracing-subscriber.workspace = true
+# An entry of the replay book of TSIG, for the test that the entries of a removed key leave it.
+tadoru-core = { workspace = true, features = ["test-support"] }
 # The rendered metrics, for the tests of the gauges of the listeners.
 metrics-exporter-prometheus.workspace = true
 # The network namespace of a thread, for the tests of a device that a peer reaches.

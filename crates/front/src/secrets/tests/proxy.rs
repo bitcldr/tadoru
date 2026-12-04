@@ -25,8 +25,13 @@ fn proxied_with(root: &Path, routes: &Routes) -> (Secrets, Stopper, Files, Ways)
     let book = Arc::new(SecretBook::new(book));
     files.faults.clear();
     let runtime = tokio::runtime::Handle::current();
-    let (secrets, stopper, _health) =
-        spawn(&runtime, files.clone(), book, (None, Some(ways.clone())));
+    let (secrets, stopper, _health) = spawn(
+        &runtime,
+        files.clone(),
+        book,
+        (None, Some(ways.clone())),
+        tsig::TsigServed::of(tsig::Held::Unset),
+    );
     (secrets, stopper, files, ways)
 }
 
@@ -207,6 +212,7 @@ async fn an_unreadable_password_of_the_proxy_is_in_the_health_by_its_name() {
         files,
         book,
         (None, None),
+        tsig::TsigServed::of(tsig::Held::Unset),
     );
     assert_eq!(
         **health.load(),

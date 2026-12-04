@@ -119,6 +119,7 @@ pub(super) fn started_proxied(root: &Path, routes: &tadoru_core::Routes) -> Runn
         files.clone(),
         Arc::new(SecretBook::new(book)),
         (None, Some(ways)),
+        tsig::TsigServed::of(tsig::Held::Unset),
     );
     Running {
         secrets,
@@ -427,6 +428,7 @@ async fn an_unreadable_secret_is_in_the_health_until_a_write() {
         files,
         Arc::new(SecretBook::new(book)),
         (None, None),
+        tsig::TsigServed::of(tsig::Held::Unset),
     );
     assert!(health.load().is_empty());
     assert_eq!(
@@ -468,11 +470,11 @@ async fn the_stop_waits_for_the_change_in_progress_and_refuses_the_rest() {
     running
         .secrets
         .asks
-        .try_send(Ask::Write {
+        .try_send(Ask::Node(NodeAsk::Write {
             secret: SECRET,
             value: Secret::new("queued"),
             reply,
-        })
+        }))
         .unwrap_or_else(|_| panic!("the channel takes it"));
 
     let Running {

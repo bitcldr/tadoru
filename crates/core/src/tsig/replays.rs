@@ -199,7 +199,7 @@ impl Replays {
     /// or share is [`NotBooked::Full`], and else the MAC goes in. A replay meets its entry before
     /// the bounds, so it gets BADTIME in a full book too.
     #[cfg_attr(
-        not(test),
+        not(any(test, all(debug_assertions, feature = "test-support"))),
         expect(dead_code, reason = "the check of a request is its first caller")
     )]
     pub(crate) fn enter(
@@ -329,6 +329,14 @@ fn fold(name: &Name<'_>) -> Box<[u8]> {
     octets.make_ascii_lowercase();
     octets
 }
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod testing;
+
+/// The twin of the fixture, which fails a release build where its gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+mod testing {}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

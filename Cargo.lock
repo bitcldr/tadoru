@@ -1126,6 +1126,7 @@ dependencies = [
  "pipeline",
  "query-log",
  "quinn",
+ "rand 0.9.5",
  "rcgen",
  "resolver",
  "ring",

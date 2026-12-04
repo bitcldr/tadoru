@@ -23,5 +23,10 @@ zeroize.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 
+[features]
+# A fixture for the tests of another crate: an entry of the replay book with no check of a
+# request before it. It needs debug assertions too, so no release build holds it.
+test-support = []
+
 [lints]
 workspace = true
