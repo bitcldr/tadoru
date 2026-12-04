@@ -237,8 +237,13 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // in the console. Until its entry lands, the page shows the setting read-only
 // in "Other settings". The change that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
-  server: {},
-  node: {},
+  server: {
+    rate_stranger_answers_per_minute: "a rate limit of a stranger, in DNS, waits for a later console task",
+    rate_stranger_answers_per_second: "a rate limit of a stranger, in DNS, waits for a later console task",
+  },
+  node: {
+    recursion_private_on_global: "the switch beside allow_recursion, in This node, waits for a later console task",
+  },
   blocking: {},
 }
 
@@ -622,8 +627,11 @@ test("the defaults of a secondary zone follow the retry in Zone defaults, four t
 // With every key known, the DNS page shows no tab "Other settings": not for
 // the example of GET /api/server, and not for an answer that holds each
 // property of Server and each property of ZoneDefaults, the five defaults of
-// a secondary zone among them.
+// a secondary zone among them. A key that waits for its entry shows there
+// until its entry lands.
 test("no setting of a read of GET /api/server is an other setting", () => {
+  const others = (values: Record<string, unknown>) =>
+    otherSettings(flatten(values), "server").filter((setting) => !Object.hasOwn(WAITING.server, setting.key))
   const spec = SPEC as unknown as {
     paths: Record<
       string,
@@ -633,7 +641,7 @@ test("no setting of a read of GET /api/server is an other setting", () => {
   }
   const example = spec.paths["/api/server"]?.get.responses["200"]?.content["application/json"]?.example
   assert.ok(example)
-  assert.deepEqual(otherSettings(flatten(example), "server"), [])
+  assert.deepEqual(others(example), [])
   const all = (schema: string) =>
     Object.fromEntries(
       Object.entries(spec.components.schemas[schema]?.properties ?? {}).map(([key, value]) => [
@@ -643,7 +651,7 @@ test("no setting of a read of GET /api/server is an other setting", () => {
     )
   const zones = all("ZoneDefaults")
   for (const key of SECONDARY) assert.ok(key.slice("zones.".length) in zones, key)
-  assert.deepEqual(otherSettings(flatten({ ...all("Server"), zones }), "server"), [])
+  assert.deepEqual(others({ ...all("Server"), zones }), [])
 })
 
 test("limitsPhrase gives each time of a secondary zone its range in seconds and its default from the schema", () => {

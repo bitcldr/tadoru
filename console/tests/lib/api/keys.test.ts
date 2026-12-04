@@ -89,6 +89,17 @@ const TABLE: [Change, Action[]][] = [
     { kind: "records", id: "z1" },
     [invalidate(["zones", "one", "z1"]), invalidate(["zones", "list"]), reset(["zones", "records", "z1"])],
   ],
+  // The catalog zone lists its members, and the version of its records moves with each member.
+  [
+    { kind: "catalog-member", catalog: "cat", member: "z1" },
+    [
+      invalidate(["zones", "list"]),
+      invalidate(["zones", "one", "cat"]),
+      invalidate(["zones", "one", "z1"]),
+      reset(["zones", "records", "cat"]),
+      restart(["revisions", "list"]),
+    ],
+  ],
 ]
 
 test("each change gives the actions of the table, and no other", () => {

@@ -120,6 +120,60 @@ test("fieldOfZoneProblem of zone-exists", () => {
   assert.equal(fieldOfZoneProblem(problem(409, "zone-exists")), "id")
 })
 
+test("fieldOfZoneProblem of the setting id or name", () => {
+  assert.equal(fieldOfZoneProblem(problem(422, "invalid-zone", { setting: "name" })), "name")
+  assert.equal(fieldOfZoneProblem(problem(422, "invalid-zone", { setting: "id" })), "id")
+  assert.equal(fieldOfZoneProblem(problem(422, "invalid-zone", { setting: "kind" })), null)
+})
+
+test("an add refused with the setting name shows the words under Name, and its replay above the form", () => {
+  const p = problem(422, "invalid-zone", { setting: "name" })
+  assert.deepEqual(zoneOutcome("add", refused(p), NAME), { kind: "field", field: "name", problem: p })
+  assert.deepEqual(zoneOutcome("add", refused(p, true), NAME), { kind: "form", problem: p })
+})
+
+test("a removal of a catalog zone that zones name names the first three by their names, and counts the rest", () => {
+  const names = new Map([
+    ["a", "a.example"],
+    ["b", "b.example"],
+    ["c", "c.example"],
+  ])
+  const inUse = (zones?: string[]) => failed(problem(409, "catalog-in-use", zones ? { zones } : {}))
+  assert.deepEqual(zoneOutcome("remove", inUse(["a"]), NAME, names), {
+    kind: "toast",
+    notice: {
+      kind: "failedPhrase",
+      // One zone takes the words for one.
+      phrase: { key: "zones.catalog.inUse", values: { name: NAME, zones: "a.example", count: 1 } },
+    },
+    reload: false,
+  })
+  const three = zoneOutcome("remove", inUse(["a", "b", "c"]), NAME, names)
+  assert.deepEqual(three.kind === "toast" && three.notice.kind === "failedPhrase" && three.notice.phrase, {
+    key: "zones.catalog.inUse",
+    values: { name: NAME, zones: "a.example, b.example, c.example", count: 3 },
+  })
+  // An id with no name names itself.
+  assert.deepEqual(zoneOutcome("remove", inUse(["a", "gone", "b", "c", "d"]), NAME, names), {
+    kind: "toast",
+    notice: {
+      kind: "failedPhrase",
+      phrase: {
+        key: "zones.catalog.inUseMore",
+        values: { name: NAME, zones: "a.example, gone, b.example", count: 2 },
+      },
+    },
+    reload: false,
+  })
+  // With no list of zones, the toast gives the words of the server.
+  const bare = problem(409, "catalog-in-use")
+  assert.deepEqual(zoneOutcome("remove", failed(bare), NAME, names), {
+    kind: "toast",
+    notice: { kind: "failed", problem: bare },
+    reload: false,
+  })
+})
+
 test("fieldOfZoneProblem of an invalid-zone and a new-zone gives no field", () => {
   assert.equal(fieldOfZoneProblem(problem(422, "invalid-zone")), null)
   assert.equal(fieldOfZoneProblem(problem(422, "new-zone")), null)

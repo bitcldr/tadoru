@@ -27,6 +27,9 @@ type Options = {
   pendingRef: React.RefObject<ZonePending>
   // A thaw or a replace reset the records: the page drops its line about a move.
   onRecordsReset: () => void
+  // The names of the zones by their ids, for the toast of a catalog zone that
+  // zones name.
+  names?: ReadonlyMap<string, string>
 }
 
 export type ReplaceShown = {
@@ -43,7 +46,7 @@ const NO_REPLACE: ReplaceShown = { problem: null, line: null, count: 0 }
 // is the mutation of zoneChange, which reads the zone and its records once,
 // after the outcome: a turn and a freeze the zone, a thaw and a replace the
 // records too, and a removal the list.
-export function useZoneChange({ id, name, tag, pendingRef, onRecordsReset }: Options) {
+export function useZoneChange({ id, name, tag, pendingRef, onRecordsReset, names }: Options) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const alive = useUnmountSignal()
@@ -151,7 +154,7 @@ export function useZoneChange({ id, name, tag, pendingRef, onRecordsReset }: Opt
       void navigate({ to: "/zones/", ignoreBlocker: true })
       return
     }
-    show(pageStep("remove", outcome, name))
+    show(pageStep("remove", outcome, name, names))
   }
 
   async function freeze() {

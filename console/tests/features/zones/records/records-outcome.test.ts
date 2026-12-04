@@ -118,6 +118,15 @@ test("a 409 of a zone that is off, listed or without its journal shows the words
   }
 })
 
+test("a 409 zone-kind of a zone that became a catalog zone names the rule kind, shows the words and reads the zone again", () => {
+  const p = problem(409, "zone-kind", { rule: "kind" })
+  assert.deepEqual(recordsStep(failed(p), NAME, ORIGINS), {
+    kind: "toast",
+    notice: { kind: "failed", problem: p },
+    reload: "zone",
+  })
+})
+
 test("a 500 of a change that did not land reads the records again, and a defect reads nothing", () => {
   for (const rule of ["not-in-journal", "unknown", "append-refused", "unreplayable"]) {
     const p = problem(500, rule)

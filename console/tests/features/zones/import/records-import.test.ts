@@ -273,6 +273,9 @@ test("importStep closes the drawer with a toast for the zone that froze, went of
     const p = problem(409, rule)
     assert.deepEqual(importStep(failed(p), NAME, true), { kind: "toast", notice: { kind: "failed", problem: p } })
   }
+  // A zone that became a catalog zone under the same id names the rule kind, with no setting.
+  const kind = problem(409, "zone-kind", { rule: "kind" })
+  assert.deepEqual(importStep(failed(kind), NAME, true), { kind: "toast", notice: { kind: "failed", problem: kind } })
   assert.deepEqual(importStep(failed(problem(404, "not-held")), NAME, true), {
     kind: "gone",
     notice: { kind: "info", phrase: { key: "zones.gone", values: { name: NAME } } },

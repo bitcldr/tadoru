@@ -1,0 +1,270 @@
+// The rules of the page of a catalog zone: the rows of its members, the reads
+// of the other catalog zones, the zones that "Add member" offers, the bodies
+// of a join and of a removal, and what the drawer and the question do with
+// each answer. A catalog zone (RFC 9432) lists zones of this server, and the
+// server builds its records from them. The component calls `t`, so this file
+// gives keys of common.json and no English, except the words of the server.
+import type { Problem } from "../../../lib/api/problem.ts"
+import type { Applied } from "../../../lib/api/settings.ts"
+import type { MemberChange, ZoneRow } from "../../../lib/api/zones.ts"
+import type { SentOutcome } from "../../../lib/drafts/save.ts"
+import type { Notice } from "../../../lib/feedback/toast.ts"
+import type { Phrase } from "../../../lib/phrase.ts"
+import { withoutFinalDot } from "../../../lib/record-line.ts"
+import { canWrite, type Role } from "../../../lib/session/store.ts"
+import { idFromName, insideZone } from "../view.ts"
+
+// Where another catalog zone lists a zone: the id and the name of that
+// catalog zone, and the `coo` of the member there, the name of the catalog
+// zone that the member moves to.
+export type Listing = { catalog: string; name: string; coo: string | null }
+
+// What the reads of the other catalog zones give. The read of a primary does
+// not name its catalog zone yet, so the page reads each other catalog zone of
+// the list for it.
+export type OtherCatalogs =
+  | { kind: "loading" }
+  // The first read that failed. Its members could look free, so nothing
+  // counts on the reads until "Try again" reads it again.
+  | { kind: "failed"; problem: Problem }
+  // The listings of each zone id that another catalog zone lists.
+  | { kind: "ready"; listings: ReadonlyMap<string, readonly Listing[]> }
+
+// One read, as a query gives it: its data, or none yet, and its error.
+export type Read<T> = { data: T | undefined; error: Problem | null }
+
+// The ids of the other catalog zones of the list, to read.
+export function otherCatalogIds(list: readonly ZoneRow[], catalog: string): string[] {
+  return list.filter((zone) => zone.kind === "catalog" && zone.id !== catalog).map((zone) => zone.id)
+}
+
+// The state of the reads: the list, then the read of each other catalog
+// zone. A read with an error fails the whole, also where it kept older data.
+export function otherCatalogs(list: Read<readonly ZoneRow[]>, reads: readonly Read<ZoneRow>[]): OtherCatalogs {
+  if (list.error !== null) return { kind: "failed", problem: list.error }
+  const failed = reads.find((read) => read.error !== null)
+  if (failed?.error) return { kind: "failed", problem: failed.error }
+  if (list.data === undefined || reads.some((read) => read.data === undefined)) return { kind: "loading" }
+  const listings = new Map<string, Listing[]>()
+  for (const read of reads) {
+    const other = read.data
+    if (other === undefined) continue
+    for (const member of other.catalog?.members ?? []) {
+      const listing = { catalog: other.id, name: withoutFinalDot(other.name), coo: member.coo }
+      listings.set(member.zone, [...(listings.get(member.zone) ?? []), listing])
+    }
+  }
+  return { kind: "ready", listings }
+}
+
+// One row of the table of the members. `name` has no final dot. `id` is the
+// id of the zone where it is not the id that the name gives, else null.
+// `salt` is the mark of a salt, `moving` the name of the catalog zone that
+// the member moves to, and `movingHere` the name of the catalog zone that it
+// moves here from. `menu` is true where the row offers "Remove from catalog".
+export type MemberRow = {
+  zone: string
+  name: string
+  id: string | null
+  groups: readonly string[]
+  label: string
+  salt: Phrase | null
+  moving: string | null
+  movingHere: string | null
+  menu: boolean
+}
+
+// The rows, in the order of the read, which is the order of the labels. A
+// row is read-only where the member moves between two catalog zones: its own
+// `coo` names another, or another catalog zone lists it with a `coo` to this
+// one. A removal there takes `catalog_leaving` out too, so the user writes
+// the keys of a move by hand. Until the reads of the other catalog zones are
+// in, no row has a menu.
+export function memberRows(catalog: ZoneRow, others: OtherCatalogs, role: Role | null): MemberRow[] {
+  const apex = sameName(catalog.name)
+  return (catalog.catalog?.members ?? []).map((member) => {
+    const name = withoutFinalDot(member.name)
+    const here =
+      others.kind === "ready"
+        ? (others.listings.get(member.zone) ?? []).find(
+            (listing) => listing.coo !== null && sameName(listing.coo) === apex,
+          )
+        : undefined
+    const writes = role !== null && canWrite(role) && others.kind === "ready"
+    return {
+      zone: member.zone,
+      name,
+      id: idFromName(name) === member.zone ? null : member.zone,
+      groups: member.groups,
+      label: member.label,
+      salt: member.salt > 0 ? saltMark(member.meets) : null,
+      moving: member.coo === null ? null : withoutFinalDot(member.coo),
+      movingHere: here === undefined ? null : here.name,
+      menu: writes && member.coo === null && here === undefined,
+    }
+  })
+}
+
+function saltMark(meets: string | undefined): Phrase {
+  if (meets === undefined) return { key: "zones.catalog.saltAlone", values: {} }
+  return { key: "zones.catalog.salt", values: { name: withoutFinalDot(meets) } }
+}
+
+// A name to compare: no final dot, lower case.
+function sameName(name: string): string {
+  return withoutFinalDot(name).toLowerCase()
+}
+
+// The zones that "Add member" offers, by name: each primary that is not
+// frozen, that no catalog zone lists, and that is not at the name of the
+// catalog zone or below it. The server refuses a stub, a frozen zone and a
+// zone at or below the name of its catalog zone. A zone that another catalog
+// zone lists would leave it, and each secondary of that catalog zone would
+// delete its copy.
+export function freeZones(
+  list: readonly ZoneRow[],
+  catalog: ZoneRow,
+  listings: ReadonlyMap<string, unknown>,
+): ZoneRow[] {
+  const members = new Set((catalog.catalog?.members ?? []).map((member) => member.zone))
+  return list
+    .filter(
+      (zone) =>
+        zone.kind === "primary" &&
+        zone.state !== "frozen" &&
+        !members.has(zone.id) &&
+        !listings.has(zone.id) &&
+        !insideZone(zone.name, catalog.name),
+    )
+    .sort((a, b) => withoutFinalDot(a.name).localeCompare(withoutFinalDot(b.name), "en", { sensitivity: "base" }))
+}
+
+// The groups of the text area: one on each line, trimmed, with no empty
+// line. The server checks each value and their count.
+export function groupsOf(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+}
+
+// The body of "Add member": the id of the catalog zone, and the groups where
+// the user typed one.
+export function joinBody(catalog: string, groups: string): MemberChange {
+  const values = groupsOf(groups)
+  return values.length === 0 ? { catalog } : { catalog, catalog_groups: values }
+}
+
+// The body of "Remove from catalog": each member key as null. A key that the
+// file does not hold changes nothing, and the last three need `catalog`, so
+// the server refuses a body that keeps one of them.
+export function leaveBody(): MemberChange {
+  return { catalog: null, catalog_groups: null, catalog_leaving: null, catalog_epoch: null }
+}
+
+// Where the drawer of "Add member" shows the words of a refusal.
+export type MemberPlace = "groups" | "above"
+
+export type MemberStep =
+  // It closes with the toast. A member is never the zone of the page, so the
+  // page stays.
+  | { kind: "close"; notice: Notice; leave: false }
+  // Back to the form, with the words at `place`.
+  | { kind: "form"; text: Problem | Phrase; place: MemberPlace }
+  // Another change came first. The review stays with the line of a stale
+  // read, and the catalog zone reads again.
+  | { kind: "moved" }
+  // The review stays, with the words of the server.
+  | { kind: "review"; problem: Problem }
+  // The review stays, with the line of an outcome that is not known.
+  | { kind: "unknown"; problem: Problem }
+  | { kind: "aborted" }
+
+const ZONE_FROZEN = "/problems/zone-frozen"
+
+// What the drawer of "Add member" does with the outcome of its save. `name`
+// is the name of the member and `catalog` the name of the catalog zone, both
+// with no final dot.
+export function memberStep(outcome: SentOutcome<Applied>, name: string, catalog: string): MemberStep {
+  switch (outcome.kind) {
+    case "saved": {
+      const { revision } = outcome.answer
+      const phrase = { key: "zones.catalog.added", values: { name, catalog, revision } }
+      return { kind: "close", notice: { kind: "saved", phrase, revision }, leave: false }
+    }
+    case "conflict":
+      return { kind: "moved" }
+    case "refused": {
+      // A replay holds the first refusal in its detail, so it shows above.
+      const place = !outcome.replay && outcome.problem.setting === "catalog_groups" ? "groups" : "above"
+      return { kind: "form", text: outcome.problem, place }
+    }
+    case "failed":
+      return failedMember(outcome.problem, name)
+    case "unknown":
+      return { kind: "unknown", problem: outcome.problem }
+    case "aborted":
+      return { kind: "aborted" }
+  }
+}
+
+function failedMember(problem: Problem, name: string): MemberStep {
+  if (problem.status === 409 && problem.type === ZONE_FROZEN) {
+    return { kind: "form", text: { key: "zones.catalog.thawFirst", values: { name } }, place: "above" }
+  }
+  if (problem.status === 404) return { kind: "form", text: { key: "zones.gone", values: { name } }, place: "above" }
+  return { kind: "review", problem }
+}
+
+export type LeaveStep =
+  // It closes with the toast.
+  | { kind: "close"; notice: Notice; leave: false }
+  // It stays, with the words of the server, or with the line of a stale read
+  // or of an outcome that is not known.
+  | { kind: "stay"; problem: Problem | null; line: "moved" | "unknown" | null }
+  | { kind: "aborted" }
+
+// What the question of "Remove from catalog" does with the outcome of its
+// send. `name` is the name of the member and `catalog` the name of the
+// catalog zone, both with no final dot.
+export function leaveStep(outcome: SentOutcome<Applied>, name: string, catalog: string): LeaveStep {
+  switch (outcome.kind) {
+    case "saved": {
+      const { revision } = outcome.answer
+      const phrase = { key: "zones.catalog.left", values: { name, catalog, revision } }
+      return { kind: "close", notice: { kind: "saved", phrase, revision }, leave: false }
+    }
+    case "conflict":
+      return { kind: "stay", problem: null, line: "moved" }
+    case "unknown":
+      return { kind: "stay", problem: outcome.problem, line: "unknown" }
+    case "refused":
+      return { kind: "stay", problem: outcome.problem, line: null }
+    case "failed": {
+      const { problem } = outcome
+      if (problem.status === 409 && problem.type === ZONE_FROZEN) {
+        const phrase = { key: "zones.catalog.thawFirst", values: { name } }
+        return { kind: "close", notice: { kind: "failedPhrase", phrase }, leave: false }
+      }
+      if (problem.status === 404) {
+        return {
+          kind: "close",
+          notice: { kind: "info", phrase: { key: "zones.gone", values: { name } } },
+          leave: false,
+        }
+      }
+      return { kind: "stay", problem, line: null }
+    }
+    case "aborted":
+      return { kind: "aborted" }
+  }
+}
+
+// The names of the zones by their ids, with no final dot: the rows of the
+// list, then the members of a read of a catalog zone. The toast of a catalog
+// zone in use names its members by them.
+export function zoneNames(list: readonly Pick<ZoneRow, "id" | "name">[] = [], catalog?: ZoneRow): Map<string, string> {
+  const names = new Map(list.map((zone) => [zone.id, withoutFinalDot(zone.name)]))
+  for (const member of catalog?.catalog?.members ?? []) names.set(member.zone, withoutFinalDot(member.name))
+  return names
+}

@@ -197,3 +197,18 @@ test("consoleProblem gives each problem of the console its title and the status 
     assert.equal(consoleProblem(type, "").status, 0, type)
   }
 })
+
+test("a refusal of a removal of a catalog zone keeps the ids of its zones, and a list of another shape is dropped", async () => {
+  const document = {
+    type: "/problems/catalog-in-use",
+    title: "Zones name this catalog zone",
+    status: 409,
+    detail: "zones name the catalog zone catalog in catalog or catalog_leaving: a, b",
+    zones: ["a", "b"],
+  }
+  assert.deepEqual(await toProblem(answer(JSON.stringify(document), 409, PROBLEM_JSON)), document)
+  for (const zones of [["a", 2], "a", { a: 1 }, null]) {
+    const read = await toProblem(answer(JSON.stringify({ ...document, zones }), 409, PROBLEM_JSON))
+    assert.equal("zones" in read, false, JSON.stringify(zones))
+  }
+})

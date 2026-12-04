@@ -26,6 +26,7 @@ import { useConvert } from "@/features/zones/convert/use-convert"
 import { canRefresh } from "@/features/zones/stub/refresh"
 import { useStubRefresh } from "@/features/zones/stub/use-stub-refresh"
 import { ZoneMenu } from "@/features/zones/zone-menu"
+import { zoneNames } from "@/features/zones/catalog/catalog"
 import { useCrumb } from "@/contexts/crumb"
 import { type RecordsHanded, useRecordsHandoff } from "@/contexts/records-handoff"
 import { handoffStep } from "@/lib/records-handoff"
@@ -45,7 +46,7 @@ import {
 } from "@/features/zones/reads"
 import { keys as cacheKeys } from "@/lib/api/keys"
 import type { Problem } from "@/lib/api/problem"
-import { type RecordLine, zonesQuery } from "@/lib/api/zones"
+import { type RecordLine, type ZonesRead, zonesQuery } from "@/lib/api/zones"
 import { downloadText } from "@/lib/download"
 import { failed } from "@/lib/feedback/toast"
 import { type Phrase, textOf } from "@/lib/phrase"
@@ -139,6 +140,7 @@ function ZoneBody({ id }: { id: string }) {
     tag: zone?.etag,
     pendingRef: pending,
     onRecordsReset: () => setRecordsNotice(null),
+    names: zoneNames(client.getQueryData<ZonesRead>(cacheKeys.zones)?.data, zone?.data),
   })
   // The changes of the records that the review sends as one request,
   // and the dialog that adds or edits one record.

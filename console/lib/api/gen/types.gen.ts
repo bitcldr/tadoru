@@ -891,6 +891,59 @@ export type CatalogEntry = {
 export type CatalogFormat = 'auto' | 'abp';
 
 /**
+ * One member of a catalog zone of this server.
+ */
+export type CatalogMemberRow = {
+    /**
+     * The name of the catalog zone that the member moves to, which the `coo` property names. Set
+     * in the catalog zone of `catalog_leaving` alone, and `null` elsewhere.
+     */
+    coo: string | null;
+    /**
+     * The values of the `group` property of the member, from `catalog_groups`, in canonical
+     * order.
+     */
+    groups: Array<string>;
+    /**
+     * The label of the member below `zones` of the catalog zone: 8 characters that come from the
+     * name, `catalog_epoch` and the salt. A new label resets the member at each consumer.
+     */
+    label: string;
+    /**
+     * The name of the member whose label the label of this member meets at the salt 0. Present
+     * where `salt` is above 0 alone.
+     */
+    meets?: string;
+    /**
+     * The name of the member zone, with its final dot, in lower case as the catalog writes it.
+     */
+    name: string;
+    /**
+     * The salt of the label: 0, unless the label of the member at the salt 0 meets the label of
+     * a member whose name comes first in canonical order. A new member can then move the label,
+     * and each consumer resets the member.
+     */
+    salt: number;
+    /**
+     * The id of the member zone, whose `zone.toml` names the catalog zone in `catalog` or in
+     * `catalog_leaving`.
+     */
+    zone: string;
+};
+
+/**
+ * The members of a catalog zone of this server, as its build lists them.
+ */
+export type CatalogRow = {
+    /**
+     * Each member, in the order of the labels. A member zone that is off is still listed:
+     * turning a zone off does not delete it at each consumer, and taking it out of the catalog
+     * does.
+     */
+    members: Array<CatalogMemberRow>;
+};
+
+/**
  * What a known list is for.
  */
 export type CatalogTopic = 'ads' | 'privacy' | 'security' | 'adult' | 'gambling' | 'social' | 'fixes';
@@ -2494,6 +2547,20 @@ export type GrantedSource = {
 export type GroupSources = 'all' | 'named';
 
 /**
+ * An account that many addresses guess at.
+ */
+export type GuessedAccount = {
+    /**
+     * The name of the account.
+     */
+    account: string;
+    /**
+     * Its failed logins in the last hour, over every address and door together.
+     */
+    failures: number;
+};
+
+/**
  * Whether the server is answering, and what it is answering with.
  */
 export type Health = {
@@ -2519,12 +2586,24 @@ export type Health = {
      * as the server log warns at each start and each revision. An entry of `listen` at a global
      * address gets one entry for each range of `allow_recursion` of its family that holds an
      * address that is not global, such as `10.0.0.0/8`: a machine of the internet can forge such
-     * a source over UDP and get recursion. It gets one entry alone where `allow_recursion` holds
-     * every public address of its family. And `rate_bypass` gets one entry for each family of
-     * which it holds every public address. Nothing here is refused, and the server answers as the
-     * lists say. Absent where no list is named, and on the answer that needs no credential.
+     * a source over UDP. With `recursion_private_on_global` false, the default, such a source
+     * gets no recursion over UDP there, so a client of the range that asks there needs the
+     * setting. With it true, a forged source gets recursion. It gets one entry alone where
+     * `allow_recursion` holds every public address of its family. And `rate_bypass` gets one
+     * entry for each family of which it holds every public address. Nothing here is refused, and
+     * the server answers as the lists and that setting say. Absent where no list is named, and on
+     * the answer that needs no credential.
      */
     exposure?: Array<ExposureHealth>;
+    /**
+     * Each account whose failed logins in the last hour, over every address and door together,
+     * reached 100, by name. While it has, a login of the account gets 429 from an address that did
+     * not log in with it in the last 30 days, and an address that did still logs in. The server
+     * keeps the failures and those addresses in memory alone, so a restart forgets both. It names
+     * accounts, so only an admin reads it, and on the socket a caller whom the kernel names. Absent
+     * where no account has, and on the answer that needs no credential.
+     */
+    guessed_accounts?: Array<GuessedAccount>;
     last_failure?: Failure | null;
     /**
      * Each entry of `listen`, as `node.toml` writes it back: the address with its port, and `@`
@@ -2571,6 +2650,16 @@ export type Health = {
      * Absent on the answer that needs no credential, and where this build has no query log.
      */
     telemetry?: TelemetryHealth;
+    /**
+     * Why the key file of TSIG, `secrets/tsig/keys.toml` under the state root, does not read.
+     * While it does not, the server holds no TSIG key at all, and a change of the keys is refused
+     * until a read of the file passes again. Fix the owner, the mode or the text of the file, or
+     * remove it. A fix by hand takes effect at the next start, or at the next change of the keys,
+     * which reads the file again first. `unsettled` clears the same way: the next start or the
+     * next change of the keys reads the disk again. Absent where the file reads or is absent, and
+     * on the answer that needs no credential.
+     */
+    tsig_keys?: TsigKeysHealth;
     /**
      * How many upstreams are configured.
      */
@@ -3600,7 +3689,7 @@ export type NewZone = {
      */
     id: string;
     /**
-     * `primary`, the default, or `stub`.
+     * `primary`, the default, `stub`, or `catalog`. A catalog zone takes `id` and `name` alone.
      */
     kind?: NewZoneKind;
     /**
@@ -3631,7 +3720,7 @@ export type NewZone = {
 /**
  * What kind of zone `POST /api/zones` makes, or a convert of a zone turns it into.
  */
-export type NewZoneKind = 'primary' | 'stub';
+export type NewZoneKind = 'primary' | 'stub' | 'catalog';
 
 /**
  * `node.toml`: what this machine does.
@@ -3968,6 +4057,15 @@ export type Node = {
      * minute. An address or a subnet per entry, up to 64, and empty by default.
      */
     rate_bypass?: Array<string> | null;
+    /**
+     * Whether a client at an address that is not global, such as `10.0.0.5`, gets recursion over
+     * plain UDP at an address of `listen` that is global. `false` by default: a machine of the
+     * internet can forge such a source over UDP, so the server answers it as a client outside
+     * `allow_recursion`. Turn it on where your own clients ask a global address of this node from
+     * such a source, as a VPN client can. TCP and the encrypted transports do not read it. A
+     * revision applies it.
+     */
+    recursion_private_on_global?: boolean | null;
     /**
      * How many connections wait for the accept of each TCP listener of DNS: plain TCP, DNS over
      * TLS, DNS over HTTPS and `http_listen`. Past it the kernel drops a new handshake, and the
@@ -4428,6 +4526,15 @@ export type NodePatch = {
      */
     rate_bypass?: Array<string> | null;
     /**
+     * Whether a client at an address that is not global, such as `10.0.0.5`, gets recursion over
+     * plain UDP at an address of `listen` that is global. `false` by default: a machine of the
+     * internet can forge such a source over UDP, so the server answers it as a client outside
+     * `allow_recursion`. Turn it on where your own clients ask a global address of this node from
+     * such a source, as a VPN client can. TCP and the encrypted transports do not read it. A
+     * revision applies it.
+     */
+    recursion_private_on_global?: boolean | null;
+    /**
      * How many connections wait for the accept of each TCP listener of DNS: plain TCP, DNS over
      * TLS, DNS over HTTPS and `http_listen`. Past it the kernel drops a new handshake, and the
      * client tries again. The kernel cuts it at `net.core.somaxconn` with no word. 16 to 4096,
@@ -4760,6 +4867,11 @@ export type Problem = {
      * A stable identifier for the kind of failure, as a relative reference.
      */
     type: string;
+    /**
+     * The ids of the zones that name a catalog zone in `catalog` or `catalog_leaving`, sorted.
+     * Present on `409 catalog-in-use` alone.
+     */
+    zones?: Array<string> | null;
 };
 
 /**
@@ -6116,6 +6228,26 @@ export type Server = {
      */
     rate_resolutions_per_minute?: number | null;
     /**
+     * How many answers of a zone one client address outside `allow_recursion` gets in a minute
+     * over plain UDP, times `rate_window_minutes` in its window. A UDP source can be forged, and
+     * the answer goes to the address it names, so past this bar such a client gets an empty
+     * answer with the TC bit set, and a real client asks again over TCP. An answer with no record
+     * in it, such as a bare REFUSED, is not counted. 0 to 1000000, and 60 by default. Zero turns
+     * this bar off. The subnet of `rate_prefix` is allowed eight times as many. A client over
+     * TCP, DoT, DoH, DoQ or DoH over HTTP/3 is not held to it, and neither is a client in
+     * `rate_bypass`.
+     */
+    rate_stranger_answers_per_minute?: number | null;
+    /**
+     * How many answers of a zone every client outside `allow_recursion` gets together in one
+     * second over plain UDP. Past it, each such client gets an empty answer with the TC bit set
+     * until the second ends, as past `rate_stranger_answers_per_minute`. 500 answers of 1232
+     * bytes are about 5 Mbit/s, which bounds what forged queries can make this server send to
+     * other addresses. 0 to 1000000, and 500 by default. Zero turns this budget off. A client of
+     * `allow_recursion` and a client in `rate_bypass` never spend it.
+     */
+    rate_stranger_answers_per_second?: number | null;
+    /**
      * How many queries over plain UDP one client address can send in a minute, times
      * `rate_window_minutes` in its window. It is a second bar on the same count: a query over
      * plain UDP passes under this bar, and a query over TCP, DoT, DoH, DoQ or DoH over HTTP/3
@@ -6540,6 +6672,26 @@ export type ServerPatch = {
      */
     rate_resolutions_per_minute?: number | null;
     /**
+     * How many answers of a zone one client address outside `allow_recursion` gets in a minute
+     * over plain UDP, times `rate_window_minutes` in its window. A UDP source can be forged, and
+     * the answer goes to the address it names, so past this bar such a client gets an empty
+     * answer with the TC bit set, and a real client asks again over TCP. An answer with no record
+     * in it, such as a bare REFUSED, is not counted. 0 to 1000000, and 60 by default. Zero turns
+     * this bar off. The subnet of `rate_prefix` is allowed eight times as many. A client over
+     * TCP, DoT, DoH, DoQ or DoH over HTTP/3 is not held to it, and neither is a client in
+     * `rate_bypass`.
+     */
+    rate_stranger_answers_per_minute?: number | null;
+    /**
+     * How many answers of a zone every client outside `allow_recursion` gets together in one
+     * second over plain UDP. Past it, each such client gets an empty answer with the TC bit set
+     * until the second ends, as past `rate_stranger_answers_per_minute`. 500 answers of 1232
+     * bytes are about 5 Mbit/s, which bounds what forged queries can make this server send to
+     * other addresses. 0 to 1000000, and 500 by default. Zero turns this budget off. A client of
+     * `allow_recursion` and a client in `rate_bypass` never spend it.
+     */
+    rate_stranger_answers_per_second?: number | null;
+    /**
      * How many queries over plain UDP one client address can send in a minute, times
      * `rate_window_minutes` in its window. It is a second bar on the same count: a query over
      * plain UDP passes under this bar, and a query over TCP, DoT, DoH, DoQ or DoH over HTTP/3
@@ -6779,7 +6931,8 @@ export type ServerPatch = {
      * secondary whose `zone.toml` names none: `off`, `verify` or `require`. `verify` by default:
      * a copy whose ZONEMD record this build can check must match it, and a copy with none loads.
      * Under `require`, only a copy that matches its ZONEMD record loads. `off` checks nothing.
-     * This build reads the key and checks no copy yet.
+     * This build checks each copy that a transfer brings, and does not check a saved copy at a
+     * start yet.
      */
     'zones.zonemd'?: 'off' | 'verify' | 'require' | null;
 };
@@ -7559,6 +7712,23 @@ export type TransferRuleRow = {
 export type TryOutcome = 'succeeded' | 'failed';
 
 /**
+ * Why the key file of TSIG does not read. It holds a word of a closed set, and nothing of the
+ * file: no path, mode, user, name of a key or octet of a secret.
+ */
+export type TsigKeysHealth = {
+    /**
+     * Why the file does not read.
+     */
+    reason: TsigKeysReason;
+};
+
+/**
+ * Why the key file of TSIG does not read. The words that start with `directory_` are about
+ * `secrets/` or `secrets/tsig/` under the state root.
+ */
+export type TsigKeysReason = 'link' | 'not_a_file' | 'wrong_owner' | 'wrong_mode' | 'too_large' | 'unread' | 'not_toml' | 'version' | 'bad_entry' | 'duplicate' | 'too_many' | 'directory_link' | 'directory_not_a_directory' | 'directory_wrong_owner' | 'directory_wrong_mode' | 'directory_unread' | 'unsettled';
+
+/**
  * The figures of counts that do not fit the room of a store in memory.
  */
 export type UnfitHealth = {
@@ -7847,7 +8017,8 @@ export type ZoneDefaults = {
      * secondary whose `zone.toml` names none: `off`, `verify` or `require`. `verify` by default:
      * a copy whose ZONEMD record this build can check must match it, and a copy with none loads.
      * Under `require`, only a copy that matches its ZONEMD record loads. `off` checks nothing.
-     * This build reads the key and checks no copy yet.
+     * This build checks each copy that a transfer brings, and does not check a saved copy at a
+     * start yet.
      */
     zonemd?: 'off' | 'verify' | 'require' | null;
 };
@@ -7924,7 +8095,7 @@ export type ZoneHealthState = 'off' | 'stopped' | 'at_files' | 'unsettled' | 'fr
 /**
  * What kind of zone it is.
  */
-export type ZoneKind = 'primary' | 'stub';
+export type ZoneKind = 'primary' | 'stub' | 'catalog';
 
 /**
  * One zone of an operator, as the server runs it.
@@ -7935,6 +8106,11 @@ export type ZoneRow = {
      * stands. Present for a zone with ANAME records on `GET /api/zones/{id}` alone.
      */
     anames?: Array<AnameRow>;
+    /**
+     * The members of a catalog zone, as its build lists them, each with its label and its salt.
+     * Present for a catalog zone on `GET /api/zones/{id}` alone.
+     */
+    catalog?: CatalogRow;
     /**
      * Whether `zone.toml` turns the zone on. A zone turned off answers no name.
      */
@@ -10080,7 +10256,7 @@ export type HealthData = {
 
 export type HealthErrors = {
     /**
-     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * The request carries the session cookie of its door more than once (`two-session-cookies`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**
@@ -11410,7 +11586,7 @@ export type LogOutData = {
     body?: never;
     headers: {
         /**
-         * The session cookie, as `tadoru_session=<id>.<secret>`. This route is for a cookie only
+         * The session cookie, as `__Host-tadoru_session=<id>.<secret>` on a TCP door and `tadoru_session=<id>.<secret>` on the socket. Each door reads its own name alone. This route is for a cookie only
          */
         cookie: string;
         /**
@@ -11425,7 +11601,7 @@ export type LogOutData = {
 
 export type LogOutErrors = {
     /**
-     * A bearer token was sent, and this route ends a cookie's session. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * A bearer token was sent, and this route ends a cookie's session. Or: the request carries the session cookie of its door more than once (`two-session-cookies`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**
@@ -11473,7 +11649,7 @@ export type ReadSessionData = {
     body?: never;
     headers: {
         /**
-         * The session cookie, as `tadoru_session=<id>.<secret>`. This route is for a cookie only
+         * The session cookie, as `__Host-tadoru_session=<id>.<secret>` on a TCP door and `tadoru_session=<id>.<secret>` on the socket. Each door reads its own name alone. This route is for a cookie only
          */
         cookie: string;
     };
@@ -11484,7 +11660,7 @@ export type ReadSessionData = {
 
 export type ReadSessionErrors = {
     /**
-     * A bearer token was sent, and this route reads a cookie's session. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * A bearer token was sent, and this route reads a cookie's session. Or: the request carries the session cookie of its door more than once (`two-session-cookies`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**
@@ -11545,7 +11721,7 @@ export type LogInErrors = {
      */
     415: Problem;
     /**
-     * Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another
+     * Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another. Or: 100 failed logins or more at that name in the last hour, from every address together, and this address has not logged in with it in the last 30 days. Such an address waits, and an address that has logged in with it does not
      */
     429: Problem;
     /**
@@ -11562,7 +11738,7 @@ export type LogInError = LogInErrors[keyof LogInErrors];
 
 export type LogInResponses = {
     /**
-     * Logged in, with the cookie set. The answer carries `Cache-Control: no-store` and `Vary: Cookie`
+     * Logged in, with the cookie set: `__Host-tadoru_session` with `Path=/` and `Secure` on a TCP door, where a second `Set-Cookie` ends an old `tadoru_session`, and `tadoru_session` with `Path=/api` on the socket. The answer carries `Cache-Control: no-store` and `Vary: Cookie`
      */
     200: Identity;
 };
@@ -12219,7 +12395,7 @@ export type CreateErrors = {
      */
     415: Problem;
     /**
-     * The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid, such as a primary that is no address or a server outside the zone with an address
+     * The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid, such as a primary that is no address or a server outside the zone with an address
      */
     422: Problem;
     /**
@@ -12295,7 +12471,7 @@ export type DeleteErrors = {
      */
     408: Problem;
     /**
-     * The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none
+     * The zone is frozen (`zone-frozen`): thaw it first. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none
      */
     409: Problem;
     /**
@@ -12370,7 +12546,7 @@ export type OneError = OneErrors[keyof OneErrors];
 
 export type OneResponses = {
     /**
-     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses
+     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses
      */
     200: ZoneRow;
 };
@@ -12379,7 +12555,7 @@ export type OneResponse = OneResponses[keyof OneResponses];
 
 export type PatchData = {
     /**
-     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A key that the file does not hold, sent as `null`, changes nothing
+     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify` and `transfer.allow`. A primary names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. A key that the file does not hold, sent as `null`, changes nothing
      */
     body: {
         [key: string]: unknown;
@@ -12514,7 +12690,7 @@ export type CheckpointErrors = {
      */
     408: Problem;
     /**
-     * The state of the zone is in the way, and a later change or the next start settles it: it is frozen and its files wait for its thaw (`zone-frozen`), it is stopped or its last update did not settle (`zone-state`), or a command waits for the next start (`unfinished`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)
+     * The state of the zone is in the way, and a later change or the next start settles it: it is frozen and its files wait for its thaw (`zone-frozen`), it is stopped or its last update did not settle (`zone-state`), or a command waits for the next start (`unfinished`). Or the zone is a catalog zone, whose records the server builds (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)
      */
     409: Problem;
     /**
@@ -12601,7 +12777,7 @@ export type ConvertErrors = {
      */
     408: Problem;
     /**
-     * The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none
+     * The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. The zone is a catalog zone, which no convert changes (`zone-kind`, with `setting` `kind`). Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none
      */
     409: Problem;
     /**
@@ -12613,7 +12789,7 @@ export type ConvertErrors = {
      */
     415: Problem;
     /**
-     * The body names no zone this server can make (`invalid-zone`, with the key in `setting`): a key of another kind, an empty list, both lists of a stub or neither, a list past its bound, a name that does not read, or an `id` that is not an id. The zone is of that kind and source already (`same-kind`, with `setting` `kind`), with a new `id` too. A trace of a journal is in the way (`zone-journal`, with `setting` `id`): under the id with no new `id`, under the new `id`, or a look for one that failed. The defaults write no `records.zone` for a primary (`new-zone`). Or `invalid-configuration`: the record of the running revision or the old `zone.toml` does not read, the freeze state of a primary is in doubt, or the configuration with the new zone would not be valid
+     * The body names no zone this server can make (`invalid-zone`, with the key in `setting`): a key of another kind, an empty list, both lists of a stub or neither, `kind` `catalog` (with `setting` `kind`: make a catalog zone with `POST /api/zones`), a list past its bound, a name that does not read, or an `id` that is not an id. The zone is of that kind and source already (`same-kind`, with `setting` `kind`), with a new `id` too. A trace of a journal is in the way (`zone-journal`, with `setting` `id`): under the id with no new `id`, under the new `id`, or a look for one that failed. The defaults write no `records.zone` for a primary (`new-zone`). Or `invalid-configuration`: the record of the running revision or the old `zone.toml` does not read, the freeze state of a primary is in doubt, or the configuration with the new zone would not be valid
      */
     422: Problem;
     /**
@@ -12692,7 +12868,7 @@ export type CheckErrors = {
      */
     408: Problem;
     /**
-     * The refusals of the convert: `zone-frozen`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key
+     * The refusals of the convert: `zone-frozen`, `zone-kind`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key
      */
     409: Problem;
     /**
@@ -12771,7 +12947,7 @@ export type ExportError = ExportErrors[keyof ExportErrors];
 
 export type ExportResponses = {
     /**
-     * The zone as master file text, with every update applied. It reads back into the same zone. The entity tag is the version of the records that the pages of the records give, which a change of the records through the API will take as `If-Match`
+     * The zone as master file text, with every update applied, or the records that the server builds for a catalog zone. It reads back into the same zone. The entity tag is the version of the records that the pages of the records give, which a change of the records through the API will take as `If-Match`
      */
     200: string;
 };
@@ -12822,7 +12998,7 @@ export type FreezeErrors = {
      */
     408: Problem;
     /**
-     * The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)
+     * The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or the zone is a catalog zone, whose records the server builds (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)
      */
     409: Problem;
     /**
@@ -12921,7 +13097,7 @@ export type ImportErrors = {
      */
     408: Problem;
     /**
-     * With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none
+     * With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or the zone is a catalog zone, whose records the server builds (`zone-kind`, with `setting` `kind`). Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none
      */
     409: Problem;
     /**
@@ -13016,7 +13192,7 @@ export type RecordsError = RecordsErrors[keyof RecordsErrors];
 
 export type RecordsResponses = {
     /**
-     * One page of the records the zone serves and the records it turns off, with every update applied, the comment and the expiry time of each record that has one, the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The comment, the expiry time and the time of a refresh come from the files and the journal. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. `modified_at` alone is outside the version and the entity tag, and two reads of one version can give different values of it: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps `modified_at` by the version or the entity tag. `refreshed_at`, `comment` and `expires_at` are inside the version
+     * One page of the records the zone serves and the records it turns off, with every update applied, the comment and the expiry time of each record that has one, the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The comment, the expiry time and the time of a refresh come from the files and the journal. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. `modified_at` alone is outside the version and the entity tag, and two reads of one version can give different values of it: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps `modified_at` by the version or the entity tag. `refreshed_at`, `comment` and `expires_at` are inside the version. A catalog zone gives the records that the server builds for it, and its version moves with each change of a zone that it lists too
      */
     200: RecordsPage;
 };
@@ -13071,7 +13247,7 @@ export type ChangeErrors = {
      */
     408: Problem;
     /**
-     * The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key
+     * The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key. Or the zone is a catalog zone, whose records the server builds (`zone-kind`, with the `rule` `kind`), which no key keeps
      */
     409: RecordProblem;
     /**
@@ -13169,7 +13345,7 @@ export type MergeErrors = {
      */
     408: Problem;
     /**
-     * The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key
+     * The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key. Or the zone is a catalog zone, whose records the server builds (`zone-kind`, with the `rule` `kind`), which no key keeps
      */
     409: RecordProblem;
     /**
@@ -13248,7 +13424,7 @@ export type RefreshErrors = {
      */
     408: Problem;
     /**
-     * A primary zone or a static stub, which has nothing to refresh (`zone-kind`). Or `zone.toml` turns the stub off, so it has no route and no refresh (`zone-off`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again
+     * A primary zone, a catalog zone or a static stub, which has nothing to refresh (`zone-kind`). Or `zone.toml` turns the stub off, so it has no route and no refresh (`zone-off`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again
      */
     409: Problem;
     /**
@@ -13331,7 +13507,7 @@ export type ThawErrors = {
      */
     408: Problem;
     /**
-     * The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)
+     * The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or the zone is a catalog zone, whose records the server builds (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)
      */
     409: Problem;
     /**

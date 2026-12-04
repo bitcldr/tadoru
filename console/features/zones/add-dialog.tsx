@@ -36,7 +36,7 @@ import {
   type ZonePending,
 } from "@/features/zones/add"
 import { fileProblem, IMPORT_LIMIT, importProblem, importText } from "@/features/zones/import/import"
-import { zoneOutcome } from "@/features/zones/outcome"
+import { type ZoneField, zoneOutcome } from "@/features/zones/outcome"
 import { changeOf, runZoneChange, zoneChange } from "@/features/zones/reads"
 import { needsAddresses } from "@/features/zones/view"
 
@@ -113,8 +113,10 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
   const { mutateAsync, reset } = useMutation(zoneChange())
   const [draft, setDraftState] = useState(EMPTY_ADD)
   const [problem, setProblem] = useState<Problem | null>(null)
-  // The words of the server under Id.
-  const [idError, setIdError] = useState<string | null>(null)
+  // The words of the server under Id or under Name.
+  const [fieldError, setFieldError] = useState<{ field: ZoneField; text: string } | null>(null)
+  const idError = fieldError?.field === "id" ? fieldError.text : null
+  const nameError = fieldError?.field === "name" ? fieldError.text : null
   const [unknown, setUnknown] = useState(false)
   // The row of the servers that has no address, until the user edits the form.
   const [missing, setMissing] = useState<number | null>(null)
@@ -125,6 +127,7 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
   }
   const addressesId = useId()
   const idRef = useRef<HTMLInputElement>(null)
+  const nameRef = useRef<HTMLInputElement>(null)
   const [refused, setRefused] = useState(0)
   // The refusal of the zone file, and a count that moves the focus again.
   const [fileError, setFileError] = useState<FileError | null>(null)
@@ -136,13 +139,15 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
     setFileAttempt((count) => count + 1)
   }
 
-  // A refusal moves the focus: to Id for its own words, else to the lines
-  // above the fields.
+  // A refusal moves the focus: to Id or Name for their own words, else to the
+  // lines above the fields.
   useEffect(() => {
     if (refused === 0) return
-    const target = idError === null ? document.getElementById(PROBLEM_ID) : idRef.current
+    const field = fieldError?.field
+    const target =
+      field === "id" ? idRef.current : field === "name" ? nameRef.current : document.getElementById(PROBLEM_ID)
     target?.focus()
-  }, [refused, idError])
+  }, [refused, fieldError])
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -177,7 +182,7 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
     const sent = sentFor(pendingRef.current, "add", "", body)
     pendingRef.current = startPending(pendingRef.current, "add", "", sent)
     setProblem(null)
-    setIdError(null)
+    setFieldError(null)
     setUnknown(false)
     setFileError(null)
     // The add reads the list again after its outcome (zoneChange).
@@ -202,7 +207,7 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
     const result = zoneOutcome("add", outcome, body.name)
     switch (result.kind) {
       case "field":
-        setIdError(result.problem.detail ?? result.problem.title)
+        setFieldError({ field: result.field, text: result.problem.detail ?? result.problem.title })
         break
       case "form":
         setProblem(fromFile && draft.file ? importProblem(result.problem, draft.file.name) : result.problem)
@@ -242,6 +247,8 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
             onChange={(name) => setDraft(withName(draft, name))}
             autoComplete="off"
             required
+            error={nameError}
+            inputRef={nameRef}
           />
           <TextField
             label="zones.id"

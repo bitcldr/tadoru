@@ -38,6 +38,9 @@ export type Problem = {
   // A 403 needs-admin of a change of blocking.toml or node.toml, of its
   // check or of a rollback names each list whose reach only an admin gives.
   sources?: readonly GrantedSource[]
+  // A 409 catalog-in-use of a removal of a catalog zone names the ids of the
+  // zones that name it in catalog or catalog_leaving.
+  zones?: readonly string[]
 }
 
 // One list of a 403 needs-admin: its id, and the reach that the change gives
@@ -150,6 +153,9 @@ function readProblem(value: unknown): Problem | undefined {
   if (typeof fields.checksum === "string") problem.checksum = fields.checksum
   const sources = grantedSources(fields.sources)
   if (sources.length > 0) problem.sources = sources
+  // A list with an item that is not a string is no list of ids, so it goes whole.
+  const { zones } = fields
+  if (Array.isArray(zones) && zones.every((zone) => typeof zone === "string")) problem.zones = zones
   const { counts } = fields
   if (typeof counts === "object" && counts !== null && !Array.isArray(counts)) {
     problem.counts = counts as Record<string, unknown>

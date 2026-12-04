@@ -222,10 +222,12 @@ export type ZoneSend = { change: Change; send: () => Promise<SentOutcome<unknown
 // Whether an outcome reads again what the action changed: each answer but a page that closed. A
 // refusal reads too, so a stale tag gets the tag of the new revision, and an answer that never
 // came may have applied. A zone that is gone (404) reads the list, which drops its row, but not the
-// zone, whose page goes back to the list.
+// zone, whose page goes back to the list. A member that is gone reads too: the page of its catalog
+// zone stays, and lists the members again.
 export function readsAfter(change: Change, outcome: SentOutcome<unknown>): boolean {
   if (outcome.kind === "aborted") return false
-  return outcome.kind === "saved" || outcome.problem.status !== 404 || change.kind === "zone-list"
+  if (outcome.kind === "saved" || outcome.problem.status !== 404) return true
+  return change.kind === "zone-list" || change.kind === "catalog-member"
 }
 
 // The change of keys.ts of each action. An add or a removal from the list changes the list. Each

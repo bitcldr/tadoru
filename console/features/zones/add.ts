@@ -194,10 +194,13 @@ export function missingAddress(rows: readonly ServerRow[], apex: string): number
 // refuses an empty list or one over eight. A name server left empty is left out of a
 // primary, and so is a list of addresses that is empty or that the dialog does
 // not show, and the serial scheme of the DNS settings. A stub sends no serial,
-// which the server refuses. The server checks the rest.
+// which the server refuses. A catalog zone sends its name and its id alone,
+// because the server builds its records and refuses any other key. The server
+// checks the rest.
 export function addBody(draft: AddDraft): NewZone {
   const name = draft.name.trim()
   const id = draft.id.trim()
+  if (draft.kind === "catalog") return { name, id, kind: "catalog" }
   if (draft.kind === "stub") {
     return draft.source === "listed"
       ? { name, id, kind: "stub", servers: serversBody(draft.servers, name) }

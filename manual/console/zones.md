@@ -23,8 +23,10 @@ The table has one row for each zone, sorted by name. The sort ignores capital le
 
 - "Name": the name of the zone, without its last dot. The name shows
   in a monospace font. Click it to open the page of the zone.
-- "Kind": "Primary" or "Stub". A primary zone holds its own records. A stub zone takes its names
-  from other servers and holds no records here. Another word is a kind that a newer server sent.
+- "Kind": "Primary", "Stub" or "Catalog". A primary zone holds its own records. A stub zone takes
+  its names from other servers and holds no records here. A catalog zone lists other zones of this
+  server, and the server builds its records from that list. A secondary server that reads the
+  catalog copies each zone of the list. Another word is a kind that a newer server sent.
 - "State": what the zone does now.
   - "Takes updates" in green: the zone answers from its records, and the server accepts changes to
     them.
@@ -32,6 +34,7 @@ The table has one row for each zone, sorted by name. The sort ignores capital le
   - "Frozen for 2 days" in yellow-brown: somebody froze the zone. The server takes no change to it
     until somebody thaws it.
   - "Stub" in gray: the zone is a stub.
+  - "Built from its members" in gray: the zone is a catalog zone. It is never frozen.
   - "Off" in gray: somebody turned the zone off. The server keeps its records and answers no name
     from it.
   - "Stopped" or "Journal failed" in red: the server did not use the journal of the zone. The
@@ -40,7 +43,8 @@ The table has one row for each zone, sorted by name. The sort ignores capital le
   - A zone that is off, stopped, failed or unsettled and also frozen shows both, such as "Off,
     frozen for 2 days".
   - Another word in yellow-brown: a newer server sent a state that this console does not know.
-- "Records": how many records the zone holds, such as "14". A zone with some records turned off
+- "Records": how many records the zone holds, such as "14". A catalog zone shows the records
+  that the server built. A zone with some records turned off
   shows "9, 1 off". A dash means the server gives no count. A stopped zone has no count until the
   server starts again.
 - "Serial": the version number of the zone. A dash means the zone has none, as a stub has none.
@@ -171,8 +175,9 @@ The server can find an error in the file. Then the panel shows its words above t
 name of the file, such as "home.arpa.zone: line 7: ...". Fix the file, then choose it again. A large
 file over a slow link can end in a time-out. Then run `tadoru zone import` on the server.
 
-If the id is in use, the words of the server show under "Id". If the server refuses something
-else, such as a name that is not valid, its words show above the fields. The panel stays open,
+If the id is in use or not valid, the words of the server show under "Id". If the name is not
+valid, such as a name with `*` or a name that is too long, its words show under "Name". If the
+server refuses something else, its words show above the fields. The panel stays open,
 and you can fix the field and click "Add zone" again.
 
 If the server does not say whether it added the zone, the panel stays open and says so. Click
@@ -190,7 +195,7 @@ comes, and the panel waits for it before it sends.
 
 ## Remove a zone
 
-An operator and an admin see a menu button at the end of each primary row. Its name for a screen
+An operator and an admin see a menu button at the end of each primary row and each catalog row. Its name for a screen
 reader is "More actions for home.arpa". Click it, then click "Remove zone".
 
 - A stub zone has no menu.
@@ -212,6 +217,11 @@ reads the list again.
 - If the server does not say whether it removed the zone, the page shows a toast with the words of
   the server. Click "Remove zone" again to send the same request. It cannot remove the zone twice.
 - If the zone is frozen, the toast shows "Thaw the zone first."
+- If the zone is a catalog zone that still lists zones, the server keeps it. The toast names
+  the first three of them, such as "Zones are members of catalog.invalid: example.com,
+  example.org, lab.example and 2 more zones. Take each zone out of the catalog first." With one
+  member, the toast says "A zone is a member of catalog.invalid: example.com. Take it out of the
+  catalog first." A zone that the page does not know shows its id. The page reads the list again.
 
 ## The page of one zone
 

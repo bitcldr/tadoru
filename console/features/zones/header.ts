@@ -6,10 +6,11 @@ import { textOf } from "../../lib/phrase.ts"
 import { withoutFinalDot } from "../../lib/record-line.ts"
 import { kindWord, zoneState } from "./view.ts"
 
-// `name` has no final dot. `line` is "Primary. Takes updates. Serial 7." or
-// "Stub, learned from its primaries.", or "Stub." `records` is the count line, or null
-// where the server gives no count or the zone is a stub. `reason` is the words
-// of the server for a zone that is not served as usual, or null.
+// `name` has no final dot. `line` is "Primary. Takes updates. Serial 7.",
+// "Catalog. 3 members. Serial 7.", "Stub, learned from its primaries.", or
+// "Stub." `records` is the count line, or null where the server gives no count
+// or the zone is a stub. `reason` is the words of the server for a zone that
+// is not served as usual, or null.
 export type ZoneHeader = { name: string; line: string; records: string | null; reason: string | null }
 
 export function zoneHeader(zone: ZoneRow, now: number, lang: string, t: Translate): ZoneHeader {
@@ -22,6 +23,17 @@ export function zoneHeader(zone: ZoneRow, now: number, lang: string, t: Translat
           ? "zones.headerStatic"
           : "zones.headerStub"
     return { name, line: t(key), records: null, reason: zone.reason ?? null }
+  }
+  const members = zone.kind === "catalog" ? zone.catalog?.members.length : undefined
+  if (members !== undefined) {
+    // A catalog zone names the count of its members, and a state where it is
+    // not served as usual. Its own state word says nothing more.
+    const values = { count: members, serial: zone.serial ?? "–" }
+    const line =
+      zone.serving === undefined
+        ? t("zones.catalog.header", values)
+        : t("zones.catalog.headerState", { ...values, state: textOf(zoneState(zone, now, lang).word, t) })
+    return { name, line, records: recordsLine(zone, t), reason: zone.reason ?? null }
   }
   const line = t("zones.header", {
     kind: textOf(kindWord(zone.kind), t),

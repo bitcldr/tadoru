@@ -4,6 +4,7 @@ import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
+import type { Change } from "@/lib/api/keys"
 import type { Applied } from "@/lib/api/settings"
 import { changeZone, type ZoneChange } from "@/lib/api/zones"
 import type { Pending } from "@/lib/drafts/draft"
@@ -11,12 +12,13 @@ import { historyHref } from "@/lib/drafts/form"
 import { keyFor } from "@/lib/drafts/key"
 import { type SentOutcome, sendKeyed } from "@/lib/drafts/save"
 import { notify } from "@/lib/feedback/toast"
+import type { LeaveStep, MemberStep } from "@/features/zones/catalog/catalog"
 import type { NsTtlStep } from "@/features/zones/ns-ttl"
 import { runZoneChange, zoneChange } from "@/features/zones/reads"
 import { noTagProblem } from "@/features/zones/remove"
 import { transfersPendingAfter, type TransfersStep } from "@/features/zones/transfers/transfers"
 
-type Step = TransfersStep | NsTtlStep
+type Step = TransfersStep | NsTtlStep | MemberStep | LeaveStep
 
 type Options<S extends Step> = {
   id: string
@@ -24,41 +26,68 @@ type Options<S extends Step> = {
   name: string
   // The tag of the read of the zone, for If-Match.
   tag: string | undefined
-  // What the drawer does with an outcome: transfersStep or nsTtlStep.
+  // What the drawer does with an outcome: transfersStep, nsTtlStep,
+  // memberStep or leaveStep.
   step: (outcome: SentOutcome<Applied>, name: string) => S
+  // The zone that a save changes, where it is not the zone of the page: a
+  // member, from the page of its catalog zone. The tag of the read of the
+  // page still goes in If-Match, because it names the revision.
+  target?: string
+  // What the outcome makes stale. A change of the zone `id` by default.
+  change?: Change
 }
 
-// The save of a drawer of the settings of zone.toml, "Transfers and NOTIFY"
-// or "NS records": one PATCH with the tag of the read of the zone in
-// If-Match, and a key that stays while the body is the same (keyFor) and
-// the server kept nothing under it (transfersPendingAfter). The panel owns
-// the hook, so the key outlives a close of the drawer. The mutation reads
-// the zone and the list after each outcome but `aborted`, and not the
-// records (readsAfter). A step that closes the drawer shows its toast here,
-// and a zone that is gone takes the page back to the list.
-export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({ id, name, tag, step }: Options<S>) {
+// The zone of one save, where the caller picks it at the click: the target,
+// its name for the toasts, and what the outcome makes stale. It wins over
+// `target`, `name` and `change` of the options.
+export type SaveAt = { target: string; name: string; change: Change }
+
+// The save of a drawer of the settings of zone.toml, "Transfers and NOTIFY",
+// "NS records", or a member of a catalog zone: one PATCH with the tag of the
+// read of the page in If-Match, and a key that stays while the zone and the
+// body are the same (keyFor) and the server kept nothing under it
+// (transfersPendingAfter). The panel owns the hook, so the key outlives a
+// close of the drawer. The mutation reads what `change` names after each
+// outcome but `aborted` (readsAfter). A step that closes the drawer shows its
+// toast here, and a zone that is gone takes the page back to the list where
+// the step says so. `pinned` is the zone and the body of a save whose key
+// stays, so the drawer of a member opens again on that zone and those groups.
+// A save can name its zone (SaveAt), so the zone that a review shows is the
+// zone that the save changes.
+export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({
+  id,
+  name,
+  tag,
+  step,
+  target = id,
+  change = { kind: "zone", id },
+}: Options<S>) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const alive = useUnmountSignal()
   const { mutateAsync, reset } = useMutation(zoneChange())
-  const pending = useRef<Pending<Body> | null>(null)
+  const pending = useRef<Pending<{ target: string; body: Body }> | null>(null)
   const inFlight = useRef(false)
   const [saving, setSaving] = useState(false)
+  const [pinned, setPinned] = useState<{ target: string; body: Body } | null>(null)
 
   // Gives what the drawer does next, or null for a click while a save is in
   // flight. A read with no tag cannot save, and says so above the fields.
-  async function save(body: Body): Promise<S | null> {
+  async function save(body: Body, at?: SaveAt): Promise<S | null> {
+    const to = at ?? { target, name, change }
     if (inFlight.current) return null
-    if (tag === undefined) return step({ kind: "failed", problem: noTagProblem() }, name)
+    if (tag === undefined) return step({ kind: "failed", problem: noTagProblem() }, to.name)
     inFlight.current = true
     setSaving(true)
     try {
-      const sent = { key: keyFor(pending.current, body), body }
+      const pair = { target: to.target, body }
+      const sent = { key: keyFor(pending.current, pair), body: pair }
       pending.current = sent
-      const send = () => sendKeyed((guard) => changeZone(id, body, guard), tag, sent.key, { signal: alive() })
-      const outcome = await runZoneChange(mutateAsync, { kind: "zone", id }, send, reset)
+      const send = () => sendKeyed((guard) => changeZone(to.target, body, guard), tag, sent.key, { signal: alive() })
+      const outcome = await runZoneChange(mutateAsync, to.change, send, reset)
       pending.current = transfersPendingAfter(outcome, sent)
-      const next = step(outcome, name)
+      setPinned(pending.current?.body ?? null)
+      const next = step(outcome, to.name)
       const shown: Step = next
       if (shown.kind === "close") {
         notify([shown.notice], t, (revision) => ({
@@ -74,5 +103,5 @@ export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({ i
     }
   }
 
-  return { saving, save }
+  return { saving, save, pinned }
 }

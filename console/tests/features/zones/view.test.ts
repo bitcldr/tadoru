@@ -383,3 +383,32 @@ test("draftWaits gives its own reason for a zone that is not primary", () => {
   assert.equal(draftWaits(zone({ kind: "secondary" } as unknown as Partial<ZoneRow>), "admin", 1), "kind")
   assert.equal(draftWaits(zone({ kind: "stub", state: "static" }), "admin", 1), "kind")
 })
+
+// A catalog zone of this server, which lists zones of this server and whose records the server
+// builds. The server reads its state as static, which does not show.
+const CATALOG = { kind: "catalog", state: "static", enabled: true } as const satisfies Partial<ZoneRow>
+
+test("a catalog zone has its kind word and the gray state of its build, and a serving state first", () => {
+  const [row] = zoneRows([zone({ ...CATALOG, catalog: { members: [] } })], NOW)
+  assert.deepEqual(row?.kind, { key: "zones.kindWord.catalog", values: {} })
+  assert.deepEqual(row?.state, { word: { key: "zones.stateWord.catalog", values: {} }, color: null })
+  assert.deepEqual(zoneState(zone({ ...CATALOG, serving: "off" }), NOW), {
+    word: { key: "zones.stateWord.off", values: {} },
+    color: null,
+  })
+  assert.equal(zoneState(zone({ ...CATALOG, serving: "stopped" }), NOW).color, "crimson")
+})
+
+test("the menus of a catalog zone: a turn and the removal for a writer, nothing for a viewer", () => {
+  assert.deepEqual(zoneMenu(zone(CATALOG), "operator"), ["turnOff", "remove"])
+  assert.deepEqual(zoneMenu(zone({ ...CATALOG, enabled: false }), "admin"), ["turnOn", "remove"])
+  assert.deepEqual(zoneMenu(zone(CATALOG), "viewer"), [])
+  assert.equal(rowMenu(zone(CATALOG), "operator"), "remove")
+  assert.equal(rowMenu(zone(CATALOG), "viewer"), "none")
+})
+
+test("a catalog zone that is off never says to turn it on to change its records, and its changes wait for its kind", () => {
+  assert.equal(turnOnToEdit(zone({ ...CATALOG, enabled: false }), "admin"), false)
+  assert.equal(turnOnToEdit(zone({ enabled: false }), "admin"), true)
+  assert.equal(draftWaits(zone(CATALOG), "admin", 1), "kind")
+})

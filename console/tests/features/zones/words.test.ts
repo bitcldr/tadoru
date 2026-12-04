@@ -16,6 +16,7 @@ import { paramNotes, type SvcKey } from "../../../features/zones/records/svc-par
 import { recordsStep } from "../../../features/zones/records/records-outcome.ts"
 import { zoneRows } from "../../../features/zones/view.ts"
 import { SERIAL_CHOICES } from "../../../features/zones/add.ts"
+import { CATALOG_ZONES_WORDS } from "../../fixtures/words/catalog-zones.ts"
 import { RECORD_FIELDS_WORDS } from "../../fixtures/words/record-fields.ts"
 import { REPLACE_AND_NOTES_WORDS } from "../../fixtures/words/replace-and-notes.ts"
 import { ZONE_FILES_WORDS } from "../../fixtures/words/zone-files.ts"
@@ -121,9 +122,24 @@ test("each key of the table of the kinds of a zone has the text of the table", (
   }
 })
 
+test("each key of the table of a catalog zone has the text of the table", () => {
+  const rows = CATALOG_ZONES_WORDS
+  assert.ok(rows.length >= 11, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
 test("no key is in two tables", () => {
   const seen = new Set<string>()
-  const rows = [...ZONES_WORDS, ...ZONE_FILES_WORDS, ...RECORD_FIELDS_WORDS, ...replicationRows(), ...ZONE_KINDS_WORDS]
+  const rows = [
+    ...ZONES_WORDS,
+    ...ZONE_FILES_WORDS,
+    ...RECORD_FIELDS_WORDS,
+    ...replicationRows(),
+    ...ZONE_KINDS_WORDS,
+    ...CATALOG_ZONES_WORDS,
+  ]
   for (const [key] of rows) {
     assert.ok(!seen.has(key), key)
     seen.add(key)
@@ -137,6 +153,7 @@ test("no key of the table is both a text and the parent of other keys", () => {
     ...RECORD_FIELDS_WORDS,
     ...replicationRows(),
     ...ZONE_KINDS_WORDS,
+    ...CATALOG_ZONES_WORDS,
   ].map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)

@@ -360,3 +360,15 @@ test("an outcome after the drawer closed keeps no pending key, and an open drawe
   const both = startPending(flying, "replace", "home-arpa", sent)
   assert.equal(pendingAfterSend(both, "add", "", sent, unknown, true).has("replace:home-arpa"), true)
 })
+
+test("a catalog zone sends its name, its id and its kind alone, whatever the hidden fields hold", () => {
+  const draft: AddDraft = {
+    ...withName(EMPTY_ADD, " catalog.invalid "),
+    kind: "catalog",
+    nameServer: "ns.example.net",
+    addresses: "192.0.2.1",
+    primaries: "192.0.2.9",
+    serial: "date",
+  }
+  assert.deepEqual(addBody(draft), { name: "catalog.invalid", id: "catalog-invalid", kind: "catalog" })
+})

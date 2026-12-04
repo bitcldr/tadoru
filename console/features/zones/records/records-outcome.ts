@@ -111,7 +111,9 @@ function failedStep(problem: Problem, name: string, origins: readonly Origin[]):
     }
   }
   // The zone is off, at its files, or without its journal: the header shows
-  // why after the read again.
+  // why after the read again. A zone that became a catalog zone under the
+  // same id names the rule `kind`, with no setting, and the read again shows
+  // the page of a catalog zone.
   if (problem.status === 409) return toast(problem, "zone")
   if (problem.status === 400 || problem.status === 413 || problem.status === 415) return review(problem, origins)
   if (problem.status === 500 && NOT_LANDED.has(problem.type)) return toast(problem, "records")

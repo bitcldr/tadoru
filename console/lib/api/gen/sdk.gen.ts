@@ -26,7 +26,7 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
 export const readAccounts = <ThrowOnError extends boolean = false>(options?: Options<ReadAccountsData, ThrowOnError>): RequestResult<ReadAccountsResponses, ReadAccountsErrors, ThrowOnError> => (options?.client ?? client).get<ReadAccountsResponses, ReadAccountsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/accounts',
@@ -41,7 +41,7 @@ export const readAccounts = <ThrowOnError extends boolean = false>(options?: Opt
 export const createAccount = <ThrowOnError extends boolean = false>(options: Options<CreateAccountData, ThrowOnError>): RequestResult<CreateAccountResponses, CreateAccountErrors, ThrowOnError> => (options.client ?? client).post<CreateAccountResponses, CreateAccountErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/accounts',
@@ -60,7 +60,7 @@ export const createAccount = <ThrowOnError extends boolean = false>(options: Opt
 export const accountHistory = <ThrowOnError extends boolean = false>(options?: Options<AccountHistoryData, ThrowOnError>): RequestResult<AccountHistoryResponses, AccountHistoryErrors, ThrowOnError> => (options?.client ?? client).get<AccountHistoryResponses, AccountHistoryErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/accounts/history',
@@ -75,7 +75,7 @@ export const accountHistory = <ThrowOnError extends boolean = false>(options?: O
 export const deleteAccount = <ThrowOnError extends boolean = false>(options: Options<DeleteAccountData, ThrowOnError>): RequestResult<DeleteAccountResponses, DeleteAccountErrors, ThrowOnError> => (options.client ?? client).delete<DeleteAccountResponses, DeleteAccountErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/accounts/{account}',
@@ -90,7 +90,7 @@ export const deleteAccount = <ThrowOnError extends boolean = false>(options: Opt
 export const patchAccount = <ThrowOnError extends boolean = false>(options: Options<PatchAccountData, ThrowOnError>): RequestResult<PatchAccountResponses, PatchAccountErrors, ThrowOnError> => (options.client ?? client).patch<PatchAccountResponses, PatchAccountErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/accounts/{account}',
@@ -118,7 +118,7 @@ export const patchAccount = <ThrowOnError extends boolean = false>(options: Opti
 export const setPassword = <ThrowOnError extends boolean = false>(options: Options<SetPasswordData, ThrowOnError>): RequestResult<SetPasswordResponses, SetPasswordErrors, ThrowOnError> => (options.client ?? client).put<SetPasswordResponses, SetPasswordErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/accounts/{account}/password',
@@ -140,7 +140,7 @@ export const setPassword = <ThrowOnError extends boolean = false>(options: Optio
 export const readBlocking = <ThrowOnError extends boolean = false>(options?: Options<ReadBlockingData, ThrowOnError>): RequestResult<ReadBlockingResponses, ReadBlockingErrors, ThrowOnError> => (options?.client ?? client).get<ReadBlockingResponses, ReadBlockingErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking',
@@ -156,7 +156,7 @@ export const readBlocking = <ThrowOnError extends boolean = false>(options?: Opt
 export const patchBlocking = <ThrowOnError extends boolean = false>(options: Options<PatchBlockingData, ThrowOnError>): RequestResult<PatchBlockingResponses, PatchBlockingErrors, ThrowOnError> => (options.client ?? client).patch<PatchBlockingResponses, PatchBlockingErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking',
@@ -176,7 +176,7 @@ export const replaceBlocking = <ThrowOnError extends boolean = false>(options: O
     bodySerializer: null,
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking',
@@ -196,7 +196,7 @@ export const replaceBlocking = <ThrowOnError extends boolean = false>(options: O
 export const readCatalog = <ThrowOnError extends boolean = false>(options?: Options<ReadCatalogData, ThrowOnError>): RequestResult<ReadCatalogResponses, ReadCatalogErrors, ThrowOnError> => (options?.client ?? client).get<ReadCatalogResponses, ReadCatalogErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking/catalog',
@@ -211,7 +211,7 @@ export const readCatalog = <ThrowOnError extends boolean = false>(options?: Opti
 export const checkBlocking = <ThrowOnError extends boolean = false>(options: Options<CheckBlockingData, ThrowOnError>): RequestResult<CheckBlockingResponses, CheckBlockingErrors, ThrowOnError> => (options.client ?? client).post<CheckBlockingResponses, CheckBlockingErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking/check',
@@ -237,7 +237,7 @@ export const checkBlocking = <ThrowOnError extends boolean = false>(options: Opt
 export const exportEntries = <ThrowOnError extends boolean = false>(options: Options<ExportEntriesData, ThrowOnError>): RequestResult<ExportEntriesResponses, ExportEntriesErrors, ThrowOnError> => (options.client ?? client).get<ExportEntriesResponses, ExportEntriesErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking/export',
@@ -265,7 +265,7 @@ export const importEntries = <ThrowOnError extends boolean = false>(options: Opt
     bodySerializer: null,
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking/import',
@@ -286,7 +286,7 @@ export const importEntries = <ThrowOnError extends boolean = false>(options: Opt
 export const refreshAll = <ThrowOnError extends boolean = false>(options?: Options<RefreshAllData, ThrowOnError>): RequestResult<RefreshAllResponses, RefreshAllErrors, ThrowOnError> => (options?.client ?? client).post<RefreshAllResponses, RefreshAllErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking/refresh',
@@ -303,7 +303,7 @@ export const refreshAll = <ThrowOnError extends boolean = false>(options?: Optio
 export const search = <ThrowOnError extends boolean = false>(options: Options<SearchData, ThrowOnError>): RequestResult<SearchResponses, SearchErrors, ThrowOnError> => (options.client ?? client).get<SearchResponses, SearchErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking/search',
@@ -320,7 +320,7 @@ export const search = <ThrowOnError extends boolean = false>(options: Options<Se
 export const blockingSources = <ThrowOnError extends boolean = false>(options?: Options<BlockingSourcesData, ThrowOnError>): RequestResult<BlockingSourcesResponses, BlockingSourcesErrors, ThrowOnError> => (options?.client ?? client).get<BlockingSourcesResponses, BlockingSourcesErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking/sources',
@@ -340,7 +340,7 @@ export const blockingSources = <ThrowOnError extends boolean = false>(options?: 
 export const acceptBlocklistSource = <ThrowOnError extends boolean = false>(options: Options<AcceptBlocklistSourceData, ThrowOnError>): RequestResult<AcceptBlocklistSourceResponses, AcceptBlocklistSourceErrors, ThrowOnError> => (options.client ?? client).post<AcceptBlocklistSourceResponses, AcceptBlocklistSourceErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking/sources/{id}/accept',
@@ -367,7 +367,7 @@ export const acceptBlocklistSource = <ThrowOnError extends boolean = false>(opti
 export const deleteListFile = <ThrowOnError extends boolean = false>(options: Options<DeleteListFileData, ThrowOnError>): RequestResult<DeleteListFileResponses, DeleteListFileErrors, ThrowOnError> => (options.client ?? client).delete<DeleteListFileResponses, DeleteListFileErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking/sources/{id}/list',
@@ -389,7 +389,7 @@ export const deleteListFile = <ThrowOnError extends boolean = false>(options: Op
 export const readListFile = <ThrowOnError extends boolean = false>(options: Options<ReadListFileData, ThrowOnError>): RequestResult<ReadListFileResponses, ReadListFileErrors, ThrowOnError> => (options.client ?? client).get<ReadListFileResponses, ReadListFileErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking/sources/{id}/list',
@@ -422,7 +422,7 @@ export const upload = <ThrowOnError extends boolean = false>(options: Options<Up
     bodySerializer: null,
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking/sources/{id}/list',
@@ -446,7 +446,7 @@ export const upload = <ThrowOnError extends boolean = false>(options: Options<Up
 export const refreshBlocklistSource = <ThrowOnError extends boolean = false>(options: Options<RefreshBlocklistSourceData, ThrowOnError>): RequestResult<RefreshBlocklistSourceResponses, RefreshBlocklistSourceErrors, ThrowOnError> => (options.client ?? client).post<RefreshBlocklistSourceResponses, RefreshBlocklistSourceErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking/sources/{id}/refresh',
@@ -464,7 +464,7 @@ export const refreshBlocklistSource = <ThrowOnError extends boolean = false>(opt
 export const blockingState = <ThrowOnError extends boolean = false>(options?: Options<BlockingStateData, ThrowOnError>): RequestResult<BlockingStateResponses, BlockingStateErrors, ThrowOnError> => (options?.client ?? client).get<BlockingStateResponses, BlockingStateErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking/state',
@@ -486,7 +486,7 @@ export const blockingState = <ThrowOnError extends boolean = false>(options?: Op
 export const setBlockingState = <ThrowOnError extends boolean = false>(options: Options<SetBlockingStateData, ThrowOnError>): RequestResult<SetBlockingStateResponses, SetBlockingStateErrors, ThrowOnError> => (options.client ?? client).put<SetBlockingStateResponses, SetBlockingStateErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/blocking/state',
@@ -506,7 +506,7 @@ export const setBlockingState = <ThrowOnError extends boolean = false>(options: 
 export const browse = <ThrowOnError extends boolean = false>(options?: Options<BrowseData, ThrowOnError>): RequestResult<BrowseResponses, BrowseErrors, ThrowOnError> => (options?.client ?? client).get<BrowseResponses, BrowseErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/cache',
@@ -525,7 +525,7 @@ export const browse = <ThrowOnError extends boolean = false>(options?: Options<B
 export const flush = <ThrowOnError extends boolean = false>(options: Options<FlushData, ThrowOnError>): RequestResult<FlushResponses, FlushErrors, ThrowOnError> => (options.client ?? client).post<FlushResponses, FlushErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/cache/flush',
@@ -549,7 +549,7 @@ export const flush = <ThrowOnError extends boolean = false>(options: Options<Flu
 export const clients = <ThrowOnError extends boolean = false>(options?: Options<ClientsData, ThrowOnError>): RequestResult<ClientsResponses, ClientsErrors, ThrowOnError> => (options?.client ?? client).get<ClientsResponses, ClientsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/clients',
@@ -565,7 +565,7 @@ export const clients = <ThrowOnError extends boolean = false>(options?: Options<
 export const patchClients = <ThrowOnError extends boolean = false>(options: Options<PatchClientsData, ThrowOnError>): RequestResult<PatchClientsResponses, PatchClientsErrors, ThrowOnError> => (options.client ?? client).patch<PatchClientsResponses, PatchClientsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/clients',
@@ -585,7 +585,7 @@ export const replaceClients = <ThrowOnError extends boolean = false>(options: Op
     bodySerializer: null,
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/clients',
@@ -604,7 +604,7 @@ export const replaceClients = <ThrowOnError extends boolean = false>(options: Op
 export const checkClients = <ThrowOnError extends boolean = false>(options: Options<CheckClientsData, ThrowOnError>): RequestResult<CheckClientsResponses, CheckClientsErrors, ThrowOnError> => (options.client ?? client).post<CheckClientsResponses, CheckClientsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/clients/check',
@@ -645,7 +645,7 @@ export const checkClients = <ThrowOnError extends boolean = false>(options: Opti
 export const askServer = <ThrowOnError extends boolean = false>(options: Options<AskServerData, ThrowOnError>): RequestResult<AskServerResponses, AskServerErrors, ThrowOnError> => (options.client ?? client).post<AskServerResponses, AskServerErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/dns-client',
@@ -665,7 +665,7 @@ export const askServer = <ThrowOnError extends boolean = false>(options: Options
 export const readForwarderCatalog = <ThrowOnError extends boolean = false>(options?: Options<ReadForwarderCatalogData, ThrowOnError>): RequestResult<ReadForwarderCatalogResponses, ReadForwarderCatalogErrors, ThrowOnError> => (options?.client ?? client).get<ReadForwarderCatalogResponses, ReadForwarderCatalogErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/forwarders/catalog',
@@ -693,7 +693,7 @@ export const health = <ThrowOnError extends boolean = false>(options?: Options<H
 export const read = <ThrowOnError extends boolean = false>(options?: Options<ReadData, ThrowOnError>): RequestResult<ReadResponses, ReadErrors, ThrowOnError> => (options?.client ?? client).get<ReadResponses, ReadErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/info',
@@ -716,7 +716,7 @@ export const read = <ThrowOnError extends boolean = false>(options?: Options<Rea
 export const logs = <ThrowOnError extends boolean = false>(options?: Options<LogsData, ThrowOnError>): RequestResult<LogsResponses, LogsErrors, ThrowOnError> => (options?.client ?? client).get<LogsResponses, LogsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/logs',
@@ -733,7 +733,7 @@ export const logs = <ThrowOnError extends boolean = false>(options?: Options<Log
 export const readNode = <ThrowOnError extends boolean = false>(options?: Options<ReadNodeData, ThrowOnError>): RequestResult<ReadNodeResponses, ReadNodeErrors, ThrowOnError> => (options?.client ?? client).get<ReadNodeResponses, ReadNodeErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/node',
@@ -748,7 +748,7 @@ export const readNode = <ThrowOnError extends boolean = false>(options?: Options
 export const patchNode = <ThrowOnError extends boolean = false>(options: Options<PatchNodeData, ThrowOnError>): RequestResult<PatchNodeResponses, PatchNodeErrors, ThrowOnError> => (options.client ?? client).patch<PatchNodeResponses, PatchNodeErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/node',
@@ -768,7 +768,7 @@ export const replaceNode = <ThrowOnError extends boolean = false>(options: Optio
     bodySerializer: null,
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/node',
@@ -787,7 +787,7 @@ export const replaceNode = <ThrowOnError extends boolean = false>(options: Optio
 export const checkNode = <ThrowOnError extends boolean = false>(options: Options<CheckNodeData, ThrowOnError>): RequestResult<CheckNodeResponses, CheckNodeErrors, ThrowOnError> => (options.client ?? client).post<CheckNodeResponses, CheckNodeErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/node/check',
@@ -804,7 +804,7 @@ export const checkNode = <ThrowOnError extends boolean = false>(options: Options
 export const readNodeSecrets = <ThrowOnError extends boolean = false>(options?: Options<ReadNodeSecretsData, ThrowOnError>): RequestResult<ReadNodeSecretsResponses, ReadNodeSecretsErrors, ThrowOnError> => (options?.client ?? client).get<ReadNodeSecretsResponses, ReadNodeSecretsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/node/secrets',
@@ -819,7 +819,7 @@ export const readNodeSecrets = <ThrowOnError extends boolean = false>(options?: 
 export const clearNodeSecret = <ThrowOnError extends boolean = false>(options: Options<ClearNodeSecretData, ThrowOnError>): RequestResult<ClearNodeSecretResponses, ClearNodeSecretErrors, ThrowOnError> => (options.client ?? client).delete<ClearNodeSecretResponses, ClearNodeSecretErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/node/secrets/{name}',
@@ -837,7 +837,7 @@ export const clearNodeSecret = <ThrowOnError extends boolean = false>(options: O
 export const writeNodeSecret = <ThrowOnError extends boolean = false>(options: Options<WriteNodeSecretData, ThrowOnError>): RequestResult<WriteNodeSecretResponses, WriteNodeSecretErrors, ThrowOnError> => (options.client ?? client).put<WriteNodeSecretResponses, WriteNodeSecretErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/node/secrets/{name}',
@@ -878,7 +878,7 @@ export const queries = <ThrowOnError extends boolean = false>(options?: Options<
         } },
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/queries',
@@ -907,7 +907,7 @@ export const queries = <ThrowOnError extends boolean = false>(options?: Options<
 export const redact = <ThrowOnError extends boolean = false>(options: Options<RedactData, ThrowOnError>): RequestResult<RedactResponses, RedactErrors, ThrowOnError> => (options.client ?? client).post<RedactResponses, RedactErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/queries/redact',
@@ -926,7 +926,7 @@ export const redact = <ThrowOnError extends boolean = false>(options: Options<Re
 export const revisions = <ThrowOnError extends boolean = false>(options?: Options<RevisionsData, ThrowOnError>): RequestResult<RevisionsResponses, RevisionsErrors, ThrowOnError> => (options?.client ?? client).get<RevisionsResponses, RevisionsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/revisions',
@@ -946,7 +946,7 @@ export const revisions = <ThrowOnError extends boolean = false>(options?: Option
 export const difference = <ThrowOnError extends boolean = false>(options: Options<DifferenceData, ThrowOnError>): RequestResult<DifferenceResponses, DifferenceErrors, ThrowOnError> => (options.client ?? client).get<DifferenceResponses, DifferenceErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/revisions/{revision}/difference',
@@ -966,7 +966,7 @@ export const difference = <ThrowOnError extends boolean = false>(options: Option
 export const rollback = <ThrowOnError extends boolean = false>(options: Options<RollbackData, ThrowOnError>): RequestResult<RollbackResponses, RollbackErrors, ThrowOnError> => (options.client ?? client).post<RollbackResponses, RollbackErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/revisions/{revision}/rollback',
@@ -985,7 +985,7 @@ export const rollback = <ThrowOnError extends boolean = false>(options: Options<
 export const readServer = <ThrowOnError extends boolean = false>(options?: Options<ReadServerData, ThrowOnError>): RequestResult<ReadServerResponses, ReadServerErrors, ThrowOnError> => (options?.client ?? client).get<ReadServerResponses, ReadServerErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/server',
@@ -1000,7 +1000,7 @@ export const readServer = <ThrowOnError extends boolean = false>(options?: Optio
 export const patchServer = <ThrowOnError extends boolean = false>(options: Options<PatchServerData, ThrowOnError>): RequestResult<PatchServerResponses, PatchServerErrors, ThrowOnError> => (options.client ?? client).patch<PatchServerResponses, PatchServerErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/server',
@@ -1020,7 +1020,7 @@ export const replaceServer = <ThrowOnError extends boolean = false>(options: Opt
     bodySerializer: null,
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/server',
@@ -1039,7 +1039,7 @@ export const replaceServer = <ThrowOnError extends boolean = false>(options: Opt
 export const checkServer = <ThrowOnError extends boolean = false>(options: Options<CheckServerData, ThrowOnError>): RequestResult<CheckServerResponses, CheckServerErrors, ThrowOnError> => (options.client ?? client).post<CheckServerResponses, CheckServerErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/server/check',
@@ -1059,7 +1059,7 @@ export const checkServer = <ThrowOnError extends boolean = false>(options: Optio
 export const logOut = <ThrowOnError extends boolean = false>(options: Options<LogOutData, ThrowOnError>): RequestResult<LogOutResponses, LogOutErrors, ThrowOnError> => (options.client ?? client).delete<LogOutResponses, LogOutErrors, ThrowOnError>({
     security: [{
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/session',
@@ -1075,7 +1075,7 @@ export const logOut = <ThrowOnError extends boolean = false>(options: Options<Lo
 export const readSession = <ThrowOnError extends boolean = false>(options: Options<ReadSessionData, ThrowOnError>): RequestResult<ReadSessionResponses, ReadSessionErrors, ThrowOnError> => (options.client ?? client).get<ReadSessionResponses, ReadSessionErrors, ThrowOnError>({
     security: [{
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/session',
@@ -1140,7 +1140,7 @@ export const setup = <ThrowOnError extends boolean = false>(options: Options<Set
 export const hourly = <ThrowOnError extends boolean = false>(options?: Options<HourlyData, ThrowOnError>): RequestResult<HourlyResponses, HourlyErrors, ThrowOnError> => (options?.client ?? client).get<HourlyResponses, HourlyErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/stats/hourly',
@@ -1165,7 +1165,7 @@ export const hourly = <ThrowOnError extends boolean = false>(options?: Options<H
 export const latency = <ThrowOnError extends boolean = false>(options?: Options<LatencyData, ThrowOnError>): RequestResult<LatencyResponses, LatencyErrors, ThrowOnError> => (options?.client ?? client).get<LatencyResponses, LatencyErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/stats/latency',
@@ -1190,7 +1190,7 @@ export const latency = <ThrowOnError extends boolean = false>(options?: Options<
 export const top = <ThrowOnError extends boolean = false>(options?: Options<TopData, ThrowOnError>): RequestResult<TopResponses, TopErrors, ThrowOnError> => (options?.client ?? client).get<TopResponses, TopErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/stats/top',
@@ -1212,7 +1212,7 @@ export const top = <ThrowOnError extends boolean = false>(options?: Options<TopD
 export const topBlocked = <ThrowOnError extends boolean = false>(options?: Options<TopBlockedData, ThrowOnError>): RequestResult<TopBlockedResponses, TopBlockedErrors, ThrowOnError> => (options?.client ?? client).get<TopBlockedResponses, TopBlockedErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/stats/top-blocked',
@@ -1227,7 +1227,7 @@ export const topBlocked = <ThrowOnError extends boolean = false>(options?: Optio
 export const listTokens = <ThrowOnError extends boolean = false>(options?: Options<ListTokensData, ThrowOnError>): RequestResult<ListTokensResponses, ListTokensErrors, ThrowOnError> => (options?.client ?? client).get<ListTokensResponses, ListTokensErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/tokens',
@@ -1249,7 +1249,7 @@ export const listTokens = <ThrowOnError extends boolean = false>(options?: Optio
 export const createToken = <ThrowOnError extends boolean = false>(options: Options<CreateTokenData, ThrowOnError>): RequestResult<CreateTokenResponses, CreateTokenErrors, ThrowOnError> => (options.client ?? client).post<CreateTokenResponses, CreateTokenErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/tokens',
@@ -1268,7 +1268,7 @@ export const createToken = <ThrowOnError extends boolean = false>(options: Optio
 export const revokeToken = <ThrowOnError extends boolean = false>(options: Options<RevokeTokenData, ThrowOnError>): RequestResult<RevokeTokenResponses, RevokeTokenErrors, ThrowOnError> => (options.client ?? client).delete<RevokeTokenResponses, RevokeTokenErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/tokens/{token}',
@@ -1284,7 +1284,7 @@ export const revokeToken = <ThrowOnError extends boolean = false>(options: Optio
 export const resume = <ThrowOnError extends boolean = false>(options?: Options<ResumeData, ThrowOnError>): RequestResult<ResumeResponses, ResumeErrors, ThrowOnError> => (options?.client ?? client).post<ResumeResponses, ResumeErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zone-clock/resume',
@@ -1299,7 +1299,7 @@ export const resume = <ThrowOnError extends boolean = false>(options?: Options<R
 export const list = <ThrowOnError extends boolean = false>(options?: Options<ListData, ThrowOnError>): RequestResult<ListResponses, ListErrors, ThrowOnError> => (options?.client ?? client).get<ListResponses, ListErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zones',
@@ -1312,14 +1312,15 @@ export const list = <ThrowOnError extends boolean = false>(options?: Options<Lis
  * is inside the zone. With `serial`, its `zone.toml` names that scheme, and its first serial is
  * the step of the scheme from 0. A stub with `servers` gets its `zone.toml` and a `records.zone`
  * of those servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers
- * from them.
+ * from them. A catalog zone gets its `zone.toml` alone, and the server builds its records from
+ * the zones that name it.
  *
  * Role: `operator` or `admin`, or the server's own uid or root on the socket.
  */
 export const create = <ThrowOnError extends boolean = false>(options: Options<CreateData, ThrowOnError>): RequestResult<CreateResponses, CreateErrors, ThrowOnError> => (options.client ?? client).post<CreateResponses, CreateErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zones',
@@ -1341,7 +1342,7 @@ export const create = <ThrowOnError extends boolean = false>(options: Options<Cr
 export const delete_ = <ThrowOnError extends boolean = false>(options: Options<DeleteData, ThrowOnError>): RequestResult<DeleteResponses, DeleteErrors, ThrowOnError> => (options.client ?? client).delete<DeleteResponses, DeleteErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zones/{id}',
@@ -1356,7 +1357,7 @@ export const delete_ = <ThrowOnError extends boolean = false>(options: Options<D
 export const one = <ThrowOnError extends boolean = false>(options: Options<OneData, ThrowOnError>): RequestResult<OneResponses, OneErrors, ThrowOnError> => (options.client ?? client).get<OneResponses, OneErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zones/{id}',
@@ -1371,7 +1372,7 @@ export const one = <ThrowOnError extends boolean = false>(options: Options<OneDa
 export const patch = <ThrowOnError extends boolean = false>(options: Options<PatchData, ThrowOnError>): RequestResult<PatchResponses, PatchErrors, ThrowOnError> => (options.client ?? client).patch<PatchResponses, PatchErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zones/{id}',
@@ -1392,7 +1393,7 @@ export const patch = <ThrowOnError extends boolean = false>(options: Options<Pat
 export const checkpoint = <ThrowOnError extends boolean = false>(options: Options<CheckpointData, ThrowOnError>): RequestResult<CheckpointResponses, CheckpointErrors, ThrowOnError> => (options.client ?? client).post<CheckpointResponses, CheckpointErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zones/{id}/checkpoint',
@@ -1410,7 +1411,7 @@ export const checkpoint = <ThrowOnError extends boolean = false>(options: Option
 export const convert = <ThrowOnError extends boolean = false>(options: Options<ConvertData, ThrowOnError>): RequestResult<ConvertResponses, ConvertErrors, ThrowOnError> => (options.client ?? client).post<ConvertResponses, ConvertErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zones/{id}/convert',
@@ -1429,7 +1430,7 @@ export const convert = <ThrowOnError extends boolean = false>(options: Options<C
 export const check = <ThrowOnError extends boolean = false>(options: Options<CheckData, ThrowOnError>): RequestResult<CheckResponses, CheckErrors, ThrowOnError> => (options.client ?? client).post<CheckResponses, CheckErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zones/{id}/convert/check',
@@ -1453,7 +1454,7 @@ export const check = <ThrowOnError extends boolean = false>(options: Options<Che
 export const export_ = <ThrowOnError extends boolean = false>(options: Options<ExportData, ThrowOnError>): RequestResult<ExportResponses, ExportErrors, ThrowOnError> => (options.client ?? client).get<ExportResponses, ExportErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zones/{id}/export',
@@ -1470,7 +1471,7 @@ export const export_ = <ThrowOnError extends boolean = false>(options: Options<E
 export const freeze = <ThrowOnError extends boolean = false>(options: Options<FreezeData, ThrowOnError>): RequestResult<FreezeResponses, FreezeErrors, ThrowOnError> => (options.client ?? client).post<FreezeResponses, FreezeErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zones/{id}/freeze',
@@ -1496,7 +1497,7 @@ export const import_ = <ThrowOnError extends boolean = false>(options: Options<I
     bodySerializer: null,
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zones/{id}/import',
@@ -1515,7 +1516,7 @@ export const import_ = <ThrowOnError extends boolean = false>(options: Options<I
 export const records = <ThrowOnError extends boolean = false>(options: Options<RecordsData, ThrowOnError>): RequestResult<RecordsResponses, RecordsErrors, ThrowOnError> => (options.client ?? client).get<RecordsResponses, RecordsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zones/{id}/records',
@@ -1564,7 +1565,7 @@ export const records = <ThrowOnError extends boolean = false>(options: Options<R
 export const change = <ThrowOnError extends boolean = false>(options: Options<ChangeData, ThrowOnError>): RequestResult<ChangeResponses, ChangeErrors, ThrowOnError> => (options.client ?? client).post<ChangeResponses, ChangeErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zones/{id}/records',
@@ -1603,7 +1604,7 @@ export const merge = <ThrowOnError extends boolean = false>(options: Options<Mer
     bodySerializer: null,
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zones/{id}/records/import',
@@ -1627,7 +1628,7 @@ export const merge = <ThrowOnError extends boolean = false>(options: Options<Mer
 export const refresh = <ThrowOnError extends boolean = false>(options: Options<RefreshData, ThrowOnError>): RequestResult<RefreshResponses, RefreshErrors, ThrowOnError> => (options.client ?? client).post<RefreshResponses, RefreshErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zones/{id}/refresh',
@@ -1648,7 +1649,7 @@ export const refresh = <ThrowOnError extends boolean = false>(options: Options<R
 export const thaw = <ThrowOnError extends boolean = false>(options: Options<ThawData, ThrowOnError>): RequestResult<ThawResponses, ThawErrors, ThrowOnError> => (options.client ?? client).post<ThawResponses, ThawErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
             in: 'cookie',
-            name: 'tadoru_session',
+            name: '__Host-tadoru_session',
             type: 'apiKey'
         }],
     url: '/api/zones/{id}/thaw',

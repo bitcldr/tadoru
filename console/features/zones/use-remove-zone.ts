@@ -4,11 +4,13 @@ import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import { removeZone } from "@/lib/api/zones"
+import { keys } from "@/lib/api/keys"
+import { removeZone, type ZonesRead } from "@/lib/api/zones"
 import { failed, notify, saved } from "@/lib/feedback/toast"
 import { historyHref } from "@/lib/drafts/form"
 import { sendKeyed } from "@/lib/drafts/save"
 import { keepPending, sentFor, startPending, type ZonePending } from "@/features/zones/add"
+import { zoneNames } from "@/features/zones/catalog/catalog"
 import { zoneOutcome } from "@/features/zones/outcome"
 import { askRemoval, changeOf, runZoneChange, zoneChange } from "@/features/zones/reads"
 
@@ -71,7 +73,8 @@ export function useRemoveZone(pendingRef: React.RefObject<ZonePending>, readAgai
       savedToast("zones.removed", name, outcome.answer.revision)
       return
     }
-    const result = zoneOutcome("remove", outcome, name)
+    // The toast of a catalog zone that zones name names them by the rows of the list.
+    const result = zoneOutcome("remove", outcome, name, zoneNames(client.getQueryData<ZonesRead>(keys.zones)?.data))
     switch (result.kind) {
       case "toast":
       case "gone":

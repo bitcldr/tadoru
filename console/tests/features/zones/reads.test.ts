@@ -11,6 +11,7 @@ import {
   changeOf,
   exportChange,
   loadNextRecords,
+  readsAfter,
   recordsChange,
   recordsQuery,
   recordsView,
@@ -500,4 +501,17 @@ test("a read of the zone that the cache cancels shows nothing", async () => {
   await nextCall()
   await client.cancelQueries({ queryKey: ["zones", "one", "home"] })
   assert.equal(await asked, null)
+})
+
+test("readsAfter reads after a 404 for the list and for a member of a catalog zone, and never after a page that closed", () => {
+  const gone: SentOutcome<unknown> = {
+    kind: "failed",
+    problem: { type: "/problems/not-found", title: "t", status: 404 },
+  }
+  const member: Change = { kind: "catalog-member", catalog: "cat", member: "a" }
+  assert.equal(readsAfter(member, gone), true)
+  assert.equal(readsAfter({ kind: "zone-list" }, gone), true)
+  assert.equal(readsAfter({ kind: "zone", id: "a" }, gone), false)
+  assert.equal(readsAfter(member, { kind: "aborted" }), false)
+  assert.equal(readsAfter(member, { kind: "saved", answer: {} }), true)
 })

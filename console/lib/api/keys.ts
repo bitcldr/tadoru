@@ -116,6 +116,9 @@ export type Change =
   | { kind: "zone"; id: string }
   | { kind: "zone-file"; id: string }
   | { kind: "records"; id: string }
+  // A change of the member keys of the zone `member` from the page of the
+  // catalog zone `catalog`.
+  | { kind: "catalog-member"; catalog: string; member: string }
 
 const invalidate = (key: QueryKey, exact = true): Action => ({ do: "invalidate", key, exact })
 const reset = (key: QueryKey, exact = true): Action => ({ do: "reset", key, exact })
@@ -182,6 +185,16 @@ export function afterChange(change: Change): Action[] {
       return [...afterChange({ kind: "zone", id: change.id }), reset(keys.records(change.id))]
     case "records":
       return [invalidate(keys.zone(change.id)), invalidate(keys.zones), reset(keys.records(change.id))]
+    // The catalog zone lists its members, and the version of its records moves with each member, so
+    // its records reset. The member changes its zone.toml.
+    case "catalog-member":
+      return [
+        invalidate(keys.zones),
+        invalidate(keys.zone(change.catalog)),
+        invalidate(keys.zone(change.member)),
+        reset(keys.records(change.catalog)),
+        ...newRevision(),
+      ]
   }
 }
 

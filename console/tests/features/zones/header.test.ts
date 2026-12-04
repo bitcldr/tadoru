@@ -91,3 +91,33 @@ test("the reason of the server shows for an off stub and for a stopped primary",
     "journal failed",
   )
 })
+
+test("a catalog zone names the count of its members, and a state that is not usual", () => {
+  const members = (count: number) => ({
+    members: Array.from({ length: count }, (_, at) => ({
+      zone: `m${at}`,
+      name: `m${at}.example.`,
+      label: "x",
+      groups: [],
+      coo: null,
+      salt: 0,
+    })),
+  })
+  const catalog = (parts: Record<string, unknown>) =>
+    zone({ kind: "catalog", state: "static", serial: 7, records: 9, ...parts })
+  assert.deepEqual(zoneHeader(catalog({ catalog: members(3) }), NOW, "en", t), {
+    name: "home.arpa",
+    line: "Catalog. 3 members. Serial 7.",
+    records: "9 records.",
+    reason: null,
+  })
+  assert.equal(zoneHeader(catalog({ catalog: members(1) }), NOW, "en", t).line, "Catalog. 1 member. Serial 7.")
+  const off = zoneHeader(
+    catalog({ catalog: members(0), serving: "off", reason: "zone.toml turns it off" }),
+    NOW,
+    "en",
+    t,
+  )
+  assert.equal(off.line, "Catalog. Off. 0 members. Serial 7.")
+  assert.equal(off.reason, "zone.toml turns it off")
+})

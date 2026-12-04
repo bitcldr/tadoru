@@ -58,16 +58,29 @@ export type Converted = Gen.Converted
 export type ConvertChecked = Gen.ConvertChecked
 export type RefreshAsked = Gen.RefreshAsked
 export type LastTryRow = Gen.LastTryRow
+export type CatalogRow = Gen.CatalogRow
+export type CatalogMemberRow = Gen.CatalogMemberRow
 
 // The body of a change of zone.toml: `enabled`, or
-// the rules of zone transfers and the notify list of a primary zone,
-// or the lifetime of its new NS sets,
-// where null takes the key out of the file. The schema types the body as
-// any object, so the console names the keys that it sends.
+// the rules of zone transfers and the notify list of a primary or a catalog
+// zone, or the lifetime of its new NS sets, or the member keys of a primary
+// that a catalog zone lists, where null takes the key out of the file. The
+// schema types the body as any object, so the console names the keys that it
+// sends.
 export type ZoneChange =
   | { enabled: boolean }
   | { "transfer.allow"?: TransferRuleRow[] | null; notify?: string[] | null }
   | { ns_ttl?: number | null }
+  | MemberChange
+
+// The member keys of a primary: the id of the catalog zone that lists it, its
+// groups, the catalog that it leaves, and the epoch of its label.
+export type MemberChange = {
+  catalog?: string | null
+  catalog_groups?: string[] | null
+  catalog_leaving?: string | null
+  catalog_epoch?: number | null
+}
 
 // Where a page of records starts: nothing for the first page, and `next` and
 // `version` of the page before for the rest.

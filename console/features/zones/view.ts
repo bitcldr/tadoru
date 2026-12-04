@@ -60,7 +60,7 @@ export function zoneRows(zones: readonly ZoneRow[], now: number, lang = "en"): Z
 }
 
 export function kindWord(kind: string): Phrase {
-  if (kind === "primary" || kind === "stub") return { key: `zones.kindWord.${kind}`, values: {} }
+  if (kind === "primary" || kind === "stub" || kind === "catalog") return { key: `zones.kindWord.${kind}`, values: {} }
   return { key: "zones.kindWord.other", values: { kind } }
 }
 
@@ -100,8 +100,10 @@ const STATES: Readonly<Record<string, StateWord>> = {
 }
 
 // The State column, by the first rule that holds: a stub, a zone that is not
-// served as usual, a frozen zone, then the state of the server. A word that a
-// newer server sends shows as it comes, in `ochre`.
+// served as usual, a catalog zone, a frozen zone, then the state of the
+// server. A catalog zone is never frozen, and the server builds its records,
+// so its `state` does not show. A word that a newer server sends shows as it
+// comes, in `ochre`.
 export function zoneState(zone: ZoneRow, now: number, lang = "en"): StateWord {
   if (zone.kind === "stub") return { word: { key: "zones.stateWord.stub", values: {} }, color: null }
   const frozen = zone.state === "frozen" && typeof zone.frozen_since === "number"
@@ -113,6 +115,7 @@ export function zoneState(zone: ZoneRow, now: number, lang = "en"): StateWord {
     if (time === null || key === undefined) return serving
     return { ...serving, word: { key, values: { time } } }
   }
+  if (zone.kind === "catalog") return { word: { key: "zones.stateWord.catalog", values: {} }, color: null }
   if (zone.state === "frozen") {
     if (time === null) return otherState(zone.state)
     return { word: { key: "zones.stateWord.frozen", values: { time } }, color: "ochre" }
@@ -185,10 +188,11 @@ export function oneLabel(name: string, apex: string): string | null {
 }
 
 // True where the page says to turn the zone on to change its records: a
-// zone that is off and could change them once on. The page shows no edit
-// control there.
+// zone that is off and could change them once on, by the rule of
+// canChangeRecords. A catalog zone that is off never could. The page shows no
+// edit control there.
 export function turnOnToEdit(zone: Pick<ZoneRow, "kind" | "state" | "enabled">, role: Role | null): boolean {
-  return role !== null && canChangeZone(zone, role) && !zone.enabled
+  return canChangeRecords({ ...zone, enabled: true }, role) && !zone.enabled
 }
 
 // Why the page holds changes of records that it cannot save now, or null:
@@ -234,7 +238,7 @@ export function recordMenu(line: RecordLine, apex: string): RecordMenuItem[] {
 export type RowMenu = "remove" | "thawFirst" | "none"
 
 export function rowMenu(row: Pick<ZoneRow, "kind" | "state">, role: Role | null): RowMenu {
-  if (role === null || !canWrite(role) || row.kind !== "primary") return "none"
+  if (role === null || !canWrite(role) || (row.kind !== "primary" && row.kind !== "catalog")) return "none"
   return canChangeZone(row, role) ? "remove" : "thawFirst"
 }
 
@@ -260,13 +264,16 @@ export type ZoneMenuItem =
 // replace its records on the server." in place of the replace, because the
 // server refuses an import into it. A frozen zone gets "Thaw", and the line
 // "Thaw the zone first." in place of the turn, the change of kind and the
-// removal, which the server refuses for a frozen zone.
+// removal, which the server refuses for a frozen zone. A catalog zone gets
+// "Turn off" or "Turn on" and "Remove zone" alone: the server builds its
+// records, and refuses a freeze, an import, a replace and a change of kind.
 export function zoneMenu(
   zone: Pick<ZoneRow, "kind" | "state" | "enabled" | "stub">,
   role: Role | null,
 ): ZoneMenuItem[] {
   if (role === null || !canWrite(role)) return []
   if (zone.kind === "stub") return zone.stub === undefined ? [] : ["convert"]
+  if (zone.kind === "catalog") return [zone.enabled ? "turnOff" : "turnOn", "remove"]
   if (zone.kind !== "primary") return []
   if (!canChangeZone(zone, role)) return ["thaw", "thawFirst"]
   const replace = zone.state === "dynamic" ? "updatesOnServer" : "replace"

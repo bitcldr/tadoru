@@ -43,8 +43,13 @@ export type PageStep =
   | { kind: "failed"; problem: Problem }
 
 // What the page of one zone shows for an outcome that did not land.
-export function pageStep(action: ZoneAction, outcome: SentOutcome<unknown>, name: string): PageStep {
-  const result = zoneOutcome(action, outcome, name)
+export function pageStep(
+  action: ZoneAction,
+  outcome: SentOutcome<unknown>,
+  name: string,
+  names?: ReadonlyMap<string, string>,
+): PageStep {
+  const result = zoneOutcome(action, outcome, name, names)
   // A stale tag of a replace keeps the dialog, because it holds the file.
   if (action === "replace" && result.kind === "reload") {
     return { kind: "dialog", problem: null, line: "stale", reload: true }
