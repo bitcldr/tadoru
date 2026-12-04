@@ -576,22 +576,30 @@ before you apply anything. It reads the zone alone: a bound of a secondary again
 
 | The refusal says                                    | What to change                                                          |
 | --------------------------------------------------- | ----------------------------------------------------------------------- |
-| `that this build reads and does not serve yet`      | Delete the zone, or make it again as a primary. The server serves no secondary zone yet |
-| `is not a kind of zone`                             | Write `primary`, `stub` or `secondary`                                  |
-| `is a key of a stub zone`                           | Delete the key, or set `kind = "stub"`                                  |
-| `is a key of a primary zone`                        | Delete the key, or set `kind = "primary"`                               |
-| `is a key of a secondary zone`                      | Delete the key, or set `kind = "secondary"`                             |
+| `that this build reads and does not serve yet`      | Delete the zone, or make it again as a primary. The server serves no secondary zone, catalog zone or local root yet. A local root has one way out: delete it, and the walk asks the root servers |
+| `is not a kind of zone`                             | Write `primary`, `stub`, `secondary`, `catalog` or `local_root`         |
+| `is a key of a stub zone`                           | Delete the key, or set `kind = "stub"` (on a local root: delete the key) |
+| `is a key of a primary zone`                        | Delete the key, or set `kind = "primary"` (on a local root: delete the key) |
+| `is a key of a secondary zone`                      | Delete the key, or set `kind = "secondary"` (on a local root: delete the key) |
 | `the refresh of a secondary is held between`        | Write a `min_refresh` at most the `max_refresh`, here or in `[zones]`   |
 | `the retry of a secondary is held between`          | Write a `min_retry` at most the `max_retry`, here or in `[zones]`       |
 | `whose records come from its primaries alone`       | Delete the zone, or make it again as a primary. Every write of records onto a secondary zone is refused: a change of records, an update, an ACME record, the expiry sweep, a move of the serial, a freeze, a thaw and a checkpoint |
 | `from its primaries and holds`                      | Delete `records.zone` and each other master file of the secondary       |
 | `copies its records from the servers it names`      | Write one to eight primaries in `zone.toml`                             |
 | `a stub zone takes no update`                       | Delete `[update]`, or set `kind = "primary"`                            |
-| `so this command has nothing to read`               | Give the command a primary zone. A stub holds no records of this server |
+| `so this command has nothing to read`               | Give the command a primary zone. A stub, a catalog zone and a local root hold no records of this server |
+| `is the root. A zone for the root answers every name` | Name the zone you serve, such as `home.arpa`. The name `.` is for `kind = "local_root"` alone |
+| `a local root is a copy of the root zone`           | Write `name = "."`                                                      |
+| `is a local root too`                               | Delete one of the two zones. A server keeps one local root              |
+| `a local root takes the clamps of [zones]`          | Delete the key from `zone.toml`, and set it in `[zones]` of `server.toml` |
+| `a local root always verifies ZONEMD`               | Delete `zonemd`                                                         |
+| `a local root answers no client`                    | Delete the key                                                          |
+| `root zone from its sources and holds`              | Delete `records.zone` and each other master file of the local root      |
 | `beside primaries`                                  | Delete `records.zone`, or delete `primaries` to keep the servers there  |
 | `is a master file, and a stub that learns`          | Delete that file, or delete `primaries`                                 |
 | `a stub with no primaries keeps`                    | Write `records.zone`, or write `primaries` in `zone.toml`               |
-| `holds no address`, or `addresses, and a stub holds` or `a secondary holds` | Write one to eight primaries          |
+| `holds no address`, or `addresses, and a stub holds` or `a secondary holds` | Write one to eight primaries, 16 on a local root, or delete `primaries` on a local root to take the built-in list |
+| `to take the built-in list`, or `addresses, and a local root holds` | Write one to sixteen primaries, or delete `primaries` to take the built-in list |
 | `asks its primaries over plain DNS`                 | Write the plain address of the primary, without `tls://` and the like   |
 | `an interval of aging is a time from 1 hour`        | Write a time from `1h` to `365d`, such as `7d` or `36h`                 |
 

@@ -237,23 +237,28 @@ fn a_primary_a_stub_and_a_catalog_zone_refuse_the_key() {
     }
 }
 
-/// This build has no kind of a local root, so a `zone.toml` of the root that names the key is
-/// refused by its kind, and its name, the root, is refused on a secondary. No such file reads, so
-/// no local root takes a `zonemd` of its own. Break: a kind `local_root` that reads.
+/// A local root always verifies ZONEMD, so a `zone.toml` of a local root that names the key is
+/// refused, naming it, whatever its value, and a local root on a name that is not the root is
+/// refused by its name. The root on a secondary is still refused by its name. So no local root
+/// takes a `zonemd` of its own. Break: the key let through on a local root.
 #[test]
 fn no_local_root_takes_the_key() {
-    let text = "name = \".\"\nkind = \"local_root\"\nzonemd = \"off\"\n";
-    let raw: raw::Zone = toml::from_str(text).expect("parses");
-    let refused = validate_meta(&raw, Path::new(META)).expect_err("the root");
-    assert_eq!(refused.setting.as_deref(), Some("name"), "{refused}");
+    for value in ["off", "verify", "require"] {
+        let text = format!("name = \".\"\nkind = \"local_root\"\nzonemd = {value:?}\n");
+        let raw: raw::Zone = toml::from_str(&text).expect("parses");
+        let refused = validate_meta(&raw, Path::new(META)).expect_err("the key");
+        assert_eq!(refused.setting.as_deref(), Some("zonemd"), "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains("a local root always verifies ZONEMD"),
+            "{refused}"
+        );
+    }
     let text = "name = \"root.example\"\nkind = \"local_root\"\nzonemd = \"off\"\n";
     let raw: raw::Zone = toml::from_str(text).expect("parses");
-    let refused = validate_meta(&raw, Path::new(META)).expect_err("no such kind");
-    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
-    assert!(
-        refused.to_string().contains("is not a kind of zone"),
-        "{refused}"
-    );
+    let refused = validate_meta(&raw, Path::new(META)).expect_err("not the root");
+    assert_eq!(refused.setting.as_deref(), Some("name"), "{refused}");
     let text =
         "name = \".\"\nkind = \"secondary\"\nprimaries = [\"10.0.0.53\"]\nzonemd = \"off\"\n";
     let raw: raw::Zone = toml::from_str(text).expect("parses");

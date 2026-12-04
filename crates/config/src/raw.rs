@@ -1272,22 +1272,25 @@ pub enum SourceChoice {
 #[serde(deny_unknown_fields)]
 pub struct Zone {
     /// The name this zone answers for, such as `home.arpa`. Required. The root is refused,
-    /// because a zone for the root answers every name and nothing would resolve.
+    /// because a zone for the root answers every name and nothing would resolve. A local root is
+    /// the root alone, `"."`, because it answers no client.
     pub name: Option<String>,
     /// What kind of zone it is: `primary`, which is the default, where the records are here,
     /// `stub`, where the zone is on other servers and this server knows its name servers,
-    /// `secondary`, whose records this server copies from its primaries by zone transfer, or
-    /// `catalog`, a catalog zone (RFC 9432) whose records this server builds. This build reads a
-    /// secondary and a catalog zone and does not serve either yet.
+    /// `secondary`, whose records this server copies from its primaries by zone transfer,
+    /// `catalog`, a catalog zone (RFC 9432) whose records this server builds, or `local_root`, a
+    /// copy of the root zone for the walk of this server alone (RFC 8806). This build reads a
+    /// secondary, a catalog zone and a local root and does not serve any of them yet.
     pub kind: Option<String>,
     /// Whether the zone is served. `false` keeps the zone checked and out of the answers. On
     /// unless set. This build reads `false` and does not serve such a zone yet.
     pub enabled: Option<bool>,
-    /// The servers that a stub learns its name servers from, or that a secondary copies its
-    /// records from, each an address with a port after it or without one for 53, eight at most.
-    /// Without it, a stub keeps its NS set and the addresses in `records.zone`, and with it, the
-    /// zone has no `records.zone`. A secondary needs one at least, and has no `records.zone`. On a
-    /// stub or a secondary alone.
+    /// The servers that a stub learns its name servers from, or that a secondary or a local root
+    /// copies its records from, each an address with a port after it or without one for 53, eight
+    /// at most, and sixteen for a local root. Without it, a stub keeps its NS set and the
+    /// addresses in `records.zone`, and with it, the zone has no `records.zone`. A secondary needs
+    /// one at least, and has no `records.zone`. A local root without it copies the root zone from
+    /// the built-in list of sources. On a stub, a secondary or a local root alone.
     pub primaries: Option<Vec<String>>,
     /// Whether the answers under a stub are validated: `validate`, which is the default, or
     /// `insecure`, as in `[[forward]]`. On a stub alone.

@@ -1,7 +1,7 @@
 //! The refusals of the applier that keep a secondary zone out of what it cannot hold: a revision
 //! with a secondary, where the manager keeps the kind refused, and each journal command onto a
-//! secondary. A revision with a catalog zone is refused the same way, where the manager keeps
-//! that kind refused.
+//! secondary. A revision with a catalog zone or a local root is refused the same way, where the
+//! manager keeps that kind refused.
 //!
 //! A secondary takes its records from its primaries alone, so no journal ever holds a trace under
 //! its id: an update, a change of records, the record of an ACME challenge, the expiry sweep, a
@@ -17,6 +17,9 @@ mod catalog_serial_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod catalog_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod local_root_tests;
 use crate::error::ConfigError;
 
 impl ConfigManager {
@@ -72,6 +75,23 @@ impl ConfigManager {
             }
         }
         Ok(())
+    }
+
+    /// The refusal of a revision whose files `files` hold a local root, where this manager does not
+    /// take the kind ([`ConfigManager::with_local_roots`]). It names the `zone.toml` of the first.
+    /// Every write of a revision passes here, as for a secondary zone.
+    pub(in crate::command) fn refuse_local_roots(
+        &self,
+        files: &crate::generation::FileSet,
+    ) -> Result<(), CommandError> {
+        if self.takes.local_roots {
+            return Ok(());
+        }
+        let root = &self.roots.config.path;
+        let ids = crate::zones::local_roots_in_set(root, files).map_err(CommandError::Invalid)?;
+        let ids: Vec<&zone::ZoneId> = ids.iter().collect();
+        crate::zones::refuse_unserved_kind(root, crate::zones::LOCAL_ROOT, &ids)
+            .map_err(CommandError::Invalid)
     }
 
     /// The rows of the serial witness that a catalog zone of a set takes its serial from: the row

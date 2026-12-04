@@ -2108,7 +2108,8 @@ Every value of the table acts, with no restart:
 - `transfer` decides who can transfer them.
 - `notify` names the secondaries that hear of each change.
 - `default_ttl` and `ns_ttl` give the lifetime of a record that `POST /api/zones/{id}/records` adds without one.
-- `min_refresh`, `max_refresh`, `min_retry` and `max_retry` bound the timers of a secondary zone.
+- `min_refresh`, `max_refresh`, `min_retry` and `max_retry` bound the timers of a secondary zone,
+  and of a [local root](#a-local-root).
 - `zonemd` says what a copy of a secondary zone needs of its ZONEMD record.
 
 This build reads a secondary zone and does not serve one yet.
@@ -3055,28 +3056,28 @@ name = "home.arpa"
 kind = "primary"
 ```
 
-| Key                 | Default        | Range                                       | What it does                                   |
-| ------------------- | -------------- | ------------------------------------------- | ---------------------------------------------- |
-| `name`              |                | A domain name, not the root                 | What this zone answers for. Required           |
-| `kind`              | `"primary"`    | `primary`, `stub`, `secondary` or `catalog` | Where the records are                          |
-| `enabled`           | `true`         | `true` or `false`                           | Whether the zone is served                     |
-| `primaries`         |                | 1 to 8 addresses, port 53 when left out     | Where a stub or a secondary asks               |
-| `dnssec`            | `"validate"`   | `validate` or `insecure`                    | Whether the answers under a stub are validated |
-| `rebind_protection` | `true`         | `true` or `false`                           | Whether a stub refuses private addresses       |
-| `default_ttl`       | From `[zones]` | 0 to 2147483647 seconds                     | The lifetime of a record that the API adds     |
-| `ns_ttl`            | From `[zones]` | 0 to 2147483647 seconds                     | The lifetime of an NS set that the API adds    |
-| `record_expiry`     | `false`        | `true` or `false`                           | Whether a record takes an expiry time          |
-| `serial`            | From `[zones]` | `increment`, `unixtime` or `date`           | How the server moves the serial of this zone   |
-| `query_from`        | From `[zones]` | Up to 64 entries                            | The networks whose clients get answers here    |
-| `min_refresh`       | From `[zones]` | 60 to 2147483647 seconds                    | The least time between two checks of the copy  |
-| `max_refresh`       | From `[zones]` | `min_refresh` to 2147483647 seconds         | The most time between two checks of the copy   |
-| `min_retry`         | From `[zones]` | 10 to 2147483647 seconds                    | The least wait after a failed check            |
-| `max_retry`         | From `[zones]` | `min_retry` to 2147483647 seconds           | The most wait after a failed check             |
-| `zonemd`            | From `[zones]` | `off`, `verify` or `require`                | What a copy needs of its ZONEMD record         |
-| `catalog`           |                | The id of a zone of kind `catalog`          | The catalog zone that lists this zone          |
-| `catalog_groups`    |                | 0 to 8 values, each 1 to 255 characters     | The values of `group` of this zone             |
-| `catalog_leaving`   |                | The id of another zone of kind `catalog`    | The catalog zone that this zone leaves         |
-| `catalog_epoch`     | `0`            | 0 to 65535                                  | A number that the label of this zone takes     |
+| Key                 | Default        | Range                                                        | What it does                                   |
+| ------------------- | -------------- | ------------------------------------------------------------ | ---------------------------------------------- |
+| `name`              |                | A domain name. The root for a local root alone               | What this zone answers for. Required           |
+| `kind`              | `"primary"`    | `primary`, `stub`, `secondary`, `catalog` or `local_root`    | Where the records are                          |
+| `enabled`           | `true`         | `true` or `false`                                            | Whether the zone is served                     |
+| `primaries`         |                | 1 to 8 addresses, 16 for a local root, port 53 when left out | Where a stub, a secondary or a local root asks |
+| `dnssec`            | `"validate"`   | `validate` or `insecure`                                     | Whether the answers under a stub are validated |
+| `rebind_protection` | `true`         | `true` or `false`                                            | Whether a stub refuses private addresses       |
+| `default_ttl`       | From `[zones]` | 0 to 2147483647 seconds                                      | The lifetime of a record that the API adds     |
+| `ns_ttl`            | From `[zones]` | 0 to 2147483647 seconds                                      | The lifetime of an NS set that the API adds    |
+| `record_expiry`     | `false`        | `true` or `false`                                            | Whether a record takes an expiry time          |
+| `serial`            | From `[zones]` | `increment`, `unixtime` or `date`                            | How the server moves the serial of this zone   |
+| `query_from`        | From `[zones]` | Up to 64 entries                                             | The networks whose clients get answers here    |
+| `min_refresh`       | From `[zones]` | 60 to 2147483647 seconds                                     | The least time between two checks of the copy  |
+| `max_refresh`       | From `[zones]` | `min_refresh` to 2147483647 seconds                          | The most time between two checks of the copy   |
+| `min_retry`         | From `[zones]` | 10 to 2147483647 seconds                                     | The least wait after a failed check            |
+| `max_retry`         | From `[zones]` | `min_retry` to 2147483647 seconds                            | The most wait after a failed check             |
+| `zonemd`            | From `[zones]` | `off`, `verify` or `require`                                 | What a copy needs of its ZONEMD record         |
+| `catalog`           |                | The id of a zone of kind `catalog`                           | The catalog zone that lists this zone          |
+| `catalog_groups`    |                | 0 to 8 values, each 1 to 255 characters                      | The values of `group` of this zone             |
+| `catalog_leaving`   |                | The id of another zone of kind `catalog`                     | The catalog zone that this zone leaves         |
+| `catalog_epoch`     | `0`            | 0 to 65535                                                   | A number that the label of this zone takes     |
 
 `default_ttl`, `ns_ttl`, `serial` and `query_from` are the keys of the same names in the `[zones]`
 table of `server.toml`, for this zone alone. The value here wins over the table
@@ -3243,6 +3244,45 @@ table. Another word is refused, and the refusal names the key: `zones.zonemd` in
 `zonemd` in `zone.toml`. A primary, a stub and a catalog zone take no copy, so each of them refuses
 the key in `zone.toml`, with the words of a key of a secondary. This build reads and checks the
 key, and checks no copy yet.
+
+### A local root
+
+A `local_root` zone is a copy of the root zone for the walk of this server (RFC 8806). The walk of
+the resolver can then read the root from the copy in place of a question to a root server. This
+build reads and checks the kind, and the server does not serve one yet: a change that writes one is
+refused, a hand edit and the first start that adopts the configuration root too. `tadoru config
+validate` of its directory refuses it in the same words.
+
+```toml
+# zones/root/zone.toml: a copy of the root for the walk of this server
+name = "."
+kind = "local_root"
+# primaries = ["192.0.32.132", "2620:0:2d0:202::132"]   # left out: the built-in list
+```
+
+A local root holds `zone.toml` alone. A `records.zone` or another master file beside it is refused,
+because its records come from its sources. Its `name` is `"."`, and nothing else. The name `.` on
+any other kind is still refused, because a zone of yours for the root would answer every name.
+
+A configuration holds one local root. A second zone of kind `local_root` is refused, whatever its
+directory, and the refusal names both zones. A local root counts toward the 200 zones. It answers no
+client and is never in the set of zones that answers clients.
+
+It takes `enabled` and `primaries`. Without `primaries`, the copy comes from a list of 16 addresses
+of the servers that offer the root zone to anybody, which ships in the build. With it, the copy
+comes from the 1 to 16 addresses that you write, in their order, in the form of the primaries of a
+secondary. `primaries = []` is refused.
+
+A local root refuses every other key:
+
+- `min_refresh`, `max_refresh`, `min_retry` and `max_retry`: a local root takes the clamps of
+  [`[zones]`](#defaults-of-a-zone) in `server.toml`. Set them there.
+- `zonemd`: a local root always verifies ZONEMD, as `require` does.
+- `query_from`, `notify`, `[[transfer.allow]]` and the keys of a member of a catalog zone: a local
+  root answers no client. It serves the walk of this server alone.
+- `[[update.allow]]`, `default_ttl`, `ns_ttl`, `serial` and `record_expiry` are keys of a primary,
+  and `dnssec` and `rebind_protection` keys of a stub, so a local root refuses them with the words
+  of those keys.
 
 ### A catalog zone
 

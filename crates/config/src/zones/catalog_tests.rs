@@ -331,11 +331,11 @@ fn each_key_is_held_to_its_kind() {
             }
         }
     }
-    // A kind that is none of the four names the four.
+    // A kind that is none of the five names the five.
     let (setting, text) = judged("catalogue", "").expect_err("no such kind");
     assert_eq!(setting.as_deref(), Some("kind"));
     assert!(
-        text.contains("\"primary\", \"stub\", \"secondary\" and \"catalog\""),
+        text.contains("\"primary\", \"stub\", \"secondary\", \"catalog\" and \"local_root\""),
         "{text}"
     );
 }

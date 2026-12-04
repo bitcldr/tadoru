@@ -45,6 +45,10 @@ mod catalog_member_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod catalog_tests;
 mod catalog_zone;
+mod local_root;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod local_root_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod secondary_tests;
@@ -55,6 +59,10 @@ mod zonemd_tests;
 
 pub use catalog_member::{CatalogMember, SaltedMember};
 pub use catalog_zone::{Catalogs, MAX_APEX, QUERY_FROM, Rows, no_row, serial_without_row};
+pub(crate) use local_root::local_roots_in_set;
+pub use local_root::{
+    LocalRoot, LocalRootZone, MAX_SOURCES, RootSources, local_root_ids, local_root_in,
+};
 pub use zonemd::ZonemdPolicy;
 pub(crate) use zonemd::policy_of as zonemd_of;
 
@@ -82,11 +90,15 @@ pub const SECONDARY: &str = "secondary";
 /// it (RFC 9432).
 pub const CATALOG: &str = "catalog";
 
-/// The keys of `zone.toml` that a primary alone takes, which a stub and a secondary refuse.
+/// The word of a local root in `kind`: a copy of the root zone for the walk of this server alone
+/// (RFC 8806), the one zone at the name `.`.
+pub const LOCAL_ROOT: &str = "local_root";
+
+/// The keys of `zone.toml` that a primary alone takes, which every other kind refuses.
 const PRIMARY_KEYS: [&str; 5] = ["update", "default_ttl", "ns_ttl", "serial", "record_expiry"];
 
 /// The bounds of the timers of a secondary in `zone.toml`, keys that a secondary alone takes, which
-/// a primary, a stub and a catalog zone refuse. `zonemd` is the one other key of that kind.
+/// every other kind refuses. `zonemd` is the one other key of that kind.
 const SECONDARY_KEYS: [&str; 4] = ["min_refresh", "max_refresh", "min_retry", "max_retry"];
 
 /// What `zone.toml` says a zone is, checked.
@@ -121,7 +133,7 @@ impl ZoneMeta {
     }
 
     /// Whether the zone keeps its records in `records.zone`: a primary and a static stub do, and a
-    /// stub that learns its servers, a secondary and a catalog zone do not.
+    /// stub that learns its servers, a secondary, a catalog zone and a local root do not.
     pub fn has_records(&self) -> bool {
         !matches!(
             self.kind,
@@ -130,6 +142,7 @@ impl ZoneMeta {
                 ..
             }) | ZoneKind::Secondary(_)
                 | ZoneKind::Catalog
+                | ZoneKind::LocalRoot(_)
         )
     }
 }
@@ -145,6 +158,9 @@ pub enum ZoneKind {
     Secondary(Secondary),
     /// A catalog zone: this server builds the records from the zones that name it.
     Catalog,
+    /// A copy of the root zone for the walk of this server, which answers no client and has no
+    /// place in the set of zones.
+    LocalRoot(LocalRoot),
 }
 
 /// What a secondary zone says about where it copies its records from, and the bounds of its
@@ -226,8 +242,9 @@ pub enum StubSource {
     Static,
 }
 
-/// The primaries of a stub zone or a secondary zone: one at least, and
-/// [`crate::server::Server::MAX_DESTINATIONS`] at most, in the order the file writes them.
+/// The primaries of a stub zone or a secondary zone, one at least, and
+/// [`crate::server::Server::MAX_DESTINATIONS`] at most, or the sources that a local root lists,
+/// [`MAX_SOURCES`] at most, in the order the file writes them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Primaries {
     first: std::net::SocketAddr,
@@ -502,6 +519,9 @@ pub(crate) fn check(root: &Path, zones: zone::UncheckedZones) -> Result<Zones, C
 /// journals replayed. The files alone can break
 /// such a rule where a journal mends it.
 ///
+/// A local root is read and checked here, and refused where the set holds a second one. It counts
+/// toward [`zone::MAX_ZONES`], and has no place in the set.
+///
 /// A catalog zone is built here, at the level of the set, with the timers and the serial that
 /// `catalogs` gives, as no file of it holds its records. Its members are the zones of the set that
 /// name it, so it is built after every other zone is read, and the checks across the zones of the
@@ -532,6 +552,9 @@ pub fn assemble_salted(
     let mut unbuilt = Vec::new();
     let mut named = Vec::new();
     let mut budget = zone::Budget::default();
+    // The local root of the set, which counts toward the zones of an operator and has no place in
+    // the set.
+    let mut local_root: Option<ZoneId> = None;
     for (id, parts) in parts {
         // A stub zone holds no records here, and [`stubs_in`] reads it, once, so its warnings are
         // logged once. Review found each stub read twice.
@@ -552,6 +575,12 @@ pub fn assemble_salted(
                 unbuilt.push((slots.len(), catalog));
                 slots.push(None);
             }
+            Entry::LocalRoot(id) => {
+                if let Some(first) = &local_root {
+                    return Err(local_root::second_local_root(root, first, &id));
+                }
+                local_root = Some(id);
+            }
             Entry::Stub(..) => {}
         }
     }
@@ -564,6 +593,11 @@ pub fn assemble_salted(
         .collect();
     for (at, catalog) in &unbuilt {
         held.insert((*at).min(held.len()), (&catalog.id, &catalog.apex));
+    }
+    // Last, as no other zone of an operator is at the root, so it is never one of two at one name.
+    let root_name = Name::root();
+    if let Some(id) = &local_root {
+        held.push((id, &root_name));
     }
     catalog_member::names_hold(&held).map_err(|error| refused(root, &error))?;
     let names = unbuilt
@@ -626,7 +660,7 @@ pub(crate) fn catalog_in_set(
         Entry::Catalog(unbuilt) => unbuilt
             .build(catalogs, &[], root)
             .map(|(zone, _)| Some(zone)),
-        Entry::Zone(..) | Entry::Stub(..) => Ok(None),
+        Entry::Zone(..) | Entry::Stub(..) | Entry::LocalRoot(_) => Ok(None),
     }
 }
 
@@ -868,8 +902,9 @@ pub(crate) fn document_quietly(
     Ok((zone, document))
 }
 
-/// [`one`], and the document of `records.zone` where `document` asks for it. A stub zone is
-/// refused, because it holds no records of this server for a command to read.
+/// [`one`], and the document of `records.zone` where `document` asks for it. A stub zone, a
+/// catalog zone and a local root are refused, because no file of this server holds records of
+/// theirs for a command to read.
 fn one_read(
     root: &Path,
     id: &ZoneId,
@@ -883,15 +918,18 @@ fn one_read(
         Entry::Zone(read, _) => Ok(*read),
         Entry::Stub(..) => Err(stub_refusal(&meta)),
         Entry::Catalog(_) => Err(catalog_refusal(&meta)),
+        Entry::LocalRoot(_) => Err(local_root_refusal(&meta)),
     }
 }
 
 /// One entry of the zones directory, read and checked: a zone with its records, a stub zone with
-/// the rule of its route, or a catalog zone whose records the set builds.
+/// the rule of its route, a catalog zone whose records the set builds, or the local root by its
+/// id, which has no place in the set.
 enum Entry {
     Zone(Box<(Zone, Option<zone::Document>)>, Option<CatalogMember>),
     Stub(zone::StubZone, tadoru_core::StubRule),
     Catalog(Box<catalog_zone::Unbuilt>),
+    LocalRoot(ZoneId),
 }
 
 /// Read one entry of the zones directory from the text of its files, with every check of its kind.
@@ -933,7 +971,10 @@ fn read_entry(
                      the addresses of its servers in {RECORDS}. Write {RECORDS}, or write \
                      primaries in {META} to learn them"
                 ),
-                ZoneKind::Primary | ZoneKind::Secondary(_) | ZoneKind::Catalog => {
+                ZoneKind::Primary
+                | ZoneKind::Secondary(_)
+                | ZoneKind::Catalog
+                | ZoneKind::LocalRoot(_) => {
                     format!("is missing, and a zone is {META} with {RECORDS}")
                 }
             };
@@ -948,6 +989,16 @@ fn read_entry(
                      records of a catalog zone from the zones that name it, so it holds no \
                      {RECORDS}. Delete {RECORDS}, or set kind = {KIND:?} to serve the records of \
                      this file"
+                ),
+            ));
+        }
+        (false, Some(_)) if matches!(checked.kind(), ZoneKind::LocalRoot(_)) => {
+            return Err(ConfigError::invalid(
+                &records_path,
+                "zones",
+                format!(
+                    "is here beside kind = {LOCAL_ROOT:?} in {META}, and a local root copies the \
+                     root zone from its sources and holds no {RECORDS}. Delete {RECORDS}"
                 ),
             ));
         }
@@ -993,6 +1044,17 @@ fn read_entry(
             enabled: checked.enabled(),
             overrides,
         })));
+    }
+    if let ZoneKind::LocalRoot(_) = checked.kind() {
+        if let Some(name) = parts.included.keys().next() {
+            return Err(ConfigError::invalid(
+                &directory.join(name),
+                "zones",
+                "is a master file, and a local root copies the root zone from its sources and \
+                 holds none. Delete it",
+            ));
+        }
+        return Ok(Entry::LocalRoot(id.clone()));
     }
     if let ZoneKind::Secondary(_) = checked.kind()
         && let Some(name) = parts.included.keys().next()
@@ -1319,9 +1381,10 @@ pub(crate) fn catalogs_in_set(
 
 /// The refusal of a set that holds the zones `ids` of the kind `kind`, the word of a kind of zone
 /// that this build reads and does not serve yet, naming `kind` of the `zone.toml` of the first
-/// under `root`: a secondary and a catalog zone. A manager that keeps the kind refused, a restore
-/// before it replaces anything, and `tadoru config validate` of a zone each refuse with it. A
-/// start does not judge the kind: a start that refused would take every answer down.
+/// under `root`: a secondary, a catalog zone and a local root. A manager that keeps the kind
+/// refused, a restore before it replaces anything, and `tadoru config validate` of a zone each
+/// refuse with it. A start does not judge the kind: a start that refused would take every answer
+/// down.
 ///
 /// # Errors
 ///
@@ -1330,12 +1393,16 @@ pub fn refuse_unserved_kind(root: &Path, kind: &str, ids: &[&ZoneId]) -> Result<
     let Some(first) = ids.first() else {
         return Ok(());
     };
+    // A primary at the root is refused, so a local root has one way out.
+    let way_out = match kind {
+        LOCAL_ROOT => "Delete the zone, and the walk asks the root servers",
+        _ => "Delete the zone, or make it again as a primary",
+    };
     Err(ConfigError::invalid(
         &root.join(DIR).join(first.as_str()).join(META),
         "kind",
         format!(
-            "is {kind:?}, a kind of zone that this build reads and does not serve yet. Delete \
-             the zone, or make it again as a primary"
+            "is {kind:?}, a kind of zone that this build reads and does not serve yet. {way_out}"
         ),
     ))
 }
@@ -1440,9 +1507,10 @@ pub fn overrides_of(
 /// Check `zone.toml` on its own, and answer with what it says the zone is.
 ///
 /// Everything about the zone that does not need the records: the name is a name, the name is
-/// neither the root nor `localhost`, the kind is one this build reads, and each key belongs to
-/// that kind and holds a value it takes. [`crate::check_file`] calls it for a path called
-/// `zone.toml`, and [`one`] calls it before it reads the records.
+/// neither the root, except for a local root, which is the root alone, nor `localhost`, the kind
+/// is one this build reads, and each key belongs to that kind and holds a value it takes.
+/// [`crate::check_file`] calls it for a path called `zone.toml`, and [`one`] calls it before it
+/// reads the records.
 pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigError> {
     let Some(name) = raw.name.as_deref() else {
         return Err(ConfigError::invalid(
@@ -1455,8 +1523,9 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigErr
         .ok_or_else(|| ConfigError::invalid(meta, "name", format!("{name:?} is not a name")))?;
     // The root is refused. A zone for the root is authoritative for every name, so nothing is
     // forwarded and nothing outside resolves. That is a dead server rather than a mistake
-    // anybody would see in a log.
-    if apex.is_root() {
+    // anybody would see in a log. A local root is the one exception: its copy serves the walk of
+    // this server and never enters the set that answers clients.
+    if apex.is_root() && raw.kind.as_deref() != Some(LOCAL_ROOT) {
         return Err(ConfigError::invalid(
             meta,
             "name",
@@ -1530,13 +1599,14 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigErr
             catalog_of(raw, meta)?;
             ZoneKind::Catalog
         }
+        LOCAL_ROOT => ZoneKind::LocalRoot(local_root::local_root_of(raw, meta, &apex)?),
         other => {
             return Err(ConfigError::invalid(
                 meta,
                 "kind",
                 format!(
                     "{other:?} is not a kind of zone. The kinds are {KIND:?}, {STUB:?}, \
-                     {SECONDARY:?} and {CATALOG:?}"
+                     {SECONDARY:?}, {CATALOG:?} and {LOCAL_ROOT:?}"
                 ),
             ));
         }
@@ -1585,13 +1655,19 @@ fn written_bounds(raw: &raw::Zone) -> WrittenBounds {
 }
 
 /// The refusal of a key of a primary on a zone of the kind `kind`, which takes none of them
-/// because `why`.
+/// because `why`. `way_out` ends the words, and `None` gives "Delete it, or set kind = primary".
+/// A kind whose name no primary can take passes its own.
 fn refuse_primary_keys(
     raw: &raw::Zone,
     meta: &Path,
     kind: &str,
     why: &str,
+    way_out: Option<&str>,
 ) -> Result<(), ConfigError> {
+    let way_out = way_out.map_or_else(
+        || format!("Delete it, or set kind = {KIND:?}"),
+        String::from,
+    );
     let primary_keys = [
         raw.update.is_some(),
         raw.default_ttl.is_some(),
@@ -1604,10 +1680,7 @@ fn refuse_primary_keys(
             return Err(ConfigError::invalid(
                 meta,
                 key,
-                format!(
-                    "is a key of a primary zone, and this zone is {kind:?}. {why}. Delete it, or \
-                     set kind = {KIND:?}"
-                ),
+                format!("is a key of a primary zone, and this zone is {kind:?}. {why}. {way_out}"),
             ));
         }
     }
@@ -1615,8 +1688,18 @@ fn refuse_primary_keys(
 }
 
 /// The refusal of `dnssec` and `rebind_protection`, the keys of a stub alone, on a zone of the
-/// kind `kind`.
-fn refuse_stub_keys(raw: &raw::Zone, meta: &Path, kind: &str) -> Result<(), ConfigError> {
+/// kind `kind`. `way_out` ends the words, and `None` gives "Delete it, or set kind = stub". A kind
+/// whose name no stub can take passes its own.
+fn refuse_stub_keys(
+    raw: &raw::Zone,
+    meta: &Path,
+    kind: &str,
+    way_out: Option<&str>,
+) -> Result<(), ConfigError> {
+    let way_out = way_out.map_or_else(
+        || format!("Delete it, or set kind = {STUB:?}"),
+        String::from,
+    );
     for (key, set) in [
         ("dnssec", raw.dnssec.is_some()),
         ("rebind_protection", raw.rebind_protection.is_some()),
@@ -1625,10 +1708,7 @@ fn refuse_stub_keys(raw: &raw::Zone, meta: &Path, kind: &str) -> Result<(), Conf
             return Err(ConfigError::invalid(
                 meta,
                 key,
-                format!(
-                    "is a key of a stub zone, and this zone is {kind:?}. Delete it, or set \
-                     kind = {STUB:?}"
-                ),
+                format!("is a key of a stub zone, and this zone is {kind:?}. {way_out}"),
             ));
         }
     }
@@ -1646,6 +1726,7 @@ fn catalog_of(raw: &raw::Zone, meta: &Path) -> Result<(), ConfigError> {
         CATALOG,
         "The server builds the records and the serial of a catalog zone from the zones that \
          name it",
+        None,
     )?;
     if raw.primaries.is_some() {
         return Err(ConfigError::invalid(
@@ -1658,7 +1739,7 @@ fn catalog_of(raw: &raw::Zone, meta: &Path) -> Result<(), ConfigError> {
             ),
         ));
     }
-    refuse_stub_keys(raw, meta, CATALOG)?;
+    refuse_stub_keys(raw, meta, CATALOG, None)?;
     refuse_secondary_keys(raw, meta, CATALOG)
 }
 
@@ -1671,8 +1752,9 @@ fn secondary_of(raw: &raw::Zone, meta: &Path) -> Result<Secondary, ConfigError> 
         meta,
         SECONDARY,
         "A secondary copies its records and its serial from its primaries",
+        None,
     )?;
-    refuse_stub_keys(raw, meta, SECONDARY)?;
+    refuse_stub_keys(raw, meta, SECONDARY, None)?;
     let Some(written) = raw.primaries.as_deref() else {
         return Err(ConfigError::invalid(
             meta,
@@ -1689,7 +1771,12 @@ fn secondary_of(raw: &raw::Zone, meta: &Path) -> Result<Secondary, ConfigError> 
              names. Write the addresses of its primaries",
         ));
     }
-    let primaries = primaries_of(written, meta, "a secondary")?;
+    let primaries = primaries_of(
+        written,
+        meta,
+        "a secondary",
+        crate::server::Server::MAX_DESTINATIONS,
+    )?;
     let bounds = written_bounds(raw);
     // Each key in its range, and each pair that the file writes whole in order. A key that it
     // leaves out takes the key of `[zones]`, so such a pair is judged beside `server.toml`
@@ -1767,7 +1854,12 @@ fn stub_of(raw: &raw::Zone, meta: &Path) -> Result<Stub, ConfigError> {
                 ),
             ));
         }
-        Some(written) => StubSource::Learned(primaries_of(written, meta, "a stub")?),
+        Some(written) => StubSource::Learned(primaries_of(
+            written,
+            meta,
+            "a stub",
+            crate::server::Server::MAX_DESTINATIONS,
+        )?),
     };
     let dnssec = match raw.dnssec.as_deref() {
         None => tadoru_core::Dnssec::default(),
@@ -1790,12 +1882,16 @@ fn stub_of(raw: &raw::Zone, meta: &Path) -> Result<Stub, ConfigError> {
     })
 }
 
-/// The primaries of a stub or a secondary, `kind` in the words of a refusal, such as "a stub":
-/// one address at least and [`crate::server::Server::MAX_DESTINATIONS`] at most, each a plain
-/// address with a port after it, or without one for 53, as the destination of a `[[forward]]`
-/// takes. A caller refuses an empty list with its own words first.
-fn primaries_of(written: &[String], meta: &Path, kind: &str) -> Result<Primaries, ConfigError> {
-    let most = crate::server::Server::MAX_DESTINATIONS;
+/// The primaries of a stub, a secondary or a local root, `kind` in the words of a refusal, such as
+/// "a stub": one address at least and `most` at most, each a plain address with a port after it,
+/// or without one for 53, as the destination of a `[[forward]]` takes. A caller refuses an empty
+/// list with its own words first.
+fn primaries_of(
+    written: &[String],
+    meta: &Path,
+    kind: &str,
+    most: usize,
+) -> Result<Primaries, ConfigError> {
     if written.len() > most {
         return Err(ConfigError::invalid(
             meta,
@@ -1845,6 +1941,19 @@ fn catalog_refusal(meta: &Path) -> ConfigError {
         format!(
             "is {CATALOG:?}. The server builds the records of a catalog zone from the zones that \
              name it, and no file holds them, so this command has nothing to read"
+        ),
+    )
+}
+
+/// The refusal of a command that reads the files of one zone, for a local root, whose copy comes
+/// from its sources and no file of the configuration holds.
+fn local_root_refusal(meta: &Path) -> ConfigError {
+    ConfigError::invalid(
+        meta,
+        "kind",
+        format!(
+            "is {LOCAL_ROOT:?}. A local root holds a copy of the root zone for the walk of this \
+             server, and no file holds its records, so this command has nothing to read"
         ),
     )
 }
@@ -2429,6 +2538,8 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
             unbuilt.build(&Catalogs::default(), &[], root)?;
             return refuse_unserved_kind(root, CATALOG, &[&id]);
         }
+        // A local root that reads is still refused, as the write path of this build refuses it.
+        Entry::LocalRoot(_) => return refuse_unserved_kind(root, LOCAL_ROOT, &[&id]),
     };
     let (zone, _) = *read;
     // A target inside the zone is checked against the zone alone. The set checks it again, where
@@ -2837,7 +2948,7 @@ pub(crate) mod tests {
         );
         let (setting, said) = refusal_of("kind = \"master\"\n");
         assert_eq!(setting.as_deref(), Some("kind"));
-        assert!(said.contains("\"secondary\" and \"catalog\""), "{said}");
+        assert!(said.contains("\"catalog\" and \"local_root\""), "{said}");
     }
 
     /// The keys of a stub: `primaries` as the addresses of a `[[forward]]`, eight at most,
