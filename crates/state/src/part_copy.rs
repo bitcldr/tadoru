@@ -15,6 +15,11 @@ use sqlite_base::open::Migration;
 use sqlite_base::part::{Part, SCHEMA_PARTS};
 
 mod attach;
+/// The copy on a source that a fuzz target writes. Its file is named as a file of tests, because
+/// it opens stores to make a source, and only a test or a fuzz build has it.
+#[cfg(any(test, fuzzing))]
+#[path = "part_copy/fuzzing_tests.rs"]
+pub mod fuzzing;
 #[cfg(test)]
 mod hooks;
 mod scan;
@@ -492,6 +497,7 @@ fn sqlite(part: Part, doing: &str, error: &rusqlite::Error) -> CopyError {
                 | ErrorCode::TypeMismatch
         ),
         rusqlite::Error::FromSqlConversionFailure(..)
+        | rusqlite::Error::Utf8Error(..)
         | rusqlite::Error::IntegralValueOutOfRange(..)
         | rusqlite::Error::InvalidColumnType(..) => true,
         _ => false,

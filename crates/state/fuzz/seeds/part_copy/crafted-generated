@@ -1,0 +1,8 @@
+CREATE TABLE times (
+            zone   TEXT NOT NULL REFERENCES points (zone) ON DELETE CASCADE,
+            digest BLOB NOT NULL CHECK (length(digest) = 32),
+            ttl    INTEGER AS ($) VIRTUAL,
+            off    INTEGER NOT NULL CHECK (off IN (0, 1)),
+            at     INTEGER NOT NULL CHECK (at BETWEEN 1 AND 253402300799),
+            PRIMARY KEY (zone, digest)
+        ) STRICT, WITHOUT ROWID

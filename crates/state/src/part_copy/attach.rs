@@ -47,12 +47,17 @@ pub fn attach(connection: &Connection, path: &Path, name: &str) -> Result<(), St
         .map_err(|error| StoreError::unopenable(path, &error))?;
     let attached = connection.execute("ATTACH DATABASE ?1 AS ?2", rusqlite::params![uri, name]);
     let restored = connection.set_limit(Limit::SQLITE_LIMIT_LENGTH, length);
-    attached.map_err(|error| match error.sqlite_error_code() {
-        Some(rusqlite::ErrorCode::TooBig) => StoreError::NotADatabase {
-            path: path.to_path_buf(),
-            problem: error.to_string(),
-        },
-        _ => StoreError::unopenable(path, &error),
+    attached.map_err(|error| {
+        // A header that SQLite refuses with a plain error, not a code of damage, is damage too: a
+        // text encoding of UTF-16, which a new file in UTF-8 cannot attach, and a file format
+        // that this SQLite does not read.
+        let header = error.to_string().contains("same text encoding")
+            || error.to_string().contains("unsupported file format");
+        match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::TooBig) => damaged(path, &error),
+            Some(rusqlite::ErrorCode::Unknown) if header => damaged(path, &error),
+            _ => StoreError::unopenable(path, &error),
+        }
     })?;
     restored.map_err(|error| StoreError::unopenable(path, &error))?;
     let opened: Option<String> = connection
@@ -70,6 +75,13 @@ pub fn attach(connection: &Connection, path: &Path, name: &str) -> Result<(), St
         )));
     }
     Ok(())
+}
+
+fn damaged(path: &Path, error: &rusqlite::Error) -> StoreError {
+    StoreError::NotADatabase {
+        path: path.to_path_buf(),
+        problem: error.to_string(),
+    }
 }
 
 /// `path` as the path of a `file:` name of SQLite: each octet but a letter, a digit, `-`, `.`, `_`,

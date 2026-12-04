@@ -40,8 +40,9 @@ sqlite-base.workspace = true
 query-log.workspace = true
 # The progress handler of `hooks`, which the tests of the record changes of the command log use to
 # count the steps of a query, and `limits`, with which the copy of a part bounds the length of a
-# value that it reads from a file it does not trust.
-rusqlite = { workspace = true, features = ["hooks", "limits"] }
+# value that it reads from a file it does not trust. `functions` is for the fuzz target and the tests of
+# the copy, which make a function that a crafted schema text calls and that must never run.
+rusqlite = { workspace = true, features = ["hooks", "limits", "functions"] }
 tracing.workspace = true
 # The sweep of a restore removes relative to directories it opened with no link followed, so a
 # link swapped in after the listing sends no removal outside the state root.

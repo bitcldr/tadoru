@@ -8,6 +8,7 @@ use sqlite_base::part::{self, Part};
 
 use super::{CheckError, Copied, CopyError, PartCopy, Source, copy};
 
+mod fuzzing;
 mod property;
 mod refusals;
 mod whole;

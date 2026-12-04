@@ -1,0 +1,418 @@
+//! The copy of a part, run on a source that a fuzz target or a seed writes: a damaged or crafted
+//! database of a part and the text of its schema.
+//!
+//! It compiles under `cfg(test)` and under `cfg(fuzzing)`, which cargo-fuzz sets, so the replay of
+//! the seeds and of the regressions runs the same checks as the target. A build that ships has
+//! neither.
+//!
+//! What it holds the copy to, for every input:
+//!
+//! - It never panics.
+//! - It never runs a text of the source. The harness watches the connection of the copy with an
+//!   authorizer: a statement that names the marker function `MARKER` was made from text of the
+//!   source, because no text of the part, nor of the copy, names it. `$` in the schema text of an
+//!   input stands for a call of the marker, which sets a flag when it runs.
+//! - It refuses the source, and then no table of the part stays in the new file, or it copies rows
+//!   that equal the rows of the source, with their rowids.
+//!
+//! The input is one byte that picks the part, the shape of the source and the way it is made, and
+//! the rest of it. In the way "file" the rest is the file of the source. In the ways "replace" and
+//! "add" the source is a valid database of the part with a few rows, and the rest is one byte that
+//! picks an object, then the schema text that takes the place of the text of that object, or that
+//! makes a view or a trigger of its own.
+
+// The harness panics on purpose: a check that fails is the finding of a fuzz run.
+#![allow(clippy::expect_used)]
+
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use rusqlite::functions::FunctionFlags;
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OpenFlags};
+use sqlite_base::part::{self, Part};
+
+use super::{Copied, CopyError, PartCopy, Source, attach, copy};
+
+/// The function that no text of the part names, which the harness makes on the connection of the
+/// copy before the attach, so a text of the source can name it. It is deterministic and innocuous,
+/// so a generated column, a check and a view may call it with `trusted_schema` off. A call sets a
+/// flag, so a run of the text shows, and the authorizer sees a statement that names it at prepare.
+const MARKER: &str = "tripwire";
+/// What `$` stands for in the schema text of an input.
+const CALL: &str = "tripwire()";
+
+/// What a run did, for a test to see that its seed reaches what it was made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The input made no source, or SQLite refused the file at the attach.
+    NoSource,
+    /// The copy refused the source.
+    Refused,
+    /// The copy took the source, and every row is in the new file.
+    Copied(Copied),
+}
+
+const PARTS: [Part; 4] = [Part::Auth, Part::Control, Part::Serials, Part::RecordTimes];
+
+fn steps(part: Part) -> &'static [sqlite_base::open::Migration] {
+    match part {
+        Part::Auth => crate::auth::MIGRATIONS,
+        Part::Control => crate::control::MIGRATIONS,
+        Part::Serials => crate::witness::MIGRATIONS,
+        Part::RecordTimes => crate::record_times::MIGRATIONS,
+        Part::QueryLog => &[],
+    }
+}
+
+/// The input that makes a valid source with `text` in place of the text of the object `object`
+/// of `part`, or as a view of its own where `replace` is false.
+#[must_use]
+pub fn crafted(part: Part, shape: Source, replace: bool, object: u8, text: &str) -> Vec<u8> {
+    let mut input = vec![head(part, shape, if replace { 1 } else { 2 }), object];
+    input.extend_from_slice(text.as_bytes());
+    input
+}
+
+/// The input that makes the file `bytes` the source.
+#[must_use]
+pub fn file(part: Part, shape: Source, bytes: &[u8]) -> Vec<u8> {
+    let mut input = vec![head(part, shape, 0)];
+    input.extend_from_slice(bytes);
+    input
+}
+
+fn head(part: Part, shape: Source, way: u8) -> u8 {
+    let at = PARTS.iter().position(|&own| own == part).unwrap_or(0);
+    let at = u8::try_from(at).unwrap_or(0);
+    at | (u8::from(shape == Source::Whole) << 2) | (way << 3)
+}
+
+/// The file of a valid database of `part` at `path`: made once for each part and shape, and copied
+/// after, because a run of the target is much cheaper that way.
+fn valid(path: &Path, part: Part, shape: Source) -> Option<()> {
+    static MADE: Mutex<BTreeMap<(Part, bool), Vec<u8>>> = Mutex::new(BTreeMap::new());
+    let key = (part, shape == Source::Whole);
+    let mut made = MADE.lock().ok()?;
+    if let Entry::Vacant(slot) = made.entry(key) {
+        let dir = tempfile::tempdir().ok()?;
+        let file = dir.path().join("valid.sqlite");
+        make_valid(&file, part, shape)?;
+        slot.insert(std::fs::read(&file).ok()?);
+    }
+    std::fs::write(path, made.get(&key)?).ok()
+}
+
+/// A valid database of `part` at its newest step, alone or with the other parts beside it, with a
+/// row in each table that takes one.
+fn make_valid(path: &Path, part: Part, shape: Source) -> Option<()> {
+    let connection = part::make(path).ok()?;
+    let parts: &[Part] = match shape {
+        Source::Alone => &[part],
+        Source::Whole => &PARTS,
+    };
+    for &each in parts {
+        part::migrate_part(&connection, path, each, steps(each)).ok()?;
+    }
+    for table in part.tables() {
+        rows_for(&connection, table);
+    }
+    Some(())
+}
+
+/// The length that the text of a table gives a blob column, as `length(column) = N`, or 32.
+fn blob_length(text: &str, column: &str) -> u32 {
+    let wanted = format!("length({column}) = ");
+    text.find(&wanted)
+        .map(|at| &text[at + wanted.len()..])
+        .and_then(|rest| {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        })
+        .unwrap_or(32)
+}
+
+/// A row in `table`, from the types that it declares. A table whose rules refuse it stays empty.
+fn rows_for(connection: &Connection, table: &str) {
+    let Ok(mut info) = connection.prepare(&format!("PRAGMA table_info(\"{table}\")")) else {
+        return;
+    };
+    let columns: Vec<(String, String)> = info
+        .query_map([], |row| Ok((row.get(1)?, row.get(2)?)))
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default();
+    let text: String = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = ?1",
+            [table],
+            |row| row.get(0),
+        )
+        .unwrap_or_default();
+    let names: Vec<String> = columns
+        .iter()
+        .map(|(name, _)| format!("\"{name}\""))
+        .collect();
+    let values: Vec<String> = columns
+        .iter()
+        .map(|(name, kind)| match kind.to_ascii_uppercase().as_str() {
+            "BLOB" => format!("zeroblob({})", blob_length(&text, name)),
+            kind if kind.contains("INT") => String::from("1"),
+            _ => String::from("'x'"),
+        })
+        .collect();
+    let _ = connection.execute_batch(&format!(
+        "INSERT INTO \"{table}\" ({}) VALUES ({})",
+        names.join(", "),
+        values.join(", ")
+    ));
+}
+
+/// Put `text` in the schema of the file at `path`, written as SQLite's own tool does.
+fn written(path: &Path, part: Part, replace: bool, object: u8, text: &str) -> Option<()> {
+    let writer = Connection::open(path).ok()?;
+    writer.execute_batch("PRAGMA writable_schema = ON").ok()?;
+    let mut listing = writer
+        .prepare("SELECT rowid, tbl_name FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid")
+        .ok()?;
+    let held: Vec<(i64, String)> = listing
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .ok()?
+        .flatten()
+        .filter(|(_, table)| part.holds(table))
+        .collect();
+    let (rowid, table) = held.get(usize::from(object) % held.len().max(1))?;
+    if replace {
+        writer
+            .execute(
+                "UPDATE sqlite_master SET sql = ?2 WHERE rowid = ?1",
+                rusqlite::params![rowid, text],
+            )
+            .ok()?;
+    } else {
+        // A view is its own table in `sqlite_master`, and a trigger names the table it is on.
+        let (kind, on) = match object & 0x80 {
+            0 => ("view", "crafted"),
+            _ => ("trigger", table.as_str()),
+        };
+        writer
+            .execute(
+                "INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql)
+                 VALUES (?1, 'crafted', ?2, 0, ?3)",
+                rusqlite::params![kind, on, text],
+            )
+            .ok()?;
+    }
+    Some(())
+}
+
+/// The tables of `part` in the schema `schema`, sorted.
+fn tables(connection: &Connection, schema: &str, part: Part) -> Vec<String> {
+    let Ok(mut statement) = connection.prepare(&format!(
+        "SELECT name FROM {schema}.sqlite_master WHERE type = 'table' ORDER BY name"
+    )) else {
+        return Vec::new();
+    };
+    statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map(|rows| rows.flatten().filter(|name| part.holds(name)).collect())
+        .unwrap_or_default()
+}
+
+/// Every row of `table`, with its rowid, as text, sorted. Each cell is read as it stands, so a text
+/// that is not UTF-8 reads too, as its bytes. `None` only where the table does not read at all.
+fn rows(connection: &Connection, schema: &str, table: &str) -> Option<Vec<String>> {
+    let mut statement = connection
+        .prepare(&format!("SELECT rowid, * FROM {schema}.\"{table}\""))
+        .or_else(|_| connection.prepare(&format!("SELECT * FROM {schema}.\"{table}\"")))
+        .ok()?;
+    let width = statement.column_count();
+    let mut found: Vec<String> = statement
+        .query_map([], |row| {
+            (0..width)
+                .map(|at| {
+                    row.get_ref(at).map(|cell| match cell {
+                        ValueRef::Null => String::from("null"),
+                        ValueRef::Integer(number) => format!("i{number}"),
+                        ValueRef::Real(number) => format!("r{:x}", number.to_bits()),
+                        ValueRef::Text(bytes) => format!("t{bytes:?}"),
+                        ValueRef::Blob(bytes) => format!("b{bytes:?}"),
+                    })
+                })
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map(|row| row.join(","))
+        })
+        .ok()?
+        .collect::<rusqlite::Result<_>>()
+        .ok()?;
+    found.sort();
+    Some(found)
+}
+
+/// The version of `part` in `schema_parts` of `schema`, if it has a row.
+fn versioned(connection: &Connection, schema: &str, part: Part) -> Option<i64> {
+    connection
+        .query_row(
+            &format!("SELECT version FROM {schema}.schema_parts WHERE part = ?1"),
+            [part.name()],
+            |row| row.get(0),
+        )
+        .ok()
+}
+
+/// The objects of `part` in `sqlite_master` of `schema`: a table of it, or an object on one.
+fn objects(connection: &Connection, schema: &str, part: Part) -> Vec<String> {
+    let Ok(mut statement) = connection.prepare(&format!(
+        "SELECT name, tbl_name FROM {schema}.sqlite_master"
+    )) else {
+        return Vec::new();
+    };
+    statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map(|rows| {
+            rows.flatten()
+                .filter(|(name, table)| part.holds(name) || part.holds(table))
+                .map(|(name, _)| name)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Copy the source that `data` makes, and hold the copy to what the module says.
+///
+/// # Panics
+///
+/// Where the copy breaks one of the rules above, which is the finding of a fuzz run.
+#[must_use]
+pub fn copy_for_fuzzing(data: &[u8]) -> Outcome {
+    let Some((&first, rest)) = data.split_first() else {
+        return Outcome::NoSource;
+    };
+    let part = PARTS[usize::from(first & 3)];
+    let shape = if first & 4 == 0 {
+        Source::Alone
+    } else {
+        Source::Whole
+    };
+    let way = (first >> 3) & 3;
+    // Memory-backed where there is such a directory: a run makes two files and syncs each, and a
+    // fuzz run makes many.
+    let Ok(dir) = tempfile::tempdir_in("/dev/shm").or_else(|_| tempfile::tempdir()) else {
+        return Outcome::NoSource;
+    };
+    let source = dir.path().join("source.sqlite");
+    let made = match (way, rest.split_first()) {
+        (1 | 2, Some((&object, text))) => {
+            let text = String::from_utf8_lossy(text).replace('$', CALL);
+            valid(&source, part, shape)
+                .and_then(|()| written(&source, part, way == 1, object, &text))
+        }
+        (1 | 2, None) => None,
+        _ => std::fs::write(&source, rest).ok(),
+    };
+    if made.is_none() {
+        return Outcome::NoSource;
+    }
+    let Ok(mut connection) = part::make(&dir.path().join("new.sqlite")) else {
+        return Outcome::NoSource;
+    };
+    let ran = Arc::new(AtomicBool::new(false));
+    let called = Arc::clone(&ran);
+    let registered = connection.create_scalar_function(
+        MARKER,
+        0,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_INNOCUOUS,
+        move |_| {
+            called.store(true, Ordering::SeqCst);
+            Ok(rusqlite::types::Null)
+        },
+    );
+    if registered.is_err() {
+        return Outcome::NoSource;
+    }
+    if let Err(error) = attach(&connection, &source, "source") {
+        // A file that SQLite will not attach is damage, whatever the cause it gives.
+        assert!(
+            matches!(error, sqlite_base::StoreError::NotADatabase { .. }),
+            "the attach of a damaged source gave {error}"
+        );
+        return Outcome::NoSource;
+    }
+    let plan = PartCopy {
+        part,
+        steps: steps(part),
+        from: "source",
+        into: "main",
+        source: shape,
+    };
+    let seen = Arc::clone(&ran);
+    let watching = connection.authorizer(Some(move |context: AuthContext<'_>| {
+        if let AuthAction::Function { function_name } = context.action
+            && function_name.eq_ignore_ascii_case(MARKER)
+        {
+            seen.store(true, Ordering::SeqCst);
+        }
+        Authorization::Allow
+    }));
+    if watching.is_err() {
+        return Outcome::NoSource;
+    }
+    let found = copy(&connection, &plan, || Ok(()));
+    connection
+        .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .expect("the harness takes its authorizer off");
+    assert!(
+        !ran.load(Ordering::SeqCst),
+        "the copy ran a text of the source"
+    );
+    match found {
+        Ok(copied) => {
+            let apart = Connection::open_with_flags(&source, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .expect("the source that the copy read opens again");
+            let tables_of = tables(&apart, "main", part);
+            assert_eq!(tables(&connection, "main", part), tables_of, "the tables");
+            for table in tables_of {
+                let (new, old) = (
+                    rows(&connection, "main", &table),
+                    rows(&apart, "main", &table),
+                );
+                assert!(new.is_some() && old.is_some(), "the rows of {table} read");
+                assert_eq!(new, old, "the rows of {table}");
+            }
+            let wanted = versioned(&apart, "main", part).filter(|&version| version > 0);
+            assert_eq!(
+                versioned(&connection, "main", part),
+                wanted,
+                "the version of the part"
+            );
+            assert_eq!(wanted.unwrap_or(0), i64::from(copied.version));
+            Outcome::Copied(copied)
+        }
+        Err(error) => {
+            assert!(
+                !matches!(error, CopyError::Failed { .. }),
+                "a source that SQLite attached never fails the copy: {error}"
+            );
+            assert_eq!(
+                objects(&connection, "main", part),
+                Vec::<String>::new(),
+                "a refused copy left objects: {error}"
+            );
+            assert_eq!(
+                versioned(&connection, "main", part),
+                None,
+                "a refused copy left its version: {error}"
+            );
+            Outcome::Refused
+        }
+    }
+}

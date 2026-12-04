@@ -23,3 +23,10 @@ path = "fuzz_targets/archive_head.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "part_copy"
+path = "fuzz_targets/part_copy.rs"
+test = false
+doc = false
+bench = false

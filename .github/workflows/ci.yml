@@ -323,7 +323,7 @@ jobs:
               snapshot_decode
           - crate: state
             targets: >-
-              archive_head
+              archive_head part_copy
           - crate: query-log
             targets: >-
               bands_decode log_frame_read frame_body trailer_read
