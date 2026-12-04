@@ -276,7 +276,13 @@ pub fn witness_list(roots: &crate::Roots) -> Result<WitnessListing, WitnessComma
     let state_root = &roots.state.path;
     // The lock of the state root, as the commands that need the server stopped take it, and
     // with no file made: an immutable read is only sound where nothing writes the file.
-    let _lock = match state::Owner::take_existing(state_root) {
+    // A test build tries again for a moment, because a child that another test forks holds the
+    // lock until it runs its program.
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+    let taken = state::owner::testing::take_existing(state_root);
+    #[cfg(not(all(debug_assertions, any(test, feature = "test-support"))))]
+    let taken = state::Owner::take_existing(state_root);
+    let _lock = match taken {
         Ok(lock) => Some(lock),
         Err(error @ state::StoreError::Owned { .. }) => {
             return Err(WitnessCommandError::Held(error));

@@ -73,7 +73,17 @@ pub fn rewrite(roots: &Roots, only: &[RewriteStore]) -> std::process::ExitCode {
     }
 }
 
-fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<(), String> {
+/// The claim of the opened root. A test build tries again for a moment, as `claim` of the command
+/// line does, because a child that another test forks holds the lock until it runs its program.
+fn claimed_root(root: &Root) -> Result<state::Owner, state::StoreError> {
+    #[cfg(test)]
+    let taken = state::owner::testing::retried(|| root.claim());
+    #[cfg(not(test))]
+    let taken = root.claim();
+    taken
+}
+
+pub(super) fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<(), String> {
     let chosen: Vec<Store> = Store::ALL
         .into_iter()
         .filter(|store| only.is_empty() || only.iter().any(|one| one.store() == *store))
@@ -95,7 +105,7 @@ fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<(), String>
     // The claim, the mark of a restore and the locks of the accounts go through the descriptor of
     // the opened root, so no directory moved above it sends one of them to another root. The path
     // that the operator gave is checked again once they are held.
-    let _claim = root.claim().map_err(|error| match error {
+    let _claim = claimed_root(&root).map_err(|error| match error {
         state::StoreError::Owned { .. } => {
             format!("{error}\nthis needs the state root to itself. {REWRITE_WAY_OUT}")
         }

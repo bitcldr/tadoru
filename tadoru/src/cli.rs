@@ -454,11 +454,18 @@ fn unix_time() -> i64 {
 /// A test build tries again for a moment while another process holds the lock, because a child
 /// that another test forks holds a copy of every lock of the process until it runs its program.
 fn claim(roots: &Roots, way_out: &str) -> Result<Owner, String> {
+    worded(take_existing(&roots.state.path), way_out)
+}
+
+/// [`Owner::take_existing`], which every command line that takes the lock of the state root
+/// itself uses, so a test build tries again for a moment in one place: a child that another test
+/// forks holds a copy of every lock of the process until it runs its program.
+fn take_existing(state_root: &Path) -> Result<Owner, state::StoreError> {
     #[cfg(test)]
-    let taken = state::owner::testing::take_existing(&roots.state.path);
+    let taken = state::owner::testing::take_existing(state_root);
     #[cfg(not(test))]
-    let taken = Owner::take_existing(&roots.state.path);
-    worded(taken, way_out)
+    let taken = Owner::take_existing(state_root);
+    taken
 }
 
 /// [`claim`], making the lock file where it is missing: for a restore, which can run on a state

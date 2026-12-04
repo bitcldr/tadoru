@@ -101,7 +101,7 @@ fn claimed(
     roots: &Roots,
     no_lock: impl FnOnce() -> String,
 ) -> Result<(config::ConfigManager, config::Owner), String> {
-    let claim = match config::Owner::take_existing(&roots.state.path) {
+    let claim = match crate::cli::take_existing(&roots.state.path) {
         Ok(claim) => claim,
         Err(error @ state::StoreError::Owned { .. }) => {
             return Err(format!(

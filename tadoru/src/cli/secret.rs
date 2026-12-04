@@ -446,7 +446,7 @@ impl Bound {
         // The descriptors of that lock file that this process holds before the lock is taken, such
         // as one inherited on standard input. None of them is the connection of the lock.
         let held_before = state::descriptors_of(identity).map_err(Stop::failed)?;
-        let claim = match state::Owner::take_existing(path) {
+        let claim = match crate::cli::take_existing(path) {
             Ok(claim) => claim,
             Err(state::StoreError::Owned { .. }) => return held(roots, root.as_fd(), owner),
             // Not a running server: its own words, and no advice to stop one (the rule of `claim`).

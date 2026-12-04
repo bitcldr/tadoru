@@ -763,7 +763,7 @@ fn zone_text(roots: &Roots, zone: &str) -> Result<Exported, String> {
     }
     // The lock with no create: run as root, a lock file that the export made would be root's,
     // and the user of the server could not take it again.
-    match Owner::take_existing(&roots.state.path) {
+    match crate::cli::take_existing(&roots.state.path) {
         Ok(claim) => {
             restore_finished(roots)?;
             zone_at_head(roots, &id, &claim)

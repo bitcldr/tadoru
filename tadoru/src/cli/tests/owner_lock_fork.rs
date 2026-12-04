@@ -10,6 +10,7 @@
 use std::path::Path;
 
 use super::*;
+use crate::cli::archive::backup;
 
 /// How long the child holds the lock: far longer than a test takes to ask for the claim, so a take
 /// with no wait is refused for certain.
@@ -50,5 +51,30 @@ fn a_claim_waits_for_a_forked_child_that_holds_the_lock() {
     child.wait().unwrap();
     let mut child = child_that_holds(root);
     drop(claim_or_make(&roots, "the test").expect("the claim waits for the child"));
+    child.wait().unwrap();
+}
+
+/// A backup, which takes the lock of the state root as a reader that can go on without it, is not
+/// refused for a lock that a forked child holds: it waits for the child and writes its archive,
+/// where it said "so something else holds it". The witness listing and the rewrite wait the same.
+/// Break: take the lock in `backup_reporting`, in `witness_list` or in the rewrite with no wait.
+#[test]
+fn a_backup_and_the_commands_that_stop_the_server_wait_for_a_forked_child() {
+    let (dir, roots) = adopted();
+    let root = &roots.state.path;
+
+    let mut child = child_that_holds(root);
+    let archive = dir.path().join("held.tar.gz");
+    backup(&roots, Some(archive.clone()), false, None, "0.1.0")
+        .expect("the backup waits for the child");
+    child.wait().unwrap();
+    assert!(archive.is_file());
+
+    let mut child = child_that_holds(root);
+    config::witness_list(&roots).expect("the witness listing waits for the child");
+    child.wait().unwrap();
+
+    let mut child = child_that_holds(root);
+    crate::cli::rewrite::rewrite_reporting(&roots, &[]).expect("the rewrite waits for the child");
     child.wait().unwrap();
 }

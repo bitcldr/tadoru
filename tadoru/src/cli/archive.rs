@@ -158,7 +158,7 @@ pub(super) fn backup_reporting(
     // revisions it checked, because nothing is holding the store still. The lock file is opened
     // with no create: only a start and a restore make it, so a state root that no server took has
     // nothing to back up yet.
-    let (_claim, online) = match state::Owner::take_existing(&roots.state.path) {
+    let (_claim, online) = match crate::cli::take_existing(&roots.state.path) {
         Ok(claim) => (Some(claim), false),
         // Contention, and a server answering on the socket, is what makes a refusal
         // expected. Any other reason for it is a reason to stop: a state root this
