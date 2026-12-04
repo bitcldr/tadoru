@@ -8,6 +8,7 @@ mod algorithm;
 mod fault;
 mod key;
 mod mac;
+mod replays;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
@@ -16,3 +17,4 @@ pub use algorithm::TsigAlgorithm;
 pub use fault::TsigFileFault;
 pub use key::{TsigKey, TsigKeyProblem, TsigKeys, TsigNotAdded};
 pub use mac::{TsigHmac, TsigMac};
+pub use replays::{NotBooked, Replays};
