@@ -173,6 +173,29 @@ pub enum ZonemdFailure {
     NoSoa { count: usize },
 }
 
+impl ZonemdFailure {
+    /// The word of the reason of a refusal for this failure, which the API, the log, the metrics
+    /// and `last_try` share: `digest`, `serial`, `length`, `twice`, `malformed` or `soa`.
+    pub const fn reason(&self) -> &'static str {
+        match self {
+            Self::Digest { .. } => "digest",
+            Self::Serial { .. } => "serial",
+            Self::Length { .. } => "length",
+            Self::Twice { .. } => "twice",
+            Self::Malformed { .. } => "malformed",
+            Self::NoSoa { .. } => "soa",
+        }
+    }
+}
+
+/// The word of the reason of a refusal of a copy with no apex ZONEMD record, where a copy must
+/// verify.
+pub const REASON_ABSENT: &str = "absent";
+
+/// The word of the reason of a refusal of a copy whose apex ZONEMD records all hold a pair that
+/// this build does not support, where a copy must verify.
+pub const REASON_UNSUPPORTED: &str = "unsupported";
+
 /// The words of [`ZonemdFailure::NoSoa`].
 fn no_soa(count: usize) -> String {
     match count {

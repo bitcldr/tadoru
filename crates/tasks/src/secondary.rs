@@ -45,6 +45,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
+use config::zones::ZonemdPolicy;
 use config::{ConfigManager, CopyExpired, HeldCopy};
 use dns_proto::{Name, Soa};
 use zone::ZoneId;
@@ -89,12 +90,13 @@ const BOOK_WAIT: Duration = Duration::from_secs(60);
 const REMOVAL_RETRY: Duration = Duration::from_secs(60);
 
 /// What the task follows of one secondary of the revision: its name, its primaries in the order of
-/// `zone.toml`, and the bounds of its timers.
+/// `zone.toml`, the bounds of its timers, and what a copy needs of its ZONEMD record to load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Definition {
     apex: Name<'static>,
     primaries: Vec<SocketAddr>,
     bounds: CopyBounds,
+    zonemd: ZonemdPolicy,
 }
 
 impl Definition {
@@ -103,6 +105,7 @@ impl Definition {
             apex: secondary.apex().clone(),
             primaries: secondary.primaries().iter().copied().collect(),
             bounds: secondary.bounds(),
+            zonemd: secondary.zonemd(),
         }
     }
 }
@@ -822,6 +825,7 @@ impl Task {
                     running,
                     next_check_at: (!running).then(|| followed.due(now)),
                     started: followed.started,
+                    verification: None,
                 };
                 (id.clone(), tried)
             })

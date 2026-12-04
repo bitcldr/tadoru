@@ -232,7 +232,8 @@ fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
         | LoadRefused::Late
         | LoadRefused::Left
         | LoadRefused::Off
-        | LoadRefused::Gone(_) => Stop::End(Why::Other(refused.to_string())),
+        | LoadRefused::Gone(_)
+        | LoadRefused::Changed { .. } => Stop::End(Why::Other(refused.to_string())),
         LoadRefused::SameSerial { serial } => Stop::Next(Why::KeptSerial { serial: *serial }),
         LoadRefused::Behind { serial, witness } => Stop::Next(Why::Behind {
             serial: *serial,
@@ -565,6 +566,7 @@ impl With<'_> {
         expire: Option<u32>,
     ) -> Result<Done, Stop> {
         let (id, primary, bounds) = (self.id.clone(), self.primary, self.definition.bounds);
+        let zonemd = self.definition.zonemd;
         let deadline = self.until.into_std();
         let ask = self.copy_ask(expire);
         let loaded = on_manager(self.shared, move |manager, shared| {
@@ -592,6 +594,7 @@ impl With<'_> {
                 expires,
                 transfer,
                 deadline,
+                zonemd,
             };
             manager
                 .zones()

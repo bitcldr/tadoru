@@ -214,6 +214,7 @@ pub(super) fn load_until(
         expires: at(expires),
         transfer,
         deadline: Instant::now() + Duration::from_secs(600),
+        zonemd: crate::zones::ZonemdPolicy::Verify,
     }
 }
 

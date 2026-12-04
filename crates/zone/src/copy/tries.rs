@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+use dns_proto::Serial;
+
 use crate::{MAX_TRY_DETAIL, REFRESH_FLOOR, ZoneId};
 
 /// The state of a secondary zone.
@@ -60,6 +62,58 @@ pub enum CopyTransferKind {
     None,
     Ixfr,
     Axfr,
+}
+
+/// What the last ZONEMD verification of a copy decided, in the words of `verification.outcome`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerificationOutcome {
+    /// A record of a supported pair verified the copy.
+    Verified,
+    /// The apex holds no ZONEMD record, and the value of `zonemd` lets the copy load.
+    Absent,
+    /// Every apex ZONEMD record holds a pair that this build does not support, and the value of
+    /// `zonemd` lets the copy load.
+    Unsupported,
+    /// The copy was refused, for `reason`: a word of the table of the reasons of a refusal, such
+    /// as `digest` ([`crate::zonemd::ZonemdFailure::reason`]), or
+    /// [`crate::zonemd::REASON_ABSENT`] or [`crate::zonemd::REASON_UNSUPPORTED`] where a copy must
+    /// verify.
+    Refused { reason: &'static str },
+}
+
+impl VerificationOutcome {
+    /// The word of the outcome: `verified`, `absent`, `unsupported` or `refused`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Absent => "absent",
+            Self::Unsupported => "unsupported",
+            Self::Refused { .. } => "refused",
+        }
+    }
+
+    /// The word of the reason of a refusal, and `None` for a copy that loaded.
+    pub const fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Refused { reason } => Some(reason),
+            Self::Verified | Self::Absent | Self::Unsupported => None,
+        }
+    }
+}
+
+/// The last ZONEMD verification of a copy of a secondary: when it ran, the serial of the copy,
+/// what it decided, the pair of the record that decided, whether DNSSEC proved the apex, and the
+/// words of the server about it, such as `the SHA-384 digest of 4,210 records matches`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyVerification {
+    pub at: SystemTime,
+    pub serial: Serial,
+    pub outcome: VerificationOutcome,
+    /// The numbers of the scheme and of the algorithm of the record that decided, where one did.
+    pub pair: Option<(u8, u8)>,
+    /// Whether the DNSSEC part of the verification ran and proved the apex. A secondary runs none.
+    pub dnssec: bool,
+    pub detail: String,
 }
 
 /// The last try of a secondary that ended: when, how, by which transfer, and the words of the
@@ -143,6 +197,9 @@ pub struct CopyTry {
     pub next_check_at: Option<SystemTime>,
     /// The wall time of the start of the last try, whatever started it.
     pub started: Option<SystemTime>,
+    /// The last ZONEMD verification of a copy of the zone, or `None` before the first and where
+    /// the value of `zonemd` in force is `off`.
+    pub verification: Option<CopyVerification>,
 }
 
 impl CopyTry {
@@ -194,6 +251,7 @@ mod tests {
                 running: false,
                 next_check_at: None,
                 started: None,
+                verification: None,
             },
         );
         assert_eq!(tries.state_of(&id), CopyState::Retrying);
@@ -211,6 +269,7 @@ mod tests {
             running: true,
             next_check_at: None,
             started: Some(start),
+            verification: None,
         };
         assert_eq!(
             tried.next_refresh_at(start),

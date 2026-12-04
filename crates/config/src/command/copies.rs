@@ -6,7 +6,8 @@
 //!
 //! 1. The zone is still the one that asked: the lock came before the deadline of the try, and the
 //!    revision in force holds a secondary at the id, at the apex of the copy, whose primaries name
-//!    the primary that gave it.
+//!    the primary that gave it, and whose `zonemd` is the value that the verification of the copy
+//!    used.
 //! 2. The serial witness judges the copy against the row of its apex. A copy is refused rather
 //!    than moved: its serial is its primary's.
 //! 3. The set of zones with the copy, built and checked with every rule of a set and of the files,
@@ -44,6 +45,7 @@ use crate::command::witness::lists::PublishedAs;
 use crate::command::{ConfigManager, Locked, ZonesHandle};
 use crate::error::ConfigError;
 use crate::live::Snapshot;
+use crate::zones::ZonemdPolicy;
 
 mod asked;
 mod check;
@@ -91,6 +93,9 @@ pub struct CopyLoad {
     pub transfer: CopyTransfer,
     /// The deadline of the try. A load that takes the lock after it is [`LoadRefused::Late`].
     pub deadline: Instant,
+    /// The value of `zonemd` that the ZONEMD verification of the copy used, whose mark the staged
+    /// text holds. A revision in force with another value is [`LoadRefused::Changed`].
+    pub zonemd: ZonemdPolicy,
 }
 
 /// How the copy came.
@@ -171,6 +176,18 @@ pub enum LoadRefused {
     /// A revision took the zone away, or changed it, while the copy came.
     #[error("{0}, so the copy does not load")]
     Gone(CopyGone),
+    /// A revision changed `zonemd` of the zone after the verification of the copy: the copy was
+    /// judged by a value that is no longer in force. That revision asks for a try of its own.
+    #[error(
+        "a revision changed zonemd from {verified} to {in_force} after the copy was verified, so \
+         the copy does not load",
+        verified = verified.as_str(),
+        in_force = in_force.as_str()
+    )]
+    Changed {
+        verified: ZonemdPolicy,
+        in_force: ZonemdPolicy,
+    },
     /// The serial of the row, with other records. The primary changed its zone and kept its
     /// serial.
     #[error(
@@ -353,6 +370,13 @@ impl ConfigManager {
             ask.generation_refusal(&locked, &published, id)?;
         }
         let secondary = locked.asks(&published, id, load.copy.zone().apex(), load.from)?;
+        if secondary.zonemd() != load.zonemd {
+            return Err(LoadRefused::Changed {
+                verified: load.zonemd,
+                in_force: secondary.zonemd(),
+            }
+            .into());
+        }
         // The deadline of the copy from the bounds in force now, and the header of the staged copy
         // with it, before anything is written.
         if let Some(ask) = ask {

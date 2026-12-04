@@ -71,7 +71,10 @@ mod tries;
 pub use file::{COPY_FILE, CopyField, CopyHeader, CopyHeaderError, CopyMark, CopyReadError};
 pub use root::RootRecords;
 pub use timers::{CopyBounds, CopyBoundsError, CopyDeadline, CopyTimers};
-pub use tries::{CopyLastTry, CopyOutcome, CopyState, CopyTransferKind, CopyTries, CopyTry};
+pub use tries::{
+    CopyLastTry, CopyOutcome, CopyState, CopyTransferKind, CopyTries, CopyTry, CopyVerification,
+    VerificationOutcome,
+};
 
 /// The servers that offer the root zone by AXFR to anybody (RFC 8806 Appendix A), one IPv4 and one
 /// IPv6 address for each, in the order B, C, D, F, G and K root, then `xfr.cjr.dns.icann.org` and
