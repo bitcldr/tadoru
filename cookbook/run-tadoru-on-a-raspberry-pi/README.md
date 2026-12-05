@@ -25,7 +25,7 @@ The recipe has five files:
 
 ## Requirements
 
-- Tadoru 0.1.0-alpha.1 or later. Each release from it has an archive for 64-bit ARM with `install.sh`, the unit,
+- Tadoru 0.1.0-alpha.1 or later. No release is published yet: the first one is `0.1.0-alpha.1`. Each release has an archive for 64-bit ARM with `install.sh`, the unit,
   `tadoru backup` and `tadoru health`.
 - A Raspberry Pi 3, 4 or 5, or a Pi Zero 2 W. The release has a build for 64-bit ARM only.
 - The 64-bit Raspberry Pi OS, version 11 (bullseye) or later. The binary needs the GNU C library 2.31 or later. A
@@ -104,7 +104,7 @@ Read `/etc/tadoru-update/tadoru-update.conf`. It sets these values:
 | Variable            | Default                                | What it sets                                          |
 | ------------------- | -------------------------------------- | ----------------------------------------------------- |
 | `REPOSITORY`        | `bitcldr/tadoru`                       | The repository that publishes the releases            |
-| `CHANNEL`           | `dev`                                  | `dev` takes each release, `stable` the latest         |
+| `CHANNEL`           | `prerelease`                           | `prerelease` takes each release, `stable` the latest  |
 | `TOKEN_FILE`        | `/etc/tadoru-update/github-token`      | The GitHub token                                      |
 | `PASSPHRASE_FILE`   | `/etc/tadoru-update/backup-passphrase` | The passphrase that seals each backup                 |
 | `BACKUP_DIR`        | `/var/backups/tadoru`                  | Where the backups go                                  |
@@ -112,8 +112,8 @@ Read `/etc/tadoru-update/tadoru-update.conf`. It sets these values:
 | `HEALTH_SECONDS`    | `900`                                  | How long the server can take to answer after a start  |
 | `QUERY_LOG_SECONDS` | `10800`                                | How long the query log can take to open after that    |
 
-`dev` takes the newest release, a pre-release too. A pre-release, such as `0.1.0-alpha.1`, is for tests, and
-there is no stable release yet. When one exists, set `CHANNEL=stable`. The Pi then takes only stable releases.
+`prerelease` takes the newest release of any kind: alpha, beta, rc or stable. A pre-release, such as
+`0.1.0-alpha.1`, is for tests, and there is no stable release yet. When one exists, set `CHANNEL=stable`. The Pi then takes only stable releases.
 
 ### 5. Install Tadoru for the first time
 
@@ -286,8 +286,8 @@ Ask these questions in this order. The first answer that looks wrong is the caus
    sudo cat /var/lib/tadoru-update/installed
    ```
 
-   The first command prints the installed version and the newest version of the channel. `CHANNEL=dev` takes the
-   newest release, a pre-release too. `CHANNEL=stable` takes a stable release alone, so a Pi on `stable` ignores
+   The first command prints the installed version and the newest version of the channel. `CHANNEL=prerelease`
+   takes the newest release, a pre-release too. `CHANNEL=stable` takes a stable release alone, so a Pi on `stable` ignores
    each pre-release.
 
 5. Is the script current? A copy from before 20 November 2026 fails on a Raspberry Pi with `jq: parse error` or with
@@ -379,7 +379,7 @@ clear, so keep the copy where only you can read it.
 The script stops at the first step that fails. Only the last two steps change the server.
 
 1. It finds the newest release of the channel. `stable` is the release that GitHub marks as the latest, which is never
-   a pre-release. `dev` is the newest release that is not a draft. If that release is installed, or listed in
+   a pre-release. `prerelease` is the newest release that is not a draft. If that release is installed, or listed in
    `/var/lib/tadoru-update/skip`, the script stops.
 2. It downloads the archive for 64-bit ARM and `SHA256SUMS`, and makes sure that the SHA-256 of the archive matches.
    If it does not match, the script stops, and nothing changes.

@@ -93,16 +93,17 @@ api() { github application/vnd.github+json "$@"; }
 download() { github application/octet-stream "$@"; }
 
 # Step 1. The newest release of the channel. `stable` is the release that GitHub marks as the
-# latest, which is never a pre-release. `dev` is the newest release of any kind that is not a
-# draft, a pre-release too.
+# latest, which is never a pre-release. `prerelease` is the newest release of any kind that is not
+# a draft: alpha, beta, rc or stable.
 case "$CHANNEL" in
 stable) release=$(api "https://api.github.com/repos/$REPOSITORY/releases/latest") ||
 	fail "no stable release found (GitHub has none marked as the latest yet)" ;;
-dev) release=$(api "https://api.github.com/repos/$REPOSITORY/releases?per_page=20" |
+prerelease) release=$(api "https://api.github.com/repos/$REPOSITORY/releases?per_page=20" |
 	jq 'map(select(.draft | not)) | sort_by(.published_at) | last') ;;
-*) fail "CHANNEL must be stable or dev, not $CHANNEL" ;;
+dev) fail "the channel dev is gone: set CHANNEL=prerelease in the configuration" ;;
+*) fail "CHANNEL must be stable or prerelease, not $CHANNEL" ;;
 esac
-# A failed request in the pipe of `dev` leaves the text empty, because sh has no pipefail.
+# A failed request in the pipe of `prerelease` leaves the text empty, because sh has no pipefail.
 if [ -z "$release" ] || [ "$release" = null ]; then
 	fail "no release found"
 fi
