@@ -389,6 +389,37 @@ impl QueryRow {
         bytes as u64
     }
 
+    /// An upper bound of the bytes of the row in memory, for the bound of the queue. On the query
+    /// path, so it formats nothing: a name and a host of an upstream count their longest text.
+    pub(crate) fn queue_bytes(&self) -> usize {
+        const LONGEST_HOST: usize = 256;
+        let texts = |texts: &[Option<&String>]| -> usize {
+            texts.iter().flatten().map(|text| text.len()).sum()
+        };
+        let names = self.names.as_ref().map_or(0, |names| {
+            texts(&[
+                names.block_rule.as_ref(),
+                names.block_name.as_ref(),
+                names.chain.as_ref(),
+                names.path.as_ref(),
+            ]) + names.name.as_ref().map_or(0, Name::wire_len)
+                + names.upstream.as_ref().map_or(0, |_| LONGEST_HOST)
+        });
+        let clients = self.clients.as_ref().map_or(0, |clients| {
+            clients.name.as_ref().map_or(0, |name| name.as_str().len())
+                + [clients.group.as_ref(), clients.block_group.as_ref()]
+                    .iter()
+                    .flatten()
+                    .map(|group| group.as_str().len())
+                    .sum::<usize>()
+        });
+        std::mem::size_of::<Self>()
+            + names
+            + clients
+            + texts(&[self.block_list.as_ref()])
+            + self.code_count() * std::mem::size_of::<InfoCode>()
+    }
+
     /// How many Extended DNS Error codes the row writes.
     pub(crate) fn code_count(&self) -> usize {
         self.extended_errors.as_ref().map_or(0, Vec::len)
