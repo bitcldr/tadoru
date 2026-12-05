@@ -278,7 +278,8 @@ impl metrics::Recorder for Tally {
             Ok(counts) => counts,
             Err(poisoned) => poisoned.into_inner(),
         };
-        metrics::Counter::from_arc(Arc::clone(counts.entry(Self::key(key)).or_default()))
+        metrics::Counter::from_arc(Arc::clone(counts.entry(Self::key(key)).or_default())
+            as Arc<dyn metrics::CounterFn + Send + Sync>)
     }
 
     fn register_gauge(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
@@ -286,7 +287,8 @@ impl metrics::Recorder for Tally {
             Ok(gauges) => gauges,
             Err(poisoned) => poisoned.into_inner(),
         };
-        metrics::Gauge::from_arc(Arc::clone(gauges.entry(Self::key(key)).or_default()))
+        metrics::Gauge::from_arc(Arc::clone(gauges.entry(Self::key(key)).or_default())
+            as Arc<dyn metrics::GaugeFn + Send + Sync>)
     }
 
     fn register_histogram(

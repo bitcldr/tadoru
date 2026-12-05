@@ -604,7 +604,8 @@ impl metrics::Recorder for Counted {
             .collect();
         let name = format!("{}{{{}}}", key.name(), labels.join(","));
         let mut counts = self.counts.lock().unwrap();
-        metrics::Counter::from_arc(Arc::clone(counts.entry(name).or_default()))
+        metrics::Counter::from_arc(Arc::clone(counts.entry(name).or_default())
+            as Arc<dyn metrics::CounterFn + Send + Sync>)
     }
 
     fn register_gauge(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
