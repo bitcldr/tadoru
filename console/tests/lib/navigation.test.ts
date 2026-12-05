@@ -13,6 +13,7 @@ import {
   type NavigationGroup,
   oldZoneAddress,
   searchHref,
+  SHARED_KEYS_PATH,
   zoneRedirect,
   topCrumbs,
   visibleNavigation,
@@ -35,6 +36,7 @@ const SIDEBAR_ROWS: readonly Row[] = [
   { group: "Filter", page: "Rules", path: "/rules/" },
   { group: "Filter", page: "Devices", path: "/devices/" },
   { group: "Serve", page: "Zones", path: "/zones/" },
+  { group: "Serve", page: "Shared keys", path: "/settings/keys/" },
   { group: "Tools", page: "Search lists", path: "/tools/search-lists/" },
   { group: "Tools", page: "DNS client", path: "/tools/dns-client/" },
   { group: "Settings", page: "DNS", path: "/settings/dns/" },
@@ -66,7 +68,7 @@ function flatten(groups: readonly NavigationGroup[]): Row[] {
 
 test("navigation holds the groups, pages and paths of the table of the sidebar, in order", () => {
   const rows = SIDEBAR_ROWS
-  assert.equal(rows.length, 15)
+  assert.equal(rows.length, 16)
   assert.deepEqual(flatten(navigation), rows)
 })
 
@@ -94,7 +96,7 @@ test("visibleNavigation shows Accounts to an administrator only", () => {
   for (const role of ROLES.filter((r) => r !== "admin")) {
     assert.ok(!paths(role).includes("/settings/accounts/"), role)
   }
-  assert.equal(paths("operator").length, 14)
+  assert.equal(paths("operator").length, 15)
   assert.equal(paths("viewer").length, 12)
 })
 
@@ -121,6 +123,19 @@ test("visibleNavigation and canOpen give the Server log to an operator and an ad
   assert.equal(canOpen("viewer", "/logs"), false)
   assert.equal(canOpen("operator", "/logs/"), true)
   assert.equal(canOpen("admin", "/logs/"), true)
+})
+
+// The read of the keys refuses a viewer, because the name of a key says who can change a zone.
+test("visibleNavigation and canOpen give Shared keys to an operator and an administrator only", () => {
+  const paths = (role: Role) => flatten(visibleNavigation(role)).map((row) => row.path)
+  assert.equal(SHARED_KEYS_PATH, "/settings/keys/")
+  assert.ok(paths("admin").includes(SHARED_KEYS_PATH))
+  assert.ok(paths("operator").includes(SHARED_KEYS_PATH))
+  assert.ok(!paths("viewer").includes(SHARED_KEYS_PATH))
+  assert.equal(canOpen("viewer", SHARED_KEYS_PATH), false)
+  assert.equal(canOpen("viewer", "/settings/keys"), false)
+  assert.equal(canOpen("operator", SHARED_KEYS_PATH), true)
+  assert.equal(canOpen("admin", SHARED_KEYS_PATH), true)
 })
 
 test("visibleNavigation keeps every group, and does not change navigation", () => {

@@ -7,7 +7,8 @@ import { ACCOUNT_TABS } from "../../../features/accounts/tabs.ts"
 import { RULE_TABS } from "../../../features/rules/view.ts"
 import { FIELDS, SECRETS, TABS } from "../../../lib/drafts/fields.ts"
 import { tabOf } from "../../../lib/drafts/tabs.ts"
-import { ACCOUNTS_PATH, SERVER_LOG_PATH, visibleNavigation } from "../../../lib/navigation.ts"
+import { ACCOUNTS_PATH, SERVER_LOG_PATH, SHARED_KEYS_PATH, visibleNavigation } from "../../../lib/navigation.ts"
+import { searchPlaces } from "../../../lib/places/match.ts"
 import { COPIED_TABS, placeEntries, placesFor, seesZones, zonePlaces } from "../../../lib/places/table.ts"
 import type { Role } from "../../../lib/session/store.ts"
 import { ROOT } from "../../helpers.ts"
@@ -89,6 +90,14 @@ test("a viewer gets no place of the Server log, and an operator and an admin get
       role,
     )
   }
+})
+
+// The name of a key says who can change a zone, so a viewer gets no place of the page.
+test("the search box finds Shared keys by its name for an operator and an admin, and not for a viewer", () => {
+  const found = (role: Role) =>
+    searchPlaces(placesFor(role, t), "shared keys").flatMap((group) => group.items.map((place) => place.href))
+  for (const role of ["operator", "admin"] as const) assert.equal(found(role)[0], SHARED_KEYS_PATH, role)
+  assert.ok(!found("viewer").includes(SHARED_KEYS_PATH))
 })
 
 test("a viewer gets each setting, because a viewer reads them on the settings pages", () => {
