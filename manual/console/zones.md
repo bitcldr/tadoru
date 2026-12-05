@@ -374,10 +374,17 @@ both cases. On a phone, each member is a block, with a label before each value.
 The panel "Transfers and NOTIFY" of a catalog is the same as for a primary zone
 ([Transfers and NOTIFY](#transfers-and-notify)). A secondary server needs a transfer rule to read the
 catalog. If "Who can transfer" says "Nobody", or it takes the rules of the DNS settings and they
-hold none, an ochre line says "No secondary can read this catalog. Add a transfer rule." A gray
-line under it says that the catalog answers only this host, unless its `zone.toml` names
-`query_from`. A secondary server must also be inside `query_from` to transfer the catalog. The
-console cannot set `query_from` yet. Edit the `zone.toml` of the catalog on the server.
+hold none, an ochre line says "No secondary can read this catalog. Add a transfer rule." A line
+under it gives the `query_from` of the `zone.toml` of the catalog. A secondary server must also be
+inside `query_from` to transfer the catalog:
+
+- If the file names no `query_from`, a gray line says that the catalog answers only this host.
+- If the file names networks, a gray line names them, such as "Its zone.toml names query_from:
+  192.0.2.0/24, 2001:db8::/48."
+- If the file names an empty `query_from`, an ochre line says that the catalog answers no host,
+  and that no secondary can read it.
+
+The console cannot set `query_from` yet. Edit the `zone.toml` of the catalog on the server.
 
 The records of the catalog show under the panels, with the gray line "The server builds these
 records from the members of the catalog." They have no menu, and the DNS client cannot add records
@@ -390,8 +397,9 @@ catalog stops following its list." The server keeps a catalog that still lists z
 ### Add a member
 
 An operator and an admin see "Add member" beside the title of the panel "Members". The page first
-reads the list of the zones and each other catalog zone, to learn which zones another catalog
-lists. While these reads run, the rows have no menu. If one of them fails, the panel says "The other
+reads the list of the zones and each other catalog zone. The list says which catalog lists each
+zone. The other catalog zones say which members move here from another catalog. While these reads
+run, the rows have no menu. If one of them fails, the panel says "The other
 catalog zones did not load. Until they do, no member can change." with the words of the server and
 "Try again". A viewer sees neither the button nor the menus, and the page makes none of these
 reads.

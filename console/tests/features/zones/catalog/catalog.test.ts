@@ -18,11 +18,13 @@ import {
   leaveBody,
   leaveStep,
   memberRows,
+  membersOf,
   memberStep,
   noTransferRule,
   otherCatalogIds,
   otherCatalogs,
   type OtherCatalogs,
+  queryFromLine,
   zoneNames,
 } from "../../../../features/zones/catalog/catalog.ts"
 
@@ -153,7 +155,8 @@ test("freeZones offers each free primary by name, and leaves out each zone that 
     zone({ id: "zeta", name: "zeta.example." }),
     zone({ id: "alpha", name: "Alpha.example." }),
     zone({ id: "listed", name: "listed.example." }),
-    zone({ id: "elsewhere", name: "elsewhere.example." }),
+    zone({ id: "elsewhere", name: "elsewhere.example.", member_of: "second" }),
+    zone({ id: "here", name: "here.example.", member_of: "catalog" }),
     zone({ id: "frozen", name: "frozen.example.", state: "frozen" }),
     zone({ id: "stub", name: "stub.example.", kind: "stub" }),
     zone({ id: "below", name: "lab.catalog.invalid." }),
@@ -161,11 +164,31 @@ test("freeZones offers each free primary by name, and leaves out each zone that 
     zone({ id: "beside", name: "mycatalog.invalid." }),
     read,
   ]
-  const listings = new Map([["elsewhere", []]])
   assert.deepEqual(
-    freeZones(list, read, listings).map((row) => row.id),
+    freeZones(list, read).map((row) => row.id),
     ["alpha", "beside", "zeta"],
   )
+})
+
+test("membersOf gives the members of a catalog zone, and none for a primary whose catalog names its catalog zone", () => {
+  const members = [member()]
+  assert.deepEqual(membersOf(catalog(members)), members)
+  assert.deepEqual(membersOf(zone({ catalog: "catalog", member_of: "catalog" })), [])
+  assert.deepEqual(membersOf(zone()), [])
+  assert.deepEqual(membersOf(undefined), [])
+  assert.deepEqual(zoneNames([], zone({ catalog: "catalog" })), new Map())
+})
+
+test("queryFromLine says that a catalog zone with no query_from answers this host alone, names the networks of a list, and warns of an empty list", () => {
+  assert.deepEqual(queryFromLine({}), { phrase: { key: "zones.catalog.queryFrom", values: {} }, warn: false })
+  assert.deepEqual(queryFromLine({ query_from: ["192.0.2.0/24", "2001:db8::/48"] }), {
+    phrase: { key: "zones.catalog.queryFromSet", values: { networks: "192.0.2.0/24, 2001:db8::/48" } },
+    warn: false,
+  })
+  assert.deepEqual(queryFromLine({ query_from: [] }), {
+    phrase: { key: "zones.catalog.queryFromNone", values: {} },
+    warn: true,
+  })
 })
 
 test("the body of a join names the catalog zone, and its groups only where the user typed one", () => {

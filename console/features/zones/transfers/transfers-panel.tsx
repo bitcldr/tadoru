@@ -13,6 +13,7 @@ import { type ServerSettings, type Settings, settingsQuery } from "@/lib/api/set
 import type { ZoneRow } from "@/lib/api/zones"
 import { textOf } from "@/lib/phrase"
 import { noTransferRule } from "@/features/zones/catalog/catalog"
+import { QueryFromLine } from "@/features/zones/catalog/query-from-line"
 import { Entries, TransfersDrawer } from "@/features/zones/transfers/transfers-form"
 import { useThawFocus } from "@/features/zones/use-thaw-focus"
 import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
@@ -116,7 +117,7 @@ function Panel({ zone, tag, rows, lines, serials, limits }: PanelProps) {
       {zone.kind === "catalog" ? (
         <div className="flex flex-col gap-1">
           {noTransferRule(lines, dns) ? <p className="text-ochre">{t("zones.catalog.noRule")}</p> : null}
-          <p className="text-muted-foreground">{t("zones.catalog.queryFrom")}</p>
+          <QueryFromLine zone={zone} />
         </div>
       ) : null}
       {/* The drawer stays while a read freezes the zone, so a save then gets

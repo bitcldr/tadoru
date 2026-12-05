@@ -132,7 +132,8 @@ for (const [serving, key] of [
 // (example.org. unless the test names others), the primary lab that the second catalog zone lists,
 // and that catalog zone. Each change moves the revision, which the tag of each read names. `patch`
 // answers each PATCH of a member before the server applies it, and `second` answers the read of the
-// second catalog zone. A test that takes a primary out of `primaries` deletes that zone.
+// second catalog zone. A test that takes a primary out of `primaries` deletes that zone. As the
+// server does, each row of the list names in `member_of` the catalog zone that lists the primary.
 type Server = { revision: number; members: Member[]; primaries: string[]; third: boolean }
 
 type Writes = {
@@ -146,17 +147,22 @@ type Writes = {
 function playWrites(answers: Writes = {}, primaries = ["example.org."]) {
   const state: Server = { revision: 3, members: [member()], primaries, third: false }
   const tag = () => `"${state.revision}.zone"`
+  const memberOf = (id: string) => (state.members.some((one) => one.zone === id) ? { member_of: "catalog" } : {})
   const rows = () => [
     catalogZone(state.members),
-    { id: "example-com", name: "example.com.", kind: "primary", state: "dynamic", enabled: true },
-    ...state.primaries.map((name) => ({
-      id: name.slice(0, -1).replaceAll(".", "-"),
-      name,
+    {
+      id: "example-com",
+      name: "example.com.",
       kind: "primary",
       state: "dynamic",
       enabled: true,
-    })),
-    { id: "lab", name: "lab.example.", kind: "primary", state: "dynamic", enabled: true },
+      ...memberOf("example-com"),
+    },
+    ...state.primaries.map((name) => {
+      const id = name.slice(0, -1).replaceAll(".", "-")
+      return { id, name, kind: "primary", state: "dynamic", enabled: true, ...memberOf(id) }
+    }),
+    { id: "lab", name: "lab.example.", kind: "primary", state: "dynamic", enabled: true, member_of: "second" },
     { id: "frozen", name: "frozen.example.", kind: "primary", state: "frozen", enabled: true },
     { id: "second", name: "second.invalid.", kind: "catalog", state: "static", enabled: true },
     ...(state.third ? [{ id: "third", name: "third.invalid.", kind: "catalog", state: "static", enabled: true }] : []),

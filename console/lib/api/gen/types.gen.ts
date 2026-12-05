@@ -886,6 +886,13 @@ export type CatalogEntry = {
 };
 
 /**
+ * The key `catalog` of the read of one zone, by the kind of the zone: an object that holds
+ * `members` for a catalog zone, or a string, the id of the catalog zone that lists a primary
+ * zone. The two have no tag, so a reader tells them by their type.
+ */
+export type CatalogField = CatalogRow | string;
+
+/**
  * The dialect that a source reads the list as, the key `format` of a `[[source]]`.
  */
 export type CatalogFormat = 'auto' | 'abp';
@@ -3671,6 +3678,31 @@ export type NewToken = {
      * session. A wrong one counts as a failed login.
      */
     password: string;
+};
+
+/**
+ * The body of `POST /api/tsig-keys`. The route reads it with a fixed reader of its own, which
+ * decodes each member into a buffer that is wiped, so this type is for the document alone.
+ */
+export type NewTsigKey = {
+    /**
+     * `hmac-sha256` where it is absent.
+     */
+    algorithm?: TsigAlgorithmName;
+    /**
+     * A domain name of at most 128 octets in wire format, not the root, with or without its last
+     * dot. Kept and compared in lower case.
+     */
+    name: string;
+    /**
+     * The secret as the base64 of RFC 4648 section 4, with its padding: 16 to 512 octets.
+     */
+    secret_base64?: string;
+    /**
+     * The secret as text, whose octets are its UTF-8: 16 to 512 octets, with no NUL and no line
+     * break. At most one of the two forms. With neither, the server makes the secret.
+     */
+    secret_text?: string;
 };
 
 /**
@@ -6931,8 +6963,7 @@ export type ServerPatch = {
      * secondary whose `zone.toml` names none: `off`, `verify` or `require`. `verify` by default:
      * a copy whose ZONEMD record this build can check must match it, and a copy with none loads.
      * Under `require`, only a copy that matches its ZONEMD record loads. `off` checks nothing.
-     * This build checks each copy that a transfer brings, and does not check a saved copy at a
-     * start yet.
+     * Each copy that a transfer brings is checked, and so is each saved copy at a start.
      */
     'zones.zonemd'?: 'off' | 'verify' | 'require' | null;
 };
@@ -7712,6 +7743,145 @@ export type TransferRuleRow = {
 export type TryOutcome = 'succeeded' | 'failed';
 
 /**
+ * The name of an algorithm, as RFC 8945 table 3 spells it. `hmac-sha1-96` is a name of this build
+ * alone, for the truncation that section 6 asks for.
+ */
+export type TsigAlgorithmName = 'hmac-sha1' | 'hmac-sha1-96' | 'hmac-sha224' | 'hmac-sha256' | 'hmac-sha256-128' | 'hmac-sha384' | 'hmac-sha384-192' | 'hmac-sha512' | 'hmac-sha512-256';
+
+/**
+ * What `POST /api/tsig-keys` answers.
+ */
+export type TsigKeyAdded = {
+    /**
+     * The algorithm of the key.
+     */
+    algorithm: TsigAlgorithmName;
+    /**
+     * When the key was added, in Unix seconds.
+     */
+    created_at: number;
+    /**
+     * False where the key is in place and serves, and the sync after it failed, so a crash can
+     * still lose it. Read the list after a crash, and make the key again where it is gone.
+     */
+    durable: boolean;
+    /**
+     * Whether the server made the secret.
+     */
+    made: boolean;
+    /**
+     * The name in lower case, in presentation form with its escapes and without its last dot.
+     */
+    name: string;
+    /**
+     * The secret that the server made, as base64. Present only where the server made it, in this
+     * answer alone: no later answer holds it.
+     */
+    secret_base64?: string;
+    /**
+     * The length of the secret, in octets.
+     */
+    secret_octets: number;
+};
+
+/**
+ * One key. No member holds its secret, and no route but the `POST` that made it returns one.
+ */
+export type TsigKeyEntry = {
+    /**
+     * The algorithm of the key.
+     */
+    algorithm: TsigAlgorithmName;
+    /**
+     * When the key was added, in Unix seconds.
+     */
+    created_at: number;
+    /**
+     * Whether the server made the secret.
+     */
+    made: boolean;
+    /**
+     * The name in lower case, in presentation form with its escapes and without its last dot.
+     */
+    name: string;
+    /**
+     * The length of the secret, in octets.
+     */
+    secret_octets: number;
+    /**
+     * Each setting of the revision in force that names the key. Empty while no rule can name a
+     * key.
+     */
+    used_by: Array<TsigKeyUse>;
+};
+
+/**
+ * The answer of `409 tsig-key-in-use`: the members of a problem, and each setting that names the
+ * key. Its own type, so the type of every other problem does not grow.
+ */
+export type TsigKeyInUse = {
+    /**
+     * What to do, in words.
+     */
+    detail: string;
+    /**
+     * 409.
+     */
+    status: number;
+    /**
+     * The refusal, in a few words.
+     */
+    title: string;
+    /**
+     * `/problems/tsig-key-in-use`.
+     */
+    type: string;
+    /**
+     * Each setting of the revision in force that names the key.
+     */
+    used_by: Array<TsigKeyUse>;
+};
+
+/**
+ * What `GET /api/tsig-keys` answers.
+ */
+export type TsigKeyList = {
+    fault: TsigKeysReason | null;
+    /**
+     * The keys, in the order of their names. Empty where the file does not read.
+     */
+    keys: Array<TsigKeyEntry>;
+};
+
+/**
+ * What `DELETE /api/tsig-keys/{name}` answers.
+ */
+export type TsigKeyRemoved = {
+    /**
+     * The name in lower case, in presentation form with its escapes and without its last dot.
+     */
+    name: string;
+    /**
+     * Always true: a key that is not gone answers a problem.
+     */
+    removed: boolean;
+};
+
+/**
+ * One setting that names a key.
+ */
+export type TsigKeyUse = {
+    /**
+     * The setting, as it is spelled in its file, such as `transfer.allow[0].key`.
+     */
+    setting: string;
+    /**
+     * The id of the zone whose `zone.toml` names the key. Absent for `server.toml`.
+     */
+    zone?: string;
+};
+
+/**
  * Why the key file of TSIG does not read. It holds a word of a closed set, and nothing of the
  * file: no path, mode, user, name of a key or octet of a secret.
  */
@@ -8017,8 +8187,7 @@ export type ZoneDefaults = {
      * secondary whose `zone.toml` names none: `off`, `verify` or `require`. `verify` by default:
      * a copy whose ZONEMD record this build can check must match it, and a copy with none loads.
      * Under `require`, only a copy that matches its ZONEMD record loads. `off` checks nothing.
-     * This build checks each copy that a transfer brings, and does not check a saved copy at a
-     * start yet.
+     * Each copy that a transfer brings is checked, and so is each saved copy at a start.
      */
     zonemd?: 'off' | 'verify' | 'require' | null;
 };
@@ -8107,10 +8276,28 @@ export type ZoneRow = {
      */
     anames?: Array<AnameRow>;
     /**
-     * The members of a catalog zone, as its build lists them, each with its label and its salt.
-     * Present for a catalog zone on `GET /api/zones/{id}` alone.
+     * On a catalog zone, the object with its members, as its build lists them, each with its
+     * label and its salt. On a primary zone that names a catalog zone, the id of that catalog
+     * zone, the `catalog` of its `zone.toml`. Present on `GET /api/zones/{id}` alone.
      */
-    catalog?: CatalogRow;
+    catalog?: CatalogField;
+    /**
+     * The `catalog_epoch` that the `zone.toml` of a primary zone writes, which can be 0. Absent
+     * where it writes none, and the label then takes the epoch 0. Present on
+     * `GET /api/zones/{id}` alone.
+     */
+    catalog_epoch?: number;
+    /**
+     * The `catalog_groups` that the `zone.toml` of a primary zone writes, which can be an empty
+     * list. Absent where it writes none. Present on `GET /api/zones/{id}` alone.
+     */
+    catalog_groups?: Array<string>;
+    /**
+     * The `catalog_leaving` that the `zone.toml` of a primary zone writes: the id of the catalog
+     * zone that the zone leaves, which lists it with a `coo`. Absent where it writes none.
+     * Present on `GET /api/zones/{id}` alone.
+     */
+    catalog_leaving?: string;
     /**
      * Whether `zone.toml` turns the zone on. A zone turned off answers no name.
      */
@@ -8153,6 +8340,12 @@ export type ZoneRow = {
      */
     kind: ZoneKind;
     /**
+     * The id of the catalog zone of this server that lists the zone, the `catalog` of its
+     * `zone.toml`. Absent for a zone that names none. The catalog zone can be off or stopped, and
+     * it still lists the zone.
+     */
+    member_of?: string;
+    /**
      * The apex of the zone, with its final dot.
      */
     name: string;
@@ -8163,6 +8356,12 @@ export type ZoneRow = {
      * such key.
      */
     ns_ttl?: NsTtlRow;
+    /**
+     * The `query_from` that the `zone.toml` of a primary zone or of a catalog zone writes, as
+     * networks. Absent where it writes none, and then `[zones]` decides for a primary and
+     * loopback alone for a catalog zone. Present on `GET /api/zones/{id}` alone.
+     */
+    query_from?: Array<string>;
     /**
      * Why the zone is not served as usual, in plain words. Present with `serving` alone.
      */
@@ -12241,6 +12440,173 @@ export type RevokeTokenResponses = {
 
 export type RevokeTokenResponse = RevokeTokenResponses[keyof RevokeTokenResponses];
 
+export type ReadTsigKeysData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/tsig-keys';
+};
+
+export type ReadTsigKeysErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A caller who is not an operator or an admin. A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * `unavailable`: nothing answers the routes of the keys, the server is stopping, or the list did not come within its wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ReadTsigKeysError = ReadTsigKeysErrors[keyof ReadTsigKeysErrors];
+
+export type ReadTsigKeysResponses = {
+    /**
+     * Every key, with no secret
+     */
+    200: TsigKeyList;
+};
+
+export type ReadTsigKeysResponse = ReadTsigKeysResponses[keyof ReadTsigKeysResponses];
+
+export type AddTsigKeyData = {
+    /**
+     * `name`, and optionally `algorithm` and one form of the secret. No other member
+     */
+    body: NewTsigKey;
+    path?: never;
+    query?: never;
+    url: '/api/tsig-keys';
+};
+
+export type AddTsigKeyErrors = {
+    /**
+     * `unreadable-body`: the body is not one JSON object of the four string members alone, each at most once, with `name`. The problem holds nothing of the body. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * `forbidden`: a caller who is not an admin. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * `tsig-key-exists`: a key of this name is in place, in any case
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 4 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json`
+     */
+    415: Problem;
+    /**
+     * `tsig-key-name`, `tsig-algorithm`, `tsig-secret` or `tsig-keys-full`, with `setting` where a member caused it. A problem names the rule, never the value
+     */
+    422: Problem;
+    /**
+     * Another change of a TSIG key is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * `tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: whether the key is in place is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type AddTsigKeyError = AddTsigKeyErrors[keyof AddTsigKeyErrors];
+
+export type AddTsigKeyResponses = {
+    /**
+     * The key is in place. `secret_base64` is there only where the server made the secret, and no later answer holds it
+     */
+    201: TsigKeyAdded;
+};
+
+export type AddTsigKeyResponse = AddTsigKeyResponses[keyof AddTsigKeyResponses];
+
+export type RemoveTsigKeyData = {
+    body?: never;
+    path: {
+        /**
+         * The name of the key, percent-encoded where it needs it, with or without its last dot, in any case
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/api/tsig-keys/{name}';
+};
+
+export type RemoveTsigKeyErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * `forbidden`: a caller who is not an admin. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * `tsig-key-unknown`: no key has this name, or the path cannot be the name of a key
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * `tsig-key-in-use`: the revision in force names the key, at each setting of `used_by`
+     */
+    409: TsigKeyInUse;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * Another change of a TSIG key is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * `tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: the key is gone and a crash can still bring it back, or whether it is gone is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type RemoveTsigKeyError = RemoveTsigKeyErrors[keyof RemoveTsigKeyErrors];
+
+export type RemoveTsigKeyResponses = {
+    /**
+     * The key is gone, and durable
+     */
+    200: TsigKeyRemoved;
+};
+
+export type RemoveTsigKeyResponse = RemoveTsigKeyResponses[keyof RemoveTsigKeyResponses];
+
 export type ResumeData = {
     body?: never;
     headers?: {
@@ -12546,7 +12912,7 @@ export type OneError = OneErrors[keyof OneErrors];
 
 export type OneResponses = {
     /**
-     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses
+     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary or a catalog zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary or a catalog zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses
      */
     200: ZoneRow;
 };

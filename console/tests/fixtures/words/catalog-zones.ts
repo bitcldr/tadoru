@@ -52,7 +52,15 @@ export const CATALOG_ZONES_WORDS: readonly (readonly [string, string])[] = [
   ["zones.catalog.noRule", "No secondary can read this catalog. Add a transfer rule."],
   [
     "zones.catalog.queryFrom",
-    "Unless its zone.toml names query_from, a catalog zone answers only this host. A secondary must also be inside query_from to transfer it.",
+    "Its zone.toml names no query_from, so this catalog answers only this host. A secondary must also be inside query_from to transfer it.",
+  ],
+  [
+    "zones.catalog.queryFromSet",
+    "Its zone.toml names query_from: <networks>{{networks}}</networks>. A secondary must also be inside one of them to transfer this catalog.",
+  ],
+  [
+    "zones.catalog.queryFromNone",
+    "Its zone.toml names an empty query_from, so this catalog answers no host, and no secondary can read it.",
   ],
   ["zones.catalog.recordsLine", "The server builds these records from the members of the catalog."],
   [

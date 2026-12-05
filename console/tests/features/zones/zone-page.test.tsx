@@ -218,3 +218,24 @@ test("the page of a catalog zone lists its members and its transfers, and has no
     [words("zones.turnOff"), words("zones.remove")],
   )
 })
+
+test("the line under Transfers and NOTIFY names the query_from of the read of a catalog zone", async () => {
+  serve((_, path) => {
+    if (path === "/api/openapi.json") return documentAnswer("loaded")
+    if (path === "/api/zones/catalog") {
+      return json({ ...CATALOG, query_from: ["192.0.2.0/24", "2001:db8::/48"] }, 200, { etag: '"3.zone"' })
+    }
+    if (path === "/api/zones/catalog/records") return json({ records: [], version: "v1", zone: "catalog" })
+    return undefined
+  })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/catalog/" })
+  await documentSettled(queryClient, "loaded")
+  // The networks are in the mono face, inside the line of the words.
+  const networks = await screen.findByText("192.0.2.0/24, 2001:db8::/48")
+  assert.ok(networks.classList.contains("font-mono"))
+  assert.equal(
+    networks.parentElement?.textContent,
+    words("zones.catalog.queryFromSet", { networks: "192.0.2.0/24, 2001:db8::/48" }).replaceAll(/<\/?networks>/g, ""),
+  )
+  assert.equal(screen.queryAllByText(words("zones.catalog.queryFrom")).length, 0)
+})

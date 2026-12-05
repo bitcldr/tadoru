@@ -110,7 +110,7 @@ function AddMemberForm(props: FormProps) {
   const gone = pinned !== null && list !== undefined && pinnedRow === undefined
   const held = gone ? null : (pinned?.target ?? null)
   const chosen = held ?? (gone && zone === pinned?.target ? "" : zone)
-  const free = others.kind === "ready" && list !== undefined ? freeZones(list, catalog, others.listings) : []
+  const free = others.kind === "ready" && list !== undefined ? freeZones(list, catalog) : []
   const choices = [...free, ...(pinnedRow !== undefined && !free.includes(pinnedRow) ? [pinnedRow] : [])]
   const chosenRow = choices.find((row) => row.id === chosen)
   const memberName = withoutFinalDot(chosenRow?.name ?? chosen)
@@ -302,8 +302,8 @@ type ZoneFieldProps = {
 
 // The field Zone: gray rows while the reads run, the problem of a read that
 // failed with "Try again", the line of no free zone, or the box of the free
-// zones by name. The field never shows a list where the members of another
-// catalog zone look free.
+// zones by name. It waits for the reads of the other catalog zones, as the
+// rows of the panel do.
 function ZoneField({
   id,
   others,

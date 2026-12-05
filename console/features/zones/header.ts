@@ -4,6 +4,7 @@ import type { ZoneRow } from "../../lib/api/zones.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"
 import { textOf } from "../../lib/phrase.ts"
 import { withoutFinalDot } from "../../lib/record-line.ts"
+import { membersOf } from "./catalog/catalog.ts"
 import { kindWord, zoneState } from "./view.ts"
 
 // `name` has no final dot. `line` is "Primary. Takes updates. Serial 7.",
@@ -24,7 +25,7 @@ export function zoneHeader(zone: ZoneRow, now: number, lang: string, t: Translat
           : "zones.headerStub"
     return { name, line: t(key), records: null, reason: zone.reason ?? null }
   }
-  const members = zone.kind === "catalog" ? zone.catalog?.members.length : undefined
+  const members = zone.kind === "catalog" ? membersOf(zone).length : undefined
   if (members !== undefined) {
     // A catalog zone names the count of its members, and a state where it is
     // not served as usual. Its own state word says nothing more.

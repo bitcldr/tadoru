@@ -6,7 +6,7 @@
 // gives keys of common.json and no English, except the words of the server.
 import type { Problem } from "../../../lib/api/problem.ts"
 import type { Applied, ServerSettings } from "../../../lib/api/settings.ts"
-import type { MemberChange, ZoneRow } from "../../../lib/api/zones.ts"
+import type { CatalogMemberRow, MemberChange, ZoneRow } from "../../../lib/api/zones.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import type { Notice } from "../../../lib/feedback/toast.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
@@ -20,19 +20,28 @@ import { idFromName, insideZone } from "../view.ts"
 // zone that the member moves to.
 export type Listing = { catalog: string; name: string; coo: string | null }
 
-// What the reads of the other catalog zones give. The read of a primary does
-// not name its catalog zone yet, so the page reads each other catalog zone of
-// the list for it.
+// What the reads of the other catalog zones give. A row of the list names the
+// catalog zone of a primary in `member_of`, but not the catalog zone that it
+// leaves, so the page reads each other catalog zone of the list for the
+// members that move here from one: the mark "Moving here" and the rows with
+// no menu. "Add member" waits for the same reads, as the rows do.
 export type OtherCatalogs =
   | { kind: "loading" }
-  // The first read that failed. Its members could look free, so nothing
-  // counts on the reads until "Try again" reads it again.
+  // The first read that failed. Until "Try again" reads it again, no row
+  // knows whether its member moves here, so nothing counts on the reads.
   | { kind: "failed"; problem: Problem }
   // The listings of each zone id that another catalog zone lists.
   | { kind: "ready"; listings: ReadonlyMap<string, readonly Listing[]> }
 
 // One read, as a query gives it: its data, or none yet, and its error.
 export type Read<T> = { data: T | undefined; error: Problem | null }
+
+// The members of a catalog zone, from its read. `catalog` holds the members
+// on a catalog zone, and the id of its catalog zone on a primary, so a zone
+// that is not a catalog zone, or no zone, has none.
+export function membersOf(zone: Pick<ZoneRow, "catalog"> | undefined): readonly CatalogMemberRow[] {
+  return typeof zone?.catalog === "object" ? zone.catalog.members : []
+}
 
 // The ids of the other catalog zones of the list, to read.
 export function otherCatalogIds(list: readonly ZoneRow[], catalog: string): string[] {
@@ -50,7 +59,7 @@ export function otherCatalogs(list: Read<readonly ZoneRow[]>, reads: readonly Re
   for (const read of reads) {
     const other = read.data
     if (other === undefined) continue
-    for (const member of other.catalog?.members ?? []) {
+    for (const member of membersOf(other)) {
       const listing = { catalog: other.id, name: withoutFinalDot(other.name), coo: member.coo }
       listings.set(member.zone, [...(listings.get(member.zone) ?? []), listing])
     }
@@ -83,7 +92,7 @@ export type MemberRow = {
 // in, no row has a menu.
 export function memberRows(catalog: ZoneRow, others: OtherCatalogs, role: Role | null): MemberRow[] {
   const apex = sameName(catalog.name)
-  return (catalog.catalog?.members ?? []).map((member) => {
+  return membersOf(catalog).map((member) => {
     const name = withoutFinalDot(member.name)
     const here =
       others.kind === "ready"
@@ -117,24 +126,22 @@ function sameName(name: string): string {
 }
 
 // The zones that "Add member" offers, by name: each primary that is not
-// frozen, that no catalog zone lists, and that is not at the name of the
+// frozen, that names no catalog zone, and that is not at the name of the
 // catalog zone or below it. The server refuses a stub, a frozen zone and a
 // zone at or below the name of its catalog zone. A zone that another catalog
 // zone lists would leave it, and each secondary of that catalog zone would
-// delete its copy.
-export function freeZones(
-  list: readonly ZoneRow[],
-  catalog: ZoneRow,
-  listings: ReadonlyMap<string, unknown>,
-): ZoneRow[] {
-  const members = new Set((catalog.catalog?.members ?? []).map((member) => member.zone))
+// delete its copy. `member_of` of the row names the catalog zone that lists
+// a primary, also one that is off. The members of the read of the catalog
+// zone stay out too, where the list is older than that read.
+export function freeZones(list: readonly ZoneRow[], catalog: ZoneRow): ZoneRow[] {
+  const members = new Set(membersOf(catalog).map((member) => member.zone))
   return list
     .filter(
       (zone) =>
         zone.kind === "primary" &&
         zone.state !== "frozen" &&
+        zone.member_of === undefined &&
         !members.has(zone.id) &&
-        !listings.has(zone.id) &&
         !insideZone(zone.name, catalog.name),
     )
     .sort((a, b) => withoutFinalDot(a.name).localeCompare(withoutFinalDot(b.name), "en", { sensitivity: "base" }))
@@ -266,7 +273,7 @@ export function leaveStep(outcome: SentOutcome<Applied>, name: string, catalog: 
 // zone in use names its members by them.
 export function zoneNames(list: readonly Pick<ZoneRow, "id" | "name">[] = [], catalog?: ZoneRow): Map<string, string> {
   const names = new Map(list.map((zone) => [zone.id, withoutFinalDot(zone.name)]))
-  for (const member of catalog?.catalog?.members ?? []) names.set(member.zone, withoutFinalDot(member.name))
+  for (const member of membersOf(catalog)) names.set(member.zone, withoutFinalDot(member.name))
   return names
 }
 
@@ -282,4 +289,17 @@ export function noTransferRule(
   if (transfer.choice === "nobody") return true
   const view = dnsView("transfer", dns)
   return (view.kind === "entries" || view.kind === "stale") && view.entries.length === 0
+}
+
+// The line of `query_from` under the panel "Transfers and NOTIFY" of a
+// catalog zone. A secondary needs to be inside it to transfer the catalog
+// zone. The read gives it where `zone.toml` writes it, and else the catalog
+// zone answers this host alone. An empty list answers no host, so no
+// secondary can read the catalog zone: that line is a warning. The value
+// `networks` goes in the mono face, in the tag <networks> of the words.
+export function queryFromLine(zone: Pick<ZoneRow, "query_from">): { phrase: Phrase; warn: boolean } {
+  const from = zone.query_from
+  if (from === undefined) return { phrase: { key: "zones.catalog.queryFrom", values: {} }, warn: false }
+  if (from.length === 0) return { phrase: { key: "zones.catalog.queryFromNone", values: {} }, warn: true }
+  return { phrase: { key: "zones.catalog.queryFromSet", values: { networks: from.join(", ") } }, warn: false }
 }
