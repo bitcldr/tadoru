@@ -16,10 +16,13 @@ pub const REFRESH_FLOOR: Duration = Duration::from_secs(60);
 /// The most bytes of the words of one try.
 pub const MAX_TRY_DETAIL: usize = 512;
 
-/// An ask to refresh the stub `zone` now.
+/// An ask to refresh `zone` now: a stub zone that learns its servers, or a secondary zone.
 pub struct RefreshAsk {
-    /// The stub zone to refresh.
+    /// The zone to refresh.
     pub zone: ZoneId,
+    /// Whether the ask wants a whole transfer, with no check of the serial first. The refresh of
+    /// a learned stub never reads it.
+    pub full: bool,
     /// Takes what the task did with the ask, and gives whether the asker took it. Where it gives
     /// `false` the asker gave up, so the task starts and marks nothing for this ask.
     pub reply: Box<dyn FnOnce(RefreshAsked) -> bool + Send>,
@@ -29,6 +32,7 @@ impl fmt::Debug for RefreshAsk {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.debug_struct("RefreshAsk")
             .field("zone", &self.zone)
+            .field("full", &self.full)
             .finish_non_exhaustive()
     }
 }
