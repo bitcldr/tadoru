@@ -742,178 +742,22 @@ fn each_property_of_the_order_finds_a_broken_order() {
 }
 
 #[test]
-fn a_build_of_main_names_its_run() {
-    // The two rows of main of the version table, and the other kinds of pre-release.
-    for (declared, want) in [
-        ("0.1.0", "0.1.0-dev.42"),
-        ("3.0.0-alpha.2", "3.0.0-alpha.2.dev.42"),
-        ("3.0.0-beta.3", "3.0.0-beta.3.dev.42"),
-        ("3.0.0-rc.1", "3.0.0-rc.1.dev.42"),
-    ] {
-        assert_eq!(dev_version(declared, "42").unwrap(), want, "{declared}");
-        assert_eq!(
-            effective_version(declared, Some(want)).unwrap(),
-            want,
-            "{declared}"
-        );
-    }
-}
-
-#[test]
-fn a_tag_names_the_declared_version_byte_for_byte() {
-    // The two rows of a tag of the version table, and the other kinds of pre-release.
-    for declared in ["3.0.0-alpha.2", "3.0.0", "3.0.0-beta.3", "3.0.0-rc.1"] {
-        assert_eq!(
-            effective_version(declared, Some(declared)).unwrap(),
-            declared
-        );
-    }
-}
-
-#[test]
-fn without_a_name_the_declared_version_stands() {
-    for declared in ["0.1.0", "3.0.0-alpha.2", "0.1.0+local.1"] {
-        assert_eq!(effective_version(declared, None).unwrap(), declared);
-    }
-}
-
-#[test]
-fn a_run_number_is_a_positive_decimal() {
-    for run in ["0", "01", "", "-1", "4 2", "42\n", "12345678901234567890"] {
-        assert_eq!(
-            dev_version("0.1.0", run),
-            Err(ReleaseNameProblem::Run {
-                run: run.to_owned()
-            }),
-            "{run:?}"
-        );
-    }
-    // 19 digits is the most a number of a version holds.
-    assert_eq!(
-        dev_version("0.1.0", "1234567890123456789").unwrap(),
-        "0.1.0-dev.1234567890123456789"
-    );
-}
-
-#[test]
-fn a_name_of_another_form_is_refused() {
-    for name in ["0.1.0-dev.0", "0.1.0-dev.1.more"] {
-        assert!(
-            matches!(
-                effective_version("0.1.0", Some(name)),
-                Err(ReleaseNameProblem::Run { .. })
-            ),
-            "{name}"
-        );
-    }
-    for name in ["0.1.0-nightly.1", "0.1.0-dev", "0.1.1-dev.1", "0.1.0.dev.1"] {
-        let refused = effective_version("0.1.0", Some(name));
-        assert!(
-            matches!(
-                refused,
-                Err(ReleaseNameProblem::Mismatch { .. } | ReleaseNameProblem::Tag { .. })
-            ),
-            "{name}: {refused:?}"
-        );
-    }
-    // A leading zero is outside the grammar of a numeric identifier, so the tag refuses it first.
-    for name in [
-        "",
-        "0.1.0-dev.01",
-        "0.1.0-dev.1\n",
+fn the_release_tags_rank_alpha_beta_rc_then_final() {
+    // The four forms of a release tag, in the order of their release. N counts as a number, so
+    // rc.10 comes after rc.2.
+    let order = [
+        "v0.1.0-alpha.1",
+        "v0.1.0-alpha.2",
+        "v0.1.0-beta.1",
+        "v0.1.0-rc.2",
+        "v0.1.0-rc.10",
         "v0.1.0",
-        "0.1.0-dev.1+build",
-    ] {
-        assert!(
-            matches!(
-                effective_version("0.1.0", Some(name)),
-                Err(ReleaseNameProblem::Tag { .. })
-            ),
-            "{name:?}"
-        );
+        "v0.1.1-alpha.1",
+    ];
+    for pair in order.windows(2) {
+        assert!(tag(pair[0]) < tag(pair[1]), "{} < {}", pair[0], pair[1]);
     }
-}
-
-#[test]
-fn a_name_cannot_drop_a_suffix_or_change_the_declared_version() {
-    for name in [
-        "3.0.0",
-        "3.0.0-dev.42",
-        "3.0.0-alpha.3",
-        "3.0.0-alpha.3.dev.42",
-        "3.0.1-alpha.2.dev.42",
-    ] {
-        assert_eq!(
-            effective_version("3.0.0-alpha.2", Some(name)),
-            Err(ReleaseNameProblem::Mismatch {
-                name: name.to_owned(),
-                declared: "3.0.0-alpha.2".to_owned(),
-                separator: '.',
-            }),
-            "{name}"
-        );
+    for text in &order[..5] {
+        assert!(tag(text).prerelease(), "{text}");
     }
-    assert_eq!(
-        effective_version("0.1.0", Some("0.2.0"))
-            .unwrap_err()
-            .to_string(),
-        "the release name \"0.2.0\" is neither 0.1.0 nor 0.1.0-dev.N"
-    );
-}
-
-#[test]
-fn build_metadata_is_refused_only_with_a_name() {
-    let refused = ReleaseNameProblem::BuildMetadata {
-        declared: "0.1.0+local.1".to_owned(),
-    };
-    assert_eq!(
-        effective_version("0.1.0+local.1", None).unwrap(),
-        "0.1.0+local.1"
-    );
-    assert_eq!(
-        effective_version("0.1.0+local.1", Some("0.1.0+local.1")),
-        Err(refused.clone())
-    );
-    assert_eq!(
-        effective_version("0.1.0+local.1", Some("0.1.0-dev.1")),
-        Err(refused.clone())
-    );
-    assert_eq!(dev_version("0.1.0+local.1", "1"), Err(refused));
-}
-
-#[test]
-fn a_name_keeps_the_bounds_of_a_tag() {
-    // 41 bytes and `.dev.42` make 48, the most of a pre-release part.
-    let declared = format!("0.1.0-{}", "a".repeat(41));
-    let name = dev_version(&declared, "42").unwrap();
-    assert_eq!(effective_version(&declared, Some(&name)).unwrap(), name);
-    // 45 bytes and `.dev.42` make 52.
-    let declared = format!("0.1.0-{}", "a".repeat(45));
-    let refused = Err(ReleaseNameProblem::Tag {
-        name: format!("{declared}.dev.42"),
-        problem: VersionProblem::PreTooLong { length: 52 },
-    });
-    assert_eq!(dev_version(&declared, "42"), refused);
-    assert_eq!(
-        effective_version(&declared, Some(&format!("{declared}.dev.42"))).map(str::to_owned),
-        refused
-    );
-    // A run of 20 digits passes the bound of a number.
-    assert!(matches!(
-        effective_version("0.1.0", Some("0.1.0-dev.10000000000000000000")),
-        Err(ReleaseNameProblem::Tag { .. })
-    ));
-}
-
-#[test]
-fn a_build_of_main_ranks_against_its_declared_version() {
-    // Before a release of a version, and after a release of a pre-release. A change of the form of
-    // the name that breaks either order fails here.
-    let main = |declared: &str| tag(&format!("v{}", dev_version(declared, "42").unwrap()));
-    assert!(main("0.1.0") < tag("v0.1.0"));
-    assert!(tag("v3.0.0-alpha.2") < main("3.0.0-alpha.2"));
-    assert!(main("3.0.0-alpha.2") < tag("v3.0.0-alpha.3"));
-    assert!(main("3.0.0-rc.1") < tag("v3.0.0"));
-    // A later run ranks higher, by number and not by text.
-    assert!(tag(&format!("v{}", dev_version("0.1.0", "9").unwrap())) < main("0.1.0"));
 }

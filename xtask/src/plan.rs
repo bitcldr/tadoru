@@ -7,7 +7,6 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tadoru_core::{Version, dev_version};
 
 use crate::error::Error;
 use crate::event::Sha;
@@ -16,11 +15,13 @@ use crate::gate;
 /// The name of the copy that the payload holds.
 pub const PAYLOAD_COPY: &str = "plan.json";
 
-/// What started the release, as the plan records it.
+/// What started the run, as the plan records it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
-    Main,
+    /// A run by hand on main: it builds and tests the payload, and never publishes it.
+    Test,
+    /// A pushed tag: the release of that tag.
     Tag,
 }
 
@@ -28,7 +29,7 @@ impl Kind {
     /// The name in plan.json and in the `kind` output.
     pub fn name(self) -> &'static str {
         match self {
-            Self::Main => "main",
+            Self::Test => "test",
             Self::Tag => "tag",
         }
     }
@@ -41,9 +42,10 @@ pub struct Plan {
     /// The source commit.
     pub sha: Sha,
     pub kind: Kind,
-    /// The tag of the release, `v` and the version. A tag run releases its own tag.
+    /// The tag of the release, `v` and the version. A tag run releases its own tag. A test build
+    /// names the tag that a release of its version would have, and makes no tag.
     pub tag: String,
-    /// The release version, which the binary and the image tag carry.
+    /// The version, which the binary, the archives and the image carry: the Cargo version.
     pub version: String,
     /// The version of Cargo.toml at the source commit.
     pub cargo_version: String,
@@ -52,7 +54,7 @@ pub struct Plan {
     pub notes_from: Option<String>,
     /// `GITHUB_RUN_ID`, which a re-run keeps.
     pub run_id: u64,
-    /// `GITHUB_RUN_NUMBER`, the N of a dev version.
+    /// `GITHUB_RUN_NUMBER`, which a re-run keeps.
     pub run_number: u64,
     /// The SHA-256 of the helper binary that wrote the plan, in lower-case hexadecimal.
     pub helper_sha256: String,
@@ -116,24 +118,10 @@ impl Plan {
         Ok((plan, bytes))
     }
 
-    /// The version and tag follow from the kind, the Cargo version and the run number, as
-    /// `release plan` derives them.
+    /// The version and tag follow from the Cargo version, as `release plan` derives them, for
+    /// both kinds.
     pub fn check_version(&self) -> Result<(), Error> {
-        let expected = match self.kind {
-            Kind::Main => Version::parse(&dev_version(
-                &self.cargo_version,
-                &self.run_number.to_string(),
-            )?)?,
-            Kind::Tag => {
-                let tag = format!("v{}", self.cargo_version);
-                if gate::dev_number(&tag).is_some() {
-                    return Err(Error::PlanTagDev {
-                        declared: self.cargo_version.clone(),
-                    });
-                }
-                Version::parse_tag(&tag)?
-            }
-        };
+        let expected = gate::release_version(&self.cargo_version)?;
         if self.version != expected.to_string() {
             return Err(Error::PlanOtherVersion {
                 plan: self.version.clone(),
@@ -149,13 +137,14 @@ impl Plan {
         Ok(())
     }
 
-    /// The plan is of the event of this run: a tag run of its tag, or a build of main.
+    /// The plan is of the event of this run: a tag run of its tag, or a test build of a run by
+    /// hand.
     pub fn check_event(&self, event_name: &str, git_ref: &str) -> Result<(), Error> {
         let matches = match event_name {
             "push" => {
                 self.kind == Kind::Tag && git_ref.strip_prefix("refs/tags/") == Some(&self.tag)
             }
-            "workflow_run" | "workflow_dispatch" => self.kind == Kind::Main,
+            "workflow_dispatch" => self.kind == Kind::Test,
             other => {
                 return Err(Error::UnknownEvent {
                     name: other.to_owned(),
@@ -309,10 +298,10 @@ mod tests {
     fn planned() -> Plan {
         Plan {
             sha: Sha::read("sha", &"0".repeat(40)).expect("sha"),
-            kind: Kind::Main,
-            tag: "v1.0.0-dev.1".to_owned(),
-            version: "1.0.0-dev.1".to_owned(),
-            cargo_version: "1.0.0".to_owned(),
+            kind: Kind::Test,
+            tag: "v1.0.0-alpha.1".to_owned(),
+            version: "1.0.0-alpha.1".to_owned(),
+            cargo_version: "1.0.0-alpha.1".to_owned(),
             image: "ghcr.io/o/tadoru".to_owned(),
             notes_from: None,
             run_id: 1,

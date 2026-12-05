@@ -11,7 +11,7 @@ body:
     attributes:
       label: Version
       description: The output of `tadoru --version`.
-      placeholder: tadoru 0.1.0-dev.111 (…)
+      placeholder: tadoru 0.1.0-alpha.1 (…)
     validations:
       required: true
   - type: dropdown

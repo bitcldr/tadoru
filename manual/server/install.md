@@ -41,26 +41,19 @@ transfers need Linux 5.6 or later, and a filter of system calls, such as that of
 of a unit, that allows `openat2`. A kernel that is older, or a filter that refuses the call,
 refuses a revision that needs one of them, with words that name `openat2`.
 
-There are two kinds of release:
+A release comes only from a tag that the maintainer pushes. A push to `main` makes no release.
+The tag is `v` and the version, in one of four forms, where N is a number from 1:
 
-- A version tag, such as `v0.2.0` or `v0.2.0-beta.1`, makes the release of that version. Only a
-  version without a part after `-` is marked as the latest release.
-- Each push to `main` whose checks pass makes a pre-release of its last commit, once the maintainer
-  has turned releases on. Its tag is such as `v0.2.0-dev.42`, and the tag of its image is
-  `0.2.0-dev.42`. The number at the end is the number of the run that made it. A pre-release is for
-  a test, so do not keep a host on one.
+| Tag              | Example          | What it is                          |
+| ---------------- | ---------------- | ----------------------------------- |
+| `vX.Y.Z-alpha.N` | `v0.2.0-alpha.1` | An early pre-release, for a test    |
+| `vX.Y.Z-beta.N`  | `v0.2.0-beta.1`  | A pre-release with its features set |
+| `vX.Y.Z-rc.N`    | `v0.2.0-rc.1`    | A release candidate                 |
+| `vX.Y.Z`         | `v0.2.0`         | A release                           |
 
-The release workflow aims to keep the 20 newest pre-releases of `main`, by the number at the end.
-Each run that publishes deletes older ones, a batch at a time, and later runs delete the rest. A
-release of a version tag is never deleted. To keep a build of `main`, copy its files and its image
-before 20 newer ones exist.
-
-Some old pre-releases stay: a draft, a pre-release whose image GitHub refuses to delete (only GitHub
-support can delete it), and an image that has another tag beside its old version.
-
-Do not delete a pre-release of `main` by hand. The run that made it could then publish it again.
-The summary of each run names the tags and images of old pre-releases that have no release. The
-workflow never deletes those, so delete them by hand.
+The tag of the image is the version without its `v`, such as `0.2.0-alpha.1`. A pre-release is for
+a test, so do not keep a host on one. Only a release without a part after `-` is marked as the
+latest release. A release is never deleted and never replaced.
 
 A tag of the image is always one version. There is no `latest` tag, and a tag never moves to
 another image.
@@ -79,8 +72,8 @@ tar -xzf tadoru-0.2.0-linux-amd64.tar.gz -C tadoru-0.2.0
 cd tadoru-0.2.0 && sudo ./install.sh
 ```
 
-For a pre-release, name its tag in `gh release download`, such as `v0.2.0-dev.42`, and its
-version in the file names, such as `tadoru-0.2.0-dev.42-linux-amd64.tar.gz`.
+For a pre-release, name its tag in `gh release download`, such as `v0.2.0-alpha.1`, and its
+version in the file names, such as `tadoru-0.2.0-alpha.1-linux-amd64.tar.gz`.
 
 `sha256sum` must print `OK` for the archive. If it prints anything else, delete the files and do
 not install them. The release page also shows the SHA-256 of each file. The archive has no top
@@ -99,6 +92,38 @@ docker pull ghcr.io/bitcldr/tadoru:0.2.0
 There is no one-line `curl | sh` form and there will not be one. A script piped from a URL runs
 whatever answers that URL at that moment. You cannot read it first, and no checksum says you got
 what the project published. The check of `SHA256SUMS` above is the step that such a form skips.
+
+### Make a release
+
+Only the maintainer makes a release. The release workflow publishes nothing until the maintainer
+sets the variable `RELEASES_ENABLED` of the repository to `true`. To make a release:
+
+1. Set `version` of `[workspace.package]` in `Cargo.toml` to the new version, such as
+   `0.2.0-alpha.1`.
+2. Bring each `Cargo.lock` up to date with the new version. CI refuses a lock that is out of date.
+
+   ```bash
+   cargo update --workspace
+   for m in crates/*/fuzz/Cargo.toml; do cargo update --workspace --manifest-path "$m"; done
+   ```
+
+3. Commit the changes, and push them to `main`.
+4. Wait until CI passes for that commit on `main`. The workflow refuses a tag of a commit that has
+   no passing CI run of a push.
+5. Push the tag: `v` and the version, at that commit.
+
+```bash
+git tag v0.2.0-alpha.1
+git push origin v0.2.0-alpha.1
+```
+
+The tag must be `v` and the version in `Cargo.toml`, byte for byte, in one of the four forms above.
+It must also rank above every earlier release tag. The run builds the archives and the image, tests
+them on both machines, and then publishes the release and the image. Another tag, or a tag that
+breaks a rule, makes no release, and the log of the run names the rule.
+
+A run of the workflow by hand, on `main`, builds and tests the version in `Cargo.toml` in the same
+way. It publishes nothing.
 
 ### The install script and its temporary directory
 
@@ -170,13 +195,9 @@ variable the build names no commit, because the build runs no `git`.
 TADORU_COMMIT=$(git rev-parse --short HEAD) cargo build --release
 ```
 
-A build names the version in `Cargo.toml`, such as `0.1.0`. The release workflow sets
-`TADORU_RELEASE_VERSION` to give a build of `main` a version of its own, such as `0.1.0-dev.42`.
-The 42 is the number of the run. `tadoru --version`, `GET /api/info`, the startup log and the
-user agent of the server then name it. The value must be the version in `Cargo.toml`, or that
-version and `-dev.N`. A version that is already a pre-release, such as `3.0.0-alpha.2`, takes
-`.dev.N`. Any other value stops the build. A backup archive always names the version in
-`Cargo.toml`.
+A build names the version in `Cargo.toml`, such as `0.1.0` or `0.1.0-alpha.1`. `tadoru --version`,
+`GET /api/info`, the startup log, the user agent of the server and a backup archive name it. A
+release is a build of the same version: its tag is `v` and that version.
 
 ## A container
 

@@ -45,12 +45,10 @@ pub enum ArchiveCommand {
     },
 }
 
-/// The version that a backup and a restore name: the one of `Cargo.toml`, never the release name of
-/// `crate::RELEASE_VERSION`, so a build of main and the release of its version read each other's
-/// archives.
+/// The version that a backup and a restore name: the one of `Cargo.toml`.
 ///
 /// The field is private, and [`ArchiveVersion::DECLARED`] is the one value, so the caller of
-/// [`archive`] cannot hand it the release name.
+/// [`archive`] cannot hand it another version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArchiveVersion(&'static str);
 

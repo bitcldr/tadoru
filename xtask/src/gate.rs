@@ -1,7 +1,6 @@
-//! The gate rules that read GitHub: that CI passed for the commit, the choice of the newest dev
-//! release, the version of a tag, the order of tags and where the notes start. Each takes the
-//! parsed answers of `gh api`, and `checkout.rs` holds the git part of the rule against an older
-//! build. The version rules come from `tadoru_core`.
+//! The gate rules that read GitHub: that CI passed for the commit, the version of a tag, the order
+//! of tags and where the notes start. Each takes the parsed answers of `gh api`. The grammar and
+//! the order of versions come from `tadoru_core`.
 
 use serde::Deserialize;
 use tadoru_core::Version;
@@ -98,22 +97,42 @@ pub fn ci_passed(sha: &Sha, run: &CiRun, jobs: &[Job]) -> Result<(), Error> {
     }
 }
 
-/// The N of a dev version tag, whose last two pre-release identifiers are `dev` and a number. Any
-/// other tag gives none.
-pub fn dev_number(tag: &str) -> Option<u64> {
-    Version::parse_tag(tag).ok()?;
-    // No number of `MAJOR.MINOR.PATCH` holds a `-`, so the first one starts the pre-release part.
-    let (_, pre) = tag.split_once('-')?;
-    let mut identifiers = pre.rsplit('.');
-    let number = identifiers.next()?;
-    if identifiers.next()? != "dev" {
-        return None;
+/// The release tags: `v` and a version of one of these four forms, where N is a decimal number
+/// from 1 with no leading zero.
+pub const TAG_FORMS: &str = "vX.Y.Z-alpha.N, vX.Y.Z-beta.N, vX.Y.Z-rc.N or vX.Y.Z";
+
+/// The words of a pre-release part that a release tag may hold, before `.N`.
+const STAGES: [&str; 3] = ["alpha", "beta", "rc"];
+
+/// The version of the release tag `v` and `declared`, the version of Cargo.toml. The tag is one of
+/// [`TAG_FORMS`], with no build metadata.
+pub fn release_version(declared: &str) -> Result<Version, Error> {
+    let tag = format!("v{declared}");
+    let refused = |detail: String| Error::TagForm {
+        tag: tag.clone(),
+        detail,
+    };
+    if declared.contains('+') {
+        return Err(refused("it holds build metadata after +".to_owned()));
     }
-    number.parse().ok()
+    let version = Version::parse_tag(&tag).map_err(|problem| refused(problem.to_string()))?;
+    // No number of `MAJOR.MINOR.PATCH` holds a `-`, so the first one starts the pre-release part.
+    if let Some((_, pre)) = declared.split_once('-') {
+        let stage_ok = pre.split_once('.').is_some_and(|(stage, number)| {
+            STAGES.contains(&stage)
+                && !number.is_empty()
+                && !number.starts_with('0')
+                && number.bytes().all(|byte| byte.is_ascii_digit())
+        });
+        if !stage_ok {
+            return Err(refused(format!("its pre-release part is {pre:?}")));
+        }
+    }
+    Ok(version)
 }
 
-/// The version of a tag run. The tag is `v` and the Cargo version, byte for byte, and is not a dev
-/// version.
+/// The version of a tag run. The tag is `v` and the Cargo version, byte for byte, and one of
+/// [`TAG_FORMS`].
 pub fn tag_version(tag: &str, declared: &str) -> Result<Version, Error> {
     if tag.strip_prefix('v') != Some(declared) {
         return Err(Error::TagNotCargo {
@@ -121,50 +140,21 @@ pub fn tag_version(tag: &str, declared: &str) -> Result<Version, Error> {
             declared: declared.to_owned(),
         });
     }
-    if dev_number(tag).is_some() {
-        return Err(Error::DevTag {
-            tag: tag.to_owned(),
-        });
-    }
-    Ok(Version::parse_tag(tag)?)
+    release_version(declared)
 }
 
-/// The choice for the order rule: the tag of the published dev release with the highest N, of
-/// releases given as their tag and whether they are drafts. A draft does not count.
-pub fn newest_dev<'a>(releases: impl IntoIterator<Item = (&'a str, bool)>) -> Option<&'a str> {
-    releases
-        .into_iter()
-        .filter(|(_, draft)| !draft)
-        .filter_map(|(tag, _)| Some((dev_number(tag)?, tag)))
-        .max_by_key(|(number, _)| *number)
-        .map(|(_, tag)| tag)
+/// The version of `name` where it is a release tag, and none for any other tag, such as a tag of
+/// a build of main from before releases came from tags alone.
+fn release_tag(name: &str) -> Option<Version> {
+    release_version(name.strip_prefix('v')?).ok()
 }
 
-/// The number of dev releases that pruning keeps.
-pub const KEPT_DEV_RELEASES: usize = 20;
-
-/// The floor: the lowest N of the 20 published dev releases with the highest N, of releases given
-/// as their tag and whether they are drafts. With fewer than 20 there is none: nothing was pruned
-/// yet.
-pub fn floor<'a>(releases: impl IntoIterator<Item = (&'a str, bool)>) -> Option<u64> {
-    let mut numbers: Vec<u64> = releases
-        .into_iter()
-        .filter(|(_, draft)| !draft)
-        .filter_map(|(tag, _)| dev_number(tag))
-        .collect();
-    numbers.sort_unstable_by(|one, two| two.cmp(one));
-    numbers.get(KEPT_DEV_RELEASES - 1).copied()
-}
-
-/// `version` ranks above every other tag that is a version and not a dev version, with a release or
-/// without. A dev tag does not count, so a build of main never blocks a tag.
+/// `version` ranks above every other release tag, with a release or without. A tag that is not a
+/// release tag does not count.
 pub fn order(version: &Version, tags: &[impl AsRef<str>]) -> Result<(), Error> {
     let own = format!("v{version}");
     for name in tags.iter().map(AsRef::as_ref).filter(|name| *name != own) {
-        if dev_number(name).is_some() {
-            continue;
-        }
-        let Ok(other) = Version::parse_tag(name) else {
+        let Some(other) = release_tag(name) else {
             continue;
         };
         if other >= *version {
@@ -179,12 +169,13 @@ pub fn order(version: &Version, tags: &[impl AsRef<str>]) -> Result<(), Error> {
 
 /// The tag of the newest published release below `version`, where the notes start. A stable version
 /// counts stable releases alone, and a pre-release counts any. A release is a pre-release where its
-/// flag or its version says so. None means the whole history.
+/// flag or its version says so. A release whose tag is not a release tag does not count. None
+/// means the whole history.
 pub fn notes_base<'a>(version: &Version, releases: &'a [GhRelease]) -> Option<&'a str> {
     releases
         .iter()
         .filter(|release| !release.draft)
-        .filter_map(|release| Some((Version::parse_tag(&release.tag_name).ok()?, release)))
+        .filter_map(|release| Some((release_tag(&release.tag_name)?, release)))
         .filter(|(other, release)| {
             let pre = release.prerelease || other.prerelease();
             other < version && (version.prerelease() || !pre)
@@ -197,7 +188,6 @@ pub fn notes_base<'a>(version: &Version, releases: &'a [GhRelease]) -> Option<&'
 #[allow(clippy::expect_used)]
 mod tests {
     use serde_json::{Value, json};
-    use tadoru_core::dev_version;
 
     use super::*;
 
@@ -278,30 +268,59 @@ mod tests {
     }
 
     #[test]
-    fn a_dev_tag_ends_in_the_identifiers_dev_and_a_number() {
-        for (tag, number) in [
-            ("v0.1.0-dev.42", Some(42)),
-            ("v3.0.0-alpha.2.dev.42", Some(42)),
-            ("v0.2.0-dev.5", Some(5)),
-            ("v0.2.0-rc-dev.1", None),
-            ("v0.1.0-predev.5", None),
-            ("v0.1.0-dev.042", None),
-            ("v0.1.0-dev.5.1", None),
-            ("v0.1.0-dev", None),
-            ("v0.1.0", None),
+    fn a_release_tag_is_alpha_beta_rc_or_final_with_n_from_1() {
+        for declared in [
+            "0.1.0-alpha.1",
+            "0.1.0-beta.2",
+            "0.1.0-rc.10",
+            "0.1.0",
+            "1.20.3",
+            "0.1.0-alpha.1234567890123456789",
         ] {
-            assert_eq!(dev_number(tag), number, "{tag}");
+            let found = release_version(declared).expect(declared);
+            assert_eq!(found.to_string(), declared);
+        }
+        for declared in [
+            "0.1.0-dev.5",
+            "0.1.0-foo",
+            "0.1.0-foo.1",
+            "0.1.0-alpha",
+            "0.1.0-alpha.0",
+            "0.1.0-alpha.01",
+            "0.1.0-alpha.1.2",
+            "0.1.0-alpha.1.dev.5",
+            "0.1.0-alpha.",
+            "0.1.0-alpha.x",
+            "0.1.0-Alpha.1",
+            "0.1.0-rc-1",
+            "0.1.0-alpha.12345678901234567890",
+            "0.1.0+build.1",
+            "0.1.0-alpha.1+build.1",
+            "01.1.0",
+            "0.1",
+            "",
+        ] {
+            let found = release_version(declared);
+            assert!(
+                matches!(&found, Err(Error::TagForm { tag, .. }) if *tag == format!("v{declared}")),
+                "{declared:?}: {found:?}"
+            );
+            let text = found.expect_err("refused").to_string();
+            assert!(text.contains(TAG_FORMS), "{text}");
         }
     }
 
     #[test]
-    fn a_tag_is_the_cargo_version_and_not_a_dev_version() {
-        let rc = tag_version("v0.2.0-rc-dev.1", "0.2.0-rc-dev.1").expect("not a dev version");
-        assert_eq!(rc, version("0.2.0-rc-dev.1"));
+    fn a_tag_is_the_cargo_version_and_a_release_tag() {
+        let rc = tag_version("v0.2.0-rc.1", "0.2.0-rc.1").expect("rc");
+        assert_eq!(rc, version("0.2.0-rc.1"));
         let dev = tag_version("v0.2.0-dev.5", "0.2.0-dev.5");
-        assert!(matches!(dev, Err(Error::DevTag { tag }) if tag == "v0.2.0-dev.5"));
+        assert!(matches!(dev, Err(Error::TagForm { tag, .. }) if tag == "v0.2.0-dev.5"));
         let other = tag_version("v0.2.1", "0.2.0");
         assert!(matches!(other, Err(Error::TagNotCargo { tag, .. }) if tag == "v0.2.1"));
+        // Byte for byte: the same version written otherwise is another tag.
+        let metadata = tag_version("v0.2.0", "0.2.0+build.1");
+        assert!(matches!(metadata, Err(Error::TagNotCargo { .. })));
     }
 
     fn version(text: &str) -> Version {
@@ -314,34 +333,36 @@ mod tests {
     }
 
     #[test]
-    fn a_dev_build_after_its_stable_tag_is_refused() {
-        let tags = tags(&["v0.1.0", "v0.2.0", "v0.2.0-dev.60"]);
-        let dev = version(&dev_version("0.2.0", "61").expect("dev"));
-        let found = order(&dev, &tags);
-        assert!(matches!(found, Err(Error::Order { tag, .. }) if tag == "v0.2.0"));
-        let raised = version(&dev_version("0.2.1", "62").expect("dev"));
-        assert!(order(&raised, &tags).is_ok());
-    }
-
-    #[test]
-    fn a_tag_after_many_dev_builds_releases() {
-        let mut names: Vec<String> = (1..=60).map(|n| format!("v0.3.0-dev.{n}")).collect();
-        names.extend(["v0.1.0", "v0.2.0-alpha.2", "v0.2.0-alpha.2.dev.42"].map(str::to_owned));
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        assert!(order(&version("0.2.0-alpha.2"), &tags(&names)).is_ok());
-        assert!(order(&version("0.2.0"), &tags(&names)).is_ok());
-        // An earlier tag of a higher version still blocks it.
-        let found = order(&version("0.2.0"), &tags(&["v0.2.1"]));
-        assert!(matches!(found, Err(Error::Order { tag, .. }) if tag == "v0.2.1"));
-    }
-
-    #[test]
-    fn a_beta_after_dev_60_releases() {
-        // By SemVer, 0.2.0-beta.1 comes before 0.2.0-dev.60, since beta sorts before dev.
-        let tags = tags(&["v0.1.0", "v0.2.0-dev.60", "v0.2.0-beta.1"]);
+    fn a_tag_below_an_earlier_release_tag_is_refused() {
+        let tags = tags(&["v0.1.0", "v0.2.0-alpha.1", "v0.2.0-beta.1"]);
+        assert!(order(&version("0.2.0-beta.2"), &tags).is_ok());
+        assert!(order(&version("0.2.0"), &tags).is_ok());
+        // Its own tag does not count.
         assert!(order(&version("0.2.0-beta.1"), &tags).is_ok());
-        let dev = version(&dev_version("0.2.0-beta.1", "61").expect("dev"));
-        assert!(order(&dev, &tags).is_ok());
+        let found = order(&version("0.2.0-alpha.2"), &tags);
+        assert!(matches!(found, Err(Error::Order { tag, .. }) if tag == "v0.2.0-beta.1"));
+        let found = order(
+            &version("0.1.0"),
+            &[Tag {
+                name: "v0.1.1".to_owned(),
+            }],
+        );
+        assert!(matches!(found, Err(Error::Order { tag, .. }) if tag == "v0.1.1"));
+    }
+
+    #[test]
+    fn a_tag_that_is_not_a_release_tag_does_not_count_for_the_order() {
+        // By SemVer, 0.2.0-dev.60 comes after 0.2.0-beta.1, since dev sorts after beta. An old tag
+        // of a build of main never blocks a release.
+        let names = [
+            "v0.1.0",
+            "v0.2.0-dev.60",
+            "v0.3.0-dev.1",
+            "v9.0.0-foo.1",
+            "nightly",
+        ];
+        assert!(order(&version("0.2.0-beta.1"), &tags(&names)).is_ok());
+        assert!(order(&version("0.2.0-alpha.1"), &tags(&names)).is_ok());
     }
 
     fn releases(list: &[(&str, bool, bool)]) -> Vec<GhRelease> {
@@ -355,68 +376,13 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_dev_release_has_the_highest_n_and_is_published() {
-        let list = releases(&[
-            ("v0.1.0-dev.9", false, true),
-            ("v3.0.0-alpha.2.dev.10", false, true),
-            ("v0.1.0-dev.11", true, true),
-            ("v0.2.0", false, false),
-        ]);
-        let pairs = |list: &[GhRelease]| -> Vec<(String, bool)> {
-            list.iter().map(|r| (r.tag_name.clone(), r.draft)).collect()
-        };
-        let all = pairs(&list);
-        let found = newest_dev(all.iter().map(|(tag, draft)| (tag.as_str(), *draft)));
-        assert_eq!(found, Some("v3.0.0-alpha.2.dev.10"));
-        let rest = pairs(&list[2..]);
-        assert_eq!(
-            newest_dev(rest.iter().map(|(tag, draft)| (tag.as_str(), *draft))),
-            None
-        );
-    }
-
-    #[test]
-    fn the_floor_is_the_lowest_of_the_20_highest_published_dev_releases() {
-        let dev = |n: u64| format!("v0.1.0-dev.{n}");
-        // 19 published dev releases, out of order, among others that do not count.
-        let mut tags: Vec<(String, bool)> = (31..=49).rev().map(|n| (dev(n), false)).collect();
-        tags.extend([
-            ("v0.1.0".to_owned(), false),
-            ("v0.2.0-rc.1".to_owned(), false),
-            ("v0.2.0-alpha.1".to_owned(), false),
-            (dev(80), true),
-            (dev(5), true),
-        ]);
-        let floor_of = |tags: &[(String, bool)]| floor(tags.iter().map(|(t, d)| (t.as_str(), *d)));
-        assert_eq!(
-            floor_of(&tags),
-            None,
-            "19 published, and drafts do not count"
-        );
-        tags.insert(7, (dev(12), false));
-        assert_eq!(floor_of(&tags), Some(12), "20: the lowest of them");
-        tags.insert(3, (dev(30), false));
-        assert_eq!(floor_of(&tags), Some(30), "21: the lowest drops out");
-        // Past 100 items, in no order: the 20 highest are 111 to 130.
-        let many: Vec<(String, bool)> = (1..=130).map(|n| (dev((n * 47) % 131), false)).collect();
-        assert_eq!(floor_of(&many), Some(111));
-        // The run number decides, not SemVer: 0.2.0-beta.1.dev.61 sorts below 0.2.0-dev.41.
-        let mut mixed: Vec<(String, bool)> = (41..=60)
-            .map(|n| (format!("v0.2.0-dev.{n}"), false))
-            .collect();
-        mixed.push(("v0.2.0-beta.1.dev.61".to_owned(), false));
-        assert_eq!(floor_of(&mixed), Some(42));
-        let newest = newest_dev(mixed.iter().map(|(tag, draft)| (tag.as_str(), *draft)));
-        assert_eq!(newest, Some("v0.2.0-beta.1.dev.61"));
-    }
-
-    #[test]
     fn the_notes_start_at_the_newest_release_below_of_the_channel() {
         let list = releases(&[
             ("v0.1.0", false, false),
             ("v0.1.5", true, false),
             ("v0.1.7", false, true),
             ("v0.2.0-beta.1", false, true),
+            ("v0.2.0-rc.1", true, true),
             ("v0.2.0-dev.5", false, true),
             ("v0.2.0", false, false),
             ("v0.3.0", false, false),
@@ -427,8 +393,11 @@ mod tests {
             notes_base(&version("0.2.0-beta.2"), &list),
             Some("v0.2.0-beta.1")
         );
-        let dev = version(&dev_version("0.2.0", "6").expect("dev"));
-        assert_eq!(notes_base(&dev, &list), Some("v0.2.0-dev.5"));
+        // The draft of rc.1 does not count, and neither does the tag of a build of main.
+        assert_eq!(
+            notes_base(&version("0.2.0-rc.2"), &list),
+            Some("v0.2.0-beta.1")
+        );
         // The control: with its flag false, v0.1.7 is stable.
         let flag_off = releases(&[("v0.1.0", false, false), ("v0.1.7", false, false)]);
         assert_eq!(notes_base(&version("0.2.0"), &flag_off), Some("v0.1.7"));
@@ -439,5 +408,6 @@ mod tests {
         assert_eq!(notes_base(&version("0.1.0"), &[]), None);
         let list = releases(&[("v0.1.0-dev.3", false, true)]);
         assert_eq!(notes_base(&version("0.1.0"), &list), None);
+        assert_eq!(notes_base(&version("0.1.0-rc.1"), &list), None);
     }
 }

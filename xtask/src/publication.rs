@@ -1,10 +1,8 @@
-//! The decision of publication, with the order rule for tags and the rule against an older build of
-//! main checked again: what GitHub and the registry hold for the planned release, and what is still
-//! to write. It is pure: the reader of the publish job fills its inputs from `gh api` and `skopeo`,
-//! and calls it again after every write that failed or whose answer was lost, so it never acts on
-//! an old observation. Where the rule against an older build needs the relation of two commits,
-//! `decide` gives `Decision::Compare`: the reader reads `compare/{base}...{head}` and decides again
-//! with the answer in `History::ancestry`.
+//! The decision of publication, with the order rule for tags checked again: what GitHub and the
+//! registry hold for the planned release, and what is still to write. It is pure: the reader of the
+//! publish job fills its inputs from `gh api` and `skopeo`, and calls it again after every write
+//! that failed or whose answer was lost, so it never acts on an old observation. Only the plan of a
+//! tag run is published.
 
 use serde::Deserialize;
 use tadoru_core::Version;
@@ -71,8 +69,6 @@ pub struct Release {
     pub tag_name: String,
     pub draft: bool,
     pub prerelease: bool,
-    /// The commit or branch that a draft names. GitHub ignores it where the tag exists.
-    pub target_commitish: String,
 }
 
 /// An asset of a release. `state` is `uploaded` once its upload ended. `digest` may be null.
@@ -100,52 +96,6 @@ impl AsRef<str> for TagAt {
     fn as_ref(&self) -> &str {
         &self.name
     }
-}
-
-/// How the head commit stands to a base commit, as the `status` of `compare/{base}...{head}`
-/// gives it: a string of four words, and nothing else.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "String")]
-pub enum Relation {
-    /// `identical`.
-    Same,
-    /// `behind`: the head is an ancestor of the base.
-    Ancestor,
-    /// `ahead`.
-    Descendant,
-    /// `diverged`.
-    Diverged,
-}
-
-impl TryFrom<String> for Relation {
-    type Error = Error;
-
-    fn try_from(status: String) -> Result<Self, Error> {
-        match status.as_str() {
-            "identical" => Ok(Self::Same),
-            "behind" => Ok(Self::Ancestor),
-            "ahead" => Ok(Self::Descendant),
-            "diverged" => Ok(Self::Diverged),
-            _ => Err(Error::CompareStatus { status }),
-        }
-    }
-}
-
-/// The relation of `head` to `base`, which `Decision::Compare` asked for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ancestry {
-    pub base: Sha,
-    pub head: Sha,
-    pub relation: Relation,
-}
-
-/// What the floor rule, the order rule for tags and the rule against an older build read beside the
-/// release of the planned tag: every release, drafts included, and the answer to the last
-/// `Decision::Compare`.
-#[derive(Debug, Clone, Copy)]
-pub struct History<'a> {
-    pub releases: &'a [Release],
-    pub ancestry: Option<&'a Ancestry>,
 }
 
 /// What the registry holds at the image tag of the version.
@@ -208,8 +158,8 @@ pub struct Own<'a> {
     pub assets: &'a [Asset],
 }
 
-/// The mark of a release: a dev version and a pre-release tag are pre-releases, and a stable tag
-/// is the latest release.
+/// The mark of a release: a pre-release tag is a pre-release, and a stable tag is the latest
+/// release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Marks {
     Prerelease,
@@ -253,19 +203,6 @@ pub enum Step {
     },
 }
 
-/// What publication still needs. An empty list means that the release is complete: only the check
-/// after publication runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Decision {
-    Write(Vec<Step>),
-    /// The rule against an older build needs the relation of `head`, the planned commit, to `base`,
-    /// the commit of the newest dev release. Read it, and decide again with it.
-    Compare {
-        base: Sha,
-        head: Sha,
-    },
-}
-
 /// The one release whose tag is the planned tag, or none. Two are refused: drafts can share a tag.
 pub fn own_release<'a>(plan: &Plan, releases: &'a [Release]) -> Result<Option<&'a Release>, Error> {
     let own: Vec<&Release> = releases
@@ -282,47 +219,22 @@ pub fn own_release<'a>(plan: &Plan, releases: &'a [Release]) -> Result<Option<&'
     }
 }
 
-/// Refuses a list of releases that gives one release ID twice. A list that shifts while its pages
-/// are read can repeat an item, and a repeated published dev release raises the floor that the
-/// floor rule and pruning use. It is refused, never cut to one, so a list that is not one picture
-/// of GitHub is never read as one.
-pub fn once_each(releases: &[Release]) -> Result<(), Error> {
-    let twice = releases
-        .iter()
-        .enumerate()
-        .find(|(at, release)| releases[..*at].iter().any(|seen| seen.id == release.id));
-    match twice {
-        Some((_, release)) => Err(Error::ReleaseIdTwice { id: release.id }),
-        None => Ok(()),
-    }
-}
-
-/// The writes still missing for the release of `plan`, the relation that the rule against an older
-/// build still needs, or the rule that refuses it.
+/// The writes still missing for the release of `plan`, in their order, or the rule that refuses
+/// it. An empty list means that the release is complete: only the check after publication runs.
 pub fn decide(
     plan: &Plan,
     expected: &Expected,
     own: Option<Own<'_>>,
     tags: &[TagAt],
     image: &ImageTag,
-    history: History<'_>,
-) -> Result<Decision, Error> {
-    let sha = plan.sha.as_str();
-    let marks = marks(plan)?;
-    once_each(history.releases)?;
-    // The floor rule, before every other rule: a pruned dev version never comes back.
-    let releases = history
-        .releases
-        .iter()
-        .map(|r| (r.tag_name.as_str(), r.draft));
-    let floor = gate::floor(releases).filter(|floor| plan.run_number < *floor);
-    if let Some(floor) = floor.filter(|_| plan.kind == Kind::Main) {
-        return Err(Error::BelowFloor {
+) -> Result<Vec<Step>, Error> {
+    if plan.kind != Kind::Tag {
+        return Err(Error::PublishTest {
             version: plan.version.clone(),
-            number: plan.run_number,
-            floor,
         });
     }
+    let sha = plan.sha.as_str();
+    let marks = marks(plan)?;
     let mut named = tags.iter().filter(|tag| tag.name == plan.tag);
     let tag = named.next();
     if named.next().is_some() {
@@ -348,36 +260,23 @@ pub fn decide(
         }
         published(plan, expected, own, marks)?;
         let image = image_step(plan, expected, image)?;
-        return Ok(Decision::Write(image.into_iter().collect()));
+        return Ok(image.into_iter().collect());
     }
-    if plan.kind == Kind::Tag && tag.is_none() {
+    if tag.is_none() {
         return Err(Error::TagGone {
             tag: plan.tag.clone(),
             sha: sha.to_owned(),
         });
     }
     let (on, mut steps, kept) = match own {
-        None if tag.is_some() && plan.kind == Kind::Main => {
-            return Err(Error::TagWithoutRelease {
-                tag: plan.tag.clone(),
-                sha: sha.to_owned(),
-            });
-        }
         None => (On::Created, vec![Step::CreateDraft { marks }], Vec::new()),
         Some(own) => {
-            let (deletions, kept) = draft(plan, expected, own, tag.is_some())?;
+            let (deletions, kept) = draft(plan, expected, own)?;
             (On::Release(own.release.id), deletions, kept)
         }
     };
-    // The order rule and the rule against an older build again, in the group, for a release that is
-    // not yet published.
+    // The order rule again, in the group, for a release that is not yet published.
     gate::order(&Version::parse(&plan.version)?, tags)?;
-    if let Some(base) = not_older(plan, tags, history)? {
-        return Ok(Decision::Compare {
-            base,
-            head: plan.sha.clone(),
-        });
-    }
     let missing = expected
         .assets
         .iter()
@@ -388,57 +287,13 @@ pub fn decide(
     }));
     steps.extend(image_step(plan, expected, image)?);
     steps.push(Step::Publish { on, marks });
-    Ok(Decision::Write(steps))
+    Ok(steps)
 }
 
 pub const UPLOADED: &str = "uploaded";
 
-/// The rule against an older build, for a build of main: the planned commit is not the commit of
-/// the newest dev release, nor an ancestor of it. Gives the base where the relation is still to
-/// read.
-fn not_older(plan: &Plan, tags: &[TagAt], history: History<'_>) -> Result<Option<Sha>, Error> {
-    if plan.kind == Kind::Tag {
-        return Ok(None);
-    }
-    let published = history
-        .releases
-        .iter()
-        .map(|r| (r.tag_name.as_str(), r.draft));
-    let Some(newest) = gate::newest_dev(published) else {
-        return Ok(None);
-    };
-    let mut named = tags.iter().filter(|tag| tag.name == newest);
-    let (Some(tag), None) = (named.next(), named.next()) else {
-        return Err(Error::DevTagGone {
-            tag: newest.to_owned(),
-        });
-    };
-    let base = &tag.commit.sha;
-    let relation = if *base == plan.sha {
-        Relation::Same
-    } else {
-        let asked = |ancestry: &&Ancestry| ancestry.base == *base && ancestry.head == plan.sha;
-        match history.ancestry.filter(asked) {
-            Some(ancestry) => ancestry.relation,
-            None => return Ok(Some(base.clone())),
-        }
-    };
-    match relation {
-        Relation::Same | Relation::Ancestor => Err(Error::OldCommit {
-            sha: plan.sha.as_str().to_owned(),
-            tag: newest.to_owned(),
-            release: base.as_str().to_owned(),
-        }),
-        Relation::Descendant | Relation::Diverged => Ok(None),
-    }
-}
-
 fn marks(plan: &Plan) -> Result<Marks, Error> {
-    let prerelease = match plan.kind {
-        Kind::Main => true,
-        Kind::Tag => Version::parse(&plan.version)?.prerelease(),
-    };
-    Ok(if prerelease {
+    Ok(if Version::parse(&plan.version)?.prerelease() {
         Marks::Prerelease
     } else {
         Marks::Latest
@@ -503,33 +358,16 @@ fn published(plan: &Plan, expected: &Expected, own: Own<'_>, marks: Marks) -> Re
     Ok(())
 }
 
-/// A draft of the planned commit whose uploaded assets are of this run. It gives the deletions of
-/// the assets whose upload did not end, and the names of the assets it keeps. Where the tag exists,
-/// GitHub publishes the draft at the tag and ignores its target: a tag run then takes the draft
-/// whatever it targets, after the check that the tag is at the commit. A build of main makes its
-/// tag at publication, so its draft must target the commit.
+/// A draft whose uploaded assets are of this run. It gives the deletions of the assets whose upload
+/// did not end, and the names of the assets it keeps. The tag exists, and GitHub publishes the
+/// draft at the tag and ignores its target: so the draft is taken whatever it targets, after the
+/// check that the tag is at the commit.
 fn draft<'a>(
     plan: &Plan,
     expected: &Expected,
     own: Own<'a>,
-    tagged: bool,
 ) -> Result<(Vec<Step>, Vec<&'a str>), Error> {
     let release = own.release;
-    let by_tag = tagged && plan.kind == Kind::Tag;
-    if !by_tag && release.target_commitish != plan.sha.as_str() {
-        return Err(Error::DraftElsewhere {
-            tag: plan.tag.clone(),
-            id: release.id,
-            target: release.target_commitish.clone(),
-            sha: plan.sha.as_str().to_owned(),
-        });
-    }
-    if tagged && plan.kind == Kind::Main {
-        return Err(Error::TagWithoutRelease {
-            tag: plan.tag.clone(),
-            sha: plan.sha.as_str().to_owned(),
-        });
-    }
     let differs = |asset: &Asset, wanted: String| Error::DraftDiffers {
         tag: plan.tag.clone(),
         id: release.id,
@@ -595,7 +433,6 @@ pub fn verify(
     own: Option<Own<'_>>,
     tags: &[TagAt],
     image: &ImageTag,
-    history: History<'_>,
 ) -> Result<(), Error> {
     let incomplete = |steps: String| Error::PublishedIncomplete {
         tag: plan.tag.clone(),
@@ -606,13 +443,12 @@ pub fn verify(
             tag: plan.tag.clone(),
         });
     };
-    match decide(plan, expected, Some(own), tags, image, history)? {
-        Decision::Write(steps) if steps.is_empty() => Ok(()),
-        Decision::Write(steps) => {
-            let steps: Vec<String> = steps.iter().map(Step::describe).collect();
-            Err(incomplete(steps.join(", ")))
-        }
-        Decision::Compare { .. } => Err(incomplete("a comparison of commits".to_owned())),
+    let steps = decide(plan, expected, Some(own), tags, image)?;
+    if steps.is_empty() {
+        Ok(())
+    } else {
+        let steps: Vec<String> = steps.iter().map(Step::describe).collect();
+        Err(incomplete(steps.join(", ")))
     }
 }
 
@@ -644,7 +480,7 @@ mod tests {
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
     const OTHER: &str = "fedcba9876543210fedcba9876543210fedcba98";
-    const DEV: &str = "0.1.0-dev.42";
+    const ALPHA: &str = "0.1.0-alpha.1";
     const ON: On = On::Release(ReleaseId(5));
 
     /// `sha256:` and 64 times the hexadecimal digit `c`.
@@ -667,18 +503,24 @@ mod tests {
         }
     }
 
-    fn main() -> Plan {
-        plan(Kind::Main, DEV)
+    /// A tag run of a pre-release.
+    fn alpha() -> Plan {
+        plan(Kind::Tag, ALPHA)
+    }
+
+    /// The tag of `alpha`, at the planned commit.
+    fn own_tag() -> Vec<TagAt> {
+        tag_at(&format!("v{ALPHA}"), SHA)
     }
 
     fn stable() -> Plan {
         plan(Kind::Tag, "0.2.0")
     }
 
-    /// A build of main, a stable tag and a pre-release tag, each with its `prerelease` mark.
+    /// An alpha tag, a stable tag and a release candidate tag, each with its `prerelease` mark.
     fn kinds() -> [(Plan, bool); 3] {
         [
-            (main(), true),
+            (alpha(), true),
             (stable(), false),
             (plan(Kind::Tag, "0.2.0-rc.1"), true),
         ]
@@ -699,7 +541,7 @@ mod tests {
     /// The steps of a publication from nothing where the image is there: the draft, an upload of
     /// each asset, and the publication.
     fn fresh() -> usize {
-        names(DEV).len() + 2
+        names(ALPHA).len() + 2
     }
 
     fn expected_of(version: &str) -> Expected {
@@ -715,7 +557,7 @@ mod tests {
     }
 
     fn release(draft: bool, prerelease: bool, target: &str) -> Release {
-        release_of(&format!("v{DEV}"), draft, prerelease, target)
+        release_of(&format!("v{ALPHA}"), draft, prerelease, target)
     }
 
     fn release_of(tag: &str, draft: bool, prerelease: bool, target: &str) -> Release {
@@ -749,7 +591,7 @@ mod tests {
     }
 
     fn uploaded() -> Vec<Asset> {
-        uploaded_of(DEV)
+        uploaded_of(ALPHA)
     }
 
     /// The tags `(name, commit)`, as the list of tags gives them.
@@ -779,23 +621,9 @@ mod tests {
         own: Option<(&Release, &[Asset])>,
         tags: &[TagAt],
         image: &ImageTag,
-    ) -> Result<Decision, Error> {
-        let history = History {
-            releases: &[],
-            ancestry: None,
-        };
-        run_in(plan, own, tags, image, history)
-    }
-
-    fn run_in(
-        plan: &Plan,
-        own: Option<(&Release, &[Asset])>,
-        tags: &[TagAt],
-        image: &ImageTag,
-        history: History<'_>,
-    ) -> Result<Decision, Error> {
+    ) -> Result<Vec<Step>, Error> {
         let own = own.map(|(release, assets)| Own { release, assets });
-        decide(plan, &expected_of(&plan.version), own, tags, image, history)
+        decide(plan, &expected_of(&plan.version), own, tags, image)
     }
 
     fn up(on: On, name: &str) -> Step {
@@ -805,17 +633,13 @@ mod tests {
         }
     }
 
-    fn steps(found: Result<Decision, Error>) -> Vec<Step> {
-        match found {
-            Ok(Decision::Write(steps)) => steps,
-            Ok(Decision::Compare { base, .. }) => panic!("asks for the relation to {base:?}"),
-            Err(error) => panic!("refused: {error}"),
-        }
+    fn steps(found: Result<Vec<Step>, Error>) -> Vec<Step> {
+        found.unwrap_or_else(|error| panic!("refused: {error}"))
     }
 
     #[test]
     fn with_nothing_on_github_a_draft_is_made_with_every_write() {
-        let [amd, arm, script, sums] = names(DEV);
+        let [amd, arm, script, sums] = names(ALPHA);
         let mut all = vec![Step::CreateDraft {
             marks: Marks::Prerelease,
         }];
@@ -827,7 +651,7 @@ mod tests {
                 marks: Marks::Prerelease,
             },
         ]);
-        assert_eq!(steps(run(&main(), None, &[], &image(None))), all);
+        assert_eq!(steps(run(&alpha(), None, &own_tag(), &image(None))), all);
         // A stable tag is the latest release, and a pre-release tag is not.
         for (version, marks) in [("0.2.0", Marks::Latest), ("0.2.0-rc.1", Marks::Prerelease)] {
             let tagged = plan(Kind::Tag, version);
@@ -850,8 +674,8 @@ mod tests {
     #[test]
     fn an_empty_draft_of_the_commit_resumes_with_every_upload() {
         let draft = release(true, true, SHA);
-        let found = run(&main(), Some((&draft, &[])), &[], &image(None));
-        let mut all: Vec<Step> = names(DEV).iter().map(|name| up(ON, name)).collect();
+        let found = run(&alpha(), Some((&draft, &[])), &own_tag(), &image(None));
+        let mut all: Vec<Step> = names(ALPHA).iter().map(|name| up(ON, name)).collect();
         all.extend([
             Step::PushImage,
             Step::Publish {
@@ -864,7 +688,7 @@ mod tests {
 
     #[test]
     fn an_unfinished_asset_is_deleted_and_uploaded_again() {
-        let [amd, arm, script, sums] = names(DEV);
+        let [amd, arm, script, sums] = names(ALPHA);
         let draft = release(true, true, SHA);
         let delete = |asset: u64, name: &str| Step::DeleteAsset {
             release: ReleaseId(5),
@@ -879,7 +703,12 @@ mod tests {
             asset(3, &sums, "open", Some('c')),
             asset(8, &script, "starter", Some('f')),
         ];
-        let found = run(&main(), Some((&draft, &assets)), &[], &image(Some('e')));
+        let found = run(
+            &alpha(),
+            Some((&draft, &assets)),
+            &own_tag(),
+            &image(Some('e')),
+        );
         let publish = Step::Publish {
             on: ON,
             marks: Marks::Prerelease,
@@ -895,21 +724,31 @@ mod tests {
         ];
         assert_eq!(steps(found), all);
         let obsolete = [asset(7, &amd, "starter", Some('f'))];
-        let found = run(&main(), Some((&draft, &obsolete)), &[], &image(Some('e')));
+        let found = run(
+            &alpha(),
+            Some((&draft, &obsolete)),
+            &own_tag(),
+            &image(Some('e')),
+        );
         assert_eq!(steps(found)[..2], [delete(7, &amd), up(ON, &amd)]);
     }
 
     #[test]
     fn a_deleted_asset_is_uploaded_again() {
         // The crash came after the deletion of the asset of arm64 and before its upload.
-        let [amd, arm, script, sums] = names(DEV);
+        let [amd, arm, script, sums] = names(ALPHA);
         let draft = release(true, true, SHA);
         let assets = [
             asset(1, &amd, "uploaded", Some('a')),
             asset(3, &sums, "uploaded", Some('c')),
             asset(8, &script, "uploaded", Some('d')),
         ];
-        let found = run(&main(), Some((&draft, &assets)), &[], &image(Some('e')));
+        let found = run(
+            &alpha(),
+            Some((&draft, &assets)),
+            &own_tag(),
+            &image(Some('e')),
+        );
         let publish = Step::Publish {
             on: ON,
             marks: Marks::Prerelease,
@@ -921,7 +760,12 @@ mod tests {
             asset(2, &arm, "uploaded", Some('b')),
             asset(3, &sums, "uploaded", Some('c')),
         ];
-        let found = run(&main(), Some((&draft, &assets)), &[], &image(Some('e')));
+        let found = run(
+            &alpha(),
+            Some((&draft, &assets)),
+            &own_tag(),
+            &image(Some('e')),
+        );
         assert_eq!(steps(found), vec![up(ON, &script), publish]);
     }
 
@@ -932,16 +776,31 @@ mod tests {
             on: ON,
             marks: Marks::Prerelease,
         };
-        let found = run(&main(), Some((&draft, &uploaded())), &[], &image(None));
+        let found = run(
+            &alpha(),
+            Some((&draft, &uploaded())),
+            &own_tag(),
+            &image(None),
+        );
         assert_eq!(steps(found), vec![Step::PushImage, publish.clone()]);
-        let found = run(&main(), Some((&draft, &uploaded())), &[], &image(Some('e')));
+        let found = run(
+            &alpha(),
+            Some((&draft, &uploaded())),
+            &own_tag(),
+            &image(Some('e')),
+        );
         assert_eq!(steps(found), vec![publish]);
     }
 
     #[test]
     fn a_hand_made_draft_with_wrong_marks_is_corrected_at_publication() {
         let draft = release(true, false, SHA);
-        let found = run(&main(), Some((&draft, &uploaded())), &[], &image(Some('e')));
+        let found = run(
+            &alpha(),
+            Some((&draft, &uploaded())),
+            &own_tag(),
+            &image(Some('e')),
+        );
         let publish = Step::Publish {
             on: ON,
             marks: Marks::Prerelease,
@@ -957,13 +816,6 @@ mod tests {
             marks: Marks::Latest,
         };
         assert_eq!(found.first(), Some(&create));
-        // A build of main never takes a tag that it did not make.
-        let tags = tag_at("v0.1.0-dev.42", SHA);
-        let found = run(&main(), None, &tags, &image(Some('e')));
-        assert!(
-            matches!(found, Err(Error::TagWithoutRelease { .. })),
-            "{found:?}"
-        );
     }
 
     #[test]
@@ -1022,36 +874,11 @@ mod tests {
                 );
             }
         }
-        // A build of main makes its tag at publication, and its draft must target the commit.
-        let draft = release(true, true, "main");
-        let found = run(&main(), Some((&draft, &[])), &[], &image(Some('e')));
-        assert!(
-            matches!(&found, Err(Error::DraftElsewhere { target, .. }) if target == "main"),
-            "{found:?}"
-        );
-    }
-
-    #[test]
-    fn a_main_build_with_its_tag_and_a_draft_names_the_draft_first() {
-        let tags = tag_at("v0.1.0-dev.42", SHA);
-        let other = release(true, true, OTHER);
-        let found = run(&main(), Some((&other, &[])), &tags, &image(Some('e')));
-        assert!(
-            matches!(&found, Err(Error::DraftElsewhere { id: ReleaseId(5), target, .. })
-                if target == OTHER),
-            "{found:?}"
-        );
-        let draft = release(true, true, SHA);
-        let found = run(&main(), Some((&draft, &[])), &tags, &image(Some('e')));
-        assert!(
-            matches!(found, Err(Error::TagWithoutRelease { .. })),
-            "{found:?}"
-        );
     }
 
     #[test]
     fn a_draft_asset_of_other_bytes_is_refused() {
-        let [amd, ..] = names(DEV);
+        let [amd, ..] = names(ALPHA);
         let draft = release(true, true, SHA);
         let mut other = uploaded();
         other[0] = asset(1, &amd, "uploaded", Some('f'));
@@ -1061,7 +888,7 @@ mod tests {
         unknown.push(asset(4, "notes.txt", "starter", None));
         let mut twice = uploaded();
         twice.push(asset(4, &amd, "uploaded", Some('a')));
-        let [.., script, _] = names(DEV);
+        let [.., script, _] = names(ALPHA);
         let mut script_other = uploaded();
         script_other[3] = asset(8, &script, "uploaded", Some('f'));
         let mut script_twice = uploaded();
@@ -1074,7 +901,12 @@ mod tests {
             ("unknown name", unknown, "notes.txt"),
             ("twice", twice, &amd),
         ] {
-            let found = run(&main(), Some((&draft, &assets)), &[], &image(Some('e')));
+            let found = run(
+                &alpha(),
+                Some((&draft, &assets)),
+                &own_tag(),
+                &image(Some('e')),
+            );
             assert!(
                 matches!(&found, Err(Error::DraftDiffers { asset, .. }) if asset == name),
                 "{case}: {found:?}"
@@ -1086,11 +918,11 @@ mod tests {
     fn the_image_tag_with_another_digest_is_refused() {
         let draft = release(true, true, SHA);
         let published = release(false, true, SHA);
-        let tags = tag_at("v0.1.0-dev.42", SHA);
+        let tags = own_tag();
         let mut created = vec![Step::CreateDraft {
             marks: Marks::Prerelease,
         }];
-        created.extend(names(DEV).iter().map(|name| up(On::Created, name)));
+        created.extend(names(ALPHA).iter().map(|name| up(On::Created, name)));
         created.push(Step::Publish {
             on: On::Created,
             marks: Marks::Prerelease,
@@ -1099,18 +931,18 @@ mod tests {
             on: ON,
             marks: Marks::Prerelease,
         }];
-        for (own, tags, all) in [
-            (None, &[][..], created),
-            (Some((&draft, &uploaded()[..])), &[][..], publish),
-            (Some((&published, &uploaded()[..])), &tags[..], vec![]),
+        for (own, all) in [
+            (None, created),
+            (Some((&draft, &uploaded()[..])), publish),
+            (Some((&published, &uploaded()[..])), vec![]),
         ] {
-            let found = run(&main(), own, tags, &image(Some('f')));
+            let found = run(&alpha(), own, &tags, &image(Some('f')));
             assert!(
                 matches!(&found, Err(Error::ImageOther { found, .. }) if *found == digest('f')),
                 "{found:?}"
             );
             // The control: the image of this run adds no step.
-            assert_eq!(steps(run(&main(), own, tags, &image(Some('e')))), all);
+            assert_eq!(steps(run(&alpha(), own, &tags, &image(Some('e')))), all);
         }
     }
 
@@ -1139,36 +971,13 @@ mod tests {
     fn a_tag_named_twice_is_refused_in_either_order() {
         let published = release(false, true, SHA);
         let own = Some((&published, &uploaded()[..]));
-        let name = "v0.1.0-dev.42";
+        let name = "v0.1.0-alpha.1";
         for list in [[(name, SHA), (name, OTHER)], [(name, OTHER), (name, SHA)]] {
-            let found = run(&main(), own, &tags(&list), &image(Some('e')));
+            let found = run(&alpha(), own, &tags(&list), &image(Some('e')));
             assert!(matches!(found, Err(Error::TagTwice { .. })), "{found:?}");
         }
         let list = tags(&[(name, SHA), ("v0.1.0", OTHER)]);
-        assert_eq!(steps(run(&main(), own, &list, &image(Some('e')))), vec![]);
-    }
-
-    #[test]
-    fn an_empty_draft_for_another_commit_is_refused() {
-        for target in [OTHER, "main"] {
-            let draft = release(true, true, target);
-            let found = run(&main(), Some((&draft, &[])), &[], &image(None));
-            assert!(
-                matches!(&found, Err(Error::DraftElsewhere { target: t, .. }) if t == target),
-                "{found:?}"
-            );
-        }
-        let draft = release(true, true, SHA);
-        let found = run(&main(), Some((&draft, &[])), &[], &image(None));
-        let mut all: Vec<Step> = names(DEV).iter().map(|name| up(ON, name)).collect();
-        all.extend([
-            Step::PushImage,
-            Step::Publish {
-                on: ON,
-                marks: Marks::Prerelease,
-            },
-        ]);
-        assert_eq!(steps(found), all, "the control");
+        assert_eq!(steps(run(&alpha(), own, &list, &image(Some('e')))), vec![]);
     }
 
     #[test]
@@ -1183,12 +992,12 @@ mod tests {
                 .collect();
             serde_json::from_value(Value::Array(list)).expect("releases")
         };
-        let one = list(&[(9, "v0.1.0-dev.50"), (5, "v0.1.0-dev.42"), (3, "v0.1.0")]);
-        let found = own_release(&main(), &one).expect("one");
+        let one = list(&[(9, "v0.1.0-alpha.2"), (5, "v0.1.0-alpha.1"), (3, "v0.1.0")]);
+        let found = own_release(&alpha(), &one).expect("one");
         assert_eq!(found.map(|release| release.id), Some(ReleaseId(5)));
-        assert!(matches!(own_release(&main(), &one[..1]), Ok(None)));
-        let two = list(&[(5, "v0.1.0-dev.42"), (3, "v0.1.0"), (8, "v0.1.0-dev.42")]);
-        let found = own_release(&main(), &two);
+        assert!(matches!(own_release(&alpha(), &one[..1]), Ok(None)));
+        let two = list(&[(5, "v0.1.0-alpha.1"), (3, "v0.1.0"), (8, "v0.1.0-alpha.1")]);
+        let found = own_release(&alpha(), &two);
         assert!(
             matches!(&found, Err(Error::ReleaseTwice { ids, .. })
                 if *ids == [ReleaseId(5), ReleaseId(8)]),
@@ -1398,170 +1207,21 @@ mod tests {
                 }
             ));
         }
-        // A build of main makes its tag at publication.
+        // A pre-release tag run the same.
+        let found = run(&alpha(), None, &[], &image(Some('e')));
+        assert!(
+            matches!(&found, Err(Error::TagGone { tag, .. }) if *tag == format!("v{ALPHA}")),
+            "{found:?}"
+        );
         assert_eq!(
-            steps(run(&main(), None, &[], &image(Some('e')))).len(),
+            steps(run(&alpha(), None, &own_tag(), &image(Some('e')))).len(),
             fresh()
         );
     }
 
-    // The floor rule, the order rule and the rule against an older build again.
+    // The order rule again, and the plan of a test build.
 
     const THIRD: &str = "00112233445566778899aabbccddeeff00112233";
-
-    /// A build of main of run `n`.
-    fn dev(n: u64) -> Plan {
-        let mut planned = plan(Kind::Main, &format!("0.1.0-dev.{n}"));
-        planned.run_number = n;
-        planned
-    }
-
-    /// A published dev release of each run of `runs`, newest first, as the list gives them.
-    fn devs(runs: impl DoubleEndedIterator<Item = u64>) -> Vec<Release> {
-        let tag = |n| format!("v0.1.0-dev.{n}");
-        runs.rev()
-            .map(|n| with_id(1000 + n, &tag(n), false, true, OTHER))
-            .collect()
-    }
-
-    fn history<'a>(releases: &'a [Release], ancestry: Option<&'a Ancestry>) -> History<'a> {
-        History { releases, ancestry }
-    }
-
-    /// The relation of the planned commit to `base`.
-    fn ancestry(base: &str, relation: Relation) -> Ancestry {
-        Ancestry {
-            base: Sha::read("base", base).expect("sha"),
-            head: Sha::read("head", SHA).expect("sha"),
-            relation,
-        }
-    }
-
-    /// The question of the rule against an older build for the planned commit and `base`.
-    fn compare(base: &str) -> Decision {
-        Decision::Compare {
-            base: Sha::read("base", base).expect("sha"),
-            head: Sha::read("head", SHA).expect("sha"),
-        }
-    }
-
-    #[test]
-    fn a_rerun_at_the_floor_completes_and_one_below_is_refused() {
-        // 20 dev releases, 30 to 49: the floor is 30. The newest, 49, is at OTHER.
-        let releases = devs(30..=49);
-        let newest = ("v0.1.0-dev.49", OTHER);
-        let at = dev(30);
-        let own = release_of(&at.tag, false, true, SHA);
-        let assets = uploaded_of(&at.version);
-        let at_tags = tags(&[(at.tag.as_str(), SHA), newest]);
-        let found = run_in(
-            &at,
-            Some((&own, &assets)),
-            &at_tags,
-            &image(Some('e')),
-            history(&releases, None),
-        );
-        assert_eq!(
-            steps(found),
-            vec![],
-            "the floor completes, and asks no relation"
-        );
-        let below = dev(29);
-        let own = release_of(&below.tag, false, true, SHA);
-        let assets = uploaded_of(&below.version);
-        let mut stopped = releases.clone();
-        stopped.push(own.clone());
-        let own_tag = tags(&[(below.tag.as_str(), SHA), newest]);
-        let only_newest = tags(&[newest]);
-        for (case, releases, own, tags) in [
-            (
-                "a pruning stopped after the image",
-                &stopped,
-                Some((&own, &assets[..])),
-                &own_tag,
-            ),
-            (
-                "a pruning stopped before the tag",
-                &releases,
-                None,
-                &own_tag,
-            ),
-            ("a complete pruning", &releases, None, &only_newest),
-        ] {
-            let found = run_in(&below, own, tags, &image(None), history(releases, None));
-            assert!(
-                matches!(
-                    found,
-                    Err(Error::BelowFloor {
-                        number: 29,
-                        floor: 30,
-                        ..
-                    })
-                ),
-                "{case}: {found:?}"
-            );
-        }
-        // The control: with 19 dev releases there is no floor, and the run goes on to the rule
-        // against an older build.
-        let nineteen = devs(31..=49);
-        let found = run_in(
-            &below,
-            None,
-            &only_newest,
-            &image(None),
-            history(&nineteen, None),
-        );
-        assert_eq!(found.ok(), Some(compare(OTHER)));
-        // The run number decides, not SemVer: the 20 highest N are 42 to 61.
-        let mut mixed: Vec<Release> = (41..=60)
-            .map(|n| with_id(2000 + n, &format!("v0.2.0-dev.{n}"), false, true, OTHER))
-            .collect();
-        mixed.push(with_id(2061, "v0.2.0-beta.1.dev.61", false, true, OTHER));
-        let newest = tag_at("v0.2.0-beta.1.dev.61", OTHER);
-        let beta = |n: u64| {
-            let mut planned = plan(Kind::Main, &format!("0.2.0-beta.1.dev.{n}"));
-            planned.run_number = n;
-            planned
-        };
-        let found = run_in(
-            &beta(41),
-            None,
-            &newest,
-            &image(None),
-            history(&mixed, None),
-        );
-        assert!(
-            matches!(
-                found,
-                Err(Error::BelowFloor {
-                    number: 41,
-                    floor: 42,
-                    ..
-                })
-            ),
-            "{found:?}"
-        );
-        let found = run_in(
-            &beta(62),
-            None,
-            &newest,
-            &image(None),
-            history(&mixed, None),
-        );
-        assert_eq!(found.ok(), Some(compare(OTHER)), "the control");
-        // A tag run has no floor, whatever its run number.
-        let mut tagged = stable();
-        tagged.run_number = 5;
-        let tags = tag_at("v0.2.0", SHA);
-        let found = run_in(
-            &tagged,
-            None,
-            &tags,
-            &image(Some('e')),
-            history(&releases, None),
-        );
-        assert_eq!(steps(found).len(), fresh());
-    }
 
     #[test]
     fn a_lower_version_after_a_higher_one_is_refused() {
@@ -1574,268 +1234,53 @@ mod tests {
                 "{found:?}"
             );
         }
-        let mut late = plan(Kind::Main, "0.2.0-dev.50");
-        late.run_number = 50;
-        let found = run(&late, None, &tag_at("v0.2.0", OTHER), &image(Some('e')));
-        assert!(
-            matches!(&found, Err(Error::Order { tag, .. }) if tag == "v0.2.0"),
-            "{found:?}"
-        );
-        // The control: dev versions may go down, since the order rule counts tags alone.
-        let mut down = plan(Kind::Main, "0.2.0-beta.1.dev.61");
-        down.run_number = 61;
-        let releases = [release_of("v0.2.0-dev.60", false, true, OTHER)];
-        let tags = tags(&[("v0.2.0-dev.60", OTHER), ("v0.1.0", THIRD)]);
-        let after = ancestry(OTHER, Relation::Descendant);
-        let found = run_in(
-            &down,
-            None,
-            &tags,
-            &image(Some('e')),
-            history(&releases, Some(&after)),
-        );
-        assert_eq!(steps(found).len(), fresh());
-    }
-
-    #[test]
-    fn a_dev_rerun_after_a_newer_tag_or_dev_release_writes_nothing_new() {
-        let own = release(false, true, SHA);
-        let releases = [
-            with_id(50, "v0.1.0-dev.50", false, true, OTHER),
-            own.clone(),
-        ];
-        let newer = tags(&[
-            ("v0.1.0-dev.42", SHA),
-            ("v0.1.0", OTHER),
-            ("v0.1.0-dev.50", OTHER),
-        ]);
-        let assets = uploaded();
-        let found = run_in(
-            &main(),
-            Some((&own, &assets)),
-            &newer,
-            &image(Some('e')),
-            history(&releases, None),
-        );
-        assert_eq!(
-            steps(found),
-            vec![],
-            "a complete release asks no relation and no order"
-        );
-        // The controls: where its release is still a draft, the same run is refused by the order
-        // rule, and without the newer tag it needs the relation to the newer dev release.
+        let own_name = format!("v{ALPHA}");
         let draft = release(true, true, SHA);
-        let releases = [releases[0].clone(), draft.clone()];
-        let untagged = &newer[1..];
-        let found = run_in(
-            &main(),
-            Some((&draft, &assets)),
-            untagged,
-            &image(Some('e')),
-            history(&releases, None),
-        );
-        assert!(
-            matches!(&found, Err(Error::Order { tag, .. }) if tag == "v0.1.0"),
-            "{found:?}"
-        );
-        let dev_only = tags(&[("v0.1.0-dev.50", OTHER)]);
-        let found = run_in(
-            &main(),
-            Some((&draft, &assets)),
-            &dev_only,
-            &image(Some('e')),
-            history(&releases, None),
-        );
-        assert!(matches!(found, Ok(Decision::Compare { .. })), "{found:?}");
-    }
-
-    #[test]
-    fn a_draft_or_no_release_after_a_newer_stable_tag_is_refused() {
-        let draft = release(true, true, SHA);
-        let newer = tag_at("v0.1.0", OTHER);
         for own in [None, Some((&draft, &uploaded()[..]))] {
-            let found = run(&main(), own, &newer, &image(Some('e')));
+            let newer = tags(&[(&own_name, SHA), ("v0.1.0-beta.1", OTHER)]);
+            let found = run(&alpha(), own, &newer, &image(Some('e')));
             assert!(
-                matches!(&found, Err(Error::Order { tag, .. }) if tag == "v0.1.0"),
+                matches!(&found, Err(Error::Order { tag, .. }) if tag == "v0.1.0-beta.1"),
                 "{found:?}"
             );
-            let older = tag_at("v0.0.9", OTHER);
+            // The control: an older release tag, and a tag that is not a release tag, such as one
+            // of a build of main from before, do not block it.
+            let older = tags(&[
+                (&own_name, SHA),
+                ("v0.0.9", OTHER),
+                ("v0.1.0-dev.60", THIRD),
+            ]);
             assert!(
-                !steps(run(&main(), own, &older, &image(Some('e')))).is_empty(),
+                !steps(run(&alpha(), own, &older, &image(Some('e')))).is_empty(),
                 "the control"
             );
         }
     }
 
     #[test]
-    fn g8_asks_for_the_relation_and_refuses_an_older_commit() {
-        let planned = dev(51);
-        let releases = [
-            with_id(60, "v0.1.0-dev.60", true, true, THIRD),
-            with_id(50, "v0.1.0-dev.50", false, true, OTHER),
-            with_id(9, "v0.0.9", false, false, THIRD),
-        ];
-        let listed = tags(&[("v0.0.9", THIRD), ("v0.1.0-dev.50", OTHER)]);
-        let decide_with = |tags: &[TagAt], ancestry: Option<&Ancestry>| {
-            run_in(
-                &planned,
-                None,
-                tags,
-                &image(Some('e')),
-                history(&releases, ancestry),
-            )
-        };
-        // The draft of 60 does not count: the base is the commit of 50.
-        let found = decide_with(&listed, None);
-        assert_eq!(found.ok(), Some(compare(OTHER)));
-        let stale = ancestry(THIRD, Relation::Descendant);
-        let found = decide_with(&listed, Some(&stale));
-        assert_eq!(
-            found.ok(),
-            Some(compare(OTHER)),
-            "a relation to another base"
-        );
-        // A relation of another head, such as GITHUB_SHA of a workflow_run, is asked again.
-        let other_head = Ancestry {
-            head: Sha::read("head", THIRD).expect("sha"),
-            ..ancestry(OTHER, Relation::Descendant)
-        };
-        let found = decide_with(&listed, Some(&other_head));
-        assert_eq!(
-            found.ok(),
-            Some(compare(OTHER)),
-            "a relation of another head"
-        );
-        for relation in [Relation::Same, Relation::Ancestor] {
-            let found = decide_with(&listed, Some(&ancestry(OTHER, relation)));
+    fn the_plan_of_a_test_build_is_never_published() {
+        let test = plan(Kind::Test, ALPHA);
+        let published = release(false, true, SHA);
+        let draft = release(true, true, SHA);
+        let assets = uploaded();
+        for own in [
+            None,
+            Some((&draft, &assets[..])),
+            Some((&published, &assets[..])),
+        ] {
+            let found = run(&test, own, &own_tag(), &image(None));
             assert!(
-                matches!(&found, Err(Error::OldCommit { tag, .. }) if tag == "v0.1.0-dev.50"),
-                "{relation:?}"
+                matches!(&found, Err(Error::PublishTest { version }) if version == ALPHA),
+                "{found:?}"
             );
         }
-        for relation in [Relation::Descendant, Relation::Diverged] {
-            let found = decide_with(&listed, Some(&ancestry(OTHER, relation)));
-            assert_eq!(steps(found).len(), fresh(), "{relation:?}");
-        }
-        // The newest dev release at the planned commit needs no relation.
-        let same = tag_at("v0.1.0-dev.50", SHA);
-        assert!(matches!(
-            decide_with(&same, None),
-            Err(Error::OldCommit { .. })
-        ));
-        for gone in [
-            tag_at("v0.0.9", THIRD),
-            tags(&[("v0.1.0-dev.50", OTHER), ("v0.1.0-dev.50", THIRD)]),
-        ] {
-            assert!(matches!(
-                decide_with(&gone, None),
-                Err(Error::DevTagGone { .. })
-            ));
-        }
-        // A tag run never asks.
-        let tagged = tags(&[("v0.2.0", SHA), ("v0.1.0-dev.50", OTHER)]);
-        let found = run_in(
-            &stable(),
-            None,
-            &tagged,
+        let found = check(
+            &test,
+            Some((&published, &assets)),
+            &own_tag(),
             &image(Some('e')),
-            history(&releases, None),
         );
-        assert_eq!(steps(found).len(), fresh());
-        // The status of a comparison, as GitHub writes it.
-        for (status, relation) in [
-            ("identical", Relation::Same),
-            ("behind", Relation::Ancestor),
-            ("ahead", Relation::Descendant),
-            ("diverged", Relation::Diverged),
-        ] {
-            assert_eq!(
-                serde_json::from_value::<Relation>(json!(status)).ok(),
-                Some(relation)
-            );
-        }
-        for bad in [
-            json!("unknown"),
-            json!("Ahead"),
-            json!({ "ahead": null }),
-            json!({ "diverged": null }),
-            json!(["ahead"]),
-            json!(1),
-            json!(true),
-            Value::Null,
-        ] {
-            let found = serde_json::from_value::<Relation>(bad.clone());
-            assert!(found.is_err(), "{bad}: {found:?}");
-        }
-    }
-
-    #[test]
-    fn decisive_items_past_the_100th_count() {
-        // 130 dev releases and tags in no order: the floor is 111, and the newest is 130.
-        let order: Vec<u64> = (1..=130).map(|n| (n * 25) % 131).collect();
-        // The newest and the floor come after the 100th item.
-        assert_eq!(order.iter().position(|n| *n == 130), Some(109));
-        assert_eq!(order.iter().position(|n| *n == 111), Some(103));
-        let releases = devs(order.iter().rev().copied());
-        let names: Vec<String> = order.iter().map(|n| format!("v0.1.0-dev.{n}")).collect();
-        let list: Vec<(&str, &str)> = names
-            .iter()
-            .map(|name| {
-                (
-                    name.as_str(),
-                    if name.ends_with(".130") { OTHER } else { THIRD },
-                )
-            })
-            .collect();
-        let tags = tags(&list);
-        let found = run_in(
-            &dev(110),
-            None,
-            &tags,
-            &image(None),
-            history(&releases, None),
-        );
-        assert!(
-            matches!(found, Err(Error::BelowFloor { floor: 111, .. })),
-            "{found:?}"
-        );
-        let found = run_in(
-            &dev(131),
-            None,
-            &tags,
-            &image(None),
-            history(&releases, None),
-        );
-        assert_eq!(found.ok(), Some(compare(OTHER)));
-    }
-
-    #[test]
-    fn a_release_listed_twice_is_refused_before_the_floor_rule() {
-        // 19 dev releases, 31 to 49, and 49 again: read as 20, the floor would be 31 and refuse
-        // run 30. Read as 19, there is no floor.
-        let mut repeated = devs(31..=49);
-        repeated.push(repeated[0].clone());
-        let newest = tag_at("v0.1.0-dev.49", OTHER);
-        let found = run_in(
-            &dev(30),
-            None,
-            &newest,
-            &image(None),
-            history(&repeated, None),
-        );
-        assert!(
-            matches!(found, Err(Error::ReleaseIdTwice { id }) if id == ReleaseId(1049)),
-            "{found:?}"
-        );
-        // The control: the same list without the repeat has no floor, and asks for the relation.
-        let found = run_in(
-            &dev(30),
-            None,
-            &newest,
-            &image(None),
-            history(&repeated[..19], None),
-        );
-        assert_eq!(found.ok(), Some(compare(OTHER)));
+        assert!(matches!(found, Err(Error::PublishTest { .. })), "{found:?}");
     }
 
     // The check after publication.
@@ -1845,14 +1290,9 @@ mod tests {
         own: Option<(&Release, &[Asset])>,
         tags: &[TagAt],
         image: &ImageTag,
-        releases: &[Release],
     ) -> Result<(), Error> {
         let own = own.map(|(release, assets)| Own { release, assets });
-        let history = History {
-            releases,
-            ancestry: None,
-        };
-        verify(plan, &expected_of(&plan.version), own, tags, image, history)
+        verify(plan, &expected_of(&plan.version), own, tags, image)
     }
 
     #[test]
@@ -1861,20 +1301,14 @@ mod tests {
             let published = release_of(&plan.tag, false, prerelease, SHA);
             let assets = uploaded_of(&plan.version);
             let tags = tag_at(&plan.tag, SHA);
-            let found = check(
-                &plan,
-                Some((&published, &assets)),
-                &tags,
-                &image(Some('e')),
-                &[],
-            );
+            let found = check(&plan, Some((&published, &assets)), &tags, &image(Some('e')));
             assert!(matches!(found, Ok(())), "{}: {found:?}", plan.tag);
         }
     }
 
     #[test]
     fn the_check_fails_what_publication_did_not_finish() {
-        let plan = main();
+        let plan = alpha();
         let published = release(false, true, SHA);
         let draft = release(true, true, SHA);
         let assets = uploaded();
@@ -1882,23 +1316,23 @@ mod tests {
         let at = tag_at(&plan.tag, SHA);
         let e = image(Some('e'));
         // The tag at another commit, named twice, or gone.
-        let elsewhere = check(&plan, own, &tag_at(&plan.tag, OTHER), &e, &[]);
+        let elsewhere = check(&plan, own, &tag_at(&plan.tag, OTHER), &e);
         assert!(
             matches!(&elsewhere, Err(Error::TagElsewhere { commit, .. }) if commit == OTHER),
             "{elsewhere:?}"
         );
         let named_twice = tags(&[(plan.tag.as_str(), SHA), (plan.tag.as_str(), SHA)]);
         assert!(matches!(
-            check(&plan, own, &named_twice, &e, &[]),
+            check(&plan, own, &named_twice, &e),
             Err(Error::TagTwice { .. })
         ));
         assert!(matches!(
-            check(&plan, own, &[], &e, &[]),
+            check(&plan, own, &[], &e),
             Err(Error::PublishedNoTag { .. })
         ));
         // A draft, or no release.
         for own in [Some((&draft, &assets[..])), None] {
-            let found = check(&plan, own, &at, &e, &[]);
+            let found = check(&plan, own, &at, &e);
             assert!(
                 matches!(found, Err(Error::NotPublished { .. })),
                 "{found:?}"
@@ -1906,13 +1340,13 @@ mod tests {
         }
         // The wrong mark.
         let marked = release(false, false, SHA);
-        let found = check(&plan, Some((&marked, &assets)), &at, &e, &[]);
+        let found = check(&plan, Some((&marked, &assets)), &at, &e);
         assert!(
             matches!(found, Err(Error::PublishedMarks { .. })),
             "{found:?}"
         );
         // An asset missing, extra, named twice, with no digest or another digest.
-        let [amd, ..] = names(DEV);
+        let [amd, ..] = names(ALPHA);
         let mut extra = uploaded();
         extra.push(asset(4, "notes.txt", "uploaded", Some('d')));
         let mut twice = uploaded();
@@ -1928,45 +1362,19 @@ mod tests {
             ("no digest", no_digest),
             ("another digest", other),
         ] {
-            let found = check(&plan, Some((&published, &assets)), &at, &e, &[]);
+            let found = check(&plan, Some((&published, &assets)), &at, &e);
             assert!(
                 matches!(found, Err(Error::PublishedDiffers { .. })),
                 "{case}: {found:?}"
             );
         }
         // The image missing, or another image.
-        let found = check(&plan, own, &at, &image(None), &[]);
+        let found = check(&plan, own, &at, &image(None));
         assert!(
             matches!(&found, Err(Error::PublishedIncomplete { steps, .. }) if steps == "push the image"),
             "{found:?}"
         );
-        let found = check(&plan, own, &at, &image(Some('f')), &[]);
+        let found = check(&plan, own, &at, &image(Some('f')));
         assert!(matches!(found, Err(Error::ImageOther { .. })), "{found:?}");
-    }
-
-    #[test]
-    fn the_check_holds_the_floor() {
-        let releases = devs(30..=49);
-        for (n, passes) in [(30, true), (29, false)] {
-            let plan = dev(n);
-            let published = release_of(&plan.tag, false, true, SHA);
-            let assets = uploaded_of(&plan.version);
-            let tags = tag_at(&plan.tag, SHA);
-            let found = check(
-                &plan,
-                Some((&published, &assets)),
-                &tags,
-                &image(Some('e')),
-                &releases,
-            );
-            if passes {
-                assert!(matches!(found, Ok(())), "{n}: {found:?}");
-            } else {
-                assert!(
-                    matches!(found, Err(Error::BelowFloor { number: 29, .. })),
-                    "{found:?}"
-                );
-            }
-        }
     }
 }

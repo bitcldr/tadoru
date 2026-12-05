@@ -25,8 +25,8 @@ The recipe has five files:
 
 ## Requirements
 
-- Tadoru 0.1.0-dev.31 or later. That is the first release, and each release since has an archive for 64-bit ARM
-  with `install.sh`, the unit, `tadoru backup` and `tadoru health`.
+- Tadoru 0.1.0-alpha.1 or later. Each release from it has an archive for 64-bit ARM with `install.sh`, the unit,
+  `tadoru backup` and `tadoru health`.
 - A Raspberry Pi 3, 4 or 5, or a Pi Zero 2 W. The release has a build for 64-bit ARM only.
 - The 64-bit Raspberry Pi OS, version 11 (bullseye) or later. The binary needs the GNU C library 2.31 or later. A
   32-bit system cannot run it, even on a 64-bit Pi.
@@ -104,7 +104,7 @@ Read `/etc/tadoru-update/tadoru-update.conf`. It sets these values:
 | Variable            | Default                                | What it sets                                          |
 | ------------------- | -------------------------------------- | ----------------------------------------------------- |
 | `REPOSITORY`        | `bitcldr/tadoru`                       | The repository that publishes the releases            |
-| `CHANNEL`           | `dev`                                  | `dev` takes each build of `main`, `stable` the latest |
+| `CHANNEL`           | `dev`                                  | `dev` takes each release, `stable` the latest         |
 | `TOKEN_FILE`        | `/etc/tadoru-update/github-token`      | The GitHub token                                      |
 | `PASSPHRASE_FILE`   | `/etc/tadoru-update/backup-passphrase` | The passphrase that seals each backup                 |
 | `BACKUP_DIR`        | `/var/backups/tadoru`                  | Where the backups go                                  |
@@ -112,8 +112,8 @@ Read `/etc/tadoru-update/tadoru-update.conf`. It sets these values:
 | `HEALTH_SECONDS`    | `900`                                  | How long the server can take to answer after a start  |
 | `QUERY_LOG_SECONDS` | `10800`                                | How long the query log can take to open after that    |
 
-Each build of `main` is a pre-release for tests, and there is no stable release yet. When one exists, set
-`CHANNEL=stable`. The Pi then takes only stable releases.
+`dev` takes the newest release, a pre-release too. A pre-release, such as `0.1.0-alpha.1`, is for tests, and
+there is no stable release yet. When one exists, set `CHANNEL=stable`. The Pi then takes only stable releases.
 
 ### 5. Install Tadoru for the first time
 
@@ -287,8 +287,8 @@ Ask these questions in this order. The first answer that looks wrong is the caus
    ```
 
    The first command prints the installed version and the newest version of the channel. `CHANNEL=dev` takes the
-   newest build of `main`. `CHANNEL=stable` takes a stable release alone, so a Pi on `stable` ignores each
-   pre-release.
+   newest release, a pre-release too. `CHANNEL=stable` takes a stable release alone, so a Pi on `stable` ignores
+   each pre-release.
 
 5. Is the script current? A copy from before 20 November 2026 fails on a Raspberry Pi with `jq: parse error` or with
    `no properly formatted checksum lines found`. Install the current script again, as step 4 says.
@@ -324,10 +324,10 @@ The script does not go back on its own. A new build can bring the databases to a
 refuses such a database. So the way back uses the backup, the binary in it, and fresh roots. "Going back to an older
 build" in [Backup and restore](../../manual/server/backup.md) has the same steps.
 
-Use the name of the backup in place of `tadoru-0.1.0-dev.36-20261120T043012Z`:
+Use the name of the backup in place of `tadoru-0.1.0-alpha.1-20261120T043012Z`:
 
 ```bash
-B=/var/backups/tadoru/tadoru-0.1.0-dev.36-20261120T043012Z
+B=/var/backups/tadoru/tadoru-0.1.0-alpha.1-20261120T043012Z
 
 # 1. Stop the server, and keep the timer from starting an update.
 sudo systemctl stop tadoru-update.timer tadoru
@@ -354,11 +354,11 @@ sudo tadoru health
 If `/etc/tadoru.failed` held a `bootstrap.toml`, copy it back from `$B.config.tar.gz` before step 5.
 
 Next, tell the script which build runs and which build failed, so that the timer does not install the failed one
-again. Use the two versions in place of `0.1.0-dev.36` and `0.1.0-dev.37`:
+again. Use the two versions in place of `0.1.0-alpha.1` and `0.1.0-alpha.2`:
 
 ```bash
-echo 0.1.0-dev.36 | sudo tee /var/lib/tadoru-update/installed
-echo 0.1.0-dev.37 | sudo tee -a /var/lib/tadoru-update/skip
+echo 0.1.0-alpha.1 | sudo tee /var/lib/tadoru-update/installed
+echo 0.1.0-alpha.2 | sudo tee -a /var/lib/tadoru-update/skip
 sudo systemctl start tadoru-update.timer
 ```
 
@@ -393,7 +393,7 @@ The script stops at the first step that fails. Only the last two steps change th
    kept. [A damaged query log was moved aside](../../manual/server/troubleshooting.md#a-damaged-query-log-was-moved-aside)
    says how to get its rows back.
 
-A backup is three files with one name, such as `tadoru-0.1.0-dev.36-20261120T043012Z`:
+A backup is three files with one name, such as `tadoru-0.1.0-alpha.1-20261120T043012Z`:
 
 - `.tar.gz` is the archive of `tadoru backup`. It holds the state root: the revisions of the configuration, the
   databases and the sealed secrets.
@@ -420,9 +420,8 @@ a run by hand from running at the same time.
 An update restarts the DNS server. Clients on your network get no answers until the new build starts. A start that
 migrates the databases can take minutes.
 
-A short schedule, such as every 10 minutes, installs each release soon after GitHub publishes it. With `CHANNEL=dev`,
-that is each push to `main`, so the DNS server can restart several times a day, at any hour. The nightly schedule keeps
-each restart at night.
+A short schedule, such as every 10 minutes, installs each release soon after GitHub publishes it, so the DNS server
+restarts at any hour. The nightly schedule keeps each restart at night.
 
 The script does not go back on its own. If a new build does not start, DNS stays down until you follow "If a new build
 does not start" above. That restore loses each change after the backup.

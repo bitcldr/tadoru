@@ -65,33 +65,6 @@ fn on_main(dir: &Path, sha: &Sha) -> Result<bool, Error> {
     run::answer(dir, "git", &args)
 }
 
-/// Refuses a build of main from the commit of the tag `newest`, the newest dev release, or from an
-/// ancestor of it. It fetches that tag from origin first. A rerun of the run that made it, `own` at
-/// the same commit, goes on: publication completes it.
-pub fn not_older(dir: &Path, sha: &Sha, newest: &str, own: &str) -> Result<(), Error> {
-    fetch(dir, &[tag_spec(newest)]).map_err(|error| match error {
-        Error::Fetch { stderr } => Error::DevTagMissing {
-            tag: newest.to_owned(),
-            stderr,
-        },
-        other => other,
-    })?;
-    let commit = rev_parse(dir, &format!("refs/tags/{newest}^{{commit}}"))?;
-    if newest == own && commit == sha.as_str() {
-        return Ok(());
-    }
-    let args = ["merge-base", "--is-ancestor", sha.as_str(), &commit];
-    if run::answer(dir, "git", &args)? {
-        Err(Error::OldCommit {
-            sha: sha.as_str().to_owned(),
-            tag: newest.to_owned(),
-            release: commit,
-        })
-    } else {
-        Ok(())
-    }
-}
-
 /// Fetches `specs` from origin, through the credential helper of `gh`.
 fn fetch(dir: &Path, specs: &[String]) -> Result<(), Error> {
     let mut args = CREDENTIALS.to_vec();
@@ -225,55 +198,6 @@ mod tests {
         let object = Sha::read("GITHUB_SHA", TAG_OBJECT).expect("sha");
         let found = tag_held("v1.0.0", &object, TAG_OBJECT, SHA);
         assert!(matches!(found, Err(Error::TagObject { sha, .. }) if sha == TAG_OBJECT));
-    }
-
-    #[test]
-    fn a_main_build_at_or_below_the_newest_dev_release_is_refused() {
-        let dir = tempfile::tempdir().expect("temporary directory");
-        let git = |args: &[&str]| {
-            let mut all = vec!["-c", "user.name=t", "-c", "user.email=t@example.com"];
-            all.extend(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]);
-            all.extend(args);
-            run::output(dir.path(), "git", &all).expect("git")
-        };
-        git(&["init", "--quiet"]);
-        // The repository is its own origin, so the fetch of the tag finds it.
-        git(&[
-            "remote",
-            "add",
-            "origin",
-            dir.path().to_str().expect("path"),
-        ]);
-        let commits: Vec<String> = ["one", "two", "three"]
-            .iter()
-            .map(|message| {
-                git(&["commit", "--quiet", "--allow-empty", "-m", message]);
-                git(&["rev-parse", "HEAD"]).trim_end().to_owned()
-            })
-            .collect();
-        // The tag names the commit, whatever the release says. An annotated one is peeled.
-        git(&["tag", "-a", "-m", "dev", "v0.1.0-dev.10", &commits[1]]);
-        let build = |at: usize, own: &str| {
-            let sha = Sha::read("sha", &commits[at]).expect("sha");
-            not_older(dir.path(), &sha, "v0.1.0-dev.10", own)
-        };
-        let same = build(1, "v0.1.0-dev.11");
-        assert!(matches!(same, Err(Error::OldCommit { tag, release, .. })
-            if tag == "v0.1.0-dev.10" && release == commits[1]));
-        assert!(
-            matches!(build(0, "v0.1.0-dev.11"), Err(Error::OldCommit { .. })),
-            "an ancestor"
-        );
-        assert!(build(2, "v0.1.0-dev.11").is_ok(), "a descendant");
-        // A rerun of the run that made the release, at its commit, goes on. At another commit, not.
-        assert!(build(1, "v0.1.0-dev.10").is_ok(), "a rerun");
-        assert!(matches!(
-            build(0, "v0.1.0-dev.10"),
-            Err(Error::OldCommit { .. })
-        ));
-        let sha = Sha::read("sha", &commits[2]).expect("sha");
-        let gone = not_older(dir.path(), &sha, "v0.1.0-dev.12", "v0.1.0-dev.13");
-        assert!(matches!(gone, Err(Error::DevTagMissing { tag, .. }) if tag == "v0.1.0-dev.12"));
     }
 
     #[test]

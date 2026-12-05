@@ -297,13 +297,13 @@ fn the_version_names_the_build_where_it_is_known() {
     assert_eq!(version_line("0.1.0", Some("c1847881")), "0.1.0 (c1847881)");
     assert_eq!(version_line("0.1.0", None), "0.1.0");
     assert_eq!(
-        version_line("0.1.0-dev.42", Some("c1847881")),
-        "0.1.0-dev.42 (c1847881)"
+        version_line("0.1.0-alpha.1", Some("c1847881")),
+        "0.1.0-alpha.1 (c1847881)"
     );
     let printed = <Args as clap::CommandFactory>::command().render_version();
     let want = match BUILD {
-        None => format!("tadoru {}", named_version()),
-        Some(build) => format!("tadoru {} ({build})", named_version()),
+        None => format!("tadoru {}", RELEASE_VERSION),
+        Some(build) => format!("tadoru {} ({build})", RELEASE_VERSION),
     };
     assert_eq!(printed.trim_end(), want);
 }
@@ -329,22 +329,10 @@ fn the_help_calls_the_product_a_dns_server() {
     );
 }
 
-/// The version that this build names: the version of the workspace, written here by hand,
-/// where `TADORU_RELEASE_VERSION` did not name another for the build of the tests.
-fn named_version() -> &'static str {
-    option_env!("TADORU_RELEASE_VERSION").unwrap_or("0.1.0")
-}
-
-/// An archive names the version of the workspace, and a release name never reaches it, so a
-/// build of main and the release of its version read each other's archives.
-///
-/// The type of `cli::archive` keeps the release name from its call site. This holds the one
-/// value of the type: in a build of the tests with `TADORU_RELEASE_VERSION=0.1.0-dev.1`, a
-/// `DECLARED` made from the release name fails it.
+/// An archive names the version that the binary names: the version of the workspace.
 #[test]
 fn an_archive_names_the_version_of_the_workspace() {
-    assert_eq!(cli::ArchiveVersion::DECLARED.as_str(), "0.1.0");
-    assert_eq!(RELEASE_VERSION, named_version());
+    assert_eq!(cli::ArchiveVersion::DECLARED.as_str(), RELEASE_VERSION);
 }
 
 /// The host name is the trimmed text of the file, where it fits the rule of `name`. A file
@@ -374,7 +362,7 @@ fn the_host_name_is_read_trimmed_and_held_to_the_rule_of_name() {
 #[test]
 fn the_process_names_the_version_of_the_build() {
     let process = process(api::info::Started::now(), None);
-    assert_eq!(process.version, named_version());
+    assert_eq!(process.version, RELEASE_VERSION);
     assert_eq!(process.build, BUILD);
 }
 

@@ -47,7 +47,7 @@ impl Started {
 /// What the binary knows about itself, handed to the API once at the start.
 #[derive(Debug, Clone)]
 pub struct Process {
-    /// The version that the binary names: of a release, or of a build of main with its run.
+    /// The version that the binary names: the version of its `Cargo.toml`.
     pub version: &'static str,
     /// The commit of the build, where the build knew it.
     pub build: Option<&'static str>,
@@ -94,8 +94,8 @@ impl Process {
 /// What runs: the version of the binary and of the API, the build, and since when.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Info {
-    /// The version of the binary. A release names its version, such as `0.1.0`, and a build of
-    /// main names the version and the number of its run, such as `0.1.0-dev.42`.
+    /// The version of the binary, such as `0.1.0` or the pre-release `0.1.0-alpha.1`. A release
+    /// tag is `v` and this version.
     pub version: String,
     /// The commit of the build, absent where the build did not know it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -131,7 +131,7 @@ pub struct Info {
     path = "/api/info",
     tag = "health",
     responses(
-        (status = 200, body = Info, description = "What runs. `version` of a build of main names the number of its run, such as `0.1.0-dev.42`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits. `update` is what the update check found, present only while `update_check` is on: `waiting` before the first check, `ok` after a good one, and `failed` with its `reason` after a failure, which keeps `latest`, `url`, `prerelease`, `newer` and `good_at` of the last good check. `checked_at` and `good_at` are seconds since 1970", examples(
+        (status = 200, body = Info, description = "What runs. `version` is the version of the binary, such as `0.1.0` or the pre-release `0.1.0-alpha.1`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits. `update` is what the update check found, present only while `update_check` is on: `waiting` before the first check, `ok` after a good one, and `failed` with its `reason` after a failure, which keeps `latest`, `url`, `prerelease`, `newer` and `good_at` of the last good check. `checked_at` and `good_at` are seconds since 1970", examples(
             ("off" = (summary = "The update check is off, so `update` is absent", value = json!({"version": "0.1.0", "build": "c1847881", "contract": crate::routes::CONTRACT_VERSION, "started_at": 1789137416, "uptime_seconds": 3600, "node": "dns1", "waits_for_restart": ["udp_workers"]}))),
             ("waiting" = (summary = "The update check is on, and no check has ended yet", value = json!({"version": "0.1.0", "contract": crate::routes::CONTRACT_VERSION, "started_at": 1789137416, "uptime_seconds": 60, "update": {"state": "waiting"}}))),
             ("ok_none" = (summary = "A good check that found no release", value = json!({"version": "0.1.0", "contract": crate::routes::CONTRACT_VERSION, "started_at": 1789137416, "uptime_seconds": 3600, "update": {"state": "ok", "checked_at": 1789137716, "newer": false}}))),

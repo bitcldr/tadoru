@@ -2466,18 +2466,18 @@ fn the_latest_release_comes_from_its_redirect_and_sha256sums_comes_first() {
     });
     // With --version, no redirect is read.
     let pinned = Machine::new().with(|release| {
-        release.version = "0.2.0-dev.42";
-        release.says = format!("tadoru 0.2.0-dev.42 ({COMMIT})");
+        release.version = "0.2.0-alpha.1";
+        release.says = format!("tadoru 0.2.0-alpha.1 ({COMMIT})");
         release.latest = None;
     });
-    each_shell(&pinned, &["--version", "0.2.0-dev.42"], |shell, run| {
+    each_shell(&pinned, &["--version", "0.2.0-alpha.1"], |shell, run| {
         assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
-        assert!(run.said("version: 0.2.0-dev.42"), "{shell}");
+        assert!(run.said("version: 0.2.0-alpha.1"), "{shell}");
         assert_eq!(
             addresses(run),
             [
-                download("0.2.0-dev.42", "SHA256SUMS"),
-                download("0.2.0-dev.42", "tadoru-0.2.0-dev.42-linux-amd64.tar.gz"),
+                download("0.2.0-alpha.1", "SHA256SUMS"),
+                download("0.2.0-alpha.1", "tadoru-0.2.0-alpha.1-linux-amd64.tar.gz"),
             ],
             "{shell}"
         );
@@ -2519,7 +2519,7 @@ fn no_release_marked_latest_exits_3_and_asks_for_the_version() {
         );
         each_shell(&machine, &[], |shell, run| {
             assert!(
-                run.errors()[1].contains("--version 0.2.0-dev.42"),
+                run.errors()[1].contains("--version 0.2.0-alpha.1"),
                 "{shell}"
             );
             assert_eq!(addresses(run), [format!("{RELEASES}/latest")], "{shell}");
@@ -2913,7 +2913,7 @@ fn the_binary_must_print_the_version_line_of_the_release() {
         format!("tadoru 0.2.0 ({COMMIT}0)"),
         format!("tadoru 0.2.0 ({})", COMMIT.to_uppercase()),
         format!("tadoru 0.2.0 ({COMMIT}) "),
-        format!("tadoru 0.2.0-dev.1 ({COMMIT})"),
+        format!("tadoru 0.2.0-alpha.1 ({COMMIT})"),
         format!("other 0.2.0 ({COMMIT})"),
     ] {
         let machine = Machine::new().with(|release| release.says = says.clone());
@@ -4388,7 +4388,7 @@ fn an_older_version_gives_way_only_to_upgrade() {
     for older in [
         "0.1.4",
         "0.2.0-beta.1",
-        "0.2.0-dev.42",
+        "0.2.0-alpha.1",
         "0.1.99999999999999999",
     ] {
         let machine = Machine::new().installed(older);
@@ -4443,12 +4443,12 @@ fn an_older_version_gives_way_only_to_upgrade() {
 }
 
 /// A newer version never gives way, also with `--upgrade`: an older build does not open the files
-/// of a newer one. The downgrades of the order: a lower run of dev, and a release before its
+/// of a newer one. The downgrades of the order: an alpha after a beta, and a release before its
 /// pre-release. Break: compare only MAJOR.MINOR.PATCH, or let `--upgrade` pass a downgrade.
 #[test]
 fn a_newer_version_never_gives_way() {
     for (installed, asked) in [
-        ("0.2.0-dev.60", "0.2.0-dev.42"),
+        ("0.2.0-beta.1", "0.2.0-alpha.2"),
         ("0.2.0", "0.2.0-beta.1"),
         ("0.3.0", "0.2.0"),
         ("0.2.0-rc.10", "0.2.0-rc.9"),
@@ -4479,57 +4479,38 @@ fn a_newer_version_never_gives_way() {
     }
 }
 
-/// A build of main that sorts below the one installed, though its run is higher, says so and names
-/// the way across. Break: drop the check of the run numbers, and the plain refusal speaks.
+/// A build of main from before releases came from tags alone ranks by the order of versions
+/// alone, as any version does: its run number counts for nothing. By that order `dev` comes after
+/// `alpha` and `beta` and before `rc`. Break: bring back a check of the run numbers.
 #[test]
-fn a_dev_release_that_sorts_below_names_its_run_number() {
+fn an_old_build_of_main_ranks_by_the_order_of_versions_alone() {
     let machine = Machine::new().installed("0.2.0-dev.60");
-    for args in [
-        &["--version", "0.2.0-beta.1.dev.61"][..],
-        &["--version", "0.2.0-beta.1.dev.61", "--upgrade"],
-    ] {
-        stopped_at_the_install(
-            &machine,
-            args,
-            "tadoru 0.2.0-dev.60 is installed, and 0.2.0-beta.1.dev.61 comes before it in the order of versions, though its run number 61 is higher than 60.",
-        );
-        each_shell(&machine, args, |shell, run| {
-            assert!(
-                run.errors()[1].contains(
-                    "run sh tadoru-install.sh --uninstall, which keeps the roots, then sh tadoru-install.sh --version 0.2.0-beta.1.dev.61."
-                ),
-                "{shell}: {:?}",
-                run.errors()
+    for asked in ["0.2.0-alpha.1", "0.2.0-beta.1"] {
+        for args in [
+            &["--version", asked][..],
+            &["--version", asked, "--upgrade"],
+        ] {
+            stopped_at_the_install(
+                &machine,
+                args,
+                &format!("tadoru 0.2.0-dev.60 is installed, and it is newer than {asked}."),
             );
-        });
+            each_shell(&machine, args, |shell, run| {
+                assert!(
+                    !run.stderr.contains("run number"),
+                    "{shell}: {:?}",
+                    run.stderr
+                );
+            });
+        }
     }
-    // Another major number with a higher run says it too.
-    stopped_at_the_install(
-        &Machine::new().installed("0.3.0-dev.5"),
-        &["--version", "0.2.0-dev.9"],
-        "though its run number 9 is higher than 5.",
-    );
-    // A lower run, or one side with no run, is the plain refusal of a newer version.
-    for (installed, asked) in [
-        ("0.2.0-dev.60", "0.2.0-beta.1.dev.59"),
-        ("0.2.0-dev.60", "0.2.0-beta.1"),
-        ("0.2.0", "0.2.0-dev.61"),
-        ("0.2.0-dev.60", "0.2.0-beta.1.xdev.61"),
-        ("0.2.0-xdev.60", "0.2.0-beta.1.dev.61"),
-    ] {
-        stopped_at_the_install(
-            &Machine::new().installed(installed),
-            &["--version", asked],
-            &format!("tadoru {installed} is installed, and it is newer than {asked}."),
-        );
-    }
-    // The control: a higher run that also sorts higher is an upgrade.
+    // The control: a release candidate comes after it, and is an upgrade.
     passes(
-        &Machine::new().installed("0.2.0-dev.42").with(|release| {
-            release.version = "0.2.0-dev.60";
-            release.says = format!("tadoru 0.2.0-dev.60 ({COMMIT})");
+        &machine.clone().with(|release| {
+            release.version = "0.2.0-rc.1";
+            release.says = format!("tadoru 0.2.0-rc.1 ({COMMIT})");
         }),
-        &["--version", "0.2.0-dev.60", "--upgrade"],
+        &["--version", "0.2.0-rc.1", "--upgrade"],
     );
 }
 
@@ -4911,7 +4892,7 @@ fn script_orders(shell: &Shell, pairs: &[(String, String)]) -> Vec<String> {
 }
 
 /// A version for the test of the order. The numbers favor equal values and 19 digits, and the
-/// identifiers favor `dev.N` and words of digits and letters.
+/// identifiers favor the stages of a release tag and words of digits and letters.
 fn draw_ordered(draws: &mut Draws) -> String {
     const NUMBERS: &[&str] = &[
         "0",
@@ -4942,7 +4923,10 @@ fn draw_ordered(draws: &mut Draws) -> String {
     let mut pre: Vec<String> = Vec::new();
     match draws.below(4) {
         0 => {}
-        1 => pre.extend(["dev".to_string(), draws.pick(NUMBERS).to_string()]),
+        1 => pre.extend([
+            draws.pick(&["alpha", "beta", "rc"]).to_string(),
+            draws.pick(NUMBERS).to_string(),
+        ]),
         2 => pre.extend([
             draws.pick(&["beta", "alpha", "rc"]).to_string(),
             draws.pick(&["1", "2"]).to_string(),
@@ -4977,7 +4961,7 @@ fn draw_near(draws: &mut Draws, first: &str) -> String {
         pre.split('.').map(str::to_string).collect()
     };
     let other = draw_ordered(draws);
-    let (_, other_pre) = other.split_once('-').unwrap_or((&other, "dev.7"));
+    let (_, other_pre) = other.split_once('-').unwrap_or((&other, "rc.7"));
     let pick = other_pre.split('.').next().unwrap_or("7").to_string();
     match draws.below(7) {
         0 => return first.to_string(),
@@ -5071,9 +5055,9 @@ fn the_order_of_the_script_reads_cases_written_by_hand() {
         ("1.0.0", "2.0.0", "lt"),
         ("2.0.0", "2.1.0", "lt"),
         ("2.1.0", "2.1.1", "lt"),
-        ("0.2.0-dev.60", "0.2.0-dev.42", "gt"),
+        ("0.2.0-rc.10", "0.2.0-rc.9", "gt"),
         ("0.2.0", "0.2.0-beta.1", "gt"),
-        ("0.2.0-beta.1.dev.61", "0.2.0-dev.60", "lt"),
+        ("0.2.0-alpha.2", "0.2.0-beta.1", "lt"),
         ("9999999999999999999.0.0", "1000000000000000000.0.0", "gt"),
         ("1.0.0-Z", "1.0.0-a", "lt"),
         ("1.0.0--", "1.0.0-0", "gt"),
@@ -5247,21 +5231,6 @@ fn the_read_of_the_installed_binary_gives_it_no_input_and_no_terminal() {
             "{shell}"
         );
     });
-}
-
-/// Equal run numbers are not a lowered dev release: the plain refusal of a newer version speaks.
-#[test]
-fn equal_run_numbers_are_the_plain_refusal() {
-    stopped_at_the_install(
-        &Machine::new().installed("0.3.0-dev.5"),
-        &["--version", "0.2.0-dev.5"],
-        "tadoru 0.3.0-dev.5 is installed, and it is newer than 0.2.0-dev.5.",
-    );
-    stopped_at_the_install(
-        &Machine::new().installed("0.2.0-dev.60"),
-        &["--version", "0.2.0-beta.1.dev.1.xdev.61"],
-        "tadoru 0.2.0-dev.60 is installed, and it is newer than 0.2.0-beta.1.dev.1.xdev.61.",
-    );
 }
 
 /// A state of the service other than inactive, failed or none counts as running, so the last

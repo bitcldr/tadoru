@@ -131,11 +131,9 @@ const BUILD: Option<&str> = match env!("TADORU_BUILD").as_bytes() {
     _ => Some(env!("TADORU_BUILD")),
 };
 
-/// The version that this build names, which `build.rs` checked: `TADORU_RELEASE_VERSION` where the
-/// release workflow set it, such as `0.1.0-dev.42` for a build of main, and the version of
-/// `Cargo.toml` where nothing did. An archive names the version of `Cargo.toml` instead, so that a
-/// build of main and the release of its version read each other's archives.
-pub(crate) const RELEASE_VERSION: &str = env!("TADORU_EFFECTIVE_VERSION");
+/// The version that this build names: the version of `Cargo.toml`, such as `0.1.0-alpha.1`. A
+/// release tag is `v` and this version.
+pub(crate) const RELEASE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// What `--version` prints after the name: the version, and the build after it where it is known.
 static VERSION: std::sync::LazyLock<String> =

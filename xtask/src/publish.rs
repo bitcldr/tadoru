@@ -11,17 +11,13 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::error::Error;
-use crate::event::Sha;
 use crate::github::{self, Answer};
 use crate::plan::Plan;
-use crate::publication::{
-    Ancestry, Asset, ImageTag, Own, Relation, Release, ReleaseId, TagAt, own_release,
-};
+use crate::publication::{Asset, ImageTag, Own, Release, ReleaseId, TagAt, own_release};
 use crate::registry;
 use crate::run::{self, Attempt, Limits, Vars};
 
 pub mod flow;
-pub mod prune;
 mod write;
 
 /// A program that publication runs.
@@ -74,16 +70,13 @@ pub struct Outside<'a> {
 pub struct Budget {
     /// The most that one command may take, cut to the time left in its phase.
     pub command: Duration,
-    /// The first read of a stage, and a comparison of commits.
+    /// The first read of a stage.
     pub first: Duration,
     /// A read after a write, and the check after publication.
     pub settle: Duration,
     /// The first pause after a read that failed. Each next pause doubles, up to `backoff_max`.
     pub backoff: Duration,
     pub backoff_max: Duration,
-    /// The deletions of pruning, after its reads. A version starts only where the time left
-    /// holds its worst case, `prune::version_time`.
-    pub prune: Duration,
 }
 
 /// The budget of the publish job.
@@ -93,7 +86,6 @@ pub const BUDGET: Budget = Budget {
     settle: Duration::from_secs(120),
     backoff: Duration::from_secs(2),
     backoff_max: Duration::from_secs(30),
-    prune: Duration::from_secs(1800),
 };
 
 /// The output kept of a read of a list: 100 items of a page, as projected, with the headers.
@@ -109,7 +101,7 @@ const ONE: Limits = Limits {
 };
 
 /// The fields of a release that the decision reads, and no body.
-const RELEASE_FIELDS: &str = "{id, tag_name, draft, prerelease, target_commitish}";
+const RELEASE_FIELDS: &str = "{id, tag_name, draft, prerelease}";
 const ASSET_FIELDS: &str = "{id, name, state, digest}";
 /// A tag with the commit it names, also for an annotated tag.
 const TAG_FIELDS: &str = "{name, commit: {sha: .commit.sha}}";
@@ -223,32 +215,6 @@ impl<'r, 'a> Reader<'r, 'a> {
                 Outcome::Wait(reason) => Err(Miss::Again(Error::Unsettled { reason, seconds })),
                 Outcome::Refuse(error) => Err(Miss::Stop(error)),
             }
-        })
-    }
-
-    /// How `head` stands to `base`, from `compare/{base}...{head}`. Both come from
-    /// `Decision::Compare`, never from `GITHUB_SHA`.
-    pub fn relation(&mut self, base: &Sha, head: &Sha) -> Result<Ancestry, Error> {
-        #[derive(Deserialize)]
-        struct Status {
-            status: Relation,
-        }
-        let what = format!("the comparison of {} and {}", base.as_str(), head.as_str());
-        let endpoint = format!(
-            "repos/{}/compare/{}...{}?per_page=1",
-            self.repository,
-            base.as_str(),
-            head.as_str()
-        );
-        // `--jq` prints a string without quotes, so the filter keeps an object.
-        let args = gh_args(false, &endpoint, "{status}");
-        let length = self.budget.first;
-        let status: Status =
-            self.until(length, |reader, until| reader.gh_one(until, &what, &args))?;
-        Ok(Ancestry {
-            base: base.clone(),
-            head: head.clone(),
-            relation: status.status,
         })
     }
 
@@ -525,6 +491,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::event::Sha;
     use crate::github::page;
     use crate::plan::Kind;
     use crate::publication::Digest;
@@ -532,7 +499,7 @@ mod tests {
     pub(super) const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
     pub(super) const BASE: &str = "fedcba9876543210fedcba9876543210fedcba98";
     pub(super) const REPO: &str = "bitcldr/tadoru";
-    pub(super) const VERSION: &str = "0.1.0-dev.42";
+    pub(super) const VERSION: &str = "0.1.0-alpha.1";
     pub(super) const IMAGE: &str = "ghcr.io/bitcldr/tadoru";
     pub(super) const DATE: &str = "Date: Wed, 18 Nov 2026 17:46:39 GMT";
     /// The time of this machine in the tests: the date of `DATE`.
@@ -541,10 +508,10 @@ mod tests {
     pub(super) fn plan() -> Plan {
         Plan {
             sha: Sha::read("sha", SHA).expect("sha"),
-            kind: Kind::Main,
+            kind: Kind::Tag,
             tag: format!("v{VERSION}"),
             version: VERSION.to_owned(),
-            cargo_version: "0.1.0".to_owned(),
+            cargo_version: VERSION.to_owned(),
             image: IMAGE.to_owned(),
             notes_from: None,
             run_id: 9000,
@@ -564,8 +531,6 @@ mod tests {
         pub(super) tags: Vec<Value>,
         /// The stored bytes of the image index, or none for a missing tag.
         pub(super) image: Option<Vec<u8>>,
-        /// `{base}...{head}` and its status.
-        pub(super) relations: Vec<(String, &'static str)>,
         /// Answers given in place of the state, to the first call whose words hold the key.
         pub(super) script: VecDeque<(&'static str, Attempt)>,
         /// Every call: the program, its arguments, and its deadline.
@@ -590,8 +555,6 @@ mod tests {
         pub(super) image_lag: u32,
         /// How many reads of the list of releases after a new draft still miss it.
         pub(super) list_lag: u32,
-        /// How many reads of the tags after a publication still miss its new tag.
-        pub(super) tag_lag: u32,
         /// Lists of releases and of assets that the next reads of lists give in place of the
         /// state, and how many reads of the releases they last.
         pub(super) stale: Option<Stale>,
@@ -604,25 +567,10 @@ mod tests {
         pub(super) break_reads_after_write: bool,
         pub(super) hidden_image: u32,
         pub(super) hidden_release: Option<(u64, u32)>,
-        pub(super) hidden_tag: Option<(String, u32)>,
         /// A tag that the lists of tags leave out, after this many reads of them, for this many
         /// reads.
         pub(super) tag_flap: Option<(String, u32, u32)>,
         pub(super) broken: bool,
-        /// The type of the owner of the repository: `User` where none.
-        pub(super) owner_type: Option<&'static str>,
-        /// The repository that the image package is linked to: this one where none, and none
-        /// at all where `package_unlinked`.
-        pub(super) package_repository: Option<&'static str>,
-        pub(super) package_unlinked: bool,
-        /// Each version of the image package, as the projection of pruning gives it.
-        pub(super) image_versions: Vec<Value>,
-        /// Tags that read by name as annotated tags, with the SHA of their tag object.
-        pub(super) annotated: Vec<(String, &'static str)>,
-        /// How many reads by tag still give a release after its deletion.
-        pub(super) by_tag_lag: u32,
-        /// The tag and ID of the release deleted last, and the reads by tag that still give it.
-        pub(super) ghost: Option<(String, u64, u32)>,
     }
 
     /// Lists of releases and of assets with the ID of their release, and how many reads of the
@@ -794,23 +742,11 @@ mod tests {
             let method = at("-X").expect("a method");
             let input = at("--input").map(|path| std::fs::read(path).expect("the input"));
             let url = args.iter().find(|arg| {
-                ["repos/", "https://", "users/", "orgs/"]
+                ["repos/", "https://"]
                     .iter()
                     .any(|start| arg.starts_with(start))
             });
             let url = url.expect("an endpoint").clone();
-            if method == "DELETE" && !url.starts_with("repos/") {
-                let id = url.rsplit('/').next().and_then(|id| id.parse::<u64>().ok());
-                let path = format!("{}/versions/", self.package_path());
-                assert!(url.starts_with(&path), "{url}");
-                let before = self.image_versions.len();
-                self.image_versions
-                    .retain(|found| Some(found["id"].as_u64()) != Some(id));
-                if self.image_versions.len() == before {
-                    return failed("404 Not Found", &[DATE]);
-                }
-                return ended(0, page("204 No Content", &[DATE], "").as_bytes(), "");
-            }
             let path = url
                 .strip_prefix(&format!("repos/{REPO}/"))
                 .map(str::to_owned)
@@ -858,28 +794,6 @@ mod tests {
                         "",
                     )
                 }
-                "DELETE" if path.starts_with("git/refs/tags/") => {
-                    let name = &path["git/refs/tags/".len()..];
-                    let before = self.tags.len();
-                    self.tags.retain(|tag| tag["name"] != name);
-                    if self.tags.len() == before {
-                        return failed("404 Not Found", &[DATE]);
-                    }
-                    ended(0, page("204 No Content", &[DATE], "").as_bytes(), "")
-                }
-                "DELETE" if !path.starts_with("releases/assets/") => {
-                    let id = id_of(path.strip_prefix("releases/").expect("a release"));
-                    let before = self.releases.len();
-                    if let Some(found) = self.releases.iter().find(|found| found["id"] == id) {
-                        let tag = found["tag_name"].as_str().expect("a tag").to_owned();
-                        self.ghost = Some((tag, id, self.by_tag_lag));
-                    }
-                    self.releases.retain(|found| found["id"] != id);
-                    if self.releases.len() == before {
-                        return failed("404 Not Found", &[DATE]);
-                    }
-                    ended(0, page("204 No Content", &[DATE], "").as_bytes(), "")
-                }
                 "DELETE" => {
                     let asset = id_of(path.strip_prefix("releases/assets/").expect("an asset"));
                     let before = self.assets.len();
@@ -900,13 +814,12 @@ mod tests {
                         .expect("the release");
                     release["draft"] = body["draft"].clone();
                     release["prerelease"] = body["prerelease"].clone();
-                    let name = release["tag_name"].as_str().expect("a tag").to_owned();
-                    let target = release["target_commitish"].clone();
-                    if !self.tags.iter().any(|tag| tag["name"] == name.as_str()) {
-                        self.tags
-                            .push(json!({ "name": name, "commit": { "sha": target } }));
-                        self.hidden_tag = Some((name, self.tag_lag));
-                    }
+                    // A tag run publishes at its tag, which exists before the run.
+                    let name = release["tag_name"].as_str().expect("a tag");
+                    assert!(
+                        self.tags.iter().any(|tag| tag["name"] == name),
+                        "a publication without its tag {name}"
+                    );
                     ended(
                         0,
                         page("200 OK", &[DATE], &format!("{{\"id\":{id}}}")).as_bytes(),
@@ -921,49 +834,13 @@ mod tests {
             assert_eq!(args[..2], ["api", "--include"], "{args:?}");
             let endpoint = args
                 .iter()
-                .find(|arg| {
-                    ["repos/", "users/", "orgs/"]
-                        .iter()
-                        .any(|start| arg.starts_with(start))
-                })
+                .find(|arg| arg.starts_with("repos/"))
                 .expect("an endpoint");
-            if !endpoint.starts_with("repos/") {
-                return self.package_read(endpoint);
-            }
-            if *endpoint == format!("repos/{REPO}") {
-                let kind = self.owner_type.unwrap_or("User");
-                return ended(
-                    0,
-                    &pages(&[json!({ "login": "bitcldr", "type": kind })]),
-                    "",
-                );
-            }
             let path = endpoint
                 .strip_prefix(&format!("repos/{REPO}/"))
                 .expect("this repository");
             let id_of = |text: &str| text.parse::<u64>().ok();
-            if let Some(name) = path.strip_prefix("git/ref/tags/") {
-                let Some(tag) = self.tags.iter().find(|tag| tag["name"] == name) else {
-                    return failed("404 Not Found", &[DATE]);
-                };
-                let annotated = self.annotated.iter().find(|(tag, _)| tag == name);
-                let object = match annotated {
-                    Some((_, sha)) => json!({ "sha": sha, "type": "tag" }),
-                    None => json!({ "sha": tag["commit"]["sha"], "type": "commit" }),
-                };
-                let found = json!({ "ref": format!("refs/tags/{name}"), "object": object });
-                return ended(0, &pages(&[found]), "");
-            }
             if let Some(tag) = path.strip_prefix("releases/tags/") {
-                if let Some((_, id, reads)) = self
-                    .ghost
-                    .as_mut()
-                    .filter(|(name, _, reads)| name == tag && *reads > 0)
-                {
-                    *reads -= 1;
-                    let id = *id;
-                    return ended(0, &pages(&[json!({ "id": id })]), "");
-                }
                 let found = self
                     .releases
                     .iter()
@@ -1013,13 +890,6 @@ mod tests {
                         tags.retain(|tag| tag["name"] != name.as_str());
                     }
                 }
-                if let Some((name, reads)) =
-                    self.hidden_tag.as_mut().filter(|(_, reads)| *reads > 0)
-                {
-                    *reads -= 1;
-                    let name = name.clone();
-                    tags.retain(|tag| tag["name"] != name.as_str());
-                }
                 tags
             } else if let Some(id) = path
                 .strip_prefix("releases/")
@@ -1061,56 +931,10 @@ mod tests {
                     .collect();
                 release["assets"] = Value::Array(assets);
                 vec![release]
-            } else if let Some(range) = path
-                .strip_prefix("compare/")
-                .and_then(|rest| rest.strip_suffix("?per_page=1"))
-            {
-                let found = self.relations.iter().find(|(known, _)| known == range);
-                let (_, status) = found.expect("a known comparison");
-                vec![json!({ "status": status })]
             } else {
                 panic!("an endpoint the fake does not know: {endpoint}");
             };
             ended(0, &pages(&values), "")
-        }
-
-        /// The path of the image package, under the kind of its owner.
-        fn package_path(&self) -> String {
-            let kind = match self.owner_type.unwrap_or("User") {
-                "Organization" => "orgs",
-                _ => "users",
-            };
-            format!("{kind}/bitcldr/packages/container/tadoru")
-        }
-
-        /// A read of the image package, of the list of its versions, or of one version. A path
-        /// of the other kind of owner is not found, as on GitHub.
-        fn package_read(&mut self, endpoint: &str) -> Attempt {
-            let package = self.package_path();
-            let Some(rest) = endpoint.strip_prefix(package.as_str()) else {
-                return failed("404 Not Found", &[DATE]);
-            };
-            if rest.is_empty() {
-                let linked = match (self.package_unlinked, self.package_repository) {
-                    (true, _) => Value::Null,
-                    (false, linked) => json!(linked.unwrap_or(REPO)),
-                };
-                return ended(0, &pages(&[json!({ "repository": linked })]), "");
-            }
-            if rest == "/versions?per_page=100&state=active" {
-                return ended(0, &pages(&self.image_versions), "");
-            }
-            let id = rest
-                .strip_prefix("/versions/")
-                .and_then(|id| id.parse::<u64>().ok());
-            let found = self
-                .image_versions
-                .iter()
-                .find(|version| version["id"].as_u64() == id);
-            match found {
-                Some(version) => ended(0, &pages(std::slice::from_ref(version)), ""),
-                None => failed("404 Not Found", &[DATE]),
-            }
         }
 
         fn skopeo(&mut self, args: &[String]) -> Attempt {
@@ -1195,15 +1019,15 @@ mod tests {
     }
 
     /// A hub with the draft of the plan (ID 5) and one asset, an older release (ID 4) with an
-    /// asset of its own, two tags, and the image.
+    /// asset of its own, the tags of both, and the image.
     fn drafted() -> Hub {
         Hub {
             releases: vec![
-                release(4, "v0.1.0-dev.41", false),
+                release(4, "v0.0.9", false),
                 release(5, &format!("v{VERSION}"), true),
             ],
             assets: vec![(4, asset(40, "old")), (5, asset(50, "SHA256SUMS"))],
-            tags: vec![tag("v0.1.0-dev.41", BASE)],
+            tags: vec![tag("v0.0.9", BASE), tag(&format!("v{VERSION}"), SHA)],
             image: Some(b"{}".to_vec()),
             ..Hub::default()
         }
@@ -1242,16 +1066,16 @@ mod tests {
         assert_eq!(
             words(&hub),
             [
-                "api --include --paginate repos/bitcldr/tadoru/releases?per_page=100 --jq .[] | {id, tag_name, draft, prerelease, target_commitish}",
+                "api --include --paginate repos/bitcldr/tadoru/releases?per_page=100 --jq .[] | {id, tag_name, draft, prerelease}",
                 "api --include --paginate repos/bitcldr/tadoru/releases/5/assets?per_page=100 --jq .[] | {id, name, state, digest}",
                 "api --include --paginate repos/bitcldr/tadoru/tags?per_page=100 --jq .[] | {name, commit: {sha: .commit.sha}}",
                 "--version",
-                "inspect --raw docker://ghcr.io/bitcldr/tadoru:0.1.0-dev.42",
+                "inspect --raw docker://ghcr.io/bitcldr/tadoru:0.1.0-alpha.1",
             ]
         );
         // The control: with no release of the plan, no assets are read, and the image is missing.
         let hub = Hub {
-            releases: vec![release(4, "v0.1.0-dev.41", false)],
+            releases: vec![release(4, "v0.0.9", false)],
             ..drafted()
         };
         let hub = Hub { image: None, ..hub };
@@ -1277,7 +1101,7 @@ mod tests {
         let bad_gateway = || failed("502 Bad Gateway", &[DATE]);
         // A page of the list, then a failure of the next: nothing of it is used.
         let partial = || {
-            let mut stdout = pages(&[release(4, "v0.1.0-dev.41", false)]);
+            let mut stdout = pages(&[release(4, "v0.0.9", false)]);
             stdout.extend(page("502 Bad Gateway", &[DATE], "{}").into_bytes());
             ended(1, &stdout, "gh: Server Error (HTTP 502)\n")
         };
@@ -1400,14 +1224,14 @@ mod tests {
                 "skopeo denied",
                 "inspect",
                 registry_refusal(
-                    "reading manifest 0.1.0-dev.42 in ghcr.io/bitcldr/tadoru: denied: permission_denied",
+                    "reading manifest 0.1.0-alpha.1 in ghcr.io/bitcldr/tadoru: denied: permission_denied",
                 ),
             ),
             (
                 "skopeo 403 at the manifest",
                 "inspect",
                 registry_refusal(
-                    "reading manifest 0.1.0-dev.42 in ghcr.io/bitcldr/tadoru: error parsing HTTP 403 response body: invalid character '<' looking for beginning of value",
+                    "reading manifest 0.1.0-alpha.1 in ghcr.io/bitcldr/tadoru: error parsing HTTP 403 response body: invalid character '<' looking for beginning of value",
                 ),
             ),
             (
@@ -1482,27 +1306,23 @@ mod tests {
                 "tags?",
                 failed("429 Too Many Requests", &[DATE, "Retry-After: 250"]),
             )]),
-            relations: vec![(format!("{BASE}...{SHA}"), "ahead")],
             ..drafted()
         };
         let (found, hub, _) = with(hub, |reader| {
             let first = reader.observe(BUDGET.settle, accept).map(drop);
-            (
-                first,
-                reader.relation(&sha(BASE), &sha(SHA)).map(|a| a.relation),
-            )
+            (first, reader.observe(BUDGET.first, accept).map(drop))
         });
         assert!(
             matches!(found.0, Err(Error::RateLimited { .. })),
             "{found:?}"
         );
-        assert_eq!(found.1.ok(), Some(Relation::Descendant));
+        assert!(found.1.is_ok(), "{found:?}");
         assert_eq!(
             words(&hub)
                 .iter()
-                .filter(|call| call.contains("compare"))
+                .filter(|call| call.contains("tags?"))
                 .count(),
-            1
+            2
         );
     }
 
@@ -1565,38 +1385,30 @@ mod tests {
             failed("429 Too Many Requests", &[DATE, &header])
         };
         // The settle phase has 120 s: a wait of 200 s stops it with no other request, and the
-        // comparison that follows, in a phase of 300 s, starts after the wait.
+        // first read that follows, in a phase of 300 s, starts after the wait.
         let hub = Hub {
             script: VecDeque::from([("tags?", limit("200"))]),
-            relations: vec![(format!("{BASE}...{SHA}"), "ahead")],
             ..drafted()
         };
         let (found, hub, _) = with(hub, |reader| {
             let first = reader.observe(BUDGET.settle, accept).map(drop);
-            (
-                first,
-                reader.relation(&sha(BASE), &sha(SHA)).map(|a| a.relation),
-            )
+            (first, reader.observe(BUDGET.first, accept).map(drop))
         });
         assert!(
             matches!(found.0, Err(Error::RateLimited { wait: 200, .. })),
             "{found:?}"
         );
-        assert_eq!(found.1.ok(), Some(Relation::Descendant));
+        assert!(found.1.is_ok(), "{found:?}");
         let limited_at = hub.starts[2];
-        let compared_at = hub.starts[3];
+        let next_at = hub.starts[3];
         assert!(
-            compared_at >= limited_at + Duration::from_secs(200),
+            next_at >= limited_at + Duration::from_secs(200),
             "{:?}",
             hub.starts
         );
-        // The control: with no wait, the comparison starts at once.
-        let hub = Hub {
-            relations: vec![(format!("{BASE}...{SHA}"), "ahead")],
-            ..drafted()
-        };
-        let (_, hub, _) = with(hub, |reader| reader.relation(&sha(BASE), &sha(SHA)));
-        assert_eq!(hub.starts, [Duration::ZERO]);
+        // The control: with no wait, the read starts at once.
+        let (_, hub, _) = with(drafted(), |reader| reader.observe(BUDGET.first, accept));
+        assert_eq!(hub.starts[0], Duration::ZERO);
         // A kept wait longer than the next phase stops it with no request, and no time passes.
         let hub = Hub {
             script: VecDeque::from([("tags?", limit("200"))]),
@@ -1644,10 +1456,6 @@ mod tests {
 
     pub(super) fn id(value: u64) -> ReleaseId {
         serde_json::from_value(json!(value)).expect("id")
-    }
-
-    pub(super) fn sha(value: &str) -> Sha {
-        Sha::read("sha", value).expect("sha")
     }
 
     #[test]
@@ -1718,33 +1526,6 @@ mod tests {
     }
 
     #[test]
-    fn g8_reads_the_relation_of_the_planned_commit_to_the_base() {
-        let hub = Hub {
-            relations: vec![(format!("{BASE}...{SHA}"), "behind")],
-            ..Hub::default()
-        };
-        let (found, hub, _) = with(hub, |reader| reader.relation(&sha(BASE), &sha(SHA)));
-        let found = found.expect("relation");
-        assert_eq!(
-            (found.base, found.head, found.relation),
-            (sha(BASE), sha(SHA), Relation::Ancestor)
-        );
-        assert_eq!(
-            words(&hub),
-            [format!(
-                "api --include repos/bitcldr/tadoru/compare/{BASE}...{SHA}?per_page=1 --jq {{status}}"
-            )]
-        );
-        let hub = Hub {
-            relations: vec![(format!("{BASE}...{SHA}"), "unknown")],
-            ..Hub::default()
-        };
-        let (found, hub, _) = with(hub, |reader| reader.relation(&sha(BASE), &sha(SHA)));
-        assert!(matches!(found, Err(Error::GhJson { .. })), "{found:?}");
-        assert_eq!(hub.calls.len(), 1);
-    }
-
-    #[test]
     fn a_release_is_read_again_by_its_id_with_its_assets() {
         let (found, hub, _) = with(drafted(), |reader| reader.release(id(5)));
         let found = found.expect("release");
@@ -1762,7 +1543,7 @@ mod tests {
         assert_eq!(
             words(&hub),
             [
-                "api --include repos/bitcldr/tadoru/releases/5 --jq {id, tag_name, draft, prerelease, target_commitish} + {upload_url, assets: [.assets[] | {id, name, state, digest}]}"
+                "api --include repos/bitcldr/tadoru/releases/5 --jq {id, tag_name, draft, prerelease} + {upload_url, assets: [.assets[] | {id, name, state, digest}]}"
             ]
         );
         let (found, _, _) = with(drafted(), |reader| reader.release(id(9)));

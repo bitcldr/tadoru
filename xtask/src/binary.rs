@@ -451,14 +451,14 @@ mod tests {
     #[test]
     fn the_version_line_is_the_release_version_and_the_whole_commit() {
         let sha = "c1847881c1847881c1847881c1847881c1847881";
-        let line = format!("tadoru 1.0.0-dev.42 ({sha})\n");
-        assert!(check_version_line(&line, "1.0.0-dev.42", sha).is_ok());
+        let line = format!("tadoru 1.0.0-alpha.1 ({sha})\n");
+        assert!(check_version_line(&line, "1.0.0-alpha.1", sha).is_ok());
         for other in [
             "tadoru 1.0.0 (c1847881c1847881c1847881c1847881c1847881)\n".to_owned(),
-            "tadoru 1.0.0-dev.42 (c1847881)\n".to_owned(),
-            format!("tadoru 1.0.0-dev.42 ({sha})"),
+            "tadoru 1.0.0-alpha.1 (c1847881)\n".to_owned(),
+            format!("tadoru 1.0.0-alpha.1 ({sha})"),
         ] {
-            let refused = check_version_line(&other, "1.0.0-dev.42", sha);
+            let refused = check_version_line(&other, "1.0.0-alpha.1", sha);
             assert!(
                 matches!(refused, Err(Error::BinaryVersionLine { .. })),
                 "{other}"

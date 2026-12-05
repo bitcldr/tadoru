@@ -17,7 +17,7 @@ oldest release of Tadoru that the recipe works with, and each outside tool that 
 
 | Recipe                                                        | What it does                                                          | Needs                                          | Author                                 |
 | ------------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------- | -------------------------------------- |
-| [Run Tadoru on a Raspberry Pi](run-tadoru-on-a-raspberry-pi/) | run Tadoru on a Raspberry Pi, and update it each night after a backup | 0.1.0-dev.31, 64-bit Raspberry Pi OS, curl, jq | [@bitcldr](https://github.com/bitcldr) |
+| [Run Tadoru on a Raspberry Pi](run-tadoru-on-a-raspberry-pi/) | run Tadoru on a Raspberry Pi, and update it each night after a backup | 0.1.0-alpha.1, 64-bit Raspberry Pi OS, curl, jq | [@bitcldr](https://github.com/bitcldr) |
 
 ## Add a recipe
 

@@ -22,7 +22,7 @@ pub enum Error {
     },
 
     #[error(
-        "a release starts from a CI run on main, a tag v*, or a dispatch on main; this run came from the event {name}"
+        "a release starts from a tag v*, and a test build from a dispatch on main; this run came from the event {name}"
     )]
     UnknownEvent { name: String },
 
@@ -32,19 +32,8 @@ pub enum Error {
     #[error("the CI run came from the event {event:?}; only a push to main releases")]
     RunNotPush { event: String },
 
-    #[error("the CI run is of the branch {branch:?}; only main releases")]
-    RunNotMain { branch: String },
-
-    #[error("the CI run ended with {conclusion:?}; only a run that passed releases")]
-    RunNotPassed { conclusion: String },
-
     #[error("the run is of the workflow {path:?}; only .github/workflows/ci.yml starts a release")]
     RunOtherWorkflow { path: String },
-
-    #[error(
-        "the CI run is of a commit of {head:?}, not of {repository:?}; a branch of a fork never releases"
-    )]
-    RunFromFork { head: String, repository: String },
 
     #[error("GITHUB_REF is {git_ref:?}; a tag run needs a tag named v and a version")]
     TagRef { git_ref: String },
@@ -87,7 +76,7 @@ pub enum Error {
     )]
     Fetch { stderr: String },
 
-    #[error("a dispatch releases only from main, and this one ran on {git_ref:?}")]
+    #[error("a dispatch builds only main, and this one ran on {git_ref:?}")]
     DispatchNotMain { git_ref: String },
 
     #[error(
@@ -139,20 +128,6 @@ pub enum Error {
     },
 
     #[error(
-        "the commit {sha} is the commit of the newest dev release {tag} ({release}), or an ancestor of it; no older code ships as a newer dev version"
-    )]
-    OldCommit {
-        sha: String,
-        tag: String,
-        release: String,
-    },
-
-    #[error(
-        "cannot fetch the tag {tag} of the newest dev release from origin: {stderr}; restore the tag, or delete that release"
-    )]
-    DevTagMissing { tag: String, stderr: String },
-
-    #[error(
         "the version {version} does not rank above the tag {tag}. Raise the version in Cargo.toml"
     )]
     Order { version: String, tag: String },
@@ -163,15 +138,18 @@ pub enum Error {
     TagNotCargo { tag: String, declared: String },
 
     #[error(
-        "the tag {tag} ends in dev.N, which names a build of main; give Cargo.toml a version without dev.N, then tag it"
+        "{tag} is not a release tag: {detail}. A release tag is {forms}, where N is a number from 1 with no leading zero, and it holds no build metadata; set such a version in Cargo.toml, then tag it",
+        forms = crate::gate::TAG_FORMS
     )]
-    DevTag { tag: String },
+    TagForm { tag: String, detail: String },
+
+    #[error(
+        "the plan of a test build, of the version {version}, is never published; only the plan of a tag run publishes"
+    )]
+    PublishTest { version: String },
 
     #[error("the release version is not a version: {0}")]
     Version(#[from] tadoru_core::VersionProblem),
-
-    #[error("{0}")]
-    ReleaseName(#[from] tadoru_core::ReleaseNameProblem),
 
     #[error("cannot read the version of the package tadoru from cargo metadata: {detail}")]
     CargoMetadata { detail: String },
@@ -229,18 +207,11 @@ pub enum Error {
     )]
     PlanOtherCargo { plan: String, declared: String },
 
-    #[error(
-        "the plan names the version {plan}, and its Cargo version, kind and run give {expected}"
-    )]
+    #[error("the plan names the version {plan}, and its Cargo version gives {expected}")]
     PlanOtherVersion { plan: String, expected: String },
 
     #[error("the plan names the tag {plan}, and its version gives {expected}")]
     PlanOtherTag { plan: String, expected: String },
-
-    #[error(
-        "the plan is of a tag run, and its Cargo version {declared} ends in dev.N, which only a build of main has; this is not a plan that release plan writes"
-    )]
-    PlanTagDev { declared: String },
 
     #[error(
         "the plan is of a {kind} run of the tag {tag}, and this run came from the event {event} of {git_ref}; download the plan of this run"
@@ -594,29 +565,6 @@ pub enum Error {
     },
 
     #[error(
-        "the list of releases gives the release with the id {id} twice, so it is not one picture of GitHub, and the floor of pruning cannot be read from it; re-run the failed jobs"
-    )]
-    ReleaseIdTwice { id: crate::publication::ReleaseId },
-
-    #[error(
-        "pruning stops before any deletion: {detail}, so the lists are not one picture of GitHub; re-run the failed jobs"
-    )]
-    PruneList { detail: String },
-
-    #[error("the release {tag} is published and checked, and pruning failed: {source}")]
-    PruneFailed { tag: String, source: Box<Error> },
-
-    #[error(
-        "pruning cannot delete images of this repository: {detail}. Unlink the package from the other repository and give this repository the admin role on it; until then no deletion runs"
-    )]
-    PrunePackage { detail: String },
-
-    #[error(
-        "pruning stops before it deletes more of {tag}: {detail}. Its lists no longer show GitHub as it is; check the version on GitHub, then re-run the failed jobs"
-    )]
-    PruneStale { tag: String, detail: String },
-
-    #[error(
         "the list of tags names {tag} twice, so it does not say which commit the tag names; re-run the failed jobs, and if this stays, check the tags of the repository on GitHub"
     )]
     TagTwice { tag: String },
@@ -630,38 +578,13 @@ pub enum Error {
     ExpectedAssets { detail: String },
 
     #[error(
-        "the dev version {version} has the run number {number}, below {floor}, the lowest of the {kept} dev releases that stay; pruning removes it, so it is never made again. The next build of main makes a new version",
-        kept = crate::gate::KEPT_DEV_RELEASES
-    )]
-    BelowFloor {
-        version: String,
-        number: u64,
-        floor: u64,
-    },
-
-    #[error(
-        "GitHub gave the comparison status {status:?}, and only identical, behind, ahead and diverged are known; re-run the failed jobs, and if this stays, check the compare API of GitHub"
-    )]
-    CompareStatus { status: String },
-
-    #[error(
-        "the newest dev release {tag} has no single tag in the repository, so the run cannot find its commit; check who changed the tag, then create it again at the commit of that release and re-run the failed jobs"
-    )]
-    DevTagGone { tag: String },
-
-    #[error(
-        "the tag {tag} names the commit {commit}, and this run releases {sha}; a tag never moves, so this run cannot finish. A raised version in Cargo.toml, or the next build of main, makes a new release"
+        "the tag {tag} names the commit {commit}, and this run releases {sha}; a tag never moves, so this run cannot finish. Raise the version in Cargo.toml and tag it to make a new release"
     )]
     TagElsewhere {
         tag: String,
         commit: String,
         sha: String,
     },
-
-    #[error(
-        "the tag {tag} is at {sha} and no published release holds it, and a build of main makes its own tag; check who made the tag and that no release run is publishing it, then delete the tag and re-run the failed jobs"
-    )]
-    TagWithoutRelease { tag: String, sha: String },
 
     #[error(
         "the release {tag} (id {id}) is published, and the repository has no tag {tag}; check who deleted the tag, then create it again at {sha} and re-run the failed jobs"
@@ -683,7 +606,7 @@ pub enum Error {
     },
 
     #[error(
-        "the published release {tag} (id {id}) holds {asset} as {found}, and this run made {expected}; a published release is never replaced, so this run cannot finish. A raised version in Cargo.toml, or the next build of main, makes a new release"
+        "the published release {tag} (id {id}) holds {asset} as {found}, and this run made {expected}; a published release is never replaced, so this run cannot finish. Raise the version in Cargo.toml and tag it to make a new release"
     )]
     PublishedDiffers {
         tag: String,
@@ -691,16 +614,6 @@ pub enum Error {
         asset: String,
         found: String,
         expected: String,
-    },
-
-    #[error(
-        "the draft release {tag} (id {id}) targets {target}, and this run releases {sha}; check that no release run is publishing that draft, then delete it and re-run the failed jobs"
-    )]
-    DraftElsewhere {
-        tag: String,
-        id: crate::publication::ReleaseId,
-        target: String,
-        sha: String,
     },
 
     #[error(
@@ -715,7 +628,7 @@ pub enum Error {
     },
 
     #[error(
-        "the image {image}:{version} has the digest {found}, and this run built {expected}; an image tag is never replaced, so this run cannot finish. A raised version in Cargo.toml, or the next build of main, makes a new image"
+        "the image {image}:{version} has the digest {found}, and this run built {expected}; an image tag is never replaced, so this run cannot finish. Raise the version in Cargo.toml and tag it to make a new image"
     )]
     ImageOther {
         image: String,
@@ -857,19 +770,6 @@ pub enum Error {
         "the final stage found steps that the draft stage did not finish: {steps}; re-run the failed jobs"
     )]
     StageIncomplete { steps: String },
-
-    #[error(
-        "publication stopped after the uploads on purpose (stop_after_upload, attempt 1); re-run the failed jobs to finish it with the same artifacts"
-    )]
-    StoppedAfterUpload,
-
-    #[error(
-        "--stop-after-upload belongs to a run by hand, and this run is a {event}; run it by hand to prove the recovery"
-    )]
-    StopNotByHand { event: String },
-
-    #[error("--stop-after-upload belongs to the draft stage, not to the final one")]
-    StopOnFinal,
 
     #[error("publication met a state it should never reach: {detail}")]
     Internal { detail: String },
