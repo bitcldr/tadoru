@@ -54,6 +54,8 @@ export const keys = {
   zones: ["zones", "list"],
   zone: (id: string) => ["zones", "one", id],
   records: (id: string) => ["zones", "records", id],
+  // The shared keys of TSIG. No answer of the list holds a secret.
+  tsigKeys: ["tsig-keys"],
 } as const satisfies Record<string, QueryKey | ((...parts: never[]) => QueryKey)>
 
 // Each family of keys, by what a change does to it. "pages": the family holds pages read with a
@@ -86,6 +88,7 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "rest
   { key: keys.zones, kind: "plain" },
   { key: ["zones", "one"], kind: "plain" },
   { key: ["zones", "records"], kind: "pages" },
+  { key: keys.tsigKeys, kind: "plain" },
 ]
 
 // "invalidate" marks a plain query stale, and a page that watches it reads again. "reset" drops
@@ -119,6 +122,8 @@ export type Change =
   // A change of the member keys of the zone `member` from the page of the
   // catalog zone `catalog`.
   | { kind: "catalog-member"; catalog: string; member: string }
+  // An add or a remove of a shared key, or one whose answer did not come.
+  | { kind: "tsig-keys" }
 
 const invalidate = (key: QueryKey, exact = true): Action => ({ do: "invalidate", key, exact })
 const reset = (key: QueryKey, exact = true): Action => ({ do: "reset", key, exact })
@@ -195,6 +200,9 @@ export function afterChange(change: Change): Action[] {
         reset(keys.records(change.catalog)),
         ...newRevision(),
       ]
+    // The health names a key file that does not read, and a change of a key reads the file again.
+    case "tsig-keys":
+      return [invalidate(keys.tsigKeys), invalidate(keys.health)]
   }
 }
 
