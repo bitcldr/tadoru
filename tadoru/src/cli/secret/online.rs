@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 use super::reply::{self, Entry, Failure, Kind, Reload};
 use super::value::read_value;
 use super::{Change, Said, Stop, terminal};
-use crate::socket::held::{Answered, Held, Unanswered};
+use crate::socket::held::{ANSWER_LIMIT, Answered, Held, Unanswered};
 
 /// The route of the list.
 const LIST: &str = "/api/node/secrets";
@@ -163,14 +163,16 @@ impl About {
 }
 
 impl Online {
+    /// Ask `method` on `route`, as [`Held::ask`] says, with an answer of at most `limit` bytes.
     pub(in crate::cli) fn ask(
         &mut self,
         method: Method,
         route: &str,
         body: Option<Zeroizing<Vec<u8>>>,
+        limit: usize,
     ) -> Result<Answered, Unanswered> {
         let Self { held, runtime } = self;
-        runtime.block_on(held.ask(method, route, body))
+        runtime.block_on(held.ask(method, route, body, limit))
     }
 
     /// End the connection, with every copy of a body that it holds.
@@ -181,7 +183,7 @@ impl Online {
 
     /// The answer of the list, or the refusal that stops the command before anything else.
     fn listed(&mut self, about: About, command: &str) -> Result<Answered, Stop> {
-        match self.ask(Method::GET, LIST, None) {
+        match self.ask(Method::GET, LIST, None, ANSWER_LIMIT) {
             Ok(answered) if answered.status == 200 => Ok(answered),
             Ok(answered) => Err(Stop::failed(refused(&answered, about, command))),
             Err(Unanswered::NotSent(why) | Unanswered::MayHaveLeft(why)) => {
@@ -235,7 +237,7 @@ impl Online {
         };
         let body = body_of(&value);
         drop(value);
-        let answered = self.ask(Method::PUT, &route_of(secret), Some(body));
+        let answered = self.ask(Method::PUT, &route_of(secret), Some(body), ANSWER_LIMIT);
         self.close();
         Said {
             result: changed(secret, Change::Set, answered),
@@ -249,7 +251,7 @@ impl Online {
             self.close();
             return Said::of(Err(stop));
         }
-        let answered = self.ask(Method::DELETE, &route_of(secret), None);
+        let answered = self.ask(Method::DELETE, &route_of(secret), None, ANSWER_LIMIT);
         self.close();
         Said::of(changed(secret, Change::Clear, answered))
     }

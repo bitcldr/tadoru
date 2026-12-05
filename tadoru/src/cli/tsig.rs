@@ -4,8 +4,8 @@
 //! The lock of the state root and its owner choose the path, as for `tadoru secret`, by the same
 //! code: the user that owns the state root takes its lock and, with the server stopped, reads and
 //! writes the key file itself through the descriptor of the root that was judged and locked. Held,
-//! or run as another user such as root, the command finds the server of the state root on the
-//! socket, and refuses: this build changes the keys only with the server stopped.
+//! or run as another user such as root, the command asks the server of the state root on the
+//! socket, and a process on the socket that is not that server gets nothing.
 //!
 //! With the server stopped the file is written in the order of a write of the secret task: the
 //! whole file as a temporary file of mode 0600, synced, renamed over the name, then the syncs of
@@ -30,10 +30,16 @@ use zeroize::Zeroizing;
 
 use super::secret::{Bound, Stop, Taken};
 use crate::secrets::{Cause, Failed, Files, Outcome, Step};
-use input::{Form, Source, read_secret};
+use input::{Form, GivenSecret, Source, read_secret};
 
 /// The reader of a secret file.
 mod input;
+/// A reader of JSON that copies nothing, for the answers of the server.
+mod json;
+/// The commands against a running server, over the socket.
+mod online;
+/// The reader of an answer of the server.
+mod reply;
 
 /// What `tadoru tsig` can do.
 #[derive(Debug, Clone, Subcommand)]
@@ -182,23 +188,11 @@ fn files_of(bound: &Bound) -> Result<Files, Stop> {
     files
 }
 
-/// The words of a server that runs, for the commands that change the keys only with it stopped.
-fn running() -> Stop {
-    Stop::failed(
-        "nothing changed: the server of this state root runs. Stop it, then run this again",
-    )
-}
-
 /// List the keys: one line for each, or `no TSIG key`.
 pub(crate) fn list(roots: &Roots) -> Told {
     let bound = match Bound::open(roots, "tadoru tsig list")? {
         Taken::Stopped(bound) => bound,
-        Taken::Running(online) => {
-            online.close();
-            return Err(Stop::failed(
-                "the server of this state root runs. Stop it, then run this again",
-            ));
-        }
+        Taken::Running(online) => return online::list(online),
     };
     let held = files_of(&bound)?.tsig().read();
     drop(bound);
@@ -287,8 +281,13 @@ pub(crate) fn add(
     let bound = match Bound::open(roots, &format!("tadoru tsig add {shown}"))? {
         Taken::Stopped(bound) => bound,
         Taken::Running(online) => {
-            online.close();
-            return Err(running());
+            return online::add(
+                online,
+                name,
+                algorithm,
+                given.as_ref().map(GivenSecret::expose),
+                out,
+            );
         }
     };
     let file = files_of(&bound)?.tsig();
@@ -348,20 +347,27 @@ pub(crate) fn add(
             }
         }
         Outcome::Uncommitted(failed) => Err(Stop::failed(unchanged(&roots.state.path, failed))),
-        Outcome::Unknown(failed) => {
-            let again = match made {
-                Some(_) => {
-                    "The secret that was made is lost: where the list shows the key, remove it \
-                     and make it again"
-                }
-                None => "Where it is not there, run this again",
-            };
-            Err(Stop::failed(format!(
-                "it is not known whether the key {shown} was added: {failed}. `tadoru tsig list` \
-                 shows whether it is there. {again}"
-            )))
-        }
+        Outcome::Unknown(failed) => Err(Stop::failed(not_known_added(
+            &shown,
+            made.is_some(),
+            &failed.to_string(),
+        ))),
     }
+}
+
+/// The words of an add whose result is not known, with why. A secret that was made for it is lost.
+fn not_known_added(shown: &str, made: bool, why: &str) -> String {
+    let again = match made {
+        true => {
+            "The secret that was made is lost: where the list shows the key, remove it and make it \
+             again"
+        }
+        false => "Where it is not there, run this again",
+    };
+    format!(
+        "it is not known whether the key {shown} was added: {why}. `tadoru tsig list` shows \
+         whether it is there. {again}"
+    )
 }
 
 /// The line of a key that was added with a secret that was given.
@@ -377,10 +383,7 @@ pub(crate) fn remove(roots: &Roots, name: &KeyName) -> Told {
     let shown = name.presented();
     let bound = match Bound::open(roots, &format!("tadoru tsig remove {shown}"))? {
         Taken::Stopped(bound) => bound,
-        Taken::Running(online) => {
-            online.close();
-            return Err(running());
-        }
+        Taken::Running(online) => return online::remove(online, name),
     };
     let file = files_of(&bound)?.tsig();
     let mut keys = base(file.read())?;

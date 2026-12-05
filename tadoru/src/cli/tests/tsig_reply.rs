@@ -1,0 +1,342 @@
+//! Tests of the reader of an answer of the routes of the TSIG keys: each answer as the routes write
+//! it, and each that it refuses.
+
+use super::*;
+
+/// A list as the route writes it, with names that hold an escape of their form, `\032` and `\"`,
+/// reads into the words of this command. Break: a name read with its JSON escape left in.
+#[test]
+fn a_list_reads_as_the_route_writes_it() {
+    let body = br#"{"keys":[{"name":"a\\\"b.example","algorithm":"hmac-sha1","secret_octets":20,"made":false,"created_at":1,"used_by":[]},{"name":"a\\032b.example","algorithm":"hmac-sha256","secret_octets":32,"made":true,"created_at":1796032800,"used_by":[{"zone":"example-com","setting":"transfer.allow[0].key"},{"setting":"zones.notify_key"}]}],"fault":null}"#;
+    let read = list(body).unwrap();
+    assert_eq!(read.fault, None);
+    assert_eq!(read.keys[0].name.as_str(), "a\\\"b.example");
+    assert_eq!(
+        read.keys[1..],
+        [Key {
+            name: Zeroizing::new(String::from("a\\032b.example")),
+            algorithm: TsigAlgorithm::HmacSha256,
+            secret_octets: 32,
+            made: true,
+            created_at: 1_796_032_800,
+            used_by: vec![
+                Use {
+                    zone: Some(Zeroizing::new(String::from("example-com"))),
+                    setting: String::from("transfer.allow[0].key"),
+                },
+                Use {
+                    zone: None,
+                    setting: String::from("zones.notify_key"),
+                },
+            ],
+        }]
+    );
+    let damaged = list(br#"{"keys":[],"fault":"wrong_mode"}"#).unwrap();
+    assert_eq!(damaged.fault, Some(TsigFileFault::WrongMode));
+}
+
+/// Each list that does not read: another escape, a word that this command does not know, a name
+/// that is not a name, a setting with a control byte, a missing field. Break: `json` that takes
+/// any escape in a value.
+#[test]
+fn a_list_that_does_not_read_is_refused() {
+    let key = |name: &str, algorithm: &str, setting: &str| {
+        format!(
+            r#"{{"keys":[{{"name":"{name}","algorithm":"{algorithm}","secret_octets":32,"made":true,"created_at":1,"used_by":[{{"setting":"{setting}"}}]}}],"fault":null}}"#
+        )
+    };
+    let good = "zones.notify_key";
+    assert!(list(key("a.example", "hmac-sha256", good).as_bytes()).is_some());
+    for body in [
+        key("a\\u0041.example", "hmac-sha256", good),
+        key("a\\/.example", "hmac-sha256", good),
+        key("a.example", "hmac-md5", good),
+        key("a..example", "hmac-sha256", good),
+        key(".", "hmac-sha256", good),
+        key("a.example", "hmac-sha256", "a b"),
+        key("a.example", "hmac-sha256", "a\\\\b"),
+        String::from(r#"{"keys":[],"fault":"no_such_word"}"#),
+        String::from(r#"{"keys":[]}"#),
+        String::from(r#"{"keys":[{"name":"a.example"}],"fault":null}"#),
+    ] {
+        assert!(list(body.as_bytes()).is_none(), "{body}");
+    }
+    assert!(list(b"{\"keys\":[],\"fault\":null}\\").is_none());
+}
+
+/// A 201 reads with its secret, and each that does not match the rule of a made secret is
+/// refused: not base64, not canonical, of another length. Its `Debug` holds no secret. Break: a
+/// secret taken whatever its length.
+#[test]
+fn an_add_reads_with_its_secret_checked() {
+    let secret = "c2VjcmV0IHNlY3JldCBzZWNyZXQgc2VjcmV0IHNlY3I=";
+    let body = |octets: usize, secret: &str| {
+        format!(
+            r#"{{"name":"x.example","algorithm":"hmac-sha256","secret_octets":{octets},"made":true,"created_at":1,"durable":true,"secret_base64":"{secret}"}}"#
+        )
+    };
+    let text = body(32, secret);
+    let read = added(text.as_bytes()).unwrap();
+    assert_eq!(read.name.as_str(), "x.example");
+    assert_eq!(read.secret, Some(secret));
+    assert_eq!(read.secret_octets, 32);
+    assert!(read.made && read.durable);
+    assert!(!format!("{read:?}").contains("c2Vj"), "{read:?}");
+    for (octets, secret) in [
+        (31, secret),
+        (32, "c2VjcmV0IHNlY3JldCBzZWNyZXQgc2VjcmV0IHNlY3J="),
+        (32, "c2VjcmV0IHNlY3JldCBzZWNyZXQgc2VjcmV0IHNlY3I"),
+        (32, "c2VjcmV0IHNlY3JldCBzZWNyZXQgc2VjcmV0IHNlY3*="),
+    ] {
+        assert!(added(body(octets, secret).as_bytes()).is_none(), "{secret}");
+    }
+    let given = r#"{"name":"x.example","algorithm":"hmac-sha1","secret_octets":20,"made":false,"created_at":1,"durable":false}"#;
+    let read = added(given.as_bytes()).unwrap();
+    assert_eq!(read.secret, None);
+    assert!(!read.made && !read.durable);
+}
+
+/// The kind of a problem comes from its `type`, and its `detail` is not read.
+#[test]
+fn a_problem_reads_by_its_type() {
+    let problem = |kind: &str| {
+        format!(r#"{{"type":"/problems/{kind}","title":"t","status":409,"detail":"MARKER"}}"#)
+    };
+    for (word, kind) in [
+        ("tsig-key-exists", Kind::Exists),
+        ("tsig-key-unknown", Kind::Unknown),
+        ("tsig-key-in-use", Kind::InUse),
+        ("tsig-keys-full", Kind::Full),
+        ("tsig-keys-uncertain", Kind::Uncertain),
+        ("not-found", Kind::NotFound),
+        ("something-else", Kind::Other),
+    ] {
+        assert_eq!(reply_kind(&problem(word)), Some(kind));
+    }
+    let in_use = r#"{"type":"/problems/tsig-key-in-use","title":"t","status":409,"detail":"d","used_by":[{"zone":"z","setting":"transfer.allow[1].key"}]}"#;
+    assert_eq!(
+        super::in_use(in_use.as_bytes()),
+        Some(vec![Use {
+            zone: Some(Zeroizing::new(String::from("z"))),
+            setting: String::from("transfer.allow[1].key"),
+        }])
+    );
+}
+
+/// A remove is said only where the answer names the key that was asked, in the form of this
+/// command, and says that it is gone. Break: `removed` that does not read the name.
+#[test]
+fn a_remove_reads_only_with_the_name_asked() {
+    assert!(removed(
+        br#"{"name":"x.example","removed":true}"#,
+        "x.example"
+    ));
+    assert!(removed(
+        br#"{"name":"X.Example","removed":true}"#,
+        "x.example"
+    ));
+    assert!(removed(br#"{"name":"a\\\"b","removed":true}"#, "a\\\"b"));
+    for body in [
+        r#"{"name":"x.example","removed":false}"#,
+        r#"{"name":"other.example","removed":true}"#,
+        r#"{"removed":true}"#,
+        r#"{"name":"x..example","removed":true}"#,
+    ] {
+        assert!(!removed(body.as_bytes(), "x.example"), "{body}");
+    }
+}
+
+/// A value of another type than the reader asks, which a parser that words its errors would copy
+/// into its error, is only `None`: a string at the top, for the list, an add, a remove and a
+/// problem, a string for `keys` or `used_by`, and a string for a key or a use. No parser but
+/// `json` sees the answer, as `the_readers_use_no_other_parser` holds. Break: `uses` that takes
+/// a string as an empty list.
+#[test]
+fn a_value_of_another_type_is_refused() {
+    let secret = "c2VjcmV0IHNlY3JldCBzZWNyZXQgc2VjcmV0IHNlY3I=";
+    let top = format!(r#""{secret}""#);
+    assert!(list(top.as_bytes()).is_none());
+    assert!(added(top.as_bytes()).is_none());
+    assert!(!removed(top.as_bytes(), "x.example"));
+    assert!(kind(top.as_bytes()).is_none());
+    assert!(super::in_use(top.as_bytes()).is_none());
+    for body in [
+        format!(r#"{{"keys":"{secret}","fault":null}}"#),
+        format!(r#"{{"keys":["{secret}"],"fault":null}}"#),
+        format!(
+            r#"{{"keys":[{{"name":"a.example","algorithm":"hmac-sha256","secret_octets":32,"made":true,"created_at":1,"used_by":"{secret}"}}],"fault":null}}"#
+        ),
+        format!(
+            r#"{{"keys":[{{"name":"a.example","algorithm":"hmac-sha256","secret_octets":32,"made":true,"created_at":1,"used_by":["{secret}"]}}],"fault":null}}"#
+        ),
+        format!(r#"{{"keys":[],"fault":["{secret}"]}}"#),
+    ] {
+        assert!(list(body.as_bytes()).is_none(), "{body}");
+    }
+    for body in [
+        format!(r#"{{"type":"/problems/tsig-key-in-use","used_by":["{secret}"]}}"#),
+        format!(r#"{{"type":"/problems/tsig-key-in-use","used_by":"{secret}"}}"#),
+    ] {
+        assert!(super::in_use(body.as_bytes()).is_none(), "{body}");
+    }
+    assert!(
+        added(
+            format!(r#"{{"name":["{secret}"],"algorithm":"hmac-sha256","secret_octets":32,"made":true,"durable":true}}"#)
+                .as_bytes()
+        )
+        .is_none()
+    );
+}
+
+/// A name reads as `Name::from_text` reads it, and is written as this command writes a name, for
+/// each kind of octet; and a name that does not read is refused, such as a secret with an empty
+/// label after it. The name is read in wiped buffers alone: no `Name` is made from it, as
+/// `the_readers_use_no_other_parser` holds. Breaks: a label of 64 octets taken; the case of an
+/// escaped letter kept.
+#[test]
+fn a_name_reads_as_a_name_does() {
+    let as_json = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
+    let read = |text: &str| {
+        let body = format!(r#"{{"name":"{}","removed":true}}"#, as_json(text));
+        let answer = json::object(body.as_bytes()).unwrap();
+        name(answer.member("name").unwrap()).map(|name| name.as_str().to_owned())
+    };
+    let label63 = "a".repeat(63);
+    let longest = format!("{label63}.{}", "b".repeat(62));
+    for text in [
+        "x.example",
+        "X.Example.",
+        "a\\032b.example",
+        "a\\\"b",
+        "a\\.b.example",
+        "a\\\\b",
+        "\\065\\090\\097\\255\\000.(;@$)",
+        "a\\q.example",
+        "é.example",
+        longest.as_str(),
+    ] {
+        let expected =
+            dns_proto::Name::from_text(text).map(|name| crate::cli::tsig::presented(&name));
+        assert_eq!(read(text), expected, "{text}");
+    }
+    let secret = "c2VjcmV0IHNlY3JldCBzZWNyZXQgc2VjcmV0IHNlY3I=";
+    for text in [
+        format!("{secret}..example"),
+        format!("{label63}a.example"),
+        format!("{longest}.c"),
+        String::from("."),
+        String::from(""),
+        String::from("a\\25"),
+        String::from("a\\256"),
+        String::from("a\\"),
+    ] {
+        assert_eq!(read(&text), None, "{text}");
+    }
+}
+
+/// No parser but `json` reads an answer, no name is parsed by `Name::from_text`, no zone is
+/// checked by `ZoneId::new`, which copies it. So a refusal leaves no copy in a buffer that nothing
+/// wipes. Breaks: a reader that calls `serde_json`; a zone checked by `ZoneId::new`.
+#[test]
+fn the_readers_use_no_other_parser() {
+    for (file, source) in [
+        ("reply.rs", include_str!("../tsig/reply.rs")),
+        ("json.rs", include_str!("../tsig/json.rs")),
+    ] {
+        for call in [
+            "serde_json::",
+            "serde::",
+            "from_text(",
+            "RawValue",
+            "ZoneId::new(",
+        ] {
+            assert!(!source.contains(call), "{file} holds {call}");
+        }
+    }
+}
+
+/// A setting reads only in a form that names a key, with its index, and a zone only as a zone id.
+/// So a list or a refusal of a remove that holds other text in them, such as a secret, does not
+/// read, and the words of this command never print it. Break: `setting` that takes any word.
+#[test]
+fn a_setting_reads_only_in_a_form_that_names_a_key() {
+    for good in [
+        "notify_key",
+        "primary_key",
+        "transfer.allow[0].key",
+        "transfer.allow[12].key[7]",
+        "update.allow[3].key",
+        "update.forward[99999].key[0]",
+    ] {
+        assert_eq!(setting(good, true), Some(good), "{good}");
+        assert_eq!(setting(good, false), None, "{good}");
+    }
+    for good in ["zones.notify_key", "zones.transfer.allow[2].key[1]"] {
+        assert_eq!(setting(good, false), Some(good), "{good}");
+        assert_eq!(setting(good, true), None, "{good}");
+    }
+    for bad in [
+        "zones.primary_key",
+        "zones.update.allow[0].key",
+        "transfer.allow[01].key",
+        "transfer.allow[].key",
+        "transfer.allow[123456].key",
+        "transfer.allow[0].key[8]",
+        "transfer.allow[0].key[0][0]",
+        "transfer.allow[0].keys",
+        "transfer.allow[0]",
+        "transfer.allow[0].key.c2VjcmV0",
+        "c2VjcmV0IHNlY3JldCBzZWNyZXQgc2VjcmV0IHNlY3I=",
+        "",
+    ] {
+        assert_eq!(setting(bad, true), None, "{bad}");
+        assert_eq!(setting(bad, false), None, "{bad}");
+    }
+    let marker = "c2VjcmV0IHNlY3JldCBzZWNyZXQgc2VjcmV0IHNlY3I=";
+    let listed = |used: &str| {
+        format!(
+            r#"{{"keys":[{{"name":"a.example","algorithm":"hmac-sha256","secret_octets":32,"made":true,"created_at":1,"used_by":[{used}]}}],"fault":null}}"#
+        )
+    };
+    let in_use = |used: &str| {
+        format!(
+            r#"{{"type":"/problems/tsig-key-in-use","title":"t","status":409,"detail":"d","used_by":[{used}]}}"#
+        )
+    };
+    let good = r#"{"zone":"example-com","setting":"transfer.allow[0].key"}"#;
+    assert!(list(listed(good).as_bytes()).is_some());
+    assert!(super::in_use(in_use(good).as_bytes()).is_some());
+    for used in [
+        format!(r#"{{"zone":"example-com","setting":"{marker}"}}"#),
+        format!(r#"{{"setting":"{marker}"}}"#),
+        format!(r#"{{"zone":"{marker}","setting":"notify_key"}}"#),
+        String::from(r#"{"zone":"Example-com","setting":"notify_key"}"#),
+        String::from(r#"{"setting":"notify_key"}"#),
+    ] {
+        assert!(list(listed(&used).as_bytes()).is_none(), "{used}");
+        assert!(super::in_use(in_use(&used).as_bytes()).is_none(), "{used}");
+    }
+}
+
+fn reply_kind(body: &str) -> Option<Kind> {
+    kind(body.as_bytes())
+}
+
+/// No `Debug` of a value of the reader or of a key or a use of the list holds text of the answer:
+/// not a member name, not a string, not a number, not a name, a zone or a setting. Break: the text
+/// of a string in the `Debug` of `Json`.
+#[test]
+fn no_debug_holds_text_of_the_answer() {
+    let body = br#"{"keys":[{"name":"marker-n.example","algorithm":"hmac-sha256","secret_octets":32,"made":true,"created_at":1796032800,"used_by":[{"zone":"marker-z","setting":"transfer.allow[0].key"}],"MARKER-M":"MARKER-V","n":4242}],"fault":null}"#;
+    let answer = json::object(body).unwrap();
+    let read = list(body).unwrap();
+    let added = added(
+        br#"{"name":"marker-a.example","algorithm":"hmac-sha256","secret_octets":32,"made":true,"durable":true,"secret_base64":"c2VjcmV0IHNlY3JldCBzZWNyZXQgc2VjcmV0IHNlY3I="}"#,
+    )
+    .unwrap();
+    let shown = format!("{answer:?} {:?} {read:?} {added:?}", answer.member("keys"));
+    for marker in ["MARKER", "marker", "4242", "transfer", "hmac", "c2Vj"] {
+        assert!(!shown.contains(marker), "{marker} in {shown}");
+    }
+    assert!(shown.contains("String(<"), "{shown}");
+}

@@ -18,8 +18,9 @@ use zeroize::Zeroizing;
 
 use super::{DEADLINE, PROBE_DEADLINE};
 
-/// The most answer that this reads. An answer of these routes is a few hundred bytes.
-const ANSWER_LIMIT: usize = 64 * 1024;
+/// The most answer that a request reads, where its route sets no other limit. An answer of the
+/// routes of the secrets is a few hundred bytes.
+pub(crate) const ANSWER_LIMIT: usize = 64 * 1024;
 
 /// The body of a request, whose bytes are overwritten where it is dropped. Its `Debug` prints no
 /// byte.
@@ -166,20 +167,22 @@ impl Held {
     }
 
     /// Ask `method` on `route` over this connection, with `body` as JSON where it is given, and
-    /// no credential. On an error or at the end of the time, the connection ends, and every copy
-    /// of the body that this process holds is dropped before the answer.
+    /// no credential. An answer of more than `limit` bytes is an error, and the buffer of the
+    /// answer is made at that size first. On an error or at the end of the time, the connection
+    /// ends, and every copy of the body that this process holds is dropped before the answer.
     pub(crate) async fn ask(
         &mut self,
         method: hyper::Method,
         route: &str,
         body: Option<Zeroizing<Vec<u8>>>,
+        limit: usize,
     ) -> Result<Answered, Unanswered> {
         let outcome = match self.pump {
             None => Err(Unanswered::NotSent(format!(
                 "{}: the connection ended before this",
                 self.path.display()
             ))),
-            Some(_) => self.exchange(method, route, body).await,
+            Some(_) => self.exchange(method, route, body, limit).await,
         };
         if outcome.is_err() {
             self.close().await;
@@ -192,6 +195,7 @@ impl Held {
         method: hyper::Method,
         route: &str,
         body: Option<Zeroizing<Vec<u8>>>,
+        limit: usize,
     ) -> Result<Answered, Unanswered> {
         let path = self.path.display().to_string();
         let mut request = hyper::Request::builder()
@@ -242,9 +246,9 @@ impl Held {
                 }
             };
             let status = response.status().as_u16();
-            let mut incoming = http_body_util::Limited::new(response.into_body(), ANSWER_LIMIT);
+            let mut incoming = http_body_util::Limited::new(response.into_body(), limit);
             // The answer goes into one buffer of its largest size, so no growth leaves a copy.
-            let mut body = Zeroizing::new(Vec::with_capacity(ANSWER_LIMIT));
+            let mut body = Zeroizing::new(Vec::with_capacity(limit));
             while let Some(frame) = incoming.frame().await {
                 let frame = frame.map_err(|error| {
                     Unanswered::MayHaveLeft(format!(

@@ -80,16 +80,14 @@ one command's own.
 | `secret set`        | Works. The server tries the value and writes it, sent over its socket |
 | `secret clear`      | Works. The server clears the secret                             |
 | `secret list`       | Needs it. It reads which secrets the server holds               |
-| `tsig list`, `tsig add`, `tsig remove` | Refused. They read and write the TSIG key file under the state root's lock |
+| `tsig list`, `tsig add`, `tsig remove` | Works. The server lists, adds or removes the TSIG key, sent over its socket |
 | `health`            | Needs it. It reads the running server over the socket           |
 | `dig`               | Works. It asks from its own process, and needs no server        |
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
 | `rewrite`           | Refused. It replaces each state store that the server holds open |
 
-Fourteen commands need the server stopped. `tsig list`, `tsig add` and `tsig remove` read and
-write `secrets/tsig/keys.toml`, which the running server writes, so they take the state root's
-lock. `config recover-pending` moves aside `pending-lists.toml`, which the
+Eleven commands need the server stopped. `config recover-pending` moves aside `pending-lists.toml`, which the
 running server writes, so it takes the state root's lock. `restore` replaces the files the server is reading, so it
 takes the state root's lock. `rewrite` replaces each state store with a copy of it, so it takes the
 lock too. `acme rotate-account-key` writes the account key, which the
@@ -1608,16 +1606,15 @@ and a name that is not a secret with 2.
 Add, remove or list the TSIG keys of the server. A TSIG key is a name, an algorithm and a secret
 that this server shares with a peer, to sign zone transfers, updates and NOTIFY messages. The keys
 are in one file, `secrets/tsig/keys.toml` under the state root, of mode 0600 in directories of mode
-0700. The commands read and write that file themselves, with the server stopped. While the server
-runs, they refuse, and nothing changes: stop the server first.
+0700. While the server runs, the commands ask it over the socket, and the server makes the change.
+With the server stopped, they read and write that file themselves. That is the way to see and
+change the keys where the server does not start.
 
 ```bash
-sudo systemctl stop tadoru
 sudo -u tadoru tadoru tsig add xfr.example.com
 sudo -u tadoru tadoru tsig add old.example.com --algorithm hmac-sha1 --secret-file old.key
 sudo -u tadoru tadoru tsig list
 sudo -u tadoru tadoru tsig remove xfr.example.com
-sudo systemctl start tadoru
 ```
 
 | Command       | Argument            | Options                                              |
@@ -1670,9 +1667,12 @@ one that was made.
 `list` prints one line for each key, in the order of the names, with no secret:
 
 ```
-xfr.example.com: hmac-sha256, 32 octets, made by the server, added 2026-12-04 10:00:00 UTC
 old.example.com: hmac-sha1, 20 octets, given, added 2026-12-04 10:05:00 UTC
+xfr.example.com: hmac-sha256, 32 octets, made by the server, added 2026-12-04 10:00:00 UTC
 ```
+
+While the server runs, a line also names each setting of the running configuration that names the
+key, such as `, used by zone example-com at transfer.allow[0].key`.
 
 It prints `no TSIG key` where there is none. Where the key file does not read, it says `the key
 file does not read`, with the word of the health report, and ends with exit code 1. Then `add` and
@@ -1680,15 +1680,36 @@ file does not read`, with the word of the health report, and ends with exit code
 it is. Fix the file, by the rule of a secret of the node, and run the command again: a regular file
 of the account that runs the server, of mode 0600.
 
+### While the server runs
+
+The commands find the running server, check it and talk to it as the commands of [`tadoru
+secret`](#tadoru-secret) do. They go over the socket as root or as the user of the server, and need
+no account. Run as the user that owns the state root, a command takes the lock first, and asks the
+socket only where a server holds it. Run as another user, such as root, it takes no lock and asks
+the socket. Before anything goes out, it checks that the process on the socket is of the owner of
+the state root and holds its lock. Once a command has asked the server, it never writes the file
+itself, whatever the answer.
+
+The command prints no free text of the server, such as the `detail` of a refusal, which could hold
+what the server was sent. It prints its own words for each answer: `nothing changed` and why for a
+refusal, and `it is not known whether` for a change whose answer did not come or does not say. From
+an answer, it prints a key name only where the name reads as a domain name, a zone only where it is
+a zone id, and a setting only where it is a setting that names a key, such as
+`transfer.allow[0].key`. An answer with other text there does not read, and the command says so. A
+change is done only where its answer names the key that was asked, and for `add`, its algorithm and
+the length of its secret too. A secret that the server made goes from its answer to the clause on
+standard output, and nowhere else. `remove` of a key that the running configuration names is
+refused, and the words name each setting.
+
 ### The rules of the state root
 
-The commands follow the rules of `secret set` and `secret clear` with the server stopped:
+With the server stopped, the commands follow the rules of `secret set` and `secret clear`:
 
 - They run as the account that owns the state root, usually `tadoru`. Run as root, or as another
-  user, over a state root of `tadoru`, they refuse. A key file of another owner gives the server no
-  key at its next start.
-- They take the lock of the state root and hold it until they end. A held lock is refused, with
-  what was seen.
+  user, over a state root of `tadoru` with no server running, they refuse. A key file of another
+  owner gives the server no key at its next start.
+- They take the lock of the state root and hold it until they end. A lock that another command
+  holds, with no server on the socket, is refused, with what was seen.
 - They refuse a state root with no `owner.lock`, and the mark of a restore that did not finish.
 - They use the state root that they found when they started. If the path names another directory
   while they run, they write nothing there.
@@ -1698,9 +1719,9 @@ The commands follow the rules of `secret set` and `secret clear` with the server
 Each command ends with exit code 0 where the change is in place and synced, and where the list
 came. It ends with 1 where a change was refused, failed or is not certain:
 
-- A key whose sync after the rename failed is in place and serves from the next start, and a crash
-  can still lose it. A made secret is still printed, because no later command can give it. After a
-  crash, `tadoru tsig list` shows whether the key is there. Where it is gone, add it again.
+- A key whose sync after the rename failed is in place, and a crash can still lose it. A made
+  secret is still printed, because no later command can give it. After a crash, `tadoru tsig list`
+  shows whether the key is there. Where it is gone, add it again.
 - A change whose result is not known says `it is not known whether`. `tadoru tsig list` shows
   whether the key is there. A secret that was made for that change is lost: where the list shows
   the key, remove it and make it again.
