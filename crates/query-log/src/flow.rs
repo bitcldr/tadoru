@@ -62,12 +62,17 @@ pub const QUEUE_DEPTH: usize = crate::QUEUE_DEPTH;
 /// The bytes that the items of the queue hold, by an upper bound of each.
 pub const QUEUE_BYTES: usize = 16 << 20;
 
-/// The bound of all that waits for a sync, by its size in memory: the rows that wait, and the
-/// count groups that wait.
+/// The bound of all that waits for a sync, by its size in memory: the rows that wait, the count
+/// groups that wait, and the frames of a retry.
 pub const PENDING_BYTES: usize = 8 << 20;
 
+/// The room of [`PENDING_BYTES`] that the frames since the last sync keep, which the open segment
+/// holds for a repair: a frame of rows of [`FLUSH_BYTES`] and its header fit in it. The writer
+/// appends no frame past it before a sync, and the intake takes no item past the rest.
+pub const RETRY_ROOM: usize = FLUSH_BYTES + (64 << 10);
+
 /// The bytes of all that waits past which the intake takes no item.
-pub(crate) const TAKE_BOUND: usize = PENDING_BYTES;
+pub(crate) const TAKE_BOUND: usize = PENDING_BYTES - RETRY_ROOM;
 
 /// How often the writer appends a frame of the rows that wait and a counts frame.
 pub const FLUSH_EVERY: Duration = Duration::from_secs(60);

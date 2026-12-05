@@ -1,10 +1,18 @@
 //! A start after an earlier run: the frames of the segment that it takes up again in the snapshot,
-//! and a segment at the bound of its index or of its size that takes no start frame.
+//! a segment at the bound of its index or of its size that takes no start frame, and a head whose
+//! sync failed at a roll, so that no two heads name one segment.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::testing::{NOW, Run, frames, free, once, send, taken, valid_end};
-use crate::durable::Tree;
+use std::collections::BTreeSet;
+
+use rustix::io::Errno;
+
+use super::FLUSH_EVERY;
+use super::testing::{
+    HOUR, NOW, Run, all_frames, frames, free, once, send, shown, taken, valid_end,
+};
+use crate::durable::{Step, Tree};
 use crate::frame::{Body, Gap, GapCause, Kind};
 use crate::segment::{self, AppendError, Rule, Start};
 
@@ -114,4 +122,61 @@ fn a_start_on_a_segment_within_a_start_frame_of_its_size_bound_writes_it_in_the_
     let bytes = std::fs::read(run.telemetry().join("log/2026/12/03/001.seg")).unwrap();
     run.size_bound = valid_end(&bytes) as u64 + 8;
     starts_in_the_next_segment(run);
+}
+
+#[test]
+fn a_failed_sync_of_a_head_at_a_roll_is_repaired_and_a_restart_names_each_segment_once() {
+    let mut run = Run::started();
+    send(&run, 0, 5, NOW);
+    taken(&run);
+    shown(&run, 5);
+    run.step(FLUSH_EVERY);
+    run.until("the first rows", |_| run.ids_on_disk().len() == 5);
+    // The next day rolls the segment, and the sync of the head of the next one fails once.
+    let next = "telemetry/log/2026/12/04/001.seg";
+    run.recorder.fail(Step::SyncData, next, Errno::IO);
+    let from = run.recorder.mark();
+    run.clock.step_wall(14 * HOUR);
+    send(&run, 5, 5, NOW + 14 * HOUR);
+    taken(&run);
+    shown(&run, 5);
+    run.step(FLUSH_EVERY);
+    run.until("the rows of the next day", |_| {
+        run.ids_on_disk().len() == 10
+    });
+    let lines = run.recorder.lines(from);
+    assert!(
+        lines.contains(&format!("fdatasync {next} failed")),
+        "{lines:#?}"
+    );
+    assert_eq!(run.flow().health().writes_stopped, None);
+    assert!(run.stop());
+    run.start(free());
+    run.until_started();
+    send(&run, 10, 3, NOW + 14 * HOUR);
+    taken(&run);
+    assert!(run.stop());
+    let files = frames(&run.telemetry());
+    let mut numbers = BTreeSet::new();
+    for (name, frames) in &files {
+        let heads: Vec<u64> = frames
+            .iter()
+            .filter_map(|frame| frame.head.map(|(_, number)| number))
+            .collect();
+        assert_eq!(heads.len(), 1, "{name}: {heads:?}");
+        assert!(
+            numbers.insert(heads[0]),
+            "{name}: the head {} twice",
+            heads[0]
+        );
+    }
+    assert_eq!(numbers.into_iter().collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(once(&run.ids_on_disk()).len(), 13);
+    assert_eq!(
+        all_frames(&run)
+            .iter()
+            .filter(|frame| frame.start.is_some())
+            .count(),
+        2
+    );
 }

@@ -186,6 +186,23 @@ fn merge(into: &mut Counters, from: Counters) {
     }
 }
 
+/// An upper bound of the bytes of a counts frame of `groups`, past its header.
+pub(crate) fn frame_bound(groups: &[CountGroup]) -> usize {
+    groups
+        .iter()
+        .map(|group| {
+            GROUP_BOUND + KEY_BOUND * (group.counters.types.len() + group.counters.rcodes.len())
+        })
+        .sum()
+}
+
+/// An upper bound of the bytes of a group in a counts frame, past its keys: its hour and its 105
+/// counters and sums at 10 bytes a varint, with room.
+const GROUP_BOUND: usize = 2_048;
+
+/// An upper bound of the bytes of one type or code with its count in a counts frame.
+const KEY_BOUND: usize = 16;
+
 /// `groups` in counts frames, each of at most [`MAX_GROUPS`] groups and [`MAX_KEYS`] types and
 /// codes, the hours rising in each. A group holds at most 320 keys and about 1 KB more, so a frame
 /// within those two bounds unpacks to about 2 MB at most, within the bound of a body.

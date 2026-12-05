@@ -188,8 +188,8 @@ pub(crate) struct Shared {
     snapshot: Mutex<Arc<Snapshot>>,
     pub(crate) clock: Clock,
     pub(crate) switches: Switches,
-    /// The bytes of all that waits for a sync: the rows and the count groups. The intake takes no
-    /// item past `PENDING_BYTES`.
+    /// The bytes of all that waits for a sync: the rows, the count groups and the frames of a
+    /// retry. The intake takes no item past `PENDING_BYTES` less the room of the frames.
     pub(crate) pending: AtomicUsize,
     /// The items in the queue, and their bytes.
     pub(crate) queued: AtomicUsize,
@@ -261,6 +261,9 @@ pub(crate) struct Shared {
     /// What the writer runs in a flush before its sync.
     #[cfg(test)]
     pub(crate) before_sync: Hook,
+    /// What the writer runs at the end of the limit, after the sync of what it wrote.
+    #[cfg(test)]
+    pub(crate) end_turn: Hook,
     /// How many times a stop past its limit looked whether the writer is late.
     #[cfg(test)]
     pub(crate) past_looks: AtomicUsize,
@@ -291,6 +294,9 @@ pub(crate) struct Shared {
     /// The writer wrote the first gap of a panic, or failed to.
     #[cfg(test)]
     pub(crate) recovered: AtomicBool,
+    /// The turns of the writer that left a frame for the next turn, for want of the room of a retry.
+    #[cfg(test)]
+    pub(crate) splits: AtomicUsize,
     /// The last thread of the flow counted what no sync covers.
     #[cfg(test)]
     counted_at_end: AtomicBool,
@@ -402,6 +408,8 @@ impl Shared {
             #[cfg(test)]
             before_sync: Hook::default(),
             #[cfg(test)]
+            end_turn: Hook::default(),
+            #[cfg(test)]
             past_looks: AtomicUsize::new(0),
             #[cfg(test)]
             past_look: Hook::default(),
@@ -421,6 +429,8 @@ impl Shared {
             in_recovery: Hook::default(),
             #[cfg(test)]
             recovered: AtomicBool::new(false),
+            #[cfg(test)]
+            splits: AtomicUsize::new(0),
             #[cfg(test)]
             counted_at_end: AtomicBool::new(false),
         }

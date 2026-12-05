@@ -4,9 +4,9 @@
 //! until the writer has the start frame of the run on the disk. It adds each count to the group
 //! of its hour. It publishes the rows that wait at 256 rows and each second, and on the same timer
 //! it says whether the oldest item that no sync covers is older than twice `FLUSH_EVERY`. It takes
-//! no item while all that waits holds `PENDING_BYTES`: it publishes its rows and wakes the writer
-//! for a flush, and the queue fills and drops meanwhile. At a stop it drains the queue, and counts
-//! as lost each item that nothing can write any more.
+//! no item while all that waits holds `PENDING_BYTES` less the room of the frames of a retry: it
+//! publishes its rows and wakes the writer for a flush, and the queue fills and drops meanwhile. At
+//! a stop it drains the queue, and counts as lost each item that nothing can write any more.
 //!
 //! At a stop the intake closes the queue once it reads it empty, or at once where the limit of the
 //! stop ends: a send from then on counts its item as lost, and the intake takes items until no send

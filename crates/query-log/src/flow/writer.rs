@@ -7,12 +7,20 @@
 //! same swap that their frames enter the snapshot. At a stop it writes and syncs what waits, until
 //! the limit of the stop ends.
 //!
-//! A write or a sync that fails stops the writes until a restart: nothing more is written to any
-//! file of the log, so no frame is ever in two files.
+//! The frames since the last sync stay within [`RETRY_ROOM`]: past it, the rest waits for the next
+//! turn. A write that fails is cut back and written again at the next turn. A sync that fails is cut
+//! back to the last sync, and the frames since then are written again from memory and synced. A
+//! cut, a write again or a second sync that fails stops the writes until a restart: nothing more
+//! is written to any file of the log, so no frame is ever in two files.
 //!
 //! The groups of a counts frame stay in memory until a sync covers the frame, and where the writes
 //! stop first, they are counted as dropped. A roll syncs the frames before its seal, so a seal that
-//! fails leaves them synced and not counted.
+//! fails leaves them synced and not counted. Where the limit of a stop ends, the writer syncs once
+//! what it wrote, with no new append: each item is then on the disk or counted. No item that a
+//! sync covered is counted. One limit stays: where the repair of a failed sync fails too, as a cut
+//! that fails or a second sync that fails after the frames went to the file again, the frames
+//! since the last sync can reach the disk and still be counted as dropped. A count then says more
+//! than the log lost, never less.
 //!
 //! A panic of the writer or of the intake counts as a crash, and no exact count is kept after it:
 //! the writes stop, and gaps of an unknown count cover the time of the loss.
@@ -23,13 +31,15 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::counts::{merge_groups, split};
+use super::counts::{frame_bound, merge_groups, split};
 use super::held::Held;
 use super::shared::{Chunk, Shared, State};
-use super::{FLUSH_BYTES, FLUSH_EVERY, FLUSH_ROWS, PUBLISH_ROWS, TAKE_BOUND};
+use super::{FLUSH_BYTES, FLUSH_EVERY, FLUSH_ROWS, PUBLISH_ROWS, RETRY_ROOM, TAKE_BOUND};
 use super::{begin, panicked};
 use crate::durable::Tree;
-use crate::frame::{Body, CountGroup, Counters, Gap, GapCause, Position, Row, Unwritable};
+use crate::frame::{
+    Body, CountGroup, Counters, Gap, GapCause, MAX_HEADER, Position, Row, Unwritable,
+};
 use crate::part::{Ids, Part};
 use crate::segment::{self, AppendError, MAX_SPAN_MS, OpenSegment, Rule, SegmentError, Start};
 use crate::writer::{Loss, Window};
@@ -49,7 +59,8 @@ const DRAIN_TICK: Duration = Duration::from_millis(10);
 /// Why a step of the writer did not end.
 #[derive(Debug)]
 enum Fault {
-    /// The step is tried again at the next turn: the next segment did not open.
+    /// The step is tried again at the next turn: a write was cut back, or the next segment did not
+    /// open.
     Again,
     /// The frame cannot be encoded. Nothing was written.
     Unwritable(Unwritable),
@@ -97,6 +108,9 @@ pub(crate) struct Writer {
     last_flush: Duration,
     /// A step failed and is tried again after [`SYNC_GAP`].
     again: bool,
+    /// Frames wait past [`RETRY_ROOM`] for the next turn, after the sync of this one. At a stop the
+    /// next turn comes at once.
+    more: bool,
 }
 
 /// Run the writer: the start of its run, its turns until a stop, and the hand back of what it did
@@ -229,6 +243,7 @@ impl Writer {
             last_flush,
             appended: Vec::new(),
             again: false,
+            more: false,
         }
     }
 
@@ -314,6 +329,24 @@ impl Writer {
                     }
                 }
                 Turn::End => {
+                    // One sync of what is written, with no new append: a row is then on the disk
+                    // or counted as lost.
+                    let shared = Arc::clone(&self.shared);
+                    let unsynced = self
+                        .open
+                        .as_ref()
+                        .is_some_and(|open| open.durable_end() != open.written_end);
+                    let synced = match unsynced {
+                        true => shared.on_disk(|| self.sync()),
+                        false => Ok(()),
+                    };
+                    #[cfg(test)]
+                    shared.end_turn.run();
+                    match synced {
+                        Ok(()) => self.after_sync(),
+                        Err(Fault::Stop(why)) => self.stop(why),
+                        Err(_) => {}
+                    }
                     tracing::warn!(target: TARGET, "the limit of the stop ended before the query log wrote what waited");
                     return;
                 }
@@ -361,6 +394,7 @@ impl Writer {
                     || !state.counts.is_empty()
                     || !state.chunks.is_empty()
                     || self.again
+                    || self.more
                     || !self.counts.is_empty()
                     || self.dropped.is_some()
                     || shared.dropped.total() > 0
@@ -373,6 +407,7 @@ impl Writer {
             }
             // An intake at its bound takes no item until a flush frees room.
             let rows_due = self.again
+                || self.more
                 || state.fresh_rows >= FLUSH_ROWS
                 || state.fresh_bytes >= FLUSH_BYTES
                 || shared.pending() >= TAKE_BOUND;
@@ -396,6 +431,7 @@ impl Writer {
     fn flush_steps(&mut self) {
         self.last_flush = self.shared.clock.mono();
         self.again = false;
+        self.more = false;
         self.reserve();
         let done = self
             .open_next()
@@ -533,6 +569,13 @@ impl Writer {
                 rows.next();
             }
             let last = frame.last().map(|row| row.id);
+            if !self.has_room(bytes + bytes / 64 + MAX_HEADER) {
+                // The rest waits for the next turn, after the sync of what this one wrote.
+                self.more = true;
+                #[cfg(test)]
+                self.shared.splits.fetch_add(1, Ordering::AcqRel);
+                return Ok(());
+            }
             match self.append(&Body::Rows(frame)) {
                 Ok(()) => {}
                 Err(Fault::Unwritable(why)) => {
@@ -564,6 +607,13 @@ impl Writer {
         self.shared.free_pending(freed);
     }
 
+    /// Whether a frame of at most `bound` bytes fits in [`RETRY_ROOM`] beside the frames since the
+    /// last sync. The first frame after a sync always fits.
+    fn has_room(&self, bound: usize) -> bool {
+        let tail = self.open.as_ref().map_or(0, OpenSegment::unsynced_bytes);
+        tail == 0 || tail + bound <= RETRY_ROOM
+    }
+
     /// The counts frames of the groups that the writer took, split within the bounds of a frame,
     /// the hours of each rising. The groups of a frame that is appended wait for its sync. A frame
     /// that fails, and the frames after it, go back into the groups, each merged into the group of
@@ -584,6 +634,13 @@ impl Writer {
             };
             #[cfg(test)]
             self.shared.in_counts.run();
+            if !self.has_room(frame_bound(&groups) + MAX_HEADER) {
+                self.more = true;
+                #[cfg(test)]
+                self.shared.splits.fetch_add(1, Ordering::AcqRel);
+                merge_groups(&mut self.counts, groups.into_iter().chain(frames.flatten()));
+                break Ok(());
+            }
             let body = Body::Counts(groups);
             let appended = self.append(&body);
             let Body::Counts(groups) = body else {
@@ -634,7 +691,7 @@ impl Writer {
     }
 
     /// Append `body` to the open segment. A rule of the seal seals it first and opens the next
-    /// segment. A write that fails stops the writes.
+    /// segment. A write that fails is cut back, and goes again at the next turn.
     fn append(&mut self, body: &Body<'_>) -> Result<(), Fault> {
         #[cfg(test)]
         if self.shared.unencodable(body.kind()) {
@@ -644,14 +701,30 @@ impl Writer {
             let Some(open) = self.open.as_mut() else {
                 return Err(Fault::Again);
             };
-            match open.append(body) {
-                Ok(_) => return Ok(()),
-                Err(AppendError::SealFirst(rule)) => self.roll(rule)?,
+            let before = open.unsynced_bytes();
+            let error = match open.append(body) {
+                Ok(_) => {
+                    let grew = open.unsynced_bytes().saturating_sub(before);
+                    self.shared.add_pending(grew);
+                    return Ok(());
+                }
+                Err(AppendError::SealFirst(rule)) => {
+                    self.roll(rule)?;
+                    continue;
+                }
                 Err(AppendError::Segment(SegmentError::Unwritable(why))) => {
                     return Err(Fault::Unwritable(why));
                 }
-                Err(error) => return Err(Fault::Stop(format!("an append of the log: {error}"))),
-            }
+                Err(AppendError::Segment(error)) => error,
+                Err(other) => return Err(Fault::Stop(format!("an append of the log: {other}"))),
+            };
+            tracing::warn!(target: TARGET, %error, "an append of the query log failed");
+            return match open.repair() {
+                Ok(()) => Err(Fault::Again),
+                Err(again) => Err(Fault::Stop(format!(
+                    "an append failed ({error}), and its cut failed too: {again}"
+                ))),
+            };
         }
         Err(Fault::Stop("a new segment refused a frame".to_owned()))
     }
@@ -666,8 +739,8 @@ impl Writer {
     }
 
     /// Seal the open segment by `rule`, and open the next one. The frames before the seal are
-    /// synced first, so their rows leave the chunks and their frames enter the snapshot even where
-    /// a later step of the seal fails. Until the next segment opens,
+    /// synced first, with the repair of a sync, so their rows leave the chunks and their frames
+    /// enter the snapshot even where a later step of the seal fails. Until the next segment opens,
     /// a read finds those rows in the frames of the sealed segment. A seal that fails stops the
     /// writes.
     fn roll(&mut self, rule: Rule) -> Result<(), Fault> {
@@ -719,7 +792,7 @@ impl Writer {
         Ok(())
     }
 
-    /// One sync of what the flush wrote. A sync that fails stops the writes.
+    /// One sync of what the flush wrote. A sync that fails is repaired once, else the writes stop.
     fn sync(&mut self) -> Result<(), Fault> {
         let Some(open) = self.open.as_mut() else {
             return Ok(());
@@ -727,8 +800,16 @@ impl Writer {
         if open.durable_end() == open.written_end {
             return Ok(());
         }
-        open.sync()
-            .map_err(|error| Fault::Stop(format!("a sync of the log: {error}")))?;
+        let unsynced = open.unsynced_bytes();
+        if let Err(error) = open.sync() {
+            tracing::warn!(target: TARGET, %error, "a sync of the query log failed");
+            open.repair().map_err(|again| {
+                Fault::Stop(format!(
+                    "a sync failed ({error}), and so did its repair: {again}"
+                ))
+            })?;
+        }
+        self.shared.free_pending(unsynced);
         Ok(())
     }
 

@@ -7,10 +7,12 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use super::counts::{Counts, merge_groups, split};
+use super::counts::{Counts, frame_bound, merge_groups, split};
 use super::testing::{HOUR, NOW, count};
 use crate::counted::QueryCount;
-use crate::frame::{self, Body, CountGroup, Counters, MAX_GROUPS, MAX_KEYS, MAX_RCODES, MAX_TYPES};
+use crate::frame::{
+    self, Body, CountGroup, Counters, MAX_GROUPS, MAX_HEADER, MAX_KEYS, MAX_RCODES, MAX_TYPES,
+};
 use crate::testing::facts;
 use crate::{Privacy, Source};
 
@@ -154,4 +156,54 @@ fn a_merge_sums_each_hour_once_and_keeps_its_keys_within_their_bound() {
     assert_eq!((full.types.len(), full.other_types), (MAX_TYPES, 6));
     assert_eq!(full.types[0], (0, 3));
     assert_eq!((full.rcodes.len(), full.other_rcodes), (MAX_RCODES, 4));
+}
+
+/// A group of the hour `n` whose counters and keys are random, so the frame barely compresses,
+/// with `keys` of its types and codes.
+fn random_group(n: i64, keys: usize) -> CountGroup {
+    let mut counters = Counters {
+        queries: rand::random(),
+        blocked: rand::random(),
+        cached: rand::random(),
+        failed: rand::random(),
+        failures: rand::random(),
+        authoritative: rand::random(),
+        other_types: rand::random(),
+        other_rcodes: rand::random(),
+        ..Counters::default()
+    };
+    for value in counters
+        .sources
+        .iter_mut()
+        .chain(counters.transports.iter_mut())
+        .chain(counters.bands.iter_mut())
+        .chain(counters.band_sums.iter_mut())
+    {
+        *value = rand::random::<u64>().max(1);
+    }
+    let types = keys.min(MAX_TYPES);
+    counters.types = (0..types as u16)
+        .map(|key| (key, rand::random::<u64>().max(1)))
+        .collect();
+    let rcodes = keys.saturating_sub(types).min(MAX_RCODES);
+    counters.rcodes = (0..rcodes as u16)
+        .map(|key| (key, rand::random::<u64>().max(1)))
+        .collect();
+    CountGroup {
+        hour: n * HOUR,
+        counters,
+    }
+}
+
+#[test]
+fn the_bound_of_a_counts_frame_holds_its_bytes_with_counters_that_barely_compress() {
+    for round in 0..20 {
+        let keys = [0, 1, 40, MAX_TYPES + MAX_RCODES][round % 4];
+        let groups: Vec<CountGroup> = (0..1_500).map(|n| random_group(n, keys)).collect();
+        for groups in split(groups) {
+            let bound = frame_bound(&groups) + MAX_HEADER;
+            let bytes = frame::write(0, &Body::Counts(groups)).unwrap();
+            assert!(bytes.len() <= bound, "{} > {bound}", bytes.len());
+        }
+    }
 }

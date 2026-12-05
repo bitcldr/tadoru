@@ -1,5 +1,5 @@
 //! The writer: the start of a run with its start frame, the flush at each of its rules with its
-//! counts frame, the ids that a sync covers, a sync that fails and the stop of writes, the
+//! counts frame, the ids that a sync covers, a write and a sync that fail, the stop of writes, the
 //! roll of a day, a disk held still under load, many hours of counts, the swap of the rows for their
 //! frame, the drain at a stop, and `writes_behind`. Also the count of what no sync covers when the
 //! writes stop after a failed sync or a failed seal, the frames that cannot be encoded, and a head
@@ -264,11 +264,74 @@ fn a_flush_comes_at_the_bound_of_the_intake_while_the_rest_waits_in_the_queue() 
 }
 
 #[test]
-fn a_failed_sync_stops_the_writes_and_items_then_drop() {
+fn a_short_write_in_a_flush_goes_again_and_no_row_comes_twice() {
     let run = Run::started();
     send(&run, 0, 20, NOW);
     taken(&run);
     shown(&run, 20);
+    run.recorder.short(SEGMENT, 50);
+    let from = run.recorder.mark();
+    run.step(FLUSH_EVERY);
+    run.step_until("the rows after the retry", Duration::from_secs(5), |_| {
+        run.ids_on_disk().len() == 20
+    });
+    let lines = run.recorder.lines(from);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with(&format!("ftruncate {SEGMENT}")))
+    );
+    once(&run.ids_on_disk());
+    assert_eq!(frames(&run.telemetry()).len(), 1, "one file");
+    assert_eq!(run.flow().health().writes_stopped, None);
+    run.until("the snapshot", |flow| {
+        flow.snapshot().waiting().count() == 0
+    });
+}
+
+#[test]
+fn a_failed_sync_in_a_flush_writes_the_frames_again_from_memory() {
+    let run = Run::started();
+    send(&run, 0, 20, NOW);
+    taken(&run);
+    shown(&run, 20);
+    run.recorder.fail(Step::SyncData, SEGMENT, Errno::IO);
+    let from = run.recorder.mark();
+    run.step(FLUSH_EVERY);
+    run.until("the snapshot", |flow| {
+        flow.snapshot().waiting().count() == 0
+    });
+    let lines = run.recorder.lines(from);
+    let failed = lines
+        .iter()
+        .position(|line| *line == format!("fdatasync {SEGMENT} failed"))
+        .expect("the failed sync");
+    assert!(
+        lines[failed + 1].starts_with(&format!("ftruncate {SEGMENT}")),
+        "{lines:#?}"
+    );
+    assert!(
+        lines[failed + 2].starts_with(&format!("write {SEGMENT}")),
+        "{lines:#?}"
+    );
+    assert_eq!(
+        lines[failed + 3],
+        format!("fdatasync {SEGMENT}"),
+        "{lines:#?}"
+    );
+    assert_eq!(run.ids_on_disk().len(), 20);
+    once(&run.ids_on_disk());
+    assert_eq!(frames(&run.telemetry()).len(), 1, "one file");
+    assert_eq!(run.flow().health().writes_stopped, None);
+}
+
+#[test]
+fn a_second_failed_sync_stops_the_writes_and_items_then_drop() {
+    let run = Run::started();
+    send(&run, 0, 20, NOW);
+    taken(&run);
+    shown(&run, 20);
+    run.recorder.fail(Step::SyncData, SEGMENT, Errno::IO);
     run.recorder.fail(Step::SyncData, SEGMENT, Errno::IO);
     run.step(FLUSH_EVERY);
     run.until("the stop", |flow| flow.health().writes_stopped.is_some());
@@ -347,6 +410,72 @@ fn a_second_run_gives_ids_past_the_first() {
         .collect();
     assert_eq!(starts.len(), 2);
     assert_eq!(starts[1], ids[5]);
+}
+
+/// The start frames of the runs on the disk, by the first id of each.
+fn starts(run: &Run) -> Vec<u64> {
+    all_frames(run)
+        .iter()
+        .filter_map(|frame| frame.start)
+        .collect()
+}
+
+#[test]
+fn a_start_frame_cut_short_goes_again_after_the_start_frame_of_an_earlier_run() {
+    // The first run writes its start frame and no row, so the segment that the second run takes up
+    // again ends with a start frame.
+    let mut run = Run::started();
+    assert!(run.stop());
+    assert_eq!(starts(&run).len(), 1);
+    let from = run.recorder.mark();
+    run.recorder.short(SEGMENT, 10);
+    run.start(free());
+    run.until_started();
+    let lines = run.recorder.lines(from);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with(&format!("ftruncate {SEGMENT}"))),
+        "{lines:#?}"
+    );
+    send(&run, 0, 3, NOW);
+    taken(&run);
+    assert!(run.stop());
+    let starts = starts(&run);
+    assert_eq!(starts.len(), 2, "the start frame of the second run");
+    let ids = run.ids_on_disk();
+    assert_eq!(ids.first(), Some(&starts[1]), "{ids:?}");
+}
+
+#[test]
+fn a_start_frame_whose_sync_fails_is_written_again_and_synced() {
+    // A backup holds the start after the head of the segment is synced, so the sync that fails is
+    // the one of the start frame.
+    let held = Arc::new(AtomicBool::new(true));
+    let mut run = Run::new();
+    run.start(switch(Arc::clone(&held)));
+    let synced = format!("fdatasync {SEGMENT}");
+    run.until("the head on the disk", |_| {
+        run.recorder.lines(0).contains(&synced)
+    });
+    run.recorder.fail(Step::SyncData, SEGMENT, Errno::IO);
+    let from = run.recorder.mark();
+    held.store(false, Ordering::Release);
+    run.step_until("the start", Duration::from_secs(5), |flow| {
+        !flow.health().starting
+    });
+    let lines = run.recorder.lines(from);
+    assert!(
+        lines.contains(&format!("fdatasync {SEGMENT} failed")),
+        "{lines:#?}"
+    );
+    assert_eq!(run.flow().health().writes_stopped, None);
+    send(&run, 0, 3, NOW);
+    taken(&run);
+    assert!(run.stop());
+    let starts = starts(&run);
+    assert_eq!(starts.len(), 1);
+    assert_eq!(run.ids_on_disk().first(), Some(&starts[0]));
 }
 
 #[test]
@@ -613,6 +742,48 @@ fn count_hours(frames: &[Seen]) -> Vec<Vec<i64>> {
 }
 
 #[test]
+fn count_groups_kept_after_a_failed_write_merge_by_their_hour() {
+    let run = Run::started();
+    let hour = NOW.div_euclid(HOUR) * HOUR;
+    let feed = run.flow().feed();
+    for _ in 0..3 {
+        feed.count(count(NOW, 1));
+        feed.count(count(NOW - HOUR, 1));
+    }
+    taken(&run);
+    run.recorder.fail(Step::Write, SEGMENT, Errno::IO);
+    run.step(FLUSH_EVERY);
+    let failed = format!("write {SEGMENT} failed");
+    run.until("the failed write", |_| {
+        run.recorder.lines(0).contains(&failed)
+    });
+    // More of the same hour and of an earlier one wait while the writer keeps the groups.
+    for _ in 0..2 {
+        feed.count(count(NOW, 1));
+    }
+    for _ in 0..4 {
+        feed.count(count(NOW - 2 * HOUR, 1));
+    }
+    taken(&run);
+    run.step_until("the counts on the disk", Duration::from_secs(5), |_| {
+        counted(&all_frames(&run)) > 0
+    });
+    let frames = all_frames(&run);
+    for hours in count_hours(&frames) {
+        assert!(hours.windows(2).all(|pair| pair[0] < pair[1]), "{hours:?}");
+    }
+    let groups: Vec<(i64, u64)> = frames
+        .iter()
+        .flat_map(|frame| frame.groups.iter().copied())
+        .collect();
+    assert_eq!(
+        groups,
+        [(hour - 2 * HOUR, 4), (hour - HOUR, 3), (hour, 5)],
+        "{frames:#?}"
+    );
+}
+
+#[test]
 fn a_roll_among_the_counts_frames_keeps_their_bytes_until_every_group_is_synced() {
     let mut run = Run::new();
     // Small segments: each counts frame of many hours fills one.
@@ -652,7 +823,52 @@ fn a_roll_among_the_counts_frames_keeps_their_bytes_until_every_group_is_synced(
 }
 
 #[test]
-fn counts_appended_before_a_failed_sync_are_counted_as_dropped() {
+fn the_frames_of_a_retry_keep_all_that_waits_within_its_bound_with_rows_that_barely_compress() {
+    let run = Run::started();
+    let shared = Arc::clone(run.flow().shared());
+    let threads = 2u64;
+    let each = 4_000u64;
+    let done = Arc::new(AtomicUsize::new(0));
+    let senders: Vec<_> = (0..threads)
+        .map(|thread| {
+            let feed = run.flow().feed();
+            let done = Arc::clone(&done);
+            std::thread::spawn(move || {
+                for n in 0..each {
+                    // A path of random printable bytes: each one new, and zstd barely shrinks it.
+                    let path: String = (0..2_000)
+                        .map(|_| char::from(b'!' + rand::random::<u8>() % 94))
+                        .collect();
+                    let mut facts = facts(NOW + n as i64, 1, 0, Source::Forwarded);
+                    facts.path = Some(format!("{thread}-{n}-{path}"));
+                    feed.record(QueryRow::new(facts, Privacy::STORE_ALL));
+                }
+                done.fetch_add(1, Ordering::AcqRel);
+            })
+        })
+        .collect();
+    until("the senders end", || {
+        run.step(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(20));
+        done.load(Ordering::Acquire) == threads as usize
+    });
+    for sender in senders {
+        sender.join().unwrap();
+    }
+    taken(&run);
+    run.flush_until("every row on the disk", |flow| {
+        let state = flow.shared().lock();
+        state.chunks.is_empty() && state.in_flight.is_none()
+    });
+    let peak = shared.peak.load(Ordering::Acquire);
+    assert!(peak <= PENDING_BYTES + 16_384, "{peak}");
+    let ids = run.ids_on_disk();
+    once(&ids);
+    assert_eq!(ids.len() as u64 + shared.dropped.ever(), threads * each);
+}
+
+#[test]
+fn counts_appended_before_a_failed_sync_and_a_short_repair_are_counted_as_dropped() {
     let mut run = Run::started();
     let shared = Arc::clone(run.flow().shared());
     let feed = run.flow().feed();
@@ -660,11 +876,14 @@ fn counts_appended_before_a_failed_sync_are_counted_as_dropped() {
         feed.count(count(NOW, qtype));
     }
     taken(&run);
-    // The counts frame goes to the file, and its sync fails.
+    // The counts frame goes to the file, its sync fails, and the write of the repair is cut short.
+    run.recorder.pass(Step::Write, SEGMENT);
+    run.recorder.short(SEGMENT, 10);
     run.recorder.fail(Step::SyncData, SEGMENT, Errno::IO);
     run.step(FLUSH_EVERY);
     run.until("the stop", |flow| flow.health().writes_stopped.is_some());
     assert!(run.stop());
+    assert_eq!(counted(&all_frames(&run)), 0);
     assert_eq!(shared.dropped.ever(), 6);
 }
 
@@ -680,16 +899,18 @@ fn rows_of_a_frame_that_cannot_be_encoded_are_counted_once_when_the_writes_then_
     }
     taken(&run);
     shown(&run, 4);
-    // The frame of the rows cannot be encoded. The counts frame goes to the file, and its sync
-    // fails: the writes stop.
+    // The frame of the rows cannot be encoded. The counts frame goes to the file, its sync fails,
+    // and the write of the repair is cut short: the writes stop.
     shared.unencodable.lock().unwrap().push(Kind::Rows);
+    run.recorder.pass(Step::Write, SEGMENT);
+    run.recorder.short(SEGMENT, 10);
     run.recorder.fail(Step::SyncData, SEGMENT, Errno::IO);
     run.step(FLUSH_EVERY);
     run.until("the stop", |flow| flow.health().writes_stopped.is_some());
     assert_eq!(run.flow().snapshot().waiting().count(), 0);
     assert!(run.stop());
     assert_eq!(run.ids_on_disk(), [] as [u64; 0]);
-    // The counts frame that no sync covers can stand in the file, and is counted all the same.
+    assert_eq!(counted(&all_frames(&run)), 0);
     assert_eq!(shared.dropped.ever(), 7);
 }
 

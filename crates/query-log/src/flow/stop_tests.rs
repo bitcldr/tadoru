@@ -1,8 +1,10 @@
-//! The stop of the flow: the drain of what waits with no seal, a stop while a backup holds the
-//! start, within its limit and past it, a stop after the writes stopped, a drain that ends at the
-//! limit of the stop, a send that comes as the drain ends, a queue that never empties, the gap of
-//! rows that drop in the drain, sends that go on past the limit, and a wait for a backup that ends
-//! with the limit on the clock of the system. No item goes with no count.
+//! The stop of the flow: the drain of what waits with no seal, a drain at the bound of the intake
+//! after a write that failed, a stop while a backup holds the start, within its limit and past it,
+//! a stop after the writes stopped, a send that comes as the drain ends, a queue that never empties,
+//! the end of the limit after a write that failed, the gap of rows that drop in the drain, a frame
+//! of counts and a frame of rows that wait for room, sends that go on past the limit, and a wait
+//! for a backup that ends with the limit on the clock of the system. No item goes with no count,
+//! and no item that a sync covered is counted.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -17,12 +19,13 @@ use super::testing::{
     HOUR, NOW, PATIENCE, Run, all_frames, count, counted, once, row, send, shown, switch, taken,
     until,
 };
-use super::{FLUSH_EVERY, Flow, QUEUE_BYTES, Settings};
-use crate::Privacy;
+use super::{FLUSH_EVERY, Flow, Held, QUEUE_BYTES, SYNC_GAP, Settings, TAKE_BOUND};
 use crate::durable::{Step, Tree};
 use crate::frame::{GapCause, Kind};
 use crate::keep_out::{Hold, KeepBackupsOut};
 use crate::segment::segment_bytes;
+use crate::testing::facts;
+use crate::{Privacy, QueryRow, Source};
 
 const SEGMENT: &str = "telemetry/log/2026/12/03/001.seg";
 
@@ -51,6 +54,32 @@ fn a_stop_drains_the_queue_and_syncs_with_no_seal() {
         frames.iter().all(|frame| frame.kind != Kind::TrailerPart),
         "no seal"
     );
+}
+
+#[test]
+fn a_stop_at_the_bound_of_the_intake_after_a_failed_write_ends_with_every_row_on_the_disk() {
+    let mut run = Run::started();
+    let shared = Arc::clone(run.flow().shared());
+    run.recorder.fail(Step::Write, SEGMENT, Errno::IO);
+    // More rows than the bound of the intake: the rest waits in the queue.
+    let sent = 600u64;
+    let feed = run.flow().feed();
+    for n in 0..sent {
+        let mut facts = facts(NOW + n as i64, 1, 0, Source::Forwarded);
+        facts.path = Some(format!("{n}-{}", "p".repeat(8_000)));
+        feed.record(QueryRow::new(facts, Privacy::STORE_ALL));
+    }
+    let failed = format!("write {SEGMENT} failed");
+    run.step_until("the failed write", Duration::from_secs(5), |_| {
+        run.recorder.lines(0).contains(&failed)
+    });
+    assert!(shared.pending() >= TAKE_BOUND, "{}", shared.pending());
+    assert!(shared.queued.load(Ordering::Acquire) > 0);
+    // The write goes again after its gap: the stop steps the clock.
+    assert!(run.stop_stepping(PATIENCE, |_| {}));
+    let ids = run.ids_on_disk();
+    assert_eq!(once(&ids).len(), sent as usize);
+    assert_eq!(shared.dropped.ever(), 0);
 }
 
 #[test]
@@ -105,6 +134,7 @@ fn a_stop_after_the_writes_stopped_counts_every_item_that_no_sync_covers_as_drop
     send(&run, 0, 20, NOW);
     taken(&run);
     shown(&run, 20);
+    run.recorder.fail(Step::SyncData, SEGMENT, Errno::IO);
     run.recorder.fail(Step::SyncData, SEGMENT, Errno::IO);
     run.step(FLUSH_EVERY);
     run.until("the stop of the writes", |flow| {
@@ -234,6 +264,38 @@ fn sends_that_go_on_through_a_stop_are_each_on_the_disk_or_counted() {
     );
 }
 
+/// Break: the end of the limit syncs nothing, so the rows on the disk are counted too.
+#[test]
+fn a_limit_that_ends_after_a_failed_write_syncs_what_is_written_and_counts_the_rest() {
+    let mut run = Run::started();
+    let shared = Arc::clone(run.flow().shared());
+    send(&run, 0, 10, NOW);
+    let feed = run.flow().feed();
+    for _ in 0..3 {
+        feed.count(count(NOW, 1));
+    }
+    taken(&run);
+    shown(&run, 10);
+    // The frame of the rows goes to the file, and the counts frame after it fails: the rows wait
+    // unsynced for the gap after the failed write.
+    run.recorder.pass(Step::Write, SEGMENT);
+    run.recorder.fail(Step::Write, SEGMENT, Errno::IO);
+    let mark = run.recorder.mark();
+    run.step(FLUSH_EVERY);
+    let failed = format!("write {SEGMENT} failed");
+    until("the failed write", || {
+        run.recorder.lines(mark).contains(&failed)
+    });
+    // The limit ends before the gap after the failed write ends.
+    let _ = run.stop_stepping(Duration::from_millis(900), |_| {});
+    until("the end of the flow", || shared.threads_ended());
+    let ids = run.ids_on_disk();
+    assert_eq!(once(&ids).len(), 10);
+    assert_eq!(counted(&all_frames(&run)), 0);
+    // The rows are on the disk and not counted, and the counts are counted.
+    assert_eq!(shared.dropped.ever(), 3);
+}
+
 /// Break: the drain ends with drops that no gap frame holds.
 #[test]
 fn rows_that_drop_in_the_drain_get_their_gap_frame() {
@@ -254,6 +316,46 @@ fn rows_that_drop_in_the_drain_get_their_gap_frame() {
         .collect();
     assert_eq!(gaps, [4]);
     assert_eq!(shared.dropped.ever(), 4);
+}
+
+/// Break: a counts frame that waits for room sets the flag of a failed step.
+#[test]
+fn a_frame_that_waits_for_room_at_a_stop_goes_at_once_with_no_gap_of_a_failed_step() {
+    let mut run = Run::started();
+    let shared = Arc::clone(run.flow().shared());
+    // Rows that barely compress, to 2.7 MB of what waits, then counts of many hours: the first
+    // counts frame, of 1,024 groups, finds no room beside the frame of the rows, and waits for its
+    // sync.
+    let feed = run.flow().feed();
+    let mut sent = 0u64;
+    while shared.pending() < 2_700_000 {
+        for _ in 0..20 {
+            let path: String = (0..8_000)
+                .map(|_| char::from(b'!' + rand::random::<u8>() % 94))
+                .collect();
+            let mut facts = facts(NOW + sent as i64, 1, 0, Source::Forwarded);
+            facts.path = Some(format!("{sent}-{path}"));
+            feed.record(QueryRow::new(facts, Privacy::STORE_ALL));
+            sent += 1;
+        }
+        taken(&run);
+    }
+    // Every row shows, so the first turn of the stop takes them all into one frame.
+    shown(&run, sent as usize);
+    let hours = 1_100u64;
+    for n in 0..hours {
+        feed.count(count(NOW - n as i64 * HOUR, 1));
+    }
+    taken(&run);
+    assert!(shared.pending() < TAKE_BOUND, "{}", shared.pending());
+    // The clock does not move: a turn that waited for the gap after a failed step would never come.
+    assert!(run.stop());
+    assert!(
+        shared.splits.load(Ordering::Acquire) > 0,
+        "no frame waited for room"
+    );
+    assert_eq!(once(&run.ids_on_disk()).len() as u64, sent);
+    assert_eq!(counted(&all_frames(&run)), hours);
 }
 
 /// Break: the intake closes the queue only once it reads it empty past the limit, so the sends
@@ -347,6 +449,67 @@ fn a_stop_while_a_backup_holds_the_start_ends_within_its_limit_on_the_clock_of_t
     );
     assert!(shared.threads_ended());
     assert_eq!(shared.dropped.ever(), 5);
+}
+
+/// Break: a frame of rows that waits for room sets the flag of a failed step, so at a stop it
+/// waits for the gap after one, which never ends on a clock that does not move.
+#[test]
+fn a_frame_of_rows_that_waits_for_room_at_a_stop_goes_at_once() {
+    let mut run = Run::started();
+    let shared = Arc::clone(run.flow().shared());
+    send(&run, 0, 1, NOW);
+    run.flow().feed().count(count(NOW, 1));
+    taken(&run);
+    shown(&run, 1);
+    // The frame of the first row goes to the file, and the counts frame after it fails: the frame
+    // of the row stays, with no sync, for the next turn.
+    run.recorder.pass(Step::Write, SEGMENT);
+    run.recorder.fail(Step::Write, SEGMENT, Errno::IO);
+    let mark = run.recorder.mark();
+    // One step, so the clock stays within the gap after the failed write.
+    run.clock.step(FLUSH_EVERY);
+    let failed = format!("write {SEGMENT} failed");
+    until("the failed write", || {
+        run.recorder.lines(mark).contains(&failed)
+    });
+    // 4,096 rows of 1,024 bytes each in a frame: one frame of 4 MiB, which finds no room beside
+    // the frame that no sync covers. The 16 chunks of 256 rows show with no step of the clock.
+    let base = Held::of(&wide(0, 0), Privacy::STORE_ALL).encoded_bytes();
+    let width = 1_024 - base;
+    let feed = run.flow().feed();
+    for n in 1..=4_096 {
+        let one = wide(n, width);
+        assert_eq!(Held::of(&one, Privacy::STORE_ALL).encoded_bytes(), 1_024);
+        feed.record(one);
+    }
+    taken(&run);
+    run.until("the rows show", |flow| {
+        flow.snapshot().waiting().count() == 4_097
+    });
+    assert!(shared.pending() < TAKE_BOUND, "{}", shared.pending());
+    assert_eq!(shared.splits.load(Ordering::Acquire), 0);
+    // The stop begins, and the clock passes the gap after the failed write once, then stops.
+    let flow = run.flow.take().unwrap();
+    let stopping = std::thread::spawn(move || flow.stop(Duration::from_secs(10)));
+    until("the stop", || shared.is_stopping());
+    run.clock.step(SYNC_GAP);
+    assert!(stopping.join().unwrap(), "the drain did not end");
+    assert!(
+        shared.splits.load(Ordering::Acquire) > 0,
+        "no frame of rows waited for room"
+    );
+    let ids = run.ids_on_disk();
+    assert_eq!(once(&ids).len(), 4_097);
+    assert_eq!(counted(&all_frames(&run)), 1);
+    assert_eq!(shared.dropped.ever(), 0);
+}
+
+/// A row of `at` = [`NOW`] for the name number `n`, with a path of `width` bytes.
+fn wide(n: u64, width: usize) -> QueryRow {
+    let mut facts = facts(NOW, 1, 0, Source::Forwarded);
+    facts.name = Some(crate::testing::name(&format!("host-{n:05}.example.")));
+    facts.path = (width > 0).then(|| "p".repeat(width));
+    QueryRow::new(facts, Privacy::STORE_ALL)
 }
 
 /// Break: a send looks at `closed` only after it counted its item in `queued`, so the sends that
@@ -540,4 +703,161 @@ fn a_send_on_its_way_when_the_queue_closes_reaches_the_disk() {
     sender.join().unwrap();
     assert_eq!(once(&run.ids_on_disk()).len(), 4);
     assert_eq!(shared.dropped.ever(), 0);
+}
+
+/// Break: a stop past its limit looks only whether a step on the disk runs, so a sync at the end of
+/// the limit that begins and ends between two looks passes as a count in memory.
+#[test]
+fn a_sync_at_the_end_of_the_limit_that_ends_between_two_looks_makes_the_stop_late() {
+    let mut run = Run::started();
+    let shared = Arc::clone(run.flow().shared());
+    send(&run, 0, 10, NOW);
+    let feed = run.flow().feed();
+    for _ in 0..3 {
+        feed.count(count(NOW, 1));
+    }
+    taken(&run);
+    shown(&run, 10);
+    // The frame of the rows goes to the file, and the counts frame after it fails: the rows wait
+    // with no sync for the gap after the failed write.
+    run.recorder.pass(Step::Write, SEGMENT);
+    run.recorder.fail(Step::Write, SEGMENT, Errno::IO);
+    let mark = run.recorder.mark();
+    run.clock.step(FLUSH_EVERY);
+    let failed = format!("write {SEGMENT} failed");
+    until("the failed write", || {
+        run.recorder.lines(mark).contains(&failed)
+    });
+    // After its sync at the end of the limit, the writer waits until the stop looked once more,
+    // or ended.
+    let done = Arc::new(AtomicBool::new(false));
+    {
+        let (of, done) = (Arc::downgrade(&shared), Arc::clone(&done));
+        shared.end_turn.set(move || {
+            let Some(shared) = of.upgrade() else {
+                return;
+            };
+            let looks = shared.past_looks.load(Ordering::Acquire);
+            until("a look of the stop", || {
+                done.load(Ordering::Acquire) || shared.past_looks.load(Ordering::Acquire) > looks
+            });
+        });
+    }
+    let flow = run.flow.take().unwrap();
+    let stopping = std::thread::spawn(move || flow.stop(Duration::from_millis(300)));
+    // The stop passes its limit while the writer waits for the gap after the failed write. Then
+    // the clock passes the limit of the drain.
+    until("the stop past its limit", || {
+        shared.past_looks.load(Ordering::Acquire) > 0
+    });
+    run.clock.step(SYNC_GAP);
+    let in_time = stopping.join().unwrap();
+    done.store(true, Ordering::Release);
+    assert!(!in_time, "the stop passed a sync past its limit as a count");
+    until("the end of the flow", || shared.threads_ended());
+    assert_eq!(once(&run.ids_on_disk()).len(), 10);
+    assert_eq!(shared.dropped.ever(), 3);
+}
+
+/// Break: a stop that ends past its limit looks no more after its last wait, so a sync past the
+/// limit that begins and ends within that wait passes as a count in memory.
+#[test]
+fn a_sync_past_the_limit_within_the_last_wait_of_the_stop_makes_the_stop_late() {
+    let mut run = Run::started();
+    let shared = Arc::clone(run.flow().shared());
+    send(&run, 0, 10, NOW);
+    let feed = run.flow().feed();
+    for _ in 0..3 {
+        feed.count(count(NOW, 1));
+    }
+    taken(&run);
+    shown(&run, 10);
+    // The frame of the rows goes to the file, and the counts frame after it fails: the rows wait
+    // with no sync for the gap after the failed write.
+    run.recorder.pass(Step::Write, SEGMENT);
+    run.recorder.fail(Step::Write, SEGMENT, Errno::IO);
+    let mark = run.recorder.mark();
+    run.clock.step(FLUSH_EVERY);
+    let failed = format!("write {SEGMENT} failed");
+    until("the failed write", || {
+        run.recorder.lines(mark).contains(&failed)
+    });
+    // After its first look past the limit, the stop waits until both threads ended: the sync
+    // past the limit and the end of the threads all come before its next wait.
+    {
+        let of = Arc::downgrade(&shared);
+        shared.past_look.set(move || {
+            let Some(shared) = of.upgrade() else {
+                return;
+            };
+            until("the end of the flow", || shared.threads_ended());
+        });
+    }
+    let flow = run.flow.take().unwrap();
+    let stopping = std::thread::spawn(move || flow.stop(Duration::from_millis(300)));
+    until("the stop past its limit", || {
+        shared.past_looks.load(Ordering::Acquire) > 0
+    });
+    run.clock.step(SYNC_GAP);
+    assert!(
+        !stopping.join().unwrap(),
+        "the stop passed a sync past its limit as a count"
+    );
+    assert_eq!(shared.past_looks.load(Ordering::Acquire), 1);
+    assert_eq!(once(&run.ids_on_disk()).len(), 10);
+    assert_eq!(shared.dropped.ever(), 3);
+}
+
+/// Break: the look after the last wait of a stop runs only where the stop looked past its limit
+/// before, so a sync past the limit that ends within a wait that began before the limit passes as
+/// a count in memory.
+#[test]
+fn a_sync_past_the_limit_within_a_wait_that_began_before_it_makes_the_stop_late() {
+    let mut run = Run::started();
+    let shared = Arc::clone(run.flow().shared());
+    send(&run, 0, 10, NOW);
+    let feed = run.flow().feed();
+    for _ in 0..3 {
+        feed.count(count(NOW, 1));
+    }
+    taken(&run);
+    shown(&run, 10);
+    // The frame of the rows goes to the file, and the counts frame after it fails: the rows wait
+    // with no sync for the gap after the failed write.
+    run.recorder.pass(Step::Write, SEGMENT);
+    run.recorder.fail(Step::Write, SEGMENT, Errno::IO);
+    let mark = run.recorder.mark();
+    run.clock.step(FLUSH_EVERY);
+    let failed = format!("write {SEGMENT} failed");
+    until("the failed write", || {
+        run.recorder.lines(mark).contains(&failed)
+    });
+    // The intake ends in the first wait of the stop. In its second wait, with the writer alone
+    // left, the stop stands still while the clock of the flow passes the limit, the writer syncs
+    // past it and ends, and the real limit passes too.
+    let limit = Duration::from_secs(2);
+    {
+        let (of, clock) = (Arc::downgrade(&shared), Arc::clone(&run.clock));
+        let waits = AtomicU64::new(0);
+        shared.within_wait.every(move || {
+            if waits.fetch_add(1, Ordering::AcqRel) != 1 {
+                return;
+            }
+            let began = Instant::now();
+            clock.step(limit + SYNC_GAP);
+            if let Some(shared) = of.upgrade() {
+                until("the end of the flow", || shared.threads_ended());
+            }
+            std::thread::sleep(
+                (limit + Duration::from_millis(100)).saturating_sub(began.elapsed()),
+            );
+        });
+    }
+    let flow = run.flow.take().unwrap();
+    assert!(
+        !flow.stop(limit),
+        "the stop passed a sync past its limit as a count"
+    );
+    assert_eq!(shared.past_looks.load(Ordering::Acquire), 0);
+    assert_eq!(once(&run.ids_on_disk()).len(), 10);
 }

@@ -40,7 +40,7 @@ enum Begun {
 enum Unstarted {
     /// The segment cannot take it by a rule of the seal.
     Seal(Rule),
-    /// A step failed.
+    /// A step failed, and so did its repair.
     Failed(String),
 }
 
@@ -189,13 +189,27 @@ fn start_frame(
     }
 }
 
-/// Append the start frame of the run to `open` and sync it.
+/// Append the start frame of the run to `open` and sync it, with one repair where a step fails.
 fn append_start(open: &mut OpenSegment, first_id: u64, now: i64) -> Result<(), Unstarted> {
-    match open.append_start(first_id, now) {
-        Ok(_) => Ok(()),
-        Err(AppendError::SealFirst(rule)) => Err(Unstarted::Seal(rule)),
-        Err(error) => Err(Unstarted::Failed(format!(
-            "the start frame of the run: {error}"
-        ))),
+    let failed = |error: &dyn std::fmt::Display| {
+        Unstarted::Failed(format!("the start frame of the run: {error}"))
+    };
+    // A segment that the start took up again can end with the start frame of an earlier run, so
+    // the count of its entries tells whether this frame is there.
+    let before = open.entries().len();
+    let error = match open.append_start(first_id, now) {
+        Ok(_) => return Ok(()),
+        Err(AppendError::SealFirst(rule)) => return Err(Unstarted::Seal(rule)),
+        Err(error) => error,
+    };
+    open.repair().map_err(|again| failed(&again))?;
+    // A repair after a sync wrote the frame again and synced it. After a write, the frame is not
+    // there, and goes again.
+    if open.entries().len() > before {
+        return Ok(());
     }
+    tracing::warn!(target: TARGET, %error, "the start frame of the run goes again");
+    open.append_start(first_id, now)
+        .map(drop)
+        .map_err(|again| failed(&again))
 }
