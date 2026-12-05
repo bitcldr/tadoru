@@ -8,6 +8,7 @@
 //!   current              the serial that serves, then the one before it, one to a line
 //!   .current.tmp         the next `current`, before its rename
 //!   lock                 the flock that each change of the tree holds, and a backup shared
+//!   lock.<pid>-<n>.new   a new `lock`, of mode 0600 before its link at `lock`
 //! ```
 //!
 //! A generation writes its directory whole and syncs it before anything names it. The rename of
@@ -978,41 +979,30 @@ impl Locked {
 /// Open `lock` of the store, made where it is missing, with no link followed, and judge it a
 /// regular file. The answer holds its `fstat`.
 ///
-/// The store of the client identity makes the file under a name of its own, sets its mode on the
-/// descriptor, and only then links it at `lock`, so no umask and no stop between the two leaves a
-/// `lock` that a later open cannot read. The store of the self-signed certificate makes it as it
-/// always did.
+/// A missing `lock` is made under a name of its own, given its mode on the descriptor, and only
+/// then linked at `lock`, so no umask and no stop between the two leaves a `lock` that a later open
+/// cannot read.
 fn open_lock(
     walk: &Walk,
     path: &Path,
-    kind: Kind,
     shared: &Shared,
 ) -> Result<(OwnedFd, rustix::fs::Stat), StoreError> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let refusal = |errno| match errno {
-        Errno::LOOP => StoreError::refused(path, "is a symbolic link, and the store follows none"),
-        errno => StoreError::system(Step::Lock, path, errno),
-    };
-    let file = match kind {
-        Kind::SelfSigned => rustix::fs::openat(
-            &walk.store,
-            LOCK,
-            flags | OFlags::CREATE,
-            Mode::from_raw_mode(FILE_MODE),
-        )
-        .map_err(refusal)?,
-        Kind::TransferClient => {
-            let mut tries = 0;
-            loop {
-                match rustix::fs::openat(&walk.store, LOCK, flags, Mode::empty()) {
-                    Ok(file) => break file,
-                    Err(Errno::NOENT) if tries < LOCK_TRIES => {
-                        tries += 1;
-                        publish_lock(walk, path, shared)?;
-                    }
-                    Err(errno) => return Err(refusal(errno)),
-                }
+    let mut tries = 0;
+    let file = loop {
+        match rustix::fs::openat(&walk.store, LOCK, flags, Mode::empty()) {
+            Ok(file) => break file,
+            Err(Errno::NOENT) if tries < LOCK_TRIES => {
+                tries += 1;
+                publish_lock(walk, path, shared)?;
             }
+            Err(Errno::LOOP) => {
+                return Err(StoreError::refused(
+                    path,
+                    "is a symbolic link, and the store follows none",
+                ));
+            }
+            Err(errno) => return Err(StoreError::system(Step::Lock, path, errno)),
         }
     };
     let stat =
@@ -1146,13 +1136,26 @@ fn fresh_name(name: &str) -> String {
 
 /// Whether `entry` is a name that [`fresh_name`] gives for `name`, and nothing else.
 fn is_fresh_of(entry: &str, name: &str) -> bool {
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     entry
         .strip_prefix('.')
         .and_then(|rest| rest.strip_prefix(name))
         .and_then(|rest| rest.strip_prefix('.'))
         .and_then(|rest| rest.strip_suffix(".new"))
-        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(is_count)
+}
+
+/// Whether `entry` is a name that [`publish_lock`] gives, `lock.<pid>-<n>.new`, and nothing else.
+fn is_fresh_lock(entry: &str) -> bool {
+    entry
+        .strip_prefix(LOCK_FRESH.0)
+        .and_then(|rest| rest.strip_suffix(LOCK_FRESH.1))
+        .is_some_and(is_count)
+}
+
+/// Whether `text` is `<digits>-<digits>`, the process and the count of a new name.
+fn is_count(text: &str) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    text.split_once('-')
         .is_some_and(|(process, count)| digits(process) && digits(count))
 }
 
@@ -1666,7 +1669,7 @@ impl Shared {
         self.before(Step::Lock)?;
         let mut told = false;
         for _ in 0..LOCK_TRIES {
-            let (file, locked) = open_lock(walk, &path, self.kind, self)?;
+            let (file, locked) = open_lock(walk, &path, self)?;
             loop {
                 match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
                     Ok(()) => break,
@@ -1981,9 +1984,7 @@ impl Shared {
                 entries.push(Entry::Temporary);
                 continue;
             }
-            if self.kind == Kind::TransferClient
-                && name.starts_with(LOCK_FRESH.0)
-                && name.ends_with(LOCK_FRESH.1)
+            if is_fresh_lock(name)
                 && rustix::fs::statat(&walk.store, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(
                     |stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile,
                 )
@@ -2172,7 +2173,7 @@ impl Shared {
                                 &walk.store_path.join(&name),
                                 errno,
                             );
-                            tracing::warn!(target: TARGET, %error, "a lock file that a stopped make left stays")
+                            tracing::warn!(target: TARGET, %error, "a lock file that a stopped make left in the store of {} stays", self.kind.noun())
                         }
                     }
                 }

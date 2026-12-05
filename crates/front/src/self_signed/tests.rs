@@ -1581,6 +1581,9 @@ mod backup;
 /// The new directories that a make renames into place.
 mod fresh;
 
+/// The make of `lock` under a name of its own, and its mode under any umask.
+mod lock;
+
 /// What another mount or directory at the name of a directory of the store does.
 pub(crate) mod mounts;
 
