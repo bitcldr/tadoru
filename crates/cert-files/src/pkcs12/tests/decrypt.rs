@@ -5,7 +5,7 @@
 
 use ::pkcs12::kdf::{Pkcs12KeyType, derive_key};
 use cbc::cipher::block_padding::Pkcs7;
-use cbc::cipher::{BlockEncryptMut, InnerIvInit, KeyIvInit};
+use cbc::cipher::{BlockModeEncrypt, InnerIvInit, KeyIvInit};
 use cms::content_info::ContentInfo;
 use der::asn1::{Any, ObjectIdentifier, OctetString};
 use der::{Decode, Encode};
@@ -84,11 +84,11 @@ enum Seal {
 const SALT: [u8; 8] = [9, 8, 7, 6, 5, 4, 3, 2];
 const IV: [u8; 16] = [1; 16];
 
-fn encrypt<E: BlockEncryptMut>(encryptor: E, plain: &[u8]) -> Vec<u8> {
+fn encrypt<E: BlockModeEncrypt>(encryptor: E, plain: &[u8]) -> Vec<u8> {
     let mut buffer = plain.to_vec();
     buffer.resize(plain.len() + 16, 0);
     let length = encryptor
-        .encrypt_padded_mut::<Pkcs7>(&mut buffer, plain.len())
+        .encrypt_padded::<Pkcs7>(&mut buffer, plain.len())
         .unwrap()
         .len();
     buffer.truncate(length);

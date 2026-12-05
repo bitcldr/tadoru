@@ -38,7 +38,7 @@ use ::pkcs12::digest_info::DigestInfo;
 use ::pkcs12::kdf::{Pkcs12KeyType, derive_key};
 use ::pkcs12::pfx::Version;
 use cbc::cipher::block_padding::Pkcs7;
-use cbc::cipher::{BlockCipher, BlockDecryptMut, InnerIvInit, KeyInit, KeyIvInit};
+use cbc::cipher::{BlockCipherDecrypt, BlockModeDecrypt, InnerIvInit, KeyInit, KeyIvInit};
 use der::asn1::{AnyRef, ContextSpecific, ObjectIdentifier, OctetStringRef};
 use der::{Decode, Header, Reader, SliceReader, Tag, TagMode, TagNumber, Tagged};
 use hmac::{Hmac, Mac};
@@ -635,7 +635,7 @@ fn decrypt(sealed: &Sealed<'_>, password: &Password<'_>) -> Result<Zeroizing<Vec
 
 fn cbc_decrypt<C>(key: &[u8], iv: &[u8], buffer: &mut [u8]) -> Result<usize, Unopened>
 where
-    C: BlockDecryptMut + BlockCipher + KeyInit,
+    C: BlockCipherDecrypt + KeyInit,
 {
     let decryptor =
         cbc::Decryptor::<C>::new_from_slices(key, iv).map_err(|_| Unopened::Undecrypted)?;
@@ -646,10 +646,10 @@ where
 /// `Undecrypted`: the MAC passed, so it comes after the integrity check and leaks no oracle.
 fn padded<C>(decryptor: cbc::Decryptor<C>, buffer: &mut [u8]) -> Result<usize, Unopened>
 where
-    C: BlockDecryptMut + BlockCipher,
+    C: BlockCipherDecrypt,
 {
     decryptor
-        .decrypt_padded_mut::<Pkcs7>(buffer)
+        .decrypt_padded::<Pkcs7>(buffer)
         .map(<[u8]>::len)
         .map_err(|_| Unopened::Undecrypted)
 }
