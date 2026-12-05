@@ -92,8 +92,8 @@ pub use rates::RateLimits;
 pub use rebinding::{Reach, Rebinding};
 pub use recursion::Recursion;
 pub use release::{
-    Newest, Prereleases, Release, ReleaseFlags, ReleaseNameProblem, Version, VersionPart,
-    VersionProblem, dev_version, effective_version,
+    Newest, Prereleases, RELEASE_TAG_FORMS, Release, ReleaseFlags, ReleaseTagProblem, Version,
+    VersionPart, VersionProblem,
 };
 pub use revision::Revision;
 pub use route::{

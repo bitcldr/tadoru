@@ -108,7 +108,7 @@ tadoru_install() {
 			'Usage: sh tadoru-install.sh [arguments]' \
 			'' \
 			'  (none)               Install the latest release. Does not start the service' \
-			'  --version V          The version to install, such as 0.2.0 or 0.2.0-dev.42' \
+			'  --version V          The version to install, such as 0.2.0 or 0.2.0-alpha.1' \
 			'  --start              After the install, enable the service, start or restart it, and wait for it' \
 			'  --upgrade            Replace an install of an older version, after a backup' \
 			'  --uninstall          Remove the service and the binary. Keeps the roots and the account' \
@@ -276,23 +276,6 @@ tadoru_install() {
 			vo_a=${vo_a#*.}
 			vo_b=${vo_b#*.}
 		done
-	}
-
-	# dev_run V: the run number in dev_run_out where the pre-release part of V is `dev.N` or ends
-	# in `.dev.N`, as a build of main names it, or nothing.
-	dev_run() {
-		dev_run_out=""
-		case $1 in
-		*-*) dr_pre=${1#*-} ;;
-		*) return 0 ;;
-		esac
-		dr_last=${dr_pre##*.}
-		case $dr_last in
-		'' | *[!0123456789]*) return 0 ;;
-		esac
-		case $dr_pre in
-		"dev.$dr_last" | *".dev.$dr_last") dev_run_out=$dr_last ;;
-		esac
 	}
 
 	# The Debian package that holds a tool, for the message of a missing one.
@@ -895,7 +878,7 @@ tadoru_install() {
 	if [ -n "$version" ] && ! is_version "$version"; then
 		shown "$version"
 		fail 2 "--version $shown_text is not a version of a release." \
-			"give MAJOR.MINOR.PATCH and an optional pre-release part, such as 0.2.0 or 0.2.0-dev.42, with no v."
+			"give MAJOR.MINOR.PATCH and an optional pre-release part, such as 0.2.0 or 0.2.0-alpha.1, with no v."
 	fi
 	# The removal takes no argument of an install, so a mistyped line never removes.
 	if [ "$uninstall" = 1 ] && { [ -n "$version" ] || [ -n "$from" ] || [ "$start" = 1 ] || [ "$upgrade" = 1 ] || [ "$require_signature" = 1 ]; }; then
@@ -1234,7 +1217,7 @@ tadoru_install() {
 		if [ -z "$version" ] || ! is_version "$version"; then
 			shown "$latest"
 			fail 3 "no release of $repository is marked latest: its latest release leads to $shown_text." \
-				"pass the version to install, such as --version 0.2.0-dev.42."
+				"pass the version to install, such as --version 0.2.0-alpha.1."
 		fi
 		say "version: $version, the latest release"
 	fi
@@ -1272,19 +1255,18 @@ tadoru_install() {
 			fi
 			;;
 		gt)
-			# A build of main is named by the order of versions and not by its run, so a newer
-			# build can sort below an older one. Say so where both name their run.
-			dev_run "$installed"
-			installed_run=$dev_run_out
-			dev_run "$version"
-			if [ -n "$installed_run" ] && [ -n "$dev_run_out" ] &&
-				number_order "$dev_run_out" "$installed_run" && [ "$order" = gt ]; then
-				soft_fail 1 "tadoru $installed is installed, and $version comes before it in the order of versions, though its run number $dev_run_out is higher than $installed_run." \
-					"a dev release can sort below an older one, and the script never goes back. To test it, run sh tadoru-install.sh --uninstall, which keeps the roots, then sh tadoru-install.sh --version $version."
-			else
+			# A pre-release is for a test, so name the way across for it: the removal keeps the
+			# roots, and a person takes it on purpose.
+			case $installed in
+			*-*)
+				soft_fail 1 "tadoru $installed is installed, and it is newer than $version." \
+					"an older build does not open the files of a newer one, so the script never goes back, also with --upgrade. $installed is a pre-release: to test $version, run sh tadoru-install.sh --uninstall, which keeps the roots, then sh tadoru-install.sh --version $version."
+				;;
+			*)
 				soft_fail 1 "tadoru $installed is installed, and it is newer than $version." \
 					"an older build does not open the files of a newer one, so the script never goes back, also with --upgrade. Install $installed or a newer version."
-			fi
+				;;
+			esac
 			;;
 		esac
 	fi

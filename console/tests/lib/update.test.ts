@@ -250,7 +250,7 @@ test("an absent field falls back to the - rule of an older server", () => {
 
 test("isPrerelease reads the - of the version", () => {
   assert.equal(isPrerelease("1.3.0-rc.1"), true)
-  assert.equal(isPrerelease("0.1.0-dev.42"), true)
+  assert.equal(isPrerelease("0.1.0-alpha.1"), true)
   assert.equal(isPrerelease("1.3.0"), false)
 })
 

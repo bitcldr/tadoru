@@ -622,6 +622,11 @@ fn the_release_group_takes_the_condition_of_plan() {
         ),
         "the group of release.yml does not repeat the condition of plan"
     );
+    // A push that deletes a tag starts no run, so deleting old tags makes no failed runs.
+    assert!(
+        condition.contains("github.event_name == 'push' && !github.event.deleted"),
+        "a deleted tag starts a release run: {condition}"
+    );
 }
 
 /// `build` selects the toolchain that `plan` read before check-plan runs `cargo metadata`, so the
@@ -645,8 +650,9 @@ fn the_release_build_selects_its_toolchain_before_check_plan() {
     );
 }
 
-/// A run by hand releases main alone, whether releases are enabled or not: each clause of the
-/// event of a run by hand also names the ref of main, and no clause admits an event by negation.
+/// A run by hand builds and tests main alone, whether releases are enabled or not: each clause of
+/// the event of a run by hand also names the ref of main, and no clause admits an event by
+/// negation.
 #[test]
 fn a_run_by_hand_of_the_release_is_of_main_alone() {
     let workflow = release_workflow();
@@ -2566,7 +2572,7 @@ mod unpack_payload {
 
     use super::root;
 
-    const VERSION: &str = "0.1.0-dev.7";
+    const VERSION: &str = "0.1.0-alpha.7";
 
     /// The install script of the commit, which the payload carries beside the archives.
     const SCRIPT: &str = "#!/bin/sh\ntadoru_install() { :; }\ntadoru_install \"$@\"\n";
@@ -2615,8 +2621,8 @@ mod unpack_payload {
     /// The plan as the helper writes it, of the commit `sha`.
     fn plan(sha: &str) -> String {
         format!(
-            "{{\n  \"sha\": \"{sha}\",\n  \"kind\": \"main\",\n  \"tag\": \"v{VERSION}\",\n  \
-             \"version\": \"{VERSION}\",\n  \"cargo_version\": \"0.1.0\",\n  \
+            "{{\n  \"sha\": \"{sha}\",\n  \"kind\": \"tag\",\n  \"tag\": \"v{VERSION}\",\n  \
+             \"version\": \"{VERSION}\",\n  \"cargo_version\": \"{VERSION}\",\n  \
              \"image\": \"ghcr.io/owner/tadoru\",\n  \"notes_from\": null,\n  \"run_id\": 1,\n  \
              \"run_number\": 7,\n  \"helper_sha256\": \"{}\"\n}}\n",
             "0".repeat(64)
@@ -3187,7 +3193,7 @@ mod publish_job {
         let job = job();
         for line in [
             "needs: [plan, build, image, unit, oldest-libc]",
-            "if: github.event_name == 'push' || github.event_name == 'workflow_run' || inputs.publish == true",
+            "if: github.event_name == 'push'",
             "runs-on: ubuntu-24.04",
             "LC_ALL: C",
         ] {
@@ -3275,7 +3281,7 @@ mod publish_job {
     }
 
     /// The order of the gates, the token only where a script needs it, no expression inside a
-    /// script, the same helper check as `build`, and the stop flag on the draft alone.
+    /// script, the same helper check as `build`, and no stop on purpose in either stage.
     #[test]
     fn publish_checks_its_tools_and_logs_in_before_the_helper() {
         let job = job();
@@ -3356,8 +3362,12 @@ mod publish_job {
             script(&step(&job, "Check the helper")),
             "build and publish check the helper in two ways"
         );
-        assert!(script(&step(&job, "Publish the draft")).contains("--stop-after-upload"));
-        assert!(!script(&step(&job, "Publish the release")).contains("--stop-after-upload"));
+        for stage in ["Publish the draft", "Publish the release"] {
+            assert!(
+                !script(&step(&job, stage)).contains("--stop-after-upload"),
+                "{stage} stops on purpose"
+            );
+        }
         let skopeo = std::fs::read_to_string(root().join("xtask/src/registry.rs"))
             .expect("the registry module of xtask");
         let env = step_env(&step(&job, "Check skopeo"));
@@ -3415,14 +3425,12 @@ mod publish_job {
         let first = seconds("publish.rs", "first:");
         let settle = seconds("publish.rs", "settle:");
         let json = seconds("publish/write.rs", "pub(super) const JSON_WRITE:");
-        let prune = seconds("publish.rs", "prune:");
         let upload = seconds("publish/write.rs", "const UPLOAD:");
         let push = seconds("publish/write.rs", "const PUSH:");
         let payload = 15 * 60;
         let assets = assets();
-        // The first read, two comparisons, and per write its guard read, its wait, the write and
-        // the read after it.
-        let start = 3 * first;
+        // The first read, and per write its guard read, its wait, the write and the read after it.
+        let start = first;
         let draft = start
             + (settle + first + settle + json + settle)
             + assets * (3 * settle + json)
@@ -3433,19 +3441,23 @@ mod publish_job {
             release_workflow().contains(&said),
             "the comment beside Publish the draft does not give the sum {draft} s"
         );
+        // The publication, and the check after it.
         let release = start + (3 * settle + json) + settle;
-        // Pruning: the owner, the package and its versions, then its own time. A version starts
-        // only where its worst case is left: the read of its release, and per object a read, a
-        // wait, the deletion and a read after it, with one more read for the tag.
-        let version = settle + 3 * (3 * settle + json) + settle;
-        assert!(prune >= version, "pruning has no time for one version");
-        let pruning = 3 * first + prune;
+        let said = format!("the check 120 s: {release} s, and 15 minutes");
+        assert!(
+            release_workflow().contains(&said),
+            "the comment beside Publish the release does not give the sum {release} s"
+        );
         assert_eq!(
             minutes(&step(&job, "Publish the draft")) * 60,
             (draft + payload).div_ceil(60) * 60,
             "the limit of Publish the draft is not the sum of its phases"
         );
-        assert!(minutes(&step(&job, "Publish the release")) * 60 >= release + pruning + payload);
+        assert_eq!(
+            minutes(&step(&job, "Publish the release")) * 60,
+            (release + payload).div_ceil(60) * 60,
+            "the limit of Publish the release is not the sum of its phases"
+        );
         let total: u64 = steps(&job).iter().map(|step| minutes(step)).sum();
         let limit: u64 = job
             .lines()
@@ -3457,45 +3469,6 @@ mod publish_job {
             limit >= total,
             "the job limit {limit} is below its steps, {total}"
         );
-    }
-
-    /// A run by hand refuses `stop_after_upload` without `publish`, before the build.
-    #[test]
-    fn the_plan_refuses_a_stop_without_publication() {
-        let (_, plan) = jobs(&release_workflow())
-            .into_iter()
-            .find(|(name, _)| name == "plan")
-            .expect("release.yml has a job plan");
-        let inputs = step(&plan, "Check the inputs");
-        assert_eq!(
-            names(&plan).first().map(String::as_str),
-            Some("Check the inputs")
-        );
-        for (publish, stop, passes) in [
-            ("false", "false", true),
-            ("true", "false", true),
-            ("true", "true", true),
-            ("false", "true", false),
-        ] {
-            let ran = Command::new("bash")
-                .args([
-                    "--noprofile",
-                    "--norc",
-                    "-eo",
-                    "pipefail",
-                    "-c",
-                    &script(&inputs),
-                ])
-                .env("PUBLISH", publish)
-                .env("STOP_AFTER_UPLOAD", stop)
-                .output()
-                .expect("bash starts");
-            assert_eq!(
-                ran.status.success(),
-                passes,
-                "publish {publish}, stop {stop}"
-            );
-        }
     }
 
     const SUMS: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -3638,10 +3611,7 @@ esac
                 ("FAKE_LOGIN", "ok".to_owned()),
                 ("FAKE_TARBALL", tarball.display().to_string()),
                 ("FAKE_STAT", "0 755".to_owned()),
-                (
-                    "FAKE_VERIFIED",
-                    "verified=v0.1.0-dev.7\npruned_count=0\npruned_remaining=0".to_owned(),
-                ),
+                ("FAKE_VERIFIED", "verified=v0.1.0-alpha.7".to_owned()),
                 ("GH_SHA256", digest),
                 ("SKOPEO", format!("{fake_dir}/usr-bin/skopeo")),
                 ("POLICY", format!("{fake_dir}/policy.json")),
@@ -3652,7 +3622,6 @@ esac
                 ("GH_TOKEN", "the-token".to_owned()),
                 ("SUMS", SUMS.to_owned()),
                 ("IMAGE_DIGEST", DIGEST.to_owned()),
-                ("STOP_AFTER_UPLOAD", "false".to_owned()),
             ] {
                 runner.vars.insert(name.to_owned(), value);
             }
@@ -3851,67 +3820,18 @@ esac
     }
 
     #[test]
-    fn the_stop_after_the_uploads_goes_to_the_draft_alone() {
-        let Some(mut runner) = Runner::new() else {
+    fn the_summary_names_the_release() {
+        let Some(runner) = Runner::new() else {
             return;
         };
-        runner.set("STOP_AFTER_UPLOAD", "true");
-        assert_eq!(runner.job(), None);
-        let temp = runner.temp();
-        let draft = format!("{} --stop-after-upload", stage("draft", &temp));
-        assert_eq!(runner.helper(), [draft, stage("final", &temp)]);
-    }
-
-    #[test]
-    fn the_summary_names_what_pruning_deleted_and_left() {
-        let Some(mut runner) = Runner::new() else {
-            return;
-        };
-        let lines = [
-            "verified=v0.1.0-dev.30",
-            "pruned_version=v0.1.0-dev.8",
-            "pruned_version=v0.1.0-dev.9",
-            "kept_version=v0.1.0-dev.10 reason=download-limit",
-            "orphan_tag=v0.1.0-dev.5",
-            "orphan_image=0.1.0-dev.6",
-            "pruned_count=2",
-            "pruned_remaining=3",
-        ];
-        runner.set("FAKE_VERIFIED", &lines.join("\n"));
         assert_eq!(runner.job(), None);
         let summary = std::fs::read_to_string(runner.temp().join("summary")).expect("a summary");
-        assert_eq!(
-            summary,
-            "### Published v0.1.0-dev.30\nPruned 2 dev versions.\n- v0.1.0-dev.8\n- v0.1.0-dev.9\n\
-             3 dev versions wait for the next run.\nThese dev versions stay whole:\n\
-             - v0.1.0-dev.10 reason=download-limit\nThese tags and images are below the floor and \
-             have no release. Pruning never\ndeletes them. Delete them by hand:\n\
-             - tag v0.1.0-dev.5\n- image 0.1.0-dev.6\n"
-        );
-        // A pruning that fails after a deletion: the step fails, and its summary names the
-        // release and what pruning deleted.
+        assert_eq!(summary, "### Published v0.1.0-alpha.7\n");
+        // A helper that fails after the check fails the step.
         let Some(mut runner) = Runner::new() else {
             return;
         };
-        runner.set(
-            "FAKE_VERIFIED",
-            "verified=v0.1.0-dev.30\norphan_tag=v0.1.0-dev.5\npruned_version=v0.1.0-dev.8",
-        );
         runner.set("FAKE_FINAL_EXIT", "1");
-        assert_eq!(runner.job().as_deref(), Some("Publish the release"));
-        let summary = std::fs::read_to_string(runner.temp().join("summary")).expect("a summary");
-        assert_eq!(
-            summary,
-            "### Published v0.1.0-dev.30\nPruning failed; the log of this step says why. \
-             Before that, it deleted:\n- v0.1.0-dev.8\nThese tags and images are below the \
-             floor and have no release. Pruning never\ndeletes them. Delete them by hand:\n\
-             - tag v0.1.0-dev.5\n"
-        );
-        // Without the counts of pruning, the step fails.
-        let Some(mut runner) = Runner::new() else {
-            return;
-        };
-        runner.set("FAKE_VERIFIED", "verified=v0.1.0-dev.30");
         assert_eq!(runner.job().as_deref(), Some("Publish the release"));
     }
 

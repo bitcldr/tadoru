@@ -123,11 +123,11 @@ fn passed(names: &[&'static str]) -> Vec<(&'static str, OsString)> {
         .collect()
 }
 
-/// The release of one commit: its time, its commit and its release version.
+/// The release of one commit: its time and its commit. The binary names the version of its
+/// Cargo.toml, which the plan checked.
 pub struct Release<'a> {
     pub time: u64,
     pub sha: &'a str,
-    pub version: &'a str,
 }
 
 /// The server build: cargo-zigbuild, and the variables it starts with.
@@ -169,7 +169,6 @@ impl Server {
             ("RUSTUP_TOOLCHAIN", channel.clone().into()),
             ("SOURCE_DATE_EPOCH", release.time.to_string().into()),
             ("TADORU_COMMIT", release.sha.into()),
-            ("TADORU_RELEASE_VERSION", release.version.into()),
             ("CARGO_BUILD_JOBS", "2".into()),
             ("CARGO_INCREMENTAL", "0".into()),
             ("RUSTFLAGS", rustflags.into()),

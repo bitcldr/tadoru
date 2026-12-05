@@ -6,44 +6,29 @@ name: Release
 # an arm64 runner. `publish` writes the release and the image from those bytes. Every job runs on a
 # hosted runner, and a job takes the files of another job from an artifact of the run.
 on:
-  # A CI run of a push to main that passed. The run is in the context of the default branch, and its
-  # commit is `workflow_run.head_sha`, never `github.sha`, which names the head of the default
-  # branch and not the commit that CI tested.
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [main]
+  # A tag that the maintainer pushes: v and the version of Cargo.toml, in one of the forms
+  # vX.Y.Z-alpha.N, vX.Y.Z-beta.N, vX.Y.Z-rc.N or vX.Y.Z. Only this event publishes.
   push:
     tags: ["v*"]
-  # A run by hand, on main alone. It publishes only with `publish`.
+  # A run by hand, on main alone: it builds and tests the payload of the version of Cargo.toml,
+  # and never publishes.
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish the release once the tests pass
-        type: boolean
-        default: false
-      stop_after_upload:
-        description: "On attempt 1, fail on purpose after the uploads, to rehearse a recovery (needs publish)"
-        type: boolean
-        default: false
 
 # No job gets a permission that it does not name. Each action is pinned by its commit, with its
 # version in a comment: `publish` runs what the actions of `plan` and `build` hand over.
 permissions: {}
 
-# One run per ref, and the default queue: a newer build of main replaces a waiting older one, and
-# a running one finishes. A run joins its group when it starts, before any job decides to skip.
-# So the condition of `plan` is here too, word for word: a run that cannot release, such as one
-# for a red CI run, takes a group of its own, and never cancels a release that waits.
-# tadoru/tests/packaging.rs holds the two copies equal.
+# One run per ref, and the default queue: a newer run by hand on main replaces a waiting older one,
+# and a running one finishes. A run joins its group when it starts, before any job decides to
+# skip. So the condition of `plan` is here too, word for word: a run that cannot release, such as
+# one for a tag while releases are off, takes a group of its own, and never cancels a run that
+# waits. tadoru/tests/packaging.rs holds the two copies equal.
 concurrency:
   group: >-
     ${{ ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     || (vars.RELEASES_ENABLED == 'true'
-        && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
-            || (github.event_name == 'workflow_run'
-                && github.event.workflow_run.event == 'push'
-                && github.event.workflow_run.conclusion == 'success'))))
+        && github.event_name == 'push' && !github.event.deleted
+        && startsWith(github.ref, 'refs/tags/v')))
     && format('release-{0}', github.ref)
     || format('release-skip-{0}', github.run_id) }}
   cancel-in-progress: false
@@ -51,19 +36,16 @@ concurrency:
 jobs:
   plan:
     name: plan
-    # A run by hand runs on main alone, whether releases are enabled or not. A tag push, and a CI
-    # run of a push that passed, run once the maintainer sets RELEASES_ENABLED. A CI run that
-    # failed, or that is not of a push, is skipped here rather than refused by the helper, so a red
-    # CI run does not also make a red release run. The helper checks both events itself: a CI run of
-    # ci.yml, of a push to main, and not from a fork, or a run by hand on main. The group of the
-    # workflow repeats this condition.
+    # A run by hand runs on main alone, whether releases are enabled or not, and only tests. A tag
+    # push runs once the maintainer sets RELEASES_ENABLED. A push that deletes a tag is skipped
+    # here, so a deletion of an old tag makes no failed run; the helper refuses one all the same.
+    # The helper checks both events itself: a tag of a commit of main that passed CI on a push, or
+    # a run by hand on main. The group of the workflow repeats this condition.
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
       || (vars.RELEASES_ENABLED == 'true'
-          && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
-              || (github.event_name == 'workflow_run'
-                  && github.event.workflow_run.event == 'push'
-                  && github.event.workflow_run.conclusion == 'success')))
+          && github.event_name == 'push' && !github.event.deleted
+          && startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -77,23 +59,11 @@ jobs:
       plan-artifact-id: ${{ steps.upload-plan.outputs.artifact-id }}
       helper-artifact-id: ${{ steps.upload-helper.outputs.artifact-id }}
     steps:
-      # A failure on purpose rehearses a recovery of publication, so it means nothing without it:
-      # refuse it before the build rather than pass green.
-      - name: Check the inputs
-        env:
-          PUBLISH: ${{ inputs.publish == true }}
-          STOP_AFTER_UPLOAD: ${{ inputs.stop_after_upload == true }}
-        run: |
-          if [ "$STOP_AFTER_UPLOAD" = true ] && [ "$PUBLISH" != true ]; then
-            echo "::error::stop_after_upload needs publish; run again with both, or with neither"
-            exit 1
-          fi
-
       # The full history: the helper refuses a shallow checkout, and reads the ancestry of main.
       # It fetches through `gh` with GH_TOKEN, so the checkout keeps no credentials.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -409,17 +379,23 @@ jobs:
           echo "image_digest=$digest" >> "$GITHUB_OUTPUT"
           echo "sums=$sums" >> "$GITHUB_OUTPUT"
           {
-            echo "### Release $VERSION"
+            if [ "$GITHUB_EVENT_NAME" = push ]; then
+              echo "### Release $VERSION"
+            else
+              echo "### Test build of $VERSION, never published"
+            fi
             echo "- SHA-256 of SHA256SUMS: \`$sums\`"
             echo "- image $IMAGE:$VERSION: \`$digest\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # The archives are gzip and the image layers too, so the upload does not compress again.
+      # The archives are gzip and the image layers too, so the upload does not compress again. The
+      # payload of a run by hand carries the names of the version of Cargo.toml, as a release
+      # would, so its artifact has a name of its own: a test payload is never taken for a release.
       - name: Upload the payload
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-payload
+          name: ${{ github.event_name == 'push' && 'release-payload' || 'test-payload' }}
           path: ${{ runner.temp }}/release-payload/
           retention-days: 30
           compression-level: 0
@@ -1304,14 +1280,14 @@ jobs:
   publish:
     name: publish
     needs: [plan, build, image, unit, oldest-libc]
-    # Each event that reaches here passed the condition of `plan`. A run by hand also needs its
-    # input `publish`, which the other events do not carry.
-    if: github.event_name == 'push' || github.event_name == 'workflow_run' || inputs.publish == true
+    # Each event that reaches here passed the condition of `plan`. Only a tag push publishes: a
+    # run by hand stops after the tests, and the helper refuses to publish its plan too.
+    if: github.event_name == 'push'
     # A hosted runner, with the write token there.
     runs-on: ubuntu-24.04
-    # Above the sum of the step limits below (311), so each step, and the cleanup last, has its
+    # Above the sum of the step limits below (245), so each step, and the cleanup last, has its
     # time.
-    timeout-minutes: 318
+    timeout-minutes: 252
     # The release, its assets and its tag, and the image. No OIDC token: the attestation steps
     # stay off while the repository is private.
     permissions:
@@ -1494,13 +1470,13 @@ jobs:
 
       # The draft, its missing assets and the image. The limit is the sum of the phases of the
       # helper (xtask/src/publish.rs BUDGET, xtask/src/publish/write.rs): the first read 300 s,
-      # two comparisons of 300 s, the draft (a read by tag 120, the notes 300, a wait 120, the
-      # write 60, a read 120), four deletions (120 + 120 + 60 + 120 each), four uploads
-      # (120 + 120 + 600 + 120 each), one for each asset of the two archives, the install script
-      # and SHA256SUMS, and the push (120 + 1200 + 120): 8580 s, and 15 minutes for the copy and
-      # the check of the payload. tadoru/tests/packaging.rs holds this sum.
+      # the draft (a read by tag 120, the notes 300, a wait 120, the write 60, a read 120), four
+      # deletions (120 + 120 + 60 + 120 each), four uploads (120 + 120 + 600 + 120 each), one for
+      # each asset of the two archives, the install script and SHA256SUMS, and the push
+      # (120 + 1200 + 120): 7980 s, and 15 minutes for the copy and the check of the payload.
+      # tadoru/tests/packaging.rs holds this sum.
       - name: Publish the draft
-        timeout-minutes: 158
+        timeout-minutes: 148
         env:
           HOME: ${{ runner.temp }}/release-home
           GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
@@ -1508,7 +1484,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SUMS: ${{ needs.build.outputs.sums }}
           IMAGE_DIGEST: ${{ needs.build.outputs.image-digest }}
-          STOP_AFTER_UPLOAD: ${{ inputs.stop_after_upload == true }}
         run: |
           set -euo pipefail
           # The variables of the runner that name another configuration, login or host of gh or of
@@ -1516,25 +1491,17 @@ jobs:
           unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR DOCKER_CONFIG CONTAINERS_CONF \
             CONTAINERS_REGISTRIES_CONF CONTAINERS_STORAGE_CONF REGISTRIES_CONFIG_PATH \
             GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_REPO
-          stop=()
-          if [ "$STOP_AFTER_UPLOAD" = true ]; then
-            stop=(--stop-after-upload)
-          fi
           "$HELPER" release publish --stage draft --plan "$PLAN" --payload "$PAYLOAD" \
-            --sums "$SUMS" --image-digest "$IMAGE_DIGEST" ${stop[@]+"${stop[@]}"}
+            --sums "$SUMS" --image-digest "$IMAGE_DIGEST"
 
       # The attestation steps go here once the repository is public. Their provenance must name the
-      # planned commit as its source, also where `github.sha` of the run is a newer commit of main,
-      # and their subjects must be the archives and the image digest. `publish --stage final` then
+      # planned commit as its source, and their subjects must be the archives and the image digest. `publish --stage final` then
       # runs only where those steps succeeded.
 
-      # The publication, the check after it, and pruning. The limit: the first read 300 s, two
-      # comparisons of 300 s, the publication (120 + 120 + 60 + 120) and the check 120 s: 1440 s.
-      # Pruning: three reads of 300 s (the owner, the package, its versions) and its time of
-      # 1800 s, in which a version starts only with its worst case of 1500 s left: 2700 s. And
-      # 15 minutes for the payload.
+      # The publication and the check after it. The limit: the first read 300 s, the publication
+      # (120 + 120 + 60 + 120) and the check 120 s: 840 s, and 15 minutes for the payload.
       - name: Publish the release
-        timeout-minutes: 85
+        timeout-minutes: 29
         env:
           HOME: ${{ runner.temp }}/release-home
           GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
@@ -1550,49 +1517,14 @@ jobs:
             CONTAINERS_REGISTRIES_CONF CONTAINERS_STORAGE_CONF REGISTRIES_CONFIG_PATH \
             GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_REPO
           out="$RUNNER_TEMP/final.out"
-          # A failure of pruning comes after the check: the summary still names the release and
-          # what pruning deleted before it failed, then the step fails.
-          status=0
           "$HELPER" release publish --stage final --plan "$PLAN" --payload "$PAYLOAD" \
-            --sums "$SUMS" --image-digest "$IMAGE_DIGEST" | tee "$out" || status=$?
+            --sums "$SUMS" --image-digest "$IMAGE_DIGEST" | tee "$out"
           verified=$(sed -n 's/^verified=//p' "$out")
           if [ -z "$verified" ]; then
-            [ "$status" != 0 ] || echo "::error::the helper printed no verified= line"
-            exit $((status == 0 ? 1 : status))
-          fi
-          count=$(sed -n 's/^pruned_count=//p' "$out")
-          remaining=$(sed -n 's/^pruned_remaining=//p' "$out")
-          if [ "$status" = 0 ] && { [ -z "$count" ] || [ -z "$remaining" ]; }; then
-            echo "::error::the helper printed no pruned_count= or pruned_remaining= line"
+            echo "::error::the helper printed no verified= line"
             exit 1
           fi
-          {
-            echo "### Published $verified"
-            if [ "$status" = 0 ]; then
-              echo "Pruned $count dev versions."
-            else
-              echo "Pruning failed; the log of this step says why. Before that, it deleted:"
-            fi
-            sed -n 's/^pruned_version=/- /p' "$out"
-            if [ -n "$remaining" ] && [ "$remaining" != 0 ]; then
-              echo "$remaining dev versions wait for the next run."
-            fi
-            if grep -q '^kept_version=' "$out"; then
-              echo "These dev versions stay whole:"
-              sed -n 's/^kept_version=/- /p' "$out"
-            fi
-            if grep -q '^orphan_' "$out"; then
-              echo "These tags and images are below the floor and have no release. Pruning never"
-              echo "deletes them. Delete them by hand:"
-              sed -n 's/^orphan_tag=/- tag /p; s/^orphan_image=/- image /p' "$out"
-            fi
-            if grep -q '^shared_image=' "$out"; then
-              echo "These images have another tag beside an old dev tag, so they stay. Deleting one"
-              echo "deletes its other tag too:"
-              sed -n 's/^shared_image=/- /p' "$out"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit "$status"
+          echo "### Published $verified" >> "$GITHUB_STEP_SUMMARY"
 
       # After a failure, a cancel or a timeout of a step too, so no later step of the job reads the
       # login. The runner itself goes with the job, and the token in these files ends with it.

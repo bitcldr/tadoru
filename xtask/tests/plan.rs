@@ -192,30 +192,6 @@ fn dispatch(dir: &Path, sha: &str) -> (bool, String) {
     plan(dir, "workflow_dispatch", "refs/heads/main", sha, "{}")
 }
 
-fn ci_run(dir: &Path, head_sha: &str) -> (bool, String) {
-    let json = format!(
-        r#"{{"workflow_run":{{"id":7,"event":"push","head_branch":"main","conclusion":"success",
-        "path":".github/workflows/ci.yml","head_sha":"{head_sha}",
-        "head_repository":{{"full_name":"bitcldr/tadoru"}}}}}}"#
-    );
-    let root = dir.parent().unwrap();
-    answer(
-        root,
-        &format!("{REPO}/actions/runs/7"),
-        ".",
-        &run_json(head_sha),
-        false,
-    );
-    // GITHUB_SHA is the head of the default branch, which the command must not read.
-    plan(
-        dir,
-        "workflow_run",
-        "refs/heads/main",
-        &"f".repeat(40),
-        &json,
-    )
-}
-
 #[test]
 fn a_lightweight_or_annotated_tag_on_main_releases() {
     for annotated in [false, true] {
@@ -356,23 +332,40 @@ fn an_origin_that_cannot_be_fetched_is_refused() {
 }
 
 #[test]
-fn a_ci_run_releases_a_commit_of_main_and_refuses_another() {
+fn a_dispatch_plans_a_test_build_of_the_cargo_version_of_a_commit_of_main() {
     let repos = repos();
     let first = git(&repos.work, &["rev-parse", "HEAD"]);
     commit(&repos.work, "two");
     git(&repos.work, &["push", "--quiet", "origin", "main"]);
     git(&repos.work, &["checkout", "--quiet", &first]);
-    let (passed, text) = ci_run(&repos.work, &first);
+    let (passed, text) = dispatch(&repos.work, &first);
     assert!(
         passed
-            && text.contains(&format!("sha={first}\nkind=main\n"))
-            && text.contains("version=1.0.0-dev.42\n"),
+            && text.contains(&format!("sha={first}\nkind=test\n"))
+            && text.contains("version=1.0.0\n"),
         "{text}"
     );
     // A commit that main does not hold, as after a rewrite of main.
     let gone = commit(&repos.work, "gone");
-    let (passed, text) = ci_run(&repos.work, &gone);
+    let (passed, text) = dispatch(&repos.work, &gone);
     assert!(!passed && text.contains("is not on main"), "{text}");
+    // A CI run no longer starts a release.
+    let (passed, text) = plan(&repos.work, "workflow_run", "refs/heads/main", &first, "{}");
+    assert!(
+        !passed && text.contains("came from the event workflow_run"),
+        "{text}"
+    );
+}
+
+/// Gives Cargo.toml of the clone the version `version`, and pushes that commit to main.
+fn set_version(work: &Path, version: &str) -> String {
+    let manifest =
+        format!("[package]\nname = \"tadoru\"\nversion = \"{version}\"\nedition = \"2024\"\n");
+    std::fs::write(work.join("Cargo.toml"), manifest).unwrap();
+    git(work, &["add", "."]);
+    let sha = commit(work, version);
+    git(work, &["push", "--quiet", "origin", "main"]);
+    sha
 }
 
 /// A clone at the commit of origin's main, and that commit.
@@ -413,28 +406,79 @@ fn a_commit_with_no_ci_run_is_refused() {
 }
 
 #[test]
-fn a_main_build_at_the_commit_of_the_newest_dev_release_is_refused() {
-    let (repos, sha) = at_main();
-    git(&repos.work, &["tag", "v1.0.0-dev.41"]);
-    git(&repos.work, &["push", "--quiet", "origin", "v1.0.0-dev.41"]);
-    let release = |draft: bool| {
-        format!(r#"{{"tag_name":"v1.0.0-dev.41","draft":{draft},"prerelease":true}}"#)
-    };
-    // A stable release comes first, and a draft does not count.
-    let stable = "{\"tag_name\":\"v0.9.0\",\"draft\":false,\"prerelease\":false}\n";
-    let releases = |draft: bool| format!("{stable}{}", release(draft));
-    answer(repos.dir.path(), RELEASES, ".[]", &releases(true), true);
-    assert!(dispatch(&repos.work, &sha).0, "the control passes");
-    answer(repos.dir.path(), RELEASES, ".[]", &releases(false), true);
-    let (passed, text) = dispatch(&repos.work, &sha);
+fn a_version_that_is_not_alpha_beta_rc_or_final_is_refused() {
+    for version in [
+        "1.0.0-dev.5",
+        "1.0.0-alpha",
+        "1.0.0-alpha.0",
+        "1.0.0-rc.1.2",
+    ] {
+        let (repos, _) = at_main();
+        let sha = set_version(&repos.work, version);
+        let tag = format!("v{version}");
+        git(&repos.work, &["tag", &tag]);
+        git(&repos.work, &["push", "--quiet", "origin", &tag]);
+        let (passed, text) = tag_run_of(&repos.work, &tag, &sha, false);
+        assert!(
+            !passed && text.contains(&format!("{tag} is not a release tag")),
+            "{version}: {text}"
+        );
+        assert!(text.contains("vX.Y.Z-alpha.N"), "{version}: {text}");
+        let (passed, text) = dispatch(&repos.work, &sha);
+        assert!(
+            !passed && text.contains("is not a release tag"),
+            "{version}: {text}"
+        );
+    }
+    // The control: an alpha of the four forms.
+    let (repos, _) = at_main();
+    let sha = set_version(&repos.work, "1.0.0-alpha.1");
+    git(&repos.work, &["tag", "v1.0.0-alpha.1"]);
+    git(
+        &repos.work,
+        &["push", "--quiet", "origin", "v1.0.0-alpha.1"],
+    );
+    let (passed, text) = tag_run_of(&repos.work, "v1.0.0-alpha.1", &sha, false);
     assert!(
-        !passed && text.contains("newest dev release v1.0.0-dev.41"),
+        passed && text.contains("kind=tag\ntag=v1.0.0-alpha.1\n"),
         "{text}"
     );
 }
 
+/// A published release of a build of main of before stops the plan, since GitHub can start the
+/// notes there. A draft of one does not. Break: drop the gate, or let a draft count.
 #[test]
-fn a_main_build_after_its_tag_is_refused() {
+fn a_retained_dev_release_stops_the_plan_until_it_is_deleted() {
+    let (repos, sha) = at_main();
+    let root = repos.dir.path();
+    git(&repos.work, &["tag", "v1.0.0"]);
+    git(&repos.work, &["push", "--quiet", "origin", "v1.0.0"]);
+    let dev = |draft: bool| {
+        format!(
+            "{{\"tag_name\":\"v0.9.0\",\"draft\":false,\"prerelease\":false}}\n\
+             {{\"tag_name\":\"v1.0.0-dev.126\",\"draft\":{draft},\"prerelease\":true}}\n"
+        )
+    };
+    answer(root, RELEASES, ".[]", &dev(false), true);
+    for (passed, text) in [
+        tag_run(&repos.work, &sha, false),
+        dispatch(&repos.work, &sha),
+    ] {
+        assert!(
+            !passed
+                && text.contains("not release tags: v1.0.0-dev.126")
+                && text.contains("delete each such release"),
+            "{text}"
+        );
+    }
+    // The control: a draft of it does not count, and the notes start at v0.9.0.
+    answer(root, RELEASES, ".[]", &dev(true), true);
+    let (passed, text) = tag_run(&repos.work, &sha, false);
+    assert!(passed && text.contains("notes_from=v0.9.0\n"), "{text}");
+}
+
+#[test]
+fn a_test_build_below_a_release_tag_is_refused() {
     let (repos, sha) = at_main();
     let root = repos.dir.path();
     answer(root, TAGS, ".[]", r#"{"name":"v0.9.0"}"#, true);
@@ -445,11 +489,21 @@ fn a_main_build_after_its_tag_is_refused() {
         passed && text.contains("notes_from=v0.9.0\n"),
         "the control: {text}"
     );
+    // Its own tag, and a tag of a build of main from before, do not count.
     answer(
         root,
         TAGS,
         ".[]",
-        "{\"name\":\"v0.9.0\"}\n{\"name\":\"v1.0.0\"}\n",
+        "{\"name\":\"v0.9.0\"}\n{\"name\":\"v1.0.0\"}\n{\"name\":\"v1.1.0-dev.7\"}\n",
+        true,
+    );
+    let (passed, text) = dispatch(&repos.work, &sha);
+    assert!(passed, "the control: {text}");
+    answer(
+        root,
+        TAGS,
+        ".[]",
+        "{\"name\":\"v0.9.0\"}\n{\"name\":\"v1.0.1\"}\n",
         true,
     );
     let (passed, text) = dispatch(&repos.work, &sha);
@@ -547,11 +601,11 @@ fn digest(path: &Path) -> String {
     format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
 }
 
-/// The plan.json that the command writes for run 9000, number 42, of Cargo 1.0.0.
+/// The plan.json that the command writes for run 9000, number 42, of the Cargo version `version`.
 fn plan_text(sha: &str, kind: &str, version: &str, notes_from: &str) -> String {
     format!(
         "{{\n  \"sha\": \"{sha}\",\n  \"kind\": \"{kind}\",\n  \"tag\": \"v{version}\",\n  \
-         \"version\": \"{version}\",\n  \"cargo_version\": \"1.0.0\",\n  \
+         \"version\": \"{version}\",\n  \"cargo_version\": \"{version}\",\n  \
          \"image\": \"ghcr.io/bitcldr/tadoru\",\n  \"notes_from\": {notes_from},\n  \
          \"run_id\": 9000,\n  \"run_number\": 42,\n  \"helper_sha256\": \"{}\"\n}}\n",
         digest(Path::new(HELPER))
@@ -574,7 +628,7 @@ fn the_plan_of_a_dispatch_is_written_byte_for_byte_with_its_helper() {
     assert!(passed, "{text}");
     let path = repos.dir.path().join("out/plan.json");
     let written = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(written, plan_text(&sha, "main", "1.0.0-dev.42", "null"));
+    assert_eq!(written, plan_text(&sha, "test", "1.0.0", "null"));
     let helper = text.lines().find_map(|line| line.strip_prefix("helper="));
     let helper = helper.unwrap_or_else(|| panic!("no helper line: {text}"));
     assert_eq!(digest(Path::new(helper)), digest(Path::new(HELPER)));
@@ -666,12 +720,7 @@ fn a_checkout_of_another_commit_is_refused_before_cargo_reads_it() {
 #[test]
 fn a_checkout_of_another_cargo_version_is_refused() {
     let (repos, _, path) = planned();
-    edit(
-        &path,
-        "\"cargo_version\": \"1.0.0\"",
-        "\"cargo_version\": \"1.0.1\"",
-    );
-    edit(&path, "1.0.0-dev.42", "1.0.1-dev.42");
+    edit(&path, "1.0.0", "1.0.1");
     let (passed, text) = checkout(&path, &repos.work);
     assert!(
         !passed && text.contains("Cargo.toml of the checkout declares 1.0.0"),
@@ -776,17 +825,16 @@ fn a_plan_of_another_run_is_refused() {
 #[test]
 fn a_plan_whose_version_or_tag_alone_is_off_is_refused() {
     let (repos, _, path) = planned();
-    let version = "\"version\": \"1.0.0-dev.42\"";
-    edit(&path, version, "\"version\": \"1.0.0-dev.43\"");
+    let version = "\"version\": \"1.0.0\"";
+    edit(&path, version, "\"version\": \"1.0.1\"");
     let (passed, text) = checkout(&path, &repos.work);
-    let expected =
-        "names the version 1.0.0-dev.43, and its Cargo version, kind and run give 1.0.0-dev.42";
+    let expected = "names the version 1.0.1, and its Cargo version gives 1.0.0";
     assert!(!passed && text.contains(expected), "{text}");
-    edit(&path, "\"version\": \"1.0.0-dev.43\"", version);
+    edit(&path, "\"version\": \"1.0.1\"", version);
     assert!(checkout(&path, &repos.work).0, "the control passes");
-    edit(&path, "\"tag\": \"v1.0.0-dev.42\"", "\"tag\": \"v9.9.9\"");
+    edit(&path, "\"tag\": \"v1.0.0\"", "\"tag\": \"v9.9.9\"");
     let (passed, text) = checkout(&path, &repos.work);
-    let expected = "names the tag v9.9.9, and its version gives v1.0.0-dev.42";
+    let expected = "names the tag v9.9.9, and its version gives v1.0.0";
     assert!(!passed && text.contains(expected), "{text}");
 }
 
@@ -817,7 +865,7 @@ fn a_tag_plan_whose_version_is_off_is_refused() {
     edit(&path, "\"version\": \"1.0.0\"", "\"version\": \"1.0.1\"");
     edit(&path, "\"tag\": \"v1.0.0\"", "\"tag\": \"v1.0.1\"");
     let (passed, text) = run();
-    let expected = "names the version 1.0.1, and its Cargo version, kind and run give 1.0.0";
+    let expected = "names the version 1.0.1, and its Cargo version gives 1.0.0";
     assert!(!passed && text.contains(expected), "{text}");
     edit(&path, "1.0.1", "1.0.0-dev.5");
     edit(
@@ -827,7 +875,7 @@ fn a_tag_plan_whose_version_is_off_is_refused() {
     );
     let (passed, text) = run();
     assert!(
-        !passed && text.contains("Cargo version 1.0.0-dev.5 ends in dev.N"),
+        !passed && text.contains("v1.0.0-dev.5 is not a release tag"),
         "{text}"
     );
 }
@@ -836,13 +884,15 @@ fn a_tag_plan_whose_version_is_off_is_refused() {
 fn a_plan_of_another_event_or_image_is_refused() {
     let (repos, _, path) = planned();
     let run = |env: &[(&str, &str)]| checkout_in(env, &path, &repos.work);
+    assert!(run(&[]).0, "the control passes");
+    let (passed, text) = run(&[("GITHUB_EVENT_NAME", "workflow_run")]);
     assert!(
-        run(&[("GITHUB_EVENT_NAME", "workflow_run")]).0,
-        "a CI run is a build of main"
+        !passed && text.contains("came from the event workflow_run"),
+        "{text}"
     );
     let push = [
         ("GITHUB_EVENT_NAME", "push"),
-        ("GITHUB_REF", "refs/tags/v1.0.0-dev.42"),
+        ("GITHUB_REF", "refs/tags/v1.0.0"),
     ];
     let (passed, text) = run(&push);
     assert!(

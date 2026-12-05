@@ -45,32 +45,10 @@ pub enum ArchiveCommand {
     },
 }
 
-/// The version that a backup and a restore name: the one of `Cargo.toml`, never the release name of
-/// `crate::RELEASE_VERSION`, so a build of main and the release of its version read each other's
-/// archives.
-///
-/// The field is private, and [`ArchiveVersion::DECLARED`] is the one value, so the caller of
-/// [`archive`] cannot hand it the release name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ArchiveVersion(&'static str);
-
-impl ArchiveVersion {
-    /// The version of `Cargo.toml`.
-    pub const DECLARED: Self = Self(env!("CARGO_PKG_VERSION"));
-
-    /// The version as text.
-    pub const fn as_str(self) -> &'static str {
-        self.0
-    }
-}
-
-/// Run a backup or a restore.
-pub fn archive(
-    command: ArchiveCommand,
-    roots: &Roots,
-    version: ArchiveVersion,
-) -> std::process::ExitCode {
-    let version = version.as_str();
+/// Run a backup or a restore. Both name the version that the binary names, the version of
+/// `Cargo.toml`.
+pub fn archive(command: ArchiveCommand, roots: &Roots) -> std::process::ExitCode {
+    let version = crate::RELEASE_VERSION;
     let outcome = match command {
         ArchiveCommand::Backup {
             output,
