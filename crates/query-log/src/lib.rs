@@ -101,6 +101,8 @@ mod damage;
 mod damage_tests;
 #[cfg(test)]
 mod defer_tests;
+#[cfg(test)]
+mod dropped_tests;
 pub mod durable;
 mod filter;
 mod fold;

@@ -508,6 +508,40 @@ pub(crate) fn gaps(
     Ok(found)
 }
 
+/// Whether `gap` is a gap of a panic of the flow: drops of an unknown count. Only a panic writes
+/// one.
+pub(crate) fn of_a_panic(gap: &Gap) -> bool {
+    gap.cause == GapCause::Dropped && gap.rows.is_none()
+}
+
+/// The gap of a panic after `first`, the first gap of the panic, to `now`. It begins where `first`
+/// ends, so a start knows that it closes `first`.
+pub(crate) fn after_panic(first: &Gap, now: i64) -> Gap {
+    Gap {
+        from_at: first.to_at,
+        to_at: first.to_at.max(now),
+        rows: None,
+        cause: GapCause::Dropped,
+    }
+}
+
+/// The first gap of a panic that no second gap closed, of `gaps` in the order of their segments
+/// and of their frames. A first gap stays open until a later gap of a panic begins where it ends,
+/// its second gap. A gap of a panic that ends before it, of a loss before the first gap, leaves it
+/// open. So a pair whose gaps are in two segments closes, and the times of an earlier pair close
+/// no later first gap.
+pub(crate) fn open_panic<'g>(gaps: impl IntoIterator<Item = &'g Gap>) -> Option<Gap> {
+    let mut open: Option<Gap> = None;
+    for gap in gaps.into_iter().filter(|gap| of_a_panic(gap)) {
+        open = match open {
+            None => Some(*gap),
+            Some(first) if gap.from_at == first.to_at => None,
+            Some(first) => Some(first),
+        };
+    }
+    open
+}
+
 /// The largest number of a gap of the cause `Lost` among `gaps`: a gap that a start wrote for the
 /// frames that a seal counted and the log no longer holds.
 pub(crate) fn lost_gap(gaps: &[(u32, Gap)]) -> Option<u32> {

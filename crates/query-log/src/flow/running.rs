@@ -1,0 +1,216 @@
+//! The flow while it runs: its two threads, its handle for the query path, its snapshot, its
+//! health and its stop.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+#[cfg(doc)]
+use super::FLUSH_EVERY;
+use super::clock::Clock;
+use super::shared::{Shared, Snapshot};
+use super::{Feed, QUEUE_DEPTH, intake, micros, writer};
+use crate::Privacy;
+use crate::durable::Tree;
+use crate::frame::Position;
+
+/// The age of the oldest item in the queue from which the health says `lag`.
+pub const LAG_FROM: Duration = Duration::from_secs(1);
+
+/// How long a stop waits past its limit for the threads to count what is left, where no step on
+/// the disk runs. The count is in memory alone, and the waits of the threads end at the limit.
+const COUNT_WAIT: Duration = Duration::from_secs(1);
+
+/// How often a stop past its limit looks whether a step on the disk began.
+const COUNT_TICK: Duration = Duration::from_millis(2);
+
+/// What the flow starts with.
+#[derive(Debug, Clone, Copy)]
+pub struct Settings {
+    /// What a row may hold.
+    pub privacy: Privacy,
+    /// The size at which a segment seals, in bytes.
+    pub size_bound: u64,
+    /// The position in the log that the last seal of the rollups covers, where one does.
+    pub covered: Option<Position>,
+}
+
+/// What the health says of the flow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Health {
+    /// The start of the run has not passed yet, as while a backup holds its lock.
+    pub starting: bool,
+    /// The age of the oldest item that no sync covers, where it is older than twice
+    /// [`FLUSH_EVERY`].
+    pub writes_behind: Option<Duration>,
+    /// Why the writer writes nothing more until a restart.
+    pub writes_stopped: Option<String>,
+    /// The age of the oldest item in the queue, or more, where it passed [`LAG_FROM`].
+    pub lag: Option<Duration>,
+}
+
+/// The queue, the intake and the writer of one run.
+#[derive(Debug)]
+pub struct Flow {
+    feed: Feed,
+    shared: Arc<Shared>,
+    /// Each thread says here that it ended, also in a panic.
+    ended: Receiver<()>,
+}
+
+/// Says that its thread ended, as it drops.
+struct Ends(std::sync::mpsc::Sender<()>);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+impl Flow {
+    /// Start the intake and the writer on `tree`, the tree of the store.
+    ///
+    /// # Errors
+    ///
+    /// A thread that could not start.
+    pub fn start(tree: Tree, settings: Settings) -> std::io::Result<Self> {
+        Self::start_on(tree, settings, Clock::system())
+    }
+
+    pub(crate) fn start_on(tree: Tree, settings: Settings, clock: Clock) -> std::io::Result<Self> {
+        let shared = Arc::new(Shared::new(clock));
+        shared.switches.set(settings.privacy);
+        let (items, taken) = std::sync::mpsc::sync_channel(QUEUE_DEPTH);
+        let (ends, ended) = std::sync::mpsc::channel();
+        let feed = Feed::new(items, Arc::clone(&shared));
+        let into = Arc::clone(&shared);
+        let end = Ends(ends.clone());
+        std::thread::Builder::new()
+            .name("query-log-intake".to_owned())
+            .spawn(move || {
+                let _end = end;
+                intake::run(into, &taken);
+            })?;
+        let into = Arc::clone(&shared);
+        let end = Ends(ends);
+        let writer = std::thread::Builder::new()
+            .name("query-log-writer".to_owned())
+            .spawn(move || {
+                let _end = end;
+                writer::run(into, tree, settings.size_bound, settings.covered);
+            });
+        let flow = Self {
+            feed,
+            shared,
+            ended,
+        };
+        if let Err(error) = writer {
+            flow.stop(Duration::ZERO);
+            return Err(error);
+        }
+        Ok(flow)
+    }
+
+    /// The handle of the query path.
+    #[must_use]
+    pub fn feed(&self) -> Feed {
+        self.feed.clone()
+    }
+
+    /// The rows that wait and the frames that a sync covered, as the intake and the writer
+    /// published them last.
+    #[must_use]
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        self.shared.snapshot()
+    }
+
+    /// Write what `privacy` lets a row hold, from the next row on.
+    pub fn set_privacy(&self, privacy: Privacy) {
+        self.shared.switches.set(privacy);
+    }
+
+    /// The health of the flow, from its atomics. It never waits for the writer.
+    #[must_use]
+    pub fn health(&self) -> Health {
+        health_of(&self.shared)
+    }
+
+    /// Stop at SIGTERM: the intake drains the queue, and the writer appends and syncs what waits,
+    /// with no seal. A start that waits for a backup goes on waiting until `limit` ends, and then
+    /// writes what waits. What nothing can write is counted as dropped. Past `limit`, the stop waits
+    /// on only for that count, while no step on the disk runs, and for one second at most. Whether
+    /// both threads ended: within `limit`, or past it with no step on the disk.
+    pub fn stop(self, limit: Duration) -> bool {
+        let shared = &self.shared;
+        let by = micros(shared.clock.mono().saturating_add(limit));
+        shared.stop_by.store(by, Ordering::Release);
+        shared.stopping.store(true, Ordering::Release);
+        {
+            let _state = shared.lock();
+            shared.turned.notify_all();
+        }
+        self.feed.wake();
+        let deadline = Instant::now() + limit;
+        let mut running = 2;
+        let mut past = false;
+        while running > 0 {
+            let now = Instant::now();
+            let wait = match deadline.checked_duration_since(now) {
+                Some(left) if !left.is_zero() => {
+                    #[cfg(test)]
+                    shared.within_wait.run();
+                    left
+                }
+                // Past the limit, a step on the disk that runs, or that ran past the limit, ends
+                // the wait. A thread that only counts what is left gets its moment.
+                _ => {
+                    past = true;
+                    let late = shared.late();
+                    #[cfg(test)]
+                    shared.past_looks.fetch_add(1, Ordering::AcqRel);
+                    #[cfg(test)]
+                    shared.past_look.run();
+                    if late || now >= deadline + COUNT_WAIT {
+                        return false;
+                    }
+                    COUNT_TICK
+                }
+            };
+            match self.ended.recv_timeout(wait) {
+                Ok(()) => running -= 1,
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+        // A step that began and ended within the last wait past the limit makes the stop late too,
+        // also where that wait began before the limit.
+        let past = past || Instant::now() >= deadline;
+        !(past && shared.late())
+    }
+
+    /// The state that the threads share, for the tests.
+    #[cfg(test)]
+    pub(crate) fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+}
+
+/// The health of the flow of `shared`, from its atomics alone.
+pub(crate) fn health_of(shared: &Shared) -> Health {
+    let behind = shared.behind.load(Ordering::Acquire);
+    let lag = match shared.queued.load(Ordering::Acquire) {
+        0 => None,
+        _ => {
+            let head = shared.head.load(Ordering::Acquire);
+            let age = micros(shared.clock.mono()).saturating_sub(head);
+            Some(Duration::from_micros(age)).filter(|age| *age >= LAG_FROM)
+        }
+    };
+    Health {
+        starting: shared.starting.load(Ordering::Acquire),
+        writes_behind: (behind > 0).then(|| Duration::from_micros(behind)),
+        writes_stopped: shared.stopped.get().cloned(),
+        lag,
+    }
+}

@@ -55,6 +55,19 @@ impl Counts {
         self.groups.is_empty()
     }
 
+    /// Put `groups` back, each merged into the group of its hour, as the writer hands back what
+    /// it did not write. Their bytes stay where the writer counted them.
+    pub(crate) fn put_back(&mut self, groups: impl IntoIterator<Item = CountGroup>) {
+        merge_groups(&mut self.groups, groups);
+    }
+
+    /// The questions of every group, by its hour.
+    pub(crate) fn queries(&self) -> impl Iterator<Item = (i64, u64)> + '_ {
+        self.groups
+            .iter()
+            .map(|(hour, counters)| (*hour, counters.queries))
+    }
+
     pub(crate) const fn oldest(&self) -> Option<Duration> {
         self.oldest
     }
@@ -106,10 +119,70 @@ fn add(counters: &mut Counters, count: &QueryCount) {
 
 /// Count `key` in `keys`, which rise, or in `rest` where `keys` holds `most` other keys.
 fn bump(keys: &mut Vec<(u16, u64)>, rest: &mut u64, key: u16, most: usize) {
+    bump_by(keys, rest, key, 1, most);
+}
+
+/// Count `key` `by` times, as [`bump`] counts it once.
+fn bump_by(keys: &mut Vec<(u16, u64)>, rest: &mut u64, key: u16, by: u64, most: usize) {
     match keys.binary_search_by_key(&key, |(key, _)| *key) {
-        Ok(at) => keys[at].1 = keys[at].1.saturating_add(1),
-        Err(_) if keys.len() >= most => *rest = rest.saturating_add(1),
-        Err(at) => keys.insert(at, (key, 1)),
+        Ok(at) => keys[at].1 = keys[at].1.saturating_add(by),
+        Err(_) if keys.len() >= most => *rest = rest.saturating_add(by),
+        Err(at) => keys.insert(at, (key, by)),
+    }
+}
+
+/// Merge `groups` into `into`, each into the group of its hour, so the hours of `into` stay
+/// unique and rising.
+pub(crate) fn merge_groups(
+    into: &mut BTreeMap<i64, Counters>,
+    groups: impl IntoIterator<Item = CountGroup>,
+) {
+    for group in groups {
+        match into.entry(group.hour) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(group.counters);
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                merge(entry.get_mut(), group.counters);
+            }
+        }
+    }
+}
+
+/// Add the counters of `from` to `into`, within the bounds of the types and the codes.
+fn merge(into: &mut Counters, from: Counters) {
+    let sum = |into: &mut u64, from: u64| *into = into.saturating_add(from);
+    sum(&mut into.queries, from.queries);
+    sum(&mut into.blocked, from.blocked);
+    sum(&mut into.cached, from.cached);
+    sum(&mut into.failed, from.failed);
+    sum(&mut into.failures, from.failures);
+    sum(&mut into.authoritative, from.authoritative);
+    sum(&mut into.other_types, from.other_types);
+    sum(&mut into.other_rcodes, from.other_rcodes);
+    for (into, from) in into.sources.iter_mut().zip(from.sources) {
+        sum(into, from);
+    }
+    for (into, from) in into.transports.iter_mut().zip(from.transports) {
+        sum(into, from);
+    }
+    for (into, from) in into.bands.iter_mut().zip(from.bands) {
+        sum(into, from);
+    }
+    for (into, from) in into.band_sums.iter_mut().zip(from.band_sums) {
+        sum(into, from);
+    }
+    for (key, by) in from.types {
+        bump_by(&mut into.types, &mut into.other_types, key, by, MAX_TYPES);
+    }
+    for (key, by) in from.rcodes {
+        bump_by(
+            &mut into.rcodes,
+            &mut into.other_rcodes,
+            key,
+            by,
+            MAX_RCODES,
+        );
     }
 }
 

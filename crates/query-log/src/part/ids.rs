@@ -183,6 +183,12 @@ impl Ids {
         }
     }
 
+    /// The last id that a sync covered, as the writer reported it.
+    #[cfg(test)]
+    pub(crate) const fn last_synced(&self) -> Option<u64> {
+        self.synced
+    }
+
     /// The id that [`Ids::give`] gives next.
     #[must_use]
     pub fn next(&self) -> u64 {

@@ -4,9 +4,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
-use super::counts::{Counts, split};
+use super::counts::{Counts, merge_groups, split};
 use super::testing::{HOUR, NOW, count};
 use crate::counted::QueryCount;
 use crate::frame::{self, Body, CountGroup, Counters, MAX_GROUPS, MAX_KEYS, MAX_RCODES, MAX_TYPES};
@@ -104,4 +105,53 @@ fn the_split_keeps_each_counts_frame_within_its_groups_and_its_keys() {
         assert!(frame::Header::parse(&bytes).is_ok());
     }
     assert_eq!(split(Vec::new()), Vec::<Vec<CountGroup>>::new());
+}
+
+#[test]
+fn a_merge_sums_each_hour_once_and_keeps_its_keys_within_their_bound() {
+    let mut into = BTreeMap::new();
+    let mut first = group(0, 0, 0).counters;
+    first.queries = 2;
+    first.types = vec![(1, 1), (5, 2)];
+    first.sources[0] = 2;
+    into.insert(0, first);
+    let mut same = group(0, 0, 0).counters;
+    same.queries = 3;
+    same.types = vec![(1, 4), (7, 1)];
+    same.rcodes = vec![(2, 3)];
+    same.sources[0] = 3;
+    same.bands[2] = 3;
+    merge_groups(
+        &mut into,
+        [
+            group(1, 1, 1),
+            CountGroup {
+                hour: 0,
+                counters: same,
+            },
+        ],
+    );
+    assert_eq!(into.keys().copied().collect::<Vec<_>>(), [0, HOUR]);
+    let merged = &into[&0];
+    assert_eq!(merged.queries, 5);
+    assert_eq!(merged.types, [(1, 5), (5, 2), (7, 1)]);
+    assert_eq!(merged.rcodes, [(2, 3)]);
+    assert_eq!((merged.sources[0], merged.bands[2]), (5, 3));
+    // A group at the bound of its types counts a new type in the rest.
+    let mut full = BTreeMap::new();
+    full.insert(0, group(0, MAX_TYPES, MAX_RCODES).counters);
+    let mut more = group(0, 0, 0).counters;
+    more.types = vec![(MAX_TYPES as u16 + 1, 6), (0, 2)];
+    more.rcodes = vec![(MAX_RCODES as u16 + 1, 4)];
+    merge_groups(
+        &mut full,
+        [CountGroup {
+            hour: 0,
+            counters: more,
+        }],
+    );
+    let full = &full[&0];
+    assert_eq!((full.types.len(), full.other_types), (MAX_TYPES, 6));
+    assert_eq!(full.types[0], (0, 3));
+    assert_eq!((full.rcodes.len(), full.other_rcodes), (MAX_RCODES, 4));
 }

@@ -332,7 +332,7 @@ fn a_gap_that_no_other_segment_records_waits_for_the_lock_of_the_backups() {
         },
     );
     assert!(
-        matches!(refused, Err(SegmentError::Broken(_))),
+        matches!(refused, Err(SegmentError::BackupsHold(_))),
         "{refused:?}"
     );
     assert_eq!(super::start_tests::segment_paths(&tree), [] as [String; 0]);

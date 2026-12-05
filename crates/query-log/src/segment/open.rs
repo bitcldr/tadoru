@@ -33,6 +33,10 @@ pub enum SegmentError {
     /// An earlier write or sync of the segment failed, so the state of its end is not known.
     #[error("the segment {0} takes no more writes, because a write or a sync of it failed")]
     Broken(String),
+    /// A backup holds the lock that a segment written whole needs: the one record of a loss waits
+    /// for it, and the start can be tried again once the backup ends.
+    #[error("{0}")]
+    BackupsHold(String),
     /// A read of a file of the log failed.
     #[error("a read of {} failed: {source}", path.display())]
     Read {

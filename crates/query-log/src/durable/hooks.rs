@@ -92,6 +92,8 @@ enum Does {
     Stop,
     /// A write writes this many bytes, and the next write of the file fails with `ENOSPC`.
     Short(usize),
+    /// The op runs as it would with no fault: a fault after it in the list then meets a later op.
+    Pass,
 }
 
 struct Fault {
@@ -432,7 +434,7 @@ impl Recorder {
                 }
                 return done;
             }
-            None => perform(op),
+            Some(Does::Pass) | None => perform(op),
         };
         match &done {
             Ok(wrote) => state.record(&op, wrote, target),
@@ -501,6 +503,11 @@ impl Recorder {
     /// Make the next op `step` on `path`, below the base, fail with `errno`.
     pub(crate) fn fail(&self, step: Step, path: &str, errno: Errno) {
         self.fault(step, path, Does::Fail(errno));
+    }
+
+    /// Let the next op `step` on `path` run, so that the fault after it meets the op after that.
+    pub(crate) fn pass(&self, step: Step, path: &str) {
+        self.fault(step, path, Does::Pass);
     }
 
     /// Make the next op `step` on `path` never run, as where the process was cut before it.

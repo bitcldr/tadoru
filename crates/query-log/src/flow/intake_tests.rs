@@ -1,15 +1,17 @@
-//! The queue and the intake: the two bounds of the queue, the drops and their counts, and a row
-//! that the ids refuse.
+//! The queue and the intake: the two bounds of the queue, the drops and their counts, the
+//! snapshots of the rows that wait, a row that the ids refuse, and `lag`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use super::clock::{Clock, Manual};
+use super::running::health_of;
 use super::shared::Shared;
-use super::testing::{NOW, count, free, row, until};
-use super::{Feed, Item, QUEUE_BYTES, QUEUE_DEPTH, intake};
+use super::testing::{NOW, Run, count, free, row, until};
+use super::{Feed, Item, PUBLISH_ROWS, QUEUE_BYTES, QUEUE_DEPTH, intake};
 use crate::durable::Tree;
 use crate::part::{self, Part};
 use crate::testing::facts;
@@ -80,6 +82,43 @@ fn a_queue_that_nobody_reads_any_more_counts_its_items_as_off() {
 }
 
 #[test]
+fn rows_show_in_the_snapshot_at_256_rows_and_each_second() {
+    let run = Run::started();
+    let flow = run.flow();
+    let shared = flow.shared();
+    let feed = flow.feed();
+    let rows = |from: u64, count: u64| {
+        for n in from..from + count {
+            feed.record(row(NOW, n));
+        }
+    };
+    let waiting = || flow.snapshot().waiting().count();
+    rows(0, PUBLISH_ROWS as u64 - 1);
+    until("the intake took 255 rows", || {
+        shared.queued.load(Ordering::Acquire) == 0
+    });
+    assert_eq!(waiting(), 0);
+    rows(1_000, 1);
+    run.until("a chunk of 256 rows", |_| waiting() == PUBLISH_ROWS);
+    rows(2_000, 10);
+    until("the intake took 10 rows", || {
+        shared.queued.load(Ordering::Acquire) == 0
+    });
+    let pending = shared.pending();
+    until("the 10 rows are counted", || shared.pending() >= pending);
+    assert_eq!(waiting(), PUBLISH_ROWS, "a chunk before its second");
+    run.step(Duration::from_secs(1));
+    run.until("the rows of the second", |_| waiting() == PUBLISH_ROWS + 10);
+    // The ids rise with no hole, in the order of the queue.
+    let snapshot = flow.snapshot();
+    let ids: Vec<u64> = snapshot.waiting().map(super::Held::id).collect();
+    let first = ids[0];
+    assert_eq!(ids, (first..first + ids.len() as u64).collect::<Vec<_>>());
+    let ats: Vec<i64> = snapshot.waiting().map(super::Held::at).collect();
+    assert!(ats.iter().all(|at| *at == NOW));
+}
+
+#[test]
 fn a_row_that_the_ids_refuse_drops_and_is_counted() {
     let root = tempfile::tempdir().unwrap();
     let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
@@ -111,4 +150,31 @@ fn a_row_that_the_ids_refuse_drops_and_is_counted() {
     drop(state);
     // The bytes of the rows left what waits: only the group of the count is held.
     assert!(shared.pending() < 2_048, "{}", shared.pending());
+}
+
+#[test]
+fn lag_shows_the_age_of_the_oldest_item_in_the_queue() {
+    let (feed, taken, shared, clock) = feed();
+    assert_eq!(health_of(&shared).lag, None);
+    feed.record(row(NOW, 1));
+    clock.step(Duration::from_millis(400));
+    feed.record(row(NOW, 2));
+    assert_eq!(health_of(&shared).lag, None, "younger than a second");
+    clock.step(Duration::from_secs(2));
+    assert_eq!(
+        health_of(&shared).lag,
+        Some(Duration::from_millis(2_400)),
+        "the age of the first item"
+    );
+    shared.switches.set(Privacy::STORE_ALL);
+    let intake = {
+        let shared = Arc::clone(&shared);
+        std::thread::spawn(move || intake::run(shared, &taken))
+    };
+    until("the intake took the queue", || {
+        health_of(&shared).lag.is_none()
+    });
+    shared.stopping.store(true, Ordering::Release);
+    feed.wake();
+    intake.join().unwrap();
 }

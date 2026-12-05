@@ -1,13 +1,23 @@
-//! The helpers of the tests of the flow: rows and counts to send, and the waits for a condition with
-//! a deadline.
+//! The helpers of the tests of the flow: a run on a store with a recorder of the disk and a manual
+//! clock, rows and counts to send, the waits for a condition with a deadline, and a read of every
+//! frame that the files of the log hold.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use super::clock::{Clock, Manual};
+use super::{Flow, Settings};
 use crate::counted::QueryCount;
+use crate::durable::Tree;
+use crate::durable::hooks::Recorder;
+use crate::frame::{self, Body, Kind};
 use crate::keep_out::{Hold, KeepBackupsOut};
+use crate::segment::segment_bytes;
 use crate::testing::facts;
 use crate::{Privacy, QueryRow, Source};
 
@@ -20,9 +30,227 @@ pub(crate) const HOUR: i64 = 3_600_000;
 /// The longest that a test waits for a condition: far past any turn of the threads.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(120);
 
+/// The real time that the threads get to act on a step of the clock, before the next step.
+const SETTLE: Duration = Duration::from_millis(500);
+
 /// A hold of `prune.lock` that no backup holds.
 pub(crate) fn free() -> Arc<dyn KeepBackupsOut> {
     Arc::new(|| Ok(Some(Box::new(()) as Hold)))
+}
+
+/// A hold of `prune.lock` that a backup holds while `held` is true.
+pub(crate) fn switch(held: Arc<std::sync::atomic::AtomicBool>) -> Arc<dyn KeepBackupsOut> {
+    Arc::new(move || {
+        Ok((!held.load(std::sync::atomic::Ordering::Acquire)).then(|| Box::new(()) as Hold))
+    })
+}
+
+/// A state root with a recorder on it, and a manual clock.
+pub(crate) struct Run {
+    pub(crate) root: tempfile::TempDir,
+    pub(crate) recorder: Arc<Recorder>,
+    pub(crate) clock: Arc<Manual>,
+    pub(crate) flow: Option<Flow>,
+    /// The size of a segment, which a test can make small so that the segments roll.
+    pub(crate) size_bound: u64,
+}
+
+impl Run {
+    /// A run whose prune lock is `keep_out`, not started yet.
+    pub(crate) fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let recorder = Recorder::attach(root.path());
+        Self {
+            root,
+            recorder,
+            clock: Manual::at(NOW),
+            flow: None,
+            size_bound: segment_bytes(1024),
+        }
+    }
+
+    /// Start the flow on the store with `keep_out`.
+    pub(crate) fn start(&mut self, keep_out: Arc<dyn KeepBackupsOut>) -> &Flow {
+        self.start_with(keep_out, None)
+    }
+
+    /// Start the flow on the store with `keep_out`, as after a seal that covers `covered`.
+    pub(crate) fn start_with(
+        &mut self,
+        keep_out: Arc<dyn KeepBackupsOut>,
+        covered: Option<frame::Position>,
+    ) -> &Flow {
+        let tree = Tree::make(self.root.path(), "telemetry", keep_out).unwrap();
+        let settings = Settings {
+            privacy: Privacy::STORE_ALL,
+            size_bound: self.size_bound,
+            covered,
+        };
+        let flow = Flow::start_on(tree, settings, Clock::Manual(Arc::clone(&self.clock))).unwrap();
+        self.flow.insert(flow)
+    }
+
+    /// A run started with no backup.
+    pub(crate) fn started() -> Self {
+        let mut run = Self::new();
+        run.start(free());
+        run.until_started();
+        run
+    }
+
+    pub(crate) fn flow(&self) -> &Flow {
+        self.flow.as_ref().unwrap()
+    }
+
+    /// Wait until the writer gives ids.
+    pub(crate) fn until_started(&self) {
+        self.until("the start of the run", |flow| !flow.health().starting);
+    }
+
+    /// Wait, for real, until `holds` of the flow, or fail the test after [`PATIENCE`].
+    pub(crate) fn until(&self, what: &str, holds: impl Fn(&Flow) -> bool) {
+        until(what, || holds(self.flow()));
+    }
+
+    /// Step the clock by `by`, a second at a time, and let the threads see each second.
+    pub(crate) fn step(&self, by: Duration) {
+        let mut left = by;
+        while !left.is_zero() {
+            let one = left.min(Duration::from_secs(1));
+            self.clock.step(one);
+            left -= one;
+            std::thread::yield_now();
+        }
+    }
+
+    /// Step the clock until `holds`, a second at a time, for `most` of the clock at most. At each
+    /// second the threads get [`SETTLE`] of real time to act on it.
+    pub(crate) fn step_until(&self, what: &str, most: Duration, holds: impl Fn(&Flow) -> bool) {
+        self.steps_until(what, Duration::from_secs(1), most, holds);
+    }
+
+    /// Step the clock by `FLUSH_EVERY` until `holds`, for twenty flushes at most.
+    pub(crate) fn flush_until(&self, what: &str, holds: impl Fn(&Flow) -> bool) {
+        self.steps_until(what, super::FLUSH_EVERY, 20 * super::FLUSH_EVERY, holds);
+    }
+
+    fn steps_until(&self, what: &str, by: Duration, most: Duration, holds: impl Fn(&Flow) -> bool) {
+        let began = Instant::now();
+        let mut stepped = Duration::ZERO;
+        loop {
+            let settle = Instant::now();
+            while settle.elapsed() < SETTLE {
+                if holds(self.flow()) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(stepped < most, "{what}: not within {most:?} of the clock");
+            assert!(
+                began.elapsed() < PATIENCE,
+                "{what}: not within {PATIENCE:?}"
+            );
+            self.step(by);
+            stepped += by;
+        }
+    }
+
+    /// Stop the flow as at SIGTERM, and say whether it ended.
+    pub(crate) fn stop(&mut self) -> bool {
+        self.flow.take().is_some_and(|flow| flow.stop(PATIENCE))
+    }
+
+    /// Stop the flow with `limit`, and step the clock a second at a time while the stop runs,
+    /// with `each` told of each second before its step. Whether the flow ended within the limit.
+    pub(crate) fn stop_stepping(&mut self, limit: Duration, mut each: impl FnMut(u64)) -> bool {
+        let flow = self.flow.take().unwrap();
+        let stopping = std::thread::spawn(move || flow.stop(limit));
+        let began = Instant::now();
+        let mut second = 0;
+        while !stopping.is_finished() {
+            assert!(
+                began.elapsed() < PATIENCE,
+                "the stop: not within {PATIENCE:?}"
+            );
+            each(second);
+            std::thread::sleep(Duration::from_millis(50));
+            self.step(Duration::from_secs(1));
+            second += 1;
+        }
+        stopping.join().unwrap()
+    }
+
+    /// The folder of the store.
+    pub(crate) fn telemetry(&self) -> PathBuf {
+        self.root.path().join("telemetry")
+    }
+
+    /// The ids of every row of every frame that the files hold, in the order of the files and their
+    /// frames.
+    pub(crate) fn ids_on_disk(&self) -> Vec<u64> {
+        frames(&self.telemetry())
+            .into_iter()
+            .flat_map(|(_, frames)| frames)
+            .flat_map(|frame| frame.ids)
+            .collect()
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        if let Some(flow) = self.flow.take() {
+            flow.stop(Duration::from_secs(5));
+        }
+    }
+}
+
+/// Send `count` rows from the name number `from`, all at `at`.
+pub(crate) fn send(run: &Run, from: u64, count: u64, at: i64) {
+    let feed = run.flow().feed();
+    for n in from..from + count {
+        feed.record(row(at, n));
+    }
+}
+
+/// Wait until the intake took every item that the queue took, and ended its work on each.
+pub(crate) fn taken(run: &Run) {
+    let shared = Arc::clone(run.flow().shared());
+    until("the intake took the queue", move || {
+        shared.queued.load(Ordering::Acquire) == 0
+            && shared.handled.load(Ordering::Acquire) == shared.sent.load(Ordering::Acquire)
+    });
+}
+
+/// Step the clock a second, so that the intake shows the rows that it took, and wait until `n`
+/// rows wait in the snapshot. A flush takes only the rows that the snapshot shows.
+pub(crate) fn shown(run: &Run, n: usize) {
+    run.step(Duration::from_secs(1));
+    run.until("the rows show", |flow| {
+        flow.snapshot().waiting().count() == n
+    });
+}
+
+/// Every frame of the files of `run`, in their order.
+pub(crate) fn all_frames(run: &Run) -> Vec<Seen> {
+    frames(&run.telemetry())
+        .into_iter()
+        .flat_map(|(_, frames)| frames)
+        .collect()
+}
+
+/// The questions of every counts frame of `frames`.
+pub(crate) fn counted(frames: &[Seen]) -> u64 {
+    frames
+        .iter()
+        .flat_map(|frame| frame.groups.iter().map(|(_, queries)| *queries))
+        .sum()
+}
+
+/// Each id once, and the count of them.
+pub(crate) fn once(ids: &[u64]) -> BTreeSet<u64> {
+    let set: BTreeSet<u64> = ids.iter().copied().collect();
+    assert_eq!(set.len(), ids.len(), "a row twice");
+    set
 }
 
 /// Wait, for real, until `holds`, or fail the test after [`PATIENCE`].
@@ -47,4 +275,105 @@ pub(crate) fn row(at: i64, n: u64) -> QueryRow {
 /// The count of a question of `at` of the type `qtype`.
 pub(crate) fn count(at: i64, qtype: u16) -> QueryCount {
     QueryCount::new(&facts(at, qtype, 0, Source::Forwarded), Privacy::STORE_ALL)
+}
+
+/// What a test reads of one frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Seen {
+    pub(crate) kind: Kind,
+    pub(crate) number: u32,
+    pub(crate) ids: Vec<u64>,
+    /// The questions of each group of a counts frame, by its hour.
+    pub(crate) groups: Vec<(i64, u64)>,
+    /// The rows of a gap frame of drops.
+    pub(crate) dropped: Option<u64>,
+    /// The first id of a start frame.
+    pub(crate) start: Option<u64>,
+    /// The store and the number of a head.
+    pub(crate) head: Option<([u8; 16], u64)>,
+    /// The cause of a gap.
+    pub(crate) gap: Option<frame::GapCause>,
+    /// The range of time of a gap.
+    pub(crate) span: Option<(i64, i64)>,
+}
+
+/// Every frame of every segment under `telemetry`, read in order to the first that does not read,
+/// by the path of its file, the paths in their order.
+pub(crate) fn frames(telemetry: &Path) -> Vec<(String, Vec<Seen>)> {
+    let mut files = Vec::new();
+    let mut walk = vec![telemetry.join("log")];
+    while let Some(folder) = walk.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "seg") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+        .into_iter()
+        .map(|path| {
+            let bytes = std::fs::read(&path).unwrap();
+            let name = path.strip_prefix(telemetry).unwrap().display().to_string();
+            (name, read_frames(&bytes))
+        })
+        .collect()
+}
+
+/// The end of the last frame of `bytes` that reads, as [`frames`] reads them.
+pub(crate) fn valid_end(bytes: &[u8]) -> usize {
+    let mut at = 0;
+    let mut unpacked = Vec::new();
+    while let Ok(frame::Read::Valid { header, .. }) =
+        frame::read(bytes, at, frame::Before::default(), &mut unpacked)
+    {
+        at += header.frame_len();
+    }
+    at
+}
+
+fn read_frames(bytes: &[u8]) -> Vec<Seen> {
+    let mut seen = Vec::new();
+    let mut at = 0;
+    let mut unpacked = Vec::new();
+    while let Ok(frame::Read::Valid { header, body }) =
+        frame::read(bytes, at, frame::Before::default(), &mut unpacked)
+    {
+        let mut one = Seen {
+            kind: header.kind,
+            number: header.number,
+            ids: Vec::new(),
+            groups: Vec::new(),
+            dropped: None,
+            start: None,
+            head: None,
+            gap: None,
+            span: None,
+        };
+        match &body {
+            Body::Rows(rows) => one.ids = rows.iter().map(|row| row.id).collect(),
+            Body::Counts(groups) => {
+                one.groups = groups
+                    .iter()
+                    .map(|group| (group.hour, group.counters.queries))
+                    .collect();
+            }
+            Body::Gap(gap) => {
+                (one.dropped, one.gap) = (gap.rows, Some(gap.cause));
+                one.span = Some((gap.from_at, gap.to_at));
+            }
+            Body::Head(head) => one.head = Some((head.store, head.segment)),
+            Body::Start(begin) => one.start = Some(begin.first_id),
+            _ => {}
+        }
+        at += header.frame_len();
+        seen.push(one);
+    }
+    seen
 }

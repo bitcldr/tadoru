@@ -718,11 +718,9 @@ impl super::Dropped {
         if span.questions == 0 {
             return;
         }
-        self.lost.fetch_add(span.questions, Ordering::Relaxed);
         #[cfg(test)]
         self.ever.fetch_add(span.questions, Ordering::Relaxed);
-        crate::writer::smallest(&self.first_at, span.first_at);
-        crate::writer::largest(&self.last_at, span.last_at);
+        self.add(span.questions, span.first_at, span.last_at);
     }
 }
 

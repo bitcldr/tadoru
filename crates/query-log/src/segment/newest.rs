@@ -33,7 +33,7 @@ pub(super) fn newest_segment(
 ) -> Result<OpenSegment, SegmentError> {
     let path = newest.place.path();
     let First::Head(head, _) = newest.first else {
-        return open_new(tree, start, next_number);
+        return open_owing(tree, start, next_number, segments, report);
     };
     report.store = Some(head.store);
     let (scan, bytes) = match read_one(&newest)? {
@@ -54,7 +54,7 @@ pub(super) fn newest_segment(
         // segment that is not the newest, and takes no append.
         other => {
             let Some(known) = settle(tree, start, &newest, other, report)? else {
-                return open_new(tree, start, next_number);
+                return open_owing(tree, start, next_number, segments, report);
             };
             return settled(tree, start, known, next_number, segments, report);
         }
@@ -105,6 +105,11 @@ pub(super) fn newest_segment(
     // gap.
     if lost {
         gaps.push(gap_of(GapCause::Lost, at, start.now));
+    }
+    // A panic of the flow wrote the first gap of its loss, and the process ended before the second
+    // one: it goes here, from the end of the first to now.
+    if let Some(first) = read::open_panic(panic_gaps(segments, &scan.gaps)) {
+        gaps.push(read::after_panic(&first, start.now));
     }
     let own_gaps = scan.gaps.clone();
     let damaged = scan.damaged.clone();
@@ -192,8 +197,43 @@ pub(super) fn settled(
             carriers(segments).chain(carriers(std::slice::from_ref(&known))),
         );
     segments.push(known);
-    let gap = owed.then(|| gap_of(GapCause::Lost, at, start.now));
-    open_with(tree, start, next_number, gap.as_slice(), false, report)
+    let mut gaps: Vec<Gap> = owed
+        .then(|| gap_of(GapCause::Lost, at, start.now))
+        .into_iter()
+        .collect();
+    // A seal can close the segment of the first gap of a panic before its second gap: the new
+    // segment takes the second one.
+    if let Some(first) = read::open_panic(panic_gaps(segments, &[])) {
+        gaps.push(read::after_panic(&first, start.now));
+    }
+    open_with(tree, start, next_number, &gaps, false, report)
+}
+
+/// A new segment of number `number` where the newest one holds nothing: with the second gap of a
+/// panic that the segments before it hold with no second gap.
+fn open_owing(
+    tree: &Tree,
+    start: &Start,
+    number: u64,
+    segments: &[Known],
+    report: &mut Report,
+) -> Result<OpenSegment, SegmentError> {
+    let owed: Vec<Gap> = read::open_panic(panic_gaps(segments, &[]))
+        .map(|first| read::after_panic(&first, start.now))
+        .into_iter()
+        .collect();
+    open_with(tree, start, number, &owed, false, report)
+}
+
+/// The gaps of `segments` that have a number, in their order, then `own`, those of the newest
+/// segment: the gaps that a start reads for a panic with no second gap.
+fn panic_gaps<'g>(segments: &'g [Known], own: &'g [(u32, Gap)]) -> impl Iterator<Item = &'g Gap> {
+    segments
+        .iter()
+        .filter(|known| known.number.is_some())
+        .flat_map(|known| known.gaps.iter())
+        .chain(own)
+        .map(|(_, gap)| gap)
 }
 
 /// Whether the seal of `covered` counted a frame of the segment `number` at or past `next_frame`,
@@ -306,7 +346,7 @@ pub(super) fn open_with(
     }
     let Some(out) = tree.backups_out()? else {
         if alone {
-            return Err(SegmentError::Broken(format!(
+            return Err(SegmentError::BackupsHold(format!(
                 "{}: a backup holds the lock, and the gap of a loss that no other segment records \
                  goes only into a segment written whole",
                 new_place(tree, start)?.path()
