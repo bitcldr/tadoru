@@ -10,16 +10,21 @@ import {
   type AddContext,
   addedAt,
   addStep,
+  beforeOf,
   faultGroup,
   faultLines,
+  keyBody,
   keyClause,
+  type KeyForm,
   lostStep,
+  missingOf,
   removeNotice,
   removeStep,
   sameKeyName,
   secretLine,
   secretOctets,
   type SentKey,
+  sentOf,
   useLines,
 } from "../../../features/shared-keys/view.ts"
 import { withZone } from "../../helpers.ts"
@@ -368,4 +373,49 @@ test("the console counts the octets of a text and of a padded base64, and of not
   assert.equal(secretOctets("base64", "Y Q=="), null)
   assert.equal(secretOctets("base64", ""), null)
   assert.equal(secretOctets("made", ""), null)
+})
+
+const FORM: KeyForm = {
+  name: "xfr.example.com",
+  algorithm: "hmac-sha1",
+  secret: "made",
+  base64: "c2VjcmV0",
+  text: "secret",
+}
+
+test("the body holds the value of the picked choice of the secret alone", () => {
+  assert.deepEqual(keyBody(FORM), { name: "xfr.example.com", algorithm: "hmac-sha1" })
+  assert.deepEqual(keyBody({ ...FORM, secret: "base64" }), {
+    name: "xfr.example.com",
+    algorithm: "hmac-sha1",
+    secret_base64: "c2VjcmV0",
+  })
+  assert.deepEqual(keyBody({ ...FORM, secret: "text" }), {
+    name: "xfr.example.com",
+    algorithm: "hmac-sha1",
+    secret_text: "secret",
+  })
+})
+
+test("what the form sent keeps the name as typed and the length of a given secret where it counts", () => {
+  assert.deepEqual(sentOf(FORM), { name: "xfr.example.com", algorithm: "hmac-sha1", secret: "made", octets: null })
+  assert.equal(sentOf({ ...FORM, secret: "base64" }).octets, 6)
+  assert.equal(sentOf({ ...FORM, secret: "text", text: "sécret" }).octets, 7)
+  assert.equal(sentOf({ ...FORM, secret: "base64", base64: "not base64" }).octets, null)
+})
+
+test("the list of before is the names of a sure read alone", () => {
+  const read: TsigKeys = { keys: [KEY], fault: null }
+  assert.deepEqual(beforeOf("success", read), [KEY.name])
+  assert.equal(beforeOf("success", { keys: [], fault: "wrong_mode" }), null)
+  assert.equal(beforeOf("error", read), null)
+  assert.equal(beforeOf("pending", undefined), null)
+  assert.equal(beforeOf(undefined, undefined), null)
+})
+
+test("an empty name or an empty given secret is missing, and a made secret never is", () => {
+  assert.deepEqual(missingOf({ ...FORM, name: "" }), { name: true, secret: false })
+  assert.deepEqual(missingOf({ ...FORM, secret: "base64", base64: "" }), { name: false, secret: true })
+  assert.deepEqual(missingOf({ ...FORM, secret: "text", text: "" }), { name: false, secret: true })
+  assert.deepEqual(missingOf({ ...FORM, base64: "", text: "" }), { name: false, secret: false })
 })

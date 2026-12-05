@@ -4,7 +4,7 @@
 // the server made into a clause for the peer.
 import type { Result } from "../../lib/api/client.ts"
 import type { KeyUse, Problem } from "../../lib/api/problem.ts"
-import type { AddedTsigKey, TsigAlgorithm, TsigFault, TsigKey, TsigKeys } from "../../lib/api/tsig-keys.ts"
+import type { AddedTsigKey, NewTsigKey, TsigAlgorithm, TsigFault, TsigKey, TsigKeys } from "../../lib/api/tsig-keys.ts"
 import type { Notice } from "../../lib/feedback/toast.ts"
 import { formatDateTime } from "../../lib/format.ts"
 import type { Phrase } from "../../lib/phrase.ts"
@@ -277,4 +277,36 @@ export function secretOctets(kind: SecretKind, value: string): number | null {
   if (value.length === 0 || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) return null
   const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0
   return (value.length / 4) * 3 - padding
+}
+
+// The values of the form: the name as typed, the algorithm, the choice of the secret, and the text
+// of each choice of a given secret.
+export type KeyForm = { name: string; algorithm: TsigAlgorithm; secret: SecretKind; base64: string; text: string }
+
+// The body of the POST. The value of a choice that is not picked does not go in it.
+export function keyBody(form: KeyForm): NewTsigKey {
+  const body: NewTsigKey = { name: form.name, algorithm: form.algorithm }
+  if (form.secret === "base64") body.secret_base64 = form.base64
+  if (form.secret === "text") body.secret_text = form.text
+  return body
+}
+
+// What the form keeps of a send for the view of a lost answer. It never holds the secret.
+export function sentOf(form: KeyForm): SentKey {
+  const value = form.secret === "base64" ? form.base64 : form.text
+  return { name: form.name, algorithm: form.algorithm, secret: form.secret, octets: secretOctets(form.secret, value) }
+}
+
+// The names of the list that the page holds at a send, or null where the page has no read, the
+// last read failed, or the key file does not read.
+export function beforeOf(status: string | undefined, list: TsigKeys | undefined): Before {
+  if (status !== "success" || list === undefined || list.fault !== null) return null
+  return list.keys.map((key) => key.name)
+}
+
+// The check of the console before a send: a name, and the text of a given secret. The server
+// checks the rest.
+export function missingOf(form: KeyForm): { name: boolean; secret: boolean } {
+  const value = form.secret === "base64" ? form.base64 : form.text
+  return { name: form.name === "", secret: form.secret !== "made" && value === "" }
 }

@@ -1,13 +1,17 @@
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Empty, Failure, Loading, StaleProblem } from "@/components/feedback/states"
 import { EmptyPage } from "@/components/shell/empty-page"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
+import { NewKeyDrawer } from "@/features/shared-keys/new-key"
 import { tsigKeysQuery } from "@/features/shared-keys/reads"
 import { KeyTable } from "@/features/shared-keys/table"
-import { faultLines } from "@/features/shared-keys/view"
+import { beforeOf, faultLines } from "@/features/shared-keys/view"
+import { keys } from "@/lib/api/keys"
+import type { TsigKeys } from "@/lib/api/tsig-keys"
 import { canOpen, SHARED_KEYS_PATH } from "@/lib/navigation"
 
 // The sidebar shows Shared keys to an operator and an administrator alone, because the name of a
@@ -22,10 +26,21 @@ export function SharedKeysPage() {
 }
 
 // The page: the title and its intro, and the keys of the server. It reads on open and on "Read
-// again", and does not poll.
+// again", and does not poll. An admin gets "New key", also during a fault, because the next change
+// of a key reads the file again first.
 function SharedKeys({ admin }: { admin: boolean }) {
   const { t } = useTranslation()
+  const client = useQueryClient()
   const read = useQuery(tsigKeysQuery())
+  const [adding, setAdding] = useState(false)
+  // The names that the page holds at the send: a sure list alone, never a failed read or a fault.
+  const before = () =>
+    beforeOf(client.getQueryState(keys.tsigKeys)?.status, client.getQueryData<TsigKeys>(keys.tsigKeys))
+  const newKey = admin ? (
+    <Button size="sm" onClick={() => setAdding(true)}>
+      {t("sharedKeys.new")}
+    </Button>
+  ) : null
   const reading = read.isFetching
   const list = read.data
   let body: React.ReactNode
@@ -39,7 +54,7 @@ function SharedKeys({ admin }: { admin: boolean }) {
   } else if (list.fault !== null) {
     body = <FaultBox word={list.fault} />
   } else if (list.keys.length === 0) {
-    body = <Empty title={t("sharedKeys.emptyTitle")} description={t("sharedKeys.emptyText")} />
+    body = <Empty title={t("sharedKeys.emptyTitle")} description={t("sharedKeys.emptyText")} action={newKey} />
   } else {
     body = <KeyTable rows={list.keys} />
   }
@@ -51,12 +66,16 @@ function SharedKeys({ admin }: { admin: boolean }) {
           <p className="text-muted-foreground max-w-prose">{t("sharedKeys.intro")}</p>
           {admin ? null : <p className="text-muted-foreground max-w-prose text-sm">{t("sharedKeys.adminOnly")}</p>}
         </div>
-        <Button variant="outline" size="sm" disabled={reading} onClick={() => void read.refetch()}>
-          {t("sharedKeys.readAgain")}
-        </Button>
+        <div className="flex gap-2">
+          <Button variant="outline" size="sm" disabled={reading} onClick={() => void read.refetch()}>
+            {t("sharedKeys.readAgain")}
+          </Button>
+          {newKey}
+        </div>
       </header>
       {list === undefined ? null : <StaleProblem problem={read.error} />}
       {body}
+      {admin ? <NewKeyDrawer open={adding} onClose={() => setAdding(false)} before={before} /> : null}
     </div>
   )
 }
