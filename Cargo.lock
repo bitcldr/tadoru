@@ -144,7 +144,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "axum",
- "base64 0.23.1",
+ "base64",
  "blake3",
  "blocklist",
  "blocklist-sources",
@@ -328,12 +328,6 @@ dependencies = [
  "rustc-demangle",
  "windows-link 0.2.1",
 ]
-
-[[package]]
-name = "base64"
-version = "0.22.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "base64"
@@ -1113,7 +1107,7 @@ dependencies = [
  "acme",
  "api",
  "arc-swap",
- "base64 0.23.1",
+ "base64",
  "blocklist-sources",
  "bytes",
  "cert-files",
@@ -1748,7 +1742,7 @@ version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35b1bf7b78f45da08f1b25d6ca972ba8ea827ecb212ce84ea9356ccc0d34887f"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "evmap",
  "http-body-util",
  "hyper",
@@ -1976,7 +1970,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 name = "outbound"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "tadoru-core",
  "thiserror",
  "tokio",
@@ -2041,7 +2035,7 @@ version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d354a98a3d1251555de99e8fdd8afda05573c31b82f59063a7b0a29b5527f120"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "serde_core",
 ]
 
@@ -2736,7 +2730,7 @@ name = "server"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "base64 0.23.1",
+ "base64",
  "bytes",
  "dns-proto",
  "h2",
@@ -2964,7 +2958,7 @@ dependencies = [
  "acme",
  "api",
  "arc-swap",
- "base64 0.23.1",
+ "base64",
  "blocklist",
  "blocklist-sources",
  "cache",
