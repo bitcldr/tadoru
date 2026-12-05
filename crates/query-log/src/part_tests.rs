@@ -87,6 +87,7 @@ fn log(store: StoreId, newest: u64) -> Log {
     Log {
         store: Some(store),
         newest: Some(newest),
+        made: None,
     }
 }
 
@@ -135,6 +136,29 @@ fn a_first_start_makes_the_part_and_reserves_its_range_at_the_clock_line() {
     assert!(!tree.path().join("state.sqlite.make").exists());
 }
 
+/// A new log takes the store that the start of the segments wrote into its first head, and a log
+/// whose segments name a store keeps that one. Break: drop `made` from the store of a new log.
+#[test]
+fn a_new_log_takes_the_store_of_the_head_that_the_segments_made() {
+    let (_root, tree) = root();
+    let made = StoreId::of_bytes([7; 16]);
+    let log = Log {
+        store: None,
+        newest: None,
+        made: Some(made),
+    };
+    let started = start(&tree, log, NOW).unwrap();
+    assert_eq!(started.store, made);
+    assert_eq!(store_row(&tree), [7; 16]);
+    drop(started);
+    let named = Log {
+        store: Some(made),
+        newest: None,
+        made: Some(StoreId::of_bytes([8; 16])),
+    };
+    assert_eq!(start(&tree, named, NOW).unwrap().store, made);
+}
+
 /// A restart goes on at the reserved end, also where the run before gave no id at all, and keeps
 /// the store of the segments. Its one segment holds no row yet. Break: drop the reserved end from
 /// `first_id`.
@@ -147,6 +171,7 @@ fn a_restart_goes_on_at_the_reserved_end() {
     let segment = Log {
         store: Some(store),
         newest: None,
+        made: None,
     };
     let again = start(&tree, segment, NOW).unwrap();
     assert_eq!(again.ids.next(), 1_807_051_981_848_576);

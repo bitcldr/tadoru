@@ -1,0 +1,216 @@
+//! The way of an item from the query path to the disk: the bounded queue, the intake thread and
+//! the writer thread of the segment log.
+//!
+//! The query path never waits for the log. A query thread hands its row, or the count of a
+//! question that the log keeps no row of, to a bounded queue with `try_send`, and goes on. It
+//! takes no lock that the intake or the writer holds: it counts its item in atomics alone. A full
+//! queue drops the item and counts it.
+//!
+//! The intake takes the items off the queue, in memory alone, and touches no file. It gives each
+//! row its id, groups the counts by their hour, and publishes the rows that wait as a snapshot for
+//! the readers, each second and at each 256 rows. The writer is the one writer of the files of the
+//! log: it encodes, appends and syncs the rows and the counts that wait. All that waits for a sync
+//! has one bound, [`PENDING_BYTES`]: past it the intake takes no more items, the queue fills, and
+//! items drop. So a disk that stalls never grows the memory, and never holds a query.
+
+mod begin;
+mod clock;
+mod counts;
+mod held;
+mod intake;
+mod panicked;
+mod running;
+mod shared;
+mod writer;
+
+#[cfg(test)]
+mod counts_tests;
+#[cfg(test)]
+mod held_tests;
+#[cfg(test)]
+mod intake_tests;
+#[cfg(test)]
+mod panic_tests;
+#[cfg(test)]
+mod restart_tests;
+#[cfg(test)]
+mod stop_tests;
+#[cfg(test)]
+pub(crate) mod testing;
+#[cfg(test)]
+mod writer_tests;
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{SyncSender, TrySendError};
+use std::time::Duration;
+
+pub use begin::START_AGAIN;
+pub use held::Held;
+pub use running::{Flow, Health, LAG_FROM, Settings};
+pub use shared::{Chunk, Snapshot};
+pub use writer::SYNC_GAP;
+
+use crate::counted::QueryCount;
+use crate::row::QueryRow;
+use crate::writer::Loss;
+use shared::Shared;
+
+/// The items that the queue holds: the depth of the queue of today.
+pub const QUEUE_DEPTH: usize = crate::QUEUE_DEPTH;
+
+/// The bytes that the items of the queue hold, by an upper bound of each.
+pub const QUEUE_BYTES: usize = 16 << 20;
+
+/// The bound of all that waits for a sync, by its size in memory: the rows that wait, the count
+/// groups that wait, and the frames of a retry.
+pub const PENDING_BYTES: usize = 8 << 20;
+
+/// The room of [`PENDING_BYTES`] that the frames since the last sync keep, which the open segment
+/// holds for a repair: a frame of rows of [`FLUSH_BYTES`] and its header fit in it. The writer
+/// appends no frame past it before a sync, and the intake takes no item past the rest.
+pub const RETRY_ROOM: usize = FLUSH_BYTES + (64 << 10);
+
+/// The bytes of all that waits past which the intake takes no item.
+pub(crate) const TAKE_BOUND: usize = PENDING_BYTES - RETRY_ROOM;
+
+/// How often the writer appends a frame of the rows that wait and a counts frame.
+pub const FLUSH_EVERY: Duration = Duration::from_secs(60);
+
+/// The rows that make the writer flush before [`FLUSH_EVERY`], and the most rows of a frame.
+pub const FLUSH_ROWS: usize = 4096;
+
+/// The bytes of the rows in their encoded form that make the writer flush before
+/// [`FLUSH_EVERY`], and the most of a frame.
+pub const FLUSH_BYTES: usize = 4 << 20;
+
+/// The rows at which the intake publishes the rows that wait, before [`PUBLISH_EVERY`].
+pub const PUBLISH_ROWS: usize = 256;
+
+/// How often the intake publishes the rows that wait.
+pub const PUBLISH_EVERY: Duration = Duration::from_secs(1);
+
+/// What a query thread hands to the queue.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a row is nearly every item, so a box would add an allocation per query and save nothing"
+)]
+pub(crate) enum What {
+    Row(QueryRow),
+    Count(QueryCount),
+    /// Nothing: it wakes the intake at a stop.
+    Wake,
+}
+
+/// An item of the queue: what it holds, when the query thread sent it by the monotonic clock of
+/// the flow, in microseconds, and its bytes for [`QUEUE_BYTES`].
+#[derive(Debug)]
+pub(crate) struct Item {
+    pub(crate) what: What,
+    pub(crate) stamp: u64,
+    pub(crate) bytes: usize,
+}
+
+/// The handle of the query path. It never waits.
+#[derive(Debug, Clone)]
+pub struct Feed {
+    items: SyncSender<Item>,
+    shared: Arc<Shared>,
+}
+
+impl Feed {
+    pub(crate) const fn new(items: SyncSender<Item>, shared: Arc<Shared>) -> Self {
+        Self { items, shared }
+    }
+
+    /// Hand one answered query to the log, or drop it and count it.
+    pub fn record(&self, row: QueryRow) {
+        let (at, bytes) = (row.at(), row.queue_bytes());
+        self.send(What::Row(row), at, bytes);
+    }
+
+    /// Hand the count of a question that the log keeps no row of, or drop it and count it.
+    pub fn count(&self, count: QueryCount) {
+        let bytes = std::mem::size_of::<QueryCount>();
+        self.send(What::Count(count), count.at(), bytes);
+    }
+
+    /// Wake the intake, where the queue has room.
+    pub(crate) fn wake(&self) {
+        let _ = self.items.try_send(Item {
+            what: What::Wake,
+            stamp: 0,
+            bytes: 0,
+        });
+    }
+
+    fn send(&self, what: What, at: i64, bytes: usize) {
+        let shared = &self.shared;
+        // A send that finds the queue closed touches no count of the queue, so that the intake,
+        // once it closed the queue, waits only for the sends that looked before the close.
+        if shared.closed.load(Ordering::SeqCst) {
+            return Self::after_the_end(shared);
+        }
+        let stamp = micros(shared.clock.mono());
+        if shared.queued.fetch_add(1, Ordering::SeqCst) == 0 {
+            shared.head.fetch_max(stamp, Ordering::AcqRel);
+        }
+        #[cfg(test)]
+        shared.admitted.run();
+        // The item counts in `queued` before the look at `closed`: the intake closes the queue and
+        // then takes items until `queued` is empty, so it takes each item that this lets in, and
+        // waits for the count of each item that the queue refuses.
+        if shared.closed.load(Ordering::SeqCst) {
+            shared.queued.fetch_sub(1, Ordering::AcqRel);
+            return Self::after_the_end(shared);
+        }
+        #[cfg(test)]
+        shared.let_in.run();
+        let held = shared.queued_bytes.fetch_add(bytes, Ordering::AcqRel);
+        let lost = match held.saturating_add(bytes) > QUEUE_BYTES {
+            true => Loss::QueueFull,
+            false => match self.items.try_send(Item { what, stamp, bytes }) {
+                Ok(()) => {
+                    #[cfg(test)]
+                    shared.sent.fetch_add(1, Ordering::AcqRel);
+                    return;
+                }
+                Err(TrySendError::Full(_)) => Loss::QueueFull,
+                Err(TrySendError::Disconnected(_)) => Loss::LogOff,
+            },
+        };
+        shared.queued_bytes.fetch_sub(bytes, Ordering::AcqRel);
+        #[cfg(test)]
+        shared.refused.run();
+        // The count of the drop comes before the item leaves `queued`, so a drain that waits for
+        // `queued` to empty finds the drop and writes its gap frame.
+        self.lose(lost, at);
+        shared.queued.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    /// Count an item that came after the queue closed. The run ended: the item counts in the
+    /// metric and in no gap frame, so the drain of the stop does not wait for the sends that go on
+    /// after it.
+    fn after_the_end(shared: &Shared) {
+        #[cfg(test)]
+        shared.dropped.ever.fetch_add(1, Ordering::Relaxed);
+        #[cfg(not(test))]
+        let _ = shared;
+        Loss::LogOff.count(1);
+    }
+
+    /// Count an item of `at` that the log lost by `loss`.
+    fn lose(&self, loss: Loss, at: i64) {
+        self.shared.dropped.record(at);
+        if loss == Loss::QueueFull {
+            self.shared.dropped.queue_was_full();
+        }
+        loss.count(1);
+    }
+}
+
+/// `duration` in whole microseconds.
+pub(crate) fn micros(duration: Duration) -> u64 {
+    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
+}

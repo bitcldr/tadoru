@@ -67,6 +67,12 @@ impl StoreId {
     pub(super) fn from_row(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
+
+    /// The store of `bytes`, as the caller gave them to the head of a new segment.
+    #[must_use]
+    pub const fn of_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
 }
 
 /// What the start of the segments found of the log.
@@ -77,6 +83,9 @@ pub struct Log {
     /// The newest id of the log: the larger of the last id of the newest valid frame of rows and
     /// the first id of the newest start frame, or none where the log holds neither.
     pub newest: Option<u64>,
+    /// The store of the head that the start of the segments wrote where no segment named one, which
+    /// the part takes for a new log. It says nothing of whether the log held a segment before.
+    pub made: Option<StoreId>,
 }
 
 impl Log {
@@ -172,6 +181,12 @@ impl Ids {
         {
             self.synced = Some(synced.max(last));
         }
+    }
+
+    /// The last id that a sync covered, as the writer reported it.
+    #[cfg(test)]
+    pub(crate) const fn last_synced(&self) -> Option<u64> {
+        self.synced
     }
 
     /// The id that [`Ids::give`] gives next.

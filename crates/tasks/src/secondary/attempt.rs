@@ -4,12 +4,15 @@
 //!    ends `current`. A serial ahead, or a zone with no copy, goes on to the transfer from the
 //!    same primary. A serial behind, or 2^31 away, fails this primary with the reason `behind`.
 //!    A full try, after a revision that changed `zonemd`, asks for AXFR at the serial of the copy
-//!    or ahead of it, so the copy meets the new value.
+//!    or ahead of it, so the copy meets the new value. A whole try, which an ask of the API with
+//!    `full` starts, skips the check and asks for AXFR.
 //! 2. The transfer: IXFR from the SOA of the copy, or AXFR where the zone holds none, in a place
 //!    of the primary. An answer of the SOA alone is a check that worked only at the serial of the
 //!    copy, and one behind fails this primary. The differences of an IXFR apply to the copy in
 //!    memory. A fault of the apply, and an answer of FORMERR, NOTIMP or REFUSED to IXFR, ask for
-//!    AXFR once from the same primary.
+//!    AXFR once from the same primary. An AXFR at a serial behind the copy, or 2^31 from it,
+//!    fails this primary with the reason `behind` before the build. The serial witness under the
+//!    lock judges each copy that goes on.
 //! 3. The build of the copy and its ZONEMD verification, where `zonemd` is not `off`, together on
 //!    one blocking thread, outside the lock and within the time of the try ([`super::zonemd`]). A
 //!    copy that its verification refuses writes nothing: after IXFR the try asks for AXFR once
@@ -83,6 +86,18 @@ impl Places {
             .ok()?
             .ok()
     }
+}
+
+/// How a try asks each primary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Way {
+    /// The SOA check, then IXFR where the serial moved ahead, or AXFR where the zone holds no copy.
+    Checked,
+    /// The SOA check, then AXFR at the serial of the copy or ahead of it: the copy took its ZONEMD
+    /// mark under another value of `zonemd` than the one in force.
+    Marked,
+    /// AXFR with no SOA check first: an ask of the API with `full`.
+    Whole,
 }
 
 /// Why one primary, or the try, gave no copy.
@@ -301,15 +316,15 @@ fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
     }
 }
 
-/// One try of the zone `id` of `definition`, with `client`. A `full` try asks each primary for AXFR
-/// where its serial is not behind the copy.
+/// One try of the zone `id` of `definition`, with `client`, which asks each primary in the `way`
+/// of the try.
 pub(super) async fn attempt(
     shared: Arc<Shared>,
     client: resolver::UpstreamClient,
     id: ZoneId,
     (incarnation, generation): (u64, u64),
     definition: Definition,
-    full: bool,
+    way: Way,
 ) -> Tried {
     let until = Instant::now() + TRY_LIMIT;
     #[cfg(test)]
@@ -359,7 +374,7 @@ pub(super) async fn attempt(
             refusals: Vec::new(),
             unsupported: Vec::new(),
         };
-        let asked = with.ask(held.as_ref(), full).await;
+        let asked = with.ask(held.as_ref(), way).await;
         tried.transfer = with.transfer;
         if let Some(verification) = with.verification.take() {
             tried.verification = Some(verification);
@@ -464,15 +479,20 @@ impl With<'_> {
     }
 
     /// The check, then the transfer where the serial moved ahead or the zone holds no copy. A
-    /// `full` try asks for AXFR at the serial of the copy too.
-    async fn ask(&mut self, held: Option<&HeldCopy>, full: bool) -> Result<Done, Stop> {
+    /// `Marked` try asks for AXFR at the serial of the copy too, and a `Whole` try asks for AXFR
+    /// with no check.
+    async fn ask(&mut self, held: Option<&HeldCopy>, way: Way) -> Result<Done, Stop> {
+        if way == Way::Whole {
+            return self.transfer(None, held, true).await;
+        }
+        let full = way == Way::Marked;
         let checked = self
             .client
             .check_soa(self.primary, &self.definition.apex, self.until)
             .await
             .map_err(|failed| Stop::Next(Why::Other(failed.to_string())))?;
         let Some(held) = held else {
-            return self.transfer(None, checked.edns()).await;
+            return self.transfer(None, None, checked.edns()).await;
         };
         let copy = held.copy().zone().soa().serial;
         if checked.serial() == copy && !full {
@@ -485,14 +505,21 @@ impl With<'_> {
             }));
         }
         let incremental = if full { None } else { Some(held) };
-        self.transfer(incremental, checked.edns()).await
+        self.transfer(incremental, Some(held), checked.edns()).await
     }
 
-    /// IXFR from `held`, or AXFR where it is `None`, and AXFR once more where the answer to IXFR
-    /// cannot apply to the copy.
-    async fn transfer(&mut self, held: Option<&HeldCopy>, edns: bool) -> Result<Done, Stop> {
+    /// IXFR from `start`, or AXFR where it is `None`, and AXFR once more where the answer to IXFR
+    /// cannot apply to the copy. `held` is the copy that the applier holds: a whole answer behind
+    /// it fails this primary before its build.
+    async fn transfer(
+        &mut self,
+        start: Option<&HeldCopy>,
+        held: Option<&HeldCopy>,
+        edns: bool,
+    ) -> Result<Done, Stop> {
         let failed = |failed: &dyn fmt::Display| Stop::Next(Why::Other(failed.to_string()));
-        let mut incremental = held;
+        let copy = held.map(|held| held.copy().zone().soa().serial);
+        let mut incremental = start;
         loop {
             let ask = match incremental {
                 Some(from) => TransferAsk::ixfr(from.copy().zone().soa()),
@@ -540,12 +567,12 @@ impl With<'_> {
                 Err(error) => return Err(failed(&error)),
             };
             let expire = received.expire();
-            let copy = held.map(|held| held.copy().zone().soa().serial);
+            let started = start.map(|start| start.copy().zone().soa().serial);
             match received.into_transferred() {
                 // The reader gives the SOA alone at the serial of the copy or behind it. Ahead of
                 // the copy, it reads on, and a stream that ends there fails as unfinished.
                 Transferred::Current { soa } => {
-                    return match (held, copy, serial_of(&soa)) {
+                    return match (start, started, serial_of(&soa)) {
                         (Some(held), Some(copy), Some(serial)) if serial == copy => {
                             self.checked(held, expire).await
                         }
@@ -556,6 +583,14 @@ impl With<'_> {
                     };
                 }
                 Transferred::Whole { soa, mut records } => {
+                    // A whole zone behind the copy fails this primary before its build. The
+                    // witness under the lock would refuse it too, with the same words.
+                    if let (Some(copy), Some(serial)) = (copy, serial_of(&soa))
+                        && serial != copy
+                        && !serial.is_ahead_of(copy)
+                    {
+                        return Err(Stop::Next(Why::Behind { serial, copy }));
+                    }
                     records.push(soa);
                     let (id, apex) = (self.id.clone(), self.definition.apex.clone());
                     let (copy, judged) = self
@@ -667,6 +702,11 @@ impl With<'_> {
         &self,
         build: impl FnOnce() -> Result<Copy, E> + Send + 'static,
     ) -> Result<Result<(Copy, Option<Judged>), E>, Stop> {
+        #[cfg(test)]
+        self.shared
+            .hooks
+            .builds
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let policy = self.definition.zonemd;
         let shared = Arc::clone(self.shared);
         let work = tokio::task::spawn_blocking(move || {

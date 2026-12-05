@@ -99,7 +99,8 @@ const TABLE: [Change, Action[]][] = [
       reset(["zones", "records", "cat"]),
       restart(["revisions", "list"]),
     ],
-  ],
+  ], // The health names a key file that does not read.
+  [{ kind: "tsig-keys" }, [invalidate(["tsig-keys"]), invalidate(["health"])]],
 ]
 
 test("each change gives the actions of the table, and no other", () => {
@@ -127,6 +128,7 @@ test("a rollback resets each family of pages and marks every other family but th
     invalidate(["zones", "list"], false),
     invalidate(["zones", "one"], false),
     reset(["zones", "records"], false),
+    invalidate(["tsig-keys"], false),
   ])
 })
 

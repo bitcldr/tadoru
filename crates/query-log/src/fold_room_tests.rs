@@ -246,6 +246,13 @@ fn the_aim_of_a_refused_fold_stays_until_a_fold_commits() {
 /// the last 40 of 200 turns hold no two refusals in a row and at least 15 publications that wrote
 /// hours, no row is lost, written down or waiting, and the prune keeps nine tenths of the most
 /// rows. Break: no aim for a refused fold.
+///
+/// The measure counts the blocks of the files on the file system of the test, and a file there can
+/// take one block more at any turn, as ext4 does for the tree of the extents of a file. With no
+/// slack in the aim, a publication after a refusal fitted by less than a page, and such a block
+/// refused it again: the test failed by the state of the disk. So one block more comes after the
+/// first refusal of the last 40 turns, and the next publication still fits. Break: no slack in the
+/// aim.
 #[test]
 fn a_busy_hour_at_the_bound_of_the_least_room_publishes() {
     let roots = roots();
@@ -299,6 +306,7 @@ fn a_busy_hour_at_the_bound_of_the_least_room_publishes() {
     // One hour two hours back, so every row of the 200 turns lies in it, and the prune by age
     // takes none.
     let hour = (now_millis() / HOUR_MS - 2) * HOUR_MS;
+    let mut block_more = true;
     let (mut refused, mut published, mut most) = (0, 0, 0);
     let (mut run, mut longest) = (0, 0);
     for turn in 0..200 {
@@ -340,6 +348,11 @@ fn a_busy_hour_at_the_bound_of_the_least_room_publishes() {
                 }
                 Ok(_) => run = 0,
                 Err(_) => {
+                    if std::mem::take(&mut block_more) {
+                        // A file of the store takes one block more of the file system after the
+                        // aim of the refusal, and keeps it.
+                        hook::give_taken(held.path(), 4096);
+                    }
                     refused += 1;
                     run += 1;
                     longest = longest.max(run);
@@ -350,6 +363,8 @@ fn a_busy_hour_at_the_bound_of_the_least_room_publishes() {
         assert!(taken <= room.bytes(), "turn {turn}: {taken}");
     }
     admit::steps::hold(None);
+    hook::untake(held.path());
+    assert!(!block_more, "no refusal took the block more");
     assert!(
         refused > 0,
         "no publication was refused, so the room was never short"

@@ -19,7 +19,11 @@ async fn ask(
     let (answer, answered) = tokio::sync::oneshot::channel();
     let reply = Box::new(move |asked: zone::RefreshAsked| answer.send(asked).is_ok());
     sender
-        .send(zone::RefreshAsk { zone, reply })
+        .send(zone::RefreshAsk {
+            zone,
+            full: false,
+            reply,
+        })
         .await
         .expect("the task takes asks");
     tokio::time::timeout(Duration::from_secs(5), answered)
@@ -143,7 +147,15 @@ fn asked_in(task: &mut Task, id: &str, now: Now, revision: u64) -> zone::Refresh
         true
     });
     let zone = zone::ZoneId::new(id).unwrap();
-    task.ask(zone::RefreshAsk { zone, reply }, now, revision);
+    task.ask(
+        zone::RefreshAsk {
+            zone,
+            full: false,
+            reply,
+        },
+        now,
+        revision,
+    );
     let answer = *answer.lock().unwrap();
     answer.expect("the task replied")
 }
@@ -505,7 +517,15 @@ async fn an_ask_whose_reply_is_closed_starts_nothing() {
     let gave_up = |task: &mut Task, id: &str| {
         let zone = zone::ZoneId::new(id).unwrap();
         let reply = Box::new(|_: zone::RefreshAsked| false);
-        task.ask(zone::RefreshAsk { zone, reply }, now, 1);
+        task.ask(
+            zone::RefreshAsk {
+                zone,
+                full: false,
+                reply,
+            },
+            now,
+            1,
+        );
     };
     let mut task = task_of(&["corp"], quiet.socket);
     gave_up(&mut task, "corp");
@@ -628,4 +648,31 @@ async fn the_report_forgets_a_stub_that_leaves() {
     live.publish(revision(2, &[]));
     until_done(|| tries.load().stubs.is_empty()).await;
     assert!(tries.load().stubs.is_empty(), "the report kept corp");
+}
+
+/// The refresh of a learned stub never reads `full`: an ask with it gets the answer of an ask
+/// without it, and starts the same try. Break: a task of the stubs that refuses or marks a full
+/// ask.
+#[tokio::test]
+async fn a_learned_stub_takes_a_full_ask_as_any_ask() {
+    let quiet = primary(true).await;
+    let now = Now::read();
+    for full in [false, true] {
+        let mut task = task_of(&["corp"], quiet.socket);
+        let answer = Arc::new(Mutex::new(None));
+        let kept = Arc::clone(&answer);
+        let reply = Box::new(move |asked: zone::RefreshAsked| {
+            *kept.lock().unwrap() = Some(asked);
+            true
+        });
+        let zone = corp();
+        task.ask(zone::RefreshAsk { zone, full, reply }, now, 1);
+        let answer = *answer.lock().unwrap();
+        assert!(
+            matches!(answer, Some(zone::RefreshAsked::Started { .. })),
+            "{full}: {answer:?}"
+        );
+        assert!(running(&task, "corp"), "{full}");
+        assert!(!task.followed[&corp()].marked, "{full}");
+    }
 }

@@ -29,6 +29,7 @@ export const FEATURES = [
   "server-log",
   "session",
   "settings",
+  "shared-keys",
   "zones",
 ]
 

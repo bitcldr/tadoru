@@ -358,7 +358,11 @@ other source, such as one on a private network with no name in public DNS. It ca
 either PEM file, `tls_pkcs12_file` or `acme_names`: such a revision is refused on
 `tls_self_signed`. The certificate names `tls_server_name`, `localhost`, and each address of
 `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `console_listen` and `api_listen`.
-It lasts 397 days, and lives in `pki/self-signed/` of the state root. The server makes it again,
+It lasts 397 days, and lives in `pki/self-signed/` of the state root. It needs Linux 5.6 or later,
+and a filter of system calls, such as that of a container or of a unit, that allows `openat2`.
+Elsewhere a revision with `tls_self_signed = true` is refused, and
+[A self-signed certificate that does not serve](troubleshooting.md#a-self-signed-certificate-that-does-not-serve) says why.
+The server makes it again,
 with the same key, at three times. The first is 30 days before its end. The second is a revision that changes those names. The third is once the
 clock is trusted after a start with no trusted clock: a time client set it, or the grace window of
 the clock ended. A browser warns at the first visit and

@@ -58,14 +58,14 @@ impl Default for OneIn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueryCount {
     pub(crate) at: UnixMillis,
-    qtype: Option<RecordType>,
-    rcode: Rcode,
-    source: Source,
-    authoritative: bool,
-    elapsed: Duration,
+    pub(crate) qtype: Option<RecordType>,
+    pub(crate) rcode: Rcode,
+    pub(crate) source: Source,
+    pub(crate) authoritative: bool,
+    pub(crate) elapsed: Duration,
     /// `None` where `store_clients` was off: on a network with one client of DNS over HTTPS, the
     /// transport names that machine.
-    transport: Option<Transport>,
+    pub(crate) transport: Option<Transport>,
 }
 
 impl QueryCount {
@@ -718,11 +718,9 @@ impl super::Dropped {
         if span.questions == 0 {
             return;
         }
-        self.lost.fetch_add(span.questions, Ordering::Relaxed);
         #[cfg(test)]
         self.ever.fetch_add(span.questions, Ordering::Relaxed);
-        crate::writer::smallest(&self.first_at, span.first_at);
-        crate::writer::largest(&self.last_at, span.last_at);
+        self.add(span.questions, span.first_at, span.last_at);
     }
 }
 

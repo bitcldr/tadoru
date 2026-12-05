@@ -1,8 +1,9 @@
 //! A primary on loopback for the tests of the refresh task: the SOA over UDP, and AXFR and IXFR
 //! over TCP on the same port, for each zone that it serves. Each zone of it holds its SOA, its NS,
-//! the address of `ns`, and `www` at an address that follows the serial, so one serial always
-//! names the same records. A zone can hold a ZONEMD record at its apex too. The differences of an
-//! IXFR never touch it, so a copy that an IXFR gives holds the ZONEMD of the serial before.
+//! the address of `ns`, and `www` at an address that follows the serial, so one serial names the
+//! same records unless a test gives `www` another. A zone can hold a ZONEMD record at its apex
+//! too. The differences of an IXFR never touch it, so a copy that an IXFR gives holds the ZONEMD
+//! of the serial before.
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -66,6 +67,9 @@ pub(super) struct Served {
     pub(super) ixfr_code: Option<Rcode>,
     /// The ZONEMD record of the apex.
     pub(super) zonemd: Digest,
+    /// The serial whose address `www` takes in a whole zone, where it is not the serial of the
+    /// zone: other records at the same serial.
+    pub(super) www: Option<u32>,
 }
 
 impl Served {
@@ -80,6 +84,7 @@ impl Served {
             refused: false,
             ixfr_code: None,
             zonemd: Digest::None,
+            www: None,
         }
     }
 }
@@ -259,6 +264,17 @@ impl Primary {
             .count()
     }
 
+    /// The transport and the type of each query for `apex`, in order.
+    pub(super) fn asked_of(&self, apex: &str) -> Vec<(&'static str, RecordType)> {
+        self.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, _, asked)| asked == apex)
+            .map(|(over, qtype, _)| (*over, *qtype))
+            .collect()
+    }
+
     /// How many queries came, over both transports.
     pub(super) fn queries(&self) -> usize {
         self.asked.lock().unwrap().len()
@@ -329,7 +345,8 @@ impl Primary {
             Some(served) if !served.refused => {
                 let whole = |reply: &mut Message<'static>| {
                     reply.answers.push(soa(&apex, served.serial, served.timers));
-                    reply.answers.extend(records(&apex, served.serial));
+                    let www_at = served.www.unwrap_or(served.serial);
+                    reply.answers.extend(records(&apex, www_at));
                     reply.answers.extend(zonemd(
                         &apex,
                         served.serial,

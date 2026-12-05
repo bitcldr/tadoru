@@ -182,7 +182,11 @@ async fn a_full_queue_is_busy_and_starts_nothing() {
     let reply = Box::new(|_: zone::RefreshAsked| true);
     let lab = zone::ZoneId::new("lab-stub").unwrap();
     sender
-        .try_send(zone::RefreshAsk { zone: lab, reply })
+        .try_send(zone::RefreshAsk {
+            zone: lab,
+            full: false,
+            reply,
+        })
         .unwrap();
     let refresh_end = crate::StubRefresh::new(sender, crate::Published::default());
     let (_dir, router) = zones_as(Role::Operator, Some(refresh_end));

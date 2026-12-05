@@ -33,6 +33,10 @@ pub enum SegmentError {
     /// An earlier write or sync of the segment failed, so the state of its end is not known.
     #[error("the segment {0} takes no more writes, because a write or a sync of it failed")]
     Broken(String),
+    /// A backup holds the lock that a segment written whole needs: the one record of a loss waits
+    /// for it, and the start can be tried again once the backup ends.
+    #[error("{0}")]
+    BackupsHold(String),
     /// A read of a file of the log failed.
     #[error("a read of {} failed: {source}", path.display())]
     Read {
@@ -119,6 +123,17 @@ impl Names {
     }
 }
 
+/// The step of the segment that failed last, which [`OpenSegment::repair`] undoes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Failed {
+    /// A write, whole or short: the bytes past `written_end` are not known.
+    Write,
+    /// A sync: the bytes past `durable_end` are not known.
+    Sync,
+    /// A cut, or a step of a repair: nothing brings the segment back.
+    Lost,
+}
+
 /// What the open segment knows of its rows: their span of `at`, and their last id.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Rows {
@@ -143,6 +158,12 @@ pub struct OpenSegment {
     pub(crate) rows: Rows,
     pub(crate) size_bound: u64,
     pub(crate) broken: bool,
+    /// The step that broke the segment.
+    pub(crate) failed: Option<Failed>,
+    /// The bytes of the frames from `durable_end` to `written_end`, which a repair after a sync
+    /// that failed writes again. Empty where they are not known, as for a segment that a start
+    /// took up again before its first sync.
+    pub(crate) tail: Vec<u8>,
 }
 
 impl OpenSegment {
@@ -152,7 +173,8 @@ impl OpenSegment {
     ///
     /// # Errors
     ///
-    /// The step of the durable layer that failed, such as a name that stands already.
+    /// The step of the durable layer that failed, such as a name that stands already. Where the
+    /// file stands and its head failed twice, [`SegmentError::Broken`].
     pub fn open(
         tree: &Tree,
         place: Place,
@@ -176,17 +198,28 @@ impl OpenSegment {
             rows: Rows::default(),
             size_bound,
             broken: false,
+            failed: None,
+            tail: Vec::new(),
         };
         let head = Body::Head(Head {
             store,
             segment: number,
             opened_at: now,
         });
-        segment.append(&head).map_err(|error| match error {
-            AppendError::Segment(error) => error,
-            other => SegmentError::Broken(format!("{}: {other}", place.path())),
-        })?;
-        segment.sync()?;
+        // The file stands from here on: a head that failed is repaired once, and a second failure
+        // is `Broken`, so the caller never makes a second file of the same number.
+        let broken = |error: &dyn std::fmt::Display| {
+            SegmentError::Broken(format!("{}: the head: {error}", place.path()))
+        };
+        if let Err(error) = segment.append(&head) {
+            tracing::warn!(target: TARGET, segment = %place.path(), %error, "the write of the head of a segment failed, and goes again");
+            segment.repair().map_err(|again| broken(&again))?;
+            segment.append(&head).map_err(|again| broken(&again))?;
+        }
+        if let Err(error) = segment.sync() {
+            tracing::warn!(target: TARGET, segment = %place.path(), %error, "the sync of the head of a segment failed, and goes again");
+            segment.repair().map_err(|again| broken(&again))?;
+        }
         tracing::debug!(target: TARGET, segment = %place.path(), number, "a segment opened");
         Ok(segment)
     }
@@ -223,6 +256,8 @@ impl OpenSegment {
             rows: scan.rows,
             size_bound,
             broken: false,
+            failed: None,
+            tail: Vec::new(),
         }
     }
 
@@ -384,8 +419,11 @@ impl OpenSegment {
         }
         self.grow(len)?;
         if let Err(error) = self.file.write_at(self.written_end, &bytes) {
-            self.broken = true;
+            self.break_at(Failed::Write);
             return Err(SegmentError::from(error).into());
+        }
+        if self.durable_end + self.tail.len() as u64 == self.written_end {
+            self.tail.extend_from_slice(&bytes);
         }
         self.written_end += len;
         self.add(entry, body);
@@ -463,7 +501,7 @@ impl OpenSegment {
     pub(crate) fn cut_tail(&mut self) -> Result<(), SegmentError> {
         self.live()?;
         if let Err(error) = self.file.cut(self.written_end) {
-            self.broken = true;
+            self.break_at(Failed::Lost);
             return Err(error.into());
         }
         if self.room_end.is_some() {
@@ -494,10 +532,75 @@ impl OpenSegment {
     pub fn sync(&mut self) -> Result<(), SegmentError> {
         self.live()?;
         if let Err(error) = self.file.sync_data() {
-            self.broken = true;
+            self.break_at(Failed::Sync);
             return Err(error.into());
         }
         self.durable_end = self.written_end;
+        self.tail.clear();
+        Ok(())
+    }
+
+    /// The segment takes no more writes, after `failed`, until a repair.
+    pub(crate) fn break_at(&mut self, failed: Failed) {
+        self.broken = true;
+        self.failed = Some(match self.failed {
+            Some(Failed::Lost) => Failed::Lost,
+            _ => failed,
+        });
+    }
+
+    /// The bytes of the frames that no sync covers, which the segment keeps for a repair.
+    #[must_use]
+    pub fn unsynced_bytes(&self) -> usize {
+        self.tail.len()
+    }
+
+    /// Bring the segment back after the write or the sync that failed, so it takes writes again.
+    /// After a write, whole or short, it cuts the file back to the end of the last frame written:
+    /// the caller writes that frame again. After a sync, the state of the bytes since the last
+    /// sync is not known: it cuts the file back to that sync, writes every frame since then again
+    /// from memory at the same place, and syncs again. A segment that is not broken changes
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// The cut, the write or the second sync that failed, or a segment whose frames since its last
+    /// sync are not in memory: the segment then takes no write again.
+    pub fn repair(&mut self) -> Result<(), SegmentError> {
+        if !self.broken {
+            return Ok(());
+        }
+        let (back_to, synced) = match self.failed {
+            Some(Failed::Write) => (self.written_end, false),
+            Some(Failed::Sync) if self.durable_end + self.tail.len() as u64 == self.written_end => {
+                (self.durable_end, true)
+            }
+            _ => return Err(SegmentError::Broken(self.place.path())),
+        };
+        let mut repaired = self.file.cut(back_to);
+        if synced {
+            repaired = repaired
+                .and_then(|()| match self.tail.is_empty() {
+                    true => Ok(()),
+                    false => self.file.write_at(back_to, &self.tail),
+                })
+                .and_then(|()| self.file.sync_data());
+        }
+        if let Err(error) = repaired {
+            self.break_at(Failed::Lost);
+            return Err(error.into());
+        }
+        if self.room_end.is_some() {
+            self.room_end = Some(self.written_end);
+        }
+        if synced {
+            self.durable_end = self.written_end;
+            self.tail.clear();
+        }
+        self.broken = false;
+        self.failed = None;
+        tracing::warn!(target: TARGET, segment = %self.place.path(), at = back_to,
+            "a write or a sync of the query log failed, and the segment was cut back and written again");
         Ok(())
     }
 }

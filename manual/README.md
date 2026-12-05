@@ -116,6 +116,7 @@ The pages of the console are in `console/`.
 | [The Rules](console/rules.md)                                           | The names that you block or allow, and the patterns                      |
 | [The Devices](console/devices.md)                                       | Each device, its group, and what each group blocks                       |
 | [The Zones](console/zones.md)                                           | The local zones of the server, with their state and records              |
+| [Shared Keys](console/shared-keys.md)                                   | The TSIG keys that sign transfers, NOTIFY messages and updates           |
 | [Search Lists](console/search-lists.md)                                 | Which list or rule blocks a name for a device                            |
 | [The DNS Client](console/dns-client.md)                                 | Ask a DNS server one question, and read its answer                       |
 | [The Settings](console/settings.md)                                     | The settings forms of `server.toml` and `node.toml`, and a save          |

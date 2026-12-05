@@ -200,7 +200,7 @@ impl Part {
         let began = began(kept.reserved, log);
         // The store of the segments, and a new one where no segment names one: a log with no segment
         // of its store is a new log.
-        let store = log.store.unwrap_or_else(StoreId::new);
+        let store = log.store.or(log.made).unwrap_or_else(StoreId::new);
         if let (Some((held, _)), Some(_)) = (kept.store, log.store)
             && held != store
         {

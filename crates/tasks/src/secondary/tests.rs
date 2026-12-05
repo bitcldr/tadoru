@@ -13,10 +13,11 @@ use dns_proto::RecordType;
 use zone::ZoneId;
 use zone::copy::{CopyOutcome, CopyState, CopyTransferKind, CopyTries, CopyTry};
 
-use super::{Hooks, Places, Shared, TRY_LIMIT, Wall, run};
+use super::{Asks, Hooks, Places, Shared, TRY_LIMIT, Wall, run};
 
 mod again;
 mod asked;
+mod asks;
 mod flows;
 mod primary;
 mod retries;
@@ -66,6 +67,8 @@ struct Running {
     tries: Arc<arc_swap::ArcSwap<CopyTries>>,
     ended: Arc<AtomicUsize>,
     shared: Arc<Shared>,
+    /// The sender of the asks of the API, as the binary gives it to the route.
+    asks: tokio::sync::mpsc::Sender<zone::RefreshAsk>,
     /// The time of the next command.
     clock: AtomicUsize,
 }
@@ -152,9 +155,13 @@ fn boot(
     before(&shared.hooks, &shared.state_root);
     let shared = Arc::new(shared);
     let tries = Arc::<arc_swap::ArcSwap<CopyTries>>::default();
-    let ended = run(&live, Arc::clone(&shared), Arc::clone(&tries), |_| {
-        resolver::UpstreamClient::new()
-    });
+    let (asks, asking) = tokio::sync::mpsc::channel(crate::learned::ASKS);
+    let ended = run(
+        &live,
+        Arc::clone(&shared),
+        Asks::new(asking, Arc::clone(&tries)),
+        |_| resolver::UpstreamClient::new(),
+    );
     Running {
         _dir: dir,
         manager,
@@ -162,6 +169,7 @@ fn boot(
         tries,
         ended,
         shared,
+        asks,
         // The commands after the start come after it.
         clock: AtomicUsize::new(usize::try_from(now - NOW + 90).unwrap()),
     }

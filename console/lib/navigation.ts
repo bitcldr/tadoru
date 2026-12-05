@@ -6,13 +6,14 @@
 import type { Role } from "./session/store.ts"
 
 // The paths of the pages that are not in the sidebar, and of Accounts, the
-// Server log and the DNS client, which their pages check.
+// Server log, the DNS client and Shared keys, which their pages check.
 export const LOGIN_PATH = "/login/"
 export const SETUP_PATH = "/setup/"
 export const ACCOUNT_PATH = "/account/"
 export const ACCOUNTS_PATH = "/settings/accounts/"
 export const SERVER_LOG_PATH = "/logs/"
 export const DNS_CLIENT_PATH = "/tools/dns-client/"
+export const SHARED_KEYS_PATH = "/settings/keys/"
 
 export type NavigationItem<Path extends string = string> = {
   label: string
@@ -52,7 +53,11 @@ export const navigation = [
   },
   {
     label: "nav.serve",
-    items: [{ label: "nav.zones", path: "/zones/", children: ["/zones/$id/"] }],
+    items: [
+      { label: "nav.zones", path: "/zones/", children: ["/zones/$id/"] },
+      // The read refuses a viewer, because the name of a key says who can change a zone.
+      { label: "nav.sharedKeys", path: SHARED_KEYS_PATH, roles: ["operator", "admin"] },
+    ],
   },
   {
     label: "nav.tools",

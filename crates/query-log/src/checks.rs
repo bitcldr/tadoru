@@ -6,7 +6,13 @@ use rusqlite::Connection;
 
 use crate::error::StoreError;
 use crate::fold::{HourFold, fold_bound};
-use crate::{FILE, Stage, admit, live_bytes, mount};
+use crate::{FILE, Stage, admit, live_bytes, mount, pragma_number};
+
+/// The pages past the lack by which a refused publication holds the data lower. The part of the
+/// measure that is not data, such as a free page that stays in the file, a frame of the log or a
+/// block of the file system, can grow by a page or two before the next publication. With no slack,
+/// a publication after a refusal fits by less than a page, and such a page refuses it again.
+const FOLD_SLACK_PAGES: u64 = 4;
 
 /// The parts of the sink of the writer that its checks of the room read, apart from its
 /// connection, so that a check can run while the connection is lent out mutably to a piece of work.
@@ -77,8 +83,9 @@ impl Checks<'_> {
 }
 
 /// In memory, where the room refused a publication of the fold whose bound is `bound`: the data is
-/// held lower by what the room lacked, so the prune frees it, the oldest rows a little sooner, and
-/// the next publication fits. The statistics keep up at every room.
+/// held lower by what the room lacked and [`FOLD_SLACK_PAGES`] more, so the prune frees it, the
+/// oldest rows a little sooner, and the next publication fits. The statistics keep up at every
+/// room.
 pub(crate) fn aim_for_a_fold(connection: &Connection, held: &mount::Held, bound: u64) {
     let Ok(measure) = admit::measure(held, connection) else {
         return;
@@ -91,6 +98,7 @@ pub(crate) fn aim_for_a_fold(connection: &Connection, held: &mount::Held, bound:
     let lacking = bound.saturating_sub(left);
     if lacking > 0 {
         let data = live_bytes(connection, &held.path().join(FILE));
-        admit::writer::aim_data_at(data.saturating_sub(lacking));
+        let slack = FOLD_SLACK_PAGES.saturating_mul(pragma_number(connection, "page_size"));
+        admit::writer::aim_data_at(data.saturating_sub(lacking).saturating_sub(slack));
     }
 }

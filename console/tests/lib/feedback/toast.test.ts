@@ -141,6 +141,16 @@ test("warned shows a warning with its second line, and alone with none", () => {
   assert.deepEqual(warning.mock.calls[1]?.arguments, ["Password saved, but the certificate did not reload.", undefined])
 })
 
+test("warned with an action passes its label and its callback to Sonner", () => {
+  const warning = mock.method(toast, "warning", () => 1)
+  const onClick = () => undefined
+  warned("Not sure the key is gone.", undefined, { label: "Remove again", onClick })
+  assert.deepEqual(warning.mock.calls[0]?.arguments, [
+    "Not sure the key is gone.",
+    { action: { label: "Remove again", onClick } },
+  ])
+})
+
 // A done toast wrote no revision, so it has no action, even where the page gives one.
 test("notify shows a done notice as a success with no action, and a warning with its second line", () => {
   const success = mock.method(toast, "success", () => 1)

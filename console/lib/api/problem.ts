@@ -41,12 +41,19 @@ export type Problem = {
   // A 409 catalog-in-use of a removal of a catalog zone names the ids of the
   // zones that name it in catalog or catalog_leaving.
   zones?: readonly string[]
+  // A 409 tsig-key-in-use of a removal of a shared key names each setting of
+  // the revision in force that names the key.
+  used_by?: readonly KeyUse[]
 }
 
 // One list of a 403 needs-admin: its id, and the reach that the change gives
 // it, which only an admin gives. The server names `private`, `proxied` and
 // `proxy`, and a newer one can name another, so `grant` stays a string.
 export type GrantedSource = { id: string; grant: string }
+
+// One setting that names a shared key: the id of the zone whose zone.toml
+// names it, or no zone for server.toml, and the setting as its file spells it.
+export type KeyUse = { zone?: string; setting: string }
 
 const PROBLEM_CONTENT_TYPE = "application/problem+json"
 
@@ -156,6 +163,8 @@ function readProblem(value: unknown): Problem | undefined {
   // A list with an item that is not a string is no list of ids, so it goes whole.
   const { zones } = fields
   if (Array.isArray(zones) && zones.every((zone) => typeof zone === "string")) problem.zones = zones
+  const uses = keyUses(fields.used_by)
+  if (uses.length > 0) problem.used_by = uses
   const { counts } = fields
   if (typeof counts === "object" && counts !== null && !Array.isArray(counts)) {
     problem.counts = counts as Record<string, unknown>
@@ -171,5 +180,18 @@ function grantedSources(value: unknown): GrantedSource[] {
     if (typeof item !== "object" || item === null) return []
     const { id, grant } = item as Record<string, unknown>
     return typeof id === "string" && typeof grant === "string" ? [{ id, grant }] : []
+  })
+}
+
+// The settings of a tsig-key-in-use, each with a setting and a zone that is a
+// string where it is there. A malformed item goes, as in grantedSources.
+function keyUses(value: unknown): KeyUse[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item: unknown) => {
+    if (typeof item !== "object" || item === null) return []
+    const { setting, zone } = item as Record<string, unknown>
+    if (typeof setting !== "string") return []
+    if (zone === undefined) return [{ setting }]
+    return typeof zone === "string" ? [{ zone, setting }] : []
   })
 }

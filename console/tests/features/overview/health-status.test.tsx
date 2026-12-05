@@ -29,6 +29,11 @@ import { english } from "../../helpers.ts"
 
 vi.mock("@/components/nav/link", () => import("../../page-mocks.tsx"))
 vi.mock("@/contexts/blocking", () => ({ useBlocking: () => ({ current: null, answeredAt: 0 }) }))
+// The role of the session, which a test sets. With none, every problem keeps its link.
+const session = vi.hoisted(() => ({ role: null as string | null }))
+vi.mock("@/contexts/session", () => ({
+  useSession: () => (session.role === null ? null : { identity: { name: "ada", role: session.role } }),
+}))
 
 const words = (key: string, values: Record<string, unknown> = {}) =>
   String(english(key)).replace(/\{\{(\w+)[^}]*\}\}/g, (_, name: string) => String(values[name]))
@@ -151,6 +156,28 @@ test("the popup lists the problems with their links, and since when the server r
   // The time of the start is in the zone of the browser, as the formatter of the console gives it.
   const running = words("overview.running", { since: formatHourOfDate(NOW - 3_600_000) })
   assert.equal(dialog.lastElementChild?.textContent, running)
+})
+
+test("the problem of the key file links to Shared keys for an operator, and is plain text for a viewer", async () => {
+  const health: Health = { ...BASE, tsig_keys: { reason: "wrong_mode" } }
+  const text = words("overview.health.tsigKeys.wrong_mode")
+  for (const [role, href] of [
+    ["operator", "/settings/keys/"],
+    ["viewer", null],
+  ] as const) {
+    session.role = role
+    const user = userEvent.setup()
+    const { unmount } = status(read(health))
+    await user.click(button())
+    const dialog = await screen.findByRole("dialog")
+    const item = within(dialog)
+      .getAllByRole("listitem")
+      .find((entry) => entry.textContent?.startsWith(text))
+    assert.ok(item !== undefined, `${role}: the popup does not list the key file`)
+    assert.equal(within(item).queryByRole("link")?.getAttribute("href") ?? null, href, role)
+    unmount()
+  }
+  session.role = null
 })
 
 // Each problem has a second line, in the muted color under it, that says what it means and what

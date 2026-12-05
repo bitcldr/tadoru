@@ -17,6 +17,7 @@ import { SetupPage } from "@/features/session/setup-page"
 import { DnsClientPage } from "@/features/dns-client/page"
 import { SearchLists } from "@/features/search-lists/page"
 import { ServerLogPage } from "@/features/server-log/page"
+import { SharedKeysPage } from "@/features/shared-keys/page"
 import { searchParams } from "@/features/search-lists/ask"
 import { SettingsForm } from "@/features/settings/form"
 import { AuthFrame } from "@/components/shell/auth-frame"
@@ -139,6 +140,7 @@ const blocking = createRoute({
   validateSearch: settingsSearch,
   component: () => <SettingsForm file="blocking" scope={BLOCKING_SCOPE} />,
 })
+const sharedKeys = createRoute({ ...inFrame, path: "settings/keys", component: SharedKeysPage })
 const accounts = createRoute({ ...inFrame, path: "settings/accounts", component: AccountsPage })
 const history = createRoute({
   ...inFrame,
@@ -160,6 +162,7 @@ const routeTree = rootRoute.addChildren({
     devices,
     zones,
     zone,
+    sharedKeys,
     searchLists,
     dnsClient,
     dns,

@@ -1,7 +1,8 @@
 //! The `flock` of an empty lock file in the state root, which `owner.lock`, `prune.lock`,
 //! `auth.gate` and `auth.lock` share. A backup takes the lock of the store of the certificate that
-//! the node makes, `pki/self-signed/lock`, through it too, in the directory of that store
-//! ([`crate::backup::self_signed`]). The server makes and holds that one in `tadoru`.
+//! the node makes, `pki/self-signed/lock`, and of the client identity of transfers,
+//! `pki/transfer-client/lock`, through it too, each in the directory of its store
+//! ([`crate::backup::self_signed`]). The server makes and holds each of those in `tadoru`.
 //!
 //! The kernel lets a hold go when the last open file description of it closes. That is the end of
 //! the process that holds it, by any means, unless the process forked after it took the hold: a

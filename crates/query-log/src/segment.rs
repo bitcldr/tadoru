@@ -32,6 +32,8 @@ mod newest_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
+mod repair_tests;
+#[cfg(test)]
 mod run_tests;
 #[cfg(test)]
 mod seal_tests;
@@ -42,8 +44,9 @@ mod tests;
 
 pub use folders::{remove_empty_folders, remove_segment};
 pub use open::{AppendError, OpenSegment, SegmentError};
+pub(crate) use read::after_panic;
 pub use seal::Sealed;
-pub use start::{Kept, Known, Log, Report, Shape, Start, start};
+pub use start::{Kept, Known, Log, Report, Shape, Start, open_next, start};
 
 use crate::frame::NAME_BLOOM_BYTES;
 

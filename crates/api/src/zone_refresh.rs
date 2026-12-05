@@ -57,7 +57,11 @@ impl StubRefresh {
     pub async fn ask(&self, zone: zone::ZoneId) -> Result<zone::RefreshAsked, Problem> {
         let (answer, mut answered) = tokio::sync::oneshot::channel();
         let reply = Box::new(move |asked: zone::RefreshAsked| answer.send(asked).is_ok());
-        match self.asks.try_send(zone::RefreshAsk { zone, reply }) {
+        match self.asks.try_send(zone::RefreshAsk {
+            zone,
+            full: false,
+            reply,
+        }) {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => return Err(busy()),
             Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return Err(not_running()),

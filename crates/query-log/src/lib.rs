@@ -78,6 +78,7 @@ pub mod bands;
 mod bands_fold_tests;
 #[cfg(test)]
 mod bands_tests;
+pub mod flow;
 pub mod frame;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod gate;
@@ -100,6 +101,8 @@ mod damage;
 mod damage_tests;
 #[cfg(test)]
 mod defer_tests;
+#[cfg(test)]
+mod dropped_tests;
 pub mod durable;
 mod filter;
 mod fold;

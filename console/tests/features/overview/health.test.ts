@@ -11,7 +11,9 @@ import {
   lineProblems,
   needsClock,
   problemHelp,
+  problemLink,
 } from "../../../features/overview/health.ts"
+import { faultGroup } from "../../../features/shared-keys/view.ts"
 import { laterWord, withZone } from "../../helpers.ts"
 
 // 2026-10-18 21:00:00 UTC. The tests run with TZ=UTC.
@@ -1086,4 +1088,81 @@ test("a place of the query log that waits for a restart is not counted again amo
     plain.map((problem) => [problem.key, problem.values.count]),
     [["overview.health.restart", 1]],
   )
+})
+
+// The key file of the shared keys does not read: one degraded problem with the word, and the fix of
+// its group, the same group as on the Shared keys page.
+type TsigKeysReason = NonNullable<Health["tsig_keys"]>["reason"]
+const TSIG_KEYS_REASONS: TsigKeysReason[] = [
+  "link",
+  "not_a_file",
+  "wrong_owner",
+  "wrong_mode",
+  "too_large",
+  "unread",
+  "not_toml",
+  "version",
+  "bad_entry",
+  "duplicate",
+  "too_many",
+  "directory_link",
+  "directory_not_a_directory",
+  "directory_wrong_owner",
+  "directory_wrong_mode",
+  "directory_unread",
+  "unsettled",
+]
+
+test("each word of a key file that does not read gives a degraded problem with the fix of its group", () => {
+  for (const reason of TSIG_KEYS_REASONS) {
+    assert.deepEqual(
+      healthProblems({ ...BASE, tsig_keys: { reason } }, NOW, null),
+      [
+        {
+          key: `overview.health.tsigKeys.${reason}`,
+          level: "degraded",
+          values: {},
+          help: { key: `overview.health.help.tsigKeys.${faultGroup(reason)}`, values: {} },
+          href: "/settings/keys/",
+        },
+      ],
+      reason,
+    )
+  }
+})
+
+test("a word of a key file that the console does not know names the word, with the fix other", () => {
+  const reason = laterWord<TsigKeysReason>("melted")
+  assert.deepEqual(healthProblems({ ...BASE, tsig_keys: { reason } }, NOW, null), [
+    {
+      key: "overview.health.tsigKeys.other",
+      level: "degraded",
+      values: { reason: "melted" },
+      help: { key: "overview.health.help.tsigKeys.other", values: {} },
+      href: "/settings/keys/",
+    },
+  ])
+})
+
+test("the problem of the key file comes after the secrets and before a listener", () => {
+  const health: Health = {
+    ...device([{ state: "gone", index: 7, sockets: { udp: 1, tcp: 0 } }]),
+    secrets: [{ name: "tls_pkcs12_password", reason: "wrong_mode" }],
+    tsig_keys: { reason: "wrong_mode" },
+  }
+  assert.deepEqual(
+    healthProblems(health, NOW, null).map((problem) => problem.key),
+    ["overview.health.secret.wrong_mode", "overview.health.tsigKeys.wrong_mode", "overview.health.device.gone"],
+  )
+})
+
+test("a viewer gets no link to Shared keys, and keeps the links of the pages that a viewer opens", () => {
+  const [keys] = healthProblems({ ...BASE, tsig_keys: { reason: "unread" } }, NOW, null)
+  const [secret] = healthProblems({ ...BASE, secrets: [{ name: "tls_pkcs12_password", reason: "unread" }] }, NOW, null)
+  assert.ok(keys && secret)
+  assert.equal(problemLink(keys, "viewer"), undefined)
+  assert.equal(problemLink(keys, "operator"), "/settings/keys/")
+  assert.equal(problemLink(keys, "admin"), "/settings/keys/")
+  assert.equal(problemLink(secret, "viewer"), "/settings/node/")
+  assert.equal(problemLink({ key: "overview.health.clock", level: "failing", values: {} }, "admin"), undefined)
 })

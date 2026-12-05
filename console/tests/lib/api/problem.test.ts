@@ -135,6 +135,31 @@ test("a 403 needs-admin keeps each list with an id and a grant, and drops a malf
   }
 })
 
+test("a 409 tsig-key-in-use keeps each use with a setting, and drops a malformed one", async () => {
+  const document = {
+    type: "/problems/tsig-key-in-use",
+    title: "The revision in force names this key",
+    status: 409,
+    used_by: [
+      { zone: "home-arpa", setting: "transfer.allow[0].key" },
+      { setting: "zones.transfer.allow[0].key" },
+      { zone: 7, setting: "notify_key" },
+      { zone: "lab" },
+      "transfer.allow[1].key",
+      null,
+    ],
+  }
+  const problem = await toProblem(answer(JSON.stringify(document), 409, PROBLEM_JSON))
+  assert.deepEqual(problem.used_by, [
+    { zone: "home-arpa", setting: "transfer.allow[0].key" },
+    { setting: "zones.transfer.allow[0].key" },
+  ])
+  for (const used_by of [[], null, "notify_key", [{ zone: "lab" }]]) {
+    const other = await toProblem(answer(JSON.stringify({ ...document, used_by }), 409, PROBLEM_JSON))
+    assert.equal(Object.hasOwn(other, "used_by"), false, JSON.stringify(used_by))
+  }
+})
+
 test("fields that are not part of a problem are dropped", async () => {
   const document = { type: "x", title: "X", status: 400, extra: true, line: "twelve" }
   const problem = await toProblem(answer(JSON.stringify(document), 400, PROBLEM_JSON))

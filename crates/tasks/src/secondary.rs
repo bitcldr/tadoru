@@ -46,6 +46,12 @@
 //!   that the verification of the start gave, under the value of the start. A copy that the start
 //!   doubted, or judged under another value than the one in force, is tried at once.
 //!
+//! - **The asks.** An ask of the API ([`Asks`]) starts a try now, at most once in
+//!   [`zone::REFRESH_FLOOR`] from the start of the last try, whatever started it, on the monotonic
+//!   clock. An ask while a try of the zone runs starts nothing. An ask that finds every place taken
+//!   marks the zone, and the marked zones take the next free places in the order of their first
+//!   mark. An ask with `full` asks each primary for AXFR with no check of the serial first.
+//!
 //! A zone that is off is not followed: it runs no try and gets no expiry, and its deadline runs
 //! on. Turned on again, it is followed as a new zone: a copy past its deadline expires, and a try
 //! starts at once.
@@ -74,7 +80,7 @@ mod attempt;
 mod tests;
 mod zonemd;
 
-use attempt::{Places, Tried, Why};
+use attempt::{Places, Tried, Way, Why};
 
 /// The target of the log events of this module: the path that it would have in the crate
 /// `tadoru`, as the other tasks name theirs.
@@ -102,6 +108,63 @@ const BOOK_WAIT: Duration = Duration::from_secs(60);
 /// How long the task waits before it tries again to delete the files of a zone, or to read the
 /// secondaries of a revision.
 const REMOVAL_RETRY: Duration = Duration::from_secs(60);
+
+/// The end of the refresh on demand that the task keeps: the asks of the API, and the report of the
+/// tries that the API reads.
+pub struct Asks {
+    asks: tokio::sync::mpsc::Receiver<zone::RefreshAsk>,
+    tries: Arc<arc_swap::ArcSwap<CopyTries>>,
+}
+
+impl Asks {
+    /// The task's end: it takes the asks from `asks`, and stores its report in `tries`.
+    pub fn new(
+        asks: tokio::sync::mpsc::Receiver<zone::RefreshAsk>,
+        tries: Arc<arc_swap::ArcSwap<CopyTries>>,
+    ) -> Self {
+        Self { asks, tries }
+    }
+}
+
+/// One reading of the two clocks: the wall clock of the task for the timers and the report, and
+/// the monotonic one for the floor of an ask, which a wall clock that jumps does not move.
+#[derive(Debug, Clone, Copy)]
+struct Now {
+    wall: SystemTime,
+    instant: tokio::time::Instant,
+}
+
+impl Now {
+    fn read(wall: Wall) -> Self {
+        Self {
+            wall: wall.now(),
+            instant: tokio::time::Instant::now(),
+        }
+    }
+}
+
+/// The start of a try, on both clocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Started {
+    at: tokio::time::Instant,
+    wall: SystemTime,
+}
+
+/// An ask that waits for a free place: the count of the task at its first mark, which orders the
+/// marked zones, and whether an ask of the mark wants a whole transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Marked {
+    order: u64,
+    full: bool,
+}
+
+/// What an ask does after its reply was taken, with the `full` of the ask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Nothing,
+    Mark(bool),
+    Start(bool),
+}
 
 /// What the task follows of one secondary of the revision: its name, its primaries in the order of
 /// `zone.toml`, the bounds of its timers, and what a copy needs of its ZONEMD record to load.
@@ -207,6 +270,8 @@ struct Hooks {
     follows: std::sync::atomic::AtomicUsize,
     /// The ZONEMD verifications that a try ran.
     verifications: std::sync::atomic::AtomicUsize,
+    /// The builds of a copy that a try began, after a transfer.
+    builds: std::sync::atomic::AtomicUsize,
     /// Each load holds this after its temporary file and before the lock, so a test can hold it.
     before_load: std::sync::Mutex<()>,
     /// The loads that reached [`Hooks::before_load`].
@@ -241,6 +306,7 @@ impl Default for Hooks {
             turns: std::sync::atomic::AtomicUsize::new(0),
             follows: std::sync::atomic::AtomicUsize::new(0),
             verifications: std::sync::atomic::AtomicUsize::new(0),
+            builds: std::sync::atomic::AtomicUsize::new(0),
             before_load: std::sync::Mutex::new(()),
             loads: std::sync::atomic::AtomicUsize::new(0),
             after_load: std::sync::Mutex::new(()),
@@ -423,8 +489,11 @@ struct Followed {
     /// A revision changed the primaries, or found the copy no longer served, so a try starts at
     /// once, after the one that runs.
     again: bool,
-    /// The wall time of the start of the last try.
-    started: Option<SystemTime>,
+    /// The start of the last try, whatever started it, on both clocks.
+    started: Option<Started>,
+    /// An ask that waits for a free place. The zone is due at once, before the zones that are
+    /// not marked.
+    asked: Option<Marked>,
     last_try: Option<CopyLastTry>,
     /// The deadline at which the task last stopped the copy, so it asks once for each.
     expired: Option<SystemTime>,
@@ -489,6 +558,7 @@ impl Followed {
             failed: None,
             backoff,
             started: None,
+            asked: None,
             last_try: None,
             expired: None,
             warned: Warned::default(),
@@ -508,11 +578,12 @@ impl Followed {
         }
     }
 
-    /// When the next try is due: at once where a revision asked for one; after the refresh of the
-    /// copy from the last load or check that worked; after the retry from the last failure. A time
-    /// of the past later than `now`, after the clock moved back, counts as `now`.
+    /// When the next try is due: at once where a revision or an ask that waits asked for one;
+    /// after the refresh of the copy from the last load or check that worked; after the retry from
+    /// the last failure. A time of the past later than `now`, after the clock moved back, counts
+    /// as `now`.
     fn due(&self, now: SystemTime) -> SystemTime {
-        if self.again {
+        if self.again || self.asked.is_some() {
             return now;
         }
         let bounds = self.definition.bounds;
@@ -658,6 +729,8 @@ struct Task {
     /// When the last deletion of the files of each zone failed: the next deletion of that zone
     /// waits for [`REMOVAL_RETRY`]. The deletion of the other zones does not wait.
     removal_failed: BTreeMap<ZoneId, tokio::time::Instant>,
+    /// The count of the marks of asks that waited for a place, which orders them.
+    marks: u64,
 }
 
 impl Task {
@@ -885,47 +958,147 @@ impl Task {
         }
     }
 
-    /// Start the try of each zone that is due and not under way, up to [`AT_ONCE`] at once, the
-    /// earliest due first.
-    fn start_due(&mut self, shared: &Arc<Shared>, now: SystemTime) {
-        let Some((_, client)) = self.client.clone() else {
+    /// Start the try of each zone that is due and not under way, up to [`AT_ONCE`] at once. The
+    /// zones that an ask marked go first, in the order of their first mark, so a later ask cannot
+    /// pass one that waits. Then the earliest due.
+    fn start_due(&mut self, shared: &Arc<Shared>, now: Now) {
+        if self.client.is_none() {
             return;
-        };
-        let mut due: Vec<(SystemTime, ZoneId)> = self
+        }
+        let mut due: Vec<(Option<u64>, SystemTime, ZoneId)> = self
             .followed
             .iter()
             .filter(|(id, _)| !self.runs(id) && !self.removals.contains(*id))
-            .map(|(id, followed)| (followed.due(now), id.clone()))
-            .filter(|(at, _)| *at <= now)
+            .map(|(id, followed)| {
+                let order = followed.asked.map(|marked| marked.order);
+                (order, followed.due(now.wall), id.clone())
+            })
+            .filter(|(_, at, _)| *at <= now.wall)
             .collect();
-        due.sort();
-        for (_, id) in due {
+        // `false` sorts before `true`, so the marked zones go first.
+        due.sort_by_key(|(order, at, id)| (order.is_none(), *order, *at, id.clone()));
+        for (_, _, id) in due {
             if self.running_tries() >= AT_ONCE {
                 return;
             }
-            let Some(followed) = self.followed.get_mut(&id) else {
-                continue;
-            };
-            followed.started = Some(now);
-            followed.again = false;
-            let (definition, incarnation) = (followed.definition.clone(), followed.incarnation);
-            let (generation, full) = (followed.generation, followed.full());
-            let (shared, client) = (Arc::clone(shared), client.clone());
-            let zone = id.clone();
-            let handle = self.jobs.spawn(async move {
-                let tried = attempt::attempt(
-                    shared,
-                    client,
-                    zone.clone(),
-                    (incarnation, generation),
-                    definition.clone(),
-                    full,
-                )
-                .await;
-                Job::Tried(zone, incarnation, Box::new(tried))
+            self.start(shared, &id, now, false);
+        }
+    }
+
+    /// Start a try of `id` now, whatever asked for it, and count the floor from it. The try is
+    /// whole where `full` is set or a mark of an ask with `full` waits. It clears the mark and the
+    /// try that a revision asked for, because the try reads the definition in force now.
+    fn start(&mut self, shared: &Arc<Shared>, id: &ZoneId, now: Now, full: bool) {
+        let Some((_, client)) = self.client.clone() else {
+            return;
+        };
+        let Some(followed) = self.followed.get_mut(id) else {
+            return;
+        };
+        followed.started = Some(Started {
+            at: now.instant,
+            wall: now.wall,
+        });
+        followed.again = false;
+        let whole = full || followed.asked.take().is_some_and(|marked| marked.full);
+        let way = match (whole, followed.full()) {
+            (true, _) => Way::Whole,
+            (false, true) => Way::Marked,
+            (false, false) => Way::Checked,
+        };
+        let (definition, incarnation) = (followed.definition.clone(), followed.incarnation);
+        let generation = followed.generation;
+        let (shared, zone) = (Arc::clone(shared), id.clone());
+        let handle = self.jobs.spawn(async move {
+            let tried = attempt::attempt(
+                shared,
+                client,
+                zone.clone(),
+                (incarnation, generation),
+                definition,
+                way,
+            )
+            .await;
+            Job::Tried(zone, incarnation, Box::new(tried))
+        });
+        self.flights
+            .insert(handle.id(), Flight::Try(id.clone(), incarnation));
+    }
+
+    /// What an ask for `id` gets at `now`, where the revision in force is `revision`, and what the
+    /// task does once the reply is taken. A zone that the task does not follow, as one that is off
+    /// or one of a revision that it has not read, starts nothing. Nor does an ask while a try of
+    /// the zone runs, or inside the floor of the start of the last try.
+    fn decide(
+        &self,
+        id: &ZoneId,
+        now: Now,
+        revision: u64,
+        full: bool,
+    ) -> (zone::RefreshAsked, Act) {
+        let followed = match self.followed.get(id) {
+            Some(followed)
+                if !self.removals.contains(id)
+                    && !self.unread
+                    && self.client.is_some()
+                    && self.revision == Some(revision) =>
+            {
+                followed
+            }
+            _ => return (zone::RefreshAsked::NotFollowed, Act::Nothing),
+        };
+        // What is left of the floor on the monotonic clock, added to the wall clock of now, so it
+        // is ahead of now inside the floor whatever the wall clock did.
+        let floor_end = followed
+            .started
+            .map(|started| started.at + zone::REFRESH_FLOOR);
+        let next_refresh_at = now.wall
+            + floor_end.map_or(Duration::ZERO, |end| {
+                end.saturating_duration_since(now.instant)
             });
-            self.flights
-                .insert(handle.id(), Flight::Try(id, incarnation));
+        if self.runs(id) {
+            return (
+                zone::RefreshAsked::Running { next_refresh_at },
+                Act::Nothing,
+            );
+        }
+        if floor_end.is_some_and(|end| now.instant < end) {
+            return (
+                zone::RefreshAsked::InsideFloor { next_refresh_at },
+                Act::Nothing,
+            );
+        }
+        if self.running_tries() >= AT_ONCE {
+            return (zone::RefreshAsked::Waiting, Act::Mark(full));
+        }
+        let next_refresh_at = now.wall + zone::REFRESH_FLOOR;
+        (
+            zone::RefreshAsked::Started { next_refresh_at },
+            Act::Start(full),
+        )
+    }
+
+    /// Answer `ask` at `now`, where the revision in force is `revision`: decide, give the answer
+    /// to the reply, and act only where the reply took it. An asker that gave up starts and marks
+    /// nothing. A mark keeps the order of its first ask, and takes the `full` of each.
+    fn ask(&mut self, shared: &Arc<Shared>, ask: zone::RefreshAsk, now: Now, revision: u64) {
+        let (answer, act) = self.decide(&ask.zone, now, revision, ask.full);
+        if !(ask.reply)(answer) {
+            return;
+        }
+        match act {
+            Act::Nothing => {}
+            Act::Mark(full) => {
+                let order = self.marks + 1;
+                if let Some(followed) = self.followed.get_mut(&ask.zone) {
+                    let marked = followed.asked.get_or_insert(Marked { order, full });
+                    marked.full |= full;
+                    if marked.order == order {
+                        self.marks = order;
+                    }
+                }
+            }
+            Act::Start(full) => self.start(shared, &ask.zone, now, full),
         }
     }
 
@@ -941,7 +1114,7 @@ impl Task {
                     last_try: followed.last_try.clone(),
                     running,
                     next_check_at: (!running).then(|| followed.due(now)),
-                    started: followed.started,
+                    started: followed.started.map(|started| started.wall),
                     verification: followed
                         .verification
                         .clone()
@@ -1166,16 +1339,18 @@ fn logged(id: &ZoneId, followed: &mut Followed, tried: &Tried, detail: &str) {
 
 /// The refresh task of the secondary zones of `live`: each secondary that is on is tried when its
 /// timers say, through the applier of `manager`, with the client that `client_of` builds for each
-/// revision. The copies live under `state_root`. It stores the report of the tries in `tries`
-/// after each turn that changes it. Gives the count of the tries that ended, which a test waits on.
+/// revision. The copies live under `state_root`. It answers each ask of `asks` at once, and stores
+/// the report of the tries after each turn that changes it. Gives the count of the tries that
+/// ended, which a test waits on.
 ///
 /// The task holds `live` and `manager` weakly, so it ends when the last owner of the revisions
-/// drops them, and the tries in flight go with it.
+/// drops them, and the tries in flight go with it. The asks still queued then drop with their
+/// replies, so each asker sees no answer.
 pub fn watch(
     live: &Arc<config::Live>,
     manager: &Arc<ConfigManager>,
     state_root: PathBuf,
-    tries: Arc<arc_swap::ArcSwap<CopyTries>>,
+    asks: Asks,
     client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
 ) -> Arc<AtomicUsize> {
     let shared = Shared {
@@ -1187,20 +1362,24 @@ pub fn watch(
         #[cfg(test)]
         hooks: Hooks::default(),
     };
-    run(live, Arc::new(shared), tries, client_of)
+    run(live, Arc::new(shared), asks, client_of)
 }
 
 /// [`watch`] with what the tries share.
 fn run(
     live: &Arc<config::Live>,
     shared: Arc<Shared>,
-    tries: Arc<arc_swap::ArcSwap<CopyTries>>,
+    asks: Asks,
     client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
 ) -> Arc<AtomicUsize> {
     let ended = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&ended);
     let mut revisions = live.changed();
     let live = Arc::downgrade(live);
+    let Asks {
+        asks: mut asking,
+        tries,
+    } = asks;
     tokio::spawn(async move {
         let mut task = Task::default();
         loop {
@@ -1247,9 +1426,10 @@ fn run(
                 }
             }
             task.start_removal(&shared);
-            let now = shared.wall.now();
-            task.start_expiries(&shared, now);
+            let now = Now::read(shared.wall);
+            task.start_expiries(&shared, now.wall);
             task.start_due(&shared, now);
+            let now = now.wall;
             let report = task.report(&snapshot, now);
             if **tries.load() != report {
                 tries.store(Arc::new(report));
@@ -1262,6 +1442,19 @@ fn run(
                     if task.joined(joined, shared.wall.now()) {
                         counted.fetch_add(1, Ordering::SeqCst);
                     }
+                }
+                Some(ask) = asking.recv() => {
+                    // The revisions are gone, so the task ends at its next turn. The ask goes with
+                    // no reply, so the asker reads that no task runs.
+                    let Some(owner) = live.upgrade() else {
+                        drop(ask);
+                        continue;
+                    };
+                    // A fresh reading, because the turn's one can be a whole sleep old, and the
+                    // revision in force, which the task may not have followed yet.
+                    let revision = owner.snapshot().revision;
+                    drop(owner);
+                    task.ask(&shared, ask, Now::read(shared.wall), revision);
                 }
                 changed = revisions.changed() => {
                     if changed.is_err() {

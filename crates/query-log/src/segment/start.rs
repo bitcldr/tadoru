@@ -431,6 +431,13 @@ pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
             segments.push(known);
         }
     }
+    // A new head takes the store of the newest head that reads, so every head of the log names
+    // one store, and the store of the caller only where no head reads.
+    let store = match newest_found.as_ref().map(|found| found.first) {
+        Some(First::Head(head, _)) => head.store,
+        _ => start.store,
+    };
+    let start = &Start { store, ..*start };
     let largest = newest.map_or(0, |(number, _)| number);
     let covered = start.covered.map_or(0, |covered| covered.segment);
     let next_number = largest.max(covered) + 1 + headless;
@@ -593,6 +600,28 @@ pub(super) fn new_place(tree: &Tree, start: &Start) -> Result<Place, SegmentErro
         number: taken + 1,
         ..day
     })
+}
+
+/// Open the segment `number` of the store `store` after the open one was sealed: in the folder of
+/// the UTC day of `now`, under the next number of that day, with its head synced.
+///
+/// # Errors
+///
+/// A clock that names no day of a folder, or the step of the durable layer that failed.
+pub fn open_next(
+    tree: &Tree,
+    store: [u8; 16],
+    number: u64,
+    now: i64,
+    size_bound: u64,
+) -> Result<OpenSegment, SegmentError> {
+    let start = Start {
+        store,
+        now,
+        covered: None,
+        size_bound,
+    };
+    open_new(tree, &start, number)
 }
 
 /// Open a new segment of number `number` in the folder of the day of the clock.

@@ -637,6 +637,75 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
     "overview.health.help.secret.other",
     "A newer server gives a reason that this console does not know. The log of the server names the file and the reason.",
   ],
+  ["overview.health.tsigKeys.link", "The server cannot read its key file: the file is a symbolic link."],
+  ["overview.health.tsigKeys.not_a_file", "The server cannot read its key file: it is not a plain file."],
+  ["overview.health.tsigKeys.wrong_owner", "The server cannot read its key file: another account owns the file."],
+  ["overview.health.tsigKeys.wrong_mode", "The server cannot read its key file: the mode of the file is not 0600."],
+  ["overview.health.tsigKeys.too_large", "The server cannot read its key file: the file is too large."],
+  ["overview.health.tsigKeys.unread", "The server cannot read its key file: the disk did not give its text."],
+  ["overview.health.tsigKeys.not_toml", "The server cannot read its key file: its text is not TOML."],
+  [
+    "overview.health.tsigKeys.version",
+    "The server cannot read its key file: its version is not one that this server reads.",
+  ],
+  [
+    "overview.health.tsigKeys.bad_entry",
+    "The server cannot read its key file: a key in it is not one that the server takes.",
+  ],
+  ["overview.health.tsigKeys.duplicate", "The server cannot read its key file: it holds two keys of one name."],
+  [
+    "overview.health.tsigKeys.too_many",
+    "The server cannot read its key file: it holds more keys than the server takes.",
+  ],
+  [
+    "overview.health.tsigKeys.directory_link",
+    "The server cannot read its key file: a directory of the file is a symbolic link.",
+  ],
+  [
+    "overview.health.tsigKeys.directory_not_a_directory",
+    "The server cannot read its key file: a directory of the file is not a directory.",
+  ],
+  [
+    "overview.health.tsigKeys.directory_wrong_owner",
+    "The server cannot read its key file: another account owns a directory of the file.",
+  ],
+  [
+    "overview.health.tsigKeys.directory_wrong_mode",
+    "The server cannot read its key file: the mode of a directory of the file is not 0700.",
+  ],
+  [
+    "overview.health.tsigKeys.directory_unread",
+    "The server cannot read its key file: the disk did not give a directory of the file.",
+  ],
+  [
+    "overview.health.tsigKeys.unsettled",
+    "The last change of a key did not end in a known state, so the server serves no key now.",
+  ],
+  ["overview.health.tsigKeys.other", "The server cannot read its key file, for the reason {{reason}}."],
+  [
+    "overview.health.help.tsigKeys.owner",
+    "On the host of the server, give the file to the account that runs the server. Give the file the mode 0600, and its directories the mode 0700. While the file does not read, the server holds no key, so every signed transfer, NOTIFY and update fails.",
+  ],
+  [
+    "overview.health.help.tsigKeys.kind",
+    "On the host of the server, put the file and its directories in place of the link or of the other kind of file. Keep the text of the file, because it holds every key. While the file does not read, the server holds no key, so every signed transfer, NOTIFY and update fails.",
+  ],
+  [
+    "overview.health.help.tsigKeys.damaged",
+    "Restore the file from a backup, or fix its text by hand. Do not delete the file, because it holds every key. While the file does not read, the server holds no key, so every signed transfer, NOTIFY and update fails.",
+  ],
+  [
+    "overview.health.help.tsigKeys.unread",
+    "The disk did not read the file. Look at the log of the server and at the disk. While the file does not read, the server holds no key, so every signed transfer, NOTIFY and update fails.",
+  ],
+  [
+    "overview.health.help.tsigKeys.unsettled",
+    "The next change of a key reads the file again and clears this, and so does a restart of the server. An administrator can add or remove a key. While the file does not read, the server holds no key, so every signed transfer, NOTIFY and update fails.",
+  ],
+  [
+    "overview.health.help.tsigKeys.other",
+    "Look at the log of the server. While the file does not read, the server holds no key, so every signed transfer, NOTIFY and update fails.",
+  ],
   ["overview.health.telemetry.off.not_linux", "The query log is off: a query log in memory needs Linux"],
   ["overview.health.telemetry.off.no_store_id", "The query log is off: its store in memory has no id"],
   ["overview.health.telemetry.off.place_unread", "The query log is off: the file telemetry.place does not read"],

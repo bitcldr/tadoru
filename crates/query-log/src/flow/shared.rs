@@ -1,0 +1,603 @@
+//! What the intake and the writer share: the rows that wait in their chunks, the count groups, the
+//! ids, and the snapshot that they publish for the readers.
+//!
+//! The intake and the writer each take the lock of [`State`] for a short change in memory, and
+//! never across a write, a sync, a reservation or a start. A reader takes only the lock of the
+//! snapshot, for the clone of an `Arc`. No query thread takes either: it only counts its item in
+//! the atomics of the queue.
+
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
+
+use super::clock::Clock;
+use super::counts::Counts;
+use super::held::Held;
+use crate::Switches;
+use crate::counted::Span;
+use crate::frame::IndexEntry;
+use crate::part::Ids;
+use crate::writer::{Dropped, Loss};
+
+/// The target of the events here. It is fixed, so that a move of the module keeps it, and the
+/// tests of the targets hold it to the path of this file.
+const TARGET: &str = "state::telemetry::flow::shared";
+
+/// Rows that wait, published together: at most 256, their ids rising with no hole.
+#[derive(Debug)]
+pub struct Chunk {
+    pub(crate) rows: Vec<Held>,
+    /// The bytes of the rows in memory.
+    pub(crate) bytes: usize,
+    /// When the intake took the first of them, by the monotonic clock.
+    pub(crate) taken: Duration,
+}
+
+impl Chunk {
+    #[must_use]
+    pub fn rows(&self) -> &[Held] {
+        &self.rows
+    }
+
+    pub(crate) fn last_id(&self) -> u64 {
+        self.rows.last().map_or(0, Held::id)
+    }
+
+    /// The rows past `id`, as a new chunk, where the chunk holds rows at `id` or before it.
+    pub(crate) fn after(&self, id: u64) -> Option<Self> {
+        let at = self.rows.partition_point(|row| row.id() <= id);
+        (at > 0 && at < self.rows.len()).then(|| {
+            let rows = self.rows[at..].to_vec();
+            Self {
+                bytes: rows.iter().map(Held::bytes).sum(),
+                rows,
+                taken: self.taken,
+            }
+        })
+    }
+}
+
+/// What a reader sees of the rows that no sync covers and of the frames that a sync covered, in
+/// one swap. Each id that the run gave is at or below [`Snapshot::synced`], in a frame on the
+/// disk, or past it and in exactly one chunk, or counted as dropped: a frame that cannot be
+/// encoded takes its rows out of the chunks.
+#[derive(Debug, Default, Clone)]
+pub struct Snapshot {
+    pub(crate) chunks: Vec<Arc<Chunk>>,
+    pub(crate) synced: Option<u64>,
+    pub(crate) segment: Option<u64>,
+    pub(crate) frames: Vec<Arc<[IndexEntry]>>,
+}
+
+impl Snapshot {
+    /// The rows that wait, their ids rising.
+    pub fn waiting(&self) -> impl Iterator<Item = &Held> {
+        self.chunks.iter().flat_map(|chunk| chunk.rows.iter())
+    }
+
+    /// The last id of the rows that a sync covered in this run.
+    #[must_use]
+    pub const fn synced(&self) -> Option<u64> {
+        self.synced
+    }
+
+    /// The number of the segment whose frames the snapshot holds: the open segment, or the one
+    /// that a seal just closed until the next one opens.
+    #[must_use]
+    pub const fn segment(&self) -> Option<u64> {
+        self.segment
+    }
+
+    /// The frames of that segment that a sync covered, in their order. A row that left the
+    /// chunks is in one of them, or in a sealed segment before it, or counted as dropped.
+    pub fn frames(&self) -> impl Iterator<Item = &IndexEntry> {
+        self.frames.iter().flat_map(|frames| frames.iter())
+    }
+}
+
+/// The state behind the lock that the intake and the writer share.
+#[derive(Debug, Default)]
+pub(crate) struct State {
+    /// The ids of the run, once its start frame is on the disk.
+    pub(crate) ids: Option<Ids>,
+    /// The rows that the intake took before the ids of the run were there, in their order, with
+    /// when it took the first of them.
+    pub(crate) unnumbered: Vec<Held>,
+    pub(crate) unnumbered_since: Option<Duration>,
+    /// The rows that wait, published, their ids rising.
+    pub(crate) chunks: Vec<Arc<Chunk>>,
+    /// The rows of `chunks` that the writer has not written yet, and their bytes in a frame.
+    pub(crate) fresh_rows: usize,
+    pub(crate) fresh_bytes: usize,
+    /// The count groups that the writer has not taken yet.
+    pub(crate) counts: Counts,
+    /// When the intake took the oldest item that the writer holds and no sync covers yet.
+    pub(crate) in_flight: Option<Duration>,
+    /// What the writer published: the last synced id, the open segment and its synced frames.
+    pub(crate) synced: Option<u64>,
+    pub(crate) segment: Option<u64>,
+    pub(crate) frames: Vec<Arc<[IndexEntry]>>,
+    /// The intake drained the queue at a stop, and takes no more items.
+    pub(crate) drained: bool,
+}
+
+impl State {
+    /// When the intake took the oldest item that no sync covers, of those that `State` holds.
+    pub(crate) fn oldest(&self) -> Option<Duration> {
+        [
+            self.unnumbered_since,
+            self.chunks.first().map(|chunk| chunk.taken),
+            self.counts.oldest(),
+            self.in_flight,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+}
+
+/// A range of times in atomics, which a panic never leaves half changed. A flag of its own says
+/// whether it holds a range, so every time is a valid one: none stands for the empty range.
+#[derive(Debug, Default)]
+pub(crate) struct Marks {
+    held: AtomicBool,
+    least: AtomicI64,
+    most: AtomicI64,
+}
+
+impl Marks {
+    /// Hold `range`, or no range. The times go first, so a read that sees the flag sees them.
+    pub(crate) fn set(&self, range: Option<(i64, i64)>) {
+        match range {
+            Some((least, most)) => {
+                self.least.store(least, Ordering::SeqCst);
+                self.most.store(most, Ordering::SeqCst);
+                self.held.store(true, Ordering::SeqCst);
+            }
+            None => self.held.store(false, Ordering::SeqCst),
+        }
+    }
+
+    /// Widen the range to take `least` and `most`, or hold them where it held none.
+    pub(crate) fn widen(&self, least: i64, most: i64) {
+        if !self.held.load(Ordering::SeqCst) {
+            self.set(Some((least, most)));
+            return;
+        }
+        self.least.fetch_min(least, Ordering::SeqCst);
+        self.most.fetch_max(most, Ordering::SeqCst);
+    }
+
+    /// The range, where it holds one.
+    pub(crate) fn get(&self) -> Option<(i64, i64)> {
+        self.held.load(Ordering::SeqCst).then(|| {
+            (
+                self.least.load(Ordering::SeqCst),
+                self.most.load(Ordering::SeqCst),
+            )
+        })
+    }
+}
+
+/// What the query path, the intake, the writer and the readers share.
+#[derive(Debug)]
+pub(crate) struct Shared {
+    pub(crate) state: Mutex<State>,
+    /// The writer waits here for rows, and the intake for room.
+    pub(crate) turned: Condvar,
+    snapshot: Mutex<Arc<Snapshot>>,
+    pub(crate) clock: Clock,
+    pub(crate) switches: Switches,
+    /// The bytes of all that waits for a sync: the rows, the count groups and the frames of a
+    /// retry. The intake takes no item past `PENDING_BYTES` less the room of the frames.
+    pub(crate) pending: AtomicUsize,
+    /// The items in the queue, and their bytes.
+    pub(crate) queued: AtomicUsize,
+    pub(crate) queued_bytes: AtomicUsize,
+    /// The stamp of the oldest item in the queue, or of one before it, in microseconds of the
+    /// monotonic clock.
+    pub(crate) head: AtomicU64,
+    /// The age of the oldest item that no sync covers, in microseconds, where it passed twice
+    /// `FLUSH_EVERY`, and 0 else.
+    pub(crate) behind: AtomicU64,
+    /// The items that dropped, and their times, for the gap frames of the writer.
+    pub(crate) dropped: Dropped,
+    pub(crate) stopping: AtomicBool,
+    /// The queue takes no more items: a send after this counts its item as `log_off`. The intake
+    /// sets it at a stop, and then takes each item that a send counted in `queued` before it.
+    pub(crate) closed: AtomicBool,
+    /// The end of the limit of a stop, in microseconds of the monotonic clock, or `u64::MAX`
+    /// before a stop. A start that waits for a backup waits until then.
+    pub(crate) stop_by: AtomicU64,
+    /// The writer thread ended: nothing frees room any more.
+    pub(crate) writer_ended: AtomicBool,
+    /// The writer is in a step on the disk. A stop past its limit waits on for the count at the
+    /// end of the threads, never for such a step.
+    pub(crate) in_step: AtomicBool,
+    /// When the last step on the disk ended, in microseconds of the monotonic clock.
+    step_ended: AtomicU64,
+    /// The threads of the flow that run. The last one to end counts what nobody wrote.
+    threads: AtomicUsize,
+    /// Why the writer writes nothing more until a restart.
+    pub(crate) stopped: OnceLock<String>,
+    /// When a thread of the flow panicked, by the wall clock of the flow: the first panic alone.
+    pub(crate) panicked: OnceLock<i64>,
+    /// The least and the largest time of what the writer took out of the shared state and no
+    /// sync covers yet: the first gap of a panic begins at the least at the latest, and the second
+    /// ends at the largest at the earliest.
+    pub(crate) taken: Marks,
+    /// The time of the item that the intake took off the queue, until the shared state or the
+    /// open rows of the intake hold it. A panic in between leaves it there.
+    pub(crate) in_hand: Marks,
+    /// The writer has not passed the start of its run yet.
+    pub(crate) starting: AtomicBool,
+    /// The most that `pending` held.
+    #[cfg(test)]
+    pub(crate) peak: AtomicUsize,
+    /// The items that the queue took, and those that the intake has kept or dropped.
+    #[cfg(test)]
+    pub(crate) sent: AtomicUsize,
+    #[cfg(test)]
+    pub(crate) handled: AtomicUsize,
+    /// The kinds of the next frames that the writer finds it cannot encode, each once.
+    #[cfg(test)]
+    pub(crate) unencodable: Mutex<Vec<crate::frame::Kind>>,
+    /// What the intake runs once its drain at a stop ended, before it tells the writer.
+    #[cfg(test)]
+    pub(crate) after_drain: Hook,
+    /// What the intake runs before each read of the queue at a stop.
+    #[cfg(test)]
+    pub(crate) each_read: Hook,
+    /// What a send runs once it counted its item in `queued`, before its second look at `closed`.
+    #[cfg(test)]
+    pub(crate) admitted: Hook,
+    /// What a send runs once its second look at `closed` let it in, before it hands its item to the
+    /// queue.
+    #[cfg(test)]
+    pub(crate) let_in: Hook,
+    /// What a send runs before it counts an item that the queue refused.
+    #[cfg(test)]
+    pub(crate) refused: Hook,
+    /// What the writer runs in a flush before its sync.
+    #[cfg(test)]
+    pub(crate) before_sync: Hook,
+    /// What the writer runs at the end of the limit, after the sync of what it wrote.
+    #[cfg(test)]
+    pub(crate) end_turn: Hook,
+    /// How many times a stop past its limit looked whether the writer is late.
+    #[cfg(test)]
+    pub(crate) past_looks: AtomicUsize,
+    /// What a stop past its limit runs after each look, before it waits again.
+    #[cfg(test)]
+    pub(crate) past_look: Hook,
+    /// What a stop within its limit runs before each wait.
+    #[cfg(test)]
+    pub(crate) within_wait: Hook,
+    /// What the writer runs in a flush for each counts frame, before its append.
+    #[cfg(test)]
+    pub(crate) in_counts: Hook,
+    /// What the intake runs in a run before each wait for the queue.
+    #[cfg(test)]
+    pub(crate) before_wait: Hook,
+    /// What the writer runs in its take, once it set its marks and before it takes the drops.
+    #[cfg(test)]
+    pub(crate) before_drops: Hook,
+    /// What the intake runs in a panic once it marked the panic, before it counts the queue.
+    #[cfg(test)]
+    pub(crate) after_mark: Hook,
+    /// What the intake runs once it took an item off the queue, before the shared state holds it.
+    #[cfg(test)]
+    pub(crate) in_take: Hook,
+    /// What the writer runs after a panic, in the step on the disk that writes the first gap.
+    #[cfg(test)]
+    pub(crate) in_recovery: Hook,
+    /// The writer wrote the first gap of a panic, or failed to.
+    #[cfg(test)]
+    pub(crate) recovered: AtomicBool,
+    /// The turns of the writer that left a frame for the next turn, for want of the room of a retry.
+    #[cfg(test)]
+    pub(crate) splits: AtomicUsize,
+    /// The last thread of the flow counted what no sync covers.
+    #[cfg(test)]
+    counted_at_end: AtomicBool,
+}
+
+/// A step that a test runs on a thread of the flow: once, or at each turn until the test clears it.
+/// A hook with no step costs one atomic read, so a hook on the query path does not slow it.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Hook(Mutex<Option<Step>>, AtomicBool);
+
+#[cfg(test)]
+enum Step {
+    Once(Box<dyn FnOnce() + Send>),
+    Every(Box<dyn FnMut() + Send>),
+}
+
+#[cfg(test)]
+impl Hook {
+    /// Run `step` at the next turn alone.
+    pub(crate) fn set(&self, step: impl FnOnce() + Send + 'static) {
+        *self.slot() = Some(Step::Once(Box::new(step)));
+        self.1.store(true, Ordering::Release);
+    }
+
+    /// Run `step` at each turn until [`Self::clear`].
+    pub(crate) fn every(&self, step: impl FnMut() + Send + 'static) {
+        *self.slot() = Some(Step::Every(Box::new(step)));
+        self.1.store(true, Ordering::Release);
+    }
+
+    /// Run no step any more. A step holds what the test gave it, such as a feed, until then.
+    pub(crate) fn clear(&self) {
+        *self.slot() = None;
+        self.1.store(false, Ordering::Release);
+    }
+
+    pub(crate) fn run(&self) {
+        if !self.1.load(Ordering::Acquire) {
+            return;
+        }
+        let step = self.slot().take();
+        match step {
+            Some(Step::Once(step)) => step(),
+            Some(Step::Every(mut step)) => {
+                step();
+                self.slot().get_or_insert(Step::Every(step));
+            }
+            None => {}
+        }
+    }
+
+    fn slot(&self) -> MutexGuard<'_, Option<Step>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for Hook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Hook")
+    }
+}
+
+impl Shared {
+    pub(crate) fn new(clock: Clock) -> Self {
+        Self {
+            state: Mutex::new(State::default()),
+            turned: Condvar::new(),
+            snapshot: Mutex::new(Arc::new(Snapshot::default())),
+            clock,
+            switches: Switches::default(),
+            pending: AtomicUsize::new(0),
+            queued: AtomicUsize::new(0),
+            queued_bytes: AtomicUsize::new(0),
+            head: AtomicU64::new(0),
+            behind: AtomicU64::new(0),
+            dropped: Dropped::default(),
+            stopping: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            stop_by: AtomicU64::new(u64::MAX),
+            writer_ended: AtomicBool::new(false),
+            in_step: AtomicBool::new(false),
+            step_ended: AtomicU64::new(0),
+            threads: AtomicUsize::new(2),
+            stopped: OnceLock::new(),
+            panicked: OnceLock::new(),
+            taken: Marks::default(),
+            in_hand: Marks::default(),
+            starting: AtomicBool::new(true),
+            #[cfg(test)]
+            peak: AtomicUsize::new(0),
+            #[cfg(test)]
+            sent: AtomicUsize::new(0),
+            #[cfg(test)]
+            handled: AtomicUsize::new(0),
+            #[cfg(test)]
+            unencodable: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            after_drain: Hook::default(),
+            #[cfg(test)]
+            each_read: Hook::default(),
+            #[cfg(test)]
+            admitted: Hook::default(),
+            #[cfg(test)]
+            let_in: Hook::default(),
+            #[cfg(test)]
+            refused: Hook::default(),
+            #[cfg(test)]
+            before_sync: Hook::default(),
+            #[cfg(test)]
+            end_turn: Hook::default(),
+            #[cfg(test)]
+            past_looks: AtomicUsize::new(0),
+            #[cfg(test)]
+            past_look: Hook::default(),
+            #[cfg(test)]
+            within_wait: Hook::default(),
+            #[cfg(test)]
+            in_counts: Hook::default(),
+            #[cfg(test)]
+            before_wait: Hook::default(),
+            #[cfg(test)]
+            before_drops: Hook::default(),
+            #[cfg(test)]
+            after_mark: Hook::default(),
+            #[cfg(test)]
+            in_take: Hook::default(),
+            #[cfg(test)]
+            in_recovery: Hook::default(),
+            #[cfg(test)]
+            recovered: AtomicBool::new(false),
+            #[cfg(test)]
+            splits: AtomicUsize::new(0),
+            #[cfg(test)]
+            counted_at_end: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wait on `turned` for `limit` at most.
+    pub(crate) fn wait<'s>(
+        &'s self,
+        state: MutexGuard<'s, State>,
+        limit: Duration,
+    ) -> MutexGuard<'s, State> {
+        self.turned
+            .wait_timeout(state, limit)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+    }
+
+    /// Set the snapshot of `state`, inside its lock, so a chunk and the frame of its rows change
+    /// places in one swap.
+    pub(crate) fn publish(&self, state: &State) {
+        let snapshot = Arc::new(Snapshot {
+            chunks: state.chunks.clone(),
+            synced: state.synced,
+            segment: state.segment,
+            frames: state.frames.clone(),
+        });
+        *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = snapshot;
+    }
+
+    /// The snapshot that the intake or the writer published last.
+    pub(crate) fn snapshot(&self) -> Arc<Snapshot> {
+        Arc::clone(&self.snapshot.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub(crate) fn add_pending(&self, bytes: usize) {
+        let held = self.pending.fetch_add(bytes, Ordering::AcqRel);
+        #[cfg(test)]
+        self.peak.fetch_max(held + bytes, Ordering::AcqRel);
+        #[cfg(not(test))]
+        let _ = held;
+    }
+
+    /// Free `bytes` of what waits, and wake the intake that waits for room.
+    pub(crate) fn free_pending(&self, bytes: usize) {
+        let _ = self
+            .pending
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+                Some(pending.saturating_sub(bytes))
+            });
+        self.turned.notify_all();
+    }
+
+    pub(crate) fn pending(&self) -> usize {
+        self.pending.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+
+    /// Whether both threads of the flow ended, and the last one counted what no sync covers.
+    #[cfg(test)]
+    pub(crate) fn threads_ended(&self) -> bool {
+        self.counted_at_end.load(Ordering::Acquire)
+    }
+
+    /// Whether the next frame of `kind` is one that a test made the writer unable to encode.
+    #[cfg(test)]
+    pub(crate) fn unencodable(&self, kind: crate::frame::Kind) -> bool {
+        let mut kinds = self
+            .unencodable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match kinds.iter().position(|one| *one == kind) {
+            Some(at) => {
+                kinds.remove(at);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Run `step` on the disk: a stop past its limit does not wait for it.
+    pub(crate) fn on_disk<T>(&self, step: impl FnOnce() -> T) -> T {
+        /// Ends the step as it drops, also in a panic.
+        struct OnDisk<'s>(&'s Shared);
+        impl Drop for OnDisk<'_> {
+            fn drop(&mut self) {
+                let ended = super::micros(self.0.clock.mono());
+                self.0.step_ended.fetch_max(ended, Ordering::AcqRel);
+                self.0.in_step.store(false, Ordering::Release);
+            }
+        }
+        self.in_step.store(true, Ordering::Release);
+        let _step = OnDisk(self);
+        step()
+    }
+
+    /// Whether a step on the disk runs, or ran past the limit of the stop: a stop that waits past
+    /// its limit then ends late.
+    pub(crate) fn late(&self) -> bool {
+        self.in_step.load(Ordering::Acquire)
+            || self.step_ended.load(Ordering::Acquire) > self.stop_by.load(Ordering::Acquire)
+    }
+
+    /// `at`, or the end of the limit of a stop where it comes first: a wait that a stop began
+    /// ends with its limit.
+    pub(crate) fn within_stop(&self, at: Duration) -> Duration {
+        match self.is_stopping() {
+            true => at.min(Duration::from_micros(self.stop_by.load(Ordering::Acquire))),
+            false => at,
+        }
+    }
+
+    /// Whether a stop came and its limit passed.
+    pub(crate) fn past_stop(&self) -> bool {
+        self.is_stopping()
+            && super::micros(self.clock.mono()) >= self.stop_by.load(Ordering::Acquire)
+    }
+
+    /// Count `item` of `at` as lost, as `loss`: in the drops of the health and in the metric.
+    pub(crate) fn lose(&self, at: i64, count: u64, loss: Loss) {
+        self.dropped.record_many(&Span {
+            questions: count,
+            first_at: at,
+            last_at: at,
+        });
+        loss.count(count);
+    }
+
+    /// The end of a thread of the flow. The last one counts each row and count that it holds and
+    /// that no sync covers as lost, so no item goes with no count.
+    pub(crate) fn end_thread(&self) {
+        if self.threads.fetch_sub(1, Ordering::AcqRel) != 1 {
+            return;
+        }
+        let loss = match self.stopped.get() {
+            Some(_) => Loss::WriteFailed,
+            None => Loss::LogOff,
+        };
+        let mut state = self.lock();
+        let synced = state.synced.unwrap_or(0);
+        let chunks = std::mem::take(&mut state.chunks);
+        let unsynced = chunks.iter().flat_map(|chunk| chunk.rows.iter());
+        let mut lost = 0;
+        for row in state
+            .unnumbered
+            .iter()
+            .chain(unsynced.filter(|row| row.id() > synced))
+        {
+            self.dropped.record(row.at());
+            lost += 1;
+        }
+        state.unnumbered.clear();
+        loss.count(lost);
+        let counts = std::mem::take(&mut state.counts);
+        for (hour, queries) in counts.queries() {
+            self.lose(hour, queries, loss);
+        }
+        if lost > 0 || !counts.is_empty() {
+            tracing::warn!(target: TARGET, rows = lost, "the query log ended with items that no sync covers, and counts them as dropped");
+        }
+        #[cfg(test)]
+        self.counted_at_end.store(true, Ordering::Release);
+    }
+}

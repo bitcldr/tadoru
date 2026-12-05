@@ -183,7 +183,10 @@ tls_self_signed = true
 The certificate names `tls_server_name` where it is set, `localhost`, and each address of the
 encrypted listeners and of the [door](glossary.md#door)s of the console and the API. It signs itself, with a key of
 ECDSA P-256, and lasts 397 days. It lives in `pki/self-signed/` of the [state root](glossary.md#state-root), which a backup
-carries and a backup with no passphrase refuses.
+carries and a backup with no passphrase refuses. It needs Linux 5.6 or later, and a filter of
+system calls, such as that of a container or of a unit, that allows `openat2`. Elsewhere a revision
+with `tls_self_signed = true` is refused, and
+[A self-signed certificate that does not serve](troubleshooting.md#a-self-signed-certificate-that-does-not-serve) says why.
 
 The server makes a new one, with the same key, in three cases:
 

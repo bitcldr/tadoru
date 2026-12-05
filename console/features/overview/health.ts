@@ -9,7 +9,9 @@ import type { Info } from "../../lib/api/info.ts"
 import { type Switch, switchAt, switchOf } from "../../lib/blocking/switch.ts"
 import { formatHour, formatHourOfDate } from "../../lib/format.ts"
 import { DAY_MS } from "../../lib/hours.ts"
+import { canOpen } from "../../lib/navigation.ts"
 import type { Phrase } from "../../lib/phrase.ts"
+import type { Role } from "../../lib/session/store.ts"
 import { restartProblem } from "./info.ts"
 
 export type HealthLevel = "failing" | "degraded" | "normal"
@@ -29,7 +31,12 @@ export type HealthProblem = Phrase & {
 
 // The pages that a problem of the status icon links to.
 export type HealthPage =
-  "/blocklists/" | "/settings/blocking/" | "/settings/dns/" | "/settings/node/" | "/settings/history/"
+  | "/blocklists/"
+  | "/settings/blocking/"
+  | "/settings/dns/"
+  | "/settings/node/"
+  | "/settings/history/"
+  | "/settings/keys/"
 
 type Certificate = NonNullable<Health["certificates"]>[number]
 
@@ -57,6 +64,31 @@ const SECRET_HELP = {
   directory_unread: "unread",
   unsettled: "unsettled",
 } satisfies Record<Secret["reason"], string>
+
+type TsigKeysReason = NonNullable<Health["tsig_keys"]>["reason"]
+
+// The group of the fix of each word why the key file of the shared keys does not read, as the
+// Shared keys page groups them: what to do on the host is the same in a group. A word of a newer
+// server gets `other`.
+const TSIG_KEYS_HELP = {
+  wrong_owner: "owner",
+  wrong_mode: "owner",
+  directory_wrong_owner: "owner",
+  directory_wrong_mode: "owner",
+  link: "kind",
+  not_a_file: "kind",
+  directory_link: "kind",
+  directory_not_a_directory: "kind",
+  too_large: "damaged",
+  not_toml: "damaged",
+  version: "damaged",
+  bad_entry: "damaged",
+  duplicate: "damaged",
+  too_many: "damaged",
+  unread: "unread",
+  directory_unread: "unread",
+  unsettled: "unsettled",
+} satisfies Record<TsigKeysReason, string>
 
 // The states of a certificate that the console has words for. An expired
 // certificate is failing. The others are degraded: an older certificate can
@@ -193,6 +225,7 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
     })
   }
   for (const secret of health.secrets ?? []) problems.push(secretProblem(secret))
+  if (health.tsig_keys) problems.push(tsigKeysProblem(health.tsig_keys.reason))
   for (const device of health.listener_devices ?? []) problems.push(deviceProblem(device))
   if (health.telemetry) problems.push(...telemetryProblems(health.telemetry))
   // A later change that works clears a refusal, so only a refusal above the
@@ -326,6 +359,27 @@ function secretProblem(secret: Secret): HealthProblem {
     href: "/settings/node/",
     setting: secret.name,
   }
+}
+
+// The key file of the shared keys does not read, so the server holds no key, and every signed
+// transfer, NOTIFY and update fails. The other answers still work, so the problem is degraded.
+function tsigKeysProblem(reason: string): HealthProblem {
+  const known = Object.hasOwn(TSIG_KEYS_HELP, reason)
+  const group = known ? TSIG_KEYS_HELP[reason as TsigKeysReason] : "other"
+  return {
+    key: `overview.health.tsigKeys.${known ? reason : "other"}`,
+    level: "degraded",
+    values: known ? {} : { reason },
+    help: { key: `overview.health.help.tsigKeys.${group}`, values: {} },
+    href: "/settings/keys/",
+  }
+}
+
+// The link of a problem for the role of the user: a page that the role cannot open, such as
+// Shared keys for a viewer, gets no link.
+export function problemLink(problem: HealthProblem, role: Role | null): HealthPage | undefined {
+  if (problem.href === undefined || role === null) return problem.href
+  return canOpen(role, problem.href) ? problem.href : undefined
 }
 
 // The setting that each problem of the query log opens: the first of the section "Query log
