@@ -46,18 +46,35 @@ pub(crate) struct Faults {
     locked: Mutex<Option<mpsc::Sender<()>>>,
     /// A step that tells the test it was reached, and waits until the test lets it go.
     paused: Mutex<Option<Paused>>,
+    /// A name whose open with no mount crossed gives an errno, after a number of opens that pass.
+    beneath: Mutex<Option<(String, u32, Errno)>>,
 }
 
 /// A held step: the step, who hears that it was reached, and the release that it waits for.
 type Paused = (Step, mpsc::Sender<()>, mpsc::Receiver<()>);
 
 impl Faults {
+    /// Each open of `name` with no mount crossed gives `errno`, after `skip` opens that pass.
+    pub(crate) fn refuse_beneath(&self, name: &str, skip: u32, errno: Errno) {
+        *self.beneath.lock().unwrap() = Some((name.to_owned(), skip, errno));
+    }
+
+    pub(super) fn beneath(&self, name: &str) -> Option<Errno> {
+        let mut beneath = self.beneath.lock().unwrap();
+        let (_, skip, errno) = beneath.as_mut().filter(|(refused, ..)| refused == name)?;
+        if *skip > 0 {
+            *skip -= 1;
+            return None;
+        }
+        Some(*errno)
+    }
+
     pub(crate) fn strike(&self, step: Step, fault: Fault, times: Option<u32>) {
         self.strike_after(step, fault, 0, times);
     }
 
     /// As [`Faults::strike`], after `skip` runs of the step that pass.
-    fn strike_after(&self, step: Step, fault: Fault, skip: u32, times: Option<u32>) {
+    pub(crate) fn strike_after(&self, step: Step, fault: Fault, skip: u32, times: Option<u32>) {
         self.failing.lock().unwrap().push(Strike {
             step,
             fault,
@@ -1433,7 +1450,7 @@ fn a_start_syncs_the_store_before_it_trusts_current_or_removes_anything() {
     let before = listing(root.path());
     let faults = Faults::default();
     faults.strike(Step::SyncOpen, Fault::Fail, None);
-    match Store::open_with(root.path(), LOCK_BOUND, faults) {
+    match Store::open_with(Kind::SelfSigned, root.path(), LOCK_BOUND, faults) {
         Err(StoreError::Failed {
             step: Step::SyncOpen,
             ..
@@ -1499,7 +1516,7 @@ fn an_unresolved_store_puts_current_back_before_a_write_syncs_the_store() {
     let (key_c, chain_c) = pair(&key, C);
     assert!(matches!(
         store.write(store.stamp(3).unwrap(), &key_c, &chain_c),
-        Err(StoreError::Unresolved(_))
+        Err(StoreError::Unresolved(..))
     ));
     assert!(!listing(root.path()).contains(&String::from("0c01/")));
     store.faults().clear();
@@ -1560,6 +1577,12 @@ fn a_prune_removes_the_rest_after_a_removal_that_fails() {
 
 /// A backup of the store, beside the changes of the store.
 mod backup;
+
+/// The new directories that a make renames into place.
+mod fresh;
+
+/// What another mount or directory at the name of a directory of the store does.
+pub(crate) mod mounts;
 
 /// A shared hold of `lock`, as a backup takes it, until the file drops. The hold waits for an
 /// exclusive flock that is still there, within [`AT_MOST`]: a change of the test dropped its

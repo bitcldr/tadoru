@@ -36,6 +36,11 @@ The binary needs Linux with the GNU C library 2.31 or later. Debian 11, the 64-b
 OS 11 and Ubuntu 20.04 have it, and so does each later release of them. A system with another C
 library, such as Alpine Linux, cannot run the binary. Use the image there.
 
+The certificate that the server makes (`tls_self_signed`) and the client identity of zone
+transfers need Linux 5.6 or later, and a filter of system calls, such as that of a container or
+of a unit, that allows `openat2`. A kernel that is older, or a filter that refuses the call,
+refuses a revision that needs one of them, with words that name `openat2`.
+
 There are two kinds of release:
 
 - A version tag, such as `v0.2.0` or `v0.2.0-beta.1`, makes the release of that version. Only a

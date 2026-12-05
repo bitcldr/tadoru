@@ -197,7 +197,7 @@ pub(crate) fn make(names: &Names, key: Option<&[u8]>, dates: &Dates) -> Result<M
 }
 
 /// `der` as PEM with `label`: base64 in lines of 64 (RFC 7468 section 2).
-fn pem(label: &str, der: &[u8]) -> Vec<u8> {
+pub(crate) fn pem(label: &str, der: &[u8]) -> Vec<u8> {
     use base64::Engine as _;
     let text = base64::engine::general_purpose::STANDARD.encode(der);
     let mut out = format!("-----BEGIN {label}-----\n");

@@ -18,8 +18,8 @@
 //! durable behind the one that serves. Every directory that a pointer which a crash could leave
 //! names stays until a sync settles the pointer.
 //!
-//! Each step opens relative to the descriptor of its parent with `O_NOFOLLOW`, and judges what it
-//! opened: a directory is real, of the user that runs the server, and of mode 0700, and a file is a
+//! Each step opens relative to the descriptor of its parent with no link followed, and a directory
+//! (`pki/`, the store, a generation) with no mount crossed either, and judges what it opened: a directory is real, of the user that runs the server, and of mode 0700, and a file is a
 //! regular one of mode 0600 within its bound. An entry that the store does not make is left as it
 //! is, with a warning, and never read or removed.
 //!
@@ -38,6 +38,12 @@
 //! flock waits for. So each wait for the flock ends when the backup or the change that holds it
 //! ends, or at its deadline. The names of the store and of its lock are those of `state`, which
 //! cannot depend on this crate.
+//!
+//! The same code keeps a second store, `pki/transfer-client/`, the client identity of zone
+//! transfers ([`Kind::TransferClient`]), with its own `lock`. Its `current` names one generation
+//! alone, and a start that finds the generation in force unreadable goes on and removes only
+//! `.current.tmp`, so a replace can still write over it. The two stores share no lock, and no code
+//! holds both.
 
 use std::collections::BTreeSet;
 use std::ffi::CStr;
@@ -56,8 +62,57 @@ use rustls::pki_types::pem::PemObject as _;
 
 use crate::certificates;
 
-/// The target of the log events of this module: its path in the crate `tadoru`.
+/// The target of each log event of both stores: the path that this module had in the binary. The
+/// words of an event name the store that it is about.
 const TARGET: &str = "tadoru::self_signed";
+
+/// Which store of `pki/` this is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// `pki/self-signed/`, the certificate that the listeners serve where `tls_self_signed` asks.
+    SelfSigned,
+    /// `pki/transfer-client/`, the client identity of zone transfers.
+    TransferClient,
+}
+
+impl Kind {
+    /// The directory of the store, in `pki/`. The names are those of `state`, which copies both.
+    fn directory(self) -> &'static str {
+        match self {
+            Self::SelfSigned => state::backup::self_signed::DIRECTORY,
+            Self::TransferClient => state::backup::self_signed::TRANSFER_CLIENT,
+        }
+    }
+
+    /// What the store holds, as its words name it.
+    fn noun(self) -> &'static str {
+        match self {
+            Self::SelfSigned => "the self-signed certificate",
+            Self::TransferClient => "the client identity of transfers",
+        }
+    }
+
+    /// Whether `current` names one generation alone, with no line for the one before it.
+    fn one_generation(self) -> bool {
+        self == Self::TransferClient
+    }
+
+    /// Whether a start goes on where the generation in force does not read, keeping every
+    /// directory, rather than stop.
+    fn opens_unread(self) -> bool {
+        self == Self::TransferClient
+    }
+
+    /// The end of the words of an old generation that a prune could not remove.
+    fn left_tail(self) -> &'static str {
+        match self {
+            Self::SelfSigned => "",
+            Self::TransferClient => {
+                ", and until then its key stays on the disk and goes into each backup"
+            }
+        }
+    }
+}
 
 pub(crate) mod make;
 pub(crate) mod names;
@@ -70,10 +125,15 @@ const FILE_MODE: rustix::fs::RawMode = 0o600;
 const POINTER: &str = "current";
 const TEMPORARY: &str = ".current.tmp";
 const LOCK: &str = state::backup::self_signed::LOCK;
-/// The directory of the store, in `pki/`.
-const DIRECTORY: &str = state::backup::self_signed::DIRECTORY;
+/// What a rollback writes as `current` where the `current` of before did not read, so the store
+/// cannot put it back: a line that never reads as a serial, so the identity stays unreadable after
+/// a restart, and no start takes the store for one with no identity.
+const UNSETTLED: &str = "unsettled\n";
 /// How many times a change opens `lock` again where another file took its name while it waited.
 const LOCK_TRIES: usize = 3;
+/// How many times a make of a directory looks for it again where its new directory went before
+/// the rename, or another maker put one in place first.
+const DIRECTORY_TRIES: usize = 3;
 /// How long a change waits for the flock of `lock` at most, from its first try to its last: a
 /// backup holds it for the moment of its copy, so the bound bites only a backup that stalls.
 pub(crate) const LOCK_BOUND: Duration = Duration::from_secs(30);
@@ -212,20 +272,29 @@ impl Pointer {
 }
 
 /// A generation that reads whole: its key and certificate as the files hold them, judged as every
-/// source is, and the serial of its leaf, which is the name of its directory.
-#[derive(Debug)]
+/// source is, and the serial of its leaf, which is the name of its directory. Its `Debug` leaves
+/// the key out, so no value that holds one prints it.
 pub(crate) struct Generation {
     pub(crate) serial: Serial,
     /// The key, PKCS #8 PEM, which a renewal signs the next certificate with.
     pub(crate) key: zeroize::Zeroizing<Vec<u8>>,
     /// The certificate, PEM, as the file holds it. The listeners serve `loaded`, which was read
-    /// from it, so only the tests read the text again.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the tests compare the text of the file")
-    )]
+    /// from it, and nothing hands this text out, because it can hold a section that the parse
+    /// skipped, such as a key. The tests compare it.
     pub(crate) chain: Vec<u8>,
     pub(crate) loaded: certificates::Loaded,
+}
+
+impl std::fmt::Debug for Generation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Generation")
+            .field("serial", &self.serial)
+            .field("key", &"<left out>")
+            .field("chain", &format_args!("{} bytes", self.chain.len()))
+            .field("loaded", &self.loaded)
+            .finish()
+    }
 }
 
 /// Each step that can fail, for the words of an error and for the faults of a test.
@@ -252,6 +321,9 @@ pub(crate) enum Step {
     SyncOpen,
     Remove,
     SyncRemoval,
+    LockMode,
+    DirectoryMode,
+    PublishDirectory,
 }
 
 impl Step {
@@ -277,6 +349,9 @@ impl Step {
             Self::SyncRename => "syncing the change of current",
             Self::SyncOpen => "syncing the store before the start trusts current",
             Self::Remove => "removing a generation",
+            Self::LockMode => "setting the mode of a new lock file",
+            Self::DirectoryMode => "setting the mode of a new directory",
+            Self::PublishDirectory => "renaming a new directory into place",
         }
     }
 }
@@ -310,12 +385,12 @@ pub(crate) enum StoreError {
     #[error("{} is busy: another process, such as a backup, held it past {} seconds", path.display(), LOCK_BOUND.as_secs())]
     Busy { path: PathBuf },
     /// The tickets of the store ran out, which takes 2^64 generations.
-    #[error("the store of the self-signed certificate has no ticket left")]
-    Exhausted,
+    #[error("the store of {} has no ticket left", .0.noun())]
+    Exhausted(Kind),
     /// A commit could not put the old `current` back, and this call could not either, so it did
     /// nothing else.
-    #[error("the store of the self-signed certificate cannot put current back: {0}")]
-    Unresolved(Box<StoreError>),
+    #[error("the store of {} cannot put current back: {}", .0.noun(), .1)]
+    Unresolved(Kind, Box<StoreError>),
 }
 
 impl StoreError {
@@ -369,7 +444,7 @@ pub(crate) enum CommitError {
 impl From<StoreError> for CommitError {
     fn from(error: StoreError) -> Self {
         match error {
-            StoreError::Unresolved(error) => Self::Unresolved(*error),
+            StoreError::Unresolved(_, error) => Self::Unresolved(*error),
             error => Self::Failed(error),
         }
     }
@@ -391,6 +466,19 @@ pub(crate) struct Opened {
     pub(crate) removed: Vec<Serial>,
     /// The entries that the store does not make, left as they are, and why.
     pub(crate) left: Vec<(String, &'static str)>,
+    /// Why the generation in force does not read, where the store of the kind opens with it: the
+    /// start then kept every directory, and `serving` is `None`.
+    pub(crate) unread_serving: Option<StoreError>,
+}
+
+/// What a store holds in force.
+pub(crate) enum InForce {
+    /// No `current`.
+    Absent,
+    /// The generation that `current` names, which reads whole.
+    Ready(Arc<Generation>),
+    /// A `current` that does not read, or that names a generation that does not.
+    Unreadable,
 }
 
 /// A generation that is written whole and that nothing names yet. A commit can make it the one that
@@ -401,6 +489,8 @@ pub(crate) struct Opened {
 pub(crate) struct Pending {
     shared: Arc<Shared>,
     serial: Serial,
+    /// The device and the inode of the directory that the write made, which a removal checks.
+    made: (u64, u64),
     stamp: Stamp,
     /// The digest of the pair that the write put in the directory, which the commit checks before
     /// it renames `current`.
@@ -438,10 +528,15 @@ struct State {
     /// The generation that `durable` names first, as the start or the last commit that settled
     /// read it.
     serving: Option<Arc<Generation>>,
+    /// The durable `current` does not read, so `durable` cannot stand for it: a rollback writes
+    /// [`UNSETTLED`] in its place rather than remove it, and no prune runs, because nothing tells
+    /// which directory it names. Only a store of the kind that opens unread sets it.
+    unread: bool,
 }
 
 #[derive(Debug)]
 struct Shared {
+    kind: Kind,
     state_root: PathBuf,
     state: Mutex<State>,
     #[cfg(test)]
@@ -493,7 +588,17 @@ impl Store {
         state_root: &Path,
         within: Duration,
     ) -> Result<(Self, Opened), StoreError> {
+        Self::open_kind(Kind::SelfSigned, state_root, within)
+    }
+
+    /// [`Store::open_within`] for the store of `kind`.
+    pub(crate) fn open_kind(
+        kind: Kind,
+        state_root: &Path,
+        within: Duration,
+    ) -> Result<(Self, Opened), StoreError> {
         Self::open_with(
+            kind,
             state_root,
             within,
             #[cfg(test)]
@@ -508,16 +613,29 @@ impl Store {
         within: Duration,
         faults: tests::Faults,
     ) -> Result<(Self, Opened), StoreError> {
-        Self::open_with(state_root, within, faults)
+        Self::open_with(Kind::SelfSigned, state_root, within, faults)
+    }
+
+    /// [`Store::open_kind`] with `faults`, for a test of a caller.
+    #[cfg(test)]
+    pub(crate) fn open_kind_with_faults(
+        kind: Kind,
+        state_root: &Path,
+        within: Duration,
+        faults: tests::Faults,
+    ) -> Result<(Self, Opened), StoreError> {
+        Self::open_with(kind, state_root, within, faults)
     }
 
     fn open_with(
+        kind: Kind,
         state_root: &Path,
         within: Duration,
         #[cfg(test)] faults: tests::Faults,
     ) -> Result<(Self, Opened), StoreError> {
         let store = Self {
             shared: Arc::new(Shared {
+                kind,
                 state_root: state_root.to_path_buf(),
                 state: Mutex::default(),
                 #[cfg(test)]
@@ -530,14 +648,19 @@ impl Store {
 
     /// The path of the store, for the words of a log line.
     pub(crate) fn path(&self) -> PathBuf {
-        self.shared.state_root.join("pki").join(DIRECTORY)
+        self.shared
+            .state_root
+            .join("pki")
+            .join(self.shared.kind.directory())
     }
 
     /// A stamp for a generation that the revision `revision` makes, taken before the making starts.
     pub(crate) fn stamp(&self, revision: u64) -> Result<Stamp, StoreError> {
         let mut state = self.shared.state();
         let ticket = state.next_ticket;
-        state.next_ticket = ticket.checked_add(1).ok_or(StoreError::Exhausted)?;
+        state.next_ticket = ticket
+            .checked_add(1)
+            .ok_or(StoreError::Exhausted(self.shared.kind))?;
         Ok(Stamp { revision, ticket })
     }
 
@@ -619,13 +742,25 @@ impl Store {
         locked.commit(pending)
     }
 
+    /// What the store holds in force, as its start or its last commit read it.
+    pub(crate) fn in_force(&self) -> InForce {
+        let state = self.shared.state();
+        match &state.serving {
+            Some(generation) => InForce::Ready(Arc::clone(generation)),
+            // A durable `current` that names a generation that did not read, or one that did not
+            // read itself.
+            None if state.unread || state.durable.is_some() => InForce::Unreadable,
+            None => InForce::Absent,
+        }
+    }
+
     /// A failure before the store could put `current` back is `Unresolved` while it owes that.
     #[cfg(test)]
     fn owing(&self, error: StoreError) -> StoreError {
         match error {
-            StoreError::Unresolved(_) => error,
+            StoreError::Unresolved(..) => error,
             error if self.shared.state().unresolved.is_some() => {
-                StoreError::Unresolved(Box::new(error))
+                StoreError::Unresolved(self.shared.kind, Box::new(error))
             }
             error => error,
         }
@@ -678,18 +813,35 @@ impl Locked {
             Err(errno) => return Err(StoreError::system(Step::MakeGeneration, &path, errno)),
         }
         shared.after(Step::MakeGeneration);
-        let written = shared.fill(walk, &serial, key, chain);
-        if let Err(error) = written {
-            if shared.alive() {
-                let _ = shared.remove_generation(walk, &serial);
-                let _ = rustix::fs::fsync(&walk.store);
+        let mut made = None;
+        let written = shared.fill(walk, &serial, key, chain, &mut made);
+        let made = match (written, made) {
+            (Ok(()), Some(made)) => made,
+            (written, made) => {
+                if shared.alive() {
+                    // Only the directory that this write opened loses its files. A directory that
+                    // it never opened, such as one that the umask left with no bit of reading,
+                    // holds nothing of it, and goes only where it is empty.
+                    let removed = match made {
+                        Some(made) => shared.remove_generation(walk, &serial, Some(made)),
+                        None => Err(StoreError::damaged(&path, "was never opened")),
+                    };
+                    if removed.is_err() {
+                        let _ =
+                            rustix::fs::unlinkat(&walk.store, serial.as_str(), AtFlags::REMOVEDIR);
+                    }
+                    let _ = rustix::fs::fsync(&walk.store);
+                }
+                return Err(written
+                    .err()
+                    .unwrap_or_else(|| StoreError::damaged(&path, "was never opened")));
             }
-            return Err(error);
-        }
+        };
         state.pending.insert(serial.clone());
         Ok(Pending {
             shared: Arc::clone(shared),
             serial,
+            made,
             stamp,
             content,
         })
@@ -740,6 +892,7 @@ impl Locked {
             previous: state
                 .durable
                 .as_ref()
+                .filter(|_| !shared.kind.one_generation())
                 .map(|durable| durable.serving.clone())
                 .filter(|serving| *serving != pending.serial),
         };
@@ -768,9 +921,46 @@ impl Locked {
         }
         state.last = Some(Last { mark, synced: true });
         state.durable = Some(pointer);
+        state.unread = false;
         state.serving = Some(Arc::clone(&generation));
         shared.prune(walk, &state);
         Ok(generation)
+    }
+
+    /// Remove the directory of `pending`, whose commit failed with `current` put back or never
+    /// changed, so that no `current` that the disk can hold names it and no start could serve it.
+    /// Best effort: a removal that fails warns, and the directory stays until a prune or a start.
+    pub(crate) fn discard(&self, pending: Pending) {
+        let shared = &self.store.shared;
+        let named = {
+            let state = shared.state();
+            state
+                .durable
+                .as_ref()
+                .is_some_and(|pointer| pointer.names(&pending.serial))
+                || state
+                    .unresolved
+                    .as_ref()
+                    .is_some_and(|serials| serials.contains(&pending.serial))
+        };
+        let serial = pending.serial.clone();
+        let made = pending.made;
+        drop(pending);
+        if named || !shared.alive() {
+            return;
+        }
+        match shared.remove_generation(&self.walk, &serial, Some(made)) {
+            Ok(()) => {
+                if let Err(error) =
+                    shared.sync(&self.walk.store, &self.walk.store_path, Step::SyncRemoval)
+                {
+                    tracing::warn!(target: TARGET, %error, "a removal of a generation that a failed commit left may come back after a crash, and the next start removes it again");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(target: TARGET, %error, generation = %serial, "a generation of {} that a failed commit left stays until the next commit or start{}", shared.kind.noun(), shared.kind.left_tail());
+            }
+        }
     }
 
     /// Put `current` back where the store owes that, then remove every directory of a generation
@@ -787,17 +977,44 @@ impl Locked {
 
 /// Open `lock` of the store, made where it is missing, with no link followed, and judge it a
 /// regular file. The answer holds its `fstat`.
-fn open_lock(walk: &Walk, path: &Path) -> Result<(OwnedFd, rustix::fs::Stat), StoreError> {
-    let file = rustix::fs::openat(
-        &walk.store,
-        LOCK,
-        OFlags::RDONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::from_raw_mode(FILE_MODE),
-    )
-    .map_err(|errno| match errno {
+///
+/// The store of the client identity makes the file under a name of its own, sets its mode on the
+/// descriptor, and only then links it at `lock`, so no umask and no stop between the two leaves a
+/// `lock` that a later open cannot read. The store of the self-signed certificate makes it as it
+/// always did.
+fn open_lock(
+    walk: &Walk,
+    path: &Path,
+    kind: Kind,
+    shared: &Shared,
+) -> Result<(OwnedFd, rustix::fs::Stat), StoreError> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let refusal = |errno| match errno {
         Errno::LOOP => StoreError::refused(path, "is a symbolic link, and the store follows none"),
         errno => StoreError::system(Step::Lock, path, errno),
-    })?;
+    };
+    let file = match kind {
+        Kind::SelfSigned => rustix::fs::openat(
+            &walk.store,
+            LOCK,
+            flags | OFlags::CREATE,
+            Mode::from_raw_mode(FILE_MODE),
+        )
+        .map_err(refusal)?,
+        Kind::TransferClient => {
+            let mut tries = 0;
+            loop {
+                match rustix::fs::openat(&walk.store, LOCK, flags, Mode::empty()) {
+                    Ok(file) => break file,
+                    Err(Errno::NOENT) if tries < LOCK_TRIES => {
+                        tries += 1;
+                        publish_lock(walk, path, shared)?;
+                    }
+                    Err(errno) => return Err(refusal(errno)),
+                }
+            }
+        }
+    };
     let stat =
         rustix::fs::fstat(&file).map_err(|errno| StoreError::system(Step::Lock, path, errno))?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
@@ -806,11 +1023,144 @@ fn open_lock(walk: &Walk, path: &Path) -> Result<(OwnedFd, rustix::fs::Stat), St
     Ok((file, stat))
 }
 
+/// Counts the lock files that this process makes, so two threads that make one at once use two
+/// names.
+static LOCKS_MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The start of the name of a lock file before its link at `lock`, and its end.
+const LOCK_FRESH: (&str, &str) = ("lock.", ".new");
+
+/// Make a lock file of mode 0600 under a name of its own, and link it at `lock` where nothing took
+/// that name first. A stop before the link leaves the file under its own name alone, which the next
+/// start of the store removes.
+fn publish_lock(walk: &Walk, path: &Path, shared: &Shared) -> Result<(), StoreError> {
+    let fresh = format!(
+        "{}{}-{}{}",
+        LOCK_FRESH.0,
+        std::process::id(),
+        LOCKS_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        LOCK_FRESH.1
+    );
+    let create = || {
+        rustix::fs::openat(
+            &walk.store,
+            fresh.as_str(),
+            OFlags::RDONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(FILE_MODE),
+        )
+    };
+    // A file of this name is left only by a process of the same number that stopped, and nobody
+    // locks such a file, so it goes.
+    let file = match create() {
+        Err(Errno::EXIST) => {
+            let _ = rustix::fs::unlinkat(&walk.store, fresh.as_str(), AtFlags::empty());
+            create()
+        }
+        made => made,
+    }
+    .map_err(|errno| StoreError::system(Step::Lock, path, errno))?;
+    let moded = shared.before(Step::LockMode).and_then(|()| {
+        rustix::fs::fchmod(&file, Mode::from_raw_mode(FILE_MODE))
+            .map_err(|errno| StoreError::system(Step::LockMode, path, errno))
+    });
+    drop(file);
+    let linked = moded.and_then(|()| {
+        rustix::fs::linkat(
+            &walk.store,
+            fresh.as_str(),
+            &walk.store,
+            LOCK,
+            AtFlags::empty(),
+        )
+        .or_else(|errno| match errno {
+            // Another maker linked its file first, of the same mode. Or a start removed this file
+            // as one that a stopped make left: the caller opens the name again and makes another.
+            Errno::EXIST | Errno::NOENT => Ok(()),
+            errno => Err(StoreError::system(Step::Lock, path, errno)),
+        })
+    });
+    // Gone whether the link took or not, unless the process stopped.
+    if shared.alive() {
+        let _ = rustix::fs::unlinkat(&walk.store, fresh.as_str(), AtFlags::empty());
+    }
+    linked
+}
+
+/// Open the directory `name` of `above` for reading, with no link followed and no mount crossed:
+/// an entry that another mount covers gives `EXDEV`, and a system with no `openat2` gives
+/// `ENOSYS`, or `EPERM` where a filter of system calls refuses it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn open_beneath(above: &OwnedFd, name: &str) -> Result<OwnedFd, Errno> {
+    rustix::fs::openat2(
+        above,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        rustix::fs::ResolveFlags::NO_XDEV | rustix::fs::ResolveFlags::NO_SYMLINKS,
+    )
+}
+
+/// Open the directory `name` of `above` for reading, with no link followed, and give `EXDEV` where
+/// it is on another device than `above`. There is no `openat2` here, so a mount of a directory of
+/// the same device is not told apart.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn open_beneath(above: &OwnedFd, name: &str) -> Result<OwnedFd, Errno> {
+    let directory = rustix::fs::openat(
+        above,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    if rustix::fs::fstat(&directory)?.st_dev != rustix::fs::fstat(above)?.st_dev {
+        return Err(Errno::XDEV);
+    }
+    Ok(directory)
+}
+
+/// The failure of a system with no `openat2`, or one that refuses it, where the store cannot open a
+/// directory with no mount crossed and so changes and removes nothing there.
+fn no_beneath(step: Step, path: &Path) -> StoreError {
+    StoreError::Failed {
+        step,
+        path: path.to_path_buf(),
+        detail: String::from(
+            "the system has no openat2, or a filter of system calls refuses it, and the store \
+             needs it to open a directory of its own with no mount crossed, so it changes nothing \
+             there",
+        ),
+    }
+}
+
+/// Counts the new directories that this process makes, so two threads that make one at once use
+/// two names.
+static DIRECTORIES_MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The name of a new directory of `name` before its rename into place: `.<name>.<pid>-<n>.new`.
+fn fresh_name(name: &str) -> String {
+    format!(
+        ".{name}.{}-{}.new",
+        std::process::id(),
+        DIRECTORIES_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
+/// Whether `entry` is a name that [`fresh_name`] gives for `name`, and nothing else.
+fn is_fresh_of(entry: &str, name: &str) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    entry
+        .strip_prefix('.')
+        .and_then(|rest| rest.strip_prefix(name))
+        .and_then(|rest| rest.strip_prefix('.'))
+        .and_then(|rest| rest.strip_suffix(".new"))
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(process, count)| digits(process) && digits(count))
+}
+
 /// A failure before the store could put `current` back: `Unresolved` while it still owes that,
 /// whatever step failed, and `Failed` where it owes nothing.
 fn owed(state: &State, error: StoreError) -> CommitError {
     match error {
-        StoreError::Unresolved(error) => CommitError::Unresolved(*error),
+        StoreError::Unresolved(_, error) => CommitError::Unresolved(*error),
         error if state.unresolved.is_some() => CommitError::Unresolved(error),
         error => CommitError::Failed(error),
     }
@@ -860,6 +1210,7 @@ impl Shared {
     fn start(&self, within: Duration) -> Result<Opened, StoreError> {
         let mut state = self.state();
         let mut opened = Opened::default();
+        self.remove_fresh_directories();
         let Some(walk) = self.walk(false)? else {
             return Ok(opened);
         };
@@ -869,19 +1220,56 @@ impl Shared {
             });
         };
         let pointer_path = walk.store_path.join(POINTER);
-        let pointer = match self.read_file(&walk.store, POINTER, &pointer_path, POINTER_BOUND)? {
-            None => None,
-            Some(bytes) => Some(
-                Pointer::read(&bytes)
-                    .map_err(|reason| StoreError::damaged(&pointer_path, reason))?,
-            ),
+        let pointer = self
+            .read_file(&walk.store, POINTER, &pointer_path, POINTER_BOUND)
+            .and_then(|bytes| {
+                let Some(bytes) = bytes else {
+                    return Ok(None);
+                };
+                // Only the store of the client identity writes the mark, so only it reads it so.
+                if self.kind.one_generation() && bytes == UNSETTLED.as_bytes() {
+                    return Err(StoreError::damaged(
+                        &pointer_path,
+                        "holds the mark of a replace that stopped before it settled, over an \
+                         identity that did not read. Only a replace makes a new one",
+                    ));
+                }
+                let pointer = Pointer::read(&bytes)
+                    .map_err(|reason| StoreError::damaged(&pointer_path, reason))?;
+                if self.kind.one_generation() && pointer.previous.is_some() {
+                    return Err(StoreError::damaged(
+                        &pointer_path,
+                        "names more than one generation",
+                    ));
+                }
+                Ok(Some(pointer))
+            });
+        let pointer = match pointer {
+            Ok(pointer) => pointer,
+            Err(error) if self.opens_unread(&error) => {
+                self.open_unread(&walk, &mut state, None, error, &mut opened)?;
+                return Ok(opened);
+            }
+            Err(error) => return Err(error),
         };
         let mut repair = None;
         if let Some(pointer) = &pointer {
             let path = walk.store_path.join(pointer.serving.as_str());
             let serving = self
-                .read_generation(&walk, &pointer.serving)?
-                .ok_or_else(|| StoreError::damaged(&path, "is missing, and current names it"))?;
+                .read_generation(&walk, &pointer.serving)
+                .and_then(|read| {
+                    read.ok_or_else(|| {
+                        StoreError::damaged(&path, "is missing, and current names it")
+                    })
+                });
+            let serving = match serving {
+                Ok(serving) => serving,
+                Err(error) if self.opens_unread(&error) => {
+                    self.open_unread(&walk, &mut state, Some(pointer.clone()), error, &mut opened)?;
+                    return Ok(opened);
+                }
+                Err(error) => return Err(error),
+            };
             opened.serving = Some(Arc::new(serving));
             if let Some(previous) = &pointer.previous {
                 let path = walk.store_path.join(previous.as_str());
@@ -895,7 +1283,7 @@ impl Shared {
                     // Content that does not read cannot come back, so `current` loses the line,
                     // and the warning does not come back at each start.
                     Err(error @ StoreError::Damaged { .. }) => {
-                        tracing::warn!(target: TARGET, %error, "the generation before the self-signed certificate that serves does not read, and current drops it");
+                        tracing::warn!(target: TARGET, %error, "the generation before {} that serves does not read, and current drops it", self.kind.noun());
                         repair = Some(Pointer {
                             serving: pointer.serving.clone(),
                             previous: None,
@@ -905,7 +1293,7 @@ impl Shared {
                     // A mode, an owner or a failed call can be put right, so the line and the
                     // directory stay.
                     Err(error) => {
-                        tracing::warn!(target: TARGET, %error, "the generation before the self-signed certificate that serves does not read, and current keeps it");
+                        tracing::warn!(target: TARGET, %error, "the generation before {} that serves does not read, and current keeps it", self.kind.noun());
                         opened.unread = Some(error);
                     }
                 }
@@ -932,19 +1320,70 @@ impl Shared {
         Ok(opened)
     }
 
+    /// Whether a start of this kind goes on past `error`, which the read of the generation in force
+    /// gave: a `current` or a generation whose content, kind, mode or owner does not read. A failed
+    /// call stops it, as it stops every store, so the next need opens it again.
+    fn opens_unread(&self, error: &StoreError) -> bool {
+        self.kind.opens_unread()
+            && matches!(
+                error,
+                StoreError::Refused { .. } | StoreError::Damaged { .. }
+            )
+    }
+
+    /// The start of a store whose generation in force does not read: the store is synced, as
+    /// every start syncs it before it trusts what it sees, `.current.tmp` goes, and every directory
+    /// stays. `durable` is the `current` that read, where it did, so a rollback puts it back; where
+    /// it did not, a rollback writes [`UNSETTLED`].
+    fn open_unread(
+        &self,
+        walk: &Walk,
+        state: &mut State,
+        durable: Option<Pointer>,
+        error: StoreError,
+        opened: &mut Opened,
+    ) -> Result<(), StoreError> {
+        self.sync(&walk.store, &walk.store_path, Step::SyncOpen)?;
+        tracing::warn!(target: TARGET, %error, "{} does not read, so the start keeps every directory of its store", self.kind.noun());
+        let temporary =
+            rustix::fs::statat(&walk.store, TEMPORARY, AtFlags::SYMLINK_NOFOLLOW).is_ok();
+        if temporary {
+            match self.remove_temporary(walk) {
+                Ok(()) => {
+                    if let Err(error) = self.sync(&walk.store, &walk.store_path, Step::SyncRemoval)
+                    {
+                        tracing::warn!(target: TARGET, %error, "a removal of the start may come back after a crash, and the next start removes it again");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(target: TARGET, %error, "the next current of a write that stopped stays")
+                }
+            }
+        }
+        state.unread = durable.is_none();
+        state.durable = durable;
+        state.serving = None;
+        opened.unread_serving = Some(error);
+        Ok(())
+    }
+
     /// Put `durable` back as `current`, where a commit could not, and sync it. Until that works,
     /// the store does nothing else: each call that changes the tree comes here first.
     fn resolve(&self, walk: &Walk, state: &mut State) -> Result<(), StoreError> {
         if state.unresolved.is_none() {
             return Ok(());
         }
-        match self.put_pointer(walk, state.durable.as_ref()) {
+        let put = match state.unread {
+            true => self.put_text(walk, Some(UNSETTLED.as_bytes())),
+            false => self.put_pointer(walk, state.durable.as_ref()),
+        };
+        match put {
             Ok(()) => {
                 state.unresolved = None;
                 Ok(())
             }
             Err(Put::NotChanged(error) | Put::Uncertain(error)) => {
-                Err(StoreError::Unresolved(Box::new(error)))
+                Err(StoreError::Unresolved(self.kind, Box::new(error)))
             }
         }
     }
@@ -965,8 +1404,9 @@ impl Shared {
         let Some(pki) = self.directory(&root, "pki", &pki_path, make, Step::SyncRoot)? else {
             return Ok(None);
         };
-        let store_path = pki_path.join(DIRECTORY);
-        let Some(store) = self.directory(&pki, DIRECTORY, &store_path, make, Step::SyncPki)? else {
+        let directory = self.kind.directory();
+        let store_path = pki_path.join(directory);
+        let Some(store) = self.directory(&pki, directory, &store_path, make, Step::SyncPki)? else {
             return Ok(None);
         };
         Ok(Some(Walk { store, store_path }))
@@ -980,23 +1420,23 @@ impl Shared {
         make: bool,
         sync: Step,
     ) -> Result<Option<OwnedFd>, StoreError> {
-        let mut made = false;
         if make {
             self.before(Step::MakeDirectory)?;
-            match rustix::fs::mkdirat(above, name, Mode::from_raw_mode(DIRECTORY_MODE)) {
-                Ok(()) => made = true,
-                Err(Errno::EXIST) => {}
-                Err(errno) => return Err(StoreError::system(Step::MakeDirectory, path, errno)),
+        }
+        let mut tries = 0;
+        let directory = loop {
+            if let Some(directory) = self.open_directory(above, name, path)? {
+                break directory;
             }
-        }
-        let Some(directory) = self.open_directory(above, name, path)? else {
-            return Ok(None);
+            if !make {
+                return Ok(None);
+            }
+            match self.publish_directory(above, name, path)? {
+                Some(directory) => break directory,
+                None if tries < DIRECTORY_TRIES => tries += 1,
+                None => return Err(StoreError::system(Step::MakeDirectory, path, Errno::AGAIN)),
+            }
         };
-        if made {
-            // The umask can only narrow the mode, and the store reads a directory of exactly 0700.
-            rustix::fs::fchmod(&directory, Mode::from_raw_mode(DIRECTORY_MODE))
-                .map_err(|errno| StoreError::system(Step::MakeDirectory, path, errno))?;
-        }
         judge_directory(&directory, path)?;
         // The entry of a directory is durable only once its parent is synced. One that exists may
         // be one that an earlier call made and failed to sync, so its parent is synced too.
@@ -1006,7 +1446,188 @@ impl Shared {
         Ok(Some(directory))
     }
 
-    /// Open the directory `name` of `above`, with no link followed. `None` where it is missing.
+    /// Make the directory `name` of `above` under a name of its own, give it its mode, and only
+    /// then rename it into place where nothing took the name first, so no umask and no stop leaves
+    /// at `name` a directory that a later open cannot read. A stop before the rename leaves the
+    /// new directory under its own name, which the next start of a store removes. `None` where
+    /// another maker put a directory at `name` first, or where a start removed the new one before
+    /// its rename: the caller looks again.
+    fn publish_directory(
+        &self,
+        above: &OwnedFd,
+        name: &str,
+        path: &Path,
+    ) -> Result<Option<OwnedFd>, StoreError> {
+        let fresh = fresh_name(name);
+        let fresh_path = path.with_file_name(&fresh);
+        let mode = Mode::from_raw_mode(DIRECTORY_MODE);
+        let made = rustix::fs::mkdirat(above, fresh.as_str(), mode).or_else(|errno| match errno {
+            // A directory of this name is left only by a process of the same number that
+            // stopped, and nobody renames such a directory, so it goes.
+            Errno::EXIST => {
+                let _ = rustix::fs::unlinkat(above, fresh.as_str(), AtFlags::REMOVEDIR);
+                rustix::fs::mkdirat(above, fresh.as_str(), mode)
+            }
+            errno => Err(errno),
+        });
+        if let Err(errno) = made {
+            return Err(StoreError::system(Step::MakeDirectory, path, errno));
+        }
+        self.after(Step::MakeDirectory);
+        let published = self
+            .moded_directory(above, &fresh, &fresh_path, Step::MakeDirectory)
+            .and_then(|directory| self.renamed(above, &fresh, name, path, directory))
+            .or_else(|error| match error {
+                // A start removed the new directory before its mode was set.
+                StoreError::Damaged { .. }
+                    if rustix::fs::statat(above, fresh.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+                        .is_err_and(|errno| errno == Errno::NOENT) =>
+                {
+                    Ok(None)
+                }
+                error => Err(error),
+            });
+        // Gone unless the rename took or the process stopped. Only an empty directory goes, and
+        // a link or a file at the name stays.
+        if !matches!(published, Ok(Some(_))) && self.alive() {
+            let _ = rustix::fs::unlinkat(above, fresh.as_str(), AtFlags::REMOVEDIR);
+        }
+        published
+    }
+
+    /// Rename the new directory `fresh`, open as `directory`, to `name` where nothing took that
+    /// name, and check that the entry that moved is the one that got the mode. `None` where
+    /// another maker put a directory at `name` first, or `fresh` went.
+    fn renamed(
+        &self,
+        above: &OwnedFd,
+        fresh: &str,
+        name: &str,
+        path: &Path,
+        directory: OwnedFd,
+    ) -> Result<Option<OwnedFd>, StoreError> {
+        let failed = |errno| StoreError::system(Step::PublishDirectory, path, errno);
+        self.before(Step::PublishDirectory)?;
+        match rustix::fs::renameat_with(
+            above,
+            fresh,
+            above,
+            name,
+            rustix::fs::RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => {}
+            Err(Errno::EXIST | Errno::NOENT) => return Ok(None),
+            Err(errno) => return Err(failed(errno)),
+        }
+        let moved = rustix::fs::statat(above, name, AtFlags::SYMLINK_NOFOLLOW).map_err(failed)?;
+        let held = rustix::fs::fstat(&directory).map_err(failed)?;
+        if (moved.st_dev, moved.st_ino) != (held.st_dev, held.st_ino) {
+            return Err(StoreError::refused(
+                path,
+                "is not the directory that the store made, and the store follows no link",
+            ));
+        }
+        Ok(Some(directory))
+    }
+
+    /// Remove each new directory that a stopped make left under its own name, in the state root
+    /// for `pki/` and in `pki/` for the directory of this store. Best effort: only an empty
+    /// directory goes, and what stays goes at the next start.
+    fn remove_fresh_directories(&self) {
+        let Ok(root) = rustix::fs::open(
+            &self.state_root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) else {
+            return;
+        };
+        self.remove_fresh(&root, &self.state_root, "pki");
+        let Ok(pki) = self.beneath(&root, "pki") else {
+            return;
+        };
+        self.remove_fresh(&pki, &self.state_root.join("pki"), self.kind.directory());
+    }
+
+    /// Remove each new directory of `name` that a stopped make left in `above`. A make in this
+    /// process may lose its own to it: it then finds the name gone and makes another.
+    fn remove_fresh(&self, above: &OwnedFd, above_path: &Path, name: &str) {
+        let Ok(listing) = rustix::fs::Dir::read_from(above) else {
+            return;
+        };
+        let left: Vec<String> = listing
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().to_str().ok().map(str::to_owned))
+            .filter(|entry| is_fresh_of(entry, name))
+            .collect();
+        for fresh in left {
+            match rustix::fs::unlinkat(above, fresh.as_str(), AtFlags::REMOVEDIR) {
+                Ok(()) | Err(Errno::NOENT) => {}
+                Err(errno) => {
+                    let error = StoreError::system(Step::Remove, &above_path.join(&fresh), errno);
+                    tracing::warn!(target: TARGET, %error, "a new directory that a stopped make left stays");
+                }
+            }
+        }
+    }
+
+    /// Give the directory `name` of `above`, which this call just made, the mode 0700, which the
+    /// umask could only narrow, and open it, with no link followed and no mount crossed at any
+    /// point: another entry at the name, such as a link or a mount, is refused, and nothing
+    /// outside the store changes its mode.
+    ///
+    /// The mode is set on a descriptor opened for reading. Where the umask took the bit of reading
+    /// away, no such descriptor opens. A mode set by the name could follow a link put there, and
+    /// the server has no safe call that sets it on a descriptor that needs no right on the
+    /// directory. So the call fails closed, changes no mode, and its caller removes the directory.
+    fn moded_directory(
+        &self,
+        above: &OwnedFd,
+        name: &str,
+        path: &Path,
+        step: Step,
+    ) -> Result<OwnedFd, StoreError> {
+        let mode = Mode::from_raw_mode(DIRECTORY_MODE);
+        let failed = |errno| StoreError::system(step, path, errno);
+        let not_made = |errno| match errno {
+            Errno::LOOP | Errno::NOTDIR => StoreError::refused(
+                path,
+                "is not the directory that the store made, and the store follows no link",
+            ),
+            Errno::NOENT => StoreError::damaged(path, "went right after the store made it"),
+            errno => failed(errno),
+        };
+        self.before(Step::OpenDirectory)?;
+        match self.beneath(above, name) {
+            Ok(directory) => {
+                rustix::fs::fchmod(&directory, mode).map_err(failed)?;
+                return Ok(directory);
+            }
+            Err(Errno::ACCESS) => {}
+            Err(Errno::XDEV) => {
+                return Err(StoreError::refused(
+                    path,
+                    "is a mount point, and the store crosses no mount",
+                ));
+            }
+            Err(Errno::NOSYS | Errno::PERM) => return Err(no_beneath(step, path)),
+            Err(errno) => return Err(not_made(errno)),
+        }
+        self.after(Step::DirectoryMode);
+        self.before(Step::DirectoryMode)?;
+        Err(StoreError::Failed {
+            step: Step::DirectoryMode,
+            path: path.to_path_buf(),
+            detail: String::from(
+                "the umask of the server takes the owner's right to read, so a new directory does \
+                 not open, and the store sets its mode on nothing else. Run the server under a \
+                 umask that keeps the owner's right to read, such as 077",
+            ),
+        })
+    }
+
+    /// Open the directory `name` of `above`, with no link followed and no mount crossed. `None`
+    /// where it is missing. A mount at the name is refused, so no store reads, writes or removes
+    /// in a directory that a mount put there, such as the store of another kind.
     fn open_directory(
         &self,
         above: &OwnedFd,
@@ -1014,14 +1635,14 @@ impl Shared {
         path: &Path,
     ) -> Result<Option<OwnedFd>, StoreError> {
         self.before(Step::OpenDirectory)?;
-        match rustix::fs::openat(
-            above,
-            name,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) {
+        match self.beneath(above, name) {
             Ok(directory) => Ok(Some(directory)),
             Err(Errno::NOENT) => Ok(None),
+            Err(Errno::XDEV) => Err(StoreError::refused(
+                path,
+                "is a mount point, and the store crosses no mount",
+            )),
+            Err(Errno::NOSYS | Errno::PERM) => Err(no_beneath(Step::OpenDirectory, path)),
             Err(Errno::LOOP | Errno::NOTDIR) => Err(StoreError::refused(
                 path,
                 match is_link(above, name) {
@@ -1045,7 +1666,7 @@ impl Shared {
         self.before(Step::Lock)?;
         let mut told = false;
         for _ in 0..LOCK_TRIES {
-            let (file, locked) = open_lock(walk, &path)?;
+            let (file, locked) = open_lock(walk, &path, self.kind, self)?;
             loop {
                 match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
                     Ok(()) => break,
@@ -1061,7 +1682,7 @@ impl Shared {
                         }
                         if !told {
                             told = true;
-                            tracing::warn!(target: TARGET, lock = %path.display(), "the store of the self-signed certificate is busy, and this change waits for it");
+                            tracing::warn!(target: TARGET, lock = %path.display(), "the store of {} is busy, and this change waits for it", self.kind.noun());
                         }
                         std::thread::sleep(LOCK_POLL.min(deadline - now));
                     }
@@ -1190,14 +1811,21 @@ impl Shared {
         serial: &Serial,
         key: &[u8],
         chain: &[u8],
+        made: &mut Option<(u64, u64)>,
     ) -> Result<(), StoreError> {
         let path = walk.store_path.join(serial.as_str());
-        let directory = self
-            .open_directory(&walk.store, serial.as_str(), &path)?
-            .ok_or_else(|| StoreError::damaged(&path, "went right after the store made it"))?;
-        rustix::fs::fchmod(&directory, Mode::from_raw_mode(DIRECTORY_MODE))
+        let directory =
+            self.moded_directory(&walk.store, serial.as_str(), &path, Step::MakeGeneration)?;
+        let opened = rustix::fs::fstat(&directory)
             .map_err(|errno| StoreError::system(Step::MakeGeneration, &path, errno))?;
+        // The widths differ between systems, so the casts are not needless everywhere.
+        #[allow(clippy::unnecessary_cast)]
+        {
+            *made = Some((opened.st_dev as u64, opened.st_ino as u64));
+        }
+        judge_directory(&directory, &path)?;
         self.create(&directory, KEY, &path.join(KEY), key, Step::WriteKey)?;
+        self.after(Step::WriteKey);
         self.create(
             &directory,
             CHAIN,
@@ -1247,9 +1875,15 @@ impl Shared {
     /// did not, by `ENOENT` or another inode at the name, makes the change `NotChanged`. A look
     /// that fails proves nothing, so the change is `Uncertain`, as one whose sync failed is.
     fn put_pointer(&self, walk: &Walk, pointer: Option<&Pointer>) -> Result<(), Put> {
+        let text = pointer.map(Pointer::text);
+        self.put_text(walk, text.as_deref().map(str::as_bytes))
+    }
+
+    /// [`Shared::put_pointer`] with the text of `current` as it is given, or `None` to remove it.
+    fn put_text(&self, walk: &Walk, text: Option<&[u8]>) -> Result<(), Put> {
         let store = &walk.store;
         let path = walk.store_path.join(POINTER);
-        let Some(pointer) = pointer else {
+        let Some(text) = text else {
             let unlinked = self.before(Step::Unlink).and_then(|()| {
                 match rustix::fs::unlinkat(store, POINTER, AtFlags::empty()) {
                     Ok(()) | Err(Errno::NOENT) => self.after_fails(Step::Unlink),
@@ -1271,15 +1905,7 @@ impl Shared {
         let temporary = walk.store_path.join(TEMPORARY);
         let staged = self
             .remove_temporary(walk)
-            .and_then(|()| {
-                self.create(
-                    store,
-                    TEMPORARY,
-                    &temporary,
-                    pointer.text().as_bytes(),
-                    Step::StagePointer,
-                )
-            })
+            .and_then(|()| self.create(store, TEMPORARY, &temporary, text, Step::StagePointer))
             .map_err(Put::NotChanged)?;
         let renamed = self.before(Step::Rename).and_then(|()| {
             rustix::fs::renameat(store, TEMPORARY, store, POINTER)
@@ -1355,38 +1981,96 @@ impl Shared {
                 entries.push(Entry::Temporary);
                 continue;
             }
+            if self.kind == Kind::TransferClient
+                && name.starts_with(LOCK_FRESH.0)
+                && name.ends_with(LOCK_FRESH.1)
+                && rustix::fs::statat(&walk.store, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(
+                    |stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile,
+                )
+            {
+                entries.push(Entry::FreshLock(name.to_owned()));
+                continue;
+            }
             let Some(serial) = Serial::parse(name) else {
                 entries.push(Entry::Other(name.to_owned(), "is not a name of the store"));
                 continue;
             };
-            // A directory of ours alone: real, of the user that runs the server, of mode 0700.
-            let ours = rustix::fs::statat(&walk.store, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(
-                |stat| {
-                    FileType::from_raw_mode(stat.st_mode) == FileType::Directory
-                        && stat.st_uid == euid()
-                        && stat.st_mode & 0o7777 == DIRECTORY_MODE
-                },
-            );
+            // A directory of ours alone: real, on the mount of the store, of the user that runs
+            // the server, of mode 0700. A mount point is left as it is, and never emptied.
+            let ours = self.beneath(&walk.store, name).map(|directory| {
+                rustix::fs::fstat(&directory).is_ok_and(|stat| {
+                    stat.st_uid == euid() && stat.st_mode & 0o7777 == DIRECTORY_MODE
+                })
+            });
             match ours {
-                true => entries.push(Entry::Generation(serial)),
-                false => entries.push(Entry::Other(
+                Ok(true) => entries.push(Entry::Generation(serial)),
+                Err(Errno::XDEV) => entries.push(Entry::Other(
+                    name.to_owned(),
+                    "is a mount point, which the store never makes",
+                )),
+                Err(Errno::NOSYS | Errno::PERM) => entries.push(Entry::Other(
+                    name.to_owned(),
+                    "is not judged, because the system has no openat2 or refuses it, and the store \
+                     opens a directory of its own with no mount crossed",
+                )),
+                Ok(false) | Err(_) => entries.push(Entry::Other(
                     name.to_owned(),
                     "is not a directory of mode 0700 that the store made",
                 )),
             }
         }
+        self.after(Step::List);
         Ok(entries)
     }
 
     /// Remove the directory of `serial`: each entry in it, then the directory. Nothing is
     /// followed, so a link in it goes and what it points at stays. A directory in it is one that
-    /// the store never makes, so the removal is refused before it unlinks anything.
-    fn remove_generation(&self, walk: &Walk, serial: &Serial) -> Result<(), StoreError> {
+    /// the store never makes, so the removal is refused before it unlinks anything. So is a
+    /// directory at the name that another mount covers, one of another user, and, where `made`
+    /// names the directory that a write made, any other directory: nothing in it is unlinked.
+    fn remove_generation(
+        &self,
+        walk: &Walk,
+        serial: &Serial,
+        made: Option<(u64, u64)>,
+    ) -> Result<(), StoreError> {
         let path = walk.store_path.join(serial.as_str());
         self.before(Step::Remove)?;
-        let Some(directory) = self.open_directory(&walk.store, serial.as_str(), &path)? else {
-            return Ok(());
+        let directory = match self.beneath(&walk.store, serial.as_str()) {
+            Ok(directory) => directory,
+            Err(Errno::NOENT) => return Ok(()),
+            Err(Errno::XDEV) => {
+                return Err(StoreError::refused(
+                    &path,
+                    "is a mount point, and the store removes nothing beneath one",
+                ));
+            }
+            Err(Errno::NOSYS | Errno::PERM) => return Err(no_beneath(Step::Remove, &path)),
+            Err(Errno::LOOP | Errno::NOTDIR) => {
+                return Err(StoreError::refused(
+                    &path,
+                    "is not a directory of the store, and the store follows no link",
+                ));
+            }
+            Err(errno) => return Err(StoreError::system(Step::Remove, &path, errno)),
         };
+        let held = rustix::fs::fstat(&directory)
+            .map_err(|errno| StoreError::system(Step::Remove, &path, errno))?;
+        if held.st_uid != euid() {
+            return Err(StoreError::refused(
+                &path,
+                "is not of the user that runs the server, and the store removes nothing in it",
+            ));
+        }
+        // The widths differ between systems, so the casts are not needless everywhere.
+        #[allow(clippy::unnecessary_cast)]
+        let held = (held.st_dev as u64, held.st_ino as u64);
+        if made.is_some_and(|made| made != held) {
+            return Err(StoreError::refused(
+                &path,
+                "is not the directory that the write made, and the store removes nothing in it",
+            ));
+        }
         let listing = rustix::fs::Dir::read_from(&directory)
             .map_err(|errno| StoreError::system(Step::Remove, &path, errno))?;
         let mut names = Vec::new();
@@ -1422,10 +2106,14 @@ impl Shared {
     /// own, then sync the store where any went. Only after a sync of `current` that worked. Best
     /// effort: what stays goes at the next commit or start.
     fn prune(&self, walk: &Walk, state: &State) {
+        // Nothing tells which directory a `current` that does not read names.
+        if state.unread {
+            return;
+        }
         let entries = match self.entries(walk) {
             Ok(entries) => entries,
             Err(error) => {
-                tracing::warn!(target: TARGET, %error, "an old generation of the self-signed certificate stays until the next commit or start");
+                tracing::warn!(target: TARGET, %error, "an old generation of {} stays until the next commit or start{}", self.kind.noun(), self.kind.left_tail());
                 return;
             }
         };
@@ -1441,10 +2129,10 @@ impl Shared {
             if named || state.pending.contains(&serial) {
                 continue;
             }
-            match self.remove_generation(walk, &serial) {
+            match self.remove_generation(walk, &serial, None) {
                 Ok(()) => removed = true,
                 Err(error) => {
-                    tracing::warn!(target: TARGET, %error, generation = %serial, "an old generation of the self-signed certificate stays until the next commit or start");
+                    tracing::warn!(target: TARGET, %error, generation = %serial, "an old generation of {} stays until the next commit or start{}", self.kind.noun(), self.kind.left_tail());
                 }
             }
         }
@@ -1460,7 +2148,7 @@ impl Shared {
         let entries = match self.entries(walk) {
             Ok(entries) => entries,
             Err(error) => {
-                tracing::warn!(target: TARGET, %error, "the start did not clean the store of the self-signed certificate");
+                tracing::warn!(target: TARGET, %error, "the start did not clean the store of {}", self.kind.noun());
                 return;
             }
         };
@@ -1473,23 +2161,38 @@ impl Shared {
                         tracing::warn!(target: TARGET, %error, "the next current of a write that stopped stays")
                     }
                 },
+                // A make of the lock in another process may link it now: it then finds the name
+                // gone and makes another.
+                Entry::FreshLock(name) => {
+                    match rustix::fs::unlinkat(&walk.store, name.as_str(), AtFlags::empty()) {
+                        Ok(()) | Err(Errno::NOENT) => changed = true,
+                        Err(errno) => {
+                            let error = StoreError::system(
+                                Step::Remove,
+                                &walk.store_path.join(&name),
+                                errno,
+                            );
+                            tracing::warn!(target: TARGET, %error, "a lock file that a stopped make left stays")
+                        }
+                    }
+                }
                 Entry::Generation(serial) => {
                     if kept.is_some_and(|pointer| pointer.names(&serial)) {
                         continue;
                     }
-                    match self.remove_generation(walk, &serial) {
+                    match self.remove_generation(walk, &serial, None) {
                         Ok(()) => {
-                            tracing::info!(target: TARGET, generation = %serial, "removed a generation of the self-signed certificate that nothing names");
+                            tracing::info!(target: TARGET, generation = %serial, "removed a generation of {} that nothing names", self.kind.noun());
                             opened.removed.push(serial);
                             changed = true;
                         }
                         Err(error) => {
-                            tracing::warn!(target: TARGET, %error, generation = %serial, "a generation of the self-signed certificate that nothing names stays")
+                            tracing::warn!(target: TARGET, %error, generation = %serial, "a generation of {} that nothing names stays", self.kind.noun())
                         }
                     }
                 }
                 Entry::Other(name, why) => {
-                    tracing::warn!(target: TARGET, entry = %walk.store_path.join(&name).display(), why, "left an entry that the store of the self-signed certificate does not make");
+                    tracing::warn!(target: TARGET, entry = %walk.store_path.join(&name).display(), why, "left an entry that the store of {} does not make", self.kind.noun());
                     opened.left.push((name, why));
                 }
             }
@@ -1515,6 +2218,15 @@ impl Shared {
     #[inline]
     fn before(&self, _step: Step) -> Result<(), StoreError> {
         Ok(())
+    }
+
+    /// [`open_beneath`], or the errno that a test gave the name.
+    fn beneath(&self, above: &OwnedFd, name: &str) -> Result<OwnedFd, Errno> {
+        #[cfg(test)]
+        if let Some(errno) = self.faults.beneath(name) {
+            return Err(errno);
+        }
+        open_beneath(above, name)
     }
 
     #[cfg(test)]
@@ -1555,6 +2267,8 @@ impl Shared {
 /// One entry of `pki/self-signed/`, beside `current` and `lock`.
 enum Entry {
     Temporary,
+    /// A lock file that a stopped make left before its link at `lock`.
+    FreshLock(String),
     Generation(Serial),
     /// An entry that the store does not make, and why.
     Other(String, &'static str),
