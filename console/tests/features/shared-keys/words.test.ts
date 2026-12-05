@@ -79,3 +79,24 @@ test("the keys of the column Secret and of the uses have a text", () => {
     assert.equal(typeof english(line.key), "string", line.key)
   }
 })
+
+// The status icon of the overview repeats the words of the box of a fault, because a feature does
+// not import the words of another. Its help is the fix of the group with the line of no key after it.
+test("the words of the status icon are the words of the box of a fault", () => {
+  const all = Object.fromEntries(SHARED_KEYS_WORDS)
+  const faults = Object.keys(all).filter((key) => key.startsWith("sharedKeys.fault."))
+  for (const key of faults) {
+    const word = key.slice("sharedKeys.fault.".length)
+    assert.equal(english(`overview.health.tsigKeys.${word}`), all[key], word)
+  }
+  const fixes = Object.keys(all).filter((key) => key.startsWith("sharedKeys.faultFix."))
+  assert.equal(fixes.length, 6)
+  for (const key of fixes) {
+    const group = key.slice("sharedKeys.faultFix.".length)
+    assert.equal(
+      english(`overview.health.help.tsigKeys.${group}`),
+      `${all[key]} ${all["sharedKeys.faultNoKey"]}`,
+      group,
+    )
+  }
+})

@@ -93,6 +93,8 @@ test("the table gives each key its name, algorithm, secret, time and uses, and n
     words("sharedKeys.secret"),
     words("sharedKeys.added"),
     words("sharedKeys.usedBy"),
+    // The menu of the row of an admin has no header.
+    "",
   ])
   const rows = within(table).getAllByRole("row").slice(1)
   assert.equal(rows.length, 2)

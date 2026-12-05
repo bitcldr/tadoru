@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useBlocking } from "@/contexts/blocking"
+import { useSession } from "@/contexts/session"
 import { useNow } from "@/hooks/use-now"
 import {
   type HealthLevel,
@@ -23,10 +24,12 @@ import {
   lineProblems,
   needsClock,
   problemHelp,
+  problemLink,
 } from "@/features/overview/health"
 import { runningPhrase } from "@/features/overview/info"
 import { UpdatePart } from "@/features/overview/update-part"
 import type { Switch } from "@/lib/blocking/switch"
+import type { Role } from "@/lib/session/store"
 import type { Translate } from "@/lib/feedback/problem-message"
 import type { Panel } from "@/lib/polling/panel"
 import { cn } from "@/lib/utils"
@@ -56,6 +59,7 @@ type HealthStatusProps = {
 export function HealthStatus({ panel, retry }: HealthStatusProps) {
   const { t } = useTranslation()
   const { current, answeredAt } = useBlocking()
+  const role = useSession()?.identity.role ?? null
   const clock = Math.max(useNow(needsClock(panel.data, current)), answeredAt)
   if (panel.data === null && panel.problem === null) {
     return (
@@ -76,7 +80,7 @@ export function HealthStatus({ panel, retry }: HealthStatusProps) {
           failed: true,
           children: panel.problem ? <PanelFailure problem={panel.problem} {...retry} /> : null,
         }
-      : knownPopup(panel.data, clock, current, t)
+      : knownPopup(panel.data, clock, current, role, t)
   return (
     <span className="flex items-center">
       <StatusPopup {...popup} />
@@ -97,7 +101,13 @@ function LiveLine({ text }: { text: string }) {
 
 // The popup of a health answer: the level, the problems, what the update check found while it is
 // on, and the start.
-function knownPopup(read: HealthRead, clock: number, current: Switch | null, t: Translate): StatusPopupProps {
+function knownPopup(
+  read: HealthRead,
+  clock: number,
+  current: Switch | null,
+  role: Role | null,
+  t: Translate,
+): StatusPopupProps {
   const problems = lineProblems(read, clock, current)
   const look = LOOK[healthLevel(problems)]
   const summary = healthSummary(problems)
@@ -111,29 +121,32 @@ function knownPopup(read: HealthRead, clock: number, current: Switch | null, t: 
       <>
         {problems.length > 0 ? (
           <ul className="flex flex-col gap-2">
-            {problems.map((problem, index) => (
-              <li key={`${problem.key}-${index}`} className="break-words">
-                {problem.href ? (
-                  <NavLink
-                    to={problem.href}
-                    search={problem.setting === undefined ? undefined : { setting: problem.setting }}
-                    className="underline underline-offset-4"
-                  >
-                    {t(problem.key, problem.values)}
-                  </NavLink>
-                ) : (
-                  t(problem.key, problem.values)
-                )}
-                {/* The words of the server, such as why a certificate failed, with a line at their
+            {problems.map((problem, index) => {
+              const href = problemLink(problem, role)
+              return (
+                <li key={`${problem.key}-${index}`} className="break-words">
+                  {href ? (
+                    <NavLink
+                      to={href}
+                      search={problem.setting === undefined ? undefined : { setting: problem.setting }}
+                      className="underline underline-offset-4"
+                    >
+                      {t(problem.key, problem.values)}
+                    </NavLink>
+                  ) : (
+                    t(problem.key, problem.values)
+                  )}
+                  {/* The words of the server, such as why a certificate failed, with a line at their
                     left, so they stand apart from the line of help of the console under them. */}
-                {problem.detail ? (
-                  <span className="text-muted-foreground mt-0.5 block border-l-2 pl-2">{problem.detail}</span>
-                ) : null}
-                <span className="text-muted-foreground block">
-                  {t(problemHelp(problem).key, problemHelp(problem).values)}
-                </span>
-              </li>
-            ))}
+                  {problem.detail ? (
+                    <span className="text-muted-foreground mt-0.5 block border-l-2 pl-2">{problem.detail}</span>
+                  ) : null}
+                  <span className="text-muted-foreground block">
+                    {t(problemHelp(problem).key, problemHelp(problem).values)}
+                  </span>
+                </li>
+              )
+            })}
           </ul>
         ) : null}
         {read.info ? <UpdatePart info={read.info} /> : null}

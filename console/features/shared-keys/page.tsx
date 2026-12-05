@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Empty, Failure, Loading, StaleProblem } from "@/components/feedback/states"
@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
 import { NewKeyDrawer } from "@/features/shared-keys/new-key"
 import { tsigKeysQuery } from "@/features/shared-keys/reads"
+import { NotRemovedBox, useRemoveKey } from "@/features/shared-keys/remove"
 import { KeyTable } from "@/features/shared-keys/table"
 import { beforeOf, faultLines } from "@/features/shared-keys/view"
 import { keys } from "@/lib/api/keys"
@@ -33,6 +34,12 @@ function SharedKeys({ admin }: { admin: boolean }) {
   const client = useQueryClient()
   const read = useQuery(tsigKeysQuery())
   const [adding, setAdding] = useState(false)
+  const title = useRef<HTMLHeadingElement>(null)
+  const remove = useRemoveKey(title)
+  const readAgain = () => {
+    remove.dropKept()
+    void read.refetch()
+  }
   // The names that the page holds at the send: a sure list alone, never a failed read or a fault.
   const before = () =>
     beforeOf(client.getQueryState(keys.tsigKeys)?.status, client.getQueryData<TsigKeys>(keys.tsigKeys))
@@ -47,7 +54,7 @@ function SharedKeys({ admin }: { admin: boolean }) {
   if (list === undefined) {
     body =
       read.error && !reading ? (
-        <Failure problem={read.error} onRetry={() => void read.refetch()} busy={reading} />
+        <Failure problem={read.error} onRetry={readAgain} busy={reading} />
       ) : (
         <Loading rows={3} className="h-10" />
       )
@@ -56,26 +63,34 @@ function SharedKeys({ admin }: { admin: boolean }) {
   } else if (list.keys.length === 0) {
     body = <Empty title={t("sharedKeys.emptyTitle")} description={t("sharedKeys.emptyText")} action={newKey} />
   } else {
-    body = <KeyTable rows={list.keys} />
+    body = <KeyTable rows={list.keys} actions={admin ? remove.actions : null} />
   }
   return (
     <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-2">
-          <h1 className="text-2xl font-semibold">{t("sharedKeys.title")}</h1>
+          <h1 ref={title} tabIndex={-1} className="text-2xl font-semibold outline-none">
+            {t("sharedKeys.title")}
+          </h1>
           <p className="text-muted-foreground max-w-prose">{t("sharedKeys.intro")}</p>
           {admin ? null : <p className="text-muted-foreground max-w-prose text-sm">{t("sharedKeys.adminOnly")}</p>}
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" disabled={reading} onClick={() => void read.refetch()}>
+          <Button variant="outline" size="sm" disabled={reading} onClick={readAgain}>
             {t("sharedKeys.readAgain")}
           </Button>
           {newKey}
         </div>
       </header>
       {list === undefined ? null : <StaleProblem problem={read.error} />}
+      {remove.kept ? <NotRemovedBox kept={remove.kept} onClose={remove.dropKept} /> : null}
       {body}
-      {admin ? <NewKeyDrawer open={adding} onClose={() => setAdding(false)} before={before} /> : null}
+      {admin ? (
+        <>
+          <NewKeyDrawer open={adding} onClose={() => setAdding(false)} before={before} />
+          {remove.ask}
+        </>
+      ) : null}
     </div>
   )
 }

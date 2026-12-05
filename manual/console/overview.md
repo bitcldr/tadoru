@@ -125,6 +125,14 @@ change on the machine of the server. The console never shows the value of a secr
 [A secret of the node that is unreadable](../server/troubleshooting.md#a-secret-of-the-node-that-is-unreadable)
 in the server manual lists each reason.
 
+The shared keys of the server are in one key file in the state root. When the server cannot read
+it, the panel says why, for example "The server cannot read its key file: the mode of the file is
+not 0600." The problem needs your attention. The gray line under it says how to fix it on the
+machine of the server, and that the server holds no key until then. While the file does not read,
+every signed transfer, NOTIFY and update fails. The problem comes after the problems of the
+secrets. Its link opens the [Shared Keys](shared-keys.md) page. A viewer cannot open that page, so
+a viewer gets the problem with no link.
+
 The query log and the statistics of the overview live on the disk of the state root, or in memory,
 as "Where the query log lives" on the This node page chooses. When the query log cannot record,
 the panel says why, and the problem needs your attention. The server answers DNS all the same. Each

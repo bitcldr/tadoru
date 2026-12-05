@@ -23,9 +23,11 @@ export function saved(message: string, action?: ToastAction, description?: strin
 }
 
 // A change that took only in part, or whose outcome is not known, such as a password saved whose
-// certificate did not reload. The second line says why.
-export function warned(message: string, description?: string): void {
-  toast.warning(message, description ? { description } : undefined)
+// certificate did not reload. The second line says why. The action is optional, such as "Remove
+// again" after a remove whose outcome is not known.
+export function warned(message: string, description?: string, action?: ToastAction): void {
+  const options = { ...(description ? { description } : {}), ...(action ? { action } : {}) }
+  toast.warning(message, Object.keys(options).length > 0 ? options : undefined)
 }
 
 // The change failed. The toast shows the words of the problem, and the line

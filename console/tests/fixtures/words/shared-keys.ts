@@ -100,6 +100,11 @@ export const SHARED_KEYS_WORDS: readonly (readonly [string, string])[] = [
   ],
   ["sharedKeys.removeAgain", "Remove again"],
   ["sharedKeys.removeUnwritten", "The server did not remove the key {{name}}. It still serves."],
+  ["sharedKeys.actions", "Actions for {{name}}"],
+  ["sharedKeys.removeUses", "The server refuses a key that a setting uses. These settings use it:"],
+  ["sharedKeys.removed", "Removed the key {{name}}."],
+  ["sharedKeys.gone", "The key {{name}} is gone already."],
+  ["sharedKeys.notRemoved", "Not removed"],
   ["sharedKeys.emptyTitle", "No shared keys yet"],
   [
     "sharedKeys.emptyText",

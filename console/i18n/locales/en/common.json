@@ -1696,6 +1696,26 @@
         "unsettled": "The last change of the secret {{name}} did not end in a known state",
         "other": "The server cannot read the secret {{name}}, for the reason {{reason}}"
       },
+      "tsigKeys": {
+        "link": "The server cannot read its key file: the file is a symbolic link.",
+        "not_a_file": "The server cannot read its key file: it is not a plain file.",
+        "wrong_owner": "The server cannot read its key file: another account owns the file.",
+        "wrong_mode": "The server cannot read its key file: the mode of the file is not 0600.",
+        "too_large": "The server cannot read its key file: the file is too large.",
+        "unread": "The server cannot read its key file: the disk did not give its text.",
+        "not_toml": "The server cannot read its key file: its text is not TOML.",
+        "version": "The server cannot read its key file: its version is not one that this server reads.",
+        "bad_entry": "The server cannot read its key file: a key in it is not one that the server takes.",
+        "duplicate": "The server cannot read its key file: it holds two keys of one name.",
+        "too_many": "The server cannot read its key file: it holds more keys than the server takes.",
+        "directory_link": "The server cannot read its key file: a directory of the file is a symbolic link.",
+        "directory_not_a_directory": "The server cannot read its key file: a directory of the file is not a directory.",
+        "directory_wrong_owner": "The server cannot read its key file: another account owns a directory of the file.",
+        "directory_wrong_mode": "The server cannot read its key file: the mode of a directory of the file is not 0700.",
+        "directory_unread": "The server cannot read its key file: the disk did not give a directory of the file.",
+        "unsettled": "The last change of a key did not end in a known state, so the server serves no key now.",
+        "other": "The server cannot read its key file, for the reason {{reason}}."
+      },
       "telemetry": {
         "off": {
           "not_linux": "The query log is off: a query log in memory needs Linux",
@@ -1792,6 +1812,14 @@
           "unread": "A secret of this node, such as a password, is a file under secrets/node/ of the state root of the server. The server could not open or read the file or its directory, for example because of the permissions of the state root or a fault of the disk. Fix the cause, then restart the server.",
           "unsettled": "The last write or removal of the secret ended in a state that the server does not know, so it cannot say which value is on the disk. You do not have to do anything: a restart of the server, or the next change of the secret, reads the disk again.",
           "other": "A newer server gives a reason that this console does not know. The log of the server names the file and the reason."
+        },
+        "tsigKeys": {
+          "owner": "On the host of the server, give the file to the account that runs the server. Give the file the mode 0600, and its directories the mode 0700. While the file does not read, the server holds no key, so every signed transfer, NOTIFY and update fails.",
+          "kind": "On the host of the server, put the file and its directories in place of the link or of the other kind of file. Keep the text of the file, because it holds every key. While the file does not read, the server holds no key, so every signed transfer, NOTIFY and update fails.",
+          "damaged": "Restore the file from a backup, or fix its text by hand. Do not delete the file, because it holds every key. While the file does not read, the server holds no key, so every signed transfer, NOTIFY and update fails.",
+          "unread": "The disk did not read the file. Look at the log of the server and at the disk. While the file does not read, the server holds no key, so every signed transfer, NOTIFY and update fails.",
+          "unsettled": "The next change of a key reads the file again and clears this, and so does a restart of the server. An administrator can add or remove a key. While the file does not read, the server holds no key, so every signed transfer, NOTIFY and update fails.",
+          "other": "Look at the log of the server. While the file does not read, the server holds no key, so every signed transfer, NOTIFY and update fails."
         },
         "refused": "A change of the configuration failed its checks, so the server kept the last good configuration. History shows the change with the state Refused.",
         "restart": "Restart the server on its machine to apply the saved settings. Until then, the server runs with their old values.",
@@ -3865,6 +3893,11 @@
     "removeUncertain": "The server cannot say for sure that the key {{name}} is gone and stays gone after a crash. \"Remove again\" asks once more, and reads the file first.",
     "removeAgain": "Remove again",
     "removeUnwritten": "The server did not remove the key {{name}}. It still serves.",
+    "actions": "Actions for {{name}}",
+    "removeUses": "The server refuses a key that a setting uses. These settings use it:",
+    "removed": "Removed the key {{name}}.",
+    "gone": "The key {{name}} is gone already.",
+    "notRemoved": "Not removed",
     "emptyTitle": "No shared keys yet",
     "emptyText": "A shared key lets a peer server transfer a zone, send a NOTIFY or send an update, signed with TSIG.",
     "name": "Name",

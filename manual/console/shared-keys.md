@@ -82,6 +82,26 @@ what it found:
   Click "Remove key", then add the key again to get a new secret.
 - If the key is there with the secret that you gave, the form closes, and the key is ready.
 
+## Remove a key
+
+Only an administrator can remove a key. Click the menu at the end of the row, then "Remove key".
+The question "Remove the key xfr.example.com?" says that a peer that signs with this key can no
+longer transfer, notify or update, and that the secret is gone for good. If settings use the key,
+the question lists them. Click "Remove key" to remove it. The question stays open until the server
+answers.
+
+- If the server removed the key, or the key was gone already, a message says so, and the list reads
+  again.
+- If settings use the key, the server keeps it. The box "Not removed" above the table lists each
+  setting, such as "Zone home-arpa: transfer.allow[0].key". Change each setting so that it names
+  another key or none, then remove the key again. Click "Read again", or the close button of the
+  box, to take the box away.
+- If the server cannot say for sure that the key is gone, a warning has the button "Remove again".
+  Click it to send the remove once more, with no question. The server reads its file first, so the
+  answer is sure.
+- If the server refuses, a message gives its words. If another change of a key runs, the console
+  waits one second and sends once more.
+
 ## When the page cannot show the keys
 
 - While the list loads, gray rows take the place of the table.
