@@ -99,6 +99,8 @@ mod oid {
     pub const EXTENDED_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
     /// 1.3.6.1.5.5.7.3.1, `id-kp-serverAuth`.
     pub const SERVER_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
+    /// 1.3.6.1.5.5.7.3.2, `id-kp-clientAuth`.
+    pub const CLIENT_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02];
 }
 
 /// The longest DNS name, in its text form (RFC 1035 section 2.3.4).
@@ -293,6 +295,53 @@ pub fn node_certificate(
         &extension(oid::SUBJECT_ALT_NAME, false, &sequence(&names)),
     ]);
     self_signed(key, &subject, node.not_before, node.not_after, &extensions)
+}
+
+/// What the certificate of a client names and when it is valid: the client identity of zone
+/// transfers, which a primary judges by its key alone.
+#[derive(Debug, Clone, Copy)]
+pub struct ClientCertificate<'a> {
+    /// The common name of the subject, 1 to 64 octets.
+    pub common_name: &'a str,
+    /// `notBefore`, in seconds since 1970.
+    pub not_before: i64,
+    /// `notAfter`, in seconds since 1970.
+    pub not_after: i64,
+}
+
+/// The certificate of a client, signed by `key`: `basicConstraints` with no authority, `keyUsage`
+/// for signatures alone, and `extKeyUsage` for a client alone, with no `subjectAltName` (RFC 5280
+/// sections 4.2.1.3, 4.2.1.9 and 4.2.1.12). It carries no `id-kp-serverAuth`, so no client takes
+/// it for a server.
+pub fn client_certificate(
+    key: &CertificateKey,
+    client: &ClientCertificate<'_>,
+) -> Result<Vec<u8>, DerError> {
+    if client.common_name.is_empty() || client.common_name.len() > COMMON_NAME_BOUND {
+        return Err(DerError::BadName(client.common_name.to_owned()));
+    }
+    if client.not_after < client.not_before {
+        return Err(DerError::BadTime);
+    }
+    let subject = name_of(&[(oid::COMMON_NAME, client.common_name)]);
+    // `digitalSignature` alone, as in the certificate of a node.
+    const DIGITAL_SIGNATURE: &[u8] = &[0x03, 0x02, 0x07, 0x80];
+    let extensions = sequence(&[
+        &extension(oid::BASIC_CONSTRAINTS, true, &sequence(&[])),
+        &extension(oid::KEY_USAGE, true, DIGITAL_SIGNATURE),
+        &extension(
+            oid::EXTENDED_KEY_USAGE,
+            false,
+            &sequence(&[&element(tag::OID, oid::CLIENT_AUTH)]),
+        ),
+    ]);
+    self_signed(
+        key,
+        &subject,
+        client.not_before,
+        client.not_after,
+        &extensions,
+    )
 }
 
 /// A Name of one RelativeDistinguishedName for each attribute, each a UTF8String.
@@ -1303,5 +1352,110 @@ mod tests {
             text.contains("Not After : Oct  6 14:34:32 2027 GMT"),
             "{text}"
         );
+    }
+
+    /// The certificate of a client is for a client alone: `extKeyUsage` holds `clientAuth` and
+    /// not `serverAuth`, `keyUsage` is `digitalSignature`, it is no authority, it names no
+    /// `subjectAltName`, and it carries the subject and the dates that it was given. Break: add
+    /// `SERVER_AUTH` to the list, or drop the extension.
+    #[test]
+    fn the_client_certificate_is_for_a_client_alone() {
+        use x509_parser::extensions::ParsedExtension;
+        let (key, _) = CertificateKey::generate().unwrap();
+        let not_before = 1_788_532_472;
+        let not_after = not_before + 3650 * 86_400;
+        let der = client_certificate(
+            &key,
+            &ClientCertificate {
+                common_name: "lab transfer client",
+                not_before,
+                not_after,
+            },
+        )
+        .unwrap();
+        let (_, parsed) = x509_parser::parse_x509_certificate(&der).unwrap();
+        assert_eq!(parsed.validity().not_before.timestamp(), not_before);
+        assert_eq!(parsed.validity().not_after.timestamp(), not_after);
+        assert_eq!(parsed.subject().to_string(), "CN=lab transfer client");
+        assert_eq!(parsed.issuer(), parsed.subject());
+        let usage = parsed.extended_key_usage().unwrap().unwrap();
+        assert!(!usage.critical && usage.value.client_auth);
+        assert!(!usage.value.server_auth);
+        assert!(!usage.value.any && usage.value.other.is_empty());
+        let key_usage = parsed.key_usage().unwrap().unwrap();
+        assert!(key_usage.critical);
+        assert!(key_usage.value.digital_signature());
+        assert_eq!(key_usage.value.flags, 1, "digitalSignature alone");
+        let basic = parsed.basic_constraints().unwrap().unwrap();
+        assert!(basic.critical && !basic.value.ca);
+        assert!(
+            !parsed.extensions().iter().any(|extension| matches!(
+                extension.parsed_extension(),
+                ParsedExtension::SubjectAlternativeName(_)
+            )),
+            "a client certificate names no subjectAltName"
+        );
+        assert_eq!(
+            parsed.public_key().subject_public_key.data.as_ref(),
+            key.public_key()
+        );
+        let (tbs, signature) = signed_parts(&der);
+        UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, key.public_key())
+            .verify(&tbs, &signature)
+            .unwrap();
+    }
+
+    /// `openssl x509` reads the client certificate as one for a client alone.
+    #[test]
+    fn openssl_reads_the_client_certificate() {
+        let (key, _) = CertificateKey::generate().unwrap();
+        let der = client_certificate(
+            &key,
+            &ClientCertificate {
+                common_name: "Tadoru transfer client",
+                not_before: 1_788_532_472,
+                not_after: 1_788_532_472 + 3650 * 86_400,
+            },
+        )
+        .unwrap();
+        let Some(text) = openssl(&["x509", "-inform", "DER", "-noout", "-text"], &der) else {
+            eprintln!("no openssl on this machine, so this test checked nothing");
+            return;
+        };
+        assert!(text.contains("TLS Web Client Authentication"), "{text}");
+        assert!(!text.contains("TLS Web Server Authentication"), "{text}");
+        assert!(text.contains("CA:FALSE"), "{text}");
+        assert!(!text.contains("Subject Alternative Name"), "{text}");
+        assert!(
+            text.contains("Subject: CN = Tadoru transfer client")
+                || text.contains("Subject: CN=Tadoru transfer client"),
+            "{text}"
+        );
+    }
+
+    /// A common name past 64 octets, an empty one, and dates that end before they start are
+    /// refused, each beside a control that passes. Break: `>=` for `>`, or no check of the dates.
+    #[test]
+    fn a_client_certificate_refuses_a_long_name_and_backwards_dates() {
+        let (key, _) = CertificateKey::generate().unwrap();
+        let of = |common_name: &str, not_after: i64| {
+            client_certificate(
+                &key,
+                &ClientCertificate {
+                    common_name,
+                    not_before: 1_788_532_472,
+                    not_after,
+                },
+            )
+        };
+        let sixty_four = "a".repeat(64);
+        assert!(of(&sixty_four, 1_788_532_472).is_ok());
+        let sixty_five = "a".repeat(65);
+        assert_eq!(
+            of(&sixty_five, 1_788_532_472),
+            Err(DerError::BadName(sixty_five.clone()))
+        );
+        assert_eq!(of("", 1_788_532_472), Err(DerError::BadName(String::new())));
+        assert_eq!(of("a", 1_788_532_471), Err(DerError::BadTime));
     }
 }

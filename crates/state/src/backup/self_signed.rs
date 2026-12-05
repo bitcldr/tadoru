@@ -1,6 +1,8 @@
 //! The copy of `pki/` for a backup, through descriptors, with the store of the certificate that
 //! the node makes, `pki/self-signed/`, under its lock held shared from its listing to its last
-//! read.
+//! read. The store of the client identity of zone transfers, `pki/transfer-client/`, is copied
+//! after it the same way, under its own lock. One store is held at a time, so a change of one never
+//! waits for the copy of the other.
 //!
 //! The server writes the store, in `tadoru`, and holds the `flock` of its `lock` exclusive across
 //! each change of the tree: a new generation, the rename of `current`, a prune. `state` cannot
@@ -35,13 +37,41 @@ pub const DIRECTORY: &str = "self-signed";
 /// The name of the lock file, at the top of the store. No archive holds it.
 pub const LOCK: &str = "lock";
 
-/// The lock file, as the shared `flock` code names it.
-const LOCK_FILE: LockFile = LockFile {
-    name: LOCK,
-    noun: "the lock of the certificate that the node makes",
-    taking: "taking the lock of the certificate that the node makes",
-    made_by: "only the server makes",
-};
+/// The directory of the store of the client identity of zone transfers, in `pki/`. Its lock has
+/// the name [`LOCK`] too.
+pub const TRANSFER_CLIENT: &str = "transfer-client";
+
+/// A store of `pki/` that a backup copies under its lock: its directory, its lock file as the
+/// shared `flock` code names it, and what it holds, as the refusals name it.
+struct Held {
+    directory: &'static str,
+    lock: LockFile,
+    noun: &'static str,
+}
+
+/// The stores that a backup copies under their locks, in their order.
+const HELD: [Held; 2] = [
+    Held {
+        directory: DIRECTORY,
+        lock: LockFile {
+            name: LOCK,
+            noun: "the lock of the certificate that the node makes",
+            taking: "taking the lock of the certificate that the node makes",
+            made_by: "only the server makes",
+        },
+        noun: "the certificate that the node makes",
+    },
+    Held {
+        directory: TRANSFER_CLIENT,
+        lock: LockFile {
+            name: LOCK,
+            noun: "the lock of the client identity of transfers",
+            taking: "taking the lock of the client identity of transfers",
+            made_by: "only the server makes",
+        },
+        noun: "the client identity of transfers",
+    },
+];
 
 /// Whether a server can change the state root while the backup copies it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,21 +119,24 @@ enum Snapshot {
 /// What [`copy`] found that the caller tells the operator.
 #[derive(Debug, Default)]
 pub(super) struct Copied {
-    /// The paths of the names in `pki/` that spell the store in another case and are not the store,
-    /// which the archive does not carry.
+    /// The paths of the names in `pki/` that spell the store of the certificate that the node makes
+    /// in another case and are not that store, which the archive does not carry.
     pub left_out: Vec<PathBuf>,
+    /// The same for the store of the client identity of transfers. The copy logs each.
+    pub transfer_client_left_out: Vec<PathBuf>,
     /// The path of `pki/acme/current` where the archive holds a copy of the ACME store in which it
     /// names no whole certificate ([`super::acme::copy`]).
     pub acme_unserved: Option<PathBuf>,
 }
 
 /// Copy `pki/` of `state_root`: give `each` the path in the archive and the bytes of each regular
-/// file, those of the ACME store after the rest, and those of the store last, with no file `lock`
-/// at the top of the store.
+/// file, those of the ACME store after the rest, and those of each held store last, in the order of
+/// [`HELD`], with no file `lock` at the top of a store.
 ///
-/// The lock of the store is held shared from before its listing to after its last read, waiting
-/// for a change that holds it, and `waiting` runs once, before the first wait. A store with no lock
-/// file is refused beside a running server, and copied with no hold where the server is stopped.
+/// The lock of a store is held shared from before its listing to after its last read, waiting for
+/// a change that holds it, and `waiting` runs once for each store, before its first wait. A store
+/// with no lock file is refused beside a running server, and copied with no hold where the server
+/// is stopped.
 pub(super) fn copy(
     state_root: &Path,
     server: Server,
@@ -111,7 +144,6 @@ pub(super) fn copy(
     each: &mut Each<'_>,
 ) -> Result<Copied, StoreError> {
     let pki_path = state_root.join("pki");
-    let store_path = pki_path.join(DIRECTORY);
     let root = crate::flock::directory(state_root)?;
     // The caller found `pki/`, so one that is gone now moved.
     let pki =
@@ -129,12 +161,14 @@ pub(super) fn copy(
     // The listing finds the ACME store, under any case of its name where the volume ignores case,
     // skips it, and [`super::acme::copy`] copies it once, as `pki/acme`.
     let mut acme = None;
+    let tops = HELD.map(|held| held.directory);
     let (files, skipped) = list(
         &mut secrets,
         state_root,
-        DIRECTORY,
+        &tops,
         Some(&mut acme),
         Snapshot::Loose,
+        HELD[0].noun,
     )?;
     for file in &files {
         let shown = state_root.join(&file.relative);
@@ -147,15 +181,66 @@ pub(super) fn copy(
         None => None,
     };
     hooks::store();
-    let store = match open_directory(pki, OsStr::new(DIRECTORY), &store_path)? {
+    let mut copied = Copied {
+        acme_unserved,
+        ..Copied::default()
+    };
+    for held in &HELD {
+        let left_out = copy_held(
+            &root, pki, state_root, &skipped, held, server, waiting, each,
+        )?;
+        match held.directory {
+            DIRECTORY => copied.left_out = left_out,
+            _ => {
+                for path in &left_out {
+                    tracing::warn!(
+                        path = %path.display(),
+                        "a name in pki is the name of the store of the client identity of \
+                         transfers in another case, and is not that store, so the archive does \
+                         not carry it"
+                    );
+                }
+                copied.transfer_client_left_out = left_out;
+            }
+        }
+    }
+    Ok(copied)
+}
+
+/// Copy the store `held` of `pki`, where it is there, under its lock held shared from before its
+/// listing to after its last read, and give the names of `skipped` that spell the store in another
+/// case and are not the store.
+#[allow(clippy::too_many_arguments)]
+fn copy_held(
+    root: &OwnedFd,
+    pki: &OwnedFd,
+    state_root: &Path,
+    skipped: &[OsString],
+    held: &Held,
+    server: Server,
+    waiting: &mut dyn FnMut(&Path),
+    each: &mut Each<'_>,
+) -> Result<Vec<PathBuf>, StoreError> {
+    let pki_path = state_root.join("pki");
+    let store_path = pki_path.join(held.directory);
+    let spelled: Vec<&OsString> = skipped
+        .iter()
+        .filter(|name| {
+            name.as_bytes()
+                .eq_ignore_ascii_case(held.directory.as_bytes())
+        })
+        .collect();
+    let store = match open_directory(pki, OsStr::new(held.directory), &store_path)? {
         Some(store) => Some(store),
         // The listing found the store under its own name, and it is gone now.
-        None if skipped.iter().any(|name| name == DIRECTORY) => return Err(moved(&store_path)),
+        None if spelled.iter().any(|name| *name == held.directory) => {
+            return Err(moved(&store_path, held.noun));
+        }
         None => None,
     };
     // A skipped name is the store where it is the same directory, as on a volume that ignores
     // case. Any other is a directory of its own, which the archive does not carry.
-    let left_out: Vec<PathBuf> = skipped
+    let left_out: Vec<PathBuf> = spelled
         .iter()
         .filter(|name| !store.as_ref().is_some_and(|store| names(pki, name, store)))
         .map(|name| pki_path.join(name))
@@ -163,22 +248,19 @@ pub(super) fn copy(
     let Some(store) = store else {
         // With no store, `pki/` is still the directory that the copy read, as on a node with ACME
         // alone.
-        if !names(&root, OsStr::new("pki"), pki) {
+        if !names(root, OsStr::new("pki"), pki) {
             return Err(pki_moved(&pki_path));
         }
-        return Ok(Copied {
-            left_out,
-            acme_unserved,
-        });
+        return Ok(left_out);
     };
     let lock_path = store_path.join(LOCK);
     let mut told = false;
-    let held = match crate::flock::hold_in(
+    let hold = match crate::flock::hold_in(
         Place {
             directory: store.as_fd(),
             shown: &store_path,
         },
-        LOCK_FILE,
+        held.lock,
         Hold::Shared,
         // A hold opens the name again where another file took it while it waited, and can wait
         // for that one too: one wait, so one word of it.
@@ -190,38 +272,54 @@ pub(super) fn copy(
         },
     )? {
         Found::Held(file) => Some(file),
-        Found::Missing if server == Server::Running => return Err(missing(&lock_path)),
+        Found::Missing if server == Server::Running => {
+            return Err(missing(&lock_path, held.noun));
+        }
         Found::Missing => None,
         // A hold that waits is never busy.
         Found::Busy => return Err(StoreError::Owned { path: lock_path }),
     };
-    still(&root, pki, &pki_path, &store, &store_path)?;
+    still(root, pki, &pki_path, &store, &store_path, held)?;
     hooks::listing();
     let mut directories = vec![Directory {
         handle: store,
         parent: None,
-        name: OsString::from(DIRECTORY),
-        relative: Path::new("pki").join(DIRECTORY),
+        name: OsString::from(held.directory),
+        relative: Path::new("pki").join(held.directory),
     }];
-    let (files, _locks) = list(&mut directories, state_root, LOCK, None, Snapshot::Kept)?;
+    let (files, _locks) = list(
+        &mut directories,
+        state_root,
+        &[LOCK],
+        None,
+        Snapshot::Kept,
+        held.noun,
+    )?;
     for file in &files {
         hooks::reading(&file.relative);
         // A lock that another file replaced holds no change off, so no read goes on past it.
-        locked(&directories[0].handle, held.as_ref(), &lock_path)?;
+        locked(&directories[0].handle, hold.as_ref(), &lock_path, held.noun)?;
         let shown = state_root.join(&file.relative);
         // The bytes of the file that the listing opened, whatever its name names now.
         let mut bytes = Vec::new();
         file.opened
             .as_ref()
-            .ok_or_else(|| moved(&shown))?
+            .ok_or_else(|| moved(&shown, held.noun))?
             .read_to_end(&mut bytes)
             .map_err(|error| StoreError::unopenable(&shown, &error))?;
         each(&file.relative, &bytes)?;
     }
     // Before the copy counts: the lock, `pki/`, the store, each directory and each file are still
     // what the listing found, so the archive holds one state of the store.
-    locked(&directories[0].handle, held.as_ref(), &lock_path)?;
-    still(&root, pki, &pki_path, &directories[0].handle, &store_path)?;
+    locked(&directories[0].handle, hold.as_ref(), &lock_path, held.noun)?;
+    still(
+        root,
+        pki,
+        &pki_path,
+        &directories[0].handle,
+        &store_path,
+        held,
+    )?;
     for directory in &directories {
         if let Some(parent) = directory.parent
             && !names(
@@ -230,7 +328,7 @@ pub(super) fn copy(
                 &directory.handle,
             )
         {
-            return Err(moved(&state_root.join(&directory.relative)));
+            return Err(moved(&state_root.join(&directory.relative), held.noun));
         }
     }
     for file in &files {
@@ -240,23 +338,20 @@ pub(super) fn copy(
             .as_ref()
             .and_then(|opened| rustix::fs::fstat(opened).ok());
         if !matches!((named, opened), (Some(named), Some(opened)) if same(&named, &opened)) {
-            return Err(moved(&state_root.join(&file.relative)));
+            return Err(moved(&state_root.join(&file.relative), held.noun));
         }
     }
-    drop(held);
-    Ok(Copied {
-        left_out,
-        acme_unserved,
-    })
+    drop(hold);
+    Ok(left_out)
 }
 
 /// Each regular file under `directories[0]`, sorted by its path, with the names at its top that
-/// spell `top` in any case, which are left out and not entered. Each directory found is opened
-/// under its parent with no link followed and pushed onto `directories`. A link and an entry that
-/// is neither a file nor a directory are skipped, as the walk of the other secrets skips them.
+/// spell one of `tops` in any case, which are left out and not entered. Each directory found is
+/// opened under its parent with no link followed and pushed onto `directories`. A link and an entry
+/// that is neither a file nor a directory are skipped, as the walk of the other secrets skips them.
 ///
-/// For `pki/`, `top` is the store, which the caller copies under its lock. For the store, it is the
-/// lock, because a volume that ignores case takes `LOCK` as the lock. A directory
+/// For `pki/`, `tops` are the held stores, which the caller copies under their locks. For a store,
+/// it is the lock, because a volume that ignores case takes `LOCK` as the lock. A directory
 /// at the top that is the ACME store ([`super::acme::is_store`]) is not entered either, and where
 /// `acme` asks for it, its `stat` goes there. With
 /// [`Snapshot::Kept`], each entry is opened as it is found, and an open that finds another entry
@@ -264,9 +359,10 @@ pub(super) fn copy(
 fn list(
     directories: &mut Vec<Directory>,
     state_root: &Path,
-    top: &str,
+    tops: &[&str],
     mut acme: Option<&mut Option<Stat>>,
     snapshot: Snapshot,
+    noun: &str,
 ) -> Result<(Vec<File>, Vec<OsString>), StoreError> {
     use rustix::fs::FileType;
     let mut files = Vec::new();
@@ -282,7 +378,11 @@ fn list(
             if name == "." || name == ".." {
                 continue;
             }
-            if next == 0 && name.as_bytes().eq_ignore_ascii_case(top.as_bytes()) {
+            if next == 0
+                && tops
+                    .iter()
+                    .any(|top| name.as_bytes().eq_ignore_ascii_case(top.as_bytes()))
+            {
                 skipped.push(name);
                 continue;
             }
@@ -317,9 +417,13 @@ fn list(
             match kind {
                 FileType::RegularFile => {
                     let opened = match snapshot {
-                        Snapshot::Kept => {
-                            Some(open_file(&directories[next].handle, &name, &shown, &stat)?)
-                        }
+                        Snapshot::Kept => Some(open_file(
+                            &directories[next].handle,
+                            &name,
+                            &shown,
+                            &stat,
+                            noun,
+                        )?),
                         Snapshot::Loose => None,
                     };
                     files.push(File {
@@ -331,9 +435,9 @@ fn list(
                 }
                 FileType::Directory => {
                     let handle = open_directory(&directories[next].handle, &name, &shown)?
-                        .ok_or_else(|| moved(&shown))?;
+                        .ok_or_else(|| moved(&shown, noun))?;
                     if snapshot == Snapshot::Kept && !opens(&handle, &stat) {
-                        return Err(moved(&shown));
+                        return Err(moved(&shown, noun));
                     }
                     directories.push(Directory {
                         handle,
@@ -405,13 +509,14 @@ fn open_file(
     name: &OsStr,
     shown: &Path,
     found: &Stat,
+    noun: &str,
 ) -> Result<std::fs::File, StoreError> {
     let handle = open_regular(directory, name, shown).map_err(|error| match error {
-        Opened::Link | Opened::Other => moved(shown),
+        Opened::Link | Opened::Other => moved(shown, noun),
         Opened::Failed(error) => error,
     })?;
     if !opens(&handle, found) {
-        return Err(moved(shown));
+        return Err(moved(shown, noun));
     }
     Ok(std::fs::File::from(handle))
 }
@@ -476,9 +581,14 @@ pub(super) fn names(above: &OwnedFd, name: &OsStr, opened: &OwnedFd) -> bool {
 
 /// Refuse where the lock of `store` no longer names the file that `held` locked: a change can then
 /// hold the new file and run while the copy goes on. Nothing to check with no hold.
-fn locked(store: &OwnedFd, held: Option<&OwnedFd>, lock_path: &Path) -> Result<(), StoreError> {
+fn locked(
+    store: &OwnedFd,
+    held: Option<&OwnedFd>,
+    lock_path: &Path,
+    noun: &str,
+) -> Result<(), StoreError> {
     match held {
-        Some(held) if !names(store, OsStr::new(LOCK), held) => Err(moved(lock_path)),
+        Some(held) if !names(store, OsStr::new(LOCK), held) => Err(moved(lock_path, noun)),
         _ => Ok(()),
     }
 }
@@ -490,24 +600,25 @@ fn still(
     pki_path: &Path,
     store: &OwnedFd,
     store_path: &Path,
+    held: &Held,
 ) -> Result<(), StoreError> {
     if !names(root, OsStr::new("pki"), pki) {
         return Err(pki_moved(pki_path));
     }
-    if !names(pki, OsStr::new(DIRECTORY), store) {
-        return Err(moved(store_path));
+    if !names(pki, OsStr::new(held.directory), store) {
+        return Err(moved(store_path, held.noun));
     }
     Ok(())
 }
 
 /// The refusal where something of the store moved while the backup copied it.
-fn moved(path: &Path) -> StoreError {
+fn moved(path: &Path, noun: &str) -> StoreError {
     StoreError::Unopenable {
         path: path.to_path_buf(),
-        problem: String::from(
-            "changed while the backup copied the certificate that the node makes, and only the \
-             server changes it, under its lock. The archive would not hold one state of the \
-             store, so none was written. Run the backup again",
+        problem: format!(
+            "changed while the backup copied {noun}, and only the server changes it, under its \
+             lock. The archive would not hold one state of the store, so none was written. Run \
+             the backup again"
         ),
     }
 }
@@ -527,14 +638,14 @@ fn pki_moved(path: &Path) -> StoreError {
 }
 
 /// The refusal where the store has no lock file beside a running server.
-fn missing(path: &Path) -> StoreError {
+fn missing(path: &Path, noun: &str) -> StoreError {
     StoreError::Unopenable {
         path: path.to_path_buf(),
-        problem: String::from(
-            "is missing, so nothing holds the store of the certificate that the node makes still \
-             while a backup beside the running server copies it. The server makes the file when \
-             it changes the store. Run the backup again, and where the file is still missing, \
-             stop the server and run the backup then",
+        problem: format!(
+            "is missing, so nothing holds the store of {noun} still while a backup beside the \
+             running server copies it. The server makes the file when it changes the store. Run \
+             the backup again, and where the file is still missing, stop the server and run the \
+             backup then"
         ),
     }
 }
@@ -623,3 +734,9 @@ mod hooks {
 
     pub(super) fn opening(_: &std::path::Path) {}
 }
+
+// Its tests run the points of the copy, which only a build with debug assertions has.
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "transfer_client_tests.rs"]
+mod transfer_client_tests;
