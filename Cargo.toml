@@ -207,7 +207,7 @@ regex = { version = "1", default-features = false, features = [
 
 # Filesystem events, so an edit made with an editor is noticed. Events are hints: what decides is
 # the hash of what is on disk when we look.
-notify = "8"
+notify = "9"
 
 # Internal crates
 acme = { path = "crates/acme" }
