@@ -1255,8 +1255,18 @@ tadoru_install() {
 			fi
 			;;
 		gt)
-			soft_fail 1 "tadoru $installed is installed, and it is newer than $version." \
-				"an older build does not open the files of a newer one, so the script never goes back, also with --upgrade. Install $installed or a newer version."
+			# A pre-release is for a test, so name the way across for it: the removal keeps the
+			# roots, and a person takes it on purpose.
+			case $installed in
+			*-*)
+				soft_fail 1 "tadoru $installed is installed, and it is newer than $version." \
+					"an older build does not open the files of a newer one, so the script never goes back, also with --upgrade. $installed is a pre-release: to test $version, run sh tadoru-install.sh --uninstall, which keeps the roots, then sh tadoru-install.sh --version $version."
+				;;
+			*)
+				soft_fail 1 "tadoru $installed is installed, and it is newer than $version." \
+					"an older build does not open the files of a newer one, so the script never goes back, also with --upgrade. Install $installed or a newer version."
+				;;
+			esac
 			;;
 		esac
 	fi

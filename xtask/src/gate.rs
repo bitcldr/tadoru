@@ -3,7 +3,7 @@
 //! the order of versions come from `tadoru_core`.
 
 use serde::Deserialize;
-use tadoru_core::Version;
+use tadoru_core::{ReleaseTagProblem, Version, VersionProblem};
 
 use crate::error::Error;
 use crate::event::{CI_WORKFLOW, Sha};
@@ -97,42 +97,23 @@ pub fn ci_passed(sha: &Sha, run: &CiRun, jobs: &[Job]) -> Result<(), Error> {
     }
 }
 
-/// The release tags: `v` and a version of one of these four forms, where N is a decimal number
-/// from 1 with no leading zero.
-pub const TAG_FORMS: &str = "vX.Y.Z-alpha.N, vX.Y.Z-beta.N, vX.Y.Z-rc.N or vX.Y.Z";
-
-/// The words of a pre-release part that a release tag may hold, before `.N`.
-const STAGES: [&str; 3] = ["alpha", "beta", "rc"];
-
 /// The version of the release tag `v` and `declared`, the version of Cargo.toml. The tag is one of
-/// [`TAG_FORMS`], with no build metadata.
+/// the forms of `tadoru_core::RELEASE_TAG_FORMS`, with no build metadata.
 pub fn release_version(declared: &str) -> Result<Version, Error> {
     let tag = format!("v{declared}");
-    let refused = |detail: String| Error::TagForm {
+    Version::parse_release_tag(&tag).map_err(|problem| Error::TagForm {
         tag: tag.clone(),
-        detail,
-    };
-    if declared.contains('+') {
-        return Err(refused("it holds build metadata after +".to_owned()));
-    }
-    let version = Version::parse_tag(&tag).map_err(|problem| refused(problem.to_string()))?;
-    // No number of `MAJOR.MINOR.PATCH` holds a `-`, so the first one starts the pre-release part.
-    if let Some((_, pre)) = declared.split_once('-') {
-        let stage_ok = pre.split_once('.').is_some_and(|(stage, number)| {
-            STAGES.contains(&stage)
-                && !number.is_empty()
-                && !number.starts_with('0')
-                && number.bytes().all(|byte| byte.is_ascii_digit())
-        });
-        if !stage_ok {
-            return Err(refused(format!("its pre-release part is {pre:?}")));
-        }
-    }
-    Ok(version)
+        detail: match problem {
+            ReleaseTagProblem::Grammar(VersionProblem::BuildMetadata) => {
+                "it holds build metadata after +".to_owned()
+            }
+            other => other.to_string(),
+        },
+    })
 }
 
 /// The version of a tag run. The tag is `v` and the Cargo version, byte for byte, and one of
-/// [`TAG_FORMS`].
+/// the release forms.
 pub fn tag_version(tag: &str, declared: &str) -> Result<Version, Error> {
     if tag.strip_prefix('v') != Some(declared) {
         return Err(Error::TagNotCargo {
@@ -141,6 +122,25 @@ pub fn tag_version(tag: &str, declared: &str) -> Result<Version, Error> {
         });
     }
     release_version(declared)
+}
+
+/// No published release has a tag outside the release forms, such as a build of main of before.
+/// GitHub can start the notes of a release at any published release where it picks the start
+/// itself, and such a release sorts among the release tags in ways that the order rule and the
+/// update check do not read. A draft does not count: GitHub never starts notes at one.
+pub fn only_release_tags(releases: &[GhRelease]) -> Result<(), Error> {
+    let foreign: Vec<&str> = releases
+        .iter()
+        .filter(|release| !release.draft && release_tag(&release.tag_name).is_none())
+        .map(|release| release.tag_name.as_str())
+        .collect();
+    if foreign.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::ForeignReleases {
+            tags: foreign.join(", "),
+        })
+    }
 }
 
 /// The version of `name` where it is a release tag, and none for any other tag, such as a tag of
@@ -169,8 +169,10 @@ pub fn order(version: &Version, tags: &[impl AsRef<str>]) -> Result<(), Error> {
 
 /// The tag of the newest published release below `version`, where the notes start. A stable version
 /// counts stable releases alone, and a pre-release counts any. A release is a pre-release where its
-/// flag or its version says so. A release whose tag is not a release tag does not count. None
-/// means the whole history.
+/// flag or its version says so. A release whose tag is not a release tag does not count, and
+/// `only_release_tags` keeps such a published release out of the repository before a plan. None
+/// where no release of the channel is below: GitHub then picks the start itself among the published
+/// releases, which are all of the release forms, and with none it takes the whole history.
 pub fn notes_base<'a>(version: &Version, releases: &'a [GhRelease]) -> Option<&'a str> {
     releases
         .iter()
@@ -306,7 +308,7 @@ mod tests {
                 "{declared:?}: {found:?}"
             );
             let text = found.expect_err("refused").to_string();
-            assert!(text.contains(TAG_FORMS), "{text}");
+            assert!(text.contains(tadoru_core::RELEASE_TAG_FORMS), "{text}");
         }
     }
 
@@ -401,6 +403,25 @@ mod tests {
         // The control: with its flag false, v0.1.7 is stable.
         let flag_off = releases(&[("v0.1.0", false, false), ("v0.1.7", false, false)]);
         assert_eq!(notes_base(&version("0.2.0"), &flag_off), Some("v0.1.7"));
+    }
+
+    #[test]
+    fn a_published_release_of_another_form_stops_the_plan() {
+        let list = releases(&[
+            ("v0.1.0-dev.50", false, true),
+            ("v0.1.0-alpha.1", false, true),
+            ("v0.1.0-dev.51", true, true),
+            ("v0.1.0-foo", false, true),
+        ]);
+        let found = only_release_tags(&list);
+        assert!(
+            matches!(&found, Err(Error::ForeignReleases { tags }) if tags == "v0.1.0-dev.50, v0.1.0-foo"),
+            "{found:?}"
+        );
+        let text = found.expect_err("refused").to_string();
+        assert!(text.contains("delete"), "{text}");
+        // The control: a draft of another form, and releases of the forms, pass.
+        assert!(only_release_tags(&list[1..3]).is_ok());
     }
 
     #[test]

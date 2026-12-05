@@ -302,8 +302,8 @@ fn the_version_names_the_build_where_it_is_known() {
     );
     let printed = <Args as clap::CommandFactory>::command().render_version();
     let want = match BUILD {
-        None => format!("tadoru {}", RELEASE_VERSION),
-        Some(build) => format!("tadoru {} ({build})", RELEASE_VERSION),
+        None => format!("tadoru {}", workspace_version()),
+        Some(build) => format!("tadoru {} ({build})", workspace_version()),
     };
     assert_eq!(printed.trim_end(), want);
 }
@@ -329,10 +329,28 @@ fn the_help_calls_the_product_a_dns_server() {
     );
 }
 
-/// An archive names the version that the binary names: the version of the workspace.
+/// The version of `[workspace.package]` in the root `Cargo.toml`, read from the file, so a test
+/// that compares with it does not compare a value of the build with itself.
+fn workspace_version() -> String {
+    let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml");
+    let text = std::fs::read_to_string(manifest).expect("the root manifest reads");
+    let package = text
+        .split_once("\n[workspace.package]\n")
+        .expect("the root manifest has [workspace.package]")
+        .1;
+    package
+        .lines()
+        .take_while(|line| !line.starts_with('['))
+        .find_map(|line| line.strip_prefix("version = \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .expect("[workspace.package] names a version")
+        .to_owned()
+}
+
+/// The binary, and so its backups, name the version of the workspace, as a release tag does.
 #[test]
-fn an_archive_names_the_version_of_the_workspace() {
-    assert_eq!(cli::ArchiveVersion::DECLARED.as_str(), RELEASE_VERSION);
+fn the_binary_names_the_version_of_the_workspace() {
+    assert_eq!(RELEASE_VERSION, workspace_version());
 }
 
 /// The host name is the trimmed text of the file, where it fits the rule of `name`. A file
@@ -362,7 +380,7 @@ fn the_host_name_is_read_trimmed_and_held_to_the_rule_of_name() {
 #[test]
 fn the_process_names_the_version_of_the_build() {
     let process = process(api::info::Started::now(), None);
-    assert_eq!(process.version, RELEASE_VERSION);
+    assert_eq!(process.version, workspace_version());
     assert_eq!(process.build, BUILD);
 }
 

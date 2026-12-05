@@ -5,7 +5,9 @@
 //! and the order is its section 11. In `core`, with no IO, so the task of the check and its tests
 //! read one rule.
 //!
-//! The release workflow reads the grammar and the order too, for the tag of a release.
+//! A release tag is one of four forms of that grammar: `vX.Y.Z-alpha.N`, `vX.Y.Z-beta.N`,
+//! `vX.Y.Z-rc.N` or `vX.Y.Z`. The release workflow holds a new tag to them, and the update check
+//! counts no release of another form. So both read one rule.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -31,6 +33,26 @@ enum Identifier {
     Numeric(u64),
     /// At least one letter or `-`.
     Alphanumeric(String),
+}
+
+/// The four forms of a release tag, where N is a decimal number from 1 with no leading zero.
+pub const RELEASE_TAG_FORMS: &str = "vX.Y.Z-alpha.N, vX.Y.Z-beta.N, vX.Y.Z-rc.N or vX.Y.Z";
+
+/// The words of a pre-release part that a release tag may hold, before `.N`.
+const RELEASE_STAGES: [&str; 3] = ["alpha", "beta", "rc"];
+
+/// Why a tag is not a release tag.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReleaseTagProblem {
+    /// The tag is outside the grammar of a version tag.
+    #[error("{0}")]
+    Grammar(VersionProblem),
+    /// The version has a pre-release part of another form.
+    #[error("its pre-release part is {pre:?}")]
+    Form {
+        /// The pre-release part, without its `-`.
+        pre: String,
+    },
 }
 
 /// The part of a version that a refusal names.
@@ -137,6 +159,37 @@ impl Version {
     #[must_use]
     pub fn prerelease(&self) -> bool {
         !self.pre.is_empty()
+    }
+
+    /// Whether the version is of a release tag: no pre-release part, or `alpha`, `beta` or `rc`
+    /// and a number from 1. A number has no leading zero by the grammar.
+    #[must_use]
+    pub fn release_form(&self) -> bool {
+        match self.pre.as_slice() {
+            [] => true,
+            [Identifier::Alphanumeric(stage), Identifier::Numeric(number)] => {
+                RELEASE_STAGES.contains(&stage.as_str()) && *number >= 1
+            }
+            _ => false,
+        }
+    }
+
+    /// Reads a release tag: a tag of [`Version::parse_tag`] in one of [`RELEASE_TAG_FORMS`].
+    ///
+    /// # Errors
+    ///
+    /// [`ReleaseTagProblem::Grammar`] for a tag outside the grammar, build metadata included,
+    /// and [`ReleaseTagProblem::Form`] for a version of another form, such as `v0.1.0-dev.5`.
+    pub fn parse_release_tag(tag: &str) -> Result<Self, ReleaseTagProblem> {
+        let version = Self::parse_tag(tag).map_err(ReleaseTagProblem::Grammar)?;
+        if version.release_form() {
+            Ok(version)
+        } else {
+            let pre = tag.split_once('-').map_or("", |(_, pre)| pre);
+            Err(ReleaseTagProblem::Form {
+                pre: pre.to_owned(),
+            })
+        }
     }
 
     /// Reads `MAJOR.MINOR.PATCH`, then a pre-release part after `-`, of ASCII text with no `+`.
@@ -370,13 +423,16 @@ pub struct Newest {
 impl Newest {
     /// The counted release with the highest version, among `releases`.
     ///
-    /// A draft never counts. A pre-release counts where `prereleases` is [`Prereleases::Count`],
-    /// or where `running` is a pre-release itself. `None` where nothing counts.
+    /// A draft never counts, and neither does a release whose tag is not of the release forms,
+    /// such as a build of main of before, `v0.1.0-dev.50`, which would sort above an alpha. A
+    /// pre-release counts where `prereleases` is [`Prereleases::Count`], or where `running` is a
+    /// pre-release itself. `None` where nothing counts.
     #[must_use]
     pub fn of(releases: &[Release], running: &Version, prereleases: Prereleases) -> Option<Self> {
         let counts_prereleases = prereleases == Prereleases::Count || running.prerelease();
         let release = releases
             .iter()
+            .filter(|release| release.version.release_form())
             .filter(|release| !release.draft && (counts_prereleases || !release.prerelease))
             .max_by(|a, b| a.version.cmp(&b.version))?;
         Some(Self {

@@ -761,3 +761,88 @@ fn the_release_tags_rank_alpha_beta_rc_then_final() {
         assert!(tag(text).prerelease(), "{text}");
     }
 }
+
+#[test]
+fn a_release_tag_is_alpha_beta_rc_or_final_with_n_from_1() {
+    for tag in [
+        "v0.1.0-alpha.1",
+        "v0.1.0-beta.2",
+        "v0.1.0-rc.10",
+        "v0.1.0",
+        "v0.1.0-alpha.1234567890123456789",
+    ] {
+        assert_eq!(
+            Version::parse_release_tag(tag).unwrap(),
+            self::tag(tag),
+            "{tag}"
+        );
+    }
+    for (tag, pre) in [
+        ("v0.1.0-dev.5", "dev.5"),
+        ("v0.1.0-foo", "foo"),
+        ("v0.1.0-alpha", "alpha"),
+        ("v0.1.0-alpha.0", "alpha.0"),
+        ("v0.1.0-alpha.1.2", "alpha.1.2"),
+        ("v0.1.0-alpha.1.dev.5", "alpha.1.dev.5"),
+        ("v0.1.0-Alpha.1", "Alpha.1"),
+        ("v0.1.0-rc-1", "rc-1"),
+        ("v0.1.0-1.alpha", "1.alpha"),
+    ] {
+        assert_eq!(
+            Version::parse_release_tag(tag),
+            Err(ReleaseTagProblem::Form {
+                pre: pre.to_owned()
+            }),
+            "{tag}"
+        );
+    }
+    for tag in [
+        "v0.1.0-alpha.01",
+        "v0.1.0+build.1",
+        "v0.1.0-alpha.1+b",
+        "0.1.0",
+        "v0.1",
+    ] {
+        assert!(
+            matches!(
+                Version::parse_release_tag(tag),
+                Err(ReleaseTagProblem::Grammar(_))
+            ),
+            "{tag}"
+        );
+    }
+}
+
+/// A build of main of before sorts above an alpha and a beta of its version, so the update check
+/// counts no release whose tag is not of the release forms. Break: drop the filter of the forms.
+#[test]
+fn an_old_dev_release_is_never_the_newest() {
+    let feed = |tags: &[&str]| -> Vec<Release> {
+        tags.iter()
+            .map(|tag| Release::new(tag, NEITHER).unwrap())
+            .collect()
+    };
+    let running = running("0.1.0-alpha.1");
+    let found = Newest::of(
+        &feed(&["v0.1.0-dev.50", "v0.1.0-alpha.1"]),
+        &running,
+        Prereleases::Skip,
+    )
+    .unwrap();
+    assert!(!found.newer());
+    assert_eq!(found.version(), &tag("v0.1.0-alpha.1"));
+    // With nothing of the release forms, nothing counts.
+    assert_eq!(
+        Newest::of(&feed(&["v0.1.0-dev.50"]), &running, Prereleases::Count),
+        None
+    );
+    // The control: a beta of the forms is newer.
+    let found = Newest::of(
+        &feed(&["v0.1.0-dev.50", "v0.1.0-beta.1"]),
+        &running,
+        Prereleases::Skip,
+    )
+    .unwrap();
+    assert!(found.newer());
+    assert_eq!(found.version(), &tag("v0.1.0-beta.1"));
+}

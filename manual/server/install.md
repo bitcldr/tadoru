@@ -53,7 +53,9 @@ The tag is `v` and the version, in one of four forms, where N is a number from 1
 
 The tag of the image is the version without its `v`, such as `0.2.0-alpha.1`. A pre-release is for
 a test, so do not keep a host on one. Only a release without a part after `-` is marked as the
-latest release. A release is never deleted and never replaced.
+latest release. The release workflow never deletes or replaces a release. Only the maintainer
+deletes one, by hand: an old release whose tag is of none of the four forms, as "Make a release"
+says.
 
 A tag of the image is always one version. There is no `latest` tag, and a tag never moves to
 another image.
@@ -98,19 +100,23 @@ what the project published. The check of `SHA256SUMS` above is the step that suc
 Only the maintainer makes a release. The release workflow publishes nothing until the maintainer
 sets the variable `RELEASES_ENABLED` of the repository to `true`. To make a release:
 
-1. Set `version` of `[workspace.package]` in `Cargo.toml` to the new version, such as
+1. Delete each published release whose tag is of none of the four forms, such as an old build
+   of `main` like `v0.1.0-dev.126`, with its tag and its image. The workflow refuses to plan
+   while one is there, because GitHub can start the notes of a new release at it, and its
+   message names each one.
+2. Set `version` of `[workspace.package]` in `Cargo.toml` to the new version, such as
    `0.2.0-alpha.1`.
-2. Bring each `Cargo.lock` up to date with the new version. CI refuses a lock that is out of date.
+3. Bring each `Cargo.lock` up to date with the new version. CI refuses a lock that is out of date.
 
    ```bash
    cargo update --workspace
    for m in crates/*/fuzz/Cargo.toml; do cargo update --workspace --manifest-path "$m"; done
    ```
 
-3. Commit the changes, and push them to `main`.
-4. Wait until CI passes for that commit on `main`. The workflow refuses a tag of a commit that has
+4. Commit the changes, and push them to `main`.
+5. Wait until CI passes for that commit on `main`. The workflow refuses a tag of a commit that has
    no passing CI run of a push.
-5. Push the tag: `v` and the version, at that commit.
+6. Push the tag: `v` and the version, at that commit.
 
 ```bash
 git tag v0.2.0-alpha.1

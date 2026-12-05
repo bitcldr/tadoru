@@ -4467,9 +4467,22 @@ fn a_newer_version_never_gives_way() {
                 args,
                 &format!("tadoru {installed} is installed, and it is newer than {asked}."),
             );
+            // An installed pre-release names the way across, and a release names a newer version.
+            let way = if installed.contains('-') {
+                format!(
+                    "{installed} is a pre-release: to test {asked}, run sh tadoru-install.sh --uninstall, which keeps the roots, then sh tadoru-install.sh --version {asked}."
+                )
+            } else {
+                format!("Install {installed} or a newer version.")
+            };
             each_shell(&machine, args, |shell, run| {
                 assert!(
                     run.errors()[1].contains("also with --upgrade"),
+                    "{shell}: {:?}",
+                    run.errors()
+                );
+                assert!(
+                    run.errors()[1].ends_with(&way),
                     "{shell}: {:?}",
                     run.errors()
                 );
@@ -4500,6 +4513,13 @@ fn an_old_build_of_main_ranks_by_the_order_of_versions_alone() {
                     !run.stderr.contains("run number"),
                     "{shell}: {:?}",
                     run.stderr
+                );
+                assert!(
+                    run.errors()[1].ends_with(&format!(
+                        "run sh tadoru-install.sh --uninstall, which keeps the roots, then sh tadoru-install.sh --version {asked}."
+                    )),
+                    "{shell}: {:?}",
+                    run.errors()
                 );
             });
         }

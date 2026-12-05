@@ -445,6 +445,38 @@ fn a_version_that_is_not_alpha_beta_rc_or_final_is_refused() {
     );
 }
 
+/// A published release of a build of main of before stops the plan, since GitHub can start the
+/// notes there. A draft of one does not. Break: drop the gate, or let a draft count.
+#[test]
+fn a_retained_dev_release_stops_the_plan_until_it_is_deleted() {
+    let (repos, sha) = at_main();
+    let root = repos.dir.path();
+    git(&repos.work, &["tag", "v1.0.0"]);
+    git(&repos.work, &["push", "--quiet", "origin", "v1.0.0"]);
+    let dev = |draft: bool| {
+        format!(
+            "{{\"tag_name\":\"v0.9.0\",\"draft\":false,\"prerelease\":false}}\n\
+             {{\"tag_name\":\"v1.0.0-dev.126\",\"draft\":{draft},\"prerelease\":true}}\n"
+        )
+    };
+    answer(root, RELEASES, ".[]", &dev(false), true);
+    for (passed, text) in [
+        tag_run(&repos.work, &sha, false),
+        dispatch(&repos.work, &sha),
+    ] {
+        assert!(
+            !passed
+                && text.contains("not release tags: v1.0.0-dev.126")
+                && text.contains("delete each such release"),
+            "{text}"
+        );
+    }
+    // The control: a draft of it does not count, and the notes start at v0.9.0.
+    answer(root, RELEASES, ".[]", &dev(true), true);
+    let (passed, text) = tag_run(&repos.work, &sha, false);
+    assert!(passed && text.contains("notes_from=v0.9.0\n"), "{text}");
+}
+
 #[test]
 fn a_test_build_below_a_release_tag_is_refused() {
     let (repos, sha) = at_main();

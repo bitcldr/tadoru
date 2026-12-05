@@ -648,7 +648,7 @@ fn main() -> std::process::ExitCode {
             }
         };
         let roots = Roots::resolve(&args.roots(), &bootstrap);
-        return cli::archive(what, &roots, cli::ArchiveVersion::DECLARED);
+        return cli::archive(what, &roots);
     }
 
     // A panic message and the last line of a start that fails go to standard error through a

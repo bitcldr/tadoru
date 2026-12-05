@@ -214,6 +214,7 @@ fn plan(out: &Path) -> Result<(), Error> {
     let declared = checkout::declared_version(dir)?;
     let releases: Vec<gate::GhRelease> =
         run::gh_api(&format!("repos/{repository}/releases?per_page=100"), ".[]")?;
+    gate::only_release_tags(&releases)?;
     let version = match &source.trigger {
         Trigger::Tag(tag) => gate::tag_version(tag, &declared)?,
         Trigger::Test => gate::release_version(&declared)?,

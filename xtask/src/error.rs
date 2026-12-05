@@ -139,9 +139,14 @@ pub enum Error {
 
     #[error(
         "{tag} is not a release tag: {detail}. A release tag is {forms}, where N is a number from 1 with no leading zero, and it holds no build metadata; set such a version in Cargo.toml, then tag it",
-        forms = crate::gate::TAG_FORMS
+        forms = tadoru_core::RELEASE_TAG_FORMS
     )]
     TagForm { tag: String, detail: String },
+
+    #[error(
+        "the repository holds published releases whose tags are not release tags: {tags}. GitHub can start the notes of a new release at one of them; delete each such release, with its tag and its image, then run this again"
+    )]
+    ForeignReleases { tags: String },
 
     #[error(
         "the plan of a test build, of the version {version}, is never published; only the plan of a tag run publishes"

@@ -622,6 +622,11 @@ fn the_release_group_takes_the_condition_of_plan() {
         ),
         "the group of release.yml does not repeat the condition of plan"
     );
+    // A push that deletes a tag starts no run, so deleting old tags makes no failed runs.
+    assert!(
+        condition.contains("github.event_name == 'push' && !github.event.deleted"),
+        "a deleted tag starts a release run: {condition}"
+    );
 }
 
 /// `build` selects the toolchain that `plan` read before check-plan runs `cargo metadata`, so the
@@ -645,8 +650,9 @@ fn the_release_build_selects_its_toolchain_before_check_plan() {
     );
 }
 
-/// A run by hand releases main alone, whether releases are enabled or not: each clause of the
-/// event of a run by hand also names the ref of main, and no clause admits an event by negation.
+/// A run by hand builds and tests main alone, whether releases are enabled or not: each clause of
+/// the event of a run by hand also names the ref of main, and no clause admits an event by
+/// negation.
 #[test]
 fn a_run_by_hand_of_the_release_is_of_main_alone() {
     let workflow = release_workflow();
@@ -3275,7 +3281,7 @@ mod publish_job {
     }
 
     /// The order of the gates, the token only where a script needs it, no expression inside a
-    /// script, the same helper check as `build`, and the stop flag on the draft alone.
+    /// script, the same helper check as `build`, and no stop on purpose in either stage.
     #[test]
     fn publish_checks_its_tools_and_logs_in_before_the_helper() {
         let job = job();
