@@ -2535,7 +2535,9 @@ impl metrics::Recorder for CountOf {
                 .is_some_and(|label| label.key() == self.label && label.value() == self.value)
             && labels.next().is_none();
         if wanted {
-            metrics::Counter::from_arc(Arc::clone(&self.count))
+            metrics::Counter::from_arc(
+                Arc::clone(&self.count) as Arc<dyn metrics::CounterFn + Send + Sync>
+            )
         } else {
             metrics::Counter::noop()
         }

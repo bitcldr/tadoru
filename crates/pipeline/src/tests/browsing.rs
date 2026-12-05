@@ -319,7 +319,7 @@ impl metrics::Recorder for Tally {
         };
         let mut counts = self.counts.lock().unwrap();
         let count = counts.entry(name).or_default();
-        metrics::Counter::from_arc(Arc::clone(count))
+        metrics::Counter::from_arc(Arc::clone(count) as Arc<dyn metrics::CounterFn + Send + Sync>)
     }
 
     fn register_gauge(
@@ -329,7 +329,7 @@ impl metrics::Recorder for Tally {
     ) -> metrics::Gauge {
         let mut gauges = self.gauges.lock().unwrap();
         let gauge = gauges.entry(key.name().to_string()).or_default();
-        metrics::Gauge::from_arc(Arc::clone(gauge))
+        metrics::Gauge::from_arc(Arc::clone(gauge) as Arc<dyn metrics::GaugeFn + Send + Sync>)
     }
 
     fn register_histogram(
