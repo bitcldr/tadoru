@@ -29,13 +29,36 @@ const END = START + 23 * HOUR_MS
 const at = (index: number) => START + index * HOUR_MS
 
 // The box of each chart measures 800 by 160 px. Every other box, such as the span in which
-// Recharts measures the text of a tick, measures 0, as in happy-dom.
+// Recharts measures the text of a tick, measures 0, as in happy-dom. Recharts reads the size of the
+// box through clientWidth and clientHeight, and other parts of it through getBoundingClientRect, so
+// the three give the same size.
+const WIDTH = 800
+const HEIGHT = 160
+const chartBox = (element: Element) => element.classList.contains("recharts-responsive-container")
 const original = HTMLElement.prototype.getBoundingClientRect
+const clientSize = (name: "clientWidth" | "clientHeight", size: number) => {
+  const get = Object.getOwnPropertyDescriptor(Element.prototype, name)?.get
+  vi.spyOn(HTMLElement.prototype, name, "get").mockImplementation(function (this: HTMLElement) {
+    return chartBox(this) ? size : (get?.call(this) ?? 0)
+  })
+}
 beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (!this.classList.contains("recharts-responsive-container")) return original.call(this)
-    return { width: 800, height: 160, top: 0, left: 0, right: 800, bottom: 160, x: 0, y: 0, toJSON: () => ({}) }
+    if (!chartBox(this)) return original.call(this)
+    return {
+      width: WIDTH,
+      height: HEIGHT,
+      top: 0,
+      left: 0,
+      right: WIDTH,
+      bottom: HEIGHT,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    }
   })
+  clientSize("clientWidth", WIDTH)
+  clientSize("clientHeight", HEIGHT)
 })
 
 function hour(index: number, counts: Partial<Hour>): Hour {
