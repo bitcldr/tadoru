@@ -43,7 +43,7 @@ mod tests;
 pub use folders::{remove_empty_folders, remove_segment};
 pub use open::{AppendError, OpenSegment, SegmentError};
 pub use seal::Sealed;
-pub use start::{Kept, Known, Log, Report, Shape, Start, start};
+pub use start::{Kept, Known, Log, Report, Shape, Start, open_next, start};
 
 use crate::frame::NAME_BLOOM_BYTES;
 

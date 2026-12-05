@@ -405,3 +405,34 @@ fn a_reseal_keeps_a_corrupt_frame_that_whole_trailer_parts_follow() {
     );
     assert_eq!(ids(&tree), (1..=3).collect());
 }
+
+#[test]
+fn a_new_head_takes_the_store_of_the_newest_head_and_not_that_of_the_caller() {
+    let (_root, _recorder, tree) = store();
+    drop(begin(&tree, DAY + HOUR, None));
+    let other = Start {
+        store: [9; 16],
+        now: DAY + 25 * HOUR,
+        covered: None,
+        size_bound: segment_bytes(1024),
+    };
+    // A start on the next day opens a segment with a new head.
+    let next = start(&tree, &other).unwrap();
+    assert_eq!(next.report.store, Some(STORE));
+    drop(next);
+    let last = start(
+        &tree,
+        &Start {
+            now: DAY + 26 * HOUR,
+            ..other
+        },
+    )
+    .unwrap();
+    assert_eq!(last.report.store, Some(STORE), "the head of the next day");
+    let stores: Vec<Option<[u8; 16]>> = last.segments.iter().map(|known| known.store).collect();
+    assert!(!stores.is_empty());
+    assert!(
+        stores.iter().all(|store| *store == Some(STORE)),
+        "{stores:?}"
+    );
+}

@@ -1,0 +1,107 @@
+//! The count groups of the questions that the log keeps no row of: their counters of today, their
+//! keys and the rest past their bound, their hours, their bytes, and their split into counts frames
+//! that each fit a frame.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::time::Duration;
+
+use super::counts::{Counts, split};
+use super::testing::{HOUR, NOW, count};
+use crate::counted::QueryCount;
+use crate::frame::{self, Body, CountGroup, Counters, MAX_GROUPS, MAX_KEYS, MAX_RCODES, MAX_TYPES};
+use crate::testing::facts;
+use crate::{Privacy, Source};
+
+fn of(at: i64, qtype: u16, rcode: u16, source: Source) -> QueryCount {
+    let mut facts = facts(at, qtype, rcode, source);
+    facts.elapsed = Duration::from_micros(1_500);
+    facts.authoritative = Some(source == Source::Local);
+    facts.transport = Some(tadoru_core::Transport::Udp);
+    QueryCount::new(&facts, Privacy::STORE_ALL)
+}
+
+#[test]
+fn a_question_counts_into_the_counters_of_today() {
+    let mut counts = Counts::default();
+    for one in [
+        of(NOW, 1, 0, Source::Cache),
+        of(NOW, 1, 2, Source::Forwarded),
+        of(NOW, 28, 3, Source::Blocked),
+        of(NOW, 28, 5, Source::Blocked),
+        of(NOW, 6, 0, Source::Local),
+    ] {
+        counts.add(&one, Duration::ZERO);
+    }
+    let (groups, bytes, oldest) = counts.take();
+    assert!(bytes > 0);
+    assert_eq!(oldest, Some(Duration::ZERO));
+    assert_eq!(groups.len(), 1);
+    let group = &groups[0];
+    assert_eq!(group.hour, NOW.div_euclid(HOUR) * HOUR);
+    let c = &group.counters;
+    assert_eq!((c.queries, c.blocked, c.cached), (5, 2, 1));
+    // A SERVFAIL fails, and a refusal of policy is no failure, whatever its code.
+    assert_eq!((c.failed, c.failures), (1, 1));
+    assert_eq!(c.authoritative, 1);
+    assert_eq!(c.source(Source::Blocked), 2);
+    assert_eq!(c.transport(tadoru_core::Transport::Udp), 5);
+    assert_eq!(c.types, [(1, 2), (6, 1), (28, 2)]);
+    assert_eq!(c.rcodes, [(0, 2), (2, 1), (3, 1), (5, 1)]);
+    let band = crate::bands::band_of(1_500);
+    assert_eq!((c.bands[band], c.band_sums[band]), (5, 7_500));
+    assert!(counts.is_empty());
+}
+
+#[test]
+fn keys_past_their_bound_count_in_the_rest_and_hours_rise() {
+    let mut counts = Counts::default();
+    let mut grew = 0;
+    for qtype in 0..MAX_TYPES as u16 + 10 {
+        grew += counts.add(&count(NOW, qtype + 1), Duration::from_secs(5));
+    }
+    counts.add(&count(NOW - 3 * HOUR, 1), Duration::from_secs(2));
+    // A key that a group holds already adds no byte.
+    assert_eq!(counts.add(&count(NOW, 1), Duration::from_secs(9)), 0);
+    let (groups, bytes, oldest) = counts.take();
+    assert!(bytes >= grew, "{bytes} {grew}");
+    assert_eq!(oldest, Some(Duration::from_secs(2)));
+    let hours: Vec<i64> = groups.iter().map(|group| group.hour).collect();
+    assert!(hours[0] < hours[1]);
+    let now = &groups[1].counters;
+    assert_eq!(now.types.len(), MAX_TYPES);
+    assert_eq!(now.other_types, 10);
+    assert_eq!(now.queries, MAX_TYPES as u64 + 11);
+}
+
+/// A group of the hour `n` that holds `types` types and `rcodes` codes.
+fn group(n: i64, types: usize, rcodes: usize) -> CountGroup {
+    CountGroup {
+        hour: n * HOUR,
+        counters: Counters {
+            queries: 1,
+            types: (0..types as u16).map(|key| (key, 1)).collect(),
+            rcodes: (0..rcodes as u16).map(|key| (key, 1)).collect(),
+            ..Counters::default()
+        },
+    }
+}
+
+#[test]
+fn the_split_keeps_each_counts_frame_within_its_groups_and_its_keys() {
+    let many: Vec<CountGroup> = (0..2_500).map(|n| group(n, 1, 1)).collect();
+    let frames = split(many);
+    let sizes: Vec<usize> = frames.iter().map(Vec::len).collect();
+    assert_eq!(sizes, [MAX_GROUPS, MAX_GROUPS, 2_500 - 2 * MAX_GROUPS]);
+    let full: Vec<CountGroup> = (0..500).map(|n| group(n, MAX_TYPES, MAX_RCODES)).collect();
+    let frames = split(full);
+    let per = MAX_KEYS / (MAX_TYPES + MAX_RCODES);
+    assert_eq!(frames[0].len(), per);
+    assert_eq!(frames.iter().map(Vec::len).sum::<usize>(), 500);
+    // Each frame encodes and reads back, so each is within the bounds of a frame.
+    for groups in frames {
+        let bytes = frame::write(0, &Body::Counts(groups)).unwrap();
+        assert!(frame::Header::parse(&bytes).is_ok());
+    }
+    assert_eq!(split(Vec::new()), Vec::<Vec<CountGroup>>::new());
+}
