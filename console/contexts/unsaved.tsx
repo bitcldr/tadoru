@@ -5,9 +5,13 @@ import { useTranslation } from "react-i18next"
 import { Ask } from "@/components/feedback/ask"
 import { asksBeforeMove, asksBeforeUnload, type Place, samePlace } from "@/lib/leave-guard"
 
+// The words of the question, as two keys of common.json, where a change is not a draft, such as a
+// secret that the server shows once. Without them, the question counts the changes.
+export type LeaveWords = { title: string; text: string }
+
 type Unsaved = {
-  // A form tells the count of its changes. 0 means no changes.
-  report: (count: number) => void
+  // A form tells the count of its changes, and the words of its question. 0 means no changes.
+  report: (count: number, words?: LeaveWords) => void
   // Runs go at once with no changes. With changes, it asks first, and runs
   // go only after "Leave". It is for an action that is no move of the
   // router, such as "Log out".
@@ -26,6 +30,7 @@ const UnsavedContext = createContext<Unsaved | null>(null)
 export function UnsavedProvider({ children }: Readonly<{ children: React.ReactNode }>) {
   const { t } = useTranslation()
   const [count, setCount] = useState(0)
+  const [words, setWords] = useState<LeaveWords | null>(null)
   // The blocker reads the count when a move starts, not when it was made.
   const countRef = useRef(0)
   // What runs after "Leave" for leave, or null while it does not ask.
@@ -57,9 +62,10 @@ export function UnsavedProvider({ children }: Readonly<{ children: React.ReactNo
     openHistoryMove.current = history ? blocker.proceed : null
   }, [blocker])
 
-  const report = useCallback((next: number) => {
+  const report = useCallback((next: number, nextWords?: LeaveWords) => {
     countRef.current = next
     setCount(next)
+    setWords(nextWords ?? null)
   }, [])
 
   const leave = useCallback((go: () => void) => {
@@ -94,8 +100,8 @@ export function UnsavedProvider({ children }: Readonly<{ children: React.ReactNo
         onOpenChange={(open) => {
           if (!open) close()
         }}
-        question={t("unsaved.title")}
-        description={t("unsaved.description", { count })}
+        question={t(words?.title ?? "unsaved.title")}
+        description={words ? t(words.text) : t("unsaved.description", { count })}
         action={t("unsaved.leave")}
         onConfirm={confirm}
       />
@@ -109,14 +115,17 @@ function useUnsavedContext(): Unsaved {
   return value
 }
 
-// A form calls this with the count of its changes. The count goes back to 0
-// when the form closes.
-export function useUnsaved(count: number): void {
+// A form calls this with the count of its changes, and the words of its
+// question where they are not the usual ones. The count goes back to 0 when
+// the form closes.
+export function useUnsaved(count: number, words?: LeaveWords): void {
   const { report } = useUnsavedContext()
+  const title = words?.title
+  const text = words?.text
   useEffect(() => {
-    report(count)
+    report(count, title !== undefined && text !== undefined ? { title, text } : undefined)
     return () => report(0)
-  }, [report, count])
+  }, [report, count, title, text])
 }
 
 // "Log out" asks with this before it ends the session, because a log out is
