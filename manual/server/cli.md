@@ -15,7 +15,7 @@ the server is reading.
 
 ```
 tadoru [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
-        [config|accounts|blocklist|blocking|cache|acme|secret|regex-test|zone|health|dig|backup|restore|rewrite] ...
+        [config|accounts|blocklist|blocking|cache|acme|secret|tsig|regex-test|zone|health|dig|backup|restore|rewrite] ...
 ```
 
 ## The flags every command takes
@@ -80,13 +80,16 @@ one command's own.
 | `secret set`        | Works. The server tries the value and writes it, sent over its socket |
 | `secret clear`      | Works. The server clears the secret                             |
 | `secret list`       | Needs it. It reads which secrets the server holds               |
+| `tsig list`, `tsig add`, `tsig remove` | Refused. They read and write the TSIG key file under the state root's lock |
 | `health`            | Needs it. It reads the running server over the socket           |
 | `dig`               | Works. It asks from its own process, and needs no server        |
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
 | `rewrite`           | Refused. It replaces each state store that the server holds open |
 
-Eleven commands need the server stopped. `config recover-pending` moves aside `pending-lists.toml`, which the
+Fourteen commands need the server stopped. `tsig list`, `tsig add` and `tsig remove` read and
+write `secrets/tsig/keys.toml`, which the running server writes, so they take the state root's
+lock. `config recover-pending` moves aside `pending-lists.toml`, which the
 running server writes, so it takes the state root's lock. `restore` replaces the files the server is reading, so it
 takes the state root's lock. `rewrite` replaces each state store with a copy of it, so it takes the
 lock too. `acme rotate-account-key` writes the account key, which the
@@ -1599,6 +1602,110 @@ where a clear finds nothing to clear, and where the list came. It ends with exit
 change failed, was refused, or is not certain, and where the reload after a change failed. Run it
 again then: the same change again ends in the same state. A cancel at the question ends with 130,
 and a name that is not a secret with 2.
+
+## `tadoru tsig`
+
+Add, remove or list the TSIG keys of the server. A TSIG key is a name, an algorithm and a secret
+that this server shares with a peer, to sign zone transfers, updates and NOTIFY messages. The keys
+are in one file, `secrets/tsig/keys.toml` under the state root, of mode 0600 in directories of mode
+0700. The commands read and write that file themselves, with the server stopped. While the server
+runs, they refuse, and nothing changes: stop the server first.
+
+```bash
+sudo systemctl stop tadoru
+sudo -u tadoru tadoru tsig add xfr.example.com
+sudo -u tadoru tadoru tsig add old.example.com --algorithm hmac-sha1 --secret-file old.key
+sudo -u tadoru tadoru tsig list
+sudo -u tadoru tadoru tsig remove xfr.example.com
+sudo systemctl start tadoru
+```
+
+| Command       | Argument            | Options                                              |
+| ------------- | ------------------- | ---------------------------------------------------- |
+| `tsig list`   | None                | None                                                 |
+| `tsig add`    | The name of the key | `--algorithm`, `--secret-file`, `--secret-text-file` |
+| `tsig remove` | The name of the key | None                                                 |
+
+The name of a key is a domain name, with or without its last dot. It is not the root, and it is at
+most 128 octets in wire format. It is kept and shown in lower case, and a name that is in place in
+any case is refused. `remove` takes the name in any case.
+
+`--algorithm` is one of `hmac-sha1`, `hmac-sha1-96`, `hmac-sha224`, `hmac-sha256`,
+`hmac-sha256-128`, `hmac-sha384`, `hmac-sha384-192`, `hmac-sha512` and `hmac-sha512-256`, in any
+case. It is `hmac-sha256` where it is not given. A name with a number after the hash, such as
+`hmac-sha256-128`, sends a MAC cut to that many bits.
+
+### The secret
+
+With neither secret flag, `add` makes a secret as long as the output of the hash, 32 octets for
+`hmac-sha256`, from the random generator of the system. It prints it once, on standard output
+alone, as a `key` clause that BIND and many other servers read:
+
+```
+key "xfr.example.com" {
+    algorithm hmac-sha256;
+    secret "<base64>";
+};
+```
+
+Give that clause to the peer, as in `tadoru tsig add xfr.example.com > xfr.key`, and an
+`include "xfr.key";` on the side of BIND. No command shows the secret again. `add` makes no secret
+for `hmac-sha1` or `hmac-sha1-96`, which exist for an old peer: give the secret of that peer.
+
+`--secret-file PATH` reads the secret as base64 with its padding, as most key files write it.
+`--secret-text-file PATH` reads it as text, whose octets are its UTF-8, with no NUL and no line
+break. Give one of the two at most. Either one removes one final line break, `\n` or `\r\n`. The
+secret is 16 to 512 octets. `-` reads standard input, from a pipe or a file, as in `tadoru tsig add
+old.example.com --algorithm hmac-sha1 --secret-file - < old.key`. A terminal there is refused,
+because a secret typed there would show. A secret never goes on the command line, where `ps` and
+the history of the shell show it. The file is read before anything else, so a secret that breaks a
+rule changes nothing.
+
+With a secret given, `add` prints one line, such as `the key old.example.com is added: hmac-sha1, 20
+octets`. No output of the command holds a secret that was given, and no output but the clause holds
+one that was made.
+
+### The list
+
+`list` prints one line for each key, in the order of the names, with no secret:
+
+```
+xfr.example.com: hmac-sha256, 32 octets, made by the server, added 2026-12-04 10:00:00 UTC
+old.example.com: hmac-sha1, 20 octets, given, added 2026-12-04 10:05:00 UTC
+```
+
+It prints `no TSIG key` where there is none. Where the key file does not read, it says `the key
+file does not read`, with the word of the health report, and ends with exit code 1. Then `add` and
+`remove` refuse too, because a change would replace keys that they cannot see, and the file stays as
+it is. Fix the file, by the rule of a secret of the node, and run the command again: a regular file
+of the account that runs the server, of mode 0600.
+
+### The rules of the state root
+
+The commands follow the rules of `secret set` and `secret clear` with the server stopped:
+
+- They run as the account that owns the state root, usually `tadoru`. Run as root, or as another
+  user, over a state root of `tadoru`, they refuse. A key file of another owner gives the server no
+  key at its next start.
+- They take the lock of the state root and hold it until they end. A held lock is refused, with
+  what was seen.
+- They refuse a state root with no `owner.lock`, and the mark of a restore that did not finish.
+- They use the state root that they found when they started. If the path names another directory
+  while they run, they write nothing there.
+
+### Exit codes
+
+Each command ends with exit code 0 where the change is in place and synced, and where the list
+came. It ends with 1 where a change was refused, failed or is not certain:
+
+- A key whose sync after the rename failed is in place and serves from the next start, and a crash
+  can still lose it. A made secret is still printed, because no later command can give it. After a
+  crash, `tadoru tsig list` shows whether the key is there. Where it is gone, add it again.
+- A change whose result is not known says `it is not known whether`. `tadoru tsig list` shows
+  whether the key is there. A secret that was made for that change is lost: where the list shows
+  the key, remove it and make it again.
+- A made secret that did not reach standard output, as through a closed pipe, is lost with it: the
+  key is in place, so remove it and make it again.
 
 ## `tadoru health`
 

@@ -25,6 +25,7 @@ pub use health::health;
 pub use regex_test::{regex_pattern, regex_running};
 pub use rewrite::{RewriteStore, rewrite};
 pub use secret::{SecretCommand, secret};
+pub use tsig::{TsigCommand, tsig};
 pub use zone_command::{ZoneCommand, zone};
 
 #[path = "cli/acme.rs"]
@@ -50,6 +51,7 @@ mod restore_witness;
 mod restore_zones;
 mod rewrite;
 mod secret;
+mod tsig;
 mod witness;
 mod zone_change;
 // Named apart from the crate `zone`, which the files of `cli` reach as `zone::`.

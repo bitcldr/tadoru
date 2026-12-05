@@ -95,6 +95,9 @@ tasks.workspace = true
 # The listeners with their certificates and secrets, the outbound routes, the update check, and the
 # renewal of ACME with the wait of DNS-01.
 front.workspace = true
+# The secret of a TSIG key that `tadoru tsig add` reads from a file or sends to the server, and
+# the hashes of the styles of the console in the content security policy of the tests.
+base64.workspace = true
 
 [lints]
 workspace = true
@@ -122,8 +125,6 @@ rcgen.workspace = true
 # The digest of a list file that a test of a pending restore writes, and the hash of a style of the
 # console in the content security policy.
 sha2.workspace = true
-# The hashes of the styles of the console in the content security policy, as base64.
-base64.workspace = true
 # The signed root of `resolver::testing`, for the tests of the anchor task, the routes of a walk
 # to a server on loopback, for the test of the size that the walk offers, and a socket of a query
 # of the DNS client held open, for the tests of its permit.

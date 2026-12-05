@@ -37,7 +37,7 @@ use value::read_value;
 /// The proof that the process on the socket holds the lock of the state root.
 mod holder;
 /// The commands against a running server, over the socket.
-mod online;
+pub(super) mod online;
 /// The reader of an answer of the server.
 mod reply;
 /// The terminal: its echo off while it asks, and the signals at its prompt.
@@ -128,7 +128,7 @@ pub(crate) struct Stop {
 }
 
 impl Stop {
-    fn failed(text: impl Into<String>) -> Self {
+    pub(super) fn failed(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             code: 1,
@@ -159,7 +159,7 @@ pub(crate) fn set(
     input: BorrowedFd<'_>,
     prompt: BorrowedFd<'_>,
 ) -> Said {
-    let bound = match Bound::open(roots, secret, Change::Set) {
+    let bound = match Bound::open(roots, &Change::Set.command(secret)) {
         Ok(Taken::Stopped(bound)) => bound,
         Ok(Taken::Running(online)) => return online.set(secret, input, prompt),
         Err(stop) => return Said::of(Err(stop)),
@@ -206,7 +206,7 @@ pub(crate) fn set(
 
 /// Clear `secret`.
 pub(crate) fn clear(roots: &Roots, secret: NodeSecret) -> Said {
-    let bound = match Bound::open(roots, secret, Change::Clear) {
+    let bound = match Bound::open(roots, &Change::Clear.command(secret)) {
         Ok(Taken::Stopped(bound)) => bound,
         Ok(Taken::Running(online)) => return online.clear(secret),
         Err(stop) => return Said::of(Err(stop)),
@@ -376,14 +376,14 @@ fn unknown(secret: NodeSecret, failed: Failed) -> String {
 }
 
 /// Where a change goes: to the files, with the server stopped, or to the server of the state root.
-enum Taken {
+pub(super) enum Taken {
     Stopped(Bound),
     Running(Online),
 }
 
 /// The state root of one command: a descriptor of it, opened and judged once, and the lock of the
 /// same directory.
-struct Bound {
+pub(super) struct Bound {
     root: OwnedFd,
     _claim: state::Owner,
 }
@@ -392,14 +392,15 @@ impl Bound {
     /// Open the state root of `roots`, judge its owner, take its lock and prove that the lock is
     /// the lock of that directory, and refuse a restore that did not finish.
     /// Where the user does not own the state root, or a server holds its lock, the server of the
-    /// state root on the socket takes the change instead.
-    fn open(roots: &Roots, secret: NodeSecret, change: Change) -> Result<Taken, Stop> {
+    /// state root on the socket takes the change instead. `command` is the command, for the
+    /// example of a refusal.
+    pub(super) fn open(roots: &Roots, command: &str) -> Result<Taken, Stop> {
         let path = &roots.state.path;
         // A link at the path is followed here, once, as the server and the walk of the secrets do.
         // From here on, only the descriptor names the root.
         let root = open_root(path)?;
         let owner = owner_of(&root, path)?;
-        if let Some(refusal) = refusal_of_owner(euid(), owner, path, &change.command(secret)) {
+        if let Some(refusal) = refusal_of_owner(euid(), owner, path, command) {
             // No lock is taken here, as before the rule of the owner. The server that holds the
             // state root writes as itself, so the change goes to it. Where nobody answers, no server
             // runs, and the rule of the owner stands. A process on the socket that holds no `flock` of
@@ -566,7 +567,7 @@ impl Bound {
     }
 
     /// The files of the secrets of this root, through a descriptor of their own.
-    fn files(&self) -> Result<Files, Stop> {
+    pub(super) fn files(&self) -> Result<Files, Stop> {
         rustix::io::fcntl_dupfd_cloexec(&self.root, 0)
             .map(Files::at)
             .map_err(|errno| {

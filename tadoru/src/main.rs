@@ -271,6 +271,16 @@ enum Command {
         #[command(subcommand)]
         what: cli::SecretCommand,
     },
+    /// Add, remove or list the TSIG keys, which sign zone transfers, updates and NOTIFY.
+    ///
+    /// While the server runs, they ask it over the socket, as root or as the user of the server.
+    /// With the server stopped, they read and write the key file under the state root themselves,
+    /// as the account that owns the state root. No secret goes on the command line: `add` reads
+    /// it from a file, or makes one and prints it once.
+    Tsig {
+        #[command(subcommand)]
+        what: cli::TsigCommand,
+    },
     /// Say what a pattern matches, before you write it or after it is running.
     ///
     /// With a pattern first, it tests that pattern against the names after it, and the
@@ -547,6 +557,20 @@ fn main() -> std::process::ExitCode {
         return cli::secret(what, &roots);
     }
 
+    // A TSIG key: over the socket while the server runs, and the key file under the state root's
+    // lock with it stopped.
+    if let Some(Command::Tsig { what }) = args.command.clone() {
+        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
+            Ok(bootstrap) => bootstrap,
+            Err(error) => {
+                eprintln!("tadoru tsig: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let roots = Roots::resolve(&args.roots(), &bootstrap);
+        return cli::tsig(what, &roots);
+    }
+
     // A record that a tool computes from a file, which reads no root, and the export and the import
     // of a zone, which read `bootstrap.toml` for the roots. Only those two read it, so a damaged
     // file does not stop `zone tlsa`.
@@ -686,6 +710,7 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
         | Command::Cache { .. }
         | Command::Acme { .. }
         | Command::Secret { .. }
+        | Command::Tsig { .. }
         | Command::RegexTest { .. }
         | Command::Zone { .. }
         | Command::Health { .. }

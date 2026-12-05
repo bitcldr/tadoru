@@ -28,7 +28,7 @@ const LIST: &str = "/api/node/secrets";
 
 /// The server of the state root, on the socket: the connection that was checked, and the runtime
 /// that drives it.
-pub(super) struct Online {
+pub(in crate::cli) struct Online {
     held: Held,
     runtime: tokio::runtime::Runtime,
 }
@@ -163,7 +163,7 @@ impl About {
 }
 
 impl Online {
-    fn ask(
+    pub(in crate::cli) fn ask(
         &mut self,
         method: Method,
         route: &str,
@@ -174,7 +174,7 @@ impl Online {
     }
 
     /// End the connection, with every copy of a body that it holds.
-    fn close(mut self) {
+    pub(in crate::cli) fn close(mut self) {
         let Self { held, runtime } = &mut self;
         runtime.block_on(held.close());
     }
