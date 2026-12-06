@@ -54,6 +54,7 @@ mod forward;
 mod gate;
 mod identity;
 mod meters;
+mod notify;
 mod path_text;
 mod policy;
 pub mod rate;
@@ -74,6 +75,7 @@ pub mod telemetry;
 mod transfer;
 mod update;
 
+pub use notify::{MAX_SLOTS, Notified, Notifies, NotifyWake, WakeGone};
 pub use update::{
     Reply, UPDATES_PER_ZONE, UpdateAnswer, UpdateExtended, UpdateQueue, UpdateRequest, UpdateResult,
 };
@@ -363,6 +365,9 @@ struct Inner {
     /// the binary set one. `None` answers an
     /// update that the policy lets in with NOTIMP.
     updates: Option<update::Updates>,
+    /// The slots and the wake of NOTIFY, where the binary set them. `None` answers a NOTIFY
+    /// NOTIMP.
+    notifies: Option<notify::Notifies>,
     /// The servers that each stub zone that learns them learned last, which the refresh task of the
     /// binary writes. Shared by every clone and kept across a reload, because a revision does not
     /// hold them.
@@ -787,6 +792,7 @@ impl DnsService {
             flushes: Arc::default(),
             flattened: Arc::default(),
             updates: None,
+            notifies: None,
             learned: Arc::default(),
             in_force: Arc::default(),
             edns_marks: Arc::default(),
@@ -2101,6 +2107,13 @@ impl DnsService {
                 gate.close();
             }
             return Streamed::Once(response);
+        }
+
+        // A NOTIFY goes its own way where the service takes one, before the parse.
+        if let Some(notifies) = &self.inner.notifies
+            && notify::is_notify(query)
+        {
+            return Streamed::Once(self.notified(query, &ctx, &policy, notifies, out));
         }
 
         // An update goes its own way before the parse, which refuses the records of a deletion.

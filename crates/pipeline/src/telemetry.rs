@@ -68,7 +68,8 @@ pub const RECURSION_FAILURES: &str = "dns_recursion_failures_total";
 /// `recursion` is a
 /// client outside `allow_recursion`, `rebinding` is an answer from outside that points at a
 /// private address, and `zone` is a client outside `query_from` of a zone. `transfer` is a zone
-/// transfer refused, and `proxy_datagram` an update that came over UDP behind a PROXY header.
+/// transfer refused, and `proxy_datagram` an update or a NOTIFY that came over UDP behind a PROXY
+/// header. `notify` is a NOTIFY refused.
 /// The first makes a scan visible: a resolver on a public address gets found,
 /// and without this an operator reads a busy server and cannot tell whose queries those are.
 /// The response counter beside it says the response code without saying why, and a refusal that
@@ -134,6 +135,16 @@ pub const REFUSED_REBINDING: &str = "rebinding";
 /// who forges the address of the load balancer can choose the client that such a header names, so
 /// the update is refused whatever the header says.
 pub const REFUSED_PROXY_DATAGRAM: &str = "proxy_datagram";
+
+/// The reason label of [`REFUSED`] for a NOTIFY refused: over an encrypted transport, or from a
+/// sender that is no primary of a secondary zone at the name and is outside its `notify_from`.
+pub const REFUSED_NOTIFY: &str = "notify";
+
+/// NOTIFY requests that this server got, by `result`: `accepted` where the slot of the zone took
+/// one, `refused` where a rule or the transport refused it or nothing could take it, and
+/// `malformed` where it does not read or is outside the profile of RFC 1996. An answer goes out
+/// or not as the transport says, and each NOTIFY counts once.
+pub const NOTIFY_RECEIVED: &str = "dns_notify_received_total";
 
 /// Queries a rate limit refused, by `limit` and by `scope`, which is `address`, `prefix` or
 /// `network`, the IPv6 `/48` of the open connections, or `server` for the budget of every client

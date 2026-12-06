@@ -380,6 +380,21 @@ The server writes the row as the transfer starts, so the row does not say whethe
 went on to its end. The log line `sent a zone transfer` or `cut a zone transfer` says that. So
 does the metric `dns_transfers_total`, which [Logs and metrics](observability.md) lists.
 
+## NOTIFY
+
+A primary sends a NOTIFY to tell a secondary zone of this server that the zone changed. A NOTIFY
+that gets an answer is a row, with `kind` set to `query`, as a zone transfer is. Its `name` is the
+apex of the zone, and its `qtype` is 6 (SOA). Its `rcode` is the code of the answer: `NOERROR` where
+the zone took the NOTIFY, `REFUSED` for a sender or a transport that the server refuses, and
+`FORMERR` for a NOTIFY that does not read or is signed. `authoritative` is true for `NOERROR` alone,
+because only that answer carries the AA bit. `source` is `local`.
+
+A NOTIFY that gets no answer has no row. Over UDP that is every refusal, because the source of a
+datagram can be forged, and a row for each would let anybody fill the log. The metric
+`dns_notify_received_total` counts every NOTIFY, as [Logs and metrics](observability.md) says. A
+NOTIFY is always a row, as an update is, and does not move the counter of `keep_one_row_in`. This
+build reads `notify_from`, but does not take a NOTIFY yet, so it answers NOTIMP.
+
 ## Reading it
 
 ```bash
@@ -924,7 +939,7 @@ The writer counts them in memory and adds the counts to the statistics. So a bus
 fewer rows, and the log keeps up with more queries.
 
 The server keeps one question of each N that it answers, by one counter that every listener shares.
-Updates and zone transfers are always rows, and they do not move the counter. A change of the
+Updates, zone transfers and NOTIFY are always rows, and they do not move the counter. A change of the
 setting applies to the next question, with no restart, and does not start the count again.
 
 Some figures stay exact for every question. These are the questions of an hour, and the blocked,

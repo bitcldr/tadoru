@@ -5240,6 +5240,33 @@ written, and none refuses the revision.
 A secondary checks the source address of a NOTIFY against its primaries. So on a machine with
 several addresses, `outbound_addresses` names the address that each secondary knows.
 
+## A primary notifies and the zone does not refresh
+
+A secondary zone of this server takes a NOTIFY from its primaries, and from the senders of its
+`notify_from` ([A secondary zone](configuration.md#a-secondary-zone)). A NOTIFY that it takes starts a
+check of the serial at the primaries at once. A NOTIFY that it refuses gets no answer over UDP, so
+the primary sends it again a few times and then gives up. The zone still checks at its refresh
+time. This build reads `notify_from`, but does not take a NOTIFY yet, so it answers NOTIMP.
+
+Each refused NOTIFY writes the line `refused a NOTIFY` at the level `debug`, with the name, the
+sender, the transport and the reason, and counts as `refused` or `malformed` in
+`dns_notify_received_total` ([Logs and metrics](observability.md)). The line is at `debug` because
+a forged datagram can come at any rate. To read it, set `log_level = "debug"` in `node.toml`.
+
+| The reason says                                    | What it means, and what to check                                                                                                                                                                 |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `no secondary there takes NOTIFY from this sender` | The name is no apex of a secondary zone that is on, or the sender is no primary of it and is outside its `notify_from`. Add the source address of the primary to `primaries` or to `notify_from` |
+| `an encrypted transport`                           | The NOTIFY came over DNS over TLS, HTTPS or QUIC, and got REFUSED. A primary sends a NOTIFY over plain DNS                                                                                       |
+| `a datagram behind a PROXY header`                 | A load balancer relayed the NOTIFY over UDP. Anybody can forge the address that such a header names, so the server drops it. Send the NOTIFY to the server itself                                |
+| `signed`                                           | The NOTIFY carries a TSIG signature, and got FORMERR. This build checks no signature of a NOTIFY. Send it unsigned                                                                               |
+| `no refresh`                                       | Nothing in the server takes the check of a secondary yet. The zone checks at its refresh time                                                                                                    |
+| `no room for the NOTIFY`                           | Checks of 400 zones wait already. The server answers no more NOTIFY until the refresh takes them                                                                                                 |
+
+A NOTIFY with no line came with a bit or a code that RFC 1996 does not allow, such as RD set or an
+AA bit clear, or did not read. It counts as `malformed`, and gets no answer. A NOTIFY whose serial
+equals the serial of the copy is taken and answered, and starts no check, because the copy is
+current.
+
 ## A listed address that gets no answer
 
 A source in `proxy_protocol_from` must send a PROXY header on every DNS listener. A query from it

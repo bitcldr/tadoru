@@ -97,6 +97,12 @@ impl PeerAddress {
     pub const fn port(self) -> u16 {
         self.0.port()
     }
+
+    /// The address and port of the peer, with the flow label and the scope id that the socket gave.
+    #[must_use]
+    pub const fn socket(self) -> SocketAddr {
+        self.0
+    }
 }
 
 impl std::fmt::Display for PeerAddress {

@@ -196,7 +196,13 @@ impl Pending {
         settings: &crate::Settings,
     ) -> Self {
         Self {
-            row: log.map(|log| (log, unanswered(Some(update), ctx, settings))),
+            row: log.map(|log| {
+                let name = Some(update.zone().name.borrowed());
+                (
+                    log,
+                    unanswered(name, query_log::Kind::Update, false, ctx, settings),
+                )
+            }),
             count: true,
             received_at: ctx.received_at(),
         }
@@ -828,6 +834,20 @@ pub(crate) fn row(
     ctx: &crate::QueryContext,
     settings: &crate::Settings,
 ) -> query_log::QueryRow {
+    let name = update.map(|update| update.zone().name.borrowed());
+    written_row(name, query_log::Kind::Update, false, answer, ctx, settings)
+}
+
+/// The row of a message of `kind` at `name` that this server answered with `answer`, with the AA
+/// bit `authoritative` that it sent: [`row`] for an update, and the row of a NOTIFY.
+pub(crate) fn written_row(
+    name: Option<dns_proto::Name<'_>>,
+    kind: query_log::Kind,
+    authoritative: bool,
+    answer: &[u8],
+    ctx: &crate::QueryContext,
+    settings: &crate::Settings,
+) -> query_log::QueryRow {
     // The answer this server wrote, read back for its code and its codes. A header alone reads
     // as a message with no question, and a header that does not read keeps the low bits.
     let (rcode, extended_errors) = match Message::parse(answer) {
@@ -848,7 +868,7 @@ pub(crate) fn row(
         ),
     };
     answered(
-        unanswered(update, ctx, settings),
+        unanswered(name, kind, authoritative, ctx, settings),
         ctx.received_at(),
         rcode,
         extended_errors,
@@ -856,8 +876,14 @@ pub(crate) fn row(
 }
 
 /// The row of an update with what its query says, and no time, code or Extended DNS Error yet.
+///
+/// `name` is the zone of the message, `kind` its kind, and `authoritative` the AA bit of the
+/// answer: none for an update, whose answer carries no AA bit, and the bit that was sent for a
+/// NOTIFY, whose row shares this one.
 fn unanswered(
-    update: Option<&Update<'_>>,
+    name: Option<dns_proto::Name<'_>>,
+    kind: query_log::Kind,
+    authoritative: bool,
     ctx: &crate::QueryContext,
     settings: &crate::Settings,
 ) -> query_log::QueryRow {
@@ -887,12 +913,11 @@ fn unanswered(
             .map(|_| ctx.client().ip()),
         // Borrowed: the constructor copies its wire bytes only for a row that keeps names, and
         // the writer formats them.
-        name: update.map(|update| update.zone().name.borrowed()),
-        kind: query_log::Kind::Update,
-        // The transport of the update, as for a question, and no AA bit: the answer to an
-        // update carries none.
+        name,
+        kind,
+        // The transport of the message, as for a question.
         transport: Some(ctx.transport()),
-        authoritative: Some(false),
+        authoritative: Some(authoritative),
         ..query_log::QueryFacts::new(
             tadoru_core::UnixMillis::new(0),
             Some(RecordType::SOA),

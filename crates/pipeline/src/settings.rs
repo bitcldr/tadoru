@@ -151,6 +151,10 @@ pub struct Settings {
     /// answer everybody. The default holds the ranges of [`tadoru_core::Recursion::DEFAULTS`], as
     /// the default of `config` does.
     pub zone_query_from: Vec<dns_proto::IpNet>,
+    /// Who, beside its primaries, can notify a secondary zone whose `zone.toml` names no
+    /// `notify_from` of its own, from `notify_from` of `[zones]` in `server.toml`. Nobody by
+    /// default.
+    pub zone_notify_from: Vec<dns_proto::IpNet>,
     /// Who can transfer a zone whose `zone.toml` names no `[[transfer.allow]]` of its own, from
     /// `[[zones.transfer.allow]]` of `server.toml`. A
     /// zone that names rules of its own carries them in its `Overrides`, and they replace these
@@ -302,6 +306,7 @@ impl Default for Settings {
                 .iter()
                 .filter_map(|range| dns_proto::IpNet::parse(range))
                 .collect(),
+            zone_notify_from: Vec::new(),
             zone_transfer: zone::TransferRules::default(),
             ixfr: Ixfr::Whole,
             built_in_zones: Arc::default(),

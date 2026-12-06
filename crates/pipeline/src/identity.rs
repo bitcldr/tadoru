@@ -138,6 +138,8 @@ impl AnswerIdentity {
             stubs,
             stub_rules,
             zone_query_from: _,
+            // Who may notify a secondary. No cached answer depends on it.
+            zone_notify_from: _,
             // Who may transfer a zone, as `zone_query_from` says who may ask it. No cached answer
             // depends on it.
             zone_transfer: _,

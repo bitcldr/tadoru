@@ -2854,6 +2854,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         rebinding: settings.rebinding().clone(),
         // Who gets answers from a zone, from `[zones]` of `server.toml` for the same reason.
         zone_query_from: settings.zone_defaults().query_from().to_vec(),
+        zone_notify_from: settings.zone_defaults().notify_from().to_vec(),
         // Who can transfer a zone whose `zone.toml` names no rules of its own, from
         // `[[zones.transfer.allow]]` of `server.toml`.
         // No rule by default, so no client can, loopback included. The listener of plain TCP
