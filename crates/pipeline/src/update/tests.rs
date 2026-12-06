@@ -8,6 +8,9 @@ use zone::{NamePattern, UpdatePolicy, UpdateRule, UpdateTypes, Zone, ZoneId};
 use super::*;
 use crate::{DnsService, QueryContext, Relays, Response};
 
+/// The update of a secondary zone, which every sender gets refused.
+mod secondary;
+
 /// `example.test` and `two.test`, whose policies let `192.0.2.1` change the A records below
 /// their apex over UDP, and `quiet.test`, which has no policy.
 fn zones() -> Arc<Zones> {

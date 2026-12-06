@@ -4,7 +4,7 @@ use core::iter::Peekable;
 
 use crate::compress::NameOffsets;
 use crate::message::MAX_MESSAGE_LEN;
-use crate::{Edns, Flags, Header, MessageKind, Name, Opcode, Question, Record, RecordType};
+use crate::{Edns, Expire, Flags, Header, MessageKind, Name, Opcode, Question, Record, RecordType};
 
 /// The size a message of a transfer aims at. A pointer reaches offset 16,383, so every name of a
 /// message within this size stays inside the reach of a pointer (RFC 1035 section 4.1.4). A record
@@ -33,7 +33,8 @@ pub struct Oversized {
 ///   TC 0, RD copied, RA 0, AD 0, CD 0, RCODE 0.
 /// - The first message holds the question as the query gave it, and an OPT record where the query
 ///   carried one. A later message holds neither. The OPT record has version 0, the payload size of
-///   the server, the DO bit of the query (RFC 3225 section 3), and no option.
+///   the server, the DO bit of the query (RFC 3225 section 3), and no option of the query: only an
+///   option of the response that the caller names, EDNS EXPIRE ([`Pack::with_expire`]).
 /// - Each message has its own table of names, which compares labels with their case (RFC 5936
 ///   section 3.4). A record of a type that may not compress keeps its names in full.
 /// - A message takes records until the next one passes the aim, [`TRANSFER_MESSAGE`]. A record that
@@ -49,6 +50,9 @@ pub struct Pack<'q, I: Iterator> {
     id: u16,
     flags: Flags,
     question: Question<'q>,
+    /// The OPT record of the response, where the query carried one: the payload size of the server
+    /// and the DO bit of the query, and the options that the caller names.
+    edns: Option<Edns<'static>>,
     /// The OPT record of the first message, written once. Its length is the room that the first
     /// message keeps at its end.
     opt: Option<Vec<u8>>,
@@ -76,26 +80,34 @@ impl<'q, 'r, 'd: 'r, I: Iterator<Item = &'r Record<'d>>> Pack<'q, I> {
             .with_kind(MessageKind::Response)
             .with_authoritative(true)
             .with_recursion_desired(recursion_desired);
-        // An OPT record with no option always writes. Where it could not, the transfer goes
-        // without one, which RFC 5936 section 2.2.5 allows, rather than without its end.
-        let opt = query_edns.and_then(|query| {
+        let edns = query_edns.map(|query| {
             let mut edns = Edns::new(payload_size);
             edns.dnssec_ok = query.dnssec_ok;
-            let mut bytes = Vec::new();
-            edns.write_with_extended_rcode(&mut bytes, 0)
-                .ok()
-                .map(|()| bytes)
+            edns
         });
+        let opt = edns.as_ref().and_then(written);
         Self {
             id,
             flags,
             question,
+            edns,
             opt,
             aim: TRANSFER_MESSAGE,
             records: records.peekable(),
             first: true,
             ended: false,
         }
+    }
+
+    /// The same messages, whose OPT record carries `expire` as its EDNS EXPIRE option, or none
+    /// (RFC 7314 section 3): the value of the server, never an option of the query. A transfer
+    /// whose query carried no OPT record has none to carry it, so this changes nothing there.
+    /// The option goes where the OPT record goes, in the first message, and the first message
+    /// keeps room for it. Call it before the first message.
+    pub fn with_expire(self, expire: Option<Expire>) -> Self {
+        let edns = self.edns.map(|edns| edns.with_expire(expire));
+        let opt = edns.as_ref().and_then(written);
+        Self { edns, opt, ..self }
     }
 
     /// The same messages, aimed at `aim` octets, at most 65,535. For tests and fuzzing.
@@ -117,6 +129,16 @@ impl<'q, 'r, 'd: 'r, I: Iterator<Item = &'r Record<'d>>> Pack<'q, I> {
             len: start + record.wire_len() + room,
         }
     }
+}
+
+/// The wire form of the OPT record `edns`. A record of a few options always writes. Where it could
+/// not, the transfer goes without one, which RFC 5936 section 2.2.5 allows, rather than without its
+/// end.
+fn written(edns: &Edns<'_>) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    edns.write_with_extended_rcode(&mut bytes, 0)
+        .ok()
+        .map(|()| bytes)
 }
 
 impl<'q, 'r, 'd: 'r, I: Iterator<Item = &'r Record<'d>>> Iterator for Pack<'q, I> {
@@ -602,5 +624,87 @@ mod tests {
         let mut pack = Pack::new(1, question("example.com."), false, None, 1232, [].iter());
         assert_eq!(pack.next(), None);
         assert_eq!(pack.next(), None);
+    }
+
+    /// EDNS EXPIRE of the server rides the OPT record of the first message of a transfer of three,
+    /// with the DO bit of the query, and no option of the query: not its own EXPIRE ask, its
+    /// padding or its client subnet. The later messages carry no OPT record. A query with no OPT
+    /// record gets none, and `None` writes no option. Break: build the OPT record of the response
+    /// from the one of the query, and the padding and the subnet of the query come back.
+    #[test]
+    fn the_first_message_carries_the_expire_of_the_server_and_no_option_of_the_query() {
+        let records = [
+            a("example.com.", 1),
+            a("example.com.", 2),
+            a("example.com.", 3),
+        ];
+        let subnet =
+            crate::ClientSubnet::new(std::net::IpAddr::V4(Ipv4Addr::new(192, 0, 2, 0)), 24);
+        let query = query_opt(true)
+            .with_client_subnet(Some(&subnet))
+            .with_expire(Some(Expire::Asked));
+        let sent = |query: Option<&Edns<'_>>, expire: Option<Expire>| -> Vec<Message<'static>> {
+            Pack::new(
+                0x1234,
+                question("example.com."),
+                false,
+                query,
+                1232,
+                records.iter(),
+            )
+            .with_expire(expire)
+            .with_aim(1)
+            .map(|message| Message::parse(&message.unwrap()).unwrap().into_owned())
+            .collect()
+        };
+
+        let carried = sent(Some(&query), Some(Expire::Seconds(3600)));
+        assert_eq!(carried.len(), 3);
+        let first = carried[0].edns.as_ref().unwrap();
+        assert_eq!(first.expire(), Some(Expire::Seconds(3600)));
+        assert!(first.dnssec_ok);
+        assert_eq!(first.payload_size, 1232);
+        assert_eq!(first.options().count(), 1, "{first:?}");
+        for later in &carried[1..] {
+            assert!(later.edns.is_none(), "{later:?}");
+        }
+        let records_sent: usize = carried.iter().map(|message| message.answers.len()).sum();
+        assert_eq!(records_sent, 3);
+
+        let none = sent(Some(&query), None);
+        assert_eq!(none[0].edns.as_ref().unwrap().options().count(), 0);
+
+        let no_opt = sent(None, Some(Expire::Seconds(3600)));
+        assert!(no_opt.iter().all(|message| message.edns.is_none()));
+    }
+
+    /// The first message keeps room for the OPT record with its option: a record that fills the
+    /// first message up to 65,535 octets with its names in full without the option is `Oversized`
+    /// with it, by the 8 octets of the option, as by the 11 of the OPT record. The control: the
+    /// same record with no option goes.
+    #[test]
+    fn the_first_message_keeps_room_for_the_option() {
+        let header_and_question = 12 + 13 + 4;
+        let opt = 11;
+        let fixed = 13 + 10;
+        let fits = MAX_MESSAGE_LEN - header_and_question - opt - fixed;
+        let big = [opaque("example.com.", &zeros(fits))];
+        let pack = |expire: Option<Expire>| {
+            let query = query_opt(false);
+            Pack::new(
+                1,
+                question("example.com."),
+                false,
+                Some(&query),
+                1232,
+                big.iter(),
+            )
+            .with_expire(expire)
+            .next()
+            .unwrap()
+        };
+        assert!(pack(None).is_ok());
+        let refused = pack(Some(Expire::Seconds(1))).unwrap_err();
+        assert_eq!(refused.len, MAX_MESSAGE_LEN + 8);
     }
 }

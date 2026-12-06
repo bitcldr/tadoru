@@ -934,6 +934,7 @@ pub(crate) fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answe
         skipped: false,
         chain_judged: false,
         timed_out: false,
+        expire: None,
         costly: None,
         scope: 0,
         // The weakest state of the links it was read from. No set of it is judged again.

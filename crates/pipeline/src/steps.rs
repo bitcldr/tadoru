@@ -660,6 +660,18 @@ pub(crate) fn response_of<'a>(
             .take()
             .map(|edns| edns.with_client_subnet(Some(&option.with_scope(scope))));
     }
+    // EDNS EXPIRE (RFC 7314 section 3), where the query asked for it: the seconds of the zone of
+    // an answer with AA set that carries them, and of no other answer. After the client subnet
+    // option and before the codes, which keep their place at the end.
+    if answer.authoritative
+        && let Some(expire) = crate::expire::option(answer.expire)
+        && crate::expire::asked(request)
+    {
+        response.edns = response
+            .edns
+            .take()
+            .map(|edns| edns.with_expire(Some(expire)));
+    }
     // The Extended DNS Errors go after the client subnet option. A query with no OPT record
     // gets none, because the option lives in the OPT record (RFC 8914 section 2). An empty
     // list leaves the record as it is, so an answer with no code rebuilds nothing.

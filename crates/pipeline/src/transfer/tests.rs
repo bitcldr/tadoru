@@ -24,6 +24,8 @@ mod ixfr;
 // `Transfers::reserved`, a hook of the tests with debug assertions.
 #[cfg(debug_assertions)]
 mod runs;
+// The transfers out of the copy of a secondary, and EDNS EXPIRE on their first message.
+mod copied;
 
 /// The zone of most tests: its apex, a delegation with glue, and names of its own.
 pub(super) const EXAMPLE: &str = "$TTL 300\n\

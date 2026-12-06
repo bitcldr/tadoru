@@ -2720,6 +2720,9 @@ mod budget;
 /// stopped zone.
 mod zones;
 
+/// The answers of a secondary zone: its SERVFAIL with no copy or an expired one, and EDNS EXPIRE.
+mod secondary;
+
 /// The address sets of ANAME owners, and the lookups of the flattening task.
 mod flattening;
 

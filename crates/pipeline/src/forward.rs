@@ -655,6 +655,7 @@ impl Forwarder {
             // Never. We are repeating somebody else's answer, and AA
             // would claim this server owns the zone.
             authoritative: false,
+            expire: None,
             soa_line: None,
             blocked: None,
             limited: false,

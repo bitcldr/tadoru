@@ -76,6 +76,10 @@ pub(crate) struct Answer<'a> {
     /// False for every other answer.
     pub(crate) truncated: bool,
     pub(crate) authoritative: bool,
+    /// The seconds of EDNS EXPIRE that the answer carries where its query asked for the option
+    /// (`crate::expire`): set only by an answer with AA set from a zone of the operator, which is
+    /// no referral, and only where the query asked. `None` for every other answer.
+    pub(crate) expire: Option<u32>,
     /// The debug line of an answer of one SOA to an IXFR, which goes out once the written answer
     /// is known to hold the SOA (`transfer::SoaLine`). `None` for every other answer.
     pub(crate) soa_line: Option<Box<transfer::SoaLine>>,
@@ -257,6 +261,7 @@ impl<'a> Answer<'a> {
             skipped: false,
             chain_judged: false,
             timed_out: false,
+            expire: None,
         }
     }
 
@@ -463,6 +468,7 @@ impl<'a> Answer<'a> {
             skipped: false,
             chain_judged: false,
             timed_out: false,
+            expire: None,
             costly: None,
             scope: 0,
             verdict: None,
@@ -530,6 +536,12 @@ impl<'a> Answer<'a> {
             required,
             ..Self::authoritative(Vec::new())
         }
+    }
+
+    /// The same answer, carrying `expire`, the seconds of EDNS EXPIRE of the zone that answered
+    /// the question, where the query asked for the option.
+    pub(crate) fn with_expire(self, expire: Option<u32>) -> Self {
+        Self { expire, ..self }
     }
 
     /// The additional section of RFC 1034 section 4.3.2 step 6: the A and AAAA records that `zone`
@@ -655,6 +667,7 @@ impl<'a> Answer<'a> {
             skipped: false,
             chain_judged: false,
             timed_out: false,
+            expire: None,
             costly: None,
             scope: 0,
             verdict: None,

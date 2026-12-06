@@ -608,6 +608,10 @@ impl Drop for Place {
 /// (RFC 8914 section 2).
 pub(crate) const FROZEN: &str = "zone frozen";
 
+/// The text of the code 18 that the REFUSED of an update of a secondary zone carries over a
+/// connection. A secondary takes its records from its primaries alone.
+pub(crate) const SECONDARY: &str = "a secondary zone takes no update";
+
 /// What the server does with an update, before the channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verdict {
@@ -629,6 +633,10 @@ pub(crate) enum Verdict {
     /// update until its thaw. The answer is REFUSED, with code 18 and the text [`FROZEN`] over a
     /// connection. The update never reaches the channel, so the applier writes no row for it.
     Frozen,
+    /// The zone section names the apex of a secondary zone, to a sender that may ask the zone. A
+    /// secondary takes its records from its primaries alone, so it takes no update, whatever its
+    /// state. The answer is REFUSED, with code 18 and the text [`SECONDARY`] over a connection.
+    Secondary,
     /// The policy lets the update in, and no channel takes it. With a channel, an update of an OPT
     /// record of an unknown version stays here too, and its answer is BADVERS.
     Allowed,
@@ -642,7 +650,7 @@ impl Verdict {
     pub(crate) fn rcode(self) -> Rcode {
         match self {
             Self::FormErr => Rcode::FORMERR,
-            Self::Refused | Self::Prohibited | Self::Frozen => Rcode::REFUSED,
+            Self::Refused | Self::Prohibited | Self::Frozen | Self::Secondary => Rcode::REFUSED,
             Self::NotAuth => Rcode::NOTAUTH,
             Self::Stopped => Rcode::SERVFAIL,
             // A server whose binary set no channel takes no update.
@@ -656,6 +664,12 @@ impl Verdict {
 /// this server holds, with whether a rule of that zone names the sender. A sender learns that a zone exists only where a rule of the covering zone
 /// names it: NOTAUTH below the apex, and code 18 at it. Every other sender gets the REFUSED of a
 /// name outside every zone. Review found code 18 going to every sender at a held apex.
+///
+/// A secondary takes no update, and has no rules to name a sender. A sender that may ask it, by
+/// `query_from`, so counts as named: it gets [`Verdict::Secondary`] at the apex and NOTAUTH below
+/// it, whether the secondary holds a copy or not. Every other sender gets the REFUSED of a name
+/// outside every zone. The verdict comes before the policy, the stop and the freeze, so no update
+/// of a secondary reaches the channel.
 ///
 /// A sender outside `query_from` is a stranger whatever the rules say: it
 /// may not ask the zone, so it learns nothing of it from an update either. Review found the update
@@ -680,6 +694,18 @@ fn zone_verdict(
         return Err(Verdict::Refused);
     };
     let sender = sender.to_canonical();
+    if zone.overrides().notifiers().is_some() {
+        return Err(
+            match (
+                zone.apex() == &section.name,
+                in_query_from(zone, query_from, sender),
+            ) {
+                (true, true) => Verdict::Secondary,
+                (false, true) => Verdict::NotAuth,
+                (_, false) => Verdict::Refused,
+            },
+        );
+    }
     let named = in_query_from(zone, query_from, sender)
         && zone
             .policy()
@@ -966,7 +992,8 @@ fn flags() -> Flags {
 /// written, and then the answer goes without the zone section, with its OPT record where it has
 /// one. Review found an update of 18 bytes answered with 27. The REFUSED of a frozen zone carries
 /// code 18 with the text [`FROZEN`] by the same rule, whether the query path or the command applier
-/// refused it ([`UpdateExtended::Frozen`]). The answer goes through the writer of every
+/// refused it ([`UpdateExtended::Frozen`]), and the REFUSED of a secondary zone carries code 18
+/// with the text [`SECONDARY`]. The answer goes through the writer of every
 /// other answer, so it keeps the budget and the padding.
 pub(crate) fn write(
     query: &[u8],
@@ -998,6 +1025,9 @@ pub(crate) fn write(
                 extended: Some(UpdateExtended::Frozen),
                 ..
             }) => Some(ExtendedError::new(InfoCode::PROHIBITED).with_text(FROZEN)),
+            Verdict::Secondary => {
+                Some(ExtendedError::new(InfoCode::PROHIBITED).with_text(SECONDARY))
+            }
             _ => None,
         };
         if let Some(error) = error.filter(|_| !ctx.transport().is_datagram()) {

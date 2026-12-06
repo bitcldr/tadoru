@@ -2140,6 +2140,12 @@ impl DnsService {
         // The zone that holds the name being looked up, which moves when an alias crosses into
         // another local zone.
         let mut holder = zone;
+        // EDNS EXPIRE (RFC 7314 section 3) gives the seconds of the zone that answers the name of
+        // the question, as AA speaks for that name (RFC 1035 section 4.1.1): read once, at the
+        // first turn, after `query_from` chose the zone, and only where the query asked. A walk
+        // that a chase starts at the target of an alias answers no question name, so it gives none.
+        let asks_expire = crate::expire::asked(request) && answer.is_empty();
+        let mut expire: Option<Option<u32>> = None;
         // One turn per link of the longest chain a revision can hold, plus the turn that finds
         // the data at the end of it. `config` refuses a longer chain and a loop while it checks
         // the revision, so the loop below cannot run out inside a published snapshot. It is
@@ -2209,6 +2215,10 @@ impl DnsService {
                     None => return Answer::refused_in_zone(answer, transport),
                 }
             }
+            let expire = *expire.get_or_insert_with(|| match asks_expire {
+                true => crate::expire::seconds_of(holder, std::time::SystemTime::now()),
+                false => None,
+            });
             // A zone that the start stopped answers nothing: its files can lack an update that was
             // answered, or hold a record that an update took away.
             // An alias into it ends the same way.
@@ -2226,7 +2236,9 @@ impl DnsService {
             let target = match holder.look_up(&name, question.qtype) {
                 zone::Found::Data(records) => {
                     answer.extend(records.iter().cloned());
-                    return Answer::authoritative(answer).with_addresses_in(holder);
+                    return Answer::authoritative(answer)
+                        .with_addresses_in(holder)
+                        .with_expire(expire);
                 }
                 // Records the zone made for the name that was asked for rather than records a
                 // file holds, which is how `db.localhost` answers loopback.
@@ -2234,17 +2246,21 @@ impl DnsService {
                 // name and this server holds it.
                 zone::Found::Made(records) => {
                     answer.extend(records);
-                    return Answer::authoritative(answer).with_addresses_in(holder);
+                    return Answer::authoritative(answer)
+                        .with_addresses_in(holder)
+                        .with_expire(expire);
                 }
                 // The name is here and holds nothing of this type, which is NOERROR with no
                 // records rather than NXDOMAIN. An empty non-terminal comes back this way too:
                 // `b.home.arpa` exists because `a.b.home.arpa` does, so saying the name does
                 // not exist would deny the name under it as well (RFC 8020).
                 zone::Found::NoData => {
-                    return Answer::denied_locally(Rcode::NOERROR, holder, answer);
+                    return Answer::denied_locally(Rcode::NOERROR, holder, answer)
+                        .with_expire(expire);
                 }
                 zone::Found::Missing => {
-                    return Answer::denied_locally(Rcode::NXDOMAIN, holder, answer);
+                    return Answer::denied_locally(Rcode::NXDOMAIN, holder, answer)
+                        .with_expire(expire);
                 }
                 // An A, AAAA or ANY question at an ANAME owner, answered from the set of the
                 // owner: its addresses, owned by the name that was looked up, with the other
@@ -2305,9 +2321,11 @@ impl DnsService {
                         for soa in &mut denied.authorities {
                             soa.ttl = soa.ttl.min(ttl);
                         }
-                        return denied;
+                        return denied.with_expire(expire);
                     }
-                    return Answer::authoritative(answer).with_addresses_in(holder);
+                    return Answer::authoritative(answer)
+                        .with_addresses_in(holder)
+                        .with_expire(expire);
                 }
                 zone::Found::Alias(alias) => {
                     let RData::Cname(target) = &alias.rdata else {
@@ -2351,7 +2369,8 @@ impl DnsService {
                     return Answer {
                         rcode: Rcode::YXDOMAIN,
                         ..Answer::authoritative(answer)
-                    };
+                    }
+                    .with_expire(expire);
                 }
                 // A cut. A client that asks for recursion and gets it is given an answer,
                 // a name error or a temporary error, never a referral (RFC 1034 section 4.3.1). It

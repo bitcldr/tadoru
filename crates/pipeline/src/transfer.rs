@@ -270,6 +270,9 @@ pub struct Transfer {
     dnssec_ok: Option<bool>,
     /// The payload size of this server, which the OPT record of the first message gives.
     payload_size: u16,
+    /// The seconds of EDNS EXPIRE of the zone, read at the admission, where the query asked for
+    /// the option (RFC 7314 section 3). The OPT record of the first message carries them.
+    expire: Option<u32>,
     kind: TransferKind,
     /// Why an IXFR of the kind `IxfrWhole` gets the whole zone, where the gate is open.
     reason: Option<WholeReason>,
@@ -351,7 +354,8 @@ impl Transfer {
         kind: (TransferKind, Option<WholeReason>),
         held: Held,
     ) -> Self {
-        Self::new(Body::Whole(Arc::clone(zone)), request, ctx, kind, held)
+        let expire = expire_of(request, zone);
+        Self::new(Body::Whole(Arc::clone(zone)), request, ctx, kind, held).with_expire(expire)
     }
 
     /// The differences `run` of `zone` from the serial of the client, which end at `soa`, the SOA
@@ -377,6 +381,13 @@ impl Transfer {
             (TransferKind::IxfrIncremental, None),
             held,
         )
+        .with_expire(expire_of(request, zone))
+    }
+
+    /// The same transfer, whose first message carries `expire` as its EDNS EXPIRE.
+    fn with_expire(mut self, expire: Option<u32>) -> Self {
+        self.expire = expire;
+        self
     }
 
     fn new(
@@ -393,6 +404,7 @@ impl Transfer {
             recursion_desired: request.flags.recursion_desired(),
             dnssec_ok: request.edns.as_ref().map(|edns| edns.dnssec_ok),
             payload_size: ctx.max_udp_payload(),
+            expire: None,
             kind,
             reason,
             from: match kind {
@@ -440,6 +452,7 @@ impl Transfer {
             self.payload_size,
             records,
         )
+        .with_expire(crate::expire::option(self.expire))
         .map_while(move |message| {
             if stopped {
                 return None;
@@ -737,7 +750,7 @@ impl DnsService {
                 true => {
                     // No SOA goes, so no line says that one did.
                     IxfrAnswer::OverTcp(Some(WholeReason::WholeZoneTime)).count(ctx);
-                    over_tcp()
+                    over_tcp().with_expire(expire_of(request, zone))
                 }
                 false => {
                     let answer = match behind {
@@ -745,6 +758,7 @@ impl DnsService {
                         false => IxfrAnswer::Current,
                     };
                     with_the_soa(zone, ctx, client_serial, answer)
+                        .with_expire(expire_of(request, zone))
                 }
             });
         }
@@ -779,12 +793,10 @@ impl DnsService {
                     // `dns_transfers_total` counts the SOA answer over TCP as sent, as it did
                     // before.
                     outcome(TransferKind::IxfrWhole.family(), "sent");
-                    return Decision::answer(with_the_soa(
-                        zone,
-                        ctx,
-                        client_serial,
-                        IxfrAnswer::Current,
-                    ));
+                    return Decision::answer(
+                        with_the_soa(zone, ctx, client_serial, IxfrAnswer::Current)
+                            .with_expire(expire_of(request, zone)),
+                    );
                 }
                 TransferKind::IxfrWhole
             }
@@ -1015,6 +1027,16 @@ fn current<'a>(zone: &zone::Zone) -> Answer<'a> {
         records: zone.transfer_order().next().into_iter().cloned().collect(),
         authoritative: true,
         ..Answer::code(Rcode::NOERROR)
+    }
+}
+
+/// The seconds of EDNS EXPIRE of `zone` that an answer to `request` carries, where the query asked
+/// for the option, read now: after every check of the transfer, so a client that the zone does not
+/// allow never makes the server read the deadline of a copy.
+fn expire_of(request: &Message<'_>, zone: &zone::Zone) -> Option<u32> {
+    match crate::expire::asked(request) {
+        true => crate::expire::seconds_of(zone, std::time::SystemTime::now()),
+        false => None,
     }
 }
 

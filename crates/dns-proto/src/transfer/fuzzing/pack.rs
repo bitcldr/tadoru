@@ -1,7 +1,9 @@
 //! The `transfer_pack` target: [`Pack`] on records read from the input. The input is eight octets
 //! of choices and then a question and records in wire form:
 //!
-//! - octet 0: bit 0 the RD bit of the query, bit 1 an OPT record in the query, bit 2 its DO bit;
+//! - octet 0: bit 0 the RD bit of the query, bit 1 an OPT record in the query, bit 2 its DO bit,
+//!   bit 3 an EDNS EXPIRE of the server ([`Pack::with_expire`]), and bit 4 that it is the option
+//!   with no data, where the seconds are otherwise octets 1, 2 and 7;
 //! - octets 1 and 2: the ID;
 //! - octets 3 and 4: the aim, where 0 is [`TRANSFER_MESSAGE`];
 //! - octets 5 and 6: the length of a record of type 65280 of zero octets that the target puts
@@ -12,7 +14,8 @@
 //!
 //! What the target holds `Pack` to: each message reads, is at most 65,535 octets, and has the
 //! header of RFC 5936 section 2.2.1; the first message holds the question as it was given and the
-//! OPT record that the query asks for, and a later one neither; each message holds a record, and
+//! OPT record that the query asks for, with the EXPIRE of the server as its one option, and a later
+//! one neither; each message holds a record, and
 //! one of two or more records is at most the aim; each message is the octets that
 //! `Message::write` gives for its parts; a message ends only where the next record passes the aim
 //! or would pass 65,535 in full; the records of the messages are the records given, in their
@@ -22,7 +25,7 @@
 use crate::message::MAX_MESSAGE_LEN;
 use crate::transfer::{Oversized, Pack, TRANSFER_MESSAGE};
 use crate::{
-    Class, Edns, Flags, Message, MessageKind, Name, Opcode, Question, RData, Rcode, Record,
+    Class, Edns, Expire, Flags, Message, MessageKind, Name, Opcode, Question, RData, Rcode, Record,
     RecordType, Ttl, UnknownRdata,
 };
 
@@ -36,6 +39,7 @@ const PAYLOAD: u16 = 1232;
 struct Choices {
     recursion_desired: bool,
     opt: Option<Edns<'static>>,
+    expire: Option<Expire>,
     id: u16,
     aim: usize,
     filler: Option<(usize, u8)>,
@@ -54,9 +58,16 @@ impl Choices {
             u16::MAX => Some((usize::from(u16::MAX) + 1, control[7])),
             len => Some((usize::from(len), control[7])),
         };
+        let seconds = u32::from_be_bytes([0, control[1], control[2], control[7]]);
+        let expire = match (control[0] & 8 != 0, control[0] & 16 != 0) {
+            (false, _) => None,
+            (true, true) => Some(Expire::Asked),
+            (true, false) => Some(Expire::Seconds(seconds)),
+        };
         Self {
             recursion_desired: control[0] & 1 != 0,
             opt,
+            expire,
             id: u16::from_be_bytes([control[1], control[2]]),
             aim: if aim == 0 { TRANSFER_MESSAGE } else { aim },
             filler,
@@ -117,7 +128,7 @@ fn general(
     message.edns = question.and(choices.opt.as_ref()).map(|query| {
         let mut edns = Edns::new(PAYLOAD);
         edns.dnssec_ok = query.dnssec_ok;
-        edns
+        edns.with_expire(choices.expire)
     });
     let mut out = Vec::new();
     message
@@ -181,7 +192,8 @@ fn check_message(
             edns.payload_size == PAYLOAD
                 && edns.version == 0
                 && edns.dnssec_ok == query.dnssec_ok
-                && edns.options().next().is_none()
+                && edns.expire() == choices.expire
+                && edns.options().count() == usize::from(choices.expire.is_some())
         }
         _ => false,
     };
@@ -238,6 +250,7 @@ fn pack(
         records.iter(),
     )
     .with_aim(choices.aim)
+    .with_expire(choices.expire)
     .collect()
 }
 
@@ -291,7 +304,8 @@ pub fn transfer_pack_for_fuzzing(data: &[u8]) -> Result<(), String> {
 }
 
 /// The checks of an `Oversized` in place of message `index`: it names the next record, whose
-/// message alone with every name in full is its `len`, past 65,535.
+/// message alone with every name in full, and with the OPT record of the first message, is its
+/// `len`, past 65,535.
 fn check_oversized(
     choices: &Choices,
     question: &Question<'_>,
@@ -302,8 +316,14 @@ fn check_oversized(
     let next = rest.first().ok_or("Oversized names no record")?;
     let first = index == 0;
     let start = 12 + if first { question.wire_len() } else { 0 };
+    // The OPT record of the first message: 11 octets, and the EDNS EXPIRE of the server, its
+    // header of 4 octets and its value.
+    let expire = choices
+        .expire
+        .and_then(Expire::to_value)
+        .map_or(0, |value| 4 + value.len());
     let room = if first && choices.opt.is_some() {
-        11
+        11 + expire
     } else {
         0
     };
@@ -428,6 +448,14 @@ mod tests {
                 "first-message-alone",
                 input([2, 0, 6, 0, 0, 0xff, 0xc1, 0], &zone[..1]),
             ),
+            (
+                "expire-seconds",
+                input([10, 0x0e, 0x10, 0, 0, 0, 0, 0x20], &zone),
+            ),
+            (
+                "first-message-alone-with-expire-asked",
+                input([26, 0, 7, 0, 0, 0xff, 0xbd, 0], &zone[..1]),
+            ),
         ]
     }
 
@@ -472,8 +500,8 @@ mod tests {
     }
 
     /// The seeds reach each exit of the writer: many messages, a message alone, and `Oversized`
-    /// in a later message and in the first one. The control is the seed of the default aim, which
-    /// goes in one message.
+    /// in a later message and in the first one, with an EDNS EXPIRE of the server too. The control
+    /// is the seed of the default aim, which goes in one message.
     #[test]
     fn the_seeds_reach_each_exit_of_the_writer() {
         let outcome = |label: &str| {
@@ -489,5 +517,7 @@ mod tests {
         assert_eq!(outcome("past-65535"), (2, true));
         assert_eq!(outcome("rdlength-65536"), (2, true));
         assert_eq!(outcome("first-message-alone"), (1, true));
+        assert_eq!(outcome("expire-seconds"), (1, false));
+        assert_eq!(outcome("first-message-alone-with-expire-asked"), (1, true));
     }
 }

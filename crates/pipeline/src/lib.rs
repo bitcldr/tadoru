@@ -49,6 +49,7 @@ mod capture;
 mod chase;
 mod context;
 pub mod designation;
+mod expire;
 pub mod flattened;
 mod forward;
 mod gate;
@@ -2592,6 +2593,7 @@ impl Forwarder {
                     truncated: false,
                     // Never. This server walked to the answer and does not hold the zone.
                     authoritative: false,
+                    expire: None,
                     soa_line: None,
                     blocked: None,
                     limited: false,
