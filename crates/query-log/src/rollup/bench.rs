@@ -17,12 +17,12 @@ use super::frames::{Segment, each_frame};
 use super::hour::{Bounds, OPEN_HOUR, add_counters, add_row};
 use super::hour_of;
 use super::month::Months;
-use super::runs::Runs;
+use super::runs::{Runs, is_transfer};
 use super::start::{Found, StartError};
 use crate::Kind;
 use crate::OneIn;
 use crate::durable::Tree;
-use crate::frame::{Body, CountGroup, Counters, Position, Row, Run};
+use crate::frame::{Body, CountGroup, Counters, Position, Row, Run, Sampling};
 use crate::keep_out::{Hold, KeepBackupsOut};
 use crate::segment::{self, AppendError, OpenSegment, Start, segment_bytes};
 
@@ -376,6 +376,58 @@ pub(crate) fn in_the_log(root: &Path) -> BTreeMap<i64, Counters> {
         .unwrap();
     }
     by_hour.retain(|_, counters| counters.queries > 0);
+    by_hour
+}
+
+/// How the log under `root` kept the questions of each hour: the N of the run of each row of a
+/// question that is not a transfer, and whether a counts group holds one. An hour of none is not
+/// there.
+pub(crate) fn sampling_in_the_log(root: &Path) -> BTreeMap<i64, Sampling> {
+    let tree = Tree::make(root, "telemetry", free()).unwrap();
+    let mut by_hour: BTreeMap<i64, Sampling> = BTreeMap::new();
+    for path in segment_paths(&root.join("telemetry")) {
+        let mut runs = Runs::new();
+        each_frame(&tree, &path, &mut |_, body| match body {
+            Body::Run(run) => runs.apply(run),
+            Body::Rows(rows) => {
+                for row in rows
+                    .iter()
+                    .filter(|row| row.kind == Kind::Query && !is_transfer(row.qtype))
+                {
+                    by_hour
+                        .entry(hour_of(row.at))
+                        .or_default()
+                        .add_n(runs.one_in().get());
+                }
+            }
+            Body::Counts(groups) => {
+                for group in groups.iter().filter(|group| group.counters.queries > 0) {
+                    by_hour.entry(group.hour).or_default().counts = true;
+                }
+            }
+            _ => {}
+        })
+        .unwrap();
+    }
+    by_hour
+}
+
+/// How the seals and their corrections of the month files under `root` say that the questions
+/// of each hour were kept. An hour of none is not there.
+pub(crate) fn sampling_in_the_seals(root: &Path) -> BTreeMap<i64, Sampling> {
+    let tree = Tree::make(root, "telemetry", free()).unwrap();
+    let months = Months::read(&tree).unwrap();
+    let mut by_hour: BTreeMap<i64, Sampling> = BTreeMap::new();
+    for seal in months.seals() {
+        by_hour.entry(seal.hour).or_default().add(seal.sampling);
+        for correction in &seal.corrections {
+            by_hour
+                .entry(correction.hour)
+                .or_default()
+                .add(correction.sampling);
+        }
+    }
+    by_hour.retain(|_, sampling| *sampling != Sampling::default());
     by_hour
 }
 

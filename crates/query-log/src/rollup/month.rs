@@ -116,6 +116,9 @@ pub struct DailyRead {
     pub number: u32,
     pub day: i64,
     pub missing: u32,
+    pub named: [u32; 3],
+    /// The first hour of the store that the frame holds: the start reads it.
+    pub origin: Option<i64>,
     pub lists: OwnedLists,
 }
 
@@ -312,6 +315,8 @@ fn take(read: &mut MonthRead, number: u32, body: Body<'_>, summary: bool) {
             number,
             day: lists.day,
             missing: lists.missing,
+            named: lists.named,
+            origin: lists.origin,
             lists: match summary {
                 true => OwnedLists::default(),
                 false => OwnedLists::of(&lists.lists),

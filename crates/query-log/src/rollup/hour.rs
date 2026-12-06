@@ -8,15 +8,23 @@
 //! devices stops, the percentiles come from the bands, and a new key of a map goes to `other`.
 //! The hour then says so, and its figures are estimates.
 //!
+//! Each name and each client of a map also keeps the weight of its blocked questions. A list holds
+//! every key of its hour only where every question of the hour is under a key: a question with no
+//! name leaves the names, and the blocked names where it was blocked, not whole, and a question
+//! with no client the clients. The hour also keeps how its questions were kept: the N of its
+//! sampled rows, and whether a counts group held questions.
+//!
 //! Only a question counts: a row of a dynamic update is not one.
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use tadoru_core::ClientName;
 
 use super::lists::{LIST_KEYS, OwnedList, OwnedLists};
+use super::runs::is_transfer;
 use crate::bands::{BANDS, band_of, nearest_rank};
-use crate::frame::{Counters, MAX_RCODES, MAX_TYPES, Row};
+use crate::frame::{Counters, MAX_RCODES, MAX_TYPES, Row, Sampling};
 use crate::{Kind, Source};
 
 /// The most keys of each map of the top lists of an hour.
@@ -60,13 +68,14 @@ pub const OPEN_HOUR: Bounds = Bounds {
     times: MAX_TIMES,
 };
 
-/// One map of the top lists: each key with its weight, the weight of the keys that found no room,
-/// and whether a key found no room.
+/// One map of the top lists: each key with its weight and its blocked weight, the weight of the
+/// keys that found no room, whether a key found no room, and whether a question had no key.
 #[derive(Debug, Default)]
 struct Top {
-    keys: HashMap<Box<str>, u64>,
+    keys: HashMap<Box<str>, (u64, u64)>,
     other: u64,
     past: bool,
+    unkeyed: bool,
 }
 
 /// What the seal of an hour holds of it.
@@ -79,6 +88,7 @@ pub struct Figures {
     pub devices_estimated: bool,
     /// The times passed their bound, so the percentiles come from the bands.
     pub times_estimated: bool,
+    pub sampling: Sampling,
 }
 
 /// The counters of one hour.
@@ -101,6 +111,7 @@ pub struct Hour {
     /// A row weighed more than one question, or a counts group held questions, so no list holds
     /// every key of its questions.
     sampled: bool,
+    sampling: Sampling,
 }
 
 impl Hour {
@@ -120,6 +131,7 @@ impl Hour {
             tops: Default::default(),
             top_bytes: 0,
             sampled: false,
+            sampling: Sampling::default(),
         }
     }
 
@@ -157,14 +169,27 @@ impl Hour {
         }
         let weight = weight.max(1);
         self.sampled |= weight > 1;
-        if let Some(name) = row.name {
-            self.add_key(0, name, weight);
-            if row.source == Source::Blocked {
-                self.add_key(2, name, weight);
+        if !is_transfer(row.qtype) {
+            self.sampling
+                .add_n(u32::try_from(weight).unwrap_or(u32::MAX));
+        }
+        let blocked = row.source == Source::Blocked;
+        let blocked_weight = if blocked { weight } else { 0 };
+        match row.name {
+            Some(name) => {
+                self.add_key(0, name, weight, blocked_weight);
+                if blocked {
+                    self.add_key(2, name, weight, weight);
+                }
+            }
+            None => {
+                self.tops[0].unkeyed = true;
+                self.tops[2].unkeyed |= blocked;
             }
         }
-        if let Some(address) = row.client.and_then(|client| client.address) {
-            self.add_key(1, &address.to_string(), weight);
+        match row.client.and_then(|client| client.address) {
+            Some(address) => self.add_key(1, &address.to_string(), weight, blocked_weight),
+            None => self.tops[1].unkeyed = true,
         }
     }
 
@@ -173,6 +198,7 @@ impl Hour {
     pub fn count_group(&mut self, counters: &Counters) {
         add_counters(&mut self.counters, counters);
         self.sampled |= counters.queries > 0;
+        self.sampling.counts |= counters.queries > 0;
         for (slot, (count, sum)) in self
             .counted
             .iter_mut()
@@ -198,10 +224,11 @@ impl Hour {
         self.devices.insert(device);
     }
 
-    fn add_key(&mut self, map: usize, key: &str, weight: u64) {
+    fn add_key(&mut self, map: usize, key: &str, weight: u64, blocked: u64) {
         let top = &mut self.tops[map];
-        if let Some(count) = top.keys.get_mut(key) {
+        if let Some((count, blocked_count)) = top.keys.get_mut(key) {
             *count = count.saturating_add(weight);
+            *blocked_count = blocked_count.saturating_add(blocked);
             return;
         }
         let cost = 2 * key.len() + ENTRY_BYTES;
@@ -211,7 +238,7 @@ impl Hour {
             return;
         }
         self.top_bytes += cost;
-        top.keys.insert(key.into(), weight);
+        top.keys.insert(key.into(), (weight, blocked));
     }
 
     /// What the seal of the hour holds of it: its counters, its devices and its percentiles.
@@ -230,32 +257,31 @@ impl Hour {
             percentiles,
             devices_estimated: self.devices_past,
             times_estimated: self.times_past,
+            sampling: self.sampling,
         }
     }
 
+    /// How the questions of the hour were kept.
+    #[must_use]
+    pub const fn sampling(&self) -> Sampling {
+        self.sampling
+    }
+
     /// The top lists of the hour: in each, up to [`LIST_KEYS`] keys by their weight, the weight of
-    /// the rest in `other`, and whether it held every key of its questions.
+    /// the rest in `other`, and whether it held every key of its questions. The keys come by a
+    /// bounded selection, so its scratch holds [`LIST_KEYS`] references and not the whole map.
     #[must_use]
     pub fn lists(&self) -> OwnedLists {
         let [names, clients, blocked] = &self.tops;
         let list = |top: &Top| {
-            let mut entries: Vec<(Box<str>, u64)> = top
-                .keys
+            let (picked, total) = top_of(&top.keys, LIST_KEYS);
+            let listed = picked
                 .iter()
-                .map(|(key, count)| (key.clone(), *count))
-                .collect();
-            entries.sort_unstable_by(|one, two| two.1.cmp(&one.1).then_with(|| one.0.cmp(&two.0)));
-            let rest: u64 = entries
-                .iter()
-                .skip(LIST_KEYS)
-                .map(|(_, count)| *count)
-                .sum();
-            let cut = entries.len() > LIST_KEYS;
-            entries.truncate(LIST_KEYS);
+                .fold(0u64, |sum, (_, count, _)| sum.saturating_add(*count));
             OwnedList {
-                entries,
-                other: top.other.saturating_add(rest),
-                whole: !top.past && !cut && !self.sampled,
+                other: top.other.saturating_add(total.saturating_sub(listed)),
+                whole: !top.past && picked.len() == top.keys.len() && !self.sampled && !top.unkeyed,
+                entries: picked,
             }
         };
         OwnedLists {
@@ -264,6 +290,30 @@ impl Hour {
             blocked: list(blocked),
         }
     }
+}
+
+/// The `most` keys of `keys` with the largest weight, ties by key, in that order, each with its
+/// weights, and the sum of the weights of every key. A heap holds the `most` best so far, its
+/// worst on top.
+fn top_of(keys: &HashMap<Box<str>, (u64, u64)>, most: usize) -> (Vec<(Box<str>, u64, u64)>, u64) {
+    let mut heap: BinaryHeap<(Reverse<u64>, &str)> = BinaryHeap::with_capacity(most + 1);
+    let mut total = 0u64;
+    for (key, (count, _)) in keys {
+        total = total.saturating_add(*count);
+        heap.push((Reverse(*count), key));
+        if heap.len() > most {
+            heap.pop();
+        }
+    }
+    let picked = heap
+        .into_sorted_vec()
+        .into_iter()
+        .map(|(Reverse(count), key)| {
+            let blocked = keys.get(key).map_or(0, |(_, blocked)| *blocked);
+            (Box::from(key), count, blocked)
+        })
+        .collect();
+    (picked, total)
 }
 
 /// The device of a row by the rule of today: a client that `clients.toml` names is one device

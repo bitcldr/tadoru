@@ -48,9 +48,24 @@ pub fn load(tree: &Tree, path: &str) -> Result<Option<Vec<u8>>, SegmentError> {
     }
 }
 
+/// How a read of [`frames_checked`] went: how far, the frames that it passed over as not valid,
+/// and whether a torn tail ended it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    pub scan: Scan,
+    pub passed: u32,
+    pub torn: bool,
+}
+
 /// Give each valid frame of the log in the segment bytes `file` to `each`, with its number, in
 /// the order of the file. How far the read went.
 pub fn frames_of(file: &[u8], each: &mut dyn FnMut(u32, &Body<'_>)) -> Scan {
+    frames_checked(file, each).scan
+}
+
+/// [`frames_of`], with the frames that the read passed over and whether a torn tail ended it.
+pub fn frames_checked(file: &[u8], each: &mut dyn FnMut(u32, &Body<'_>)) -> Checked {
+    let (mut passed, mut torn) = (0u32, false);
     let mut budget = Budget::of_file(file);
     let mut before = Before::default();
     let mut at = 0;
@@ -70,18 +85,36 @@ pub fn frames_of(file: &[u8], each: &mut dyn FnMut(u32, &Body<'_>)) -> Scan {
             State::Corrupt {
                 after: After::Frame(next),
                 ..
-            } => at = next,
+            } => {
+                passed = passed.saturating_add(1);
+                at = next;
+            }
             State::Unsupported(_) => {
-                return Scan::Incomplete("it holds a frame of a later version");
+                let scan = Scan::Incomplete("it holds a frame of a later version");
+                return Checked { scan, passed, torn };
             }
             State::Corrupt {
                 after: After::Unknown,
                 ..
-            } => return Scan::Incomplete("it holds frames past the budget of its scan"),
-            _ => break,
+            } => {
+                let scan = Scan::Incomplete("it holds frames past the budget of its scan");
+                return Checked { scan, passed, torn };
+            }
+            State::TornTail => {
+                torn = true;
+                break;
+            }
+            State::Corrupt { .. } => {
+                passed = passed.saturating_add(1);
+                break;
+            }
         }
     }
-    Scan::Whole
+    Checked {
+        scan: Scan::Whole,
+        passed,
+        torn,
+    }
 }
 
 /// Give each valid frame of the log in the segment file at `path` to `each`, as

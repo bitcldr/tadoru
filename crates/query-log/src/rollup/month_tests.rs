@@ -54,6 +54,9 @@ pub(super) fn seal(hour: i64, queries: u64, frame: u32) -> Seal {
         times_estimated: false,
         early: false,
         purged: false,
+        sampling: frame::Sampling::default(),
+        origin: None,
+        early_parts: 0,
         lists: None,
         covers: Some(Position { segment: 1, frame }),
         corrections: Vec::new(),
@@ -111,7 +114,7 @@ fn a_month_file_takes_appends_and_reads_them_back() {
     assert_eq!(file.append(&Body::Mark(Mark::Day(DAY))).unwrap(), 1);
     let lists = OwnedLists {
         names: OwnedList {
-            entries: vec![("a.example".into(), 5)],
+            entries: vec![("a.example".into(), 5, 0)],
             other: 0,
             whole: true,
         },
@@ -120,6 +123,8 @@ fn a_month_file_takes_appends_and_reads_them_back() {
     let daily = Body::DailyLists(Box::new(DailyLists {
         day: DAY,
         missing: 1 << 23,
+        named: [0; 3],
+        origin: None,
         lists: lists.view(),
     }));
     assert_eq!(file.append(&daily).unwrap(), 2);
@@ -376,11 +381,12 @@ fn the_read_of_a_start_keeps_only_what_it_uses() {
             queries: 2,
             ..Counters::default()
         },
+        sampling: frame::Sampling::default(),
     }];
     file.append(&seal_body(corrected.clone())).unwrap();
     let lists = OwnedLists {
         names: OwnedList {
-            entries: vec![("a.example".into(), 5)],
+            entries: vec![("a.example".into(), 5, 0)],
             other: 0,
             whole: true,
         },
@@ -389,6 +395,8 @@ fn the_read_of_a_start_keeps_only_what_it_uses() {
     let daily = Body::DailyLists(Box::new(DailyLists {
         day: DAY - DAY_MS,
         missing: 0,
+        named: [0; 3],
+        origin: None,
         lists: lists.view(),
     }));
     file.append(&daily).unwrap();

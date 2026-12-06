@@ -24,6 +24,15 @@
 //! The start also reads the share of corrections of the day of the open hour, and the days past
 //! that owe their daily lists.
 //!
+//! The first hour of the store, its origin, comes from the frames of the month files: each seal and
+//! each daily lists frame repeat it. Where they hold one, that is the origin, and where they hold
+//! two, it is unknown. Where they hold none, the store owes its origin only where it is new on the
+//! disk: no month file, and a log of one segment, number 1, with no frame of a question or of a
+//! gap, no frame passed over and no torn tail. A log that held a question could have lost it,
+//! and what a start repaired of the log is not kept for the next start, so every other store has
+//! no origin. An early seal last on the disk, as the early seals of the open hour come, leaves the
+//! count of the early parts unknown, as the start cannot know whether one went.
+//!
 //! A segment whose read ends before its end, at a frame of a later version or past the budget of
 //! its scan, can hold questions that no seal holds: the rollups then write nothing more in the
 //! run, and the log goes on. The seals that the closes of the start wrote before that frame
@@ -33,12 +42,12 @@ use std::collections::BTreeSet;
 
 use crate::Kind;
 use crate::durable::Tree;
-use crate::frame::{Body, Position, Seal};
+use crate::frame::{Body, Position, Seal, UNKNOWN_PARTS};
 use crate::segment::SegmentError;
 
-use super::close::{Closed, Log, Rollups, target_before};
+use super::close::{Closed, Log, Origin, Rollups, target_before};
 use super::count::Counting;
-use super::frames::{Scan, Segment, frames_of, load};
+use super::frames::{Scan, Segment, frames_checked, load};
 use super::hour::Bounds;
 use super::month::{MonthError, Months};
 use super::runs::Runs;
@@ -160,6 +169,9 @@ pub(super) struct Replay {
     opened: bool,
     /// The first frame not counted yet, where a close before it waited.
     from: Option<Position>,
+    /// The store can still be new on the disk: no frame of the month files holds an origin, and
+    /// no file and no frame read so far says that it held a question.
+    new_store: bool,
 }
 
 impl Rollups {
@@ -205,11 +217,33 @@ impl Rollups {
             .filter(|seal| after_open(seal) < open - HOUR_MS)
             .filter_map(|seal| seal.covers)
             .max();
+        // Every frame of every month file, before the seals that a crash wrote twice come once:
+        // two seals of one key can hold two origins.
+        let origins: BTreeSet<i64> = months
+            .files
+            .iter()
+            .flat_map(|file| {
+                let seals = file.seals.iter().filter_map(|(_, seal)| seal.origin);
+                seals.chain(file.daily.iter().filter_map(|lists| lists.origin))
+            })
+            .collect();
+        let new_store = origins.is_empty()
+            && months.files.is_empty()
+            && matches!(segments.as_slice(), [only] if only.number == 1);
         let mut rollups = Self::of(
             Counting::new(open, bounds, stats_days),
             segments,
             stats_days,
         );
+        rollups.origin = match (origins.len(), origins.first()) {
+            (1, Some(origin)) => Origin::At(*origin),
+            _ => Origin::Unknown,
+        };
+        // The early seals of the open hour come last in the order of the log, as each seal of a
+        // later hour comes after the seal of that hour that is not early.
+        if seals.last().is_some_and(|seal| seal.early) {
+            rollups.early_parts = UNKNOWN_PARTS;
+        }
         rollups.owe_found(&months, &seals);
         rollups.replay = Some(Replay {
             known,
@@ -218,6 +252,7 @@ impl Rollups {
             floor,
             opened: sealed.is_some(),
             from: None,
+            new_store,
         });
         drop(seals);
         drop(months);
@@ -269,14 +304,18 @@ impl Rollups {
             runs = Runs::new();
             let number = segment.number;
             let Some(file) = load(log.tree(), &segment.path)? else {
+                replay.new_store = false;
                 continue;
             };
             let mut stopped = None;
-            let scan = frames_of(&file, &mut |frame, body| {
+            let checked = frames_checked(&file, &mut |frame, body| {
                 let at = Position {
                     segment: number,
                     frame,
                 };
+                if !matches!(body, Body::Head(_) | Body::Run(_) | Body::Start(_)) {
+                    replay.new_store = false;
+                }
                 if let Body::Run(run) = body {
                     runs.apply(run);
                     return;
@@ -324,9 +363,13 @@ impl Rollups {
                 Some((_, closed)) => return Ok(closed),
                 None => {}
             }
-            if let Scan::Incomplete(why) = scan {
+            replay.new_store &= checked.passed == 0 && !checked.torn;
+            if let Scan::Incomplete(why) = checked.scan {
                 return Err(StartError::Incomplete(format!("{}: {why}", segment.path)));
             }
+        }
+        if replay.new_store {
+            self.origin = Origin::Owed;
         }
         self.counting.covers_at_least(replay.covered);
         self.runs = segments.last().map(|segment| (segment.number, runs));
@@ -352,6 +395,8 @@ impl Rollups {
             settled: Default::default(),
             replay: None,
             runs: None,
+            origin: Origin::Unknown,
+            early_parts: 0,
         }
     }
 

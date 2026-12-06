@@ -44,6 +44,40 @@ pub const MAX_CORRECTIONS: usize = 1024;
 pub const MAX_KEYS: usize = 65_536;
 /// The longest run of empty hours of one seal: more than a century.
 pub const MAX_RUN_HOURS: u32 = 1_000_000;
+/// The most early seals of an hour: the jobs of redaction of a day that seal early.
+pub const MAX_EARLY_PARTS: u8 = 8;
+/// The count of the early seals of an hour where a start found one on the disk, and so cannot
+/// know how many went: the hour is never whole.
+pub const UNKNOWN_PARTS: u8 = 15;
+
+/// How the questions of an hour, or of a correction, were kept: the lowest and the highest N of
+/// its question rows that hold one, and whether a counts group held questions. Two sum by the
+/// lowest low, the highest high, and `counts` of either, so a sum loses nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Sampling {
+    pub n: Option<(u32, u32)>,
+    pub counts: bool,
+}
+
+impl Sampling {
+    /// A question row kept as one in `n`.
+    pub fn add_n(&mut self, n: u32) {
+        let n = n.max(1);
+        self.n = Some(match self.n {
+            None => (n, n),
+            Some((low, high)) => (low.min(n), high.max(n)),
+        });
+    }
+
+    /// The sum of `self` and `other`.
+    pub fn add(&mut self, other: Self) {
+        if let Some((low, high)) = other.n {
+            self.add_n(low);
+            self.add_n(high);
+        }
+        self.counts |= other.counts;
+    }
+}
 
 /// The counters of the questions of an hour, or of a correction of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +163,7 @@ pub struct Correction {
     /// The start of the target hour.
     pub hour: i64,
     pub counters: Counters,
+    pub sampling: Sampling,
 }
 
 /// The seal of an hour that closed, or of a run of empty hours.
@@ -156,6 +191,13 @@ pub struct Seal {
     pub covers: Option<Position>,
     /// The corrections of other hours, their hours rising.
     pub corrections: Vec<Correction>,
+    /// How the questions of its hours were kept.
+    pub sampling: Sampling,
+    /// The first hour of the store, or none where the start did not know it.
+    pub origin: Option<i64>,
+    /// The early seals of its first hour before it: 0 for an early seal, and [`UNKNOWN_PARTS`]
+    /// where a start found one and cannot know how many went.
+    pub early_parts: u8,
 }
 
 /// The bits of the flags of a seal.
@@ -322,6 +364,63 @@ fn position_of(stream: &mut In<'_>) -> Result<Option<Position>, Refusal> {
     }
 }
 
+fn put_sampling(out: &mut Out, sampling: Sampling) {
+    out.byte(u8::from(sampling.counts) | (u8::from(sampling.n.is_some()) << 1));
+    if let Some((low, high)) = sampling.n {
+        out.varint(low.into());
+        out.varint(high.into());
+    }
+}
+
+/// A sampling: its low N at least 1 and at most its high N.
+fn sampling_of(stream: &mut In<'_>) -> Result<Sampling, Refusal> {
+    let flags = stream.byte()?;
+    if flags & !3 != 0 {
+        return Err(stream.fault(Fault::Code));
+    }
+    let n = match flags & 2 != 0 {
+        false => None,
+        true => {
+            let low = stream.bounded(u32::MAX.into())? as u32;
+            let high = stream.bounded(u32::MAX.into())? as u32;
+            if low == 0 || low > high {
+                return Err(stream.fault(Fault::Order));
+            }
+            Some((low, high))
+        }
+    };
+    Ok(Sampling {
+        n,
+        counts: flags & 1 != 0,
+    })
+}
+
+/// An hour that can be absent.
+pub(super) fn put_hour(out: &mut Out, hour: Option<i64>) {
+    match hour {
+        None => out.byte(0),
+        Some(hour) => {
+            out.byte(1);
+            out.signed(hour);
+        }
+    }
+}
+
+/// An hour that can be absent, at the start of an hour where present.
+pub(super) fn hour_of_some(stream: &mut In<'_>) -> Result<Option<i64>, Refusal> {
+    match stream.byte()? {
+        0 => Ok(None),
+        1 => {
+            let hour = stream.signed()?;
+            match hour.rem_euclid(HOUR_MS) == 0 {
+                true => Ok(Some(hour)),
+                false => Err(stream.fault(Fault::Align)),
+            }
+        }
+        _ => Err(stream.fault(Fault::Code)),
+    }
+}
+
 pub(super) fn encode_seal(seal: &Seal) -> Vec<Out> {
     let mut fields = Out::default();
     fields.signed(seal.hour);
@@ -349,6 +448,9 @@ pub(super) fn encode_seal(seal: &Seal) -> Vec<Out> {
     }
     put_position(&mut fields, seal.lists);
     put_position(&mut fields, seal.covers);
+    put_sampling(&mut fields, seal.sampling);
+    put_hour(&mut fields, seal.origin);
+    fields.byte(seal.early_parts);
     let mut out = vec![fields];
     out.extend(encode_counters(std::iter::once(&seal.counters)));
     let mut hours = Out::default();
@@ -356,6 +458,9 @@ pub(super) fn encode_seal(seal: &Seal) -> Vec<Out> {
     seal.corrections
         .iter()
         .for_each(|correction| hours.signed(correction.hour));
+    seal.corrections
+        .iter()
+        .for_each(|correction| put_sampling(&mut hours, correction.sampling));
     out.push(hours);
     out.extend(encode_counters(
         seal.corrections
@@ -397,10 +502,22 @@ pub(super) fn decode_seal(mut streams: Vec<In<'_>>) -> Result<Seal, Refusal> {
     };
     let lists = position_of(fields)?;
     let covers = position_of(fields)?;
+    let sampling = sampling_of(fields)?;
+    let origin = hour_of_some(fields)?;
+    let early_parts = fields.byte()?;
+    let early = flags & flag::EARLY != 0;
+    if (early_parts > MAX_EARLY_PARTS && early_parts != UNKNOWN_PARTS)
+        || (early && early_parts != 0)
+    {
+        return Err(fields.fault(Fault::Bound));
+    }
     let counters = decode_counters(&mut streams[1..1 + COUNTER_STREAMS], 1, &mut keys)?;
     let corrections_at = 1 + COUNTER_STREAMS;
     let count = streams[corrections_at].count(MAX_CORRECTIONS)?;
     let targets = hours_of(&mut streams[corrections_at], count)?;
+    let samplings = (0..count)
+        .map(|_| sampling_of(&mut streams[corrections_at]))
+        .collect::<Result<Vec<_>, _>>()?;
     let sets = decode_counters(&mut streams[corrections_at + 1..], count, &mut keys)?;
     end_all(streams)?;
     Ok(Seal {
@@ -411,14 +528,22 @@ pub(super) fn decode_seal(mut streams: Vec<In<'_>>) -> Result<Seal, Refusal> {
         percentiles,
         devices_estimated: flags & flag::DEVICES != 0,
         times_estimated: flags & flag::TIMES != 0,
-        early: flags & flag::EARLY != 0,
+        early,
         purged: flags & flag::PURGED != 0,
         lists,
         covers,
         corrections: targets
             .into_iter()
             .zip(sets)
-            .map(|(hour, counters)| Correction { hour, counters })
+            .zip(samplings)
+            .map(|((hour, counters), sampling)| Correction {
+                hour,
+                counters,
+                sampling,
+            })
             .collect(),
+        sampling,
+        origin,
+        early_parts,
     })
 }

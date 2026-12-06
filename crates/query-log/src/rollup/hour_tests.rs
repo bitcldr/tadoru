@@ -243,7 +243,7 @@ fn a_list_and_its_other_hold_the_weight_of_every_named_row() {
         weights += weight;
     }
     let names = hour.lists().names;
-    let listed: u64 = names.entries.iter().map(|(_, count)| count).sum();
+    let listed: u64 = names.entries.iter().map(|(_, count, _)| count).sum();
     assert_eq!(listed + names.other, weights);
     assert!(names.entries.windows(2).all(|pair| pair[0].1 >= pair[1].1));
 }
@@ -382,28 +382,32 @@ fn the_lists_weigh_each_row_and_keep_their_order() {
         1,
     );
     let lists = hour.lists();
-    let keys = |list: &super::OwnedList| -> Vec<(String, u64)> {
+    let keys = |list: &super::OwnedList| -> Vec<(String, u64, u64)> {
         list.entries
             .iter()
-            .map(|(key, count)| (key.to_string(), *count))
+            .map(|(key, count, blocked)| (key.to_string(), *count, *blocked))
             .collect()
     };
-    // Equal counts take the order of the keys.
+    // Equal counts take the order of the keys. Each key counts its blocked questions too.
     assert_eq!(
         keys(&lists.names),
-        [("a.example", 1), ("ads.example", 1), ("b.example", 1)]
-            .map(|(key, count)| (key.to_owned(), count))
+        [
+            ("a.example", 1, 0),
+            ("ads.example", 1, 1),
+            ("b.example", 1, 0)
+        ]
+        .map(|(key, count, blocked)| (key.to_owned(), count, blocked))
     );
-    assert_eq!(keys(&lists.blocked), [("ads.example".to_owned(), 1)]);
+    assert_eq!(keys(&lists.blocked), [("ads.example".to_owned(), 1, 1)]);
     assert_eq!(
         keys(&lists.clients),
-        [("10.0.0.2".to_owned(), 2), ("10.0.0.1".to_owned(), 1)]
+        [("10.0.0.2".to_owned(), 2, 1), ("10.0.0.1".to_owned(), 1, 0)]
     );
     assert!(lists.names.whole && lists.clients.whole && lists.blocked.whole);
     // A sampled row weighs its N, and no list of the hour then holds every key.
     hour.count_row(&row(4, DAY, Some("b.example"), 1), 10);
     let lists = hour.lists();
-    assert_eq!(lists.names.entries[0], ("b.example".into(), 11));
+    assert_eq!(lists.names.entries[0], ("b.example".into(), 11, 0));
     assert!(!lists.names.whole && !lists.clients.whole);
 }
 
@@ -423,7 +427,7 @@ fn a_key_past_the_bounds_of_the_maps_goes_to_other() {
     let names = hour.lists().names;
     assert_eq!(
         names.entries,
-        vec![("a.example".into(), 2), ("b.example".into(), 1)]
+        vec![("a.example".into(), 2, 0), ("b.example".into(), 1, 0)]
     );
     assert_eq!(names.other, 1);
     assert!(!names.whole);

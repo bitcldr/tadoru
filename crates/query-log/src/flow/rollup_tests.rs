@@ -82,6 +82,8 @@ fn the_writer_counts_each_frame_and_closes_the_hour() {
         feed.count(count(NOW + 2, 1));
     }
     taken(&run);
+    // The rows show before the clock moves, so the close of the hour counts them.
+    shown(&run, 5);
     run.step(ONE_HOUR);
     let seal = until_sealed(&run, NOW);
     assert_eq!(seal.counters.queries, 8);
@@ -150,7 +152,7 @@ fn a_run_frame_comes_where_the_n_of_the_rows_changes() {
         .unwrap();
     }
     let names = lists.unwrap().names.entries;
-    let weights: Vec<u64> = names.iter().map(|(_, count)| *count).collect();
+    let weights: Vec<u64> = names.iter().map(|(_, count, _)| *count).collect();
     assert_eq!(weights, [4, 4, 4, 1, 1], "{names:?}");
 }
 
@@ -582,7 +584,7 @@ fn a_close_of_the_start_that_seals_the_segment_starts_the_next_at_one_in_one() {
         .unwrap();
     }
     let names = lists.unwrap().names.entries;
-    let weights: Vec<u64> = names.iter().map(|(_, count)| *count).collect();
+    let weights: Vec<u64> = names.iter().map(|(_, count, _)| *count).collect();
     assert_eq!(weights, [4, 4, 4], "{names:?}");
     counted_once(&run);
 }

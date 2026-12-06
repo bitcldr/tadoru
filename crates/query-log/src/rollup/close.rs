@@ -28,11 +28,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::durable::Tree;
-use crate::frame::{self, Body, Correction, DailyLists, HourlyLists, Mark, Position, Seal};
+use crate::frame::{
+    self, Body, Correction, HourlyLists, MAX_EARLY_PARTS, Mark, Position, Sampling, Seal,
+    UNKNOWN_PARTS,
+};
 
 use super::count::{Counting, Plan};
 use super::frames::{Segment, hourly_lists};
-use super::lists::{OwnedLists, daily, fit_daily, fit_hourly};
+use super::lists::{DayHours, OwnedLists, daily, daily_body, fit_daily, fit_hourly};
 use super::month::{MonthError, MonthFile, month_of, read_month, repair};
 use super::runs::Runs;
 use super::start::{Replay, StartError};
@@ -96,6 +99,19 @@ pub enum Closed {
     Off(String),
 }
 
+/// What the rollups know of the first hour of the store, which each seal and each daily lists
+/// frame repeat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The store is new on the disk: its first seal gives the origin, its own first hour.
+    Owed,
+    /// The first hour of the store.
+    At(i64),
+    /// The start found no proof of it: the frames hold none, and the coverage of the store
+    /// starts at the floor of the stats.
+    Unknown,
+}
+
 /// The rollups that the writer keeps: the counting, the month files that it opened, and what a
 /// close and the daily lists need.
 #[derive(Debug)]
@@ -134,6 +150,10 @@ pub struct Rollups {
     pub(super) replay: Option<Replay>,
     /// The run of the rows at the end of the segment that the start read last, with its number.
     pub(super) runs: Option<(u64, Runs)>,
+    pub(super) origin: Origin,
+    /// The early seals of the open hour that this run committed, or [`UNKNOWN_PARTS`] where the
+    /// start found one on the disk.
+    pub(super) early_parts: u8,
 }
 
 /// A seal whose commit was tried and waits. It goes again as it is, into the same month file,
@@ -194,6 +214,21 @@ impl Rollups {
     #[must_use]
     pub const fn lists_dropped(&self) -> u64 {
         self.lists_dropped
+    }
+
+    /// What the rollups know of the first hour of the store.
+    #[must_use]
+    pub const fn origin(&self) -> Origin {
+        self.origin
+    }
+
+    /// The `origin` of the next seal, whose first hour is `hour`.
+    const fn origin_for(&self, hour: i64) -> Option<i64> {
+        match self.origin {
+            Origin::Owed => Some(hour),
+            Origin::At(origin) => Some(origin),
+            Origin::Unknown => None,
+        }
     }
 
     /// Whether a close is due at `now`: the open hour is before the hour of the clock, or a seal
@@ -284,6 +319,12 @@ impl Rollups {
         } = pending;
         self.counting.dropped(dropped);
         self.counting.sealed(plan);
+        if self.origin == Origin::Owed
+            && let Some(origin) = seal.origin
+        {
+            self.origin = Origin::At(origin);
+        }
+        self.early_parts = parts_after(seal.early, self.early_parts);
         let day = day_of(seal.hour);
         self.share = match self.share.0 == day {
             true => (day, self.share.1 + bytes),
@@ -302,6 +343,8 @@ impl Rollups {
     /// The seal of `plan` and its month file, with the hourly lists and the marks before it on the
     /// disk.
     fn prepare(&mut self, log: &mut dyn Log, now: i64, plan: Plan) -> Result<Pending, Closed> {
+        // No close seals an hour early yet. An early seal holds no count of early parts.
+        let early = false;
         let mut seal = Seal {
             hour: plan.start(),
             hours: plan.hours(),
@@ -310,11 +353,14 @@ impl Rollups {
             percentiles: None,
             devices_estimated: false,
             times_estimated: false,
-            early: false,
+            early,
             purged: false,
             lists: None,
             covers: self.counting.covers(),
             corrections: Vec::new(),
+            sampling: Sampling::default(),
+            origin: self.origin_for(plan.start()),
+            early_parts: if early { 0 } else { self.early_parts },
         };
         if let Plan::Hour(start) = plan {
             seal.lists = self.lists_of(log, start)?;
@@ -324,6 +370,7 @@ impl Rollups {
             seal.percentiles = figures.percentiles;
             seal.devices_estimated = figures.devices_estimated;
             seal.times_estimated = figures.times_estimated;
+            seal.sampling = figures.sampling;
         }
         let (kept, dropped, bytes) = self.fit(&seal);
         seal.corrections = kept;
@@ -394,6 +441,7 @@ impl Rollups {
             .map(|(hour, counters)| Correction {
                 hour: *hour,
                 counters: counters.clone(),
+                sampling: self.counting.sampling_of(*hour),
             })
             .collect();
         if all.is_empty() {
@@ -545,7 +593,7 @@ impl Rollups {
         let days: Vec<i64> = self.owed.range(..today).map(|(day, _)| *day).collect();
         for day in days {
             let tries = self.owed.get(&day).map_or(0, |owed| owed.tries);
-            let (missing, lists) = match self.day_lists(tree, day, tries >= OWED_TRIES) {
+            let (mut hours, lists) = match self.day_lists(tree, day, tries >= OWED_TRIES) {
                 Ok(found) => found,
                 Err(why) => {
                     tracing::warn!(target: TARGET, day, %why, "the daily lists of a day did not read, and go at the next close");
@@ -555,12 +603,13 @@ impl Rollups {
                     continue;
                 }
             };
-            let lists = fit_daily(day, missing, lists);
-            let body = Body::DailyLists(Box::new(DailyLists {
-                day,
-                missing,
-                lists: lists.view(),
-            }));
+            // A store that still owes its origin writes none here: only its first seal gives it.
+            hours.origin = match self.origin {
+                Origin::At(origin) => Some(origin),
+                Origin::Owed | Origin::Unknown => None,
+            };
+            let lists = fit_daily(day, hours, lists);
+            let body = daily_body(day, hours, &lists);
             if let Err(error) = self.commit(tree, month_of(day), &body) {
                 self.full |= error.no_space();
                 tracing::warn!(target: TARGET, day, %error, "the daily lists of a day were not written, and go at the next close");
@@ -571,16 +620,17 @@ impl Rollups {
         }
     }
 
-    /// The hours of `day` that its lists miss, and the sum of the lists of its other hours. An
-    /// hour of a run of empty hours is empty. An hour with no seal is missing, and so is one whose
-    /// seal names no list, or a list that the log no longer holds. Where `tolerant`, a segment
-    /// that does not read leaves the hours of its lists missing.
+    /// The hours of `day` that its lists miss and that they name, and the sum of the lists of its
+    /// other hours. An hour of a run of empty hours is empty. An hour with no seal is missing, and
+    /// so is one whose seal names no list, or a list that the log no longer holds. An hour whose
+    /// list of names, of clients or of blocked names holds a key is named in that list. Where
+    /// `tolerant`, a segment that does not read leaves the hours of its lists missing.
     fn day_lists(
         &self,
         tree: &Tree,
         day: i64,
         tolerant: bool,
-    ) -> Result<(u32, OwnedLists), String> {
+    ) -> Result<(DayHours, OwnedLists), String> {
         let seals = self
             .owed
             .get(&day)
@@ -595,7 +645,7 @@ impl Rollups {
         }
         let read = hourly_lists(tree, &self.segments, &wanted, tolerant)
             .map_err(|error| error.to_string())?;
-        let mut missing = 0u32;
+        let mut hours = DayHours::default();
         let mut parts: Vec<&OwnedLists> = Vec::new();
         for slot in 0..24 {
             let hour = day + slot * HOUR_MS;
@@ -617,16 +667,38 @@ impl Rollups {
                     .lists
                     .and_then(|_| self.hourly.get(&hour).or_else(|| read.get(&hour)));
                 match lists {
-                    Some(lists) => parts.push(lists),
+                    Some(lists) => {
+                        for (mask, list) in hours.named.iter_mut().zip([
+                            &lists.names,
+                            &lists.clients,
+                            &lists.blocked,
+                        ]) {
+                            if !list.entries.is_empty() {
+                                *mask |= 1 << slot;
+                            }
+                        }
+                        parts.push(lists);
+                    }
                     None if seal.counters.queries == 0 => {}
                     None => whole = false,
                 }
             }
             if !whole {
-                missing |= 1 << slot;
+                hours.missing |= 1 << slot;
             }
         }
-        Ok((missing, daily(&parts)))
+        Ok((hours, daily(&parts)))
+    }
+}
+
+/// The count of the early parts of the open hour after the commit of a seal, from `parts` before
+/// it. A seal that is not early ends its hour, and an early seal adds a part. Past
+/// [`MAX_EARLY_PARTS`] parts, the count is unknown, as a seal cannot hold more.
+pub(super) const fn parts_after(early: bool, parts: u8) -> u8 {
+    match (early, parts) {
+        (false, _) => 0,
+        (true, parts) if parts >= MAX_EARLY_PARTS => UNKNOWN_PARTS,
+        (true, parts) => parts + 1,
     }
 }
 

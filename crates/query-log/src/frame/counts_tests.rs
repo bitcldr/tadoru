@@ -62,6 +62,22 @@ pub(super) fn position(rng: &mut StdRng) -> Option<Position> {
     })
 }
 
+pub(super) fn sampling(rng: &mut StdRng) -> Sampling {
+    let low = rng.random_range(1..2_000u32);
+    Sampling {
+        n: rng
+            .random_bool(0.7)
+            .then(|| (low, low + rng.random_range(0..2_000))),
+        counts: rng.random(),
+    }
+}
+
+/// An hour that can be absent, at the start of an hour.
+pub(super) fn some_hour(rng: &mut StdRng) -> Option<i64> {
+    rng.random_bool(0.7)
+        .then(|| rng.random_range(-1_000..500_000i64) * 3_600_000)
+}
+
 pub(super) fn groups(rng: &mut StdRng) -> Vec<CountGroup> {
     let count = rng.random_range(0..12);
     hours(rng, count)
@@ -77,6 +93,12 @@ pub(super) fn seal(rng: &mut StdRng) -> Seal {
     let count = rng.random_range(0..6);
     let mut percentiles = [rng.random(), rng.random(), rng.random()];
     percentiles.sort_unstable();
+    let early = rng.random();
+    let early_parts = match (early, rng.random_range(0..10u8)) {
+        (true, _) => 0,
+        (false, 9) => counts::UNKNOWN_PARTS,
+        (false, parts) => parts.min(counts::MAX_EARLY_PARTS),
+    };
     Seal {
         hour: hours(rng, 1)[0],
         hours: rng.random_range(1..=counts::MAX_RUN_HOURS),
@@ -85,7 +107,7 @@ pub(super) fn seal(rng: &mut StdRng) -> Seal {
         percentiles: rng.random_bool(0.8).then_some(percentiles),
         devices_estimated: rng.random(),
         times_estimated: rng.random(),
-        early: rng.random(),
+        early,
         purged: rng.random(),
         lists: position(rng),
         covers: position(rng),
@@ -94,8 +116,12 @@ pub(super) fn seal(rng: &mut StdRng) -> Seal {
             .map(|hour| Correction {
                 hour,
                 counters: counters(rng),
+                sampling: sampling(rng),
             })
             .collect(),
+        sampling: sampling(rng),
+        origin: some_hour(rng),
+        early_parts,
     }
 }
 
@@ -126,11 +152,20 @@ pub(super) fn list_keys(rng: &mut StdRng, bound: usize, longest: bool) -> Vec<(S
     keys
 }
 
-pub(super) fn list_of<'k>(keys: &'k [(String, u64)], rng: &mut StdRng) -> List<'k> {
+/// A list of `keys`, each with a blocked count at most its count, or its count in a list of
+/// blocked names.
+pub(super) fn list_of<'k>(keys: &'k [(String, u64)], rng: &mut StdRng, blocked: bool) -> List<'k> {
     List {
         entries: keys
             .iter()
-            .map(|(key, count)| Entry { key, count: *count })
+            .map(|(key, count)| Entry {
+                key,
+                count: *count,
+                blocked: match blocked {
+                    true => *count,
+                    false => rng.random_range(0..=*count),
+                },
+            })
             .collect(),
         other: rng.random(),
         whole: rng.random(),
@@ -152,9 +187,9 @@ fn random_counts_seals_and_lists_read_back_to_themselves() {
             list_keys(&mut rng, MAX_NAME_TEXT, longest),
         ];
         let lists = TopLists {
-            names: list_of(&keys[0], &mut rng),
-            clients: list_of(&keys[1], &mut rng),
-            blocked: list_of(&keys[2], &mut rng),
+            names: list_of(&keys[0], &mut rng, false),
+            clients: list_of(&keys[1], &mut rng, false),
+            blocked: list_of(&keys[2], &mut rng, true),
         };
         let hour = hours(&mut rng, 1)[0];
         round_trip(
@@ -169,6 +204,8 @@ fn random_counts_seals_and_lists_read_back_to_themselves() {
             &Body::DailyLists(Box::new(DailyLists {
                 day: hour.div_euclid(86_400_000) * 86_400_000,
                 missing: rng.random_range(0..1 << 24),
+                named: std::array::from_fn(|_| rng.random_range(0..1 << 24)),
+                origin: some_hour(&mut rng),
                 lists,
             })),
         );
@@ -214,12 +251,14 @@ fn the_bounds_of_the_counts_hold_at_their_value() {
         .map(|hour| Correction {
             hour: hour as i64 * 3_600_000,
             counters: set(1),
+            sampling: Sampling::default(),
         })
         .collect();
     round_trip(0, &Body::Seal(Box::new(sealed.clone())));
     sealed.corrections.push(Correction {
         hour: counts::MAX_CORRECTIONS as i64 * 3_600_000,
         counters: Counters::default(),
+        sampling: Sampling::default(),
     });
     refused(write(0, &Body::Seal(Box::new(sealed))), 10);
 }
@@ -301,13 +340,91 @@ fn the_counters() {
         Correction {
             hour: 7_200_000,
             counters: Counters::default(),
+            sampling: Sampling::default(),
         },
         Correction {
             hour: 3_600_000,
             counters: Counters::default(),
+            sampling: Sampling::default(),
         },
     ];
     check(sealed(&seal), refused(10, Fault::Order));
+}
+
+/// The rules of the fields of a seal that the stats need: a sampling with its low N at least 1
+/// and at most its high N, an origin at the start of an hour, and a count of early parts of at
+/// most 8 or the mark of an unknown count, 0 in an early seal. A correction keeps its sampling.
+#[test]
+fn the_fields_of_a_seal_for_the_stats() {
+    let refused = |fault: Fault| {
+        format!(
+            "{:?}",
+            Err::<(), _>(Unwritable::Refused(Refusal::Stream { stream: 0, fault }))
+        )
+    };
+    let sealed = |seal: &Seal| {
+        format!(
+            "{:?}",
+            write(0, &Body::Seal(Box::new(seal.clone()))).map(|_| ())
+        )
+    };
+    let mut rng = StdRng::seed_from_u64(9);
+    let mut seal = super::counts_tests::seal(&mut rng);
+    seal.early = false;
+    seal.early_parts = 0;
+    seal.origin = Some(7_200_000);
+    seal.sampling = Sampling {
+        n: Some((1, 10)),
+        counts: true,
+    };
+    assert_eq!(sealed(&seal), "Ok(())");
+    seal.sampling.n = Some((0, 10));
+    assert_eq!(sealed(&seal), refused(Fault::Order));
+    seal.sampling.n = Some((11, 10));
+    assert_eq!(sealed(&seal), refused(Fault::Order));
+    seal.sampling.n = None;
+    seal.origin = Some(7_200_001);
+    assert_eq!(sealed(&seal), refused(Fault::Align));
+    seal.origin = None;
+    for (early, parts, kept) in [
+        (false, counts::MAX_EARLY_PARTS, true),
+        (false, counts::MAX_EARLY_PARTS + 1, false),
+        (false, counts::UNKNOWN_PARTS - 1, false),
+        (false, counts::UNKNOWN_PARTS, true),
+        (false, counts::UNKNOWN_PARTS + 1, false),
+        (true, 0, true),
+        (true, 1, false),
+    ] {
+        seal.early = early;
+        seal.early_parts = parts;
+        let expected = match kept {
+            true => "Ok(())".to_owned(),
+            false => refused(Fault::Bound),
+        };
+        assert_eq!(sealed(&seal), expected, "early {early}, parts {parts}");
+    }
+    seal.early = false;
+    seal.early_parts = 2;
+    seal.corrections = vec![Correction {
+        hour: 3_600_000,
+        counters: Counters::default(),
+        sampling: Sampling {
+            n: Some((10, 10)),
+            counts: false,
+        },
+    }];
+    round_trip(0, &Body::Seal(Box::new(seal.clone())));
+    seal.corrections[0].sampling.n = Some((10, 9));
+    assert_eq!(
+        sealed(&seal),
+        format!(
+            "{:?}",
+            Err::<(), _>(Unwritable::Refused(Refusal::Stream {
+                stream: 10,
+                fault: Fault::Order
+            }))
+        )
+    );
 }
 
 /// The lists: by count down and then by key up, distinct keys of their bound, counts of 1 or
@@ -317,7 +434,11 @@ fn the_lists() {
     let list = |entries: &[(&'static str, u64)]| List {
         entries: entries
             .iter()
-            .map(|(key, count)| Entry { key, count: *count })
+            .map(|(key, count)| Entry {
+                key,
+                count: *count,
+                blocked: 0,
+            })
             .collect(),
         other: 0,
         whole: true,
@@ -363,25 +484,80 @@ fn the_lists() {
         refused(2, Fault::Order)
     );
     assert_eq!(shown(hourly(list(&[]), 60_000)), refused(0, Fault::Align));
-    let daily = |day: i64, missing: u32| {
+    let daily_with = |day: i64, missing: u32, named: [u32; 3], origin: Option<i64>| {
         write(
             0,
             &Body::DailyLists(Box::new(DailyLists {
                 day,
                 missing,
+                named,
+                origin,
                 lists: TopLists::default(),
             })),
         )
         .map(|_| ())
     };
+    let daily = |day: i64, missing: u32| daily_with(day, missing, [0; 3], None);
     assert_eq!(shown(daily(86_400_000, (1 << 24) - 1)), "Ok(())");
     assert_eq!(shown(daily(86_400_000, 1 << 24)), refused(0, Fault::Bound));
     assert_eq!(shown(daily(3_600_000, 0)), refused(0, Fault::Align));
+    // An hour of parts can be named and missing both.
+    let all = (1 << 24) - 1;
+    assert_eq!(
+        shown(daily_with(86_400_000, all, [all; 3], Some(3_600_000))),
+        "Ok(())"
+    );
+    for named in [[1 << 24, 0, 0], [0, 1 << 24, 0], [0, 0, 1 << 24]] {
+        assert_eq!(
+            shown(daily_with(86_400_000, 0, named, None)),
+            refused(0, Fault::Bound)
+        );
+    }
+    assert_eq!(
+        shown(daily_with(86_400_000, 0, [0; 3], Some(1))),
+        refused(0, Fault::Align)
+    );
+    // A blocked count past its count refuses the frame, in the names and in the clients.
+    let blocked = |place: usize, blocked: u64| {
+        let entry = List {
+            entries: vec![Entry {
+                key: "a.example",
+                count: 2,
+                blocked,
+            }],
+            other: 0,
+            whole: true,
+        };
+        let mut lists = TopLists::default();
+        match place {
+            0 => lists.names = entry,
+            _ => lists.clients = entry,
+        }
+        write(
+            0,
+            &Body::HourlyLists(Box::new(HourlyLists { hour: 0, lists })),
+        )
+        .map(|_| ())
+    };
+    for place in [0, 1] {
+        assert_eq!(shown(blocked(place, 2)), "Ok(())");
+        assert_eq!(
+            shown(blocked(place, 3)),
+            refused(2 + 3 * place as u16, Fault::Bound)
+        );
+    }
     let keys: Vec<String> = (0..=lists::MAX_ENTRIES)
         .map(|place| format!("{place:05}"))
         .collect();
     let many = List {
-        entries: keys.iter().map(|key| Entry { key, count: 1 }).collect(),
+        entries: keys
+            .iter()
+            .map(|key| Entry {
+                key,
+                count: 1,
+                blocked: 0,
+            })
+            .collect(),
         other: 0,
         whole: false,
     };
@@ -413,9 +589,9 @@ pub(super) fn seed_bodies(rng: &mut StdRng) -> Vec<(&'static str, Body<'static>)
         list_keys(rng, MAX_NAME_TEXT, false),
     ]));
     let lists = TopLists {
-        names: list_of(&keys[0], rng),
-        clients: list_of(&keys[1], rng),
-        blocked: list_of(&keys[2], rng),
+        names: list_of(&keys[0], rng, false),
+        clients: list_of(&keys[1], rng, false),
+        blocked: list_of(&keys[2], rng, true),
     };
     vec![
         ("counts", Body::Counts(groups(rng))),
@@ -432,6 +608,8 @@ pub(super) fn seed_bodies(rng: &mut StdRng) -> Vec<(&'static str, Body<'static>)
             Body::DailyLists(Box::new(DailyLists {
                 day: 1_764_633_600_000,
                 missing: 0b1011,
+                named: [0b0110, 0b0100, 0b1010],
+                origin: Some(1_764_590_400_000),
                 lists,
             })),
         ),

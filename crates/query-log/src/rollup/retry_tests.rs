@@ -398,6 +398,8 @@ fn daily_lists_and_a_seal_whose_syncs_failed_are_written_once() {
     let lists = frame::DailyLists {
         day: DAY,
         missing: daily[0].missing,
+        named: daily[0].named,
+        origin: daily[0].origin,
         lists: daily[0].lists.view(),
     };
     frames += frame::write(daily[0].number, &Body::DailyLists(Box::new(lists)))

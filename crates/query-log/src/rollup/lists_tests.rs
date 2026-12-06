@@ -4,14 +4,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::hour_tests::DAY;
-use super::lists::{LIST_BYTES, LIST_KEYS, OwnedList, OwnedLists, daily, fit_daily, fit_hourly};
+use super::lists::{
+    DayHours, LIST_BYTES, LIST_KEYS, OwnedList, OwnedLists, daily, fit_daily, fit_hourly,
+};
 use crate::frame::{self, Before, Body, DailyLists, HourlyLists, Read};
 
 fn list(keys: &[(&str, u64)], other: u64, whole: bool) -> OwnedList {
     OwnedList {
         entries: keys
             .iter()
-            .map(|(key, count)| ((*key).into(), *count))
+            .map(|(key, count)| ((*key).into(), *count, 0))
             .collect(),
         other,
         whole,
@@ -37,13 +39,18 @@ fn hourly_frame(hour: i64, lists: &OwnedLists) -> Vec<u8> {
     .unwrap()
 }
 
-/// A thousand names of `length` bytes, with counts that fall, so their order is their place.
+/// A thousand names of `length` bytes, with counts that fall, so their order is their place, and
+/// blocked counts that a cut keeps with their keys.
 fn long_names(length: usize) -> OwnedList {
     let entries = (0..LIST_KEYS)
         .map(|n| {
             let mut name = format!("{n:04}");
             name.extend(std::iter::repeat_n('x', length - 4));
-            (name.into_boxed_str(), (LIST_KEYS - n) as u64 + 1)
+            (
+                name.into_boxed_str(),
+                (LIST_KEYS - n) as u64 + 1,
+                (n % 3) as u64,
+            )
         })
         .collect();
     OwnedList {
@@ -57,7 +64,7 @@ fn long_names(length: usize) -> OwnedList {
 fn unpacked_names(length: usize) -> OwnedList {
     let mut seed = 0x6c69_7374_u64;
     let mut names = long_names(length);
-    for (name, _) in &mut names.entries {
+    for (name, _, _) in &mut names.entries {
         let mut text: String = name[..4].to_owned();
         for _ in 4..length {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -73,7 +80,11 @@ fn lists_that_fit_stay_whole_and_read_back() {
     let given = OwnedLists {
         names: list(&[("a.example", 3), ("b.example", 1)], 0, true),
         clients: list(&[("10.0.0.1", 4)], 0, true),
-        blocked: list(&[("ads.example", 1)], 2, false),
+        blocked: OwnedList {
+            entries: vec![("ads.example".into(), 1, 1)],
+            other: 2,
+            whole: false,
+        },
     };
     let fitted = fit_hourly(DAY, given.clone());
     assert_eq!(fitted, given);
@@ -92,14 +103,14 @@ fn lists_that_fit_stay_whole_and_read_back() {
 #[test]
 fn long_names_that_do_not_fit_keep_the_most_that_fit() {
     let names = unpacked_names(200);
-    let total: u64 = names.entries.iter().map(|(_, count)| count).sum::<u64>() + names.other;
+    let total: u64 = names.entries.iter().map(|(_, count, _)| count).sum::<u64>() + names.other;
     let fitted = fit_hourly(DAY, lists(names.clone()));
     let kept = fitted.names.entries.len();
     assert!(kept > 0 && kept < LIST_KEYS, "kept {kept}");
     assert!(hourly_frame(DAY, &fitted).len() <= LIST_BYTES);
     // One more key does not fit: the cut keeps the most that fit.
     let entries = names.entries[..=kept].to_vec();
-    let listed: u64 = entries.iter().map(|(_, count)| count).sum();
+    let listed: u64 = entries.iter().map(|(_, count, _)| count).sum();
     let more = OwnedList {
         entries,
         other: total - listed,
@@ -112,7 +123,7 @@ fn long_names_that_do_not_fit_keep_the_most_that_fit() {
         .names
         .entries
         .iter()
-        .map(|(_, count)| count)
+        .map(|(_, count, _)| count)
         .sum::<u64>();
     assert_eq!(sum + fitted.names.other, total);
     assert!(!fitted.names.whole);
@@ -137,7 +148,7 @@ fn the_daily_lists_sum_the_hours_and_stay_whole_only_where_each_hour_was() {
     let many: Vec<OwnedLists> = (0..3)
         .map(|hour| {
             let entries = (0..600)
-                .map(|n| (format!("h{hour}-{n}.example").into_boxed_str(), 1))
+                .map(|n| (format!("h{hour}-{n}.example").into_boxed_str(), 1, 0))
                 .collect();
             lists(OwnedList {
                 entries,
@@ -155,12 +166,21 @@ fn the_daily_lists_sum_the_hours_and_stay_whole_only_where_each_hour_was() {
 #[test]
 fn the_daily_lists_fit_their_frame_with_their_missing_hours() {
     let names = unpacked_names(240);
-    let fitted = fit_daily(DAY, 0b101, lists(names));
+    let fitted = fit_daily(
+        DAY,
+        DayHours {
+            missing: 0b101,
+            ..DayHours::default()
+        },
+        lists(names),
+    );
     let bytes = frame::write(
         9,
         &Body::DailyLists(Box::new(DailyLists {
             day: DAY,
             missing: 0b101,
+            named: [0; 3],
+            origin: None,
             lists: fitted.view(),
         })),
     )

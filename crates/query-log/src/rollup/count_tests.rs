@@ -191,7 +191,7 @@ fn a_recount_takes_only_the_hours_that_it_names() {
     assert_eq!(counting.covers(), Some(at(6)));
     // A row of a run of one in 4 weighs 4 in the lists.
     let lists = counting.open().lists();
-    assert_eq!(lists.names.entries, vec![("a.example".into(), 4)]);
+    assert_eq!(lists.names.entries, vec![("a.example".into(), 4, 0)]);
 }
 
 /// The bound of the corrections in memory is the bound of a seal: a seal with that many reads,
@@ -209,12 +209,16 @@ fn the_bound_of_the_corrections_is_that_of_a_seal() {
         times_estimated: false,
         early: false,
         purged: false,
+        sampling: frame::Sampling::default(),
+        origin: None,
+        early_parts: 0,
         lists: None,
         covers: None,
         corrections: (0..count as i64)
             .map(|n| Correction {
                 hour: DAY + (1 + n) * HOUR_MS,
                 counters: Counters::default(),
+                sampling: frame::Sampling::default(),
             })
             .collect(),
     };

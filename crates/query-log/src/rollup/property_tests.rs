@@ -1,6 +1,6 @@
 //! The rollups over long logs: 30 days with sampling, many record types, steps of the clock both
 //! ways and starts, and every crash image of the appends and syncs of a shorter log. In each, the
-//! seals and their corrections hold every question of the log once.
+//! seals and their corrections hold every question of the log once, and say how the log kept them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -10,7 +10,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
-use super::bench::{Bench, in_the_log, in_the_seals, questions, same};
+use super::bench::{
+    Bench, in_the_log, in_the_seals, questions, same, sampling_in_the_log, sampling_in_the_seals,
+};
 use super::hour::OPEN_HOUR;
 use super::hour_tests::{DAY, asked, counters_of, row_of};
 use super::{DAY_MS, HOUR_MS, hour_of};
@@ -95,6 +97,11 @@ fn thirty_days_of_questions_count_once() {
         assert_eq!(dropped, 0, "seed {seed}");
         assert_eq!(questions(&logged), questions(&sealed), "seed {seed}");
         assert!(same(&logged, &sealed), "seed {seed}");
+        assert_eq!(
+            sampling_in_the_seals(root.path()),
+            sampling_in_the_log(root.path()),
+            "seed {seed}"
+        );
     }
 }
 
@@ -145,6 +152,12 @@ fn each_crash_image_counts_every_question_once() {
         assert!(
             same(&logged, &sealed),
             "{}: {logged:?} {sealed:?}",
+            image.describe()
+        );
+        assert_eq!(
+            sampling_in_the_seals(copy.path()),
+            sampling_in_the_log(copy.path()),
+            "{}",
             image.describe()
         );
     });

@@ -30,6 +30,8 @@ mod close_tests;
 #[cfg(test)]
 mod count_tests;
 #[cfg(test)]
+mod fields_tests;
+#[cfg(test)]
 mod hour_tests;
 #[cfg(test)]
 mod lists_tests;
@@ -44,14 +46,19 @@ mod runs_tests;
 #[cfg(test)]
 mod start_tests;
 
-pub use close::{Closed, HOURLY_KEPT, Log, LogFault, OWED_TRIES, Rollups, target_before};
+pub use close::{Closed, HOURLY_KEPT, Log, LogFault, OWED_TRIES, Origin, Rollups, target_before};
 pub use count::{Counting, MAX_CORRECTIONS, Plan};
-pub use frames::{Scan, Segment, each_frame, frames_of, hourly_lists, load};
+pub use frames::{
+    Checked, Scan, Segment, each_frame, frames_checked, frames_of, hourly_lists, load,
+};
 pub use hour::{
     Bounds, DEVICE_BYTES, Figures, Hour, MAX_DEVICES, MAX_TIMES, OPEN_HOUR, TOP_BYTES, TOP_KEYS,
     add_counters,
 };
-pub use lists::{LIST_BYTES, LIST_KEYS, OwnedList, OwnedLists, daily, fit_daily, fit_hourly};
+pub use lists::{
+    DayHours, LIST_BYTES, LIST_KEYS, OwnedList, OwnedLists, daily, daily_body, fit_daily,
+    fit_hourly,
+};
 pub use month::{
     DailyRead, FOLDER as MONTH_FOLDER, MonthError, MonthFile, MonthRead, Months, corrections_len,
     month_days, month_of, month_path, months, parse_month, read_month, repair,

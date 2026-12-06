@@ -20,10 +20,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Kind;
-use crate::frame::{CountGroup, Counters, Position, Row};
+use crate::frame::{CountGroup, Counters, Position, Row, Sampling};
 
 use super::hour::{Bounds, Hour, add_counters, add_row};
-use super::runs::Runs;
+use super::runs::{Runs, is_transfer};
 use super::{DAY_MS, HOUR_MS, day_of, hour_of};
 
 /// The most hours that the corrections in memory hold: the most corrections that one seal holds.
@@ -73,6 +73,8 @@ pub struct Counting {
     open: Hour,
     next: Hour,
     corrections: BTreeMap<i64, Counters>,
+    /// How the questions of each correction were kept, by its hour.
+    sampling: BTreeMap<i64, Sampling>,
     /// The last frame of rows or counts that was counted.
     covers: Option<Position>,
     /// The days of the questions that dropped since the last seal, for their marks.
@@ -93,6 +95,7 @@ impl Counting {
             open: Hour::new(open, bounds),
             next: Hour::new(open + HOUR_MS, bounds),
             corrections: BTreeMap::new(),
+            sampling: BTreeMap::new(),
             covers: None,
             late_days: BTreeSet::new(),
             late_dropped: 0,
@@ -124,6 +127,12 @@ impl Counting {
     #[must_use]
     pub const fn corrections(&self) -> &BTreeMap<i64, Counters> {
         &self.corrections
+    }
+
+    /// How the questions of the correction of `hour` were kept.
+    #[must_use]
+    pub fn sampling_of(&self, hour: i64) -> Sampling {
+        self.sampling.get(&hour).copied().unwrap_or_default()
     }
 
     /// The days of the questions that dropped since the last seal.
@@ -225,7 +234,13 @@ impl Counting {
             (Into::Open, _) => self.open.count_row(row, weight),
             (Into::Next, _) => self.next.count_row(row, weight),
             (_, Some(_)) => {}
-            (Into::Correction, None) => add_row(self.corrections.entry(hour).or_default(), row),
+            (Into::Correction, None) => {
+                add_row(self.corrections.entry(hour).or_default(), row);
+                let sampling = self.sampling.entry(hour).or_default();
+                if !is_transfer(row.qtype) {
+                    sampling.add_n(u32::try_from(weight).unwrap_or(u32::MAX));
+                }
+            }
             (Into::Late, None) => self.drop_late(hour, 1),
         }
     }
@@ -241,6 +256,7 @@ impl Counting {
             (_, Some(_)) => {}
             (Into::Correction, None) => {
                 add_counters(self.corrections.entry(hour).or_default(), &group.counters);
+                self.sampling.entry(hour).or_default().counts |= group.counters.queries > 0;
             }
             (Into::Late, None) => self.drop_late(hour, group.counters.queries),
         }
@@ -281,6 +297,7 @@ impl Counting {
             }
         }
         self.corrections.clear();
+        self.sampling.clear();
         self.late_days.clear();
     }
 

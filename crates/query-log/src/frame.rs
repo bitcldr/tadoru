@@ -51,7 +51,8 @@ mod trailer_tests;
 
 pub use codes::Dnssec;
 pub use counts::{
-    Correction, CountGroup, Counters, MAX_GROUPS, MAX_KEYS, MAX_RCODES, MAX_TYPES, Position, Seal,
+    Correction, CountGroup, Counters, MAX_EARLY_PARTS, MAX_GROUPS, MAX_KEYS, MAX_RCODES, MAX_TYPES,
+    Position, Sampling, Seal, UNKNOWN_PARTS,
 };
 pub use header::{BLOOM_BYTES, CRC_AT, Envelope, Header, crc_for};
 pub use lists::{DailyLists, Entry, HourlyLists, List, TopLists};

@@ -15,11 +15,11 @@ pub const LIST_KEYS: usize = 1000;
 /// The most bytes of a frame of lists, its header counted.
 pub const LIST_BYTES: usize = 32 << 10;
 
-/// A list that owns its keys: the keys by count down and then by key, the count of the rest, and
-/// whether it held every key of its period.
+/// A list that owns its keys: the keys by count down and then by key, each with its count and its
+/// blocked count, the count of the rest, and whether it held every key of its period.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OwnedList {
-    pub entries: Vec<(Box<str>, u64)>,
+    pub entries: Vec<(Box<str>, u64, u64)>,
     pub other: u64,
     pub whole: bool,
 }
@@ -40,7 +40,11 @@ impl OwnedList {
             entries: self
                 .entries
                 .iter()
-                .map(|(key, count)| Entry { key, count: *count })
+                .map(|(key, count, blocked)| Entry {
+                    key,
+                    count: *count,
+                    blocked: *blocked,
+                })
                 .collect(),
             other: self.other,
             whole: self.whole,
@@ -54,7 +58,7 @@ impl OwnedList {
             entries: list
                 .entries
                 .iter()
-                .map(|entry| (entry.key.into(), entry.count))
+                .map(|entry| (entry.key.into(), entry.count, entry.blocked))
                 .collect(),
             other: list.other,
             whole: list.whole,
@@ -66,7 +70,9 @@ impl OwnedList {
         if self.entries.len() <= keep {
             return;
         }
-        let rest: u64 = self.entries[keep..].iter().map(|(_, count)| *count).sum();
+        let rest: u64 = self.entries[keep..]
+            .iter()
+            .fold(0u64, |sum, (_, count, _)| sum.saturating_add(*count));
         self.entries.truncate(keep);
         self.other = self.other.saturating_add(rest);
         self.whole = false;
@@ -121,17 +127,31 @@ pub fn fit_hourly(hour: i64, lists: OwnedLists) -> OwnedLists {
     })
 }
 
-/// `lists` of the day that starts at `day`, missing the hours of `missing`, cut as
-/// [`fit_hourly`] cuts them.
+/// The hours of a day that its daily lists miss and that they name, and the first hour of the
+/// store, as a daily lists frame holds them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DayHours {
+    pub missing: u32,
+    pub named: [u32; 3],
+    pub origin: Option<i64>,
+}
+
+/// `lists` of the day that starts at `day`, with `hours`, cut as [`fit_hourly`] cuts them.
 #[must_use]
-pub fn fit_daily(day: i64, missing: u32, lists: OwnedLists) -> OwnedLists {
-    fit(lists, |lists| {
-        Body::DailyLists(Box::new(DailyLists {
-            day,
-            missing,
-            lists: lists.view(),
-        }))
-    })
+pub fn fit_daily(day: i64, hours: DayHours, lists: OwnedLists) -> OwnedLists {
+    fit(lists, |lists| daily_body(day, hours, lists))
+}
+
+/// The daily lists frame of `lists` of the day that starts at `day`, with `hours`.
+#[must_use]
+pub fn daily_body(day: i64, hours: DayHours, lists: &OwnedLists) -> Body<'_> {
+    Body::DailyLists(Box::new(DailyLists {
+        day,
+        missing: hours.missing,
+        named: hours.named,
+        origin: hours.origin,
+        lists: lists.view(),
+    }))
 }
 
 /// `lists` with the most keys, the same count in each list at most, whose frame of `body` fits in
@@ -159,25 +179,27 @@ fn fit(lists: OwnedLists, body: impl for<'l> Fn(&'l OwnedLists) -> Body<'l>) -> 
     kept
 }
 
-/// The daily lists of the hourly lists of a day: each key with the sum of its counts, the rest in
-/// `other`, and whole where every hourly list was whole and no key was cut.
+/// The daily lists of the hourly lists of a day: each key with the sum of its counts and of its
+/// blocked counts, the rest in `other`, and whole where every hourly list was whole and no key was
+/// cut.
 #[must_use]
 pub fn daily(hours: &[&OwnedLists]) -> OwnedLists {
     let merge = |pick: fn(&OwnedLists) -> &OwnedList| {
-        let mut sums: HashMap<&str, u64> = HashMap::new();
+        let mut sums: HashMap<&str, (u64, u64)> = HashMap::new();
         let (mut other, mut whole) = (0u64, true);
         for lists in hours {
             let list = pick(lists);
-            for (key, count) in &list.entries {
+            for (key, count, blocked) in &list.entries {
                 let sum = sums.entry(key).or_default();
-                *sum = sum.saturating_add(*count);
+                sum.0 = sum.0.saturating_add(*count);
+                sum.1 = sum.1.saturating_add(*blocked);
             }
             other = other.saturating_add(list.other);
             whole &= list.whole;
         }
-        let mut entries: Vec<(Box<str>, u64)> = sums
+        let mut entries: Vec<(Box<str>, u64, u64)> = sums
             .into_iter()
-            .map(|(key, count)| (key.into(), count))
+            .map(|(key, (count, blocked))| (key.into(), count, blocked))
             .collect();
         entries.sort_unstable_by(|one, two| two.1.cmp(&one.1).then_with(|| one.0.cmp(&two.0)));
         let mut list = OwnedList {

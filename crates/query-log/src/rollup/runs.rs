@@ -55,7 +55,7 @@ impl Runs {
     /// The questions that `row` stands for in the top lists of its hour.
     #[must_use]
     pub fn weight(&self, row: &Row<'_>) -> u64 {
-        match TRANSFERS.contains(&row.qtype) {
+        match is_transfer(row.qtype) {
             true => 1,
             false => u64::from(self.one_in.get()),
         }
@@ -71,4 +71,10 @@ impl Runs {
             one_in,
         })
     }
+}
+
+/// Whether a question of the type `qtype` is a transfer, which holds no N of a sample.
+#[must_use]
+pub fn is_transfer(qtype: u16) -> bool {
+    TRANSFERS.contains(&qtype)
 }

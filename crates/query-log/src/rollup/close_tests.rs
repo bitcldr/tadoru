@@ -189,7 +189,7 @@ fn a_start_counts_the_next_hour_that_the_last_seal_left() {
     );
     assert_eq!(
         counting.open().lists().names.entries,
-        vec![("b.example".into(), 1)]
+        vec![("b.example".into(), 1, 0)]
     );
     assert!(counting.corrections().is_empty());
     drop(bench);
@@ -223,7 +223,7 @@ fn the_daily_lists_say_which_hours_are_empty_and_which_are_missing() {
     assert_eq!((daily[0].day, daily[0].missing), (DAY, 0));
     assert_eq!(
         daily[0].lists.names.entries,
-        vec![("a.example".into(), 3), ("b.example".into(), 1)]
+        vec![("a.example".into(), 3, 0), ("b.example".into(), 1, 0)]
     );
     assert!(!daily[0].lists.names.whole, "a sampled row");
     drop(bench);
@@ -305,7 +305,10 @@ fn a_cut_between_the_last_seal_of_a_day_and_its_daily_lists_finishes_at_the_star
         .flat_map(|file| file.daily)
         .collect();
     assert_eq!(daily.len(), 1);
-    assert_eq!(daily[0].lists.names.entries, vec![("a.example".into(), 1)]);
+    assert_eq!(
+        daily[0].lists.names.entries,
+        vec![("a.example".into(), 1, 0)]
+    );
 }
 
 /// A late question across a month counts once, in a correction of the seal of December, and
