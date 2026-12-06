@@ -1,0 +1,56 @@
+//! The rollups of the segment log: the counts of each hour and the top lists of each hour and of
+//! each UTC day.
+//!
+//! Every question that the log took is in a frame of the log: a row in a frame of rows, or a count
+//! in a counts frame. The rollups count those frames, so the log itself is the input of every
+//! count. An hour that closes writes its top lists into the log, and its seal into the month file
+//! of the current UTC month, or of the month of its first try where the seal waited: the counters
+//! of the hour, its devices and its percentiles, and the position in the log that it counted up
+//! to.
+//!
+//! `hour` holds the counters of one hour with their bounds, `lists` the top lists and their merge
+//! into the lists of a day, and `runs` the weight of a row of a sampled log.
+
+
+mod hour;
+mod lists;
+mod runs;
+
+#[cfg(test)]
+mod hour_tests;
+#[cfg(test)]
+mod lists_tests;
+#[cfg(test)]
+mod runs_tests;
+
+pub use hour::{
+    Bounds, DEVICE_BYTES, Figures, Hour, MAX_DEVICES, MAX_TIMES, OPEN_HOUR, TOP_BYTES, TOP_KEYS,
+    add_counters,
+};
+pub use lists::{LIST_BYTES, LIST_KEYS, OwnedList, OwnedLists, daily, fit_daily, fit_hourly};
+pub use runs::Runs;
+
+/// The milliseconds of an hour.
+pub const HOUR_MS: i64 = 3_600_000;
+
+/// The milliseconds of a UTC day.
+pub const DAY_MS: i64 = 24 * HOUR_MS;
+
+/// The bound of the rollups of one UTC day in the month files: 24 seals, the three daily lists, the
+/// corrections in the seals that the day writes, its mark, and the early seals of redaction.
+pub const DAY_ROLLUP_BYTES: usize = 256 << 10;
+
+/// The share of [`DAY_ROLLUP_BYTES`] that the corrections in the seals of one day take.
+pub const DAY_CORRECTION_BYTES: usize = 31 << 10;
+
+/// The start of the hour of `at`, in milliseconds since the Unix epoch.
+#[must_use]
+pub const fn hour_of(at: i64) -> i64 {
+    at.div_euclid(HOUR_MS).saturating_mul(HOUR_MS)
+}
+
+/// The start of the UTC day of `at`.
+#[must_use]
+pub const fn day_of(at: i64) -> i64 {
+    at.div_euclid(DAY_MS).saturating_mul(DAY_MS)
+}
