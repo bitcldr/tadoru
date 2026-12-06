@@ -41,7 +41,7 @@ serde = { version = "1", features = ["derive"] }
 toml = "0.9"
 # Programmatic edits keep the comments and the layout somebody wrote, which serializing a struct
 # over the file cannot.
-toml_edit = "0.23"
+toml_edit = "0.25"
 # The command line: `--data-dir` and the `config` subcommands.
 clap = { version = "4", features = ["derive"] }
 # The management API (a proven HTTP stack is allowed for it; the DNS path stays clear of it).
