@@ -230,6 +230,22 @@ const WRITES: &[Write] = &[
     ),
     (
         "secondary_copies",
+        "remove_for_restore",
+        &[(
+            "tadoru/src/cli/restore.rs",
+            "a restore under its mark, which deletes every copy through the pinned state root",
+        )],
+    ),
+    (
+        "secondary_copies",
+        "fail_next_restore_delete_at",
+        &[(
+            "tadoru/src/cli/tests/restore_copies.rs",
+            "a hook in a test of the command line: the next delete of the copies by a restore fails",
+        )],
+    ),
+    (
+        "secondary_copies",
         "remove_strays",
         &[(
             "crates/config/src/command/copies/start.rs",

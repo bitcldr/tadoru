@@ -785,6 +785,27 @@ fn files_placed(
     // replaces, so it goes too, under the mark and at each run.
     restore_step("before the owed lists")?;
     state::backup::remove_pending_lists(pinned).map_err(|error| error.to_string())?;
+    // The copy of each secondary zone, its check and what a start set aside: an archive holds none,
+    // and a copy of this node judged against the rows that the restore brings would serve a serial
+    // that its row never saw. Through the pinned state root, under the mark and at each run, so a
+    // run after a crash deletes what the run before left, and the next start finds no copy.
+    restore_step("before the copies")?;
+    let copies = zone_store::secondary_copies::remove_for_restore(
+        pinned.descriptor(),
+        pinned.path(),
+    )
+    .map_err(|error| {
+        format!(
+            "the files are not restored yet, and the copies of the secondary zones were not \
+                 all deleted: {error}. Run the same archive again"
+        )
+    })?;
+    if !copies.is_empty() {
+        println!(
+            "deleted {} files of the copies of secondary zones",
+            copies.len()
+        );
+    }
     // `telemetry.place` for the state root before the files, where the plan moves the place or the
     // file is missing: a run of the same archive after a crash then reads the state root as the
     // place that ran, and finds no move and no old copy to refuse.
@@ -1106,14 +1127,23 @@ fn deletions(files: &[PathBuf], directories: &[PathBuf]) -> Vec<String> {
 }
 
 /// The lines of what a restore deletes in `state_root`: the record of the owed lists first, then
-/// the files that the sweep removes, then its directories, then the state file whose times of
-/// records it empties. The preview takes its lines from here, so a test reads what it says.
+/// the files of the copies of the secondary zones, then the files that the sweep removes, then its
+/// directories, then the state file whose times of records it empties. The preview takes its lines from here, so a test reads what it says.
 pub(super) fn deletion_lines(
     staged: &state::backup::Staged,
     state_root: &Path,
     times: Option<&state::state_file::Planned>,
 ) -> Result<Vec<String>, String> {
     let mut removing = state::backup::would_remove_pending_lists(state_root);
+    // The files of the copies of the secondary zones, which the restore deletes after the record
+    // of the owed lists. A `zones` that does not read refuses the restore here, before its mark.
+    removing.extend(
+        zone_store::secondary_copies::restore_deletes(state_root).map_err(|error| {
+            format!(
+                "the copies of the secondary zones that a restore deletes cannot be read: {error}"
+            )
+        })?,
+    );
     removing.extend(
         state::backup::would_remove(staged, state_root)
             .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?,

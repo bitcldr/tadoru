@@ -307,10 +307,19 @@ pub(super) fn preview(
         preview.ledger = DryLedger::Refused;
         return Ok(preview);
     }
+    // Each secondary zone of the restored revision transfers again, whatever the witness holds.
+    let restored = put_back(roots, staged, &preflight);
+    if let Ok(restored) = &restored {
+        preview.lines.extend(
+            config::RestoreJudgment::transfers_again(restored)
+                .iter()
+                .map(config::RestoreJudgment::line),
+        );
+    }
     if !preflight.witnessed {
         return Ok(preview);
     }
-    let restored = put_back(roots, staged, &preflight)?;
+    let restored = restored?;
     preview.lines.extend(
         config::restore_judgments(&restored, &preflight, now)
             .iter()
@@ -402,8 +411,18 @@ pub(super) fn preflight(
         let refused: Vec<String> = unheld.into_iter().map(|(_, refusal)| refusal).collect();
         return Err(refused.join("\n"));
     }
+    // Each secondary zone of the restored revision transfers again, whatever the witness holds.
+    let restored = put_back(roots, staged, &preflight);
+    if let Ok(restored) = &restored {
+        super::print_lines(
+            &config::RestoreJudgment::transfers_again(restored)
+                .iter()
+                .map(config::RestoreJudgment::line)
+                .collect::<Vec<_>>(),
+        );
+    }
     if preflight.witnessed {
-        let restored = put_back(roots, staged, &preflight)?;
+        let restored = restored?;
         let manager = match no_manager() {
             true => None,
             false => ConfigManager::open_beside(roots).ok(),

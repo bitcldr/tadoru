@@ -177,6 +177,7 @@ mod owner_lock_fork;
 mod proxy_routes;
 /// A restore against the commands that can run beside it.
 mod restore_accounts;
+mod restore_copies;
 /// What a restore leaves of the sessions of its archive.
 mod restore_credentials;
 /// The era of record changes that a restore moves.

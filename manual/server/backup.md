@@ -298,6 +298,25 @@ archive. A restore does these things with it:
 - It keeps each copy set aside.
 - It refuses an archive that names one of them.
 
+The copy of a secondary zone is never in the archive. It is `secondary.zone` in the directory of
+the zone under `zones/` of the state root. Its check `secondary.checked` is not in the archive
+either, nor `secondary.zone.damaged`, which a start set aside, nor a temporary file of the first
+two. A copy holds serials that this node served, which the serial witness of the archive never saw.
+So a restore with `--yes` deletes each of these files, in the directory of every zone, under its
+mark and at each run:
+
+- It deletes them through the state root that it opened. It follows no link, and it crosses no
+  mount point at the directory of a zone. `zones` itself can be a mount.
+- It moves a directory at one of the names aside, as `<name>.aside`.
+- The preview names each file in `this deletes`.
+- Where `zones` does not read, such as a link, it refuses before it replaces anything, and the
+  preview names the cause.
+- Where the delete fails or stops, its mark stays, and a start refuses. Run the same archive again,
+  which deletes the rest.
+
+After the restore, each secondary zone serves nothing until it transfers again from its primaries.
+The preview and the run name each one.
+
 Each refusal of a name of the machine covers two things. One is a name of the manifest. The other is
 a file that an archive unpacks and that its manifest does not list.
 [Troubleshooting](troubleshooting.md) says what they are and how to delete them.

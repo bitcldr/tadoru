@@ -1907,6 +1907,14 @@ impl PinnedRoot {
         &self.handle
     }
 
+    /// The descriptor of the state root that was opened, borrowed for as long as the pin lives,
+    /// so another crate that deletes files of a restore reaches them below the root that the
+    /// restore holds, and never opens the path again.
+    pub fn descriptor(&self) -> std::os::fd::BorrowedFd<'_> {
+        use std::os::fd::AsFd as _;
+        self.handle.as_fd()
+    }
+
     /// Whether the path still names the directory that was opened, and no link. The checks of a
     /// restore read the state root by the path before the sweep, and the databases open by the
     /// path after the files are in place, so the restore goes on only where the path names the

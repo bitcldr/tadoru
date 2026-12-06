@@ -76,6 +76,7 @@ lists the common cases first.
 - [The MAC of an archive](#the-mac-of-an-archive)
 - [The lock of the certificate that the node makes, in a backup](#the-lock-of-the-certificate-that-the-node-makes-in-a-backup)
 - [The ACME store, in a backup](#the-acme-store-in-a-backup)
+- [The copies of the secondary zones on the disk](#the-copies-of-the-secondary-zones-on-the-disk)
 - [An account command beside a restore](#an-account-command-beside-a-restore)
 - [A restore and the times of records](#a-restore-and-the-times-of-records)
 
@@ -4124,6 +4125,23 @@ A mark that an older build left does not say which files its run opened. Then th
 `The mark comes from an older build, which did not note which files its run restored, so only a
 run that opens them all finishes it`, and only a run with the passphrase file of the archive
 finishes it.
+
+### The copies of the secondary zones on the disk
+
+A restore with `--yes` deletes the copy of each secondary zone, under its mark and at each run.
+Where a secondary zone leaves, the server deletes the files of its copy. So it does where a new
+secondary zone takes the id of an old one. These deletes follow no link, and cross no mount point at the
+directory of a zone. `zones` itself can be a mount. Where a file of a secondary must go, the server needs `openat2`,
+which is in Linux 5.6 or later. No rule of a filter of system calls, such as seccomp, can refuse
+it. Where no such file stands, a delete changes nothing and refuses nothing:
+
+| The message says                                                                              | Way out                                                                                                                                                                                                                         |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `the copies of the secondary zones that a restore deletes cannot be read: ...`               | The restore and its preview refuse before the mark, and nothing is replaced. The rest names the path and the cause. For a link, put a real directory there. For a mount point, which can hold the files of another node, unmount it with the server stopped. For no `openat2`, use Linux 5.6 or later, or allow `openat2` in the filter of system calls. Then restore again |
+| `the files are not restored yet, and the copies of the secondary zones were not all deleted: ... Run the same archive again` | A delete or the sync of a directory failed or stopped, under the mark. Fix the cause that the message names. Then run the same archive again with `tadoru restore --yes`, which deletes the rest and syncs each directory before it clears the mark |
+| `the copy was not kept on the disk: ... No later copy or check of the zone is kept until that changes, so the copy runs out at its deadline`, in the last try of a secondary zone | A transfer or a check of the zone did not write its file. The log line `a copy of a secondary zone was not kept` says the same, at `error`. The rest of the message names the cause: a mount point at the directory of the zone, or a system with no `openat2`, where a secondary zone takes its first copy only. Unmount the directory with the server stopped, or run the server on Linux 5.6 or later, or allow `openat2` in the filter of system calls. The next try then writes the copy |
+| `a mount stands at the directory of a secondary zone, so the start takes no copy there`, at `error` | A start found a mount at the directory of the zone, which can hold the copy of another node. So it serves no copy of the zone. Unmount it with the server stopped, and start again. With no `openat2`, a start tells only a mount of another device apart. It can also serve an old copy whose delete was refused, until the next transfer |
+| `the files of a copy that stand from before must go before a transfer, and they cannot: ...`, in the last try of a secondary zone | The zone takes no transfer until they go. The log line `the copy of a zone that is no longer a secondary stays` says the same, at `error` for a mount point or no `openat2`. Fix the cause as in the first row. The server tries again each minute |
 
 ### An account command beside a restore
 
