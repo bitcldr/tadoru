@@ -1322,7 +1322,7 @@
       "update_prereleases": {
         "label": "Count pre-releases",
         "short": "A pre-release also counts as a newer release.",
-        "help": "A pre-release, such as 0.2.0-rc.1, also counts as a newer release. A node that runs a pre-release itself, such as a build of main, counts pre-releases anyway. It does nothing while \"Check for updates\" is off. Off by default. A change applies at once, with no restart."
+        "help": "A pre-release, such as 0.2.0-rc.1, also counts as a newer release. A node that runs a pre-release itself, such as 0.2.0-alpha.1, counts pre-releases anyway. It does nothing while \"Check for updates\" is off. Off by default. A change applies at once, with no restart."
       }
     },
     "blocking": {

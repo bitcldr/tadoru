@@ -156,7 +156,7 @@ impl Reader<'_, '_> {
     }
 
     /// Deletes what the API path `endpoint` names, once.
-    pub fn delete(&mut self, endpoint: String) -> Result<Sent, Error> {
+    fn delete(&mut self, endpoint: String) -> Result<Sent, Error> {
         let args = vec![
             "api".to_owned(),
             "--include".to_owned(),
@@ -397,7 +397,7 @@ pub fn upload_url(
 pub fn hint(answer: &str, tag: &str) -> String {
     let lower = answer.to_ascii_lowercase();
     if lower.contains("workflow") {
-        " GitHub may refuse a release of a commit whose workflow files differ from main without the workflows permission, which the job token cannot hold; then every rerun fails the same way, and the next build of main makes a new release.".to_owned()
+        " GitHub may refuse a release of a commit whose workflow files differ from main without the workflows permission, which the job token cannot hold; then every rerun fails the same way, so raise the version in Cargo.toml and tag it from main.".to_owned()
     } else if lower.contains("immutable") {
         format!(
             " GitHub may keep the name of the tag {tag} of a deleted immutable release; then this version can never be published again, so raise the version in Cargo.toml."
@@ -449,12 +449,12 @@ mod tests {
             template,
             "bitcldr/tadoru",
             id(5),
-            "tadoru-0.1.0-dev.42-linux-amd64.tar.gz",
+            "tadoru-0.1.0-alpha.1-linux-amd64.tar.gz",
         );
         assert_eq!(
             found.ok().as_deref(),
             Some(
-                "https://uploads.github.com/repos/bitcldr/tadoru/releases/5/assets?name=tadoru-0.1.0-dev.42-linux-amd64.tar.gz"
+                "https://uploads.github.com/repos/bitcldr/tadoru/releases/5/assets?name=tadoru-0.1.0-alpha.1-linux-amd64.tar.gz"
             )
         );
         let found = upload_url(template, "bitcldr/tadoru", id(5), "a b&c=d+é");

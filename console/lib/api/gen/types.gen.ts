@@ -2918,8 +2918,8 @@ export type Info = {
      */
     uptime_seconds: number;
     /**
-     * The version of the binary. A release names its version, such as `0.1.0`, and a build of
-     * main names the version and the number of its run, such as `0.1.0-dev.42`.
+     * The version of the binary, such as `0.1.0` or the pre-release `0.1.0-alpha.1`. A release
+     * tag is `v` and this version.
      */
     version: string;
     /**
@@ -10517,7 +10517,7 @@ export type ReadError = ReadErrors[keyof ReadErrors];
 
 export type ReadResponses = {
     /**
-     * What runs. `version` of a build of main names the number of its run, such as `0.1.0-dev.42`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits. `update` is what the update check found, present only while `update_check` is on: `waiting` before the first check, `ok` after a good one, and `failed` with its `reason` after a failure, which keeps `latest`, `url`, `prerelease`, `newer` and `good_at` of the last good check. `checked_at` and `good_at` are seconds since 1970
+     * What runs. `version` is the version of the binary, such as `0.1.0` or the pre-release `0.1.0-alpha.1`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits. `update` is what the update check found, present only while `update_check` is on: `waiting` before the first check, `ok` after a good one, and `failed` with its `reason` after a failure, which keeps `latest`, `url`, `prerelease`, `newer` and `good_at` of the last good check. `checked_at` and `good_at` are seconds since 1970
      */
     200: Info;
 };

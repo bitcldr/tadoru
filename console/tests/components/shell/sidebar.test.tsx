@@ -176,7 +176,7 @@ test("the version and the line of a release end the footer, under the user menu,
     ),
     [],
   )
-  // The version itself is smaller still and stays on one line, so a dev version with its build
+  // The version itself is smaller still and stays on one line, so a pre-release with its build
   // fits the width of the sidebar; its title holds the whole text if it ends in an ellipsis.
   const version = line?.querySelector('[data-slot="version"]')
   assert.deepEqual(

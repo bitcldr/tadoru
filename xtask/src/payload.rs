@@ -357,7 +357,7 @@ mod tests {
     use super::*;
     use crate::archive::Mode;
 
-    const VERSION: &str = "1.0.0-dev.42";
+    const VERSION: &str = "1.0.0-alpha.1";
     const TIME: u64 = 1_750_000_000;
     const PLAN: &[u8] = b"{\"plan\":1}\n";
 
@@ -459,8 +459,8 @@ mod tests {
         assert_eq!(
             names,
             [
-                "tadoru-1.0.0-dev.42-linux-amd64.tar.gz",
-                "tadoru-1.0.0-dev.42-linux-arm64.tar.gz",
+                "tadoru-1.0.0-alpha.1-linux-amd64.tar.gz",
+                "tadoru-1.0.0-alpha.1-linux-arm64.tar.gz",
                 "tadoru-install.sh"
             ]
         );
@@ -640,12 +640,12 @@ mod tests {
     #[test]
     fn a_missing_or_extra_file_of_the_payload_is_refused() {
         let names = [
-            "tadoru-1.0.0-dev.42-linux-amd64.tar.gz",
-            "tadoru-1.0.0-dev.42-linux-arm64.tar.gz",
+            "tadoru-1.0.0-alpha.1-linux-amd64.tar.gz",
+            "tadoru-1.0.0-alpha.1-linux-arm64.tar.gz",
             "tadoru-install.sh",
             SUMS,
             PAYLOAD_COPY,
-            "tadoru-1.0.0-dev.42-image.tar",
+            "tadoru-1.0.0-alpha.1-image.tar",
         ];
         for name in names {
             let (_dir, out, plan) = payload(written());

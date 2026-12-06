@@ -12,7 +12,7 @@ import { versionPhrase } from "@/lib/version"
 // read the help of a release. So their gray type (text-xs, 12 px) is smaller
 // than the items of the sidebar (text-sm, 14 px), at the weight 400 of body
 // text. The version is smaller still (10 px) and stays on one line, so that a
-// dev version with the eight characters of its build fits
+// pre-release version with the eight characters of its build fits
 // the width of the sidebar. If a longer one does not fit, it ends in an
 // ellipsis, and its title holds the whole text. Each line keeps its height
 // before the answer and while it is empty, on every node, so the user menu

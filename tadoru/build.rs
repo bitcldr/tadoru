@@ -8,10 +8,8 @@
 //! `tadoru --version` show it. The script runs no
 //! `git`, because a source archive has no repository.
 //!
-//! And it records the version that the binary names. `TADORU_RELEASE_VERSION` names it in a build
-//! of the release workflow: the version of `Cargo.toml`, or that version and `dev.N` in a build of
-//! main. `tadoru_core::effective_version` checks it, and a name of another version fails the build.
-//! Without it the binary names the version of `Cargo.toml`.
+//! The binary names the version of `Cargo.toml`, in every build. A release tag is `v` and that
+//! version, so no variable names another.
 
 #[path = "src/commit.rs"]
 mod commit;
@@ -27,7 +25,6 @@ fn main() -> ExitCode {
     // The time of the commit, where a release workflow sets it, and nothing where it does not.
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
     println!("cargo:rerun-if-env-changed=TADORU_COMMIT");
-    println!("cargo:rerun-if-env-changed=TADORU_RELEASE_VERSION");
     // A rerun instruction turns off the rule that reruns this script for any change in the package,
     // so the sources are named. Without it a build of changed code would keep the floor of the
     // build before it, which only catches less as the months pass.
@@ -46,22 +43,6 @@ fn main() -> ExitCode {
         "cargo:rustc-env=TADORU_CLOCK_FLOOR={}",
         floor.saturating_sub(MARGIN)
     );
-
-    let release = match std::env::var("TADORU_RELEASE_VERSION") {
-        Ok(text) => Some(text),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(std::env::VarError::NotUnicode(text)) => {
-            eprintln!("TADORU_RELEASE_VERSION is {text:?}, and a version is ASCII");
-            return ExitCode::FAILURE;
-        }
-    };
-    match tadoru_core::effective_version(env!("CARGO_PKG_VERSION"), release.as_deref()) {
-        Ok(version) => println!("cargo:rustc-env=TADORU_EFFECTIVE_VERSION={version}"),
-        Err(why) => {
-            eprintln!("TADORU_RELEASE_VERSION: {why}");
-            return ExitCode::FAILURE;
-        }
-    }
 
     // Text that is not Unicode is not a hash either, so it fails the build as a typo does.
     let named = match std::env::var("TADORU_COMMIT") {

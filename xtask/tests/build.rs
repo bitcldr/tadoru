@@ -54,9 +54,10 @@ const FAKES: [(&str, &str); 8] = [
 [ "$1" = --version ] && { echo 'cargo-zigbuild 0.24.0'; exit; }
 echo "cargo-zigbuild $*" >> @ROOT@/log
 env > @ROOT@/server-env
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
 for triple in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
   mkdir -p "target/$triple/release"
-  printf '#!/bin/sh\n# %s\necho "tadoru %s (%s)"\n' "$triple" "$TADORU_RELEASE_VERSION" "$TADORU_COMMIT" \
+  printf '#!/bin/sh\n# %s\necho "tadoru %s (%s)"\n' "$triple" "$version" "$TADORU_COMMIT" \
     > "target/$triple/release/tadoru"
   chmod 755 "target/$triple/release/tadoru"
 done
@@ -114,7 +115,7 @@ const MISE_SEES: [&str; 14] = [
     "MISE_CEILING_PATHS",
 ];
 
-/// A checkout of one commit of a package `tadoru` 1.0.0, with the files that the archive takes,
+/// A checkout of one commit of a package `tadoru` 1.0.0-alpha.1, with the files that the archive takes,
 /// the plan of run 9000, number 42, of a dispatch on main for it, and the fakes.
 struct Setup {
     dir: TempDir,
@@ -156,8 +157,8 @@ fn plan(root: &Path, sha: &str) {
     write(
         &root.join("plan.json"),
         &format!(
-            "{{\"sha\":\"{sha}\",\"kind\":\"main\",\"tag\":\"v1.0.0-dev.42\",\
-             \"version\":\"1.0.0-dev.42\",\"cargo_version\":\"1.0.0\",\
+            "{{\"sha\":\"{sha}\",\"kind\":\"test\",\"tag\":\"v1.0.0-alpha.1\",\
+             \"version\":\"1.0.0-alpha.1\",\"cargo_version\":\"1.0.0-alpha.1\",\
              \"image\":\"ghcr.io/bitcldr/tadoru\",\"notes_from\":null,\"run_id\":9000,\
              \"run_number\":42,\"helper_sha256\":\"{}\"}}\n",
             "0".repeat(64)
@@ -168,7 +169,8 @@ fn plan(root: &Path, sha: &str) {
 fn setup() -> Setup {
     let dir = tempfile::tempdir().expect("temporary directory");
     let work = dir.path().join("work");
-    let manifest = "[package]\nname = \"tadoru\"\nversion = \"1.0.0\"\nedition = \"2024\"\n";
+    let manifest =
+        "[package]\nname = \"tadoru\"\nversion = \"1.0.0-alpha.1\"\nedition = \"2024\"\n";
     write(&work.join("Cargo.toml"), manifest);
     write(&work.join("src/main.rs"), "fn main() {}\n");
     write(
@@ -230,7 +232,7 @@ fn build(setup: &Setup, out: &Path) -> (bool, String) {
 }
 
 /// The image of a payload of the plan of `plan`.
-const IMAGE: &str = "tadoru-1.0.0-dev.42-image.tar";
+const IMAGE: &str = "tadoru-1.0.0-alpha.1-image.tar";
 
 /// Writes into the payload in `dir` an OCI archive of the binaries of its archives, as the build
 /// job adds the export of the image: per platform a layer of the base, a file `etc/base` that
@@ -256,7 +258,7 @@ fn add_image(dir: &Path, base: &str) -> String {
     let oci = "application/vnd.oci.image";
     let mut manifests = Vec::new();
     for arch in ["amd64", "arm64"] {
-        let archive = std::fs::read(dir.join(format!("tadoru-1.0.0-dev.42-linux-{arch}.tar.gz")));
+        let archive = std::fs::read(dir.join(format!("tadoru-1.0.0-alpha.1-linux-{arch}.tar.gz")));
         let found = entries(&archive.unwrap());
         let binary = &found.iter().find(|entry| entry.0 == "tadoru").unwrap().5;
         // The binary layer last, as the last COPY of the build writes it: usr/, usr/bin/, a PAX
@@ -504,7 +506,6 @@ fn the_payload_holds_the_archives_the_script_the_sums_and_the_plan_the_same_twic
         ("RUSTUP_TOOLCHAIN", "1.100.0".to_owned()),
         ("SOURCE_DATE_EPOCH", TIME.to_string()),
         ("TADORU_COMMIT", setup.sha.clone()),
-        ("TADORU_RELEASE_VERSION", "1.0.0-dev.42".to_owned()),
     ]
     .into_iter()
     .chain(std::env::var("TMPDIR").ok().map(|dir| ("TMPDIR", dir)))
@@ -546,8 +547,8 @@ fn the_payload_holds_the_archives_the_script_the_sums_and_the_plan_the_same_twic
     let names = [
         "SHA256SUMS",
         "plan.json",
-        "tadoru-1.0.0-dev.42-linux-amd64.tar.gz",
-        "tadoru-1.0.0-dev.42-linux-arm64.tar.gz",
+        "tadoru-1.0.0-alpha.1-linux-amd64.tar.gz",
+        "tadoru-1.0.0-alpha.1-linux-arm64.tar.gz",
         "tadoru-install.sh",
     ];
     let mut found: Vec<String> = std::fs::read_dir(root.join("first"))
@@ -561,9 +562,12 @@ fn the_payload_holds_the_archives_the_script_the_sums_and_the_plan_the_same_twic
         ("amd64", "x86_64-unknown-linux-gnu"),
         ("arm64", "aarch64-unknown-linux-gnu"),
     ] {
-        let bytes = read("first", &format!("tadoru-1.0.0-dev.42-linux-{arch}.tar.gz"));
+        let bytes = read(
+            "first",
+            &format!("tadoru-1.0.0-alpha.1-linux-{arch}.tar.gz"),
+        );
         let binary = format!(
-            "#!/bin/sh\n# {triple}\necho \"tadoru 1.0.0-dev.42 ({})\"\n",
+            "#!/bin/sh\n# {triple}\necho \"tadoru 1.0.0-alpha.1 ({})\"\n",
             setup.sha
         );
         let file = |name: &str, mode, content: &str| {

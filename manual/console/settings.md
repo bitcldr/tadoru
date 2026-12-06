@@ -1227,7 +1227,7 @@ off by default, and a change applies at once, with no restart.
   next one waits 1 hour, then 2, 4, 8, 16 and 24 hours, each with up to a quarter more at random.
   Where GitHub names a longer wait, the check waits for it, up to 30 hours.
 - "Count pre-releases": a pre-release, such as `0.2.0-rc.1`, also counts as a newer release. A node
-  that runs a pre-release itself, such as a build of `main`, counts pre-releases anyway. The switch
+  that runs a pre-release itself, such as `0.2.0-alpha.1`, counts pre-releases anyway. The switch
   does nothing while "Check for updates" is off.
 
 GitHub learns the address of this node, or of its proxy, and the version of the server. Nothing
