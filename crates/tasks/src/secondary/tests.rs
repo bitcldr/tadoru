@@ -19,6 +19,7 @@ mod again;
 mod asked;
 mod asks;
 mod flows;
+mod notified;
 mod primary;
 mod retries;
 mod waits;
@@ -69,6 +70,9 @@ struct Running {
     shared: Arc<Shared>,
     /// The sender of the asks of the API, as the binary gives it to the route.
     asks: tokio::sync::mpsc::Sender<zone::RefreshAsk>,
+    /// The slots of NOTIFY and the wake of the task, as the binary gives them to the pipeline, or
+    /// `None` once the test dropped them.
+    notifies: std::sync::Mutex<Option<pipeline::Notifies>>,
     /// The time of the next command.
     clock: AtomicUsize,
 }
@@ -156,10 +160,11 @@ fn boot(
     let shared = Arc::new(shared);
     let tries = Arc::<arc_swap::ArcSwap<CopyTries>>::default();
     let (asks, asking) = tokio::sync::mpsc::channel(crate::learned::ASKS);
+    let (notifies, wake) = pipeline::Notifies::new();
     let ended = run(
         &live,
         Arc::clone(&shared),
-        Asks::new(asking, Arc::clone(&tries)),
+        Asks::new(asking, Arc::clone(&tries)).with_notifies(wake),
         |_| resolver::UpstreamClient::new(),
     );
     Running {
@@ -170,6 +175,7 @@ fn boot(
         ended,
         shared,
         asks,
+        notifies: std::sync::Mutex::new(Some(notifies)),
         // The commands after the start come after it.
         clock: AtomicUsize::new(usize::try_from(now - NOW + 90).unwrap()),
     }
@@ -183,6 +189,11 @@ impl Running {
     /// A stop of this server and a start over its directory, with the refresh task again. The
     /// start reads the copies on the disk.
     async fn restarted(self) -> Self {
+        self.restarted_with(|_, _| {}).await
+    }
+
+    /// [`Running::restarted`], where `before` sets the hooks of the new start first.
+    async fn restarted_with(self, before: impl FnOnce(&Hooks, &std::path::Path)) -> Self {
         let Self {
             _dir: dir,
             manager,
@@ -202,7 +213,7 @@ impl Running {
             tokio::task::yield_now().await;
             std::thread::sleep(Duration::from_millis(1));
         }
-        boot(dir, NOW + 100_000, |_, _| {})
+        boot(dir, NOW + 100_000, before)
     }
 
     /// A revision of `payload`, as an edit of the configuration root makes it.

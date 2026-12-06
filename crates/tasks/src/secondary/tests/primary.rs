@@ -90,7 +90,7 @@ impl Served {
 }
 
 /// The SOA record of `apex` at `serial` with `timers`.
-fn soa(
+pub(super) fn soa(
     apex: &Name<'static>,
     serial: u32,
     (refresh, retry, expire): (u32, u32, u32),
@@ -197,12 +197,15 @@ pub(super) struct Primary {
 impl Primary {
     /// A primary on a port of 127.0.0.1 that serves `zones`, each by its apex with no final dot.
     pub(super) async fn new(zones: &[(&str, Served)]) -> Self {
+        Self::at(Ipv4Addr::LOCALHOST, zones).await
+    }
+
+    /// A primary on a port of the loopback address `ip`, as [`Primary::new`].
+    pub(super) async fn at(ip: Ipv4Addr, zones: &[(&str, Served)]) -> Self {
         let (udp, tcp) = loop {
-            let tcp = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-                .await
-                .unwrap();
+            let tcp = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
             let port = tcp.local_addr().unwrap().port();
-            if let Ok(udp) = tokio::net::UdpSocket::bind(("127.0.0.1", port)).await {
+            if let Ok(udp) = tokio::net::UdpSocket::bind((ip, port)).await {
                 break (udp, tcp);
             }
         };

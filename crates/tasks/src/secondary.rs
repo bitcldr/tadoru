@@ -52,6 +52,12 @@
 //!   marks the zone, and the marked zones take the next free places in the order of their first
 //!   mark. An ask with `full` asks each primary for AXFR with no check of the serial first.
 //!
+//! - **NOTIFY.** With [`Asks::with_notifies`], the task takes the slots that the pipeline fills
+//!   for each NOTIFY ([`notified`]) before each decision that can start a try. A slot with a check
+//!   starts a try of its zone, with its sender first where that is still a primary. A NOTIFY
+//!   during a try leads to one more try after it, however many come. The tries that a NOTIFY alone
+//!   makes due start at most [`NOTIFY_CHECKS`] in any one second over the server.
+//!
 //! A zone that is off is not followed: it runs no try and gets no expiry, and its deadline runs
 //! on. Turned on again, it is followed as a new zone: a copy past its deadline expires, and a try
 //! starts at once.
@@ -73,6 +79,7 @@ use zone::copy::{
 };
 
 mod attempt;
+mod notified;
 // The tests make a manager that takes a secondary, through a hook of `config` that a build with
 // debug assertions alone holds.
 #[cfg(all(test, debug_assertions))]
@@ -97,6 +104,10 @@ const AT_ONCE: usize = 4;
 /// this server gives one client.
 const PER_PRIMARY: usize = 2;
 
+/// How many tries that a NOTIFY alone makes due start in any one second over the server, which
+/// bounds the SOA queries that forged NOTIFY can cause (RFC 1996 section 5).
+pub const NOTIFY_CHECKS: usize = 20;
+
 /// The longest the task sleeps before it reads the wall clock again, so a clock that jumps
 /// forward wakes it within this.
 const LONGEST_SLEEP: Duration = Duration::from_secs(300);
@@ -114,6 +125,7 @@ const REMOVAL_RETRY: Duration = Duration::from_secs(60);
 pub struct Asks {
     asks: tokio::sync::mpsc::Receiver<zone::RefreshAsk>,
     tries: Arc<arc_swap::ArcSwap<CopyTries>>,
+    notifies: Option<pipeline::NotifyWake>,
 }
 
 impl Asks {
@@ -122,7 +134,19 @@ impl Asks {
         asks: tokio::sync::mpsc::Receiver<zone::RefreshAsk>,
         tries: Arc<arc_swap::ArcSwap<CopyTries>>,
     ) -> Self {
-        Self { asks, tries }
+        Self {
+            asks,
+            tries,
+            notifies: None,
+        }
+    }
+
+    /// The same, with the end of the slots of NOTIFY of the pipeline, whose wake the task follows.
+    /// Without it, the task takes no NOTIFY.
+    #[must_use]
+    pub fn with_notifies(mut self, wake: pipeline::NotifyWake) -> Self {
+        self.notifies = Some(wake);
+        self
     }
 }
 
@@ -524,6 +548,8 @@ struct Followed {
     /// The serial of the last copy that loaded with no supported ZONEMD pair and was logged, so
     /// the warning comes once for each serial.
     unsupported: Option<Serial>,
+    /// The check that a NOTIFY asked for, which the start of the next try takes.
+    notified: Option<notified::Notify>,
 }
 
 impl Followed {
@@ -581,6 +607,7 @@ impl Followed {
             marked,
             verification,
             unsupported: None,
+            notified: None,
         }
     }
 
@@ -594,10 +621,24 @@ impl Followed {
         }
     }
 
-    /// When the next try is due: at once where a revision or an ask that waits asked for one;
-    /// after the refresh of the copy from the last load or check that worked; after the retry from
-    /// the last failure. A time of the past later than `now`, after the clock moved back, counts
-    /// as `now`.
+    /// Whether the zone is due by its NOTIFY alone at `now`: its timers, a revision and an ask
+    /// leave it waiting.
+    fn notify_only(&self, now: SystemTime) -> bool {
+        self.notified.is_some() && self.due(now) > now
+    }
+
+    /// When the next try can start: `now` where a NOTIFY waits, else [`Followed::due`].
+    fn next_check(&self, now: SystemTime) -> SystemTime {
+        match self.notified {
+            Some(_) => now.min(self.due(now)),
+            None => self.due(now),
+        }
+    }
+
+    /// When the next try is due, a NOTIFY apart: at once where a revision or an ask that waits
+    /// asked for one; after the refresh of the copy from the last load or check that worked; after
+    /// the retry from the last failure. A time of the past later than `now`, after the clock moved
+    /// back, counts as `now`.
     fn due(&self, now: SystemTime) -> SystemTime {
         if self.again || self.asked.is_some() {
             return now;
@@ -631,7 +672,7 @@ impl Followed {
         {
             return CopyState::Expired;
         }
-        if running || self.due(now) <= now {
+        if running || self.next_check(now) <= now {
             return CopyState::Due;
         }
         match self.failed {
@@ -747,6 +788,20 @@ struct Task {
     removal_failed: BTreeMap<ZoneId, tokio::time::Instant>,
     /// The count of the marks of asks that waited for a place, which orders them.
     marks: u64,
+    /// The places of the tries that a NOTIFY alone starts.
+    bucket: notified::Bucket,
+    /// The slots of NOTIFY that wait until the task follows a revision as new as theirs.
+    held: notified::Held,
+    /// The count of the checks that a NOTIFY asked for, which orders the zones that wait on one.
+    notify_count: u64,
+    /// The end of the slots of NOTIFY of the pipeline, or `None` where the task takes no NOTIFY.
+    wake: Option<pipeline::NotifyWake>,
+    /// The zone and the first primary of each try that started, for the tests in memory.
+    #[cfg(test)]
+    firsts: Vec<(ZoneId, Option<SocketAddr>)>,
+    /// What a test runs in `start_due` between the take of the slots and the starts.
+    #[cfg(test)]
+    between: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Task {
@@ -846,6 +901,14 @@ impl Task {
             })
             .collect();
         self.revision = Some(snapshot.revision);
+    }
+
+    /// What a turn starts at `now`: the deletions, the expiries and the tries that are due, which
+    /// take the slots of NOTIFY first.
+    fn starts(&mut self, shared: &Arc<Shared>, now: Now) {
+        self.start_removal(shared);
+        self.start_expiries(shared, now.wall);
+        self.start_due(shared, now);
     }
 
     /// Start the deletion of the files of the zones to be removed, under the lock of the applier,
@@ -995,26 +1058,46 @@ impl Task {
 
     /// Start the try of each zone that is due and not under way, up to [`AT_ONCE`] at once. The
     /// zones that an ask marked go first, in the order of their first mark, so a later ask cannot
-    /// pass one that waits. Then the earliest due.
+    /// pass one that waits. Then the earliest due by its timers or a revision. Then the zones that
+    /// a NOTIFY alone makes due, in the order of their first NOTIFY, each with a place of the
+    /// bucket. Where the bucket is full, those wait, and the others still start.
+    ///
+    /// It takes the slots of NOTIFY first, so each NOTIFY that came before rides the try that it
+    /// starts.
     fn start_due(&mut self, shared: &Arc<Shared>, now: Now) {
+        self.drain();
+        #[cfg(test)]
+        if let Some(between) = self.between.take() {
+            between();
+        }
         if self.client.is_none() {
             return;
         }
-        let mut due: Vec<(Option<u64>, SystemTime, ZoneId)> = self
+        // The class: 0 for a mark, by its order; 1 for a zone due by its timers or a revision, by
+        // its time; 2 for a zone due by its NOTIFY alone, by the order of that NOTIFY.
+        let mut due: Vec<(u8, u64, SystemTime, ZoneId)> = self
             .followed
             .iter()
             .filter(|(id, _)| !self.runs(id) && !self.removals.contains(*id))
-            .map(|(id, followed)| {
-                let order = followed.asked.map(|marked| marked.order);
-                (order, followed.due(now.wall), id.clone())
+            .filter_map(|(id, followed)| {
+                let at = followed.due(now.wall);
+                if let Some(marked) = followed.asked {
+                    return Some((0, marked.order, at, id.clone()));
+                }
+                if at <= now.wall {
+                    return Some((1, 0, at, id.clone()));
+                }
+                let notify = followed.notified?;
+                Some((2, notify.order, SystemTime::UNIX_EPOCH, id.clone()))
             })
-            .filter(|(_, at, _)| *at <= now.wall)
             .collect();
-        // `false` sorts before `true`, so the marked zones go first.
-        due.sort_by_key(|(order, at, id)| (order.is_none(), *order, *at, id.clone()));
-        for (_, _, id) in due {
+        due.sort();
+        for (class, _, _, id) in due {
             if self.running_tries() >= AT_ONCE {
                 return;
+            }
+            if class == 2 && !self.bucket.take(now.instant) {
+                continue;
             }
             self.start(shared, &id, now, false);
         }
@@ -1041,8 +1124,15 @@ impl Task {
             (false, true) => Way::Marked,
             (false, false) => Way::Checked,
         };
-        let (definition, incarnation) = (followed.definition.clone(), followed.incarnation);
-        let generation = followed.generation;
+        // The try takes the NOTIFY that waits, whatever started it, and asks its sender first
+        // where that is still a primary.
+        let sender = followed.notified.take().and_then(|notify| notify.sender);
+        let mut definition = followed.definition.clone();
+        definition.primaries = notified::sender_first(&definition.primaries, sender);
+        let (incarnation, generation) = (followed.incarnation, followed.generation);
+        #[cfg(test)]
+        self.firsts
+            .push((id.clone(), definition.primaries.first().copied()));
         let (shared, zone) = (Arc::clone(shared), id.clone());
         let handle = self.jobs.spawn(async move {
             let tried = attempt::attempt(
@@ -1115,8 +1205,10 @@ impl Task {
 
     /// Answer `ask` at `now`, where the revision in force is `revision`: decide, give the answer
     /// to the reply, and act only where the reply took it. An asker that gave up starts and marks
-    /// nothing. A mark keeps the order of its first ask, and takes the `full` of each.
+    /// nothing. A mark keeps the order of its first ask, and takes the `full` of each. It takes the
+    /// slots of NOTIFY first, so a try that it starts takes each NOTIFY that came before it.
     fn ask(&mut self, shared: &Arc<Shared>, ask: zone::RefreshAsk, now: Now, revision: u64) {
+        self.drain();
         let (answer, act) = self.decide(&ask.zone, now, revision, ask.full);
         if !(ask.reply)(answer) {
             return;
@@ -1148,7 +1240,7 @@ impl Task {
                     state: followed.state(zone_of(snapshot, id), running, now),
                     last_try: followed.last_try.clone(),
                     running,
-                    next_check_at: (!running).then(|| followed.due(now)),
+                    next_check_at: (!running).then(|| followed.next_check(now)),
                     started: followed.started.map(|started| started.wall),
                     verification: followed
                         .verification
@@ -1166,13 +1258,25 @@ impl Task {
     /// delete or a read waits. With [`AT_ONCE`] tries under way no zone can start, so the end of
     /// one of them wakes the task for the zones that are due already. A zone that comes due later
     /// still wakes it then, so the report shows it `due` while it waits for a place.
+    ///
+    /// A zone that waits on its NOTIFY alone wakes it when the bucket frees, and its timers still
+    /// wake it at their time where that is earlier.
     fn sleep(&self, now: SystemTime) -> Duration {
         let full = self.running_tries() >= AT_ONCE;
+        let instant = tokio::time::Instant::now();
+        let freed = now
+            + self
+                .bucket
+                .free_at(instant)
+                .saturating_duration_since(instant);
         let due = self
             .followed
             .iter()
             .filter(|(id, _)| !self.removals.contains(*id) && !self.runs(id))
-            .map(|(_, followed)| followed.due(now))
+            .flat_map(|(_, followed)| {
+                let notify = followed.notify_only(now).then_some(freed);
+                std::iter::once(followed.due(now)).chain(notify)
+            })
             .filter(|at| !full || *at > now);
         let deadlines = self
             .followed
@@ -1386,6 +1490,14 @@ fn logged(id: &ZoneId, followed: &mut Followed, tried: &Tried, detail: &str) {
     }
 }
 
+/// The next wake of `wake`, or never where there is none.
+async fn woken(wake: Option<&mut pipeline::NotifyWake>) -> Result<(), pipeline::WakeGone> {
+    match wake {
+        Some(wake) => wake.woken().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// The refresh task of the secondary zones of `live`: each secondary that is on is tried when its
 /// timers say, through the applier of `manager`, with the client that `client_of` builds for each
 /// revision. The copies live under `state_root`. It answers each ask of `asks` at once, and stores
@@ -1428,9 +1540,13 @@ fn run(
     let Asks {
         asks: mut asking,
         tries,
+        notifies: wake,
     } = asks;
     tokio::spawn(async move {
-        let mut task = Task::default();
+        let mut task = Task {
+            wake,
+            ..Task::default()
+        };
         loop {
             #[cfg(test)]
             shared
@@ -1474,10 +1590,8 @@ fn run(
                     }
                 }
             }
-            task.start_removal(&shared);
             let now = Now::read(shared.wall);
-            task.start_expiries(&shared, now.wall);
-            task.start_due(&shared, now);
+            task.starts(&shared, now);
             let now = now.wall;
             let report = task.report(&snapshot, now);
             if **tries.load() != report {
@@ -1504,6 +1618,15 @@ fn run(
                     let revision = owner.snapshot().revision;
                     drop(owner);
                     task.ask(&shared, ask, Now::read(shared.wall), revision);
+                }
+                woke = woken(task.wake.as_mut()), if task.wake.is_some() => {
+                    // A wake ends the wait, and the turn takes the slots. Once every sender is
+                    // gone, the task takes the slots left, and runs on without NOTIFY.
+                    if woke.is_err() {
+                        task.drain();
+                        task.wake = None;
+                        tracing::debug!(target: TARGET, "the refresh task of the secondary zones takes no more NOTIFY: the pipeline is gone");
+                    }
                 }
                 changed = revisions.changed() => {
                     if changed.is_err() {
