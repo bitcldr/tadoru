@@ -313,6 +313,63 @@ struct Hooks {
     /// The recorder of the metrics that the blocking threads of the tries count in, which hold no
     /// recorder of the test.
     recorder: std::sync::OnceLock<metrics_exporter_prometheus::PrometheusRecorder>,
+    /// The next try that ends gives no read of the book at its end, as one whose read timed out.
+    lose_book: std::sync::atomic::AtomicBool,
+    /// The calls of the applier to expire a copy.
+    expiries: std::sync::atomic::AtomicUsize,
+    /// The tries whose future lives: each holds a [`Alive`] beside its client and socket.
+    alive: Arc<std::sync::atomic::AtomicUsize>,
+    /// The [`Alive`] of each try waits this long in its drop, as a slow release would.
+    slow_drop: Mutex<Duration>,
+}
+
+/// The place of a try in [`Hooks::alive`], held by the future of the try, so a test sees when the
+/// future, and the socket of its transfer with it, is gone.
+#[cfg(test)]
+struct Alive {
+    alive: Arc<std::sync::atomic::AtomicUsize>,
+    slow: Duration,
+}
+
+#[cfg(test)]
+impl Alive {
+    fn of(hooks: &Hooks) -> Self {
+        hooks.alive.fetch_add(1, Ordering::SeqCst);
+        Self {
+            alive: Arc::clone(&hooks.alive),
+            slow: *hooks
+                .slow_drop
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for Alive {
+    fn drop(&mut self) {
+        std::thread::sleep(self.slow);
+        self.alive.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+impl Hooks {
+    /// `joined`, with no read of the book at the end of its try where [`Hooks::lose_book`] is set.
+    fn lost_book(
+        &self,
+        joined: Result<(tokio::task::Id, Job), tokio::task::JoinError>,
+    ) -> Result<(tokio::task::Id, Job), tokio::task::JoinError> {
+        match joined {
+            Ok((task, Job::Tried(id, incarnation, mut tried)))
+                if self.lose_book.swap(false, Ordering::SeqCst) =>
+            {
+                tried.book = None;
+                Ok((task, Job::Tried(id, incarnation, tried)))
+            }
+            joined => joined,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -341,6 +398,10 @@ impl Default for Hooks {
             answered: std::sync::atomic::AtomicUsize::new(0),
             before_verification: std::sync::Mutex::new(()),
             recorder: std::sync::OnceLock::new(),
+            lose_book: std::sync::atomic::AtomicBool::new(false),
+            expiries: std::sync::atomic::AtomicUsize::new(0),
+            alive: Arc::default(),
+            slow_drop: Mutex::new(Duration::ZERO),
         }
     }
 }
@@ -455,8 +516,106 @@ struct Shared {
     /// The incarnation of each zone that the task follows, which the lock of the applier asks
     /// through each load and check ([`config::CopyAsk`]).
     incarnations: Mutex<HashMap<ZoneId, u64>>,
+    /// The stop of the task, which every call of the applier passes ([`on_manager`]).
+    stop: Stop,
     #[cfg(test)]
     hooks: Hooks,
+}
+
+/// The gate of the stop of the task. Each call of the applier enters it before it runs and
+/// leaves it when its work ends. Once [`Stop::close`] ran, no call enters, [`Stop::closed`] ends
+/// the loop of the task, and [`Stop::drained`] waits for each call inside to leave. So once the
+/// stop of the task returns, no work of the task holds the manager or a file under the state root,
+/// and none starts.
+#[derive(Debug, Default)]
+pub(super) struct Stop {
+    gate: Mutex<Gate>,
+    left: tokio::sync::Notify,
+    closing: tokio::sync::Notify,
+}
+
+#[derive(Debug, Default)]
+struct Gate {
+    closed: bool,
+    /// The calls of the applier that entered and did not leave yet.
+    inside: usize,
+}
+
+impl Stop {
+    /// Enter the gate, or `false` once it is closed.
+    fn enter(&self) -> bool {
+        let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        if gate.closed {
+            return false;
+        }
+        gate.inside += 1;
+        true
+    }
+
+    /// Leave the gate, and wake the stop that waits where this call was the last inside.
+    fn leave(&self) {
+        let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        gate.inside = gate.inside.saturating_sub(1);
+        if gate.closed && gate.inside == 0 {
+            self.left.notify_waiters();
+        }
+    }
+
+    /// Close the gate: no call of the applier enters after this, and the loop of the task ends.
+    fn close(&self) {
+        self.gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closed = true;
+        self.closing.notify_waiters();
+    }
+
+    /// Wait until the gate is closed.
+    async fn closed(&self) {
+        let closing = self.closing.notified();
+        tokio::pin!(closing);
+        // Registered before the flag is read, so a close between the two still wakes it.
+        closing.as_mut().enable();
+        if self
+            .gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closed
+        {
+            return;
+        }
+        closing.await;
+    }
+
+    /// Wait until no call of the applier is inside the gate.
+    async fn drained(&self) {
+        loop {
+            let left = self.left.notified();
+            tokio::pin!(left);
+            // Registered before the count is read, so a leave between the two still wakes it.
+            left.as_mut().enable();
+            if self
+                .gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .inside
+                == 0
+            {
+                return;
+            }
+            left.await;
+        }
+    }
+}
+
+/// A call of the applier inside the gate of [`Stop`], which leaves it when it drops: when its work
+/// ends, or when the runtime drops the work before it runs.
+struct Inside(Arc<Shared>);
+
+impl Drop for Inside {
+    fn drop(&mut self) {
+        self.0.stop.leave();
+    }
 }
 
 impl Shared {
@@ -470,15 +629,26 @@ impl Shared {
 }
 
 /// Run `work` with the manager on a blocking thread, where the applier takes its lock, and give
-/// what it gave. Why it did not run, where the manager is gone or the thread panicked.
+/// what it gave. Why it did not run, where the task is stopping, the manager is gone or the thread
+/// panicked. The work holds its place inside the gate of the stop until it ends, so the stop of
+/// the task waits for it, and none starts once the stop began.
 async fn on_manager<T: Send + 'static>(
     shared: &Arc<Shared>,
     work: impl FnOnce(&ConfigManager, &Shared) -> T + Send + 'static,
 ) -> Result<T, Why> {
-    let shared = Arc::clone(shared);
+    if !shared.stop.enter() {
+        return Err(Why::Other(String::from("the server is stopping")));
+    }
+    let inside = Inside(Arc::clone(shared));
     match tokio::task::spawn_blocking(move || {
+        let shared = &inside.0;
         let manager = shared.manager.upgrade()?;
-        Some(work(&manager, &shared))
+        let done = work(&manager, shared);
+        // The manager goes before the work leaves the gate, so the stop never returns while
+        // this thread still holds it.
+        drop(manager);
+        drop(inside);
+        Some(done)
     })
     .await
     {
@@ -750,8 +920,9 @@ fn remove_copy_files(
 enum Job {
     /// A try of the zone, for the incarnation that it started for.
     Tried(ZoneId, u64, Box<Tried>),
-    /// The expiry of the zone at a deadline.
-    Expired(ZoneId, SystemTime, CopyExpired),
+    /// The expiry of the zone at a deadline, and where the deadline moved, the copy that the book
+    /// holds now.
+    Expired(ZoneId, SystemTime, Option<Seen>),
     /// The deletion of the files of these zones, and those whose files stay, each with why, or
     /// `None` where the server stops.
     Removed(BTreeSet<ZoneId>, Option<BTreeMap<ZoneId, String>>),
@@ -1045,12 +1216,22 @@ impl Task {
             let (shared, expiring) = (Arc::clone(shared), id.clone());
             let handle = self.jobs.spawn(async move {
                 let stopping = id.clone();
-                let done = on_manager(&shared, move |manager, _| {
-                    manager.zones().expire_copy(&stopping, at)
+                let now_held = on_manager(&shared, move |manager, shared| {
+                    #[cfg(test)]
+                    shared.hooks.expiries.fetch_add(1, Ordering::SeqCst);
+                    #[cfg(not(test))]
+                    let _ = shared;
+                    let done = manager.zones().expire_copy(&stopping, at);
+                    // The deadline moved: the copy that the book holds now, whose cell the task
+                    // follows from here, where a new copy came and the end of its try did not
+                    // read the book.
+                    let now_held = (done == CopyExpired::Moved)
+                        .then(|| manager.zones().held_copy(&stopping).as_ref().map(Seen::of));
+                    now_held.flatten()
                 })
                 .await
-                .unwrap_or(CopyExpired::NotHeld);
-                Job::Expired(id, at, done)
+                .unwrap_or(None);
+                Job::Expired(id, at, now_held)
             });
             self.flights.insert(handle.id(), Flight::Expiry(expiring));
         }
@@ -1135,6 +1316,8 @@ impl Task {
             .push((id.clone(), definition.primaries.first().copied()));
         let (shared, zone) = (Arc::clone(shared), id.clone());
         let handle = self.jobs.spawn(async move {
+            #[cfg(test)]
+            let _alive = Alive::of(&shared.hooks);
             let tried = attempt::attempt(
                 shared,
                 client,
@@ -1354,11 +1537,16 @@ impl Task {
                         }
                         false
                     }
-                    Job::Expired(id, at, done) => {
-                        if done != CopyExpired::Moved
-                            && let Some(followed) = self.followed.get_mut(&id)
-                        {
+                    Job::Expired(id, at, now_held) => {
+                        // Each answer ends the expiry of this deadline, so it never starts again
+                        // for it. Where the deadline moved, the task follows the copy that the
+                        // book holds now: a check moved the cell that the task follows, or a new
+                        // copy came with a cell of its own.
+                        if let Some(followed) = self.followed.get_mut(&id) {
                             followed.expired = Some(at);
+                            if let Some(seen) = now_held {
+                                followed.seen = Some(seen);
+                            }
                         }
                         false
                     }
@@ -1501,38 +1689,87 @@ async fn woken(wake: Option<&mut pipeline::NotifyWake>) -> Result<(), pipeline::
 /// The refresh task of the secondary zones of `live`: each secondary that is on is tried when its
 /// timers say, through the applier of `manager`, with the client that `client_of` builds for each
 /// revision. The copies live under `state_root`. It answers each ask of `asks` at once, and stores
-/// the report of the tries after each turn that changes it. Gives the count of the tries that
-/// ended, which a test waits on.
+/// the report of the tries after each turn that changes it. Gives the running task, which the
+/// binary stops before the applier closes ([`Watching::stop`]).
 ///
-/// The task holds `live` and `manager` weakly, so it ends when the last owner of the revisions
-/// drops them, and the tries in flight go with it. The asks still queued then drop with their
-/// replies, so each asker sees no answer.
+/// The task holds `live` and `manager` weakly, so it also ends when the last owner of the
+/// revisions drops them, and the tries in flight go with it. The asks still queued then drop with
+/// their replies, so each asker sees no answer. A drop of the [`Watching`] stops nothing.
 pub fn watch(
     live: &Arc<config::Live>,
     manager: &Arc<ConfigManager>,
     state_root: PathBuf,
     asks: Asks,
     client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
-) -> Arc<AtomicUsize> {
-    let shared = Shared {
+) -> Watching {
+    let shared = Arc::new(Shared {
         manager: Arc::downgrade(manager),
         state_root,
         places: Places::default(),
         wall: Wall::default(),
         incarnations: Mutex::default(),
+        stop: Stop::default(),
         #[cfg(test)]
         hooks: Hooks::default(),
-    };
-    run(live, Arc::new(shared), asks, client_of)
+    });
+    let (ended, task) = spawned(live, Arc::clone(&shared), asks, client_of);
+    Watching {
+        ended,
+        shared,
+        task,
+    }
 }
 
-/// [`watch`] with what the tries share.
+/// The refresh task of the secondary zones as [`watch`] started it.
+#[derive(Debug)]
+pub struct Watching {
+    ended: Arc<AtomicUsize>,
+    shared: Arc<Shared>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Watching {
+    /// The count of the tries that ended, which a test waits on.
+    pub fn ended(&self) -> &Arc<AtomicUsize> {
+        &self.ended
+    }
+
+    /// Stop the task, and return once none of its work runs. No call of the applier starts after
+    /// the stop begins. The loop of the task ends, and the task cancels each of its jobs and waits
+    /// until it is gone, a try with its socket included. Then the stop waits for each call of the
+    /// applier that runs on a blocking
+    /// thread, a load or a check under the lock of the applier, or a write of a copy file, so the
+    /// applier can close after it with no work of the task inside. The asks still queued drop with
+    /// their replies.
+    pub async fn stop(self) {
+        self.shared.stop.close();
+        // The close ends the loop, and the task then cancels each of its jobs and waits for it,
+        // so the task is gone once its handle ends. A panic of the loop ends it too, and drops its
+        // jobs with it.
+        let _ = self.task.await;
+        self.shared.stop.drained().await;
+        tracing::info!(target: TARGET, "the refresh task of the secondary zones stopped");
+    }
+}
+
+/// [`spawned`] with no handle of the task, for the tests that let it run to the end of the test.
+#[cfg(all(test, debug_assertions))]
 fn run(
     live: &Arc<config::Live>,
     shared: Arc<Shared>,
     asks: Asks,
     client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
 ) -> Arc<AtomicUsize> {
+    spawned(live, shared, asks, client_of).0
+}
+
+/// [`watch`] with what the tries share: the count of the tries that ended, and the task.
+fn spawned(
+    live: &Arc<config::Live>,
+    shared: Arc<Shared>,
+    asks: Asks,
+    client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
+) -> (Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
     let ended = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&ended);
     let mut revisions = live.changed();
@@ -1542,100 +1779,122 @@ fn run(
         tries,
         notifies: wake,
     } = asks;
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
+        let closing = Arc::clone(&shared);
         let mut task = Task {
             wake,
             ..Task::default()
         };
-        loop {
-            #[cfg(test)]
-            shared
-                .hooks
-                .turns
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            // Held for this read alone, so the task never keeps `Live`.
-            let Some(owner) = live.upgrade() else {
-                tracing::info!(target: TARGET, "the refresh task of the secondary zones stopped: the revisions are gone");
-                return;
-            };
-            let snapshot = owner.snapshot();
-            drop(owner);
-            if task.revision != Some(snapshot.revision) || task.unread {
-                let client = client_of(&snapshot);
-                task.client = Some((snapshot.revision, client));
-                let read = tokio::time::timeout(BOOK_WAIT, read(&shared, Arc::clone(&snapshot)))
-                    .await
-                    .unwrap_or_else(|_| {
-                        Err(Why::Other(String::from(
-                            "the copies of the applier did not read in time",
-                        )))
-                    });
-                match read {
-                    Ok(read) => {
-                        task.unread = false;
-                        task.follow(&snapshot, read, shared.wall.now());
-                        #[cfg(test)]
-                        shared
-                            .hooks
-                            .follows
-                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        *shared
-                            .incarnations
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner) = task.incarnations_in_force();
-                    }
-                    Err(why) => {
-                        task.unread = true;
-                        tracing::warn!(target: TARGET, revision = snapshot.revision, %why, "the secondary zones of a revision did not read, and the task tries again");
-                    }
-                }
-            }
-            let now = Now::read(shared.wall);
-            task.starts(&shared, now);
-            let now = now.wall;
-            let report = task.report(&snapshot, now);
-            if **tries.load() != report {
-                tries.store(Arc::new(report));
-            }
-            let sleep = task.sleep(now);
-            drop(snapshot);
-            tokio::select! {
-                () = tokio::time::sleep(sleep) => {}
-                Some(joined) = task.jobs.join_next_with_id(), if !task.jobs.is_empty() => {
-                    if task.joined(joined, shared.wall.now()) {
-                        counted.fetch_add(1, Ordering::SeqCst);
-                    }
-                }
-                Some(ask) = asking.recv() => {
-                    // The revisions are gone, so the task ends at its next turn. The ask goes with
-                    // no reply, so the asker reads that no task runs.
+        // The loop owns what it reads, and borrows the task alone, whose jobs outlive it.
+        let turns = {
+            let task = &mut task;
+            async move {
+                loop {
+                    #[cfg(test)]
+                    shared
+                        .hooks
+                        .turns
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    // Held for this read alone, so the task never keeps `Live`.
                     let Some(owner) = live.upgrade() else {
-                        drop(ask);
-                        continue;
-                    };
-                    // A fresh reading, because the turn's one can be a whole sleep old, and the
-                    // revision in force, which the task may not have followed yet.
-                    let revision = owner.snapshot().revision;
-                    drop(owner);
-                    task.ask(&shared, ask, Now::read(shared.wall), revision);
-                }
-                woke = woken(task.wake.as_mut()), if task.wake.is_some() => {
-                    // A wake ends the wait, and the turn takes the slots. Once every sender is
-                    // gone, the task takes the slots left, and runs on without NOTIFY.
-                    if woke.is_err() {
-                        task.drain();
-                        task.wake = None;
-                        tracing::debug!(target: TARGET, "the refresh task of the secondary zones takes no more NOTIFY: the pipeline is gone");
-                    }
-                }
-                changed = revisions.changed() => {
-                    if changed.is_err() {
-                        tracing::info!(target: TARGET, "the refresh task of the secondary zones stopped: no revision can follow");
+                        tracing::info!(target: TARGET, "the refresh task of the secondary zones stopped: the revisions are gone");
                         return;
+                    };
+                    let snapshot = owner.snapshot();
+                    drop(owner);
+                    if task.revision != Some(snapshot.revision) || task.unread {
+                        let client = client_of(&snapshot);
+                        task.client = Some((snapshot.revision, client));
+                        let read =
+                            tokio::time::timeout(BOOK_WAIT, read(&shared, Arc::clone(&snapshot)))
+                                .await
+                                .unwrap_or_else(|_| {
+                                    Err(Why::Other(String::from(
+                                        "the copies of the applier did not read in time",
+                                    )))
+                                });
+                        match read {
+                            Ok(read) => {
+                                task.unread = false;
+                                task.follow(&snapshot, read, shared.wall.now());
+                                #[cfg(test)]
+                                shared
+                                    .hooks
+                                    .follows
+                                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                *shared
+                                    .incarnations
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner) =
+                                    task.incarnations_in_force();
+                            }
+                            Err(why) => {
+                                task.unread = true;
+                                tracing::warn!(target: TARGET, revision = snapshot.revision, %why, "the secondary zones of a revision did not read, and the task tries again");
+                            }
+                        }
+                    }
+                    let now = Now::read(shared.wall);
+                    task.starts(&shared, now);
+                    let now = now.wall;
+                    let report = task.report(&snapshot, now);
+                    if **tries.load() != report {
+                        tries.store(Arc::new(report));
+                    }
+                    let sleep = task.sleep(now);
+                    drop(snapshot);
+                    tokio::select! {
+                        () = tokio::time::sleep(sleep) => {}
+                        Some(joined) = task.jobs.join_next_with_id(), if !task.jobs.is_empty() => {
+                            #[cfg(test)]
+                            let joined = shared.hooks.lost_book(joined);
+                            if task.joined(joined, shared.wall.now()) {
+                                counted.fetch_add(1, Ordering::SeqCst);
+                            }
+                        }
+                        Some(ask) = asking.recv() => {
+                            // The revisions are gone, so the task ends at its next turn. The ask goes with
+                            // no reply, so the asker reads that no task runs.
+                            let Some(owner) = live.upgrade() else {
+                                drop(ask);
+                                continue;
+                            };
+                            // A fresh reading, because the turn's one can be a whole sleep old, and the
+                            // revision in force, which the task may not have followed yet.
+                            let revision = owner.snapshot().revision;
+                            drop(owner);
+                            task.ask(&shared, ask, Now::read(shared.wall), revision);
+                        }
+                        woke = woken(task.wake.as_mut()), if task.wake.is_some() => {
+                            // A wake ends the wait, and the turn takes the slots. Once every sender is
+                            // gone, the task takes the slots left, and runs on without NOTIFY.
+                            if woke.is_err() {
+                                task.drain();
+                                task.wake = None;
+                                tracing::debug!(target: TARGET, "the refresh task of the secondary zones takes no more NOTIFY: the pipeline is gone");
+                            }
+                        }
+                        changed = revisions.changed() => {
+                            if changed.is_err() {
+                                tracing::info!(target: TARGET, "the refresh task of the secondary zones stopped: no revision can follow");
+                                return;
+                            }
+                        }
                     }
                 }
             }
+        };
+        // The stop ends the loop wherever it waits, a read of the applier included, whose work
+        // on its blocking thread the drain of the stop waits for.
+        tokio::select! {
+            biased;
+            () = closing.stop.closed() => {}
+            () = turns => {}
         }
+        // Each job of the task is cancelled and gone before the task ends, a try with its socket
+        // included, so none of them runs or sends once the stop returns. A drop of the set alone
+        // asks them to stop and waits for none.
+        task.jobs.shutdown().await;
     });
-    ended
+    (ended, task)
 }

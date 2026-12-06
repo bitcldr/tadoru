@@ -854,15 +854,16 @@ A client such as `nsupdate` or a DHCP server reads the answer code. NOERROR mean
 applied the update: the change is in the journal of the zone on the disk, and the next query reads
 it. An update that changes nothing gets NOERROR too. The other answers:
 
-| Answer                                           | Why                                                                                                                                                                                                                 |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| REFUSED, with code 18                            | A rule names you, and the update needs a name, type or transport it lacks. A name outside the zone is such a case, because no rule can name it. The code comes only over a connection, and only with an OPT record  |
-| REFUSED, with code 18 and the text `zone frozen` | A rule lets the update in, and the zone is frozen, or was frozen while the update waited: it takes no update until `tadoru zone thaw <zone-id>`. The code comes only over a connection, and only with an OPT record |
-| REFUSED, with no code                            | No rule names you, or the zone section names no zone here, or one of the cases above over UDP (User Datagram Protocol, [RFC 768](https://datatracker.ietf.org/doc/html/rfc768)), or the update came over UDP behind a PROXY header |
-| NOTAUTH                                          | A rule names you, and the zone section names a name below the apex                                                                                                                                                  |
-| FORMERR                                          | The zone section is not one SOA entry, or a rule names you and a record is broken                                                                                                                                   |
-| BADVERS                                          | The OPT record of the update names an EDNS (Extension Mechanisms for DNS, [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891)) version that this server does not speak                                        |
-| NXDOMAIN, YXDOMAIN, NXRRSET, YXRRSET             | A prerequisite of the update does not hold, and nothing changed                                                                                                                                                     |
+| Answer                                                                | Why                                                                                                                                                                                                                                                                            |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| REFUSED, with code 18                                                 | A rule names you, and the update needs a name, type or transport it lacks. A name outside the zone is such a case, because no rule can name it. The code comes only over a connection, and only with an OPT record                                                             |
+| REFUSED, with code 18 and the text `zone frozen`                      | A rule lets the update in, and the zone is frozen, or was frozen while the update waited: it takes no update until `tadoru zone thaw <zone-id>`. The code comes only over a connection, and only with an OPT record                                                            |
+| REFUSED, with code 18 and the text `a secondary zone takes no update` | The zone section names a secondary zone, and you may ask it. A secondary takes its records from its primaries alone, so it takes no update, whatever its state. Send the update to the primary of the zone. The code comes only over a connection, and only with an OPT record |
+| REFUSED, with no code                                                 | No rule names you, or the zone section names no zone here, or one of the cases above over UDP (User Datagram Protocol, [RFC 768](https://datatracker.ietf.org/doc/html/rfc768)), or the update came over UDP behind a PROXY header                                             |
+| NOTAUTH                                                               | A rule names you, or you may ask a secondary zone, and the zone section names a name below its apex                                                                                                                                                                            |
+| FORMERR                                                               | The zone section is not one SOA entry, or a rule names you and a record is broken                                                                                                                                                                                              |
+| BADVERS                                                               | The OPT record of the update names an EDNS (Extension Mechanisms for DNS, [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891)) version that this server does not speak                                                                                                   |
+| NXDOMAIN, YXDOMAIN, NXRRSET, YXRRSET                                  | A prerequisite of the update does not hold, and nothing changed                                                                                                                                                                                                                |
 
 SERVFAIL means the server did not finish the update: 64 updates of the zone were waiting already, or
 the update reached the deadline of its query, half a second past `resolution_deadline_ms`. The
@@ -5273,7 +5274,9 @@ A secondary zone of this server takes a NOTIFY from its primaries, and from the 
 `notify_from` ([A secondary zone](configuration.md#a-secondary-zone)). A NOTIFY that it takes starts a
 check of the serial at the primaries at once. A NOTIFY that it refuses gets no answer over UDP, so
 the primary sends it again a few times and then gives up. The zone still checks at its refresh
-time. This build reads `notify_from`, but does not take a NOTIFY yet, so it answers NOTIMP.
+time. This build has no secondary zone yet, so a well-formed NOTIFY over plain DNS meets the
+refusal of a stranger: no answer over UDP, and REFUSED over TCP, with code 18 only where the
+NOTIFY carries an OPT record.
 
 Each refused NOTIFY writes the line `refused a NOTIFY` at the level `debug`, with the name, the
 sender, the transport and the reason, and counts as `refused` or `malformed` in

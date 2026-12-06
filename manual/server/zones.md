@@ -955,6 +955,15 @@ Over UDP, an IXFR gets the SOA record alone, and a secondary behind the zone the
 TCP. Inside that time after a new history, the answer over UDP has the TC bit and no record. So the
 secondary asks over TCP and gets the whole zone. No change goes over UDP.
 
+A secondary can ask how long its copy may serve while no primary answers. It sends the option EDNS
+EXPIRE with no value in the OPT record of its query
+([RFC 7314](https://datatracker.ietf.org/doc/html/rfc7314)). The answer then carries the EXPIRE
+field of the SOA record of the zone, in seconds. Each answer of the zone with the AA bit set
+carries it: records, a denial, the SOA record of an IXFR, and the first message of a transfer. A
+referral, an answer of a zone that the server answers itself, and an answer with the AA bit clear
+carry none. An answer that follows an alias into another zone carries the value of the zone of the
+question.
+
 Give one zone one primary. A secondary that takes a zone from two servers can hold a serial of the
 other server, with other records under the same number. It then takes the changes of this server
 onto the wrong records. No server can tell. A cluster of servers sends whole zones for every IXFR.
@@ -1788,8 +1797,10 @@ says what each refusal means.
 - No secondary zones. `kind` takes `primary`, `stub` or `catalog`. A zone of yours transfers out to a
   secondary, as [Zone transfers](#zone-transfers) says, and no zone transfers in.
 - No changes kept across a restart. After one, an IXFR gets the whole zone once.
-- No NOTIFY is taken in. A NOTIFY that this server gets is answered NOTIMP, since it has no
-  secondary zone. It sends NOTIFY to the secondaries of its own zones, as [NOTIFY](#notify) says.
+- No NOTIFY is taken in, since this build has no secondary zone. A well-formed NOTIFY over plain
+  DNS meets the refusal of a stranger: no answer over UDP, and REFUSED over TCP, with code 18 only
+  where the NOTIFY carries an OPT record. It sends NOTIFY to the secondaries of its own zones, as
+  [NOTIFY](#notify) says.
 - No TSIG. An update is trusted by the address of its sender alone. A rule in `[[update.allow]]`
   trusts a network, and does not prove who sent the update. See [Updates:
   `[[update.allow]]`](configuration.md#updates-updateallow).

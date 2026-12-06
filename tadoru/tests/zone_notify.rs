@@ -1312,14 +1312,13 @@ fn a_family_that_outbound_addresses_lacks_gets_no_notify() {
     assert_eq!(lines_with(&text, &failed), 1, "{text}");
 }
 
-/// A notify list that names this server itself gets one bounded round, and whether the reply of
-/// this server ends it depends on the RA bit. A server with no forwarder offers no recursion: its
-/// NOTIMP has RA clear, so the round ends after one copy with the info line of NOTIMP, once. A
-/// server with a forwarder offers recursion to 127.0.0.1, so its NOTIMP carries RA, and the check
-/// of a reply drops a reply with RA set: the round sends its copies at 0, 2 and 6 seconds and holds
-/// 3 near 10 seconds, before the fourth at 14, with no line of NOTIMP. The server answers a query
-/// of its zone all the while. Break: a check of a reply that takes RA, and the round of the second
-/// server ends at the first NOTIMP, with 1 copy and the line.
+/// A notify list that names this server itself gets one bounded round. The server takes NOTIFY
+/// for its secondary zones, and `lab.test` is a primary, so its own NOTIFY over UDP gets no answer,
+/// with or without a forwarder: the round sends its copies at 0, 2 and 6 seconds and holds 3 near
+/// 10 seconds, before the fourth at 14, with no line of NOTIMP. The RA bit of an answer of the
+/// server follows the forwarder, and the server answers a query of its zone all the while. Break:
+/// a service of the queries with no slots of NOTIFY answers NOTIMP, and the round ends after one
+/// copy with the line of NOTIMP.
 #[test]
 fn a_list_that_names_this_server_gets_one_bounded_round() {
     for recursive in [false, true] {
@@ -1349,11 +1348,51 @@ fn a_list_that_names_this_server_gets_one_bounded_round() {
         assert_eq!(flags & 0x0080 != 0, recursive, "RA: {flags:#06x}");
         assert_eq!(alive & 0x000f, 0, "the answer of the zone during the round");
         let notimp = lines_with(&text, &["a secondary does not take NOTIFY"]);
-        match recursive {
-            false => assert_eq!((sent, notimp), (Some(1.0), 1), "{text}"),
-            true => assert_eq!((sent, notimp), (Some(3.0), 0), "{text}"),
-        }
+        assert_eq!((sent, notimp), (Some(3.0), 0), "{text}");
     }
+}
+
+/// A NOTIFY over TCP for a zone that is no secondary of the server gets REFUSED with Extended DNS
+/// Error 18, the answer of a stranger, never NOTIMP: the server takes NOTIFY, and `lab.test` is a
+/// primary. Break: a service of the queries with no slots of NOTIFY answers NOTIMP.
+#[test]
+fn a_notify_over_tcp_of_a_primary_is_refused_with_code_18() {
+    let dir = data_dir();
+    a_zone_in(dir.path(), "lab-test", "lab.test", "", 1);
+    let (listen, _) = node_of(dir.path(), "");
+    let (server, listen) = started_on(dir.path(), 1, Some(&listen));
+    let apex = Name::from_text("lab.test").expect("a name");
+    let mut request = dns_proto::notify::Notify::new(0x5a03, &apex, None, 0)
+        .wire()
+        .to_vec();
+    // An OPT record, which the code 18 rides in.
+    request[11] = 1;
+    request.extend_from_slice(&[0x00, 0x00, 0x29, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
+    let mut stream = TcpStream::connect(&listen).expect("the server takes a connection");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("a read timeout");
+    let length = u16::try_from(request.len()).expect("a short request");
+    stream
+        .write_all(&length.to_be_bytes())
+        .expect("the length goes out");
+    stream.write_all(&request).expect("the request goes out");
+    let mut prefix = [0u8; 2];
+    stream.read_exact(&mut prefix).expect("an answer comes");
+    let mut answer = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+    stream.read_exact(&mut answer).expect("the whole answer");
+    stop(server);
+    let answer = Message::parse(&answer).expect("the answer reads");
+    let codes: Vec<u16> = answer.edns.as_ref().map_or_else(Vec::new, |edns| {
+        edns.extended_errors()
+            .filter_map(Result::ok)
+            .map(|error| error.code().value())
+            .collect()
+    });
+    assert_eq!(
+        (answer.rcode(), codes),
+        (dns_proto::Rcode::REFUSED, vec![18])
+    );
 }
 
 /// The flags word of the answer of `listen` over UDP to the SOA query of `lab.test`.

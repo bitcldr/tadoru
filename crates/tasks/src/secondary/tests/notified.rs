@@ -430,6 +430,7 @@ fn memory(apexes: &[&str], primaries: &[SocketAddr]) -> Memory {
             places: Places::default(),
             wall: Wall::default(),
             incarnations: std::sync::Mutex::default(),
+            stop: super::super::Stop::default(),
             hooks: Hooks::default(),
         }),
         notifies,

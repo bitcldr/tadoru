@@ -28,6 +28,7 @@ use tasks::negative;
 use tasks::notify;
 use tasks::record_prune;
 mod search_route;
+mod secondary_refresh;
 mod secret_tasks;
 use front::secrets;
 use tasks::snapshots;
@@ -1080,15 +1081,19 @@ fn build_query_path() -> QueryPath {
     let (update_channel, update_requests) = tokio::sync::mpsc::unbounded_channel();
     // The servers that the stub zones that learn them learned, which the refresh task writes.
     let learned_stubs = Arc::new(pipeline::LearnedStubs::default());
+    // The slots of NOTIFY that the pipeline fills, and their wake, for the refresh of secondaries.
+    let (notifies, notify_wake) = pipeline::Notifies::new();
     let service = DnsService::new()
         .with_cache(Arc::clone(&cache))
         .with_sources(Arc::clone(&compiled))
         .with_switch(Arc::clone(&switch))
         .with_updates(update_channel)
         .with_learned_stubs(Arc::clone(&learned_stubs))
+        .with_notifies(notifies)
         .with_query_log(telemetry.log.clone());
     QueryPath {
         service,
+        notify_wake,
         learned_stubs,
         update_requests,
         switch,
@@ -1109,6 +1114,8 @@ fn build_query_path() -> QueryPath {
 struct QueryPath {
     /// The service that answers each query.
     service: DnsService,
+    /// The wake of the slots of NOTIFY that the service fills, for the refresh of secondaries.
+    notify_wake: pipeline::NotifyWake,
     /// The servers that the stub zones that learn them learned.
     learned_stubs: Arc<pipeline::LearnedStubs>,
     /// The end of the channel of RFC 2136 updates that the binary answers.
@@ -1707,6 +1714,9 @@ fn serve_and_stop(
     // sockets of the run. The lock of the walk can wait for a reconcile of the watcher, so it is
     // taken here, before the last look for a stop, and `begin` waits on nothing.
     let notify_client = notify_client_of(&reloading.reload);
+    // The refresh of secondaries, from the same lock. The sender of its asks stays to the stop.
+    let (copy_asks, refresh) = secondary_refresh::Refresh::of(&reloading.reload, path.notify_wake);
+    let mut refreshing = None;
     // Out of `path` first, so the closure below holds it apart from `path` and drops it after
     // `notify_client`, in the order of its first mention.
     let update_requests = path.update_requests;
@@ -1721,6 +1731,8 @@ fn serve_and_stop(
             &reloading.live,
             notify_client,
         ));
+        // The refresh task of the secondary zones, beside the task of NOTIFY.
+        refreshing = Some(refresh.start(&reloading.live, &manager, roots.state.path.clone()));
         // The command applier's end of the channel of updates. After `replay_and_publish` above,
         // so no update applies before the zones it reads hold their journals. Updates that
         // arrived since the listeners started wait in the channel with their deadlines, and one
@@ -1796,8 +1808,10 @@ fn serve_and_stop(
         &reloading.reload,
         &reloading.listeners,
         notifying,
+        refreshing,
         &opened.runtime,
     );
+    drop(copy_asks);
 
     // The order here is what makes a stop clean, and it is the reverse of the order
     // things were started in.
@@ -2062,11 +2076,12 @@ struct Routes {
     cache_control: api::cache::CacheControl,
 }
 
-/// The stop of what serves: the update check, NOTIFY, and the doors of the console.
+/// The stop of what serves: the update check, NOTIFY, secondary refresh, and the console doors.
 fn stop_serving(
     reload: &Reload,
     listeners: &listeners::Listeners,
     notifying: Option<notify::task::Notifier>,
+    refreshing: Option<tasks::secondary::Watching>,
     runtime: &tokio::runtime::Runtime,
 ) {
     // The update check for good, as the stop of `run` closed it already where `run` chose its stop:
@@ -2084,6 +2099,8 @@ fn stop_serving(
     // No NOTIFY goes out from here on, for any serial: this, and not the signal, is where NOTIFY
     // stops. An update can commit between the signal and here, and its round can send.
     held_for_tests("TADORU_TEST_HOLD_AFTER_NOTIFY");
+    // The refresh of the secondary zones, before the applier closes.
+    secondary_refresh::stop(refreshing, runtime);
     // The state of the API holds the applier, and the listener set that keeps it for the doors is
     // a hook of the applier. Forgetting it breaks that loop, so the applier and its database close
     // when the stop drops them. Found by the test of `zone export` after a stop.

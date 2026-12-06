@@ -343,6 +343,7 @@ fn shared() -> Arc<Shared> {
         places: Places::default(),
         wall: Wall::default(),
         incarnations: std::sync::Mutex::default(),
+        stop: super::super::Stop::default(),
         hooks: Hooks::default(),
     })
 }

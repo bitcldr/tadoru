@@ -13,16 +13,18 @@ use dns_proto::RecordType;
 use zone::ZoneId;
 use zone::copy::{CopyOutcome, CopyState, CopyTransferKind, CopyTries, CopyTry};
 
-use super::{Asks, Hooks, Places, Shared, TRY_LIMIT, Wall, run};
+use super::{Asks, Hooks, Places, Shared, Stop, TRY_LIMIT, Wall, run};
 
 mod again;
 mod asked;
 mod asks;
 mod downstream;
 mod flows;
+mod moved;
 mod notified;
 mod primary;
 mod retries;
+mod stop;
 mod waits;
 mod zonemd;
 
@@ -155,6 +157,7 @@ fn boot(
             paused: Some((wall_start(), tokio::time::Instant::now())),
         },
         incarnations: std::sync::Mutex::default(),
+        stop: Stop::default(),
         hooks: Hooks::default(),
     };
     before(&shared.hooks, &shared.state_root);

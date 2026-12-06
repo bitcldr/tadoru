@@ -18,6 +18,10 @@ mod held_read;
 mod machine_refusals;
 /// The task of NOTIFY with the clients that the binary makes for each revision.
 mod notify_clients;
+/// The refresh task of the secondary zones as the binary starts it, woken by NOTIFY. Its hooks of
+/// `config` live in a build with debug assertions alone.
+#[cfg(debug_assertions)]
+mod secondary_start;
 /// The update check through the commit of a revision and the start.
 pub(crate) mod update_check;
 /// `recursion_parallel` through the binary. The routes of the walk need debug
