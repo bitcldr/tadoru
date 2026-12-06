@@ -1,0 +1,405 @@
+//! The start of the rollups: the month files read before the log, and the counting rebuilt from
+//! the frames of the log past the seals.
+//!
+//! The open hour after a start is the hour after the last seal, by the order of the log. The
+//! start counts each frame of rows or counts past the last seal into the open hour, the next hour
+//! and the corrections, as the writer does. Before a frame that holds a question past the next
+//! hour, where the clock is past the open hour, it closes the hours before the hour before that
+//! question, or before the hour of the clock where that is earlier, at the position of the frame
+//! before, as the writer does too: so after a run that wrote no seal, each hour of its frames
+//! still has its own seal, with its devices and its lists. A close of these that waits leaves the
+//! rest of the frames to the close that goes again.
+//!
+//! A seal leaves the questions of the hour after it, that the frames up to its position hold, in
+//! the next hour, and only the seal of that hour holds them. So the start also counts again, of
+//! each frame up to the last seal, the questions that the open hour or the next hour held when the
+//! writer counted the frame. The start finds that hour from the seals before the frame: the hour
+//! after the last of them, or for a frame before every seal the hour of the first seal, as the
+//! first close of a store seals from the open hour of its first start. The open hour and the next
+//! hour are then as the writer held them, devices, times and lists too, but for what a crash lost.
+//!
+//! A store with no seal opens at the start of the UTC day of its first question, and with no
+//! question at the start of the UTC day of the clock, but never before the days of the stats. Its
+//! first close seals the hours of the day before the first question as one run of empty hours.
+//! The start also reads the share of corrections of the day of the open hour, and the days past
+//! that owe their daily lists.
+//!
+//! A segment whose read ends before its end, at a frame of a later version or past the budget of
+//! its scan, can hold questions that no seal holds: the rollups then write nothing more in the
+//! run, and the log goes on. The seals that the closes of the start wrote before that frame
+//! cover only positions before it.
+
+use std::collections::BTreeSet;
+
+use crate::Kind;
+use crate::durable::Tree;
+use crate::frame::{Body, Position, Seal};
+use crate::segment::SegmentError;
+
+use super::close::{Closed, Log, Rollups, target_before};
+use super::count::Counting;
+use super::frames::{Scan, Segment, frames_of, load};
+use super::hour::Bounds;
+use super::month::{MonthError, Months};
+use super::runs::Runs;
+use super::{DAY_MS, HOUR_MS, day_of, hour_of};
+
+/// The month files as the start reads them, before the log.
+#[derive(Debug)]
+pub struct Found {
+    pub months: Months,
+    /// The last position that a seal covers: the start of the log writes no frame at it or
+    /// before it.
+    pub covered: Option<Position>,
+}
+
+impl Found {
+    /// Read every month file of `tree`, keeping only what a start uses of them.
+    ///
+    /// # Errors
+    ///
+    /// A file or a folder that the layer does not trust, or a read that failed.
+    pub fn read(tree: &Tree) -> Result<Self, MonthError> {
+        let months = Months::summary(tree)?;
+        let covered = months.seals().iter().filter_map(|seal| seal.covers).max();
+        Ok(Self { months, covered })
+    }
+
+    /// Why a month file takes no write, where one does not: it holds a frame of a later version,
+    /// or a scan of it ran out of its budget. The rollups then write nothing in the run, as a seal
+    /// can then never be written.
+    #[must_use]
+    pub fn kept(&self) -> Option<String> {
+        if let Some(path) = self.months.later() {
+            return Some(format!("{path} holds a frame of a later version"));
+        }
+        self.months
+            .files
+            .iter()
+            .find(|file| file.unknown)
+            .map(|file| format!("{} holds frames past the budget of its scan", file.path))
+    }
+}
+
+/// Why the rollups do not start, or stop in the run.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error(transparent)]
+    Read(#[from] SegmentError),
+    /// A segment holds frames that the start could not read, which can hold questions that no
+    /// seal holds.
+    #[error("{0}")]
+    Incomplete(String),
+    /// The writes of the log stop, for this reason.
+    #[error("{0}")]
+    Stop(String),
+}
+
+/// The hour after the hours of `seal`.
+fn after_open(seal: &Seal) -> i64 {
+    seal.hour
+        .saturating_add(i64::from(seal.hours).saturating_mul(HOUR_MS))
+}
+
+/// The least and the largest hour of the questions of a frame of rows or counts.
+fn hours_of(body: &Body<'_>) -> Option<(i64, i64)> {
+    let hours: Box<dyn Iterator<Item = i64> + '_> = match body {
+        Body::Rows(rows) => Box::new(
+            rows.iter()
+                .filter(|row| row.kind == Kind::Query)
+                .map(|row| hour_of(row.at)),
+        ),
+        Body::Counts(groups) => Box::new(
+            groups
+                .iter()
+                .filter(|group| group.counters.queries > 0)
+                .map(|group| hour_of(group.hour)),
+        ),
+        _ => return None,
+    };
+    hours.fold(None, |span, hour| match span {
+        None => Some((hour, hour)),
+        Some((least, most)) => Some((least.min(hour), most.max(hour))),
+    })
+}
+
+/// What the start knows of the seals, for the frames up to the last one.
+#[derive(Debug)]
+struct Seals {
+    /// Each seal in the order of the log: the position that it covers, and the most hour after
+    /// the hours of it and of each seal before it.
+    then: Vec<(Option<Position>, i64)>,
+    /// The hour of the first seal.
+    first: Option<i64>,
+}
+
+impl Seals {
+    /// The open hour of the writer when it counted the frame at `at`: the hour after the seals
+    /// that it wrote before, or the hour of the first seal where it wrote none.
+    fn open_at(&self, at: Position) -> Option<i64> {
+        let before = self.then.partition_point(|(covers, _)| *covers < Some(at));
+        match before {
+            0 => self.first,
+            count => Some(self.then[count - 1].1),
+        }
+    }
+}
+
+/// The frames of the log past the seals that a start counts, and what it knows to count them. A
+/// close before a frame that waits leaves the rest for the close that goes again.
+#[derive(Debug)]
+pub(super) struct Replay {
+    known: Seals,
+    /// The frames up to here hold no question that no seal holds.
+    skip: Option<Position>,
+    /// The last position that a seal covers.
+    covered: Option<Position>,
+    /// The first day of the stats at the start: a store with no seal opens no earlier.
+    floor: i64,
+    /// Whether the counting has its open hour: a seal was found, or a frame past them counted.
+    opened: bool,
+    /// The first frame not counted yet, where a close before it waited.
+    from: Option<Position>,
+}
+
+impl Rollups {
+    /// The rollups after a start at `now`, from the month files of `found` and the frames of
+    /// `segments`, the segments of the log in its order with the open one last. The closes before
+    /// a frame of a later hour write to `log`. Where one of them waits, the rollups count the
+    /// rest of the frames once it passes, at the next close. The run of the rows of the open
+    /// segment comes from [`Rollups::take_runs`]. The close of the hours that are past comes next,
+    /// by [`Rollups::close`].
+    ///
+    /// # Errors
+    ///
+    /// A segment that did not read, or whose read ended before its end, or a close that stopped
+    /// the writes.
+    pub fn start(
+        found: Found,
+        segments: Vec<Segment>,
+        now: i64,
+        bounds: Bounds,
+        stats_days: u32,
+        log: &mut dyn Log,
+    ) -> Result<Self, StartError> {
+        let Found { months, covered } = found;
+        let seals = months.seals();
+        let sealed = seals.iter().map(|seal| after_open(seal)).max();
+        let floor = day_of(now).saturating_sub(i64::from(stats_days).saturating_mul(DAY_MS));
+        let open = sealed.unwrap_or_else(|| day_of(now));
+        let mut most = i64::MIN;
+        let known = Seals {
+            then: seals
+                .iter()
+                .map(|seal| {
+                    most = most.max(after_open(seal));
+                    (seal.covers, most)
+                })
+                .collect(),
+            first: seals.first().map(|seal| seal.hour),
+        };
+        // The writer counted each frame up to here while an hour before the hour before the open
+        // one was open.
+        let skip = seals
+            .iter()
+            .filter(|seal| after_open(seal) < open - HOUR_MS)
+            .filter_map(|seal| seal.covers)
+            .max();
+        let mut rollups = Self::of(
+            Counting::new(open, bounds, stats_days),
+            segments,
+            stats_days,
+        );
+        rollups.owe_found(&months, &seals);
+        rollups.replay = Some(Replay {
+            known,
+            skip,
+            covered,
+            floor,
+            opened: sealed.is_some(),
+            from: None,
+        });
+        drop(seals);
+        drop(months);
+        match rollups.replay_on(log, now)? {
+            Closed::Stop(why) | Closed::Off(why) => Err(StartError::Stop(why)),
+            Closed::Done | Closed::Waits(_) => Ok(rollups),
+        }
+    }
+
+    /// Whether the start still has frames to count, after a close before one of them waited.
+    #[must_use]
+    pub const fn replaying(&self) -> bool {
+        self.replay.is_some()
+    }
+
+    /// The run of the rows at the end of the segment that the start read last, with its number,
+    /// once the start counted every frame: the next frame of rows of that segment takes it.
+    pub const fn take_runs(&mut self) -> Option<(u64, Runs)> {
+        self.runs.take()
+    }
+
+    /// Count the frames that the start has left, from the first one not counted yet: the close
+    /// that waited goes first. A close of them that waits again leaves the rest for the next one.
+    ///
+    /// # Errors
+    ///
+    /// A segment that did not read, or whose read ended before its end.
+    pub(super) fn replay_on(&mut self, log: &mut dyn Log, now: i64) -> Result<Closed, StartError> {
+        let Some(mut replay) = self.replay.take() else {
+            return Ok(Closed::Done);
+        };
+        if let Some(waiting) = self.waiting {
+            let closed = self.close_plain(log, now, waiting);
+            if closed != Closed::Done {
+                self.replay = Some(replay);
+                return Ok(closed);
+            }
+        }
+        let segments = self.segments.clone();
+        let last = segments.len().saturating_sub(1);
+        let mut runs = Runs::new();
+        for (n, segment) in segments.iter().enumerate() {
+            let before = |position: Option<Position>| {
+                position.is_some_and(|position| segment.number < position.segment)
+            };
+            if n != last && (before(replay.skip) || before(replay.from)) {
+                continue;
+            }
+            runs = Runs::new();
+            let number = segment.number;
+            let Some(file) = load(log.tree(), &segment.path)? else {
+                continue;
+            };
+            let mut stopped = None;
+            let scan = frames_of(&file, &mut |frame, body| {
+                let at = Position {
+                    segment: number,
+                    frame,
+                };
+                if let Body::Run(run) = body {
+                    runs.apply(run);
+                    return;
+                }
+                let counted =
+                    |position: Option<Position>| position.is_some_and(|known| at <= known);
+                if stopped.is_some()
+                    || counted(replay.skip)
+                    || replay.from.is_some_and(|from| at < from)
+                {
+                    return;
+                }
+                let Some((least, latest)) = hours_of(body) else {
+                    return;
+                };
+                if Some(at) <= replay.covered {
+                    let open = self.counting.open().start();
+                    let hours = match replay.known.open_at(at) {
+                        Some(then) if then == open => vec![open, open + HOUR_MS],
+                        Some(then) if then == open - HOUR_MS => vec![open],
+                        _ => Vec::new(),
+                    };
+                    self.recount(at, body, &runs, Some(&hours));
+                    return;
+                }
+                if !replay.opened {
+                    replay.opened = true;
+                    self.reopen(day_of(least).max(replay.floor));
+                }
+                if self.split_hour(now).is_some_and(|split| latest > split) {
+                    let closed = self.close_plain(log, now, target_before(latest, now));
+                    if closed != Closed::Done {
+                        stopped = Some((at, closed));
+                        return;
+                    }
+                }
+                self.recount(at, body, &runs, None);
+            });
+            match stopped {
+                Some((at, Closed::Waits(why))) => {
+                    replay.from = Some(at);
+                    self.replay = Some(replay);
+                    return Ok(Closed::Waits(why));
+                }
+                Some((_, closed)) => return Ok(closed),
+                None => {}
+            }
+            if let Scan::Incomplete(why) = scan {
+                return Err(StartError::Incomplete(format!("{}: {why}", segment.path)));
+            }
+        }
+        self.counting.covers_at_least(replay.covered);
+        self.runs = segments.last().map(|segment| (segment.number, runs));
+        Ok(Closed::Done)
+    }
+
+    /// The rollups of a start, with the counting `counting` and nothing else known yet.
+    fn of(counting: Counting, segments: Vec<Segment>, stats_days: u32) -> Self {
+        Self {
+            share: (day_of(counting.open().start()), 0),
+            counting,
+            months: Default::default(),
+            lists: None,
+            owed: Default::default(),
+            hourly: Default::default(),
+            segments,
+            stats_days,
+            lists_dropped: 0,
+            full: false,
+            waiting: None,
+            pending: None,
+            doubt: Default::default(),
+            settled: Default::default(),
+            replay: None,
+            runs: None,
+        }
+    }
+
+    /// The counting of a store with no seal opens at `open`, the start of a day.
+    fn reopen(&mut self, open: i64) {
+        let bounds = self.counting.bounds();
+        self.counting = Counting::new(open, bounds, self.stats_days);
+        self.share = (day_of(open), 0);
+    }
+
+    /// Count the frame `body` at `at`, of the run `runs`: of `hours` alone, where they are given.
+    fn recount(&mut self, at: Position, body: &Body<'_>, runs: &Runs, hours: Option<&[i64]>) {
+        let counting = &mut self.counting;
+        match (body, hours) {
+            (Body::Rows(rows), None) => counting.count_rows(at, rows, runs),
+            (Body::Counts(groups), None) => counting.count_groups(at, groups),
+            (Body::Rows(rows), Some(hours)) => counting.recount_rows(at, rows, runs, hours),
+            (Body::Counts(groups), Some(hours)) => counting.recount_groups(at, groups, hours),
+            _ => {}
+        }
+    }
+
+    /// The days that the seals of `months` meet within the days of the stats, and that hold no
+    /// daily lists, owe them. The share of corrections of the day of the open hour.
+    fn owe_found(&mut self, months: &Months, seals: &[&Seal]) {
+        let open = self.counting.open().start();
+        let first_day =
+            day_of(open).saturating_sub(i64::from(self.stats_days).saturating_mul(DAY_MS));
+        let listed: BTreeSet<i64> = months
+            .files
+            .iter()
+            .flat_map(|file| file.daily.iter().map(|lists| lists.day))
+            .collect();
+        for seal in seals {
+            let end = after_open(seal);
+            let mut day = day_of(seal.hour).max(first_day);
+            while day < end {
+                if !listed.contains(&day) {
+                    let owed = self.owed.entry(day).or_default();
+                    owed.seals.push((*seal).clone());
+                }
+                day += DAY_MS;
+            }
+        }
+        self.share.1 = months
+            .files
+            .iter()
+            .filter_map(|file| file.correction_bytes.get(&self.share.0))
+            .sum();
+    }
+}

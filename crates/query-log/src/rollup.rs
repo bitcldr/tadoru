@@ -10,14 +10,22 @@
 //!
 //! `hour` holds the counters of one hour with their bounds, `lists` the top lists and their merge
 //! into the lists of a day, `runs` the weight of a row of a sampled log, and `month` the month
-//! files.
+//! files. `count` holds the open hour, the next hour and the corrections, `close` the close of an
+//! hour and the daily lists, `frames` the reads of the log that they need, and `start` the start
+//! from the month files and the log.
 
 
+mod close;
+mod count;
+mod frames;
 mod hour;
 mod lists;
 mod month;
 mod runs;
+mod start;
 
+#[cfg(test)]
+mod count_tests;
 #[cfg(test)]
 mod hour_tests;
 #[cfg(test)]
@@ -27,6 +35,9 @@ mod month_tests;
 #[cfg(test)]
 mod runs_tests;
 
+pub use close::{Closed, HOURLY_KEPT, Log, LogFault, OWED_TRIES, Rollups, target_before};
+pub use count::{Counting, MAX_CORRECTIONS, Plan};
+pub use frames::{Scan, Segment, each_frame, frames_of, hourly_lists, load};
 pub use hour::{
     Bounds, DEVICE_BYTES, Figures, Hour, MAX_DEVICES, MAX_TIMES, OPEN_HOUR, TOP_BYTES, TOP_KEYS,
     add_counters,
@@ -37,6 +48,7 @@ pub use month::{
     month_days, month_of, month_path, months, parse_month, read_month, repair,
 };
 pub use runs::Runs;
+pub use start::{Found, StartError};
 
 /// The milliseconds of an hour.
 pub const HOUR_MS: i64 = 3_600_000;

@@ -1,0 +1,677 @@
+//! The close of an hour: its hourly lists into the log, the marks of the days of its corrections,
+//! and its seal into the month file of the current UTC month, or of the month of its first try
+//! where the seal waited. Then the daily lists of each day that is past.
+//!
+//! The close runs in that order, each step synced before the next. The seal is the one commit of
+//! the close: a cut before it leaves nothing counted twice, and the start counts the frames past
+//! the seal before again. A seal holds the position in the log that it covers, the last frame of
+//! rows or counts that it counted. A close through a later hour seals each hour that counted
+//! questions alone, and the empty hours between them as one seal of a run, all at that position.
+//!
+//! A seal that finds no room, or whose month file failed, waits: the close says so, and the writer
+//! appends nothing more to the log until it passes. The close that waits keeps its target, so a
+//! clock that steps back does not end it before its seal is on the disk, and its seal: the next try
+//! writes the same frame into the same month file before it plans more, though the hour of the
+//! clock or its month moved on. The hourly lists of the hour stay where the first try wrote them. A
+//! frame of a month file whose sync failed can still be in the file: the next open of the file
+//! writes it again and syncs it, and the append of the same frame after that, whatever the file
+//! takes first, appends no copy of it. A file holds the daily lists of a day once. A list that
+//! finds no room drops: the seal then says that the hour has no list. The corrections of the seals
+//! of a day hold `DAY_CORRECTION_BYTES` at most: past that, the questions of a correction drop
+//! under `late_dropped`, and their days take a mark.
+//!
+//! A day whose daily lists fail stays owed, and the days after it go on. Once its lists failed
+//! to read `OWED_TRIES` times, they are written with the hours whose lists do not read missing.
+//! A debt or a list of a day before the days of the stats goes, and the hourly lists in memory
+//! hold `HOURLY_KEPT` hours at most: the others are read again from the log.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::durable::Tree;
+use crate::frame::{self, Body, Correction, DailyLists, HourlyLists, Mark, Position, Seal};
+
+use super::count::{Counting, Plan};
+use super::frames::{Segment, hourly_lists};
+use super::lists::{OwnedLists, daily, fit_daily, fit_hourly};
+use super::month::{MonthError, MonthFile, month_of, read_month, repair};
+use super::runs::Runs;
+use super::start::{Replay, StartError};
+use super::{DAY_CORRECTION_BYTES, DAY_MS, HOUR_MS, day_of, hour_of};
+
+/// The target of the events here. It is fixed, so that a move of the module keeps it, and the
+/// tests of the targets hold it to the path of this file.
+const TARGET: &str = "state::telemetry::rollup::close";
+
+/// The tries of the daily lists of a day whose hourly lists do not read, before they are written
+/// with those hours missing.
+pub const OWED_TRIES: u32 = 3;
+
+/// The most hours whose hourly lists the rollups keep in memory for the daily lists.
+pub const HOURLY_KEPT: usize = 48;
+
+/// Why a step of the log did not end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogFault {
+    /// The step can go again later: a write was cut back.
+    Again,
+    /// The writes of the log stop, for this reason.
+    Stop(String),
+}
+
+/// The log that a close writes its hourly lists to: the open segment of the writer.
+pub trait Log {
+    /// Append `body` to the open segment, with a seal of the segment first where a rule says so.
+    /// Its position.
+    ///
+    /// # Errors
+    ///
+    /// A write that was cut back, or one that stopped the writes.
+    fn append(&mut self, body: &Body<'_>) -> Result<Position, LogFault>;
+
+    /// Put the frames of the open segment on the disk.
+    ///
+    /// # Errors
+    ///
+    /// A sync that failed and whose repair failed too.
+    fn sync(&mut self) -> Result<(), LogFault>;
+
+    /// The tree of the store, for the month files.
+    fn tree(&self) -> &Tree;
+
+    /// The open segment, where one is open.
+    fn segment(&self) -> Option<Segment>;
+}
+
+/// What a close did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Closed {
+    /// Every hour before the target of the close is sealed.
+    Done,
+    /// A seal waits, for this reason: the log takes no append until it passes.
+    Waits(String),
+    /// The writes of the log stop, for this reason.
+    Stop(String),
+    /// The rollups write nothing more in this run, for this reason: the rest of the frames of a
+    /// start did not read. The log goes on.
+    Off(String),
+}
+
+/// The rollups that the writer keeps: the counting, the month files that it opened, and what a
+/// close and the daily lists need.
+#[derive(Debug)]
+pub struct Rollups {
+    pub(super) counting: Counting,
+    pub(super) months: BTreeMap<(i32, u8), MonthFile>,
+    /// The hourly lists that a close appended for the open hour, where its seal waits: their hour,
+    /// their place or none where they found no room, and the lists.
+    pub(super) lists: Option<(i64, Option<Position>, OwnedLists)>,
+    /// The bytes of the corrections that the seals of a day hold: the day and its bytes.
+    pub(super) share: (i64, usize),
+    /// The days whose daily lists are not written yet, each with the seals that meet it.
+    pub(super) owed: BTreeMap<i64, Owed>,
+    /// The hourly lists of the hours that this run sealed, for the daily lists of their days.
+    pub(super) hourly: BTreeMap<i64, OwnedLists>,
+    /// The segments of the log that the start found, for the hourly lists of an earlier run.
+    pub(super) segments: Vec<Segment>,
+    pub(super) stats_days: u32,
+    /// The lists that found no room in this run.
+    pub(super) lists_dropped: u64,
+    /// Whether the last close found no room on the disk for a seal or for daily lists.
+    pub(super) full: bool,
+    /// The target of a close whose seal waits: the next close goes at least that far.
+    pub(super) waiting: Option<i64>,
+    /// The seal whose commit waits, with its plan and its month file.
+    pub(super) pending: Option<Pending>,
+    /// The last frame of each month file whose write was tried and that no sync covers.
+    pub(super) doubt: BTreeMap<(i32, u8), Vec<u8>>,
+    /// The frame in doubt of each month file that its open found, wrote again and synced, with
+    /// its number: the append of the same frame takes it in place of a copy. It stays until then,
+    /// whatever else the file takes first. A later open of the file puts its own frame in its
+    /// place: a seal waits for no other frame of its file, and the frame that goes is a mark or
+    /// daily lists, which the file says that it holds.
+    pub(super) settled: BTreeMap<(i32, u8), (u32, Vec<u8>)>,
+    /// The frames that the start has left to count, after a close before one of them waited.
+    pub(super) replay: Option<Replay>,
+    /// The run of the rows at the end of the segment that the start read last, with its number.
+    pub(super) runs: Option<(u64, Runs)>,
+}
+
+/// A seal whose commit was tried and waits. It goes again as it is, into the same month file,
+/// before any other seal: a seal that a later try planned longer, or put into the file of a
+/// later month, would hold its hours a second time where the file still holds the first.
+#[derive(Debug)]
+pub struct Pending {
+    plan: Plan,
+    month: (i32, u8),
+    seal: Seal,
+    /// The questions of the corrections that the seal had no room for, by hour.
+    dropped: Vec<(i64, u64)>,
+    /// The bytes of the corrections that the seal holds.
+    bytes: usize,
+}
+
+/// The daily lists that a day owes: the seals that meet it, and the reads of its hourly lists
+/// that failed.
+#[derive(Debug, Default)]
+pub struct Owed {
+    pub(super) seals: Vec<Seal>,
+    pub(super) tries: u32,
+}
+
+impl Rollups {
+    #[must_use]
+    pub const fn counting(&self) -> &Counting {
+        &self.counting
+    }
+
+    /// The counting, to count more frames into. Nothing counts while a seal waits: the seal that
+    /// goes again holds what the counting held at its first try.
+    pub const fn counting_mut(&mut self) -> &mut Counting {
+        debug_assert!(self.pending.is_none(), "a count while a seal waits");
+        &mut self.counting
+    }
+
+    /// The questions that dropped in this run, past the days of the stats, past the bound of the
+    /// corrections in memory, or past the share of corrections of a day.
+    #[must_use]
+    pub const fn late_dropped(&self) -> u64 {
+        self.counting.late_dropped()
+    }
+
+    /// Whether the last close found no room on the disk for a seal or for daily lists.
+    #[must_use]
+    pub const fn full(&self) -> bool {
+        self.full
+    }
+
+    /// Whether a seal waits.
+    #[must_use]
+    pub const fn waits(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    /// The lists that found no room in this run.
+    #[must_use]
+    pub const fn lists_dropped(&self) -> u64 {
+        self.lists_dropped
+    }
+
+    /// Whether a close is due at `now`: the open hour is before the hour of the clock, or a seal
+    /// waits.
+    #[must_use]
+    pub fn due(&self, now: i64) -> bool {
+        self.waiting.is_some() || self.counting.open().start() < hour_of(now)
+    }
+
+    /// Close every hour before the hour of `now`, then write the daily lists of each day that is
+    /// past.
+    pub fn close(&mut self, log: &mut dyn Log, now: i64) -> Closed {
+        self.close_to(log, now, hour_of(now))
+    }
+
+    /// The hour past which a row or a count group of a frame waits for the close of the hours
+    /// before it, at `now`: the next hour, where the clock is past the open hour. None where it is
+    /// not: a question past the next hour then counts into a correction.
+    #[must_use]
+    pub fn split_hour(&self, now: i64) -> Option<i64> {
+        (hour_of(now) > self.counting.open().start()).then(|| self.counting.next().start())
+    }
+
+    /// Close every hour before the hour `target`, or before the target of a close that waits
+    /// where that is later, then write the daily lists of each day that is past. A new seal goes
+    /// into the month file of the UTC month of `now`, and a seal that waits goes again into the
+    /// month file of its first try. Where the start has frames left to count, they count first,
+    /// and the close goes on only once they did.
+    pub fn close_to(&mut self, log: &mut dyn Log, now: i64, target: i64) -> Closed {
+        if self.replay.is_some() {
+            match self.replay_on(log, now) {
+                Ok(Closed::Done) => {}
+                Ok(closed) => return closed,
+                Err(StartError::Stop(why)) => return Closed::Stop(why),
+                Err(error) => return Closed::Off(format!("the start of the rollups: {error}")),
+            }
+        }
+        self.close_plain(log, now, target)
+    }
+
+    /// [`Self::close_to`] with no frame of the start left to count.
+    pub(super) fn close_plain(&mut self, log: &mut dyn Log, now: i64, target: i64) -> Closed {
+        let target = self.waiting.map_or(target, |waiting| waiting.max(target));
+        self.full = false;
+        while let Some(plan) = self
+            .pending
+            .as_ref()
+            .map(|pending| pending.plan)
+            .or_else(|| self.counting.plan(target))
+        {
+            if let Err(closed) = self.seal(log, now, plan) {
+                if matches!(closed, Closed::Waits(_)) {
+                    self.waiting = Some(target);
+                }
+                return closed;
+            }
+        }
+        self.waiting = None;
+        self.write_owed(log.tree());
+        Closed::Done
+    }
+
+    /// Write the seal of `plan`, with the hourly lists and the marks before it. A seal whose commit
+    /// waits goes again as it is, into the same month file, before any other seal.
+    fn seal(&mut self, log: &mut dyn Log, now: i64, plan: Plan) -> Result<(), Closed> {
+        let pending = match self.pending.take() {
+            Some(pending) => {
+                // Nothing counted while the seal waited: it still holds what the counting holds.
+                debug_assert_eq!(self.counting.covers(), pending.seal.covers);
+                debug_assert_eq!(self.counting.open().start(), pending.plan.start());
+                pending
+            }
+            None => self.prepare(log, now, plan)?,
+        };
+        let body = Body::Seal(Box::new(pending.seal.clone()));
+        if let Err(error) = self.commit(log.tree(), pending.month, &body) {
+            self.full |= error.no_space();
+            tracing::warn!(target: TARGET, hour = pending.seal.hour, %error, "the seal of an hour was not written, and waits");
+            self.pending = Some(pending);
+            return Err(Closed::Waits(error.to_string()));
+        }
+        let Pending {
+            plan,
+            seal,
+            dropped,
+            bytes,
+            ..
+        } = pending;
+        self.counting.dropped(dropped);
+        self.counting.sealed(plan);
+        let day = day_of(seal.hour);
+        self.share = match self.share.0 == day {
+            true => (day, self.share.1 + bytes),
+            false => (day, bytes),
+        };
+        if let Some((hour, _, lists)) = self.lists.take() {
+            self.hourly.insert(hour, lists);
+            while self.hourly.len() > HOURLY_KEPT {
+                self.hourly.pop_first();
+            }
+        }
+        self.owe(&seal);
+        Ok(())
+    }
+
+    /// The seal of `plan` and its month file, with the hourly lists and the marks before it on the
+    /// disk.
+    fn prepare(&mut self, log: &mut dyn Log, now: i64, plan: Plan) -> Result<Pending, Closed> {
+        let mut seal = Seal {
+            hour: plan.start(),
+            hours: plan.hours(),
+            counters: frame::Counters::default(),
+            devices: 0,
+            percentiles: None,
+            devices_estimated: false,
+            times_estimated: false,
+            early: false,
+            purged: false,
+            lists: None,
+            covers: self.counting.covers(),
+            corrections: Vec::new(),
+        };
+        if let Plan::Hour(start) = plan {
+            seal.lists = self.lists_of(log, start)?;
+            let figures = self.counting.open_mut().figures();
+            seal.counters = figures.counters;
+            seal.devices = figures.devices;
+            seal.percentiles = figures.percentiles;
+            seal.devices_estimated = figures.devices_estimated;
+            seal.times_estimated = figures.times_estimated;
+        }
+        let (kept, dropped, bytes) = self.fit(&seal);
+        seal.corrections = kept;
+        let first_day = self.first_day();
+        let days: BTreeSet<i64> = seal
+            .corrections
+            .iter()
+            .map(|correction| correction.hour)
+            .chain(dropped.iter().map(|(hour, _)| *hour))
+            .map(day_of)
+            .filter(|day| *day >= first_day)
+            .chain(self.counting.late_days().iter().copied())
+            .collect();
+        for day in days {
+            self.mark(log.tree(), day)?;
+        }
+        Ok(Pending {
+            plan,
+            month: month_of(now.max(0)),
+            seal,
+            dropped,
+            bytes,
+        })
+    }
+
+    /// The hourly lists of the open hour, `start`, appended and synced: where a close that waits
+    /// wrote them already, their place then. None where they find no room.
+    fn lists_of(&mut self, log: &mut dyn Log, start: i64) -> Result<Option<Position>, Closed> {
+        if let Some((hour, at, _)) = &self.lists
+            && *hour == start
+        {
+            return Ok(*at);
+        }
+        let lists = fit_hourly(start, self.counting.open().lists());
+        let body = Body::HourlyLists(Box::new(HourlyLists {
+            hour: start,
+            lists: lists.view(),
+        }));
+        let at = match log.append(&body).and_then(|at| log.sync().map(|()| at)) {
+            Ok(at) => Some(at),
+            Err(LogFault::Stop(why)) => return Err(Closed::Stop(why)),
+            Err(LogFault::Again) => {
+                tracing::warn!(target: TARGET, hour = start, "the hourly lists of an hour were not written, and are dropped");
+                self.lists_dropped += 1;
+                None
+            }
+        };
+        // A later read of the lists, for the daily lists, finds the segment that holds them.
+        if let Some(segment) = log.segment()
+            && !self
+                .segments
+                .iter()
+                .any(|known| known.number == segment.number)
+        {
+            self.segments.push(segment);
+        }
+        self.lists = Some((start, at, lists));
+        Ok(at)
+    }
+
+    /// The corrections that the seal takes within the share of its day, those that drop with
+    /// their hours and questions, and the bytes that the kept ones add to the seal.
+    fn fit(&self, seal: &Seal) -> (Vec<Correction>, Vec<(i64, u64)>, usize) {
+        let all: Vec<Correction> = self
+            .counting
+            .corrections()
+            .iter()
+            .map(|(hour, counters)| Correction {
+                hour: *hour,
+                counters: counters.clone(),
+            })
+            .collect();
+        if all.is_empty() {
+            return (all, Vec::new(), 0);
+        }
+        let used = match self.share.0 == day_of(seal.hour) {
+            true => self.share.1,
+            false => 0,
+        };
+        let room = DAY_CORRECTION_BYTES.saturating_sub(used);
+        let base = seal_len(seal, &[]);
+        let added = |count: usize| seal_len(seal, &all[..count]).saturating_sub(base);
+        let kept = match added(all.len()) <= room {
+            true => all.len(),
+            false => {
+                let (mut fits, mut over) = (0, all.len());
+                while over - fits > 1 {
+                    let mid = fits + (over - fits) / 2;
+                    match added(mid) <= room {
+                        true => fits = mid,
+                        false => over = mid,
+                    }
+                }
+                fits
+            }
+        };
+        let bytes = added(kept);
+        let dropped = all[kept..]
+            .iter()
+            .map(|correction| (correction.hour, correction.counters.queries))
+            .collect();
+        let mut kept_ones = all;
+        kept_ones.truncate(kept);
+        (kept_ones, dropped, bytes)
+    }
+
+    /// The first day that the stats keep, from the day of the open hour.
+    fn first_day(&self) -> i64 {
+        day_of(self.counting.open().start())
+            .saturating_sub(i64::from(self.stats_days).saturating_mul(DAY_MS))
+    }
+
+    /// A mark of the day `day` in the month file of that day, synced, where the day takes one.
+    fn mark(&mut self, tree: &Tree, day: i64) -> Result<(), Closed> {
+        let month = month_of(day);
+        let marked = self.open(tree, month).and_then(|()| {
+            match self
+                .months
+                .get(&month)
+                .is_some_and(|file| file.takes_mark(day))
+            {
+                true => self.append_synced(month, &Body::Mark(Mark::Day(day))),
+                false => Ok(()),
+            }
+        });
+        marked.map_err(|error| {
+            self.full |= error.no_space();
+            Closed::Waits(error.to_string())
+        })
+    }
+
+    /// Append `body` to the month file of `month`, and sync it. Where the file holds the same
+    /// frame from a try whose sync failed, that frame is on the disk once the file opened again,
+    /// and no copy is appended.
+    fn commit(&mut self, tree: &Tree, month: (i32, u8), body: &Body<'_>) -> Result<(), MonthError> {
+        self.open(tree, month)?;
+        self.append_synced(month, body)
+    }
+
+    /// The step of [`Self::commit`] after the open. Where the open wrote again the frame in doubt
+    /// of the file and it is `body`, the append takes it. Daily lists of a day that the file holds
+    /// already append nothing. A step that fails closes the file, and keeps its last frame in
+    /// doubt for the next open.
+    fn append_synced(&mut self, month: (i32, u8), body: &Body<'_>) -> Result<(), MonthError> {
+        if let Some((number, frame)) = self.settled.get(&month)
+            && frame::write(*number, body).is_ok_and(|bytes| bytes == *frame)
+        {
+            self.settled.remove(&month);
+            return Ok(());
+        }
+        let Some(file) = self.months.get_mut(&month) else {
+            return Err(MonthError::Broken(super::month_path(month.0, month.1)));
+        };
+        if let Body::DailyLists(lists) = body
+            && file.holds_daily(lists.day)
+        {
+            return Ok(());
+        }
+        let written = file.append(body).map(drop).and_then(|()| file.sync());
+        if written.is_err() {
+            let doubt = self
+                .months
+                .remove(&month)
+                .and_then(|file| file.in_doubt().map(<[u8]>::to_vec));
+            if let Some(frame) = doubt {
+                self.doubt.insert(month, frame);
+            }
+        }
+        written
+    }
+
+    /// Open the month file of `month` where it is not open: read first, written again where a
+    /// cut tore its tail, and with the frame in doubt of an earlier try written again and synced
+    /// where the file holds it. That frame and its number then wait in `settled` for the append
+    /// that takes them.
+    fn open(&mut self, tree: &Tree, month: (i32, u8)) -> Result<(), MonthError> {
+        if self.months.contains_key(&month) {
+            return Ok(());
+        }
+        let doubt = self.doubt.remove(&month);
+        match open_month(tree, month, doubt.as_deref()) {
+            Ok((file, held)) => {
+                self.months.insert(month, file);
+                if let Some(settled) = held.zip(doubt) {
+                    self.settled.insert(month, settled);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(frame) = doubt {
+                    self.doubt.insert(month, frame);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Each day that `seal` meets owes its daily lists, within the days of the stats.
+    fn owe(&mut self, seal: &Seal) {
+        let first_day = self.first_day();
+        let end = seal
+            .hour
+            .saturating_add(i64::from(seal.hours).saturating_mul(HOUR_MS));
+        let mut day = day_of(seal.hour).max(first_day);
+        while day < end {
+            self.owed.entry(day).or_default().seals.push(seal.clone());
+            day += DAY_MS;
+        }
+    }
+
+    /// Write the daily lists of each day before the day of the open hour that owes them. A day
+    /// whose lists fail stays owed, for the next close, and the days after it go on. A debt or a
+    /// list of a day before the days of the stats goes first.
+    pub(super) fn write_owed(&mut self, tree: &Tree) {
+        let first_day = self.first_day();
+        self.owed.retain(|day, _| *day >= first_day);
+        self.hourly.retain(|hour, _| day_of(*hour) >= first_day);
+        let today = day_of(self.counting.open().start());
+        let days: Vec<i64> = self.owed.range(..today).map(|(day, _)| *day).collect();
+        for day in days {
+            let tries = self.owed.get(&day).map_or(0, |owed| owed.tries);
+            let (missing, lists) = match self.day_lists(tree, day, tries >= OWED_TRIES) {
+                Ok(found) => found,
+                Err(why) => {
+                    tracing::warn!(target: TARGET, day, %why, "the daily lists of a day did not read, and go at the next close");
+                    if let Some(owed) = self.owed.get_mut(&day) {
+                        owed.tries = owed.tries.saturating_add(1);
+                    }
+                    continue;
+                }
+            };
+            let lists = fit_daily(day, missing, lists);
+            let body = Body::DailyLists(Box::new(DailyLists {
+                day,
+                missing,
+                lists: lists.view(),
+            }));
+            if let Err(error) = self.commit(tree, month_of(day), &body) {
+                self.full |= error.no_space();
+                tracing::warn!(target: TARGET, day, %error, "the daily lists of a day were not written, and go at the next close");
+                continue;
+            }
+            self.owed.remove(&day);
+            self.hourly.retain(|hour, _| day_of(*hour) != day);
+        }
+    }
+
+    /// The hours of `day` that its lists miss, and the sum of the lists of its other hours. An
+    /// hour of a run of empty hours is empty. An hour with no seal is missing, and so is one whose
+    /// seal names no list, or a list that the log no longer holds. Where `tolerant`, a segment
+    /// that does not read leaves the hours of its lists missing.
+    fn day_lists(
+        &self,
+        tree: &Tree,
+        day: i64,
+        tolerant: bool,
+    ) -> Result<(u32, OwnedLists), String> {
+        let seals = self
+            .owed
+            .get(&day)
+            .map_or(&[][..], |owed| owed.seals.as_slice());
+        let mut wanted = Vec::new();
+        for seal in seals.iter().filter(|seal| seal.hours == 1) {
+            if let Some(at) = seal.lists
+                && !self.hourly.contains_key(&seal.hour)
+            {
+                wanted.push((at, seal.hour));
+            }
+        }
+        let read = hourly_lists(tree, &self.segments, &wanted, tolerant)
+            .map_err(|error| error.to_string())?;
+        let mut missing = 0u32;
+        let mut parts: Vec<&OwnedLists> = Vec::new();
+        for slot in 0..24 {
+            let hour = day + slot * HOUR_MS;
+            let empty = seals.iter().any(|seal| {
+                seal.hours > 1
+                    && seal.hour <= hour
+                    && hour < seal.hour + i64::from(seal.hours) * HOUR_MS
+            });
+            let own: Vec<&Seal> = seals
+                .iter()
+                .filter(|seal| seal.hours == 1 && seal.hour == hour)
+                .collect();
+            if empty && own.is_empty() {
+                continue;
+            }
+            let mut whole = !own.is_empty();
+            for seal in own {
+                let lists = seal
+                    .lists
+                    .and_then(|_| self.hourly.get(&hour).or_else(|| read.get(&hour)));
+                match lists {
+                    Some(lists) => parts.push(lists),
+                    None if seal.counters.queries == 0 => {}
+                    None => whole = false,
+                }
+            }
+            if !whole {
+                missing |= 1 << slot;
+            }
+        }
+        Ok((missing, daily(&parts)))
+    }
+}
+
+/// The month file of `month`, read first, and written again where a cut tore its tail. Where it
+/// holds the frame `doubt`, that frame is written again and synced, and its number comes back.
+fn open_month(
+    tree: &Tree,
+    month: (i32, u8),
+    doubt: Option<&[u8]>,
+) -> Result<(MonthFile, Option<u32>), MonthError> {
+    let (year, number) = month;
+    let mut read = read_month(tree, year, number)?;
+    if let Some(found) = read.as_ref().filter(|found| found.needs_repair()) {
+        let out = tree
+            .backups_out()
+            .map_err(|error| MonthError::Backups(error.to_string()))?
+            .ok_or_else(|| {
+                MonthError::Kept(found.path.clone(), "a backup holds the month files")
+            })?;
+        repair(tree, &out, found)?;
+        read = read_month(tree, year, number)?;
+    }
+    let mut file = MonthFile::open(tree, year, number, read.as_ref())?;
+    let held = doubt
+        .zip(read.as_ref())
+        .and_then(|(frame, read)| read.frame_of(frame).map(|(at, number)| (at, number, frame)));
+    match held {
+        Some((at, number, frame)) => {
+            file.write_again(at, frame)?;
+            Ok((file, Some(number)))
+        }
+        None => Ok((file, None)),
+    }
+}
+
+/// The target of the close before a question of `hour`, past the hour where the frames split:
+/// the hour before it, or the hour of the clock where that is earlier.
+#[must_use]
+pub fn target_before(hour: i64, now: i64) -> i64 {
+    hour.saturating_sub(HOUR_MS).min(hour_of(now))
+}
+
+/// The bytes of the frame of `seal` with `corrections` in place of its own.
+fn seal_len(seal: &Seal, corrections: &[Correction]) -> usize {
+    let mut seal = seal.clone();
+    seal.corrections = corrections.to_vec();
+    frame::write(0, &Body::Seal(Box::new(seal))).map_or(usize::MAX, |bytes| bytes.len())
+}
