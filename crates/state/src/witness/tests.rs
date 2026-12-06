@@ -834,3 +834,46 @@ fn a_reset_moves_the_first_serial_and_drops_the_row_of_an_apex_with_no_zone() {
         assert!(problem.contains("no row"), "{problem}");
     }
 }
+
+/// The readers of the witness run on any connection to the part `serials` of the state file,
+/// behind the authorizer of the part, as the check of a start reads them on its own connection:
+/// the store row, the schema of the build, and every row of the witness and of `uncovered`, with a
+/// row past the bound apart. Break: install the authorizer of the part `record_times`.
+#[test]
+fn the_readers_of_the_witness_run_on_a_connection_of_the_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(sqlite_base::part::FILE);
+    let mut connection = sqlite_base::part::make(&path).unwrap();
+    sqlite_base::part::migrate_part(&connection, &path, Part::Serials, MIGRATIONS).unwrap();
+    let served = row("home.arpa", 1, 7, 3, WitnessState::Served);
+    let past = row("past.test", 1, 1 + HALF, 4, WitnessState::Fenced);
+    let transaction = connection.transaction().unwrap();
+    upsert(&transaction, &served).unwrap();
+    upsert(&transaction, &past).unwrap();
+    transaction
+        .execute(
+            "INSERT INTO uncovered (apex) VALUES (?1)",
+            params![apex("home.arpa")],
+        )
+        .unwrap();
+    transaction.commit().unwrap();
+    Part::Serials.guard(&mut connection).unwrap();
+
+    let file = read_file(&connection).unwrap().unwrap();
+    assert_eq!(file.history_lost, None);
+    start::schema_stands(&connection).unwrap();
+    let transaction = connection.transaction().unwrap();
+    let read = read_rows(&transaction).unwrap();
+    transaction.commit().unwrap();
+    assert_eq!(read.rows, [served]);
+    assert_eq!(
+        read.past_bound,
+        [PastBoundRow {
+            apex: past.apex,
+            first: past.first,
+            serial: past.serial,
+        }]
+    );
+    assert_eq!(read.uncovered, [apex("home.arpa")]);
+    assert!(read.quarantine.is_empty());
+}

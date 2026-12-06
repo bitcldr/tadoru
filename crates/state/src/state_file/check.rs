@@ -10,7 +10,7 @@ use rusqlite::limits::Limit;
 use rusqlite::{Connection, ErrorCode, OptionalExtension as _};
 use sqlite_base::part::{self, Part, SCHEMA_PARTS};
 
-use super::{PARTS, StateFileError, remade};
+use super::{Later, PARTS, StateFileError, rule};
 use crate::error::StoreError;
 use crate::open::Migration;
 use crate::record_times::{Unread, ZoneTimes};
@@ -33,8 +33,9 @@ pub(super) enum Checked {
     /// Every part reads whole, and these are the rows of `record_times`, none where the checks
     /// stopped at [`Reach::Migrated`].
     Whole { zones: BTreeMap<String, ZoneTimes> },
-    /// A part does not read, for the reason of `problem`.
-    Damaged { problem: String },
+    /// The part `part` does not read, for the reason of `problem`. The checks stop at the first
+    /// damage that they find.
+    Damaged { part: Part, problem: String },
 }
 
 /// Why an error of an open or a statement is damage of a part, which its rule of a loss takes: the
@@ -81,16 +82,16 @@ fn checked(connection: &Connection, path: &Path, reach: Reach) -> Result<Checked
     // The structure of the parts that the salvage makes again alone: the accounts are never made
     // again, and their size is never damage, so the start reads no page of them to check the times.
     for (part, steps) in PARTS {
-        if remade(part)
+        if rule(part).remade()
             && let Err(problem) = structure(connection, path, part, steps)?
         {
-            return Ok(Checked::Damaged { problem });
+            return Ok(Checked::Damaged { part, problem });
         }
     }
     for (part, steps) in PARTS {
         if let Err(error) = part::migrate_part(connection, path, part, steps) {
             return match Damage::of(&error) {
-                Some(problem) if remade(part) => Ok(Checked::Damaged { problem }),
+                Some(problem) if rule(part).remade() => Ok(Checked::Damaged { part, problem }),
                 Some(problem) => Err(StateFileError::PartDamaged {
                     path: path.to_path_buf(),
                     part,
@@ -118,6 +119,7 @@ fn checked(connection: &Connection, path: &Path, reach: Reach) -> Result<Checked
     match rows(connection, path)? {
         Ok(zones) => Ok(Checked::Whole { zones }),
         Err(problem) => Ok(Checked::Damaged {
+            part: Part::RecordTimes,
             problem: format!("the part {}: {problem}", Part::RecordTimes),
         }),
     }
@@ -174,9 +176,18 @@ pub(super) fn structure(
     let version = part::version_of(connection, path, part)?;
     let known = steps.iter().map(|step| step.version).max().unwrap_or(0);
     if version > known {
-        return Ok(Err(format!(
-            "the part {part} is at schema version {version}, and this build knows {known}"
-        )));
+        return match rule(part).later {
+            Later::Damage => Ok(Err(format!(
+                "the part {part} is at schema version {version}, and this build knows {known}"
+            ))),
+            Later::Refuses => Err(StoreError::PartFromTheFuture {
+                path: path.to_path_buf(),
+                part: part.name(),
+                found: version,
+                known,
+            }
+            .into()),
+        };
     }
     for table in tables_at(part, steps, version).map_err(|error| StoreError::Failed {
         operation: "making the reference of a part",

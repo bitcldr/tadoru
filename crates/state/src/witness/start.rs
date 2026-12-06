@@ -532,40 +532,44 @@ pub(super) fn reads(state_root: &Path) -> Result<(SerialWitness, WitnessRows), S
 }
 
 impl SerialWitness {
-    /// Each table and column that this build reads, after the migrations. A missing one is
-    /// [`StoreError::Unreadable`]: SQLITE_ERROR at a prepare is no such table or column.
+    /// Each table and column that this build reads, after the migrations, as [`schema_stands`].
     fn check_schema(&self) -> Result<(), StoreError> {
-        let connection = self.lock();
-        let reads = [
-            format!("SELECT {COLUMNS} FROM witness"),
-            String::from("SELECT made_at, lineage, history_lost FROM store"),
-            format!("SELECT {} FROM applied", applied::COLUMNS),
-            format!("SELECT {} FROM quarantine", quarantine::SCHEMA),
-            format!("SELECT {} FROM uncovered", uncovered::SCHEMA),
-        ];
-        for read in reads {
-            let lacks = match connection.prepare(&read) {
-                Ok(_) => continue,
-                Err(rusqlite::Error::SqliteFailure(error, message))
-                    if error.extended_code == rusqlite::ffi::SQLITE_ERROR =>
-                {
-                    message.unwrap_or_else(|| error.to_string())
-                }
-                Err(rusqlite::Error::SqlInputError { error, msg, .. })
-                    if error.extended_code == rusqlite::ffi::SQLITE_ERROR =>
-                {
-                    msg
-                }
-                Err(error) => return Err(StoreError::failed("reading the schema", &error)),
-            };
-            return Err(StoreError::unreadable(
-                "schema",
-                FILE,
-                format!("a part of its schema is missing: {lacks}"),
-            ));
-        }
-        Ok(())
+        schema_stands(&self.lock())
     }
+}
+
+/// Each table and column of the witness that this build reads, on any connection to the part. A
+/// missing one is [`StoreError::Unreadable`]: SQLITE_ERROR at a prepare is no such table or column.
+pub(crate) fn schema_stands(connection: &Connection) -> Result<(), StoreError> {
+    let reads = [
+        format!("SELECT {COLUMNS} FROM witness"),
+        String::from("SELECT made_at, lineage, history_lost FROM store"),
+        format!("SELECT {} FROM applied", applied::COLUMNS),
+        format!("SELECT {} FROM quarantine", quarantine::SCHEMA),
+        format!("SELECT {} FROM uncovered", uncovered::SCHEMA),
+    ];
+    for read in reads {
+        let lacks = match connection.prepare(&read) {
+            Ok(_) => continue,
+            Err(rusqlite::Error::SqliteFailure(error, message))
+                if error.extended_code == rusqlite::ffi::SQLITE_ERROR =>
+            {
+                message.unwrap_or_else(|| error.to_string())
+            }
+            Err(rusqlite::Error::SqlInputError { error, msg, .. })
+                if error.extended_code == rusqlite::ffi::SQLITE_ERROR =>
+            {
+                msg
+            }
+            Err(error) => return Err(StoreError::failed("reading the schema", &error)),
+        };
+        return Err(StoreError::unreadable(
+            "schema",
+            FILE,
+            format!("a part of its schema is missing: {lacks}"),
+        ));
+    }
+    Ok(())
 }
 
 /// `path` with `suffix` after its name, as SQLite names the `-wal` and the `-shm` of a database.

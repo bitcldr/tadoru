@@ -79,11 +79,55 @@ pub(crate) const PARTS: [(Part, &[Migration]); 2] = [
     (Part::RecordTimes, crate::record_times::MIGRATIONS),
 ];
 
-/// Whether the salvage makes `part` again by its rule of a loss where it does not read: the times
-/// come back empty. Every other part of [`PARTS`], the accounts, is never made again, and its
-/// damage refuses the start.
-pub(crate) fn remade(part: Part) -> bool {
-    part == Part::RecordTimes
+/// The rule of a part of [`PARTS`]: what the salvage does where the part does not read, and what a
+/// version of the part past the build is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Rule {
+    pub(crate) loss: Loss,
+    pub(crate) later: Later,
+}
+
+/// What the salvage does with a part that does not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Loss {
+    /// The part is never made again: its damage refuses the start and leaves the file as it is,
+    /// and a restore is the way back.
+    Refuses,
+    /// The part comes back empty in the new file.
+    Empty,
+}
+
+/// What a version of a part past the build is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Later {
+    /// It refuses, and the file stays as it is: a later build wrote the part.
+    Refuses,
+    /// It is damage of the part, which its rule of a loss takes.
+    Damage,
+}
+
+impl Rule {
+    /// Whether the salvage makes the part again where it does not read, so the start checks its
+    /// structure first.
+    pub(crate) fn remade(self) -> bool {
+        self.loss != Loss::Refuses
+    }
+}
+
+/// The rule of `part`. The times come back empty, and a later version of them is damage. The
+/// accounts are never made again, and a later version of them refuses. The parts that are not in
+/// the file of this build take the rule of the accounts, until each joins the file with its own.
+pub(crate) const fn rule(part: Part) -> Rule {
+    match part {
+        Part::RecordTimes => Rule {
+            loss: Loss::Empty,
+            later: Later::Damage,
+        },
+        Part::Auth | Part::Control | Part::Serials | Part::QueryLog => Rule {
+            loss: Loss::Refuses,
+            later: Later::Refuses,
+        },
+    }
 }
 
 /// What the step waits for, which its caller says to a person.
@@ -280,7 +324,9 @@ pub fn open_at_start(
                 .iter()
                 .any(|side| stands(side).unwrap_or(true));
             let backups = held_off(&mut backups, state_root, waiting)?;
-            let published = fresh(state_root, Kind::Made, &held, backups.as_ref(), None)?;
+            let published = fresh(state_root, Kind::Made, &held, backups.as_ref(), &|_| {
+                Made::Steps
+            })?;
             match orphans {
                 false => (TimesFound::Made, BTreeMap::new()),
                 true => (
@@ -293,13 +339,16 @@ pub fn open_at_start(
         }
         true => match check::parts(state_root, check::Reach::Rows)? {
             check::Checked::Whole { zones } => (TimesFound::Read, zones),
-            check::Checked::Damaged { problem } => {
+            check::Checked::Damaged { part, problem } => {
                 let backups = held_off(&mut backups, state_root, waiting)?;
                 let moved = salvage(
                     state_root,
                     &held,
                     backups.as_ref(),
-                    &problem,
+                    Found {
+                        part: Some(part),
+                        problem: &problem,
+                    },
                     Accounts::Kept,
                 )?;
                 (TimesFound::Damaged { moved, problem }, BTreeMap::new())
@@ -379,13 +428,8 @@ fn restored(
             return Ok((TimesEmptied::NoFile, AccountsRestored::Kept));
         };
         pinned.still_at_its_path()?;
-        fresh(
-            state_root,
-            Kind::Made,
-            held,
-            backups,
-            Some((source.to_path_buf(), Source::Alone)),
-        )?;
+        let made = with_accounts((source.to_path_buf(), Source::Alone));
+        fresh(state_root, Kind::Made, held, backups, &made)?;
         return Ok((TimesEmptied::NoFile, AccountsRestored::Made));
     }
     // The accounts of the archive go into a new file, with the times empty, and the file of the
@@ -393,26 +437,39 @@ fn restored(
     // stop the restore under its mark.
     if let Some(source) = accounts {
         pinned.still_at_its_path()?;
-        let moved = salvage(state_root, held, backups, REPLACED, Accounts::From(source))?;
+        let found = Found {
+            part: None,
+            problem: REPLACED,
+        };
+        let moved = salvage(state_root, held, backups, found, Accounts::From(source))?;
         return Ok((TimesEmptied::Replaced { moved }, AccountsRestored::Put));
     }
-    let problem = match check::parts(state_root, check::Reach::Migrated) {
+    let (part, problem) = match check::parts(state_root, check::Reach::Migrated) {
         Ok(check::Checked::Whole { .. }) => {
             pinned.still_at_its_path()?;
             match RecordTimes::open(state_root).and_then(|times| times.empty()) {
                 Ok(points) => {
                     return Ok((TimesEmptied::Points(points), AccountsRestored::Kept));
                 }
-                Err(error) => Damage::of(&error).ok_or(StateFileError::Store(error))?,
+                Err(error) => (
+                    Some(Part::RecordTimes),
+                    Damage::of(&error).ok_or(StateFileError::Store(error))?,
+                ),
             }
         }
-        Ok(check::Checked::Damaged { problem }) => problem,
+        Ok(check::Checked::Damaged { part, problem }) => (Some(part), problem),
         // A page that the parts share: the start refuses it, and the restore is the way back.
-        Err(StateFileError::Store(error @ StoreError::NotADatabase { .. })) => error.to_string(),
+        Err(StateFileError::Store(error @ StoreError::NotADatabase { .. })) => {
+            (None, error.to_string())
+        }
         Err(error) => return Err(error),
     };
     pinned.still_at_its_path()?;
-    let moved = salvage(state_root, held, backups, &problem, Accounts::Kept)?;
+    let found = Found {
+        part,
+        problem: &problem,
+    };
+    let moved = salvage(state_root, held, backups, found, Accounts::Kept)?;
     Ok((
         TimesEmptied::Salvaged { moved, problem },
         AccountsRestored::Kept,
@@ -489,6 +546,15 @@ pub(crate) enum Accounts<'a> {
     From(&'a Path),
 }
 
+/// What a salvage found: the first part that the checks found damaged, none where a page that the
+/// parts share does not read or where a restore puts the accounts of its archive in place, and why,
+/// in words for the log.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Found<'a> {
+    pub(crate) part: Option<Part>,
+    pub(crate) problem: &'a str,
+}
+
 /// Make a new file in place of the damaged one, with each damaged part made again by its rule,
 /// and publish it, of the kind "a salvage". The damaged file and its side files go aside. `held`
 /// is the hold of the accounts that the caller took exclusive, and `backups` its hold of the lock
@@ -509,13 +575,16 @@ pub(crate) fn salvage(
     state_root: &Path,
     held: &AuthLock,
     backups: Option<&PruneLock>,
-    problem: &str,
+    found: Found<'_>,
     accounts: Accounts<'_>,
 ) -> Result<Vec<PathBuf>, StateFileError> {
+    let Found { part, problem } = found;
+    let damaged = part.map_or("", Part::name);
     match accounts {
         Accounts::Kept => tracing::warn!(
             target: "state::open",
             file = %state_root.join(part::FILE).display(),
+            damaged,
             problem,
             "the state file does not read whole, so a new file takes its place with the part \
              record_times empty and the part auth copied whole from the file, and the damaged \
@@ -536,20 +605,41 @@ pub(crate) fn salvage(
         Accounts::Kept => (state_root.join(part::FILE), Source::Whole),
         Accounts::From(path) => (path.to_path_buf(), Source::Alone),
     };
-    fresh(state_root, Kind::Salvage, held, backups, Some(source)).map(|published| published.moved)
+    let made = with_accounts(source);
+    fresh(state_root, Kind::Salvage, held, backups, &made).map(|published| published.moved)
 }
 
-/// Make `state.sqlite.new` whole, with every part of [`PARTS`] at the steps of this build, close
-/// it, and publish it as `kind`. Where `accounts` names a source, the part `auth` is a copy of it
-/// in place of an empty one: the source and whether it is a whole state file or the part alone.
-/// A new file that does not publish is deleted where the make, the steps or the copy fail, as a
-/// staging leftover: the next start would delete it too.
+/// How a salvage, and a restore whose archive carries accounts, make each part of the new file,
+/// chosen by the part: the accounts are never made again, so they are copied whole from `source`,
+/// and the times, which come back empty, are made by their steps. The other parts are not in the
+/// file of this build, and [`fresh`] never makes them.
+fn with_accounts(source: (PathBuf, Source)) -> impl Fn(Part) -> Made {
+    move |part| match part {
+        Part::Auth => Made::Accounts(source.clone()),
+        Part::RecordTimes | Part::Control | Part::Serials | Part::QueryLog => Made::Steps,
+    }
+}
+
+/// How [`fresh`] makes a part of the new file.
+#[derive(Debug, Clone)]
+enum Made {
+    /// Empty, by the steps of this build.
+    Steps,
+    /// The part `auth`, copied from a source, of a whole state file or of the part alone, and
+    /// brought to the steps of this build.
+    Accounts((PathBuf, Source)),
+}
+
+/// Make `state.sqlite.new` whole, with every part of [`PARTS`] at the steps of this build, each as
+/// `made` says, close it, and publish it as `kind`. A new file that does not publish is deleted
+/// where the make, the steps or the copy fail, as a staging leftover: the next start would delete
+/// it too.
 fn fresh(
     state_root: &Path,
     kind: Kind,
     held: &AuthLock,
     backups: Option<&PruneLock>,
-    accounts: Option<(PathBuf, Source)>,
+    made: &dyn Fn(Part) -> Made,
 ) -> Result<publish::Published, StateFileError> {
     let _ = backups;
     let new = state_root.join(kind.new_file());
@@ -557,11 +647,18 @@ fn fresh(
         .map_err(StateFileError::from)
         .and_then(|connection| {
             for (part, steps) in PARTS {
-                match (&accounts, part) {
-                    (Some((source, shape)), Part::Auth) => {
-                        copied_accounts(&connection, &new, source, *shape)?;
+                match made(part) {
+                    Made::Accounts((source, shape)) if part == Part::Auth => {
+                        copied_accounts(&connection, &new, &source, shape)?;
                     }
-                    _ => {
+                    Made::Accounts(_) => {
+                        return Err(StoreError::Failed {
+                            operation: "making a part of a new state file",
+                            problem: format!("the part {part} is no copy of the accounts"),
+                        }
+                        .into());
+                    }
+                    Made::Steps => {
                         part::migrate_part(&connection, &new, part, steps)?;
                     }
                 }

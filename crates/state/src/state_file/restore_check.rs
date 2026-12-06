@@ -159,7 +159,7 @@ pub fn restore_can_empty(pinned: &PinnedRoot, accounts: bool) -> Result<Planned,
             accounts_copy(scratch.path()).map_err(|error| names.error(error))?;
             Emptying::InPlace { file }
         }
-        Ok(check::Checked::Damaged { problem }) => {
+        Ok(check::Checked::Damaged { problem, .. }) => {
             accounts_copy(scratch.path()).map_err(|error| names.error(error))?;
             Emptying::Salvage {
                 file,

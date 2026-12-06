@@ -549,45 +549,7 @@ impl SerialWitness {
         let connection = connection
             .transaction()
             .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
-        let mut statement = connection
-            .prepare(&format!(
-                "SELECT {COLUMNS} FROM witness ORDER BY apex LIMIT {}",
-                MAX_WITNESS_ROWS + 1
-            ))
-            .map_err(|error| StoreError::failed("reading the witness", &error))?;
-        let rows = statement
-            .query_map([], read_row)
-            .map_err(|error| StoreError::failed("reading the witness", &error))?;
-        let mut read = WitnessRows::default();
-        for (count, row) in rows.enumerate() {
-            if count == MAX_WITNESS_ROWS {
-                return Err(StoreError::unreadable(
-                    "witness",
-                    format!("{}", count + 1),
-                    format!("a row past the limit of {MAX_WITNESS_ROWS}, which no write makes"),
-                ));
-            }
-            let row = row.map_err(|error| StoreError::failed("reading the witness", &error))??;
-            if row.spent_at == Some(UnixSeconds::new(UNREAD_SPENT_AT)) {
-                tracing::warn!(
-                    apex = apex_text(&row.apex).unwrap_or_default(),
-                    "the mark of a spent history in the serial witness does not read as a time, \
-                     so it reads as a mark: the zone of the apex stops until a reset"
-                );
-            }
-            if is_inside_bound(row.serial, row.first) {
-                read.rows.push(row);
-            } else {
-                read.past_bound.push(PastBoundRow {
-                    apex: row.apex,
-                    first: row.first,
-                    serial: row.serial,
-                });
-            }
-        }
-        drop(statement);
-        read.quarantine = quarantine::read(&connection)?;
-        read.uncovered = uncovered::read(&connection)?;
+        let read = read_rows(&connection)?;
         set_rows(read.rows.len() + read.past_bound.len());
         Ok(read)
     }
@@ -903,8 +865,55 @@ fn is_inside_bound(serial: Serial, first: Serial) -> bool {
     serial.distance_from(first) < 1 << 31
 }
 
+/// Every row of the witness, in the order of the apex, and every row of the quarantine and of
+/// `uncovered`, on any connection to the part, with the bounds and the rules of
+/// [`SerialWitness::read_all`]. The caller holds the read transaction, so the rows come from one
+/// snapshot.
+pub(crate) fn read_rows(connection: &Connection) -> Result<WitnessRows, StoreError> {
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT {COLUMNS} FROM witness ORDER BY apex LIMIT {}",
+            MAX_WITNESS_ROWS + 1
+        ))
+        .map_err(|error| StoreError::failed("reading the witness", &error))?;
+    let rows = statement
+        .query_map([], read_row)
+        .map_err(|error| StoreError::failed("reading the witness", &error))?;
+    let mut read = WitnessRows::default();
+    for (count, row) in rows.enumerate() {
+        if count == MAX_WITNESS_ROWS {
+            return Err(StoreError::unreadable(
+                "witness",
+                format!("{}", count + 1),
+                format!("a row past the limit of {MAX_WITNESS_ROWS}, which no write makes"),
+            ));
+        }
+        let row = row.map_err(|error| StoreError::failed("reading the witness", &error))??;
+        if row.spent_at == Some(UnixSeconds::new(UNREAD_SPENT_AT)) {
+            tracing::warn!(
+                apex = apex_text(&row.apex).unwrap_or_default(),
+                "the mark of a spent history in the serial witness does not read as a time, \
+                 so it reads as a mark: the zone of the apex stops until a reset"
+            );
+        }
+        if is_inside_bound(row.serial, row.first) {
+            read.rows.push(row);
+        } else {
+            read.past_bound.push(PastBoundRow {
+                apex: row.apex,
+                first: row.first,
+                serial: row.serial,
+            });
+        }
+    }
+    drop(statement);
+    read.quarantine = quarantine::read(connection)?;
+    read.uncovered = uncovered::read(connection)?;
+    Ok(read)
+}
+
 /// The store row, or `None` where the file has none.
-fn read_file(connection: &Connection) -> Result<Option<WitnessFile>, StoreError> {
+pub(crate) fn read_file(connection: &Connection) -> Result<Option<WitnessFile>, StoreError> {
     let found: Option<(i64, Vec<u8>, Option<i64>)> = connection
         .query_row(
             "SELECT made_at, lineage, history_lost FROM store WHERE one = 1",
