@@ -297,13 +297,13 @@ fn the_version_names_the_build_where_it_is_known() {
     assert_eq!(version_line("0.1.0", Some("c1847881")), "0.1.0 (c1847881)");
     assert_eq!(version_line("0.1.0", None), "0.1.0");
     assert_eq!(
-        version_line("0.1.0-dev.42", Some("c1847881")),
-        "0.1.0-dev.42 (c1847881)"
+        version_line("0.1.0-alpha.1", Some("c1847881")),
+        "0.1.0-alpha.1 (c1847881)"
     );
     let printed = <Args as clap::CommandFactory>::command().render_version();
     let want = match BUILD {
-        None => format!("tadoru {}", named_version()),
-        Some(build) => format!("tadoru {} ({build})", named_version()),
+        None => format!("tadoru {}", workspace_version()),
+        Some(build) => format!("tadoru {} ({build})", workspace_version()),
     };
     assert_eq!(printed.trim_end(), want);
 }
@@ -329,22 +329,28 @@ fn the_help_calls_the_product_a_dns_server() {
     );
 }
 
-/// The version that this build names: the version of the workspace, written here by hand,
-/// where `TADORU_RELEASE_VERSION` did not name another for the build of the tests.
-fn named_version() -> &'static str {
-    option_env!("TADORU_RELEASE_VERSION").unwrap_or("0.1.0")
+/// The version of `[workspace.package]` in the root `Cargo.toml`, read from the file, so a test
+/// that compares with it does not compare a value of the build with itself.
+fn workspace_version() -> String {
+    let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml");
+    let text = std::fs::read_to_string(manifest).expect("the root manifest reads");
+    let package = text
+        .split_once("\n[workspace.package]\n")
+        .expect("the root manifest has [workspace.package]")
+        .1;
+    package
+        .lines()
+        .take_while(|line| !line.starts_with('['))
+        .find_map(|line| line.strip_prefix("version = \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .expect("[workspace.package] names a version")
+        .to_owned()
 }
 
-/// An archive names the version of the workspace, and a release name never reaches it, so a
-/// build of main and the release of its version read each other's archives.
-///
-/// The type of `cli::archive` keeps the release name from its call site. This holds the one
-/// value of the type: in a build of the tests with `TADORU_RELEASE_VERSION=0.1.0-dev.1`, a
-/// `DECLARED` made from the release name fails it.
+/// The binary, and so its backups, name the version of the workspace, as a release tag does.
 #[test]
-fn an_archive_names_the_version_of_the_workspace() {
-    assert_eq!(cli::ArchiveVersion::DECLARED.as_str(), "0.1.0");
-    assert_eq!(RELEASE_VERSION, named_version());
+fn the_binary_names_the_version_of_the_workspace() {
+    assert_eq!(RELEASE_VERSION, workspace_version());
 }
 
 /// The host name is the trimmed text of the file, where it fits the rule of `name`. A file
@@ -374,7 +380,7 @@ fn the_host_name_is_read_trimmed_and_held_to_the_rule_of_name() {
 #[test]
 fn the_process_names_the_version_of_the_build() {
     let process = process(api::info::Started::now(), None);
-    assert_eq!(process.version, named_version());
+    assert_eq!(process.version, workspace_version());
     assert_eq!(process.build, BUILD);
 }
 

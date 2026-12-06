@@ -15,7 +15,7 @@ use crate::socket::{Answer, Running};
 use blocklist_command::MAX_IMPORT_BYTES;
 
 pub use acme_command::{AcmeCommand, acme};
-pub use archive::{ArchiveCommand, ArchiveVersion, archive};
+pub use archive::{ArchiveCommand, archive};
 pub use blocking::{BlockingCommand, blocking};
 pub use blocklist_command::{BlocklistCommand, blocklist};
 pub use cache_command::{CacheCommand, cache};

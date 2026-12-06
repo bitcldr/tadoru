@@ -5,9 +5,9 @@
 //! and the order is its section 11. In `core`, with no IO, so the task of the check and its tests
 //! read one rule.
 //!
-//! The version that a build names comes here too: the version of a build of main, and the check of
-//! a release name against the version of Cargo.toml. The release workflow and the build script of
-//! the binary read that one rule.
+//! A release tag is one of four forms of that grammar: `vX.Y.Z-alpha.N`, `vX.Y.Z-beta.N`,
+//! `vX.Y.Z-rc.N` or `vX.Y.Z`. The release workflow holds a new tag to them, and the update check
+//! counts no release of another form. So both read one rule.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -33,6 +33,26 @@ enum Identifier {
     Numeric(u64),
     /// At least one letter or `-`.
     Alphanumeric(String),
+}
+
+/// The four forms of a release tag, where N is a decimal number from 1 with no leading zero.
+pub const RELEASE_TAG_FORMS: &str = "vX.Y.Z-alpha.N, vX.Y.Z-beta.N, vX.Y.Z-rc.N or vX.Y.Z";
+
+/// The words of a pre-release part that a release tag may hold, before `.N`.
+const RELEASE_STAGES: [&str; 3] = ["alpha", "beta", "rc"];
+
+/// Why a tag is not a release tag.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReleaseTagProblem {
+    /// The tag is outside the grammar of a version tag.
+    #[error("{0}")]
+    Grammar(VersionProblem),
+    /// The version has a pre-release part of another form.
+    #[error("its pre-release part is {pre:?}")]
+    Form {
+        /// The pre-release part, without its `-`.
+        pre: String,
+    },
 }
 
 /// The part of a version that a refusal names.
@@ -139,6 +159,37 @@ impl Version {
     #[must_use]
     pub fn prerelease(&self) -> bool {
         !self.pre.is_empty()
+    }
+
+    /// Whether the version is of a release tag: no pre-release part, or `alpha`, `beta` or `rc`
+    /// and a number from 1. A number has no leading zero by the grammar.
+    #[must_use]
+    pub fn release_form(&self) -> bool {
+        match self.pre.as_slice() {
+            [] => true,
+            [Identifier::Alphanumeric(stage), Identifier::Numeric(number)] => {
+                RELEASE_STAGES.contains(&stage.as_str()) && *number >= 1
+            }
+            _ => false,
+        }
+    }
+
+    /// Reads a release tag: a tag of [`Version::parse_tag`] in one of [`RELEASE_TAG_FORMS`].
+    ///
+    /// # Errors
+    ///
+    /// [`ReleaseTagProblem::Grammar`] for a tag outside the grammar, build metadata included,
+    /// and [`ReleaseTagProblem::Form`] for a version of another form, such as `v0.1.0-dev.5`.
+    pub fn parse_release_tag(tag: &str) -> Result<Self, ReleaseTagProblem> {
+        let version = Self::parse_tag(tag).map_err(ReleaseTagProblem::Grammar)?;
+        if version.release_form() {
+            Ok(version)
+        } else {
+            let pre = tag.split_once('-').map_or("", |(_, pre)| pre);
+            Err(ReleaseTagProblem::Form {
+                pre: pre.to_owned(),
+            })
+        }
     }
 
     /// Reads `MAJOR.MINOR.PATCH`, then a pre-release part after `-`, of ASCII text with no `+`.
@@ -372,13 +423,16 @@ pub struct Newest {
 impl Newest {
     /// The counted release with the highest version, among `releases`.
     ///
-    /// A draft never counts. A pre-release counts where `prereleases` is [`Prereleases::Count`],
-    /// or where `running` is a pre-release itself. `None` where nothing counts.
+    /// A draft never counts, and neither does a release whose tag is not of the release forms,
+    /// such as a build of main of before, `v0.1.0-dev.50`, which would sort above an alpha. A
+    /// pre-release counts where `prereleases` is [`Prereleases::Count`], or where `running` is a
+    /// pre-release itself. `None` where nothing counts.
     #[must_use]
     pub fn of(releases: &[Release], running: &Version, prereleases: Prereleases) -> Option<Self> {
         let counts_prereleases = prereleases == Prereleases::Count || running.prerelease();
         let release = releases
             .iter()
+            .filter(|release| release.version.release_form())
             .filter(|release| !release.draft && (counts_prereleases || !release.prerelease))
             .max_by(|a, b| a.version.cmp(&b.version))?;
         Some(Self {
@@ -405,151 +459,6 @@ impl Newest {
     pub fn prerelease(&self) -> bool {
         self.prerelease
     }
-}
-
-/// Why a release name or a run number does not fit the version that Cargo declares.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ReleaseNameProblem {
-    /// The declared version holds build metadata, and a release tag holds none.
-    #[error(
-        "the version {declared} of Cargo.toml holds build metadata after +, and no release can \
-         name it. Remove the part after + from Cargo.toml"
-    )]
-    BuildMetadata {
-        /// The version of Cargo.toml.
-        declared: String,
-    },
-    /// The declared version is outside the grammar of a release.
-    #[error("the version {declared} of Cargo.toml is not the version of a release: {problem}")]
-    Declared {
-        /// The version of Cargo.toml.
-        declared: String,
-        /// What the grammar refused.
-        problem: VersionProblem,
-    },
-    /// The number of a run is not a positive decimal of at most 19 digits with no leading zero.
-    #[error(
-        "the run number {run:?} is not a positive decimal of at most 19 digits with no leading \
-         zero"
-    )]
-    Run {
-        /// The number as it came.
-        run: String,
-    },
-    /// `v` and the name do not make the tag of a release.
-    #[error("the release name {name:?} does not make the tag of a release: {problem}")]
-    Tag {
-        /// The release name.
-        name: String,
-        /// What the grammar refused.
-        problem: VersionProblem,
-    },
-    /// The name is neither the declared version nor the version of a build of main of it.
-    #[error("the release name {name:?} is neither {declared} nor {declared}{separator}dev.N")]
-    Mismatch {
-        /// The release name.
-        name: String,
-        /// The version of Cargo.toml.
-        declared: String,
-        /// The byte before `dev`: `-`, or `.` after a pre-release part.
-        separator: char,
-    },
-}
-
-/// The version of a build of main: the declared version, then `dev` and the number of its run.
-///
-/// `0.1.0` and run 42 give `0.1.0-dev.42`, which comes before `0.1.0`. A pre-release keeps its
-/// part and `dev.N` follows it: `3.0.0-alpha.2` gives `3.0.0-alpha.2.dev.42`, which comes after
-/// `3.0.0-alpha.2`. The name makes a tag that [`Version::parse_tag`] takes.
-///
-/// # Errors
-///
-/// [`ReleaseNameProblem::BuildMetadata`] or [`ReleaseNameProblem::Declared`] for the declared
-/// version, [`ReleaseNameProblem::Run`] for the run number, and [`ReleaseNameProblem::Tag`] where
-/// the name passes a bound of the tag.
-pub fn dev_version(declared: &str, run: &str) -> Result<String, ReleaseNameProblem> {
-    let separator = dev_separator(declared)?;
-    run_number(run)?;
-    let name = format!("{declared}{separator}dev.{run}");
-    release_tag(&name)?;
-    Ok(name)
-}
-
-/// The version that a build names: the declared version where no release name is given, and the
-/// name where it is the declared version or a version of [`dev_version`] of it.
-///
-/// Without a name the declared version stands as it is, build metadata included, so a local build
-/// keeps working. With one, the declared version holds no build metadata, and the name is the
-/// declared version byte for byte or that version with `-dev.N` or `.dev.N` after it.
-///
-/// # Errors
-///
-/// [`ReleaseNameProblem::BuildMetadata`] or [`ReleaseNameProblem::Declared`] for the declared
-/// version, [`ReleaseNameProblem::Tag`] for a name outside the grammar of a tag,
-/// [`ReleaseNameProblem::Mismatch`] for a name of another version or form, and
-/// [`ReleaseNameProblem::Run`] for a bad run number after `dev.`.
-pub fn effective_version<'a>(
-    declared: &'a str,
-    named: Option<&'a str>,
-) -> Result<&'a str, ReleaseNameProblem> {
-    let Some(name) = named else {
-        return Ok(declared);
-    };
-    let separator = dev_separator(declared)?;
-    release_tag(name)?;
-    if name == declared {
-        return Ok(name);
-    }
-    let run = name
-        .strip_prefix(declared)
-        .and_then(|rest| rest.strip_prefix(separator))
-        .and_then(|rest| rest.strip_prefix("dev."))
-        .ok_or_else(|| ReleaseNameProblem::Mismatch {
-            name: name.to_owned(),
-            declared: declared.to_owned(),
-            separator,
-        })?;
-    run_number(run)?;
-    Ok(name)
-}
-
-/// Checks the declared version for a release, and gives the byte that comes before `dev`.
-fn dev_separator(declared: &str) -> Result<char, ReleaseNameProblem> {
-    if declared.contains('+') {
-        return Err(ReleaseNameProblem::BuildMetadata {
-            declared: declared.to_owned(),
-        });
-    }
-    let version = Version::parse(declared).map_err(|problem| ReleaseNameProblem::Declared {
-        declared: declared.to_owned(),
-        problem,
-    })?;
-    Ok(if version.prerelease() { '.' } else { '-' })
-}
-
-/// Checks a run number: a positive decimal of at most 19 digits, with no leading zero.
-fn run_number(run: &str) -> Result<(), ReleaseNameProblem> {
-    let positive = !run.is_empty()
-        && run.len() <= Version::DIGITS_MAX
-        && !run.starts_with('0')
-        && run.bytes().all(|byte| byte.is_ascii_digit());
-    if positive {
-        Ok(())
-    } else {
-        Err(ReleaseNameProblem::Run {
-            run: run.to_owned(),
-        })
-    }
-}
-
-/// Checks that `v` and the name make a tag that [`Version::parse_tag`] takes.
-fn release_tag(name: &str) -> Result<(), ReleaseNameProblem> {
-    Version::parse_tag(&format!("v{name}"))
-        .map(drop)
-        .map_err(|problem| ReleaseNameProblem::Tag {
-            name: name.to_owned(),
-            problem,
-        })
 }
 
 #[cfg(test)]

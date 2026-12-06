@@ -767,7 +767,7 @@ update_prereleases = false
 - A failure keeps what the last good check found, marked `failed` with its `reason`.
   [The update check fails](troubleshooting.md#the-update-check-fails) gives each reason.
 - A pre-release counts only with `update_prereleases = true`, or where the server runs a
-  pre-release itself, such as a build of `main`, `0.1.0-dev.42`.
+  pre-release itself, such as `0.2.0-alpha.1`.
 - An empty list of releases is a good check that found nothing. Today the check ends with
   `unavailable`: the list of releases of the project is not open to a request with no login yet.
 - The check reads the 150 newest releases. An older one is not seen.

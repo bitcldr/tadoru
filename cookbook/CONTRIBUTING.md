@@ -54,7 +54,7 @@ Author: [@<login>](https://github.com/<login>)
 ## Limits
 ```
 
-Requirements names the oldest release of Tadoru that the recipe works with, as "0.1.0-dev.31 or later". Find that
+Requirements names the oldest release of Tadoru that the recipe works with, as "0.1.0-alpha.1 or later". Find that
 release from the commands, flags and configuration values that the recipe uses, not from the release that you run. Say in the same
 line what came in that release. List each outside tool that the recipe calls, and each kind of machine or system that
 it needs.
@@ -80,7 +80,7 @@ Add a row to [The Tadoru Cookbook](README.md) in the same change:
 
 | Recipe                                                        | What it does                                           | Needs                  | Author                                 |
 | ------------------------------------------------------------- | ------------------------------------------------------ | ---------------------- | -------------------------------------- |
-| [Run Tadoru on a Raspberry Pi](run-tadoru-on-a-raspberry-pi/) | run Tadoru on a Raspberry Pi, and update it each night | 0.1.0-dev.31, curl, jq | [@bitcldr](https://github.com/bitcldr) |
+| [Run Tadoru on a Raspberry Pi](run-tadoru-on-a-raspberry-pi/) | run Tadoru on a Raspberry Pi, and update it each night | 0.1.0-alpha.1, curl, jq | [@bitcldr](https://github.com/bitcldr) |
 
 The Author column repeats the Author line of the README.
 

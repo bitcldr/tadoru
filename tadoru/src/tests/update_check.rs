@@ -508,8 +508,7 @@ fn a_commit_stops_the_check_before_the_routes_and_starts_it_after() {
 
 /// The check that the start builds takes the way that each commit writes, and the version that
 /// this build names, which the user agent of its feed names too. Break: a way of its own with no
-/// proxy, `CARGO_PKG_VERSION` in a build of the tests with `TADORU_RELEASE_VERSION=0.1.0-dev.1`,
-/// or a feed that `ReleaseCheck::new` does not give the version.
+/// proxy, another version than the one this build names, or a feed that `ReleaseCheck::new` does not give the version.
 #[test]
 fn the_check_of_the_start_takes_the_ways_of_the_run() {
     let runtime = runtime();

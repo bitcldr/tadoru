@@ -13,7 +13,6 @@ mod image;
 mod layer;
 mod payload;
 mod plan;
-mod pruning;
 mod publication;
 mod publish;
 mod registry;
@@ -28,7 +27,6 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use crate::error::Error;
-use tadoru_core::{Version, dev_version};
 
 use crate::event::{Env, Source, Trigger};
 use crate::plan::{Kind, Plan};
@@ -56,10 +54,12 @@ enum Release {
     /// Read the event of the run and decide which commit and version it releases, and write
     /// plan.json with the SHA-256 of this helper binary. It reads GITHUB_EVENT_NAME,
     /// GITHUB_EVENT_PATH, GITHUB_REF, GITHUB_SHA, GITHUB_REPOSITORY, GITHUB_RUN_ID and
-    /// GITHUB_RUN_NUMBER, for every trigger, and refuses a run that may not release. Run it in a
-    /// full checkout of the source commit: git fetches main, and the tag of a tag run, from
-    /// origin, and `gh` reads the CI runs, releases and tags of the repository with GH_TOKEN. It
-    /// prints `helper=<path>`, the binary whose digest the plan holds.
+    /// GITHUB_RUN_NUMBER, for every trigger, and refuses a run that may not release. A tag run
+    /// releases its tag, whose version is the Cargo version. A run by hand on main is a test build
+    /// of the Cargo version, which never publishes. Run it in a full checkout of the source
+    /// commit: git fetches main, and the tag of a tag run, from origin, and `gh` reads the CI
+    /// runs, releases and tags of the repository with GH_TOKEN. It prints `helper=<path>`, the
+    /// binary whose digest the plan holds.
     Plan {
         /// Where plan.json goes, outside the checkout.
         #[arg(long)]
@@ -128,15 +128,14 @@ enum Release {
         #[arg(long)]
         image_digest: Option<String>,
     },
-    /// Publish the release of the plan, one stage at a time. It copies the payload into a new
-    /// private directory under RUNNER_TEMP, and runs check-plan and the full check-payload, with
-    /// --sums and --image-digest, on that copy before any read of GitHub. Then it reads GitHub
-    /// and the registry, decides, and writes one step at a time: the draft stage makes the draft,
-    /// its assets and the image, and the final stage publishes and checks the release. It reads
-    /// GITHUB_REPOSITORY, GITHUB_EVENT_NAME, GITHUB_RUN_ID, GITHUB_RUN_NUMBER and GITHUB_REF, and
-    /// GITHUB_RUN_ATTEMPT where --stop-after-upload is set. gh reads GH_TOKEN, and skopeo the
-    /// login in its auth file. The final stage prints `verified=<tag>` after the check, then
-    /// prunes the dev releases below the floor and prints what it deleted and what it left.
+    /// Publish the release of the plan, one stage at a time. Only the plan of a tag run
+    /// publishes. It copies the payload into a new private directory under RUNNER_TEMP, and runs
+    /// check-plan and the full check-payload, with --sums and --image-digest, on that copy before
+    /// any read of GitHub. Then it reads GitHub and the registry, decides, and writes one step at
+    /// a time: the draft stage makes the draft, its assets and the image, and the final stage
+    /// publishes and checks the release. It reads GITHUB_REPOSITORY, GITHUB_EVENT_NAME,
+    /// GITHUB_RUN_ID, GITHUB_RUN_NUMBER and GITHUB_REF. gh reads GH_TOKEN, and skopeo the login in
+    /// its auth file. The final stage prints `verified=<tag>` after the check.
     Publish {
         #[arg(long, value_enum)]
         stage: publish::flow::Stage,
@@ -152,9 +151,6 @@ enum Release {
         /// The digest of the image, `sha256:<hex>`, that the build job gave as a job output.
         #[arg(long)]
         image_digest: String,
-        /// On attempt 1 of a run by hand, stop the draft stage on purpose after the uploads.
-        #[arg(long)]
-        stop_after_upload: bool,
     },
 }
 
@@ -187,15 +183,7 @@ fn main() -> ExitCode {
             payload,
             sums,
             image_digest,
-            stop_after_upload,
-        }) => release_publish(
-            stage,
-            &plan,
-            &payload,
-            &sums,
-            &image_digest,
-            stop_after_upload,
-        ),
+        }) => release_publish(stage, &plan, &payload, &sums, &image_digest),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -226,16 +214,10 @@ fn plan(out: &Path) -> Result<(), Error> {
     let declared = checkout::declared_version(dir)?;
     let releases: Vec<gate::GhRelease> =
         run::gh_api(&format!("repos/{repository}/releases?per_page=100"), ".[]")?;
+    gate::only_release_tags(&releases)?;
     let version = match &source.trigger {
         Trigger::Tag(tag) => gate::tag_version(tag, &declared)?,
-        Trigger::Main => {
-            let version = Version::parse(&dev_version(&declared, &run_number.to_string())?)?;
-            let published = releases.iter().map(|r| (r.tag_name.as_str(), r.draft));
-            if let Some(newest) = gate::newest_dev(published) {
-                checkout::not_older(dir, &source.sha, newest, &format!("v{version}"))?;
-            }
-            version
-        }
+        Trigger::Test => gate::release_version(&declared)?,
     };
     let tags: Vec<gate::Tag> =
         run::gh_api(&format!("repos/{repository}/tags?per_page=100"), ".[]")?;
@@ -245,7 +227,7 @@ fn plan(out: &Path) -> Result<(), Error> {
     let planned = Plan {
         sha: source.sha.clone(),
         kind: match source.trigger {
-            Trigger::Main => Kind::Main,
+            Trigger::Test => Kind::Test,
             Trigger::Tag(_) => Kind::Tag,
         },
         tag: format!("v{version}"),
@@ -309,7 +291,6 @@ fn release_build(path: &Path, out: &Path) -> Result<(), Error> {
     let release = tools::Release {
         time,
         sha: planned.sha.as_str(),
-        version: &planned.version,
     };
     let mise = tools::Mise::new(&top)?;
     let server = tools::Server::prepare(dir, &top, &release, &mise)?;
@@ -344,20 +325,16 @@ fn check_payload(
     Ok(())
 }
 
-/// `release publish`: the stop on purpose first, then the private copy of the payload and its full
-/// check, and only then the reads and writes of the stage.
+/// `release publish`: the private copy of the payload and its full check, and only then the reads
+/// and writes of the stage.
 fn release_publish(
     stage: publish::flow::Stage,
     path: &Path,
     payload_dir: &Path,
     sums: &str,
     image_digest: &str,
-    stop_flag: bool,
 ) -> Result<(), Error> {
     use publish::flow::{self, Done, Job};
-    let attempt = std::env::var("GITHUB_RUN_ATTEMPT").ok();
-    let event = variable("GITHUB_EVENT_NAME")?;
-    let stop = flow::stop_after_upload(stop_flag, stage, &event, attempt.as_deref())?;
     let repository = variable("GITHUB_REPOSITORY")?;
     let temp = std::env::var_os("RUNNER_TEMP").map_or_else(std::env::temp_dir, PathBuf::from);
     let name = match stage {
@@ -377,6 +354,12 @@ fn release_publish(
             source,
         })?;
     let (planned, bytes) = check_plan(path, None, Some(&copy))?;
+    // A test build is never published, whatever the workflow lets through.
+    if planned.kind != Kind::Tag {
+        return Err(Error::PublishTest {
+            version: planned.version.clone(),
+        });
+    }
     let version = &planned.version;
     let checked = payload::check(&copy, version, &bytes, path, Some(sums))?;
     let found = payload::check_image(&copy, version, &checked.archives, Some(image_digest))?;
@@ -409,22 +392,10 @@ fn release_publish(
         payload: &copy,
         requests: &requests,
         stage,
-        stop_after_upload: stop,
     };
     match flow::publish(&mut reader, &job)? {
         Done::Drafted { next } => println!("next={next}"),
-        Done::Verified(proof) => {
-            let tag = proof.tag().to_owned();
-            println!("verified={tag}");
-            let report = publish::prune::prune(&mut reader, proof, &mut |line| println!("{line}"))
-                .map_err(|source| Error::PruneFailed {
-                    tag,
-                    source: Box::new(source),
-                })?;
-            for line in report.lines() {
-                println!("{line}");
-            }
-        }
+        Done::Verified { tag } => println!("verified={tag}"),
     }
     Ok(())
 }
@@ -446,19 +417,16 @@ fn at_planned_commit(planned: &Plan, dir: &Path) -> Result<(), Error> {
     planned.check_head(&checkout::head(dir)?)
 }
 
-/// A push run of ci.yml for the commit, the run of the event where there is one, passed with its
-/// job `ci passed`. Where none passed, the refusal is of the newest run, which comes first.
+/// A push run of ci.yml for the commit passed with its job `ci passed`. Where none passed, the
+/// refusal is of the newest run, which comes first.
 fn check_ci(source: &Source, repository: &str) -> Result<(), Error> {
     let sha = source.sha.as_str();
-    let runs: Vec<gate::CiRun> = match source.ci_run {
-        Some(id) => run::gh_api(&format!("repos/{repository}/actions/runs/{id}"), ".")?,
-        None => run::gh_api(
-            &format!(
-                "repos/{repository}/actions/workflows/ci.yml/runs?event=push&head_sha={sha}&per_page=100"
-            ),
-            ".workflow_runs[]",
-        )?,
-    };
+    let runs: Vec<gate::CiRun> = run::gh_api(
+        &format!(
+            "repos/{repository}/actions/workflows/ci.yml/runs?event=push&head_sha={sha}&per_page=100"
+        ),
+        ".workflow_runs[]",
+    )?;
     let mut refused = None;
     for ci in &runs {
         let endpoint = format!(

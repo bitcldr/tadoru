@@ -287,6 +287,8 @@ pub(super) fn read_first(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && file == wal => continue,
             Err(error) => return Err(ReadFirst::Failed(format!("{}: {error}", file.display()))),
         };
+        // A hint for the read ahead. macOS has no such call, and the read works without it.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let _ = rustix::fs::fadvise(&opened, 0, None, rustix::fs::Advice::Sequential);
         loop {
             if cancelled() {

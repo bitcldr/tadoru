@@ -219,26 +219,25 @@ fn an_intake_that_panics_at_a_stop_with_items_in_the_queue_counts_them() {
     send(&run, 0, 5, NOW);
     taken(&run);
     run.flush_until("the rows on the disk", |_| run.ids_on_disk().len() == 5);
-    // The intake waits for the stop before its next wait, and panics at its first read of the
-    // stop, while the items wait in the queue.
+    // Park the intake before its next read. Queue the rows while it waits, then let the stop
+    // trigger the panic before it can take any of them.
+    let entered = Arc::new(AtomicBool::new(false));
     {
-        let of = Arc::downgrade(&shared);
+        let (of, entered) = (Arc::downgrade(&shared), Arc::clone(&entered));
         shared.before_wait.set(move || {
+            entered.store(true, Ordering::Release);
             if let Some(shared) = of.upgrade() {
                 until("the stop", || shared.is_stopping());
             }
+            panic!("the intake panics at the stop");
         });
     }
-    shared
-        .each_read
-        .set(|| panic!("the intake panics at the stop"));
+    until("the intake in its hook", || entered.load(Ordering::Acquire));
     send(&run, 5, 4, NOW);
-    until("the items in the queue", || {
-        shared.queued.load(Ordering::Acquire) >= 3
-    });
+    assert_eq!(shared.queued.load(Ordering::Acquire), 4);
     let ever = shared.dropped.ever();
     assert!(run.stop());
-    assert!(shared.dropped.ever() >= ever + 3);
+    assert_eq!(shared.dropped.ever(), ever + 4);
     assert_eq!(panic_gaps(&run).len(), 2);
     assert_eq!(run.ids_on_disk().len(), 5);
 }
