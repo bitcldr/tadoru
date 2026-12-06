@@ -60,6 +60,7 @@ impl Zone {
             soa_comment: None,
             unloaded: true,
             copied: false,
+            deadline: None,
         }
     }
 

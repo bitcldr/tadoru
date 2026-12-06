@@ -209,8 +209,19 @@ impl CopyTimers {
 ///
 /// The cell holds one value, and no other memory is published through it, so each access is
 /// relaxed: a reader sees the old deadline or the new one.
+///
+/// Two deadlines are equal where they are the same cell, not where they hold the same moment: a
+/// zone that holds another cell answers by another copy.
 #[derive(Clone)]
 pub struct CopyDeadline(Arc<AtomicU64>);
+
+impl PartialEq for CopyDeadline {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for CopyDeadline {}
 
 impl CopyDeadline {
     /// A new cell that holds `at`, in whole seconds.

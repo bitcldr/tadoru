@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use dns_proto::{Record, heap_block};
 
-use super::{Copy, Records};
+use super::{Copy, CopyDeadline, Records};
 use crate::footprint::{items, sum};
 use crate::{
     Origin, RecordKey, UncheckedZones, Zone, ZoneError, ZoneId, ZoneWarning, Zones,
@@ -59,6 +59,24 @@ impl Copy {
         }
     }
 
+    /// This copy with `deadline` as the deadline that its zone answers by
+    /// ([`Zone::copy_deadline`]). `config` gives each copy that it puts in a set a cell of its
+    /// own, so a reader that still holds the zone of the copy before reads the deadline of that
+    /// copy. Where the zone holds this very cell already, the copy is the same. Else the zone is
+    /// changed in place where nothing else holds it, and cloned where a set or another copy
+    /// shares it, as [`Copy::with_values_of`] does.
+    pub fn with_deadline(self, deadline: &CopyDeadline) -> Self {
+        if self.zone.deadline.as_ref() == Some(deadline) {
+            return self;
+        }
+        let mut zone = Arc::unwrap_or_clone(self.zone);
+        zone.deadline = Some(deadline.clone());
+        Self {
+            zone: Arc::new(zone),
+            received: self.received,
+        }
+    }
+
     /// The octets that the copy holds, as an estimate: the zone that it answers from
     /// ([`crate::Zone::footprint`]), counted once though a set shares it, and each record as its
     /// primary sent it ([`Copy::received`]), with its key and the block of the `Arc` that holds
@@ -83,6 +101,15 @@ impl Copy {
 
 /// The most entries of one node of the map of a standard B-tree.
 const NODE: usize = 11;
+
+impl Zone {
+    /// The deadline of the copy that this zone serves, where it is the zone of a copy that
+    /// `config` gave its deadline ([`Copy::with_deadline`]). `None` for every other zone, a
+    /// stopped one included.
+    pub fn copy_deadline(&self) -> Option<&CopyDeadline> {
+        self.deadline.as_ref()
+    }
+}
 
 impl UncheckedZones {
     /// [`UncheckedZones::with_zones`] with each zone behind an `Arc` that the caller shares, which

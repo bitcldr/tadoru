@@ -311,3 +311,37 @@ fn a_set_holds_the_arc_that_it_takes() {
     let owned = set.with_zones(vec![Zone::clone(&shared)]).unwrap();
     assert_eq!(held(&owned), Some(false));
 }
+
+/// A copy takes the cell of its deadline in its zone, which reads it back, and a clone of the zone
+/// shares the cell. A copy given the cell that its zone holds keeps that zone, the same `Arc`, so a
+/// set that shares it keeps it too. Another cell, of the same moment, is another deadline and
+/// another zone. Break: no return for the same cell clones the zone of a shared copy.
+#[test]
+fn a_copy_given_the_cell_that_it_holds_keeps_its_zone() {
+    let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+    let cell = CopyDeadline::new(at);
+    let copy = copy("").with_deadline(&cell);
+    assert_eq!(copy.zone().copy_deadline(), Some(&cell));
+    let shared = Arc::clone(copy.shared_zone());
+    let again = copy.with_deadline(&cell);
+    assert!(
+        Arc::ptr_eq(again.shared_zone(), &shared),
+        "the same cell cloned the zone"
+    );
+    let other = CopyDeadline::new(at);
+    assert_ne!(other, cell, "two cells are two deadlines");
+    let moved = again.with_deadline(&other);
+    assert!(!Arc::ptr_eq(moved.shared_zone(), &shared));
+    assert_eq!(moved.zone().copy_deadline(), Some(&other));
+    assert_eq!(
+        shared.copy_deadline(),
+        Some(&cell),
+        "the zone before keeps its cell"
+    );
+    let cloned = Zone::clone(&shared);
+    cell.set(at + std::time::Duration::from_secs(60));
+    assert_eq!(
+        cloned.copy_deadline().map(CopyDeadline::at),
+        Some(at + std::time::Duration::from_secs(60))
+    );
+}

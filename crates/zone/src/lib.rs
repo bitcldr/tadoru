@@ -1471,6 +1471,10 @@ pub struct Zone {
     /// Whether the records came from a transfer and met the rules of a copy, whose primary they
     /// are: a set warns of an alias at a target of such a zone, and refuses none.
     copied: bool,
+    /// The deadline of the copy that this zone serves ([`copy::Copy::with_deadline`]), which the
+    /// EDNS EXPIRE of an answer reads: one cell for each copy, shared by every clone of the zone,
+    /// so a check moves it with no publish. `None` for every other zone, and for a stopped one.
+    deadline: Option<copy::CopyDeadline>,
 }
 
 /// The values that a zone's `zone.toml` sets in place of `[zones]` of `server.toml`.
@@ -2076,6 +2080,7 @@ impl Zone {
             soa_comment: None,
             unloaded: false,
             copied: rules == Rules::Copy,
+            deadline: None,
         };
         // `cuts` took names out of `names`, which leaves room and tombstones that the capacity of a
         // map does not report. The charge of the memory of a version reads the capacity, so each
@@ -2807,6 +2812,8 @@ impl Zone {
             soa_comment: None,
             unloaded: self.unloaded,
             copied: self.copied,
+            // A stopped zone answers nothing, so it carries no deadline to answer by.
+            deadline: None,
         }
     }
 

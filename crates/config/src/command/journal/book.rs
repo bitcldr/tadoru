@@ -259,16 +259,11 @@ impl ZoneBook {
         self.held_copies().get(id).cloned()
     }
 
-    /// Hold `held` as the copy of zone `id`, with the cell of the deadline of the copy that it
-    /// replaces, where one stands: the task shares that cell, and it takes the deadline of
-    /// `held`.
+    /// Hold `held` as the copy of zone `id`, in place of the copy before. `held` keeps the cell of
+    /// its own deadline, which its zone answers by: the cell of a copy that it replaces stays
+    /// with that copy, and the task reads the new cell from the book after the try.
     pub(in crate::command) fn keep_copy(&self, id: &zone::ZoneId, held: HeldCopy) {
-        let mut copies = self.held_copies();
-        let held = match copies.get(id) {
-            Some(before) => held.with_cell_of(before),
-            None => held,
-        };
-        copies.insert(id.clone(), held);
+        self.held_copies().insert(id.clone(), held);
     }
 
     /// Keep the copy of each zone that `keep` names, and drop the others.

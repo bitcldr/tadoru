@@ -434,10 +434,13 @@ impl Locked<'_> {
             copy = copy.with_values_of(served);
         }
         let digest = copy.zone().digest();
+        // The cell of the deadline that the zone of the copy answers by, before any set takes
+        // the zone, so the set and the book share it.
+        let cell = CopyDeadline::new(deadline);
         let held = HeldCopy {
-            copy: Arc::new(copy),
+            copy: Arc::new(copy.with_deadline(&cell)),
             digest,
-            deadline: CopyDeadline::new(deadline),
+            deadline: cell,
             from,
             start,
         };

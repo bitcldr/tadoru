@@ -32,12 +32,13 @@ fn read(id: &str, apex: &str) -> Read {
     let apex = dns_proto::Name::from_text(apex).unwrap();
     let copy = Copy::read(id.clone(), apex, &text).unwrap().1;
     let digest = copy.zone().digest();
+    let cell = CopyDeadline::new(std::time::SystemTime::UNIX_EPOCH);
     Read {
         id,
         held: HeldCopy {
-            copy: Arc::new(copy),
+            copy: Arc::new(copy.with_deadline(&cell)),
             digest,
-            deadline: CopyDeadline::new(std::time::SystemTime::UNIX_EPOCH),
+            deadline: cell,
             from: "192.0.2.53:53".parse().unwrap(),
             start: None,
         },

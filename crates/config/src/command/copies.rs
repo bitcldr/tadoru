@@ -243,6 +243,9 @@ pub struct HeldCopy {
     copy: Arc<Copy>,
     /// The digest of the zone of the copy, which its load computed.
     digest: ContentDigest,
+    /// The cell of the deadline of this copy, the very cell that its zone answers by
+    /// ([`zone::Zone::copy_deadline`]). Each copy has its own: a load of a new copy never moves
+    /// the cell of the copy before, which a query that holds the zone before still reads.
     deadline: CopyDeadline,
     from: SocketAddr,
     /// What the start found of the copy that it read from the disk, and `None` for a copy that a
@@ -335,15 +338,6 @@ impl HeldCopy {
     /// `zone.toml`: the digest, the deadline and the primary stay.
     pub(in crate::command) fn with_copy(self, copy: Arc<Copy>) -> Self {
         Self { copy, ..self }
-    }
-
-    /// This copy with the cell of the deadline of `before`, which takes the deadline of this one.
-    pub(in crate::command) fn with_cell_of(self, before: &HeldCopy) -> Self {
-        before.deadline.set(self.deadline.at());
-        Self {
-            deadline: before.deadline.clone(),
-            ..self
-        }
     }
 }
 
@@ -460,8 +454,14 @@ impl ConfigManager {
                 .map_err(LoadRefused::Source)?;
         }
         // The values of the revision in force, which a revision that landed since the read above
-        // changed. The copy of a transfer holds its zone alone, so the zone takes them in place.
-        let copy = Arc::new(with_served_values(&published, id, load.copy));
+        // changed, and a cell of its own for the deadline of the new copy, which its zone answers
+        // by. The copy of a transfer holds its zone alone, so the zone takes both in place. The
+        // cell of the copy before stays as it is, so a query that still holds that zone reads its
+        // own deadline, and a load that fails below moves no deadline.
+        let copy = Arc::new(
+            with_served_values(&published, id, load.copy)
+                .with_deadline(&CopyDeadline::new(load.expires)),
+        );
         let zone = copy.zone();
         // Step 2: the serial witness judges the copy. The row covers the expire of the copy after
         // the clamps, and the deadline that the load sets too.
@@ -674,7 +674,9 @@ impl Locked<'_> {
     }
 
     /// Hold `copy`, whose zone has the digest `digest`, as the copy of zone `id`, which `from`
-    /// gave, serving to `expires`.
+    /// gave, serving to `expires`. The deadline is the cell that the zone of the copy answers by,
+    /// which takes `expires`: a new copy brings a cell of its own, and a load that finds its copy
+    /// served moves the cell of that copy, as a check does.
     fn keep_copy(
         &self,
         id: &ZoneId,
@@ -683,10 +685,11 @@ impl Locked<'_> {
         expires: SystemTime,
         from: SocketAddr,
     ) {
+        let deadline = cell_of(&copy, expires);
         let held = HeldCopy {
             copy,
             digest,
-            deadline: CopyDeadline::new(expires),
+            deadline,
             from,
             start: None,
         };
@@ -726,6 +729,24 @@ pub(in crate::command) fn served_zone<'s>(
         .zones
         .iter()
         .find(|zone| zone.origin() == Origin::Operator && zone.id() == id)
+}
+
+/// The cell of the deadline that the zone of `copy` answers by, set to `expires`. Every copy that
+/// the applier keeps has one, which its load or the start gave it. A copy with none gets a new
+/// cell that its zone does not read, so the zone answers with no EDNS EXPIRE, and the book still
+/// keeps a deadline.
+fn cell_of(copy: &Copy, expires: SystemTime) -> CopyDeadline {
+    debug_assert!(
+        copy.zone().copy_deadline().is_some(),
+        "a copy that the applier keeps answers by a deadline of its own"
+    );
+    match copy.zone().copy_deadline() {
+        Some(cell) => {
+            cell.set(expires);
+            cell.clone()
+        }
+        None => CopyDeadline::new(expires),
+    }
 }
 
 /// `copy` with what the revision of `published` sets on the zone at its id

@@ -1052,6 +1052,7 @@ fn a_remake_that_fails_names_what_it_moved() {
 mod commands;
 mod converts;
 mod copies;
+mod copy_cells;
 mod copy_checks;
 #[cfg(debug_assertions)]
 mod copy_commands;
