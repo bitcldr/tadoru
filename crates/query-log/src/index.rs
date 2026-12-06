@@ -1,0 +1,31 @@
+//! The index of the segment log, in two levels.
+//!
+//! The first level is always in memory: one small entry for each segment, with its place, its
+//! ranges of ids, of `at` and of time taken, the union of the client blooms of its frames and the
+//! count of its rows ([`Catalog`]). No snapshot holds it. A read copies the entries of the
+//! segments of its range at its start, and frees them at its end, so the prune frees the entry of a
+//! deleted segment at once, and a read that stalls holds only its own copy.
+//!
+//! The second level is read on demand: the index of the frames of a sealed segment, from its
+//! trailer, kept in a cache of [`INDEX_CACHE`] bytes, the least used out first ([`Cache`]). Each
+//! index counts against the bound until the last read that holds it lets it go, also after it
+//! left the cache. A read that needs one past the bound is refused as busy. The index of the open
+//! segment is not here: the writer publishes it with its snapshot.
+
+mod cache;
+mod catalog;
+
+#[cfg(test)]
+mod tests;
+
+pub use cache::{Cache, CacheFull, SegmentIndex};
+pub use catalog::{Catalog, Copied, SegmentEntry};
+
+/// The most bytes that the indexes of sealed segments hold in memory, those that reads still
+/// hold after they left the cache included.
+pub const INDEX_CACHE: usize = 32 << 20;
+
+/// The most bytes of an entry of the first level.
+pub const ENTRY_BYTES: usize = 200;
+
+const _: () = assert!(std::mem::size_of::<SegmentEntry>() <= ENTRY_BYTES);

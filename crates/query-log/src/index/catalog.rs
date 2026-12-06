@@ -1,0 +1,220 @@
+//! The first level of the index: an entry for each segment, always in memory.
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use crate::frame::{BLOOM_BYTES, IndexEntry, Kind};
+use crate::segment::{Known, Log, Place, Sealed, Shape};
+
+/// What the store keeps in memory of a segment that is not the open one.
+///
+/// The ranges and the counts are those of its frames of rows. A segment with no row has 0 rows,
+/// and its ranges say nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentEntry {
+    /// The number of the segment in the log, from its head.
+    pub number: u64,
+    pub place: Place,
+    /// Whether its trailer names its frames. Else a read walks its frames from the head.
+    pub sealed: bool,
+    pub first_id: u64,
+    pub last_id: u64,
+    pub min_at: i64,
+    pub max_at: i64,
+    pub min_elapsed_us: u32,
+    pub max_elapsed_us: u32,
+    /// The union of the client blooms of its frames.
+    pub client_bloom: [u8; BLOOM_BYTES],
+    pub rows: u64,
+}
+
+impl SegmentEntry {
+    /// The entry of a segment that a start read, where its head names its number.
+    #[must_use]
+    pub fn of_known(known: &Known) -> Option<Self> {
+        Some(Self {
+            number: known.number?,
+            place: known.place,
+            sealed: known.shape == Shape::Sealed,
+            first_id: known.first_id.unwrap_or(0),
+            last_id: known.last_id.unwrap_or(0),
+            min_at: known.min_at.unwrap_or(0),
+            max_at: known.max_at.unwrap_or(0),
+            min_elapsed_us: known.min_elapsed_us.unwrap_or(0),
+            max_elapsed_us: known.max_elapsed_us.unwrap_or(0),
+            client_bloom: known.client_bloom,
+            rows: known.rows,
+        })
+    }
+
+    /// The entry of a segment that the writer just sealed.
+    #[must_use]
+    pub fn of_sealed(sealed: &Sealed) -> Self {
+        let mut entry = Self {
+            number: sealed.number,
+            place: sealed.place,
+            sealed: true,
+            first_id: 0,
+            last_id: 0,
+            min_at: 0,
+            max_at: 0,
+            min_elapsed_us: 0,
+            max_elapsed_us: 0,
+            client_bloom: [0; BLOOM_BYTES],
+            rows: 0,
+        };
+        for frame in sealed
+            .entries
+            .iter()
+            .filter(|frame| frame.kind == Kind::Rows)
+        {
+            entry.add(frame);
+        }
+        entry
+    }
+
+    /// Count the frame of rows `frame` into the entry.
+    fn add(&mut self, frame: &IndexEntry) {
+        if self.rows == 0 {
+            self.first_id = frame.first_id;
+            self.min_at = frame.min_at;
+            self.max_at = frame.max_at;
+            self.min_elapsed_us = frame.min_elapsed_us;
+            self.max_elapsed_us = frame.max_elapsed_us;
+        }
+        self.first_id = self.first_id.min(frame.first_id);
+        self.last_id = self.last_id.max(frame.last_id);
+        self.min_at = self.min_at.min(frame.min_at);
+        self.max_at = self.max_at.max(frame.max_at);
+        self.min_elapsed_us = self.min_elapsed_us.min(frame.min_elapsed_us);
+        self.max_elapsed_us = self.max_elapsed_us.max(frame.max_elapsed_us);
+        for (union, bits) in self.client_bloom.iter_mut().zip(frame.client_bloom) {
+            *union |= bits;
+        }
+        self.rows += u64::from(frame.rows);
+    }
+}
+
+/// The entries that a read copied at its start: the segments of its range, in the order of their
+/// numbers, and the place of the open segment of its snapshot.
+#[derive(Debug, Clone, Default)]
+pub struct Copied {
+    pub segments: Vec<SegmentEntry>,
+    pub open: Option<(u64, Place)>,
+}
+
+impl Copied {
+    /// The place of the segment `number`, where the copy names it.
+    #[must_use]
+    pub fn place_of(&self, number: u64) -> Option<Place> {
+        match self.open {
+            Some((open, place)) if open == number => Some(place),
+            _ => self
+                .segments
+                .binary_search_by_key(&number, |segment| segment.number)
+                .ok()
+                .map(|at| self.segments[at].place),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Entries {
+    segments: BTreeMap<u64, SegmentEntry>,
+    open: Option<(u64, Place)>,
+}
+
+/// The first level of the index. The writer changes it at each open, seal and delete of a
+/// segment, each change a short hold of its lock, and a read copies the part of it that it needs.
+///
+/// The writer changes the catalog before it publishes the snapshot that the change goes with. A
+/// seal and the open of the next segment are one change, [`Catalog::rolled`], made before the
+/// publish of the snapshot that names the next segment. So a read of the new snapshot finds the
+/// sealed segment in the catalog, and a read of the snapshot before it, whose open segment is the
+/// sealed one, still finds the place of that segment and reads its rows from its own frames.
+#[derive(Debug, Default)]
+pub struct Catalog {
+    entries: Mutex<Entries>,
+}
+
+impl Catalog {
+    /// The catalog of the log after a start: each segment whose head names its number, and the
+    /// open segment.
+    #[must_use]
+    pub fn of_start(log: &Log) -> Self {
+        let catalog = Self::default();
+        {
+            let mut entries = catalog.lock();
+            for entry in log.segments.iter().filter_map(SegmentEntry::of_known) {
+                entries.segments.insert(entry.number, entry);
+            }
+            entries.open = Some((log.open.number(), log.open.place()));
+        }
+        catalog
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Entries> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The writer opened the segment `number` at `place`, with no seal before it, before it
+    /// publishes the snapshot that names it.
+    pub fn opened(&self, number: u64, place: Place) {
+        self.lock().open = Some((number, place));
+    }
+
+    /// The writer sealed a segment with no segment after it, as at a stop: it is no longer the
+    /// open one.
+    pub fn sealed(&self, sealed: &Sealed) {
+        let entry = SegmentEntry::of_sealed(sealed);
+        let mut entries = self.lock();
+        if entries.open.is_some_and(|(open, _)| open == entry.number) {
+            entries.open = None;
+        }
+        entries.segments.insert(entry.number, entry);
+    }
+
+    /// The writer sealed a segment and opened the segment `next` at `place`, in one change,
+    /// before it publishes the snapshot that names `next`.
+    pub fn rolled(&self, sealed: &Sealed, next: u64, place: Place) {
+        let entry = SegmentEntry::of_sealed(sealed);
+        let mut entries = self.lock();
+        entries.segments.insert(entry.number, entry);
+        entries.open = Some((next, place));
+    }
+
+    /// The segment `number` was deleted: its entry goes at once.
+    pub fn forget(&self, number: u64) {
+        self.lock().segments.remove(&number);
+    }
+
+    /// The segments that the catalog holds, the open one aside.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.lock().segments.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// A copy of the entries of the segments with rows that `keep` takes, and the place of the
+    /// segment `open`, the open segment of a snapshot, which a seal can have closed since.
+    pub fn copy(&self, open: Option<u64>, keep: impl Fn(&SegmentEntry) -> bool) -> Copied {
+        let entries = self.lock();
+        let place = |number: u64| match entries.open {
+            Some((held, place)) if held == number => Some(place),
+            _ => entries.segments.get(&number).map(|segment| segment.place),
+        };
+        Copied {
+            segments: entries
+                .segments
+                .values()
+                .filter(|segment| segment.rows > 0 && keep(segment))
+                .cloned()
+                .collect(),
+            open: open.and_then(|number| Some((number, place(number)?))),
+        }
+    }
+}

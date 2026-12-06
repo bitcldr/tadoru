@@ -142,6 +142,7 @@ mod open;
 #[cfg(all(test, target_os = "linux"))]
 mod place_start_tests;
 
+pub mod index;
 #[cfg(test)]
 mod migration_tests;
 #[cfg(test)]
