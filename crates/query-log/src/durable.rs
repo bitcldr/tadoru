@@ -471,18 +471,18 @@ enum Walk {
 /// A root of a tree by its device and inode.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
-    dev: u64,
+    dev: rustix::fs::Dev,
     ino: u64,
 }
 
 impl Key {
     #[allow(
         clippy::useless_conversion,
-        reason = "the types of the device and the inode differ by platform"
+        reason = "the type of the inode differs by platform"
     )]
     fn of(stat: &rustix::fs::Stat) -> Self {
         Self {
-            dev: u64::from(stat.st_dev),
+            dev: stat.st_dev,
             ino: u64::from(stat.st_ino),
         }
     }

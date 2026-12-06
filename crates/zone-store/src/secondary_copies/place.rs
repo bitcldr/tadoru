@@ -105,7 +105,14 @@ const OVERWRITE: OFlags = OFlags::WRONLY
     .union(OFlags::CLOEXEC);
 
 /// The mode of a file that this module writes. A copy is no secret: it is what the primary serves.
-const FILE_MODE: u32 = 0o644;
+const FILE_MODE: Mode = Mode::RUSR
+    .union(Mode::WUSR)
+    .union(Mode::RGRP)
+    .union(Mode::ROTH);
+
+/// The mode of a directory that this module makes: the mode of every directory of the crate, as
+/// flags, because the width of a raw mode differs by platform.
+const DIRECTORY_MODE: Mode = Mode::RWXU.union(Mode::RGRP).union(Mode::XGRP);
 
 /// A directory under the state root, held open, with its path for the words of an error.
 #[derive(Debug)]
@@ -176,7 +183,7 @@ impl Directory {
 
     /// The directory `name` in this one, made where it is missing, with a sync of this one.
     fn made_below(&self, name: &str) -> Result<Self, PlaceError> {
-        match rustix::fs::mkdirat(&self.held, name, Mode::from_raw_mode(crate::DIRECTORY_MODE)) {
+        match rustix::fs::mkdirat(&self.held, name, DIRECTORY_MODE) {
             Ok(()) => self.sync()?,
             Err(Errno::EXIST) => {}
             Err(errno) => return Err(io(self.path_of(name), errno)),
@@ -279,13 +286,8 @@ impl Directory {
     /// what it made.
     pub(super) fn write_temporary(&self, temporary: &str, bytes: &[u8]) -> Result<(), PlaceError> {
         let path = self.path_of(temporary);
-        let held = rustix::fs::openat(
-            &self.held,
-            temporary,
-            TEMPORARY,
-            Mode::from_raw_mode(FILE_MODE),
-        )
-        .map_err(|errno| io(path.clone(), errno))?;
+        let held = rustix::fs::openat(&self.held, temporary, TEMPORARY, FILE_MODE)
+            .map_err(|errno| io(path.clone(), errno))?;
         let mut file = std::fs::File::from(held);
         let written = hooks::write(&path)
             .and_then(|()| file.write_all(bytes))

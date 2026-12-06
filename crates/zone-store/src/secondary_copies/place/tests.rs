@@ -210,3 +210,16 @@ fn a_link_on_the_way_to_a_zone_is_refused() {
         Err(PlaceError::NotDirectory(_))
     ));
 }
+
+#[test]
+#[allow(
+    clippy::useless_conversion,
+    reason = "the width of a raw mode differs by platform"
+)]
+fn the_modes_as_flags_are_the_modes_of_the_crate() {
+    assert_eq!(
+        u32::from(super::DIRECTORY_MODE.bits()),
+        crate::DIRECTORY_MODE
+    );
+    assert_eq!(u32::from(super::FILE_MODE.bits()), 0o644);
+}
