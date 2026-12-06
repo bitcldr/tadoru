@@ -1,0 +1,640 @@
+//! The NOTIFY mode of the fuzz target `pipeline`: every input whose query has a header that reads
+//! with opcode 4. The target runs this mode before its other modes, so a NOTIFY meets these rules
+//! whatever its transport. The checks live here, so `cargo test` runs the seeds through them as
+//! the target does.
+//!
+//! An input is three control bytes, then the query, as the target reads every input. The first
+//! byte picks the transport and a quotient through `fuzz_control`. The quotient modulo 3 picks the
+//! sender: the primary `192.0.2.53`, a host inside the `notify_from` of `[zones]`, or a stranger.
+//! Divided by 3, an odd quotient sends a query over UDP or TCP from a load balancer with a PROXY
+//! header that names the sender. Divided by 6, a quotient of 3 modulo 4 builds the service with no
+//! slots of NOTIFY, which answers as it did before them. The service holds three secondaries:
+//! `corp.test` with no copy, `copy.test` with a copy at serial 7, and `\000.`, whose name a pointer
+//! into the header writes. The two other bytes are the size limit of the server over UDP.
+//!
+//! The rules:
+//!
+//! - A dropped query leaves nothing to send. A service with no slots keeps the rules of every
+//!   answer (`answer_for_fuzzing`).
+//! - A response, and a request outside the profile of RFC 1996, get no answer on any transport,
+//!   and no wake. The profile comes before the rule of a stranger over a stream.
+//! - A datagram behind a PROXY header gets no answer and no wake.
+//! - An answer reads, carries QR and opcode 4, and echoes the ID. Over UDP it is no longer than
+//!   the query. NOERROR carries AA and the one question of the request.
+//! - DNS over TLS, HTTPS and QUIC always answer REFUSED or BADVERS, and wake nothing.
+//! - A stranger gets no answer over UDP, and REFUSED, FORMERR or BADVERS over TCP. It wakes
+//!   nothing and leaves no slot.
+//! - A NOTIFY of the primary or of a host inside `notify_from` commits where its body reads, it
+//!   carries no signature, and its name is the apex of a secondary, in any case of its letters.
+//!   One that commits wakes once, and gets NOERROR or BADVERS, or over UDP no answer: a datagram
+//!   can commit and find no room for its answer. One that does not commit wakes nothing, leaves no
+//!   slot and gets no NOERROR.
+//! - BADVERS answers a request whose OPT record names a version of EDNS other than 0, and only
+//!   such a request, on any transport and to any sender.
+//! - A slot is of a zone of the fixture, holds the check, and names the primary as its sender
+//!   where the primary sent the NOTIFY and nobody else. A commit whose hint the zone does not hold
+//!   leaves a slot, and one with the serial that the zone holds leaves none.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, OnceLock};
+
+use dns_proto::notify::{NotifyError, Received};
+use dns_proto::{Header, Message, MessageKind, Name, Opcode, Rcode};
+
+use super::{Notifies, NotifyWake, outside_profile};
+use crate::{DnsService, QueryContext, Relays, Response, Settings, Streamed, Transport};
+
+const PRIMARY: [u8; 4] = [192, 0, 2, 53];
+const INSIDE: [u8; 4] = [198, 51, 100, 9];
+const STRANGER: [u8; 4] = [203, 0, 113, 7];
+const BALANCER: [u8; 4] = [192, 0, 2, 200];
+
+/// The three secondaries of the module documentation, built once.
+fn zones() -> Arc<zone::Zones> {
+    static ZONES: OnceLock<Arc<zone::Zones>> = OnceLock::new();
+    ZONES
+        .get_or_init(|| {
+            let notifiers = || {
+                zone::Notifiers::new(vec![SocketAddr::from((PRIMARY, 53))], None)
+                    .map(|notifiers| zone::Overrides::default().with_notifiers(Some(notifiers)))
+            };
+            let unloaded = |id: &str, apex: &str| {
+                let zone =
+                    zone::Zone::unloaded(zone::ZoneId::new(id).ok()?, Name::from_text(apex)?);
+                Some(zone.with_overrides(notifiers()?))
+            };
+            let copy = (|| {
+                let text = "$TTL 300\n@ IN SOA ns admin 7 3600 600 604800 300\n@ IN NS ns\n\
+                            ns IN A 192.0.2.1\n";
+                let id = zone::ZoneId::new("copy-test").ok()?;
+                let zone = zone::Zone::read(id, Name::from_text("copy.test")?, text).ok()?;
+                Some(zone.with_overrides(notifiers()?))
+            })();
+            let zones = [
+                unloaded("corp-test", "corp.test"),
+                unloaded("odd", "\\000."),
+                copy,
+            ];
+            let zones = zones.into_iter().flatten().collect();
+            Arc::new(zone::Zones::new(zones, zone::Served::Upstream).unwrap_or_default())
+        })
+        .clone()
+}
+
+/// Who sends the NOTIFY of an input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Who {
+    Primary,
+    Inside,
+    Stranger,
+}
+
+impl Who {
+    fn address(self) -> IpAddr {
+        IpAddr::from(match self {
+            Self::Primary => PRIMARY,
+            Self::Inside => INSIDE,
+            Self::Stranger => STRANGER,
+        })
+    }
+}
+
+/// What the control bytes of an input pick.
+#[derive(Debug, Clone, Copy)]
+struct Picked {
+    transport: Transport,
+    who: Who,
+    relayed: bool,
+    bare: bool,
+    server_limit: u16,
+}
+
+/// The control of an input of this mode, with its query, or `None` for an input of another mode.
+fn notify_input(data: &[u8]) -> Option<(Picked, &[u8])> {
+    let [control, high, low, query @ ..] = data else {
+        return None;
+    };
+    let header = Header::parse(query).ok()?;
+    if header.flags.opcode() != Opcode::NOTIFY {
+        return None;
+    }
+    let (transport, quotient) = crate::transfer::fuzz_control(*control);
+    let who = match quotient % 3 {
+        0 => Who::Primary,
+        1 => Who::Inside,
+        _ => Who::Stranger,
+    };
+    let picked = Picked {
+        transport,
+        who,
+        relayed: (quotient / 3) % 2 == 1 && matches!(transport, Transport::Udp | Transport::Tcp),
+        bare: (quotient / 6) % 4 == 3,
+        server_limit: u16::from_be_bytes([*high, *low]),
+    };
+    Some((picked, query))
+}
+
+/// The checks of the module documentation, for the target: `None` where the input is not of the
+/// NOTIFY mode, and the rule that failed otherwise.
+pub async fn notify_for_fuzzing(data: &[u8]) -> Option<Result<(), String>> {
+    let (picked, query) = notify_input(data)?;
+    let settings = Settings {
+        zones: zones(),
+        zone_notify_from: dns_proto::IpNet::parse("198.51.100.0/24")
+            .into_iter()
+            .collect(),
+        proxy_protocol_from: dns_proto::IpNet::parse("192.0.2.200").into_iter().collect(),
+        rates: tadoru_core::RateLimits::off(),
+        ..Settings::default()
+    };
+    let (notifies, wake) = Notifies::new();
+    let service = DnsService::new().built_with(settings);
+    let service = match picked.bare {
+        true => service,
+        false => service.with_notifies(notifies),
+    };
+    let peer = match picked.relayed {
+        true => SocketAddr::from((BALANCER, 40000)),
+        false => SocketAddr::new(picked.who.address(), 40000),
+    };
+    let mut ctx = QueryContext::new(
+        crate::PeerAddress::new(peer)?,
+        SocketAddr::from(([192, 0, 2, 10], 53)),
+        picked.transport,
+        picked.server_limit,
+        Relays::PLAIN,
+    );
+    if picked.relayed {
+        let header = Relays::Ip {
+            proxy_header: true,
+            http: None,
+        };
+        ctx = ctx
+            .with_relays(header)
+            .with_client_address(picked.who.address())?;
+    }
+    let mut out = Vec::new();
+    let response = match picked.transport.is_datagram() {
+        true => service.handle(query, ctx, &mut out).await,
+        false => match service.handle_stream(query, ctx, &mut out).await {
+            Streamed::Once(response) => response,
+            Streamed::Transfer(_) => return Some(Err(String::from("a NOTIFY began a transfer"))),
+        },
+    };
+    Some(checked(picked, query, response, &out, &wake))
+}
+
+/// The rules of the module documentation for one input.
+fn checked(
+    picked: Picked,
+    query: &[u8],
+    response: Response,
+    out: &[u8],
+    wake: &NotifyWake,
+) -> Result<(), String> {
+    let transport = picked.transport;
+    if response == Response::Drop && !out.is_empty() {
+        return Err(String::from("a dropped NOTIFY left bytes to send"));
+    }
+    if picked.bare {
+        return match response {
+            Response::Drop => Ok(()),
+            _ => crate::transfer::fuzzing::answer_for_fuzzing(
+                query,
+                out,
+                transport,
+                picked.server_limit,
+            ),
+        };
+    }
+    let answered = match response {
+        Response::Answered => true,
+        Response::Drop => false,
+        other => return Err(format!("a NOTIFY ended as {other:?}")),
+    };
+    let read = Received::read(query);
+    let outside = outside_profile(query)
+        || matches!(read, Err(NotifyError::NotARequest | NotifyError::Profile));
+    let pending = wake.pending();
+    let slots = wake.take();
+    if outside {
+        return match (answered, pending, slots.is_empty()) {
+            (false, 0, true) => Ok(()),
+            _ => Err(String::from(
+                "a NOTIFY outside the profile was answered or woke",
+            )),
+        };
+    }
+    if picked.relayed && transport.is_datagram() {
+        return match answered || pending != 0 || !slots.is_empty() {
+            true => Err(String::from(
+                "a datagram behind a PROXY header was answered or woke",
+            )),
+            false => Ok(()),
+        };
+    }
+    let answer = match answered {
+        true => Some(answer_of(query, out, transport)?),
+        false => None,
+    };
+    let rcode = answer.as_ref().map(Message::rcode);
+    // BADVERS answers a request whose OPT record names a version of EDNS other than 0, and only
+    // such a request.
+    let versioned = read
+        .as_ref()
+        .ok()
+        .and_then(Received::edns)
+        .is_some_and(|edns| edns.version != 0);
+    if rcode == Some(Rcode::BADVERS) && !versioned {
+        return Err(String::from(
+            "BADVERS to a request of EDNS version 0 or none",
+        ));
+    }
+    if answered && versioned && rcode != Some(Rcode::BADVERS) {
+        return Err(format!(
+            "{rcode:?} to a request of an EDNS version other than 0"
+        ));
+    }
+    if transport.is_encrypted() {
+        if !matches!(rcode, Some(Rcode::REFUSED | Rcode::BADVERS)) || pending != 0 {
+            return Err(format!(
+                "an encrypted NOTIFY got {rcode:?} and {pending} wakes"
+            ));
+        }
+        return Ok(());
+    }
+    if picked.who == Who::Stranger {
+        let allowed = match transport.is_datagram() {
+            true => rcode.is_none(),
+            false => matches!(
+                rcode,
+                Some(Rcode::REFUSED | Rcode::FORMERR | Rcode::BADVERS)
+            ),
+        };
+        if !allowed || pending != 0 || !slots.is_empty() {
+            return Err(format!("a stranger got {rcode:?} and {pending} wakes"));
+        }
+        return Ok(());
+    }
+    // A NOTIFY of the primary or of a host inside `notify_from` commits where its body reads, it
+    // carries no signature, and its name is the apex of a secondary of the fixture.
+    let commits = read
+        .as_ref()
+        .is_ok_and(|read| !read.signed() && secondary_at(read.apex()));
+    if commits && pending != 1 {
+        return Err(format!("a NOTIFY that commits got {rcode:?} and no wake"));
+    }
+    // Only a datagram can commit and find no room for its answer.
+    let unanswered = rcode.is_none() && transport.is_datagram();
+    if commits && !(unanswered || matches!(rcode, Some(Rcode::NOERROR | Rcode::BADVERS))) {
+        return Err(format!("a NOTIFY that commits got {rcode:?}"));
+    }
+    if !commits && (pending != 0 || !slots.is_empty() || rcode == Some(Rcode::NOERROR)) {
+        return Err(format!(
+            "a NOTIFY that commits nothing got {rcode:?} and {pending} wakes"
+        ));
+    }
+    slot_rules(picked, read.ok().as_ref(), commits, &slots)
+}
+
+/// Whether `apex` is the apex of a secondary of the fixture, in any case of its letters.
+fn secondary_at(apex: &Name<'_>) -> bool {
+    zones()
+        .at_apex(apex)
+        .is_some_and(|zone| zone.enabled() && zone.overrides().notifiers().is_some())
+}
+
+/// The answer in `out` to `query`, held to the rules of every answer to a NOTIFY.
+fn answer_of(query: &[u8], out: &[u8], transport: Transport) -> Result<Message<'static>, String> {
+    let answer = Message::parse(out)
+        .map_err(|error| format!("an answer that does not read: {error}"))?
+        .into_owned();
+    let header = Header::parse(query).map_err(|error| error.to_string())?;
+    if answer.flags.kind() != MessageKind::Response || answer.flags.opcode() != Opcode::NOTIFY {
+        return Err(String::from("an answer without QR or opcode 4"));
+    }
+    if answer.id != header.id {
+        return Err(String::from("an answer with another ID"));
+    }
+    if transport.is_datagram() && out.len() > query.len() {
+        return Err(format!("{} octets over UDP to {}", out.len(), query.len()));
+    }
+    if answer.rcode() == Rcode::NOERROR {
+        let read = Received::read(query).map_err(|error| error.to_string())?;
+        let asked = match answer.questions.as_slice() {
+            [question] => question.name.eq_exact(read.apex()),
+            _ => false,
+        };
+        if !answer.flags.authoritative() || !asked || !answer.answers.is_empty() {
+            return Err(String::from(
+                "NOERROR without AA or the question of the request",
+            ));
+        }
+    }
+    Ok(answer)
+}
+
+/// The rules of a slot, for a NOTIFY of the primary or of a host inside `notify_from` that
+/// `commits` or not.
+fn slot_rules(
+    picked: Picked,
+    read: Option<&Received>,
+    commits: bool,
+    slots: &[super::Notified],
+) -> Result<(), String> {
+    if slots.len() > 1 {
+        return Err(format!("one NOTIFY left {} slots", slots.len()));
+    }
+    let sender = (picked.who == Who::Primary).then(|| SocketAddr::from((PRIMARY, 53)));
+    if let Some(slot) = slots.first() {
+        let known = ["corp-test", "copy-test", "odd"].contains(&slot.zone().as_str());
+        if !known || !slot.check() || slot.sender() != sender {
+            return Err(format!("a slot of the wrong shape: {slot:?}"));
+        }
+    }
+    // The serial that the zone at the name holds, found as the service finds it, so the case of
+    // the letters of the name does not count.
+    let needs = read.is_some_and(|read| {
+        let held = zones()
+            .at_apex(read.apex())
+            .and_then(|zone| zone.held_soa().map(|soa| soa.serial));
+        read.serial().is_none() || read.serial() != held
+    });
+    if commits && needs && slots.is_empty() {
+        return Err(String::from(
+            "a NOTIFY that commits and needs a check left no slot",
+        ));
+    }
+    if !needs && !slots.is_empty() {
+        return Err(String::from("a NOTIFY with the held serial left a slot"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// A NOTIFY of `apex` with these flags, an optional hint, an optional OPT record of the upper
+    /// bits of a code and a version, and a TSIG record where `signed`.
+    fn notify(
+        flags: u16,
+        apex: &str,
+        hint: Option<u32>,
+        opt: Option<(u8, u8)>,
+        signed: bool,
+    ) -> Vec<u8> {
+        crate::notify::tests::Ask {
+            flags,
+            serial: hint,
+            opt,
+            tsig: signed,
+            ..crate::notify::tests::Ask::of(apex)
+        }
+        .bytes()
+    }
+
+    /// `query` behind the control byte `control` and the limit 1232.
+    fn input(control: u8, query: &[u8]) -> Vec<u8> {
+        let mut data = vec![control, 0x04, 0xd0];
+        data.extend_from_slice(query);
+        data
+    }
+
+    /// The seeds of the mode, each a name this test names: `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p
+    /// pipeline seeds` writes them to `fuzz/seeds/pipeline/`, and each passes the checks here. The
+    /// control bytes: 0 is UDP from the primary, 1 TCP from the primary, 2 TLS, 5 UDP from a host
+    /// inside `notify_from`, 10 UDP from a stranger, 11 TCP from a stranger, 15 UDP from the load
+    /// balancer for the primary, and 90 UDP to the service with no slots.
+    fn seeds() -> Vec<(&'static str, Vec<u8>)> {
+        let ok = || notify(0x2400, "corp.test", Some(5), None, false);
+        let pointer = [
+            0xbe, 0xef, 0x24, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 0xc0, 5, 0, 6, 0, 1,
+        ];
+        vec![
+            ("notify-primary-udp", input(0, &ok())),
+            ("notify-primary-tcp", input(1, &ok())),
+            ("notify-primary-tls", input(2, &ok())),
+            ("notify-inside-udp", input(5, &ok())),
+            ("notify-stranger-udp", input(10, &ok())),
+            ("notify-stranger-tcp", input(11, &ok())),
+            ("notify-relayed-udp", input(15, &ok())),
+            ("notify-bare-udp", input(90, &ok())),
+            (
+                "notify-response",
+                input(1, &notify(0xa400, "corp.test", None, None, false)),
+            ),
+            (
+                "notify-rd",
+                input(11, &notify(0x2500, "corp.test", None, None, false)),
+            ),
+            (
+                "notify-extended-code",
+                input(1, &notify(0x2400, "corp.test", None, Some((1, 0)), false)),
+            ),
+            (
+                "notify-edns-version",
+                input(0, &notify(0x2400, "corp.test", None, Some((0, 1)), false)),
+            ),
+            (
+                "notify-signed",
+                input(1, &notify(0x2400, "corp.test", None, None, true)),
+            ),
+            (
+                "notify-held-hint",
+                input(0, &notify(0x2400, "copy.test", Some(7), None, false)),
+            ),
+            (
+                "notify-held-hint-case",
+                input(0, &notify(0x2400, "COPY.TEST", Some(7), None, false)),
+            ),
+            ("notify-commit-no-answer", input(0, &pointer)),
+        ]
+    }
+
+    #[tokio::test]
+    async fn notify_seeds_keep_the_rules() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/pipeline");
+        for (name, data) in seeds() {
+            assert!(notify_input(&data).is_some(), "{name} is of the mode");
+            let checked = notify_for_fuzzing(&data).await.expect("of the mode");
+            assert_eq!(checked, Ok(()), "{name}");
+            let path = dir.join(name);
+            if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+                std::fs::write(&path, &data).expect("a seed");
+            }
+            let held = std::fs::read(&path).unwrap_or_default();
+            assert_eq!(
+                held, data,
+                "{name} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p pipeline seeds"
+            );
+        }
+    }
+
+    /// The checks refuse a BADVERS to a NOTIFY that commits where no wake and no slot came with it:
+    /// the answer of the service with its wake passes, and the same answer with a wake that saw
+    /// nothing fails.
+    #[tokio::test]
+    async fn badvers_with_no_wake_and_no_slot_fails_the_checks() {
+        let data = input(0, &notify(0x2400, "corp.test", None, Some((0, 1)), false));
+        let (picked, query) = notify_input(&data).unwrap();
+        let (notifies, wake) = Notifies::new();
+        let service = DnsService::new()
+            .built_with(Settings {
+                zones: zones(),
+                rates: tadoru_core::RateLimits::off(),
+                ..Settings::default()
+            })
+            .with_notifies(notifies);
+        let ctx = QueryContext::new(
+            crate::PeerAddress::new(SocketAddr::from((PRIMARY, 40000))).unwrap(),
+            SocketAddr::from(([192, 0, 2, 10], 53)),
+            Transport::Udp,
+            1232,
+            Relays::PLAIN,
+        );
+        let mut out = Vec::new();
+        let response = service.handle(query, ctx, &mut out).await;
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::BADVERS);
+        let (_ends, saw_nothing) = Notifies::new();
+        let refused = checked(picked, query, response, &out, &saw_nothing);
+        assert_eq!(
+            refused,
+            Err(format!(
+                "a NOTIFY that commits got {:?} and no wake",
+                Some(Rcode::BADVERS)
+            ))
+        );
+        assert_eq!(checked(picked, query, response, &out, &wake), Ok(()));
+    }
+
+    /// A NOTIFY of `corp.test` from the primary over TCP, with an OPT record of `opt`, as the
+    /// service answers it: what the input picks, the request, the answer and the wake, and the
+    /// service, which holds the other end of the wake.
+    async fn committed_over_tcp(
+        opt: Option<(u8, u8)>,
+    ) -> (Picked, Vec<u8>, Vec<u8>, NotifyWake, DnsService) {
+        let data = input(1, &notify(0x2400, "corp.test", None, opt, false));
+        let (picked, query) = notify_input(&data).unwrap();
+        let (notifies, wake) = Notifies::new();
+        let service = DnsService::new()
+            .built_with(Settings {
+                zones: zones(),
+                rates: tadoru_core::RateLimits::off(),
+                ..Settings::default()
+            })
+            .with_notifies(notifies);
+        let ctx = QueryContext::new(
+            crate::PeerAddress::new(SocketAddr::from((PRIMARY, 40000))).unwrap(),
+            SocketAddr::from(([192, 0, 2, 10], 53)),
+            Transport::Tcp,
+            1232,
+            Relays::PLAIN,
+        );
+        let mut out = Vec::new();
+        let Streamed::Once(response) = service.handle_stream(query, ctx, &mut out).await else {
+            panic!("a NOTIFY is no transfer");
+        };
+        assert_eq!(response, Response::Answered);
+        (picked, query.to_vec(), out, wake, service)
+    }
+
+    /// A NOTIFY that commits over TCP always gets an answer: the checks refuse no answer there.
+    /// The control: the answer that the service wrote passes.
+    #[tokio::test]
+    async fn a_commit_over_tcp_with_no_answer_fails_the_checks() {
+        let (picked, query, _, wake, _service) = committed_over_tcp(None).await;
+        let refused = checked(picked, &query, Response::Drop, &[], &wake);
+        assert_eq!(
+            refused,
+            Err(format!("a NOTIFY that commits got {:?}", None::<Rcode>))
+        );
+        let (picked, query, out, wake, _service) = committed_over_tcp(None).await;
+        assert_eq!(
+            checked(picked, &query, Response::Answered, &out, &wake),
+            Ok(())
+        );
+    }
+
+    /// BADVERS to a NOTIFY of EDNS version 0 fails the checks, though it committed. The control:
+    /// the NOERROR that the service wrote passes.
+    #[tokio::test]
+    async fn badvers_to_version_0_fails_the_checks() {
+        let (picked, query, out, wake, _service) = committed_over_tcp(Some((0, 0))).await;
+        let mut badvers = Message::parse(&out).unwrap().into_owned();
+        assert_eq!(badvers.rcode(), Rcode::NOERROR);
+        badvers.set_rcode(Rcode::BADVERS);
+        let mut wrong = Vec::new();
+        badvers.write(&mut wrong).unwrap();
+        let refused = checked(picked, &query, Response::Answered, &wrong, &wake);
+        assert_eq!(
+            refused,
+            Err(String::from(
+                "BADVERS to a request of EDNS version 0 or none"
+            ))
+        );
+        let (picked, query, out, wake, _service) = committed_over_tcp(Some((0, 0))).await;
+        assert_eq!(
+            checked(picked, &query, Response::Answered, &out, &wake),
+            Ok(())
+        );
+    }
+
+    /// An answer other than BADVERS to a NOTIFY of EDNS version 1 fails the checks: here the
+    /// BADVERS of the service, rewritten to NOERROR with AA. The control: the BADVERS itself
+    /// passes.
+    #[tokio::test]
+    async fn noerror_to_version_1_fails_the_checks() {
+        let (picked, query, out, wake, _service) = committed_over_tcp(Some((0, 1))).await;
+        let mut noerror = Message::parse(&out).unwrap().into_owned();
+        assert_eq!(noerror.rcode(), Rcode::BADVERS);
+        noerror.set_rcode(Rcode::NOERROR);
+        noerror.flags = noerror.flags.with_authoritative(true);
+        let mut wrong = Vec::new();
+        noerror.write(&mut wrong).unwrap();
+        let refused = checked(picked, &query, Response::Answered, &wrong, &wake);
+        assert_eq!(
+            refused,
+            Err(format!(
+                "{:?} to a request of an EDNS version other than 0",
+                Some(Rcode::NOERROR)
+            ))
+        );
+        let (picked, query, out, wake, _service) = committed_over_tcp(Some((0, 1))).await;
+        assert_eq!(
+            checked(picked, &query, Response::Answered, &out, &wake),
+            Ok(())
+        );
+    }
+
+    /// The pointer seed commits and gets no answer over UDP, the case of a commit with no answer.
+    #[tokio::test]
+    async fn the_pointer_seed_commits_with_no_answer() {
+        let (_, data) = seeds()
+            .into_iter()
+            .find(|(name, _)| *name == "notify-commit-no-answer")
+            .unwrap();
+        let (picked, query) = notify_input(&data).unwrap();
+        assert_eq!(picked.who, Who::Primary);
+        let (notifies, wake) = Notifies::new();
+        let service = DnsService::new()
+            .built_with(Settings {
+                zones: zones(),
+                rates: tadoru_core::RateLimits::off(),
+                ..Settings::default()
+            })
+            .with_notifies(notifies);
+        let ctx = QueryContext::new(
+            crate::PeerAddress::new(SocketAddr::from((PRIMARY, 40000))).unwrap(),
+            SocketAddr::from(([192, 0, 2, 10], 53)),
+            Transport::Udp,
+            1232,
+            Relays::PLAIN,
+        );
+        let mut out = Vec::new();
+        assert_eq!(service.handle(query, ctx, &mut out).await, Response::Drop);
+        assert_eq!(wake.pending(), 1);
+        assert_eq!(wake.take().len(), 1);
+    }
+}

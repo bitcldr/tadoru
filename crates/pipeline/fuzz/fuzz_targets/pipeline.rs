@@ -53,6 +53,14 @@
 //!   answer is nothing, an answer with nothing in it and no Extended DNS Error, or the empty answer
 //!   with TC set, each no longer than the query. The checks live in
 //!   `crates/pipeline/src/stranger_fuzzing.rs`.
+//! - A query whose header reads with opcode 4 is a NOTIFY, and goes to its own mode before every
+//!   mode above. The control bytes pick the sender (the primary of a secondary zone, a host inside
+//!   `notify_from`, or a stranger), a load balancer with a PROXY header, and a service with no slots
+//!   of NOTIFY. A response or a request outside the profile of RFC 1996 gets no answer. A stranger
+//!   gets no answer over UDP, and wakes nothing on any transport. NOERROR comes only with the one
+//!   wake of a commit, and a commit can get no answer only over UDP. BADVERS answers only a request
+//!   whose OPT names a version other than 0. The checks live in
+//!   `crates/pipeline/src/notify/fuzzing.rs`.
 
 #![no_main]
 
@@ -147,6 +155,13 @@ fuzz_target!(|data: &[u8]| {
     // 250, so the seeds of 0 and 1 kept UDP and TCP when the encrypted transports joined, and DoH
     // on HTTP/3 from 250, which no saved input starts with.
     if data.len() < 3 {
+        return;
+    }
+    // A NOTIFY first, before every mode below that would take opcode 4.
+    if let Some(checked) = runtime().block_on(pipeline::notify_for_fuzzing(data)) {
+        if let Err(failure) = checked {
+            panic!("{failure}");
+        }
         return;
     }
     if let Some(checked) = runtime().block_on(pipeline::stream_for_fuzzing(data)) {

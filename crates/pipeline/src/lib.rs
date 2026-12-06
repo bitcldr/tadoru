@@ -130,6 +130,8 @@ pub use tadoru_core::PeerAddress;
 pub use context::QueryContext;
 pub use forward::{Concurrency, Forwarding, Probed};
 pub use gate::ConnectionGate;
+#[cfg(fuzzing)]
+pub use notify::fuzzing::notify_for_fuzzing;
 pub use policy::{BLOCKED_TTL, Blocking, Group, Groups, WalkBase};
 pub use restore::{CacheRestore, RestoreProblem};
 pub use search::{

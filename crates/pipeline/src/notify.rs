@@ -47,6 +47,9 @@ use zone::{NotifySender, Zone, ZoneId, Zones};
 use crate::policy::Policy;
 use crate::{DnsService, QueryContext, Response, telemetry};
 
+/// The NOTIFY mode of the fuzz target `pipeline`.
+#[cfg(any(test, fuzzing))]
+pub(crate) mod fuzzing;
 #[cfg(test)]
 mod tests;
 
@@ -378,7 +381,7 @@ impl NotifyWake {
     }
 
     /// Whether a wake waits that [`NotifyWake::woken`] has not seen: 0 or 1.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    #[cfg(any(test, fuzzing, all(debug_assertions, feature = "test-support")))]
     pub fn pending(&self) -> usize {
         usize::from(self.woken.has_changed().unwrap_or(false))
     }
