@@ -11,11 +11,14 @@ use base64::Engine as _;
 use config::{Decided, Source as RootSource};
 
 use super::*;
-use crate::cli::secret::{EUID, FILES_HOOK, OWNER};
+use crate::cli::secret::{EUID, OWNER};
 // The faults of the files of the secrets are a hook of `front`, in a build with debug assertions
 // alone.
 #[cfg(debug_assertions)]
-use crate::secrets::{INJECTED, When};
+use crate::{
+    cli::secret::FILES_HOOK,
+    secrets::{INJECTED, When},
+};
 
 /// A marker that no fixed text of the command holds.
 const MARKER: &[u8] = b"MARKER-7s1g-key";
