@@ -1764,10 +1764,10 @@ code, and you read the line.
 
 ```bash
 # One line, and exit zero where the server is serving.
-tadoru health --data-dir ./data
+tadoru health --data-dir ./data --runtime-dir ./data/run
 
 # What the endpoint said, for a script.
-tadoru health --data-dir ./data --json
+tadoru health --data-dir ./data --runtime-dir ./data/run --json
 ```
 
 ```
@@ -2033,15 +2033,15 @@ refuse, or a default server that does not read. Standard error says why.
 
 ```bash
 # Write an archive. The passphrase encrypts the secrets and is not stored.
-tadoru backup --data-dir ./data --output tadoru-backup.tar.gz \
+tadoru backup --data-dir ./data --runtime-dir ./data/run --output tadoru-backup.tar.gz \
   --passphrase-file ./passphrase
 
 # Say what a restore will replace and delete, and replace nothing.
-tadoru restore tadoru-backup.tar.gz --data-dir ./data \
+tadoru restore tadoru-backup.tar.gz --data-dir ./data --runtime-dir ./data/run \
   --passphrase-file ./passphrase
 
 # Do it.
-tadoru restore tadoru-backup.tar.gz --data-dir ./data \
+tadoru restore tadoru-backup.tar.gz --data-dir ./data --runtime-dir ./data/run \
   --passphrase-file ./passphrase --yes
 ```
 

@@ -2106,39 +2106,50 @@ fn the_installer_does_not_start_the_service() {
     );
 }
 
+/// The three roots that `Roots::defaults_for` in `crates/config/src/roots.rs` compiles in for one
+/// arm of its match, as text, in the order config, state, runtime. `arm` is the pattern of the
+/// arm: `"linux"`, `"macos"`, or `_` for every other system.
+///
+/// It reads the code as text rather than calling the function, because `defaults_for` is private to
+/// the config crate, and the public `platform_defaults` answers only for the system it was
+/// compiled for. Each arm is one array, so its paths are the strings between `<arm> => [` and the
+/// next `]`.
+fn compiled_roots(arm: &str) -> [String; 3] {
+    let source = root().join("crates/config/src/roots.rs");
+    let text = std::fs::read_to_string(&source)
+        .unwrap_or_else(|error| panic!("{}: {error}", source.display()));
+    let (_, body) = text
+        .split_once("fn defaults_for(")
+        .expect("roots.rs decides the defaults in defaults_for");
+    let (_, rest) = body
+        .split_once(&format!("{arm} => ["))
+        .unwrap_or_else(|| panic!("defaults_for has no arm `{arm} => [`"));
+    let (array, _) = rest
+        .split_once(']')
+        .unwrap_or_else(|| panic!("the arm {arm} of defaults_for does not close its array"));
+    let paths: Vec<String> = array
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect();
+    paths.try_into().unwrap_or_else(|paths: Vec<String>| {
+        panic!(
+            "the arm {arm} of defaults_for no longer names three paths, and this test reads it as \
+             text: {paths:?}"
+        )
+    })
+}
+
 /// The unit, the installer and the compiled-in defaults name the same two roots.
 ///
 /// This is the one that catches a real drift. A change to `Roots::platform_defaults` moves where
 /// the server reads and writes, and neither a unit file nor a shell script fails to compile
 /// because of it. The service then starts against paths the unit never allowed.
-///
-/// It reads the code as text rather than calling the function, because the function answers for
-/// the platform it was compiled for. On macOS it answers `./data`, and the unit is a Linux file
-/// either way.
 #[test]
 fn the_unit_and_the_installer_name_the_roots_the_code_compiles_in() {
-    let source = root().join("crates/config/src/roots.rs");
-    let text = std::fs::read_to_string(&source)
-        .unwrap_or_else(|error| panic!("{}: {error}", source.display()));
-
-    // The line after the platform test holds the three, in order: config, state, runtime.
-    let after = text
-        .split_once("target_os = \"linux\"")
-        .map(|(_, rest)| rest)
-        .expect("roots.rs decides the Linux defaults by target_os");
-    let compiled: Vec<&str> = after
-        .split('\n')
-        .take(3)
-        .flat_map(|line| line.split('"'))
-        .filter(|piece| piece.starts_with('/'))
-        .collect();
-    assert_eq!(
-        compiled.len(),
-        3,
-        "roots.rs no longer names three Linux paths in a row, and this test reads it as text: \
-         {compiled:?}"
-    );
-    let (config, state, runtime) = (compiled[0], compiled[1], compiled[2]);
+    let [config, state, runtime] = compiled_roots("\"linux\"");
+    let (config, state, runtime) = (config.as_str(), state.as_str(), runtime.as_str());
 
     let unit = packaged("tadoru.service");
     let allowed = setting(&unit, "ReadWritePaths").expect("the unit sets ReadWritePaths");
@@ -2171,6 +2182,231 @@ fn the_unit_and_the_installer_name_the_roots_the_code_compiles_in() {
         packaged("Dockerfile").contains("\"--data-dir\", \"/data\""),
         "the image passes --data-dir /data, which is the one-volume shorthand"
     );
+}
+
+/// The code compiles in the installed roots for macOS, and the working directory for a system that
+/// is neither Linux nor macOS.
+///
+/// The macOS paths are the ones that the installer of the macOS archive makes, so the service and
+/// every command of the CLI find the server with no flag. A system that nothing installs on keeps
+/// `./data`, so a run from a checkout there needs no root. Break: give the macOS arm the Linux
+/// paths, or give the last arm the macOS ones.
+#[test]
+fn the_code_compiles_in_the_installed_roots_of_macos() {
+    assert_eq!(
+        compiled_roots("\"macos\""),
+        [
+            "/usr/local/etc/tadoru",
+            "/usr/local/var/lib/tadoru",
+            "/usr/local/var/run/tadoru",
+        ]
+    );
+    assert_eq!(
+        compiled_roots("_"),
+        ["./data/config", "./data/state", "./data/run"]
+    );
+}
+
+/// The installer of the macOS archive, under `packaging/`.
+const MACOS_INSTALLER: &str = "macos/install.sh";
+
+/// The property list of the service on macOS, under `packaging/`.
+const MACOS_PROPERTY_LIST: &str = "macos/org.tadoru.server.plist";
+
+/// The flags of the CLI that move a root.
+const ROOT_FLAGS: [&str; 4] = ["--config-dir", "--state-dir", "--runtime-dir", "--data-dir"];
+
+/// The strings of the array `ProgramArguments` of a property list, or `None` where it has none.
+fn program_arguments(plist: &str) -> Option<Vec<String>> {
+    let (_, after) = plist.split_once("<key>ProgramArguments</key>")?;
+    let array = after.trim_start().strip_prefix("<array>")?;
+    let (array, _) = array.split_once("</array>")?;
+    Some(
+        array
+            .split("<string>")
+            .skip(1)
+            .filter_map(|piece| piece.split_once("</string>").map(|(value, _)| value.trim()))
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// What keeps the macOS installer and its property list from the roots of the code.
+///
+/// The installer names each root in quotes on a line that is not a comment, because it makes each
+/// of them. The property list names no root and no flag that moves a root in `ProgramArguments`,
+/// because the service finds the roots of the code with no flag.
+fn macos_packaging_faults(installer: &str, plist: &str, roots: &[String; 3]) -> Vec<String> {
+    let mut faults = Vec::new();
+    let lines = live(installer);
+    for root in roots {
+        let quoted = format!("\"{root}\"");
+        if !lines.iter().any(|line| line.contains(&quoted)) {
+            faults.push(format!("the macOS installer does not name {quoted}"));
+        }
+    }
+    match program_arguments(plist) {
+        None => faults.push("the property list has no array ProgramArguments".to_string()),
+        Some(arguments) => {
+            for argument in arguments {
+                let flag = ROOT_FLAGS
+                    .iter()
+                    .any(|flag| argument == *flag || argument.starts_with(&format!("{flag}=")));
+                if flag || roots.iter().any(|root| argument.contains(root.as_str())) {
+                    faults.push(format!("ProgramArguments names a root: {argument}"));
+                }
+            }
+        }
+    }
+    faults
+}
+
+/// The macOS installer makes the roots that the code compiles in for macOS, and the property list
+/// passes none of them, so the service and the CLI agree with no flag.
+///
+/// The macOS archive does not hold these files yet. Until `packaging/macos/` is there, the test
+/// holds nothing of it, and the test below holds the rule to texts. Once the directory is there,
+/// each of the two files must be there, or `packaged` fails.
+#[test]
+fn the_macos_installer_and_property_list_name_the_roots_the_code_compiles_in() {
+    if !root().join("packaging/macos").exists() {
+        return;
+    }
+    let roots = compiled_roots("\"macos\"");
+    let faults = macos_packaging_faults(
+        &packaged(MACOS_INSTALLER),
+        &packaged(MACOS_PROPERTY_LIST),
+        &roots,
+    );
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+/// The rule of the test above, on texts. A root in a comment alone, a missing root, the roots of
+/// Linux, a flag of a root in `ProgramArguments`, and no `ProgramArguments` at all are each a
+/// fault.
+#[test]
+fn a_macos_installer_or_property_list_off_the_roots_is_caught() {
+    let roots = compiled_roots("\"macos\"");
+    let installer = "#!/bin/sh\n\
+                     CONFIG_ROOT=\"/usr/local/etc/tadoru\"\n\
+                     STATE_ROOT=\"/usr/local/var/lib/tadoru\"\n\
+                     RUNTIME_ROOT=\"/usr/local/var/run/tadoru\"\n";
+    let plist = "<dict>\n  <key>Label</key><string>org.tadoru.server</string>\n  \
+                 <key>ProgramArguments</key>\n  \
+                 <array><string>/usr/local/bin/tadoru</string></array>\n</dict>\n";
+    assert_eq!(
+        macos_packaging_faults(installer, plist, &roots),
+        Vec::<String>::new()
+    );
+
+    let in_a_comment = installer.replace("RUNTIME_ROOT=", "# RUNTIME_ROOT=");
+    let missing = installer.replace("RUNTIME_ROOT=\"/usr/local/var/run/tadoru\"\n", "");
+    let linux = "CONFIG_ROOT=\"/etc/tadoru\"\nSTATE_ROOT=\"/var/lib/tadoru\"\n\
+                 RUNTIME_ROOT=\"/run/tadoru\"\n";
+    for (case, text, count) in [
+        ("a root in a comment", in_a_comment.as_str(), 1),
+        ("a missing root", missing.as_str(), 1),
+        ("the roots of Linux", linux, 3),
+    ] {
+        let faults = macos_packaging_faults(text, plist, &roots);
+        assert_eq!(faults.len(), count, "{case}: {faults:#?}");
+    }
+
+    let flag = plist.replace(
+        "</string></array>",
+        "</string><string>--config-dir</string><string>/usr/local/etc/tadoru</string></array>",
+    );
+    let faults = macos_packaging_faults(installer, &flag, &roots);
+    assert_eq!(
+        faults.len(),
+        2,
+        "a flag of a root and its path: {faults:#?}"
+    );
+    let data_dir = plist.replace(
+        "</string></array>",
+        "</string><string>--data-dir=/srv/tadoru</string></array>",
+    );
+    assert_eq!(
+        macos_packaging_faults(installer, &data_dir, &roots).len(),
+        1
+    );
+    let other_flag = plist.replace(
+        "</string></array>",
+        "</string><string>--version</string></array>",
+    );
+    assert_eq!(
+        macos_packaging_faults(installer, &other_flag, &roots),
+        Vec::<String>::new(),
+        "a flag that moves no root is not a fault"
+    );
+    let not_an_array = plist.replace(
+        "<array><string>/usr/local/bin/tadoru</string></array>",
+        "<string>/usr/local/bin/tadoru</string>\n  <array><string>--data-dir</string></array>",
+    );
+    assert_eq!(
+        macos_packaging_faults(installer, &not_an_array, &roots),
+        ["the property list has no array ProgramArguments"]
+    );
+    let none = plist.replace("ProgramArguments", "Program");
+    assert_eq!(
+        macos_packaging_faults(installer, &none, &roots),
+        ["the property list has no array ProgramArguments"]
+    );
+}
+
+/// The section `heading` of the manual page `name`, with its words one space apart, because a
+/// sentence of the page can break across lines.
+fn manual_section(name: &str, heading: &str) -> String {
+    let path = root().join("manual/server").join(name);
+    let page = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let (_, section) = page
+        .split_once(&format!("## {heading}\n"))
+        .unwrap_or_else(|| panic!("{name} has no section {heading}"));
+    let section = section.split("\n## ").next().unwrap_or_default();
+    section.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// "Where every file lands" of `manual/server/install.md` names the roots that the code compiles
+/// in for Linux, for macOS and for any other system, and the glossary gives the macOS root of
+/// each entry. Break: change a path of an arm, or the sentence of a page, or keep the old
+/// `./data` default of macOS in the glossary.
+#[test]
+fn the_manual_names_the_roots_the_code_compiles_in() {
+    let section = manual_section("install.md", "Where every file lands");
+    for (lead, arm) in [
+        (
+            "With no flag at all, the three roots on Linux are",
+            "\"linux\"",
+        ),
+        ("On macOS they are", "\"macos\""),
+        ("On any other system they are", "_"),
+    ] {
+        let [config, state, runtime] = compiled_roots(arm);
+        let sentence = format!("{lead} `{config}`, `{state}` and `{runtime}`");
+        assert!(
+            section.contains(&sentence),
+            "install.md does not say: {sentence}"
+        );
+    }
+
+    let macos = compiled_roots("\"macos\"");
+    for (heading, root) in [
+        ("Config root", &macos[0]),
+        ("State root", &macos[1]),
+        ("Runtime root", &macos[2]),
+    ] {
+        let entry = manual_section("glossary.md", heading);
+        let said = format!("`{root}` by default on macOS");
+        assert!(
+            entry.contains(&said),
+            "the glossary entry {heading} does not say: {said}"
+        );
+        assert!(
+            !entry.contains("by default on macOS, it is"),
+            "the glossary entry {heading} gives macOS another default: {entry}"
+        );
+    }
 }
 
 /// The value of `name = "..."` in the `[tools]` of `mise.toml` at the root.

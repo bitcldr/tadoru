@@ -479,6 +479,13 @@ that directory undoes the whole thing.
 tadoru --data-dir ./data --runtime-dir ./data/run
 ```
 
+The command is the same on Linux and on macOS. Without the two flags, the server uses the paths
+of an installed server, such as `/usr/local/etc/tadoru` on macOS, which a user who is not root
+usually cannot make. `--data-dir` does not move the runtime root, so `--runtime-dir` names it too.
+
+An older build on macOS used `./data` of the working directory with no flag. A newer build does
+not look there by itself. Your files in `./data` stay, and the command above reaches them.
+
 The server runs in the foreground and holds the terminal. Open a second terminal for the
 commands below. To stop the server, press Ctrl-C in its own terminal.
 
@@ -621,7 +628,7 @@ run its `install.sh`.
 start the server on the same `./data`. Run the health command in a second terminal:
 
 ```bash
-tadoru backup --data-dir ./data --output ./before.tar.gz --passphrase-file ./passphrase
+tadoru backup --data-dir ./data --runtime-dir ./data/run --output ./before.tar.gz --passphrase-file ./passphrase
 tadoru --data-dir ./data --runtime-dir ./data/run
 tadoru health --data-dir ./data --runtime-dir ./data/run
 ```
@@ -843,7 +850,11 @@ which is what a container uses: one volume, two subdirectories. It leaves the ru
 alone, because a socket does not belong in a data volume.
 
 With no flag at all, the three roots on Linux are `/etc/tadoru`, `/var/lib/tadoru` and
-`/run/tadoru`. On macOS they are `./data/config`, `./data/state` and `./data/run`.
+`/run/tadoru`. On macOS they are `/usr/local/etc/tadoru`, `/usr/local/var/lib/tadoru` and
+`/usr/local/var/run/tadoru`. On any other system they are `./data/config`, `./data/state` and
+`./data/run`, under the working directory. On Linux and on macOS, the paths with no flag are those
+of an installed server, which a user who is not root usually cannot make. So a run from a checkout
+names its own directory, as [From a checkout](#from-a-checkout) shows.
 
 `bootstrap.toml` in the config root can name the state root and the runtime root. The
 server reads it before anything else runs, it holds nothing but those two paths, and no

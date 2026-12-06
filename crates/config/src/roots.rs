@@ -490,16 +490,34 @@ impl Roots {
 
     /// The compiled-in answer for this platform.
     ///
-    /// Development on macOS uses the working directory, because somebody
-    /// running the binary from a checkout does not need root to try it.
-    ///
     /// Public because a command that reads no configuration still has to be
     /// given roots, and the platform's are the honest ones to give it.
     pub fn platform_defaults() -> Self {
-        let (config, state, runtime) = if cfg!(target_os = "linux") {
-            ("/etc/tadoru", "/var/lib/tadoru", "/run/tadoru")
-        } else {
-            ("./data/config", "./data/state", "./data/run")
+        Self::defaults_for(std::env::consts::OS)
+    }
+
+    /// The compiled-in answer for the system that `os` names, in the words of
+    /// `std::env::consts::OS`, which is the `target_os` of the build.
+    ///
+    /// Linux and macOS get the paths of an installed server, so the service and
+    /// every command of the CLI find the server with no flag. Any other
+    /// system gets the working directory, because nothing installs the server
+    /// there and somebody who runs it from a checkout does not need root to try
+    /// it. A checkout on Linux or macOS names its own directory with
+    /// `--data-dir` and `--runtime-dir`.
+    ///
+    /// The system is an argument, so a test on one system holds the answer of
+    /// each. Each arm names its paths in the order config, state, runtime, in
+    /// one array, because a test of the packaging reads the arms as text.
+    fn defaults_for(os: &str) -> Self {
+        let [config, state, runtime] = match os {
+            "linux" => ["/etc/tadoru", "/var/lib/tadoru", "/run/tadoru"],
+            "macos" => [
+                "/usr/local/etc/tadoru",
+                "/usr/local/var/lib/tadoru",
+                "/usr/local/var/run/tadoru",
+            ],
+            _ => ["./data/config", "./data/state", "./data/run"],
         };
         Self {
             config: Decided {
@@ -532,7 +550,92 @@ mod tests {
         let roots = Roots::resolve(&args(), &Bootstrap::default());
         assert_eq!(roots.config.source, Source::Default);
         assert_eq!(roots.state.source, Source::Default);
-        assert!(roots.config.path.is_absolute() || cfg!(not(target_os = "linux")));
+        let installed = cfg!(any(target_os = "linux", target_os = "macos"));
+        assert_eq!(roots.config.path.is_absolute(), installed);
+    }
+
+    /// The three roots of the answer for `os`, as text, in the order config,
+    /// state, runtime.
+    fn roots_of(os: &str) -> [String; 3] {
+        let roots = Roots::defaults_for(os);
+        [roots.config, roots.state, roots.runtime].map(|root| {
+            assert_eq!(root.source, Source::Default, "{os}");
+            root.path.display().to_string()
+        })
+    }
+
+    /// Linux and macOS get the paths of an installed server, and every other
+    /// system keeps the working directory. Each answer is held here on one
+    /// system, because the build of a system compiles only its own.
+    #[test]
+    fn each_system_gets_its_own_roots() {
+        assert_eq!(
+            roots_of("linux"),
+            ["/etc/tadoru", "/var/lib/tadoru", "/run/tadoru"]
+        );
+        assert_eq!(
+            roots_of("macos"),
+            [
+                "/usr/local/etc/tadoru",
+                "/usr/local/var/lib/tadoru",
+                "/usr/local/var/run/tadoru",
+            ]
+        );
+        // The other names that `std::env::consts::OS` gives, a name in another
+        // case, and no name at all.
+        for os in [
+            "freebsd",
+            "openbsd",
+            "netbsd",
+            "dragonfly",
+            "illumos",
+            "solaris",
+            "android",
+            "ios",
+            "windows",
+            "macOS",
+            "Linux",
+            "",
+        ] {
+            assert_eq!(
+                roots_of(os),
+                ["./data/config", "./data/state", "./data/run"],
+                "{os:?} gets the working directory"
+            );
+        }
+    }
+
+    /// The roots of macOS are all under `/usr/local`, which outlives a boot.
+    /// macOS empties `/var/run` at boot, and launchd makes no directory for a
+    /// service, so the runtime root is not there. No root holds a space, so a
+    /// command needs no quotes for one.
+    #[test]
+    fn the_roots_of_macos_outlive_a_boot() {
+        for root in roots_of("macos") {
+            assert!(root.starts_with("/usr/local/"), "{root}");
+            assert!(!root.contains(' '), "{root}");
+        }
+    }
+
+    /// The build answers for the system that it was compiled for, which is
+    /// what the service and the CLI read.
+    #[test]
+    fn this_build_answers_for_its_own_system() {
+        let mine = Roots::platform_defaults();
+        let said = [mine.config, mine.state, mine.runtime].map(|root| root.path);
+        let expected = roots_of(std::env::consts::OS).map(PathBuf::from);
+        assert_eq!(said, expected);
+        #[cfg(target_os = "linux")]
+        assert_eq!(said[0], PathBuf::from("/etc/tadoru"));
+        #[cfg(target_os = "macos")]
+        assert_eq!(said[0], PathBuf::from("/usr/local/etc/tadoru"));
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        assert_eq!(said[0], PathBuf::from("./data/config"));
+        assert_eq!(
+            Roots::bootstrap_path(&args()),
+            said[0].join(Bootstrap::FILE),
+            "the bootstrap file is looked for in the default config root"
+        );
     }
 
     #[test]

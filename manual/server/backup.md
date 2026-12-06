@@ -8,16 +8,16 @@ because a restore replaces the files the server is reading.
 
 ```bash
 # Write an archive. The passphrase encrypts the secrets and is not stored.
-tadoru backup --data-dir ./data --output tadoru-backup.tar.gz \
+tadoru backup --data-dir ./data --runtime-dir ./data/run --output tadoru-backup.tar.gz \
   --passphrase-file ./passphrase
 
 # Say what a restore will replace and what it will delete, and replace nothing.
 # The same passphrase as the real one, or the two see different files.
-tadoru restore tadoru-backup.tar.gz --data-dir ./data \
+tadoru restore tadoru-backup.tar.gz --data-dir ./data --runtime-dir ./data/run \
   --passphrase-file ./passphrase
 
 # Do it.
-tadoru restore tadoru-backup.tar.gz --data-dir ./data \
+tadoru restore tadoru-backup.tar.gz --data-dir ./data --runtime-dir ./data/run \
   --passphrase-file ./passphrase --yes
 ```
 

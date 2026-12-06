@@ -270,7 +270,7 @@ environment:
 
 ```bash
 # A checkout.
-TADORU_LOG_FORMAT=json cargo run --release -- --data-dir ./data
+TADORU_LOG_FORMAT=json cargo run --release -- --data-dir ./data --runtime-dir ./data/run
 ```
 
 The journal stores a JSON line as text, as it stores any other line. `journalctl -u tadoru` shows
@@ -451,7 +451,7 @@ environment:
 
 ```bash
 # A checkout.
-TADORU_LOG=info,resolver=debug cargo run --release -- --data-dir ./data
+TADORU_LOG=info,resolver=debug cargo run --release -- --data-dir ./data --runtime-dir ./data/run
 ```
 
 A level of `debug` or `trace` for `pipeline`, `server` or `resolver` writes lines for each query.

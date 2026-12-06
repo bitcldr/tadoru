@@ -18,9 +18,10 @@ clock) and `assumed` (the grace window ended, and the server takes the clock as 
 ## Config root
 
 The directory that holds your settings files and your lists, such as `node.toml`, `blocking.toml` and `clients.toml`.
-It is `/data/config` in the container image, where `/data` is the directory that you mount, and `/etc/tadoru` with the
-systemd unit and in a checkout on Linux. With `--data-dir ./data`, and by default on macOS, it is `./data/config`. A
-hand edit there becomes a [revision](#revision), and the server writes each revision that it applies back into it.
+It is `/data/config` in the container image, where `/data` is the directory that you mount, `/etc/tadoru` with the
+systemd unit and by default on Linux, and `/usr/local/etc/tadoru` by default on macOS. With `--data-dir ./data`, as in a
+checkout, it is `./data/config`. A hand edit there becomes a [revision](#revision), and the server writes each revision
+that it applies back into it.
 
 ## Device
 
@@ -61,8 +62,8 @@ a new revision, and a rollback writes one of the last ten as a new revision. The
 
 ## Runtime root
 
-The directory for sockets and for the query log when it lives in memory. It is `/run/tadoru` with the systemd unit.
-A reboot empties it.
+The directory for sockets and for the query log when it lives in memory. It is `/run/tadoru` with the systemd unit,
+where a reboot empties it. It is `/usr/local/var/run/tadoru` by default on macOS, where it stays over a reboot.
 
 ## Serial witness
 
@@ -77,9 +78,9 @@ One blocklist that somebody publishes, with an id that you choose. A source is a
 ## State root
 
 The directory where the server keeps what it writes: the revisions, the databases, the logs and the secrets. It is
-`/data/state` in the container image, and `/var/lib/tadoru` with the systemd unit and in a checkout on Linux. With
-`--data-dir ./data`, and by default on macOS, it is `./data/state`. The setup token is a
-file here.
+`/data/state` in the container image, `/var/lib/tadoru` with the systemd unit and by default on Linux, and
+`/usr/local/var/lib/tadoru` by default on macOS. With `--data-dir ./data`, as in a checkout, it is `./data/state`. The
+setup token is a file here.
 
 ## Walk
 

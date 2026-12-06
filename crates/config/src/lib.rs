@@ -902,9 +902,10 @@ impl Prepared {
 /// make what we chose, and we refuse to invent what you named.**
 ///
 /// A path this server picked, from the platform defaults or from `--data-dir`,
-/// is made whole, parents and all. The development default is `./data/state`
-/// under the working directory, and refusing it because `./data` is not there
-/// would mean a checkout could not be run.
+/// is made whole, parents and all. A checkout runs with `--data-dir ./data`,
+/// and the default of a system that is neither Linux nor macOS is `./data`
+/// too, both under the working directory. Refusing such a root because
+/// `./data` is not there would mean a checkout could not be run.
 ///
 /// A path an operator named, in a flag or in `bootstrap.toml`, is created only
 /// when its parent is already there. A missing parent means the path is wrong
@@ -1430,9 +1431,10 @@ mod tests {
         assert!(roots.runtime.path.is_dir());
     }
 
-    /// A path this server chose is made whole, parents and all. The
-    /// development default is under the working directory, and refusing it
-    /// because its parent is not there would mean a checkout could not be run.
+    /// A path this server chose is made whole, parents and all. A checkout's
+    /// `--data-dir ./data`, and the default of a system that is neither Linux
+    /// nor macOS, are under the working directory, and refusing one because
+    /// its parent is not there would mean a checkout could not be run.
     #[test]
     fn a_root_we_chose_is_created_with_its_parents() {
         let dir = tempfile::tempdir().unwrap();

@@ -28,6 +28,16 @@ cargo build --release
 The binary lands in `target/release/tadoru`. `cargo build` with no flag makes a debug build in `target/debug/tadoru`. It
 is slower, and it builds faster while you change the code.
 
+To run the build from the checkout, name a directory for its files. The command is the same on Linux and on macOS:
+
+```bash
+target/release/tadoru --data-dir ./data --runtime-dir ./data/run
+```
+
+Without the flags, the server uses the paths of an installed server, such as `/etc/tadoru` on Linux and
+`/usr/local/etc/tadoru` on macOS, which a user who is not root usually cannot make.
+[From a checkout](install.md#from-a-checkout) says more.
+
 Two environment variables change what the build records. `TADORU_COMMIT` names the commit, which `tadoru --version`
 and `GET /api/info` show. It takes 7 to 40 lower-case hexadecimal digits, and any other text stops the build.
 `SOURCE_DATE_EPOCH` gives the time of the commit. The server treats a clock earlier than that time as wrong. The build
