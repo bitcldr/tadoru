@@ -1218,3 +1218,39 @@ fn a_row() -> crate::witness::WitnessRow {
         spent_at: None,
     }
 }
+
+/// Two plans of the empty are the same act where they do the same to the same file: the words of a
+/// problem and the time of a mark play no part, and the kind of act, the file, whether a salvage
+/// is of the witness, and the kind of decision for a new file with the accounts of the archive do.
+/// Breaks: compare the words of the problem, and the first case fails. Ignore `of_witness`, and the
+/// second does.
+#[test]
+fn two_plans_are_the_same_act_with_no_regard_to_the_words_of_a_problem() {
+    let file = PathBuf::from("/state/state.sqlite");
+    let salvage = |problem: &str, of_witness| Emptying::Salvage {
+        file: file.clone(),
+        problem: String::from(problem),
+        of_witness,
+    };
+    let lost = |at| Emptying::Replaced {
+        file: file.clone(),
+        witness: RestoreWitness::Lost {
+            at: tadoru_core::UnixSeconds::new(at),
+        },
+    };
+    assert!(salvage("page 3 of state.sqlite.new", false).same_act(&salvage("page 3", false)));
+    assert!(!salvage("page 3", true).same_act(&salvage("page 3", false)));
+    assert!(lost(1).same_act(&lost(2)));
+    assert!(!lost(1).same_act(&Emptying::Replaced {
+        file: file.clone(),
+        witness: RestoreWitness::Kept,
+    }));
+    let in_place = |path: &str| Emptying::InPlace {
+        file: PathBuf::from(path),
+    };
+    assert!(in_place("/state/state.sqlite").same_act(&in_place("/state/state.sqlite")));
+    assert!(!in_place("/state/state.sqlite").same_act(&in_place("/other/state.sqlite")));
+    assert!(!in_place("/state/state.sqlite").same_act(&salvage("page 3", false)));
+    assert!(Emptying::NoFile.same_act(&Emptying::NoFile));
+    assert!(!Emptying::NoFile.same_act(&in_place("/state/state.sqlite")));
+}

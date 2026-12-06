@@ -24,9 +24,10 @@ pub const SCRATCH_PREFIX: &str = ".state-check-";
 /// mark.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Emptying {
-    /// No state file stands and no publication waits. Where the archive carries the accounts, the
-    /// restore makes the file with them. Else it makes none, and the next start makes it with every
-    /// part empty.
+    /// No state file stands and no publication waits. Where the archive carries the accounts, or
+    /// where the witness comes back with the mark of a lost history, the restore makes the file,
+    /// with those accounts and that witness. Else it makes none, and the next start makes it with
+    /// every part empty.
     NoFile,
     /// The file reads: the restore deletes every point and row of the part in `file`, in place.
     InPlace { file: PathBuf },
@@ -46,6 +47,40 @@ pub enum Emptying {
         file: PathBuf,
         witness: RestoreWitness,
     },
+}
+
+impl Emptying {
+    /// Whether `self` and `other` plan the same act on the same file, with no regard to the words
+    /// of a problem or to the time of a mark: two reads of one damage can name it in other words,
+    /// such as the file that each read, and the lines of a restore say the act and its file.
+    #[must_use]
+    pub fn same_act(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::NoFile, Self::NoFile) => true,
+            (Self::InPlace { file }, Self::InPlace { file: other }) => file == other,
+            (
+                Self::Salvage {
+                    file, of_witness, ..
+                },
+                Self::Salvage {
+                    file: other,
+                    of_witness: other_witness,
+                    ..
+                },
+            ) => file == other && of_witness == other_witness,
+            (
+                Self::Replaced { file, witness },
+                Self::Replaced {
+                    file: other,
+                    witness: other_witness,
+                },
+            ) => {
+                file == other
+                    && std::mem::discriminant(witness) == std::mem::discriminant(other_witness)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// A publication of a start or a salvage that a stop cut short, which the restore finishes before
@@ -299,8 +334,16 @@ fn planned(
             marked,
             decide,
         } => {
-            let here = preview_here(scratch.path(), staging, *marked)
-                .map_err(|error| names.error(StateFileError::Store(error)))?;
+            // The words of a loss name the file that the copy is of, as the line of the preview
+            // says them, and never the copy.
+            let here = match preview_here(scratch.path(), staging, *marked)
+                .map_err(|error| names.error(StateFileError::Store(error)))?
+            {
+                WitnessHere::Lost { problem } => WitnessHere::Lost {
+                    problem: names.words(&problem),
+                },
+                here => here,
+            };
             (decide(&here), Some(here))
         }
     };
@@ -581,6 +624,7 @@ fn copied(source: &Path, sides: bool, scratch: &Path) -> Result<(), StateFileErr
             rustix::fs::OFlags::RDONLY
                 | rustix::fs::OFlags::NOFOLLOW
                 | rustix::fs::OFlags::NONBLOCK
+                | rustix::fs::OFlags::NOCTTY
                 | rustix::fs::OFlags::CLOEXEC,
             rustix::fs::Mode::empty(),
         );

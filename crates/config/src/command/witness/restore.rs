@@ -674,16 +674,24 @@ fn copy_store(from: &Path, name: &str, to: &Path) -> Result<(), WitnessRestoreEr
     let here = |error: &dyn std::fmt::Display| WitnessRestoreError::Store(failed(error));
     let scratch = |error: &dyn std::fmt::Display| WitnessRestoreError::Scratch(failed(error));
     std::fs::create_dir_all(to).map_err(|error| scratch(&error))?;
+    // No link is followed and no open blocks: a FIFO at a name, or a link to one, refuses at once,
+    // since the type of the file is read from the descriptor before any read of it.
     for side in std::iter::once("").chain(state::backup::SIDE_FILES) {
         let file = format!("{name}{side}");
         let path = from.join(&file);
         let opened = match rustix::fs::open(
             &path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
             Mode::empty(),
         ) {
             Ok(opened) => opened,
             Err(rustix::io::Errno::NOENT) => continue,
+            Err(rustix::io::Errno::LOOP) => {
+                return Err(here(&format!(
+                    "{} is a link, not a regular file",
+                    path.display()
+                )));
+            }
             Err(error) => return Err(here(&format!("{}: {error}", path.display()))),
         };
         let kind = rustix::fs::fstat(&opened).map_err(|error| here(&error))?;

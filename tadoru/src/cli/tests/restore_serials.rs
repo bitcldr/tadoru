@@ -55,6 +55,9 @@ enum Node {
     New,
     /// An empty data directory with a lone `state.sqlite-wal`: a state file stood, and is gone.
     Orphan,
+    /// A node whose state file holds no part `serials`, as a file of an earlier build, and whose
+    /// ledger holds no mark: no witness existed here.
+    NoPart,
     /// A node that started, whose part reads.
     Valid,
     /// A node that started, whose part does not read.
@@ -120,6 +123,17 @@ fn node_of(kind: Node) -> (tempfile::TempDir, Roots) {
             }
             (dir, roots)
         }
+        Node::NoPart => {
+            let (dir, roots) = adopted_with_zone(ZONE);
+            config::make_roots(&roots).unwrap();
+            state::testing::state_file(&roots.state.path).unwrap();
+            without_the_part(&roots);
+            assert!(matches!(
+                state::SerialWitness::look(&roots.state.path).unwrap(),
+                state::WitnessLook::Absent
+            ));
+            (dir, roots)
+        }
         Node::Valid | Node::Damaged => {
             let (dir, roots) = adopted_with_zone(ZONE);
             a_start(&roots);
@@ -149,7 +163,7 @@ fn expected(archive: Archive, node: Node) -> Option<bool> {
     match node {
         Node::Valid => Some(false),
         Node::Damaged | Node::Orphan => Some(true),
-        Node::New => (archive.copy() || archive.marked()).then_some(true),
+        Node::New | Node::NoPart => (archive.copy() || archive.marked()).then_some(true),
     }
 }
 
@@ -165,8 +179,10 @@ fn reported(roots: &Roots, archive: &Path) -> String {
 /// holds that part. A node with no witness of its own says so, and an archive that gives it no
 /// witness says that the next start is a first start. Breaks: make the part plain in the first make
 /// of `restore_parts`, and each new node holds no mark. Run the steps of the part in place where no
-/// part is made, and a new node over an archive with the accounts alone holds a plain part. Read a
-/// lone side file as no witness where no mark stands, and the node with an orphan log gets no part.
+/// part is made, and a node whose file holds no part, over an archive with neither a copy nor a
+/// mark, holds a plain part. Read a lone side file as no witness where no mark stands, and the run
+/// onto the node with an orphan log refuses after its files, since it left no state file beside
+/// that log.
 #[test]
 fn each_archive_onto_each_node_ends_with_the_decided_witness_and_a_run_again_too() {
     let archives = tempfile::tempdir().unwrap();
@@ -175,7 +191,13 @@ fn each_archive_onto_each_node_ends_with_the_decided_witness_and_a_run_again_too
         .map(|&kind| (kind, archive_of(kind, archives.path())))
         .collect();
     for (kind, archive) in &made {
-        for node in [Node::New, Node::Orphan, Node::Valid, Node::Damaged] {
+        for node in [
+            Node::New,
+            Node::Orphan,
+            Node::NoPart,
+            Node::Valid,
+            Node::Damaged,
+        ] {
             let case = format!("{kind:?} onto {node:?}");
             let want = expected(*kind, node);
 
@@ -183,11 +205,11 @@ fn each_archive_onto_each_node_ends_with_the_decided_witness_and_a_run_again_too
             let said = reported(&roots, archive);
             assert_eq!(part_of(&roots), want, "{case}: {said}");
             match (node, want) {
-                (Node::New, Some(_)) => assert!(
+                (Node::New | Node::NoPart, Some(_)) => assert!(
                     said.contains("this node had no serial witness of its own"),
                     "{case}: {said}"
                 ),
-                (Node::New, None) => assert!(
+                (Node::New | Node::NoPart, None) => assert!(
                     said.contains("the next start is a first start"),
                     "{case}: {said}"
                 ),
@@ -299,5 +321,164 @@ fn a_run_again_after_a_stop_inside_the_publication_of_the_restore_keeps_the_witn
         assert_eq!(part_of(&roots), Some(false), "{stop}: {said}");
         assert_eq!(row_of_home(&roots), Some(row), "{stop}: {said}");
         assert!(!said.contains("of this node was lost"), "{stop}: {said}");
+    }
+}
+
+/// Drop the part `serials` from the state file of `roots` by hand, as a file of an earlier build
+/// held none.
+fn without_the_part(roots: &Roots) {
+    rusqlite::Connection::open(roots.state.path.join(state::STATE_FILE))
+        .unwrap()
+        .execute_batch(
+            "BEGIN; DROP TABLE store; DROP TABLE witness; DROP TABLE applied; \
+             DROP TABLE quarantine; DROP TABLE uncovered; \
+             DELETE FROM schema_parts WHERE part = 'serials'; COMMIT;",
+        )
+        .unwrap();
+}
+
+/// The plan before the mark, the lines of the preview and the act after the mark agree where the
+/// witness comes back with the mark in a new file: a file that holds the part no more where the
+/// preflight read it as kept, and a part with no mark where the decision is a loss. Each is a
+/// salvage of the witness, the preview says that the witness comes back with the mark, and the act
+/// makes the part with the mark and no row. Breaks: plan either in place, or say the line of
+/// damaged times for a salvage of the witness.
+#[test]
+fn a_witness_that_comes_back_with_the_mark_is_planned_said_and_done_so() {
+    use state::state_file::{Emptying, RestoreWitness, TimesEmptied, WitnessRestored};
+    for lost in [false, true] {
+        let (_dir, roots, archive) = started_and_archived();
+        let root = &roots.state.path;
+        let (witness, words) = match lost {
+            true => (
+                RestoreWitness::Lost {
+                    at: tadoru_core::UnixSeconds::new(1_791_374_400),
+                },
+                "the part does not hold the mark yet",
+            ),
+            false => {
+                without_the_part(&roots);
+                (RestoreWitness::Kept, "the state file holds it no more")
+            }
+        };
+        let pinned = state::backup::PinnedRoot::open(root).unwrap();
+        let planned = state::state_file::restore_can_empty(&pinned, false, witness).unwrap();
+        assert_eq!(planned.finishing, None, "{lost}");
+        let Emptying::Salvage {
+            file,
+            problem,
+            of_witness: true,
+        } = &planned.emptying
+        else {
+            panic!("{lost}: {planned:?}");
+        };
+        assert_eq!(file, &root.join(state::STATE_FILE), "{lost}");
+        assert!(problem.contains(words), "{lost}: {problem}");
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        let lines = crate::cli::restore::deletion_lines(&staged, root, Some(&planned)).unwrap();
+        assert_eq!(
+            lines.last().unwrap(),
+            &format!(
+                "the serial witness in {} comes back with the mark of a lost history ({problem}), \
+                 so a new state file with that witness and no time of records in it takes its \
+                 place, and the old one goes aside",
+                file.display()
+            ),
+            "{lost}: {lines:#?}"
+        );
+        drop(staged);
+
+        let held = state::auth_lock::AuthLock::take_waiting(root, || {}).unwrap();
+        let restored =
+            state::state_file::restore_parts(&pinned, &held, None, None, witness).unwrap();
+        drop(held);
+        assert!(
+            matches!(&restored.times, TimesEmptied::Salvaged { problem: done, .. } if done == problem),
+            "{lost}: {:?}",
+            restored.times
+        );
+        assert!(
+            matches!(restored.witness, WitnessRestored::Marked { .. }),
+            "{lost}: {:?}",
+            restored.witness
+        );
+        assert_eq!(part_of(&roots), Some(true), "{lost}");
+        assert_eq!(row_of_home(&roots), None, "{lost}");
+    }
+}
+
+/// A salvage of a start that a stop cut short after it moved the file aside, whose new file then
+/// has a damaged shared page, here the schema on page 1 after the header: the preview reads the
+/// new file before the finish, and the preflight of the run reads it at the name of the state file
+/// after the finish. Where the archive puts its accounts in place, both plan the same act, so the
+/// run says no line of another act, and the preview names the new file, never the copy that it
+/// read. Where the accounts of the node stay, both refuse, each naming the file that it read.
+/// Break: name the copy in the words of a loss, as the preview did, and the case with the accounts
+/// of the archive fails.
+#[cfg(debug_assertions)]
+#[test]
+fn a_waiting_publication_whose_new_file_has_a_damaged_shared_page_plans_one_act() {
+    let at = 1_791_374_400;
+    for accounts in [false, true] {
+        let (_dir, roots, _archive) = started_and_archived();
+        let root = &roots.state.path;
+        rusqlite::Connection::open(root.join(state::STATE_FILE))
+            .unwrap()
+            .execute_batch("DROP TABLE times")
+            .unwrap();
+        state::publish::stop_after_the_move_of_the_file();
+        state::state_file::open_at_start(root, &mut |_| {}).unwrap_err();
+        let new = root.join(state::publish::NEW_FILE);
+        let mut bytes = std::fs::read(&new).unwrap();
+        for byte in &mut bytes[100..4096] {
+            *byte = 0x5a;
+        }
+        std::fs::write(&new, &bytes).unwrap();
+
+        let pinned = state::backup::PinnedRoot::open(root).unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        let decide = |here: &state::WitnessHere| config::decided_here(here, false, at);
+        let early =
+            state::state_file::restore_preview(&pinned, accounts, staging.path(), true, &decide);
+        let held = state::auth_lock::AuthLock::take_waiting(root, || {}).unwrap();
+        state::state_file::restore_finish(&pinned, &held).unwrap();
+        let witness = state::state_file::RestoreWitness::Lost {
+            at: tadoru_core::UnixSeconds::new(at),
+        };
+        let after = state::state_file::restore_can_empty(&pinned, accounts, witness);
+        drop(held);
+        match (early, after) {
+            (Ok((early, here)), Ok(after)) => {
+                assert!(accounts);
+                let state::WitnessHere::Lost { problem } = &here else {
+                    panic!("{here:?}");
+                };
+                assert!(
+                    problem.contains(&new.display().to_string())
+                        && !problem.contains(state::state_file::SCRATCH_PREFIX),
+                    "{problem}"
+                );
+                assert!(early.finishing.is_some(), "{early:?}");
+                assert!(after.finishing.is_none(), "{after:?}");
+                assert!(
+                    early.emptying.same_act(&after.emptying),
+                    "{early:?} {after:?}"
+                );
+            }
+            (Err(early), Err(after)) => {
+                assert!(!accounts);
+                let (early, after) = (early.to_string(), after.to_string());
+                assert!(
+                    early.contains(&new.display().to_string())
+                        && !early.contains(state::state_file::SCRATCH_PREFIX),
+                    "{early}"
+                );
+                assert!(
+                    after.contains(&root.join(state::STATE_FILE).display().to_string()),
+                    "{after}"
+                );
+            }
+            other => panic!("{accounts}: {other:?}"),
+        }
     }
 }

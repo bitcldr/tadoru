@@ -2817,27 +2817,41 @@ where
     Ok(out)
 }
 
-/// Refuse the database at `path` where it is missing, or where this user cannot read it. Looked
-/// at before SQLite opens it, so a refusal says why: SQLite gives one message for both.
+/// Refuse the database at `path` where it is missing, where this user cannot read it, and where it
+/// is no regular file, such as a link or a FIFO. Looked at before SQLite opens it, so a refusal
+/// says why: SQLite gives one message for the first two. The look follows no link and does not
+/// block, so a FIFO at the name, or a link to one, refuses at once rather than wait for a writer.
 fn readable(path: &Path) -> Result<(), StoreError> {
-    let Err(error) = std::fs::File::open(path) else {
-        return Ok(());
-    };
-    let problem = match error.kind() {
-        std::io::ErrorKind::NotFound => {
-            "does not exist, so nothing records the revisions of this state root".to_string()
-        }
-        std::io::ErrorKind::PermissionDenied => {
-            "cannot be read by this user. It is the server's alone: run the command as the user \
-             of the server, or as root"
-                .to_string()
-        }
-        _ => error.to_string(),
-    };
-    Err(StoreError::Unopenable {
+    use rustix::fs::{FileType, Mode, OFlags};
+    let refused = |problem: String| StoreError::Unopenable {
         path: path.to_path_buf(),
         problem,
-    })
+    };
+    let opened = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|error| {
+        refused(match error {
+            rustix::io::Errno::NOENT => {
+                "does not exist, so nothing records the revisions of this state root".to_string()
+            }
+            rustix::io::Errno::ACCESS | rustix::io::Errno::PERM => {
+                "cannot be read by this user. It is the server's alone: run the command as the \
+                 user of the server, or as root"
+                    .to_string()
+            }
+            rustix::io::Errno::LOOP => String::from("is a link, not a regular file"),
+            error => std::io::Error::from(error).to_string(),
+        })
+    })?;
+    let stat = rustix::fs::fstat(&opened)
+        .map_err(|error| refused(std::io::Error::from(error).to_string()))?;
+    match FileType::from_raw_mode(stat.st_mode) {
+        FileType::RegularFile => Ok(()),
+        _ => Err(refused(String::from("is not a regular file"))),
+    }
 }
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]

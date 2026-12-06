@@ -351,8 +351,8 @@ node copied into it, and moves the damaged one aside as `state.sqlite.damaged`. 
 says `so a new state file with no time in it takes its place`. Where the accounts of the node do
 not copy, the restore refuses before it replaces anything, and says to give the passphrase of the
 archive, so that its accounts take their place. Where there is no state file, the restore makes
-one where the archive carries accounts that it opens. Else it makes none, and the next start makes
-it. Where a name of the file or of its side files is no regular file, such as a
+one where the archive carries accounts that it opens. It also makes one where the serial witness
+comes back with the mark of a lost history. Else it makes none, and the next start makes it. Where a name of the file or of its side files is no regular file, such as a
 directory or a link, the restore refuses before it replaces anything, and the preview names it.
 The restore also refuses before it replaces anything where the file is not the state file of this
 build: a file of another program, a file that is no database, or a file that a later build wrote.

@@ -943,3 +943,100 @@ fn a_ledger_here_with_a_second_name_or_of_another_kind_is_refused() {
     assert!(refused.contains("Move it away"), "{refused}");
     assert!(!state::backup::unfinished(root));
 }
+
+/// The bytes of each regular file of the databases in `root`, the ledger, the state file and their
+/// side files, by name, looked at with no link followed.
+fn database_bytes(root: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut found: Vec<(String, Vec<u8>)> = std::fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (name.starts_with(state::control::FILE) || name.starts_with(state::STATE_FILE))
+                && entry.file_type().unwrap().is_file()
+        })
+        .map(|entry| {
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                std::fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// A FIFO at the name of the ledger here or at its `-journal`, or a link to one, refuses the dry
+/// run and the run with `--yes` at once, for an archive with a ledger and for one with none, and no
+/// byte of a database changes. The early read of the mark looks at each name with no link followed,
+/// the copies of the dry run and the read with no write open the ledger with `O_NOFOLLOW` and
+/// `O_NONBLOCK`, and the checks of the names hold every side file, so SQLite, whose look for a hot
+/// journal opens the `-journal` with no `O_NONBLOCK`, never meets the FIFO. Each run has a bound, so
+/// a wait fails the test rather than hang it. Breaks: open the copies of the dry run with no
+/// `O_NONBLOCK`, and the dry run waits on a FIFO at the name of the ledger. Leave `-journal` out of
+/// the checks of the names, and the run that keeps the ledger here waits on the FIFO there.
+#[test]
+fn a_fifo_at_the_ledger_here_refuses_the_restore_at_once() {
+    for side in ["", "-journal"] {
+        for (carried, linked) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("{side:?} carried {carried} linked {linked}");
+            let (dir, roots) = adopted();
+            let archive = dir.path().join("backup.tar.gz");
+            match carried {
+                true => {
+                    backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+                }
+                false => archive_with_no_ledger(&roots, &archive),
+            }
+            let ledger = roots.state.path.join(state::control::FILE);
+            if side.is_empty() {
+                for other in std::iter::once("").chain(state::backup::SIDE_FILES) {
+                    let _ = std::fs::remove_file(format!("{}{other}", ledger.display()));
+                }
+            }
+            let name = PathBuf::from(format!("{}{side}", ledger.display()));
+            let fifo = match linked {
+                true => dir.path().join("elsewhere.fifo"),
+                false => name.clone(),
+            };
+            let made = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("mkfifo runs on every Unix");
+            assert!(made.success(), "mkfifo said {made}");
+            if linked {
+                std::os::unix::fs::symlink(&fifo, &name).unwrap();
+            }
+            let before = database_bytes(&roots.state.path);
+            let (sent, got) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                // The dry run says its refusal in its report, or refuses with it.
+                let mut report = Vec::new();
+                let dry = restore_reporting(&roots, &archive, None, false, "0.1.0", &mut report);
+                let dry = format!(
+                    "{}{}",
+                    dry.err().unwrap_or_default(),
+                    String::from_utf8_lossy(&report)
+                );
+                let run = restore(&roots, &archive, None, true, "0.1.0");
+                let unfinished = state::backup::unfinished(&roots.state.path);
+                let after = database_bytes(&roots.state.path);
+                let _ = sent.send((dry, run, unfinished, after));
+                drop(dir);
+            });
+            let (dry, run, unfinished, after) = got
+                .recv_timeout(std::time::Duration::from_secs(120))
+                .unwrap_or_else(|_| panic!("{case}: the restore waits on the FIFO"));
+            let shown = name.display().to_string();
+            let words = match linked {
+                true => "is a link",
+                false => "is not a regular file",
+            };
+            assert!(dry.contains(&shown) && dry.contains(words), "{case}: {dry}");
+            let refused = run.expect_err("the run with --yes refuses");
+            assert!(refused.contains(state::control::FILE), "{case}: {refused}");
+            assert!(!unfinished, "{case}: no mark stands");
+            assert_eq!(after, before, "{case}: no byte of a database changed");
+        }
+    }
+}

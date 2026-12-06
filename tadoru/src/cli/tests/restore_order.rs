@@ -267,13 +267,26 @@ enum Obstacle {
     Pending,
 }
 
-/// The obstacles, in the order in which a restore with `--yes` refuses them.
+/// The obstacles, in the order in which the dry run names them in its report.
 const OBSTACLES: [Obstacle; 6] = [
     Obstacle::QueryLogPlace,
     Obstacle::Sweep,
     Obstacle::LedgerLink,
     Obstacle::Times,
     Obstacle::Side,
+    Obstacle::Pending,
+];
+
+/// The obstacles, in the order in which a restore with `--yes` refuses them. The check of the names
+/// of the ledger here holds each of its side files, so the run refuses the directory at
+/// `control.sqlite-journal` with the ledger, before the times. The dry run names the ledger once,
+/// for its first name that refuses, so it names that directory with the side files.
+const REFUSED: [Obstacle; 6] = [
+    Obstacle::QueryLogPlace,
+    Obstacle::Sweep,
+    Obstacle::LedgerLink,
+    Obstacle::Side,
+    Obstacle::Times,
     Obstacle::Pending,
 ];
 
@@ -334,12 +347,13 @@ impl Obstacle {
 }
 
 /// With all six obstacles in the state root, a restore with `--yes` refuses with the first of
-/// them, before its mark. With that one taken away, it refuses with the next, and so on, and with
-/// none left the same archive restores. The dry run over all six names each refusal that goes to
-/// its report, in the same order, and the line of the config root after them. So the order of the
-/// checks before the mark holds. Breaks run: swap the checks of the times and of the side files,
-/// and the run with `--yes` refuses with the side file while the times stand; move the line of the
-/// config root above the check of the owed lists, and the dry run names it before that refusal.
+/// them in the order of [`REFUSED`], before its mark. With that one taken away, it refuses with the
+/// next, and so on, and with none left the same archive restores. The dry run over all six names
+/// each refusal that goes to its report, in the order of [`OBSTACLES`], and the line of the config
+/// root after them. So the order of the checks before the mark holds. Breaks run: swap the checks
+/// of the times and of the side files, and the dry run names the side file before the times; move
+/// the line of the config root above the check of the owed lists, and the dry run names it before
+/// that refusal.
 #[test]
 fn a_restore_names_its_refusals_in_their_order() {
     let (dir, roots) = adopted();
@@ -381,7 +395,7 @@ fn a_restore_names_its_refusals_in_their_order() {
         assert!(line.contains(&path), "{obstacle:?}: {line}\n{said}");
     }
 
-    for (at, obstacle) in OBSTACLES.into_iter().enumerate() {
+    for (at, obstacle) in REFUSED.into_iter().enumerate() {
         let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
         let path = obstacle.path(&roots).display().to_string();
         assert!(refused.contains(&path), "{at} {obstacle:?}: {refused}");

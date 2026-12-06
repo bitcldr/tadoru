@@ -616,8 +616,9 @@ pub fn open_at_start(
 /// It finishes first a publication of a start or a salvage that a stop cut short, and deletes a
 /// staged file that no marker names, as a start does. Then:
 ///
-/// - Where no file stands, it makes one, with the accounts of the archive, where the archive carries
-///   them. Else it makes none: the next start makes the file with every part empty.
+/// - Where no file stands, it makes one where the archive carries its accounts, which go into it,
+///   and where the witness comes back with the mark of a lost history, which its first commit
+///   holds. Else it makes none: the next start makes the file with every part empty.
 /// - Where the archive carries its accounts, it makes a new file with them and the times empty,
 ///   by the salvage of a start, and the file of the node goes aside unread. No page of the
 ///   accounts of the node is read, so a damaged one never stops the restore under its mark.

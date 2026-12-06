@@ -82,20 +82,41 @@ pub(super) fn marks(
             Err(_) => (false, false),
         };
     }
-    // The ledger here is read before the checks of its names, so the read writes nothing, makes no
-    // file and follows no link: a ledger that this read refuses gives no mark, and the preflight
-    // reads it again after those checks. The staged ledger is a copy of the restore.
+    // The ledger here is read before the checks that refuse its names, so its names, the file and
+    // each side file, are looked at first with no link followed and no file opened: a name that
+    // stands as no regular file gives no mark, and the check of the names after this refuses it
+    // with its own words. The read itself writes nothing and makes no file. It opens the main name
+    // with `O_NOFOLLOW` and `O_NONBLOCK` and reads its type with `fstat` before SQLite opens it, so
+    // SQLite meets no FIFO and no link at any name of the ledger. A ledger that it refuses gives
+    // no mark, and the preflight reads it again after those checks. The staged ledger is a copy of
+    // the restore.
     let marked = |ledger: Result<state::ControlStore, state::StoreError>| {
         ledger
             .and_then(|ledger| ledger.witness_since())
             .is_ok_and(|since| since.is_some())
     };
-    let here = marked(state::ControlStore::open_read_only(&roots.state.path));
+    let here = match ledger_names_plain(&roots.state.path) {
+        true => marked(state::ControlStore::open_read_only(&roots.state.path)),
+        false => false,
+    };
     let put_back = ledger_put_back(roots, staged);
     match put_back == roots.state.path {
         true => (here, here),
         false => (here, marked(state::ControlStore::open(&put_back))),
     }
+}
+
+/// Whether each name of the ledger under `state_root` that stands, the file and its side files, is
+/// a regular file, looked at with no link followed and no file opened.
+fn ledger_names_plain(state_root: &Path) -> bool {
+    std::iter::once("").chain(state::backup::SIDE_FILES).all(
+        |side| match std::fs::symlink_metadata(
+            state_root.join(format!("{}{side}", state::control::FILE)),
+        ) {
+            Ok(metadata) => metadata.file_type().is_file(),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        },
+    )
 }
 
 /// The directory of the ledger that the restore puts in place: the staged one of an archive that

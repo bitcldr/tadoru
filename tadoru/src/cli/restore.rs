@@ -753,9 +753,11 @@ fn preflighted(
         state::state_file::restore_can_empty(&claimed.pinned, staged.accounts().is_some(), witness)
             .map_err(|error| unread_refusal(&error))?;
     // The lines above said the act on the state file that the read of the witness for the preview
-    // planned. Where the decision of the preflight plans another, the run says the act it does.
+    // planned. Where the decision of the preflight plans another, the run says the act it does. The
+    // words of a problem play no part: the preview read the file before the finish of a
+    // publication, and the same damage can read in other words.
     if let Some(early) = early
-        && early != &planned.emptying
+        && !early.same_act(&planned.emptying)
     {
         let now = state::state_file::Planned {
             finishing: None,
@@ -1267,8 +1269,9 @@ pub(super) fn deletion_lines(
 /// takes its place.
 fn times_lines(times: Option<&state::state_file::Planned>) -> Vec<String> {
     let mut lines = Vec::new();
-    // The times of records, which no archive carries. A restore that finds no state file makes
-    // none, and the next start makes it with no time in it.
+    // The times of records, which no archive carries. A restore that finds no state file makes one
+    // only for the accounts of the archive or for a witness with the mark of a lost history, with
+    // no time in it. Else the next start makes it.
     if let Some(finishing) = times.and_then(|times| times.finishing.as_ref()) {
         lines.push(match finishing.moved.as_slice() {
             [] => format!(
@@ -1546,18 +1549,19 @@ fn blocked_restore(blockers: &[PathBuf]) -> Option<String> {
 }
 
 /// Whether the state root `state_root` holds a ledger, read with no link followed: `false` where
-/// `control.sqlite` is not there, `true` where it is, and a refusal where it, its `-wal` or its
-/// `-shm` is anything but a regular file of one name. The check of the frozen zones opens that
-/// ledger, and a restore of an archive with no ledger keeps it and moves its era, so a link, a file
-/// of another kind, or a second name would take those opens and writes to a file that is not the
-/// state root's alone. Review found a link to a file elsewhere opened, migrated and moved, the same
+/// `control.sqlite` is not there, `true` where it is, and a refusal where it or one of its side
+/// files (`-wal`, `-shm` and `-journal`) is anything but a regular file of one name. SQLite opens
+/// a `-journal` with no `O_NONBLOCK` where it looks for a hot journal, so a FIFO there would block
+/// that open. The check of the frozen zones opens that ledger, and a restore of an archive with no
+/// ledger keeps it and moves its era, so a link, a file of another kind, or a second name would
+/// take those opens and writes to a file that is not the state root's alone. Review found a link to a file elsewhere opened, migrated and moved, the same
 /// open of the frozen zones for an archive that carries a ledger, links at the side files, and hard
 /// links.
 fn ledger_here(state_root: &Path) -> Result<bool, String> {
     use std::os::unix::fs::MetadataExt;
 
     let mut ledger = false;
-    for side in ["", "-wal", "-shm"] {
+    for side in std::iter::once("").chain(state::backup::SIDE_FILES) {
         let path = state_root.join(format!("{}{side}", state::control::FILE));
         let found = match std::fs::symlink_metadata(&path) {
             Ok(found) => found,

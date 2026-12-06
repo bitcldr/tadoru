@@ -429,6 +429,117 @@ fn a_part_past_the_build_beside_damaged_times_refuses_the_start() {
     assert_eq!(after, before, "no byte of the state root changed");
 }
 
+/// Each row of each table of the state file under `root`, by the name of its table, read by a
+/// connection that writes nothing: the rows that a commit left.
+fn rows_of(root: &std::path::Path) -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
+    let connection = rusqlite::Connection::open_with_flags(
+        root.join(part::FILE),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mut tables = connection
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+        .unwrap();
+    let names: Vec<String> = tables
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    drop(tables);
+    names
+        .into_iter()
+        .map(|name| {
+            let mut statement = connection
+                .prepare(&format!("SELECT * FROM \"{name}\" ORDER BY rowid"))
+                .or_else(|_| connection.prepare(&format!("SELECT * FROM \"{name}\"")))
+                .unwrap();
+            let columns = statement.column_count();
+            let rows = statement
+                .query_map([], |row| {
+                    (0..columns)
+                        .map(|column| row.get::<_, rusqlite::types::Value>(column))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            (name, rows)
+        })
+        .collect()
+}
+
+/// The refusal of a part that a later build wrote, which names the part `serials`.
+fn later_build_refused(refused: &crate::state_file::StateFileError) {
+    let words = refused.to_string();
+    assert!(
+        words.contains("the part serials is at schema version 99")
+            && words.contains("An older build must not run against a newer database"),
+        "{words}"
+    );
+}
+
+/// A part past the build beside damaged times, whose last commit is still in a `-wal` with frames
+/// that a reader holds open, so that no close folds the log in: the start refuses, and no byte of
+/// the file or of its `-wal` changes. The `-shm` can change. A crash image of the same, the file and
+/// its `-wal` copied with no `-shm`, as a crash leaves them: the start refuses too, and after it
+/// each row of each table reads as the file and its log held them before the start, so the rows of
+/// the last commit, which only the log holds, stand, and the start wrote no row. Break: open the
+/// file as a writer and fold its log in before the refusal, and the bytes of the held case change.
+#[test]
+fn a_part_past_the_build_in_a_held_log_or_a_crash_image_refuses_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_row(&dir);
+    crate::record_times::tests::written(dir.path());
+    let held = by_hand(&dir);
+    held.execute_batch(&format!(
+        "PRAGMA wal_autocheckpoint = 0; PRAGMA ignore_check_constraints = ON;
+         PRAGMA foreign_keys = OFF; BEGIN; UPDATE times SET off = 2;
+         UPDATE {SCHEMA_PARTS} SET version = 99 WHERE part = 'serials'; COMMIT;"
+    ))
+    .unwrap();
+    let wal = dir.path().join(format!("{}-wal", part::FILE));
+    assert!(
+        std::fs::metadata(&wal).unwrap().len() > 0,
+        "the last commit is in the log"
+    );
+
+    // The crash image, copied while the reader holds the log: the file and its log, no -shm.
+    let image = tempfile::tempdir().unwrap();
+    for side in ["", "-wal"] {
+        let name = format!("{}{side}", part::FILE);
+        std::fs::copy(dir.path().join(&name), image.path().join(&name)).unwrap();
+    }
+    let committed = rows_of(dir.path());
+
+    let without_shm = |names: Vec<(String, Vec<u8>)>| -> Vec<(String, Vec<u8>)> {
+        names
+            .into_iter()
+            .filter(|(name, _)| !name.ends_with("-shm"))
+            .collect()
+    };
+    let before = without_shm(bytes_of(&dir));
+    let refused = crate::state_file::open_at_start(dir.path(), &mut |_| {})
+        .map(drop)
+        .unwrap_err();
+    later_build_refused(&refused);
+    assert_eq!(
+        without_shm(bytes_of(&dir)),
+        before,
+        "no byte of the file or of its log changed"
+    );
+    drop(held);
+
+    let refused = crate::state_file::open_at_start(image.path(), &mut |_| {})
+        .map(drop)
+        .unwrap_err();
+    later_build_refused(&refused);
+    assert_eq!(
+        rows_of(image.path()),
+        committed,
+        "the rows of the last commit stand, and no row of this build is written"
+    );
+}
+
 /// The look with no writer: no file is `Absent`, a side file alone is `Orphans`, a state file with
 /// no part is `Absent`, a part at the build reads with its rows, a part that does not read is
 /// `Damaged`, and a part of an older version is `Older` and stays at its version. Breaks: open with
@@ -600,5 +711,32 @@ fn a_kept_witness_that_is_gone_at_the_restore_comes_back_with_the_mark() {
             }
             other => panic!("{file_stands}: {other:?}"),
         }
+    }
+}
+
+/// The check before the mark plans what the act after it does for a witness that the preflight read
+/// as kept and that the file holds no more: a salvage of the witness, whose part comes back with
+/// the mark, and never the empty in place. Break: map `Kept` to the make in place where the file
+/// holds no part, and the plan is `InPlace`.
+#[test]
+fn the_check_of_a_kept_witness_that_the_file_holds_no_more_plans_its_salvage() {
+    use crate::state_file::{Emptying, RestoreWitness};
+    let dir = tempfile::tempdir().unwrap();
+    with_a_row(&dir);
+    no_part(&dir);
+    let pinned = crate::backup::PinnedRoot::open(dir.path()).unwrap();
+    let planned =
+        crate::state_file::restore_can_empty(&pinned, false, RestoreWitness::Kept).unwrap();
+    assert_eq!(planned.finishing, None);
+    match planned.emptying {
+        Emptying::Salvage {
+            file,
+            problem,
+            of_witness: true,
+        } => {
+            assert_eq!(file, dir.path().join(part::FILE));
+            assert!(problem.contains("holds it no more"), "{problem}");
+        }
+        other => panic!("{other:?}"),
     }
 }

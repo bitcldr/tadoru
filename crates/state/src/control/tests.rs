@@ -3329,3 +3329,48 @@ fn changes_are_written_once_and_only_from_received() {
     assert!(store.set_changes(&id("c2"), "late").is_err(), "staged");
     assert_eq!(store.unfinished().unwrap()[0].changes, None);
 }
+
+/// The read of the ledger with no write meets a FIFO at the name of the ledger, or a link to one,
+/// and refuses at once with `Unopenable`: its look opens the name with no link followed and with
+/// no wait for a writer. The read runs on a thread with a bound, so a wait fails the test rather
+/// than hang it. Breaks: drop `O_NONBLOCK` from the look, and the FIFO case waits. Drop
+/// `O_NOFOLLOW`, and the link case names no link.
+#[test]
+fn a_read_with_no_write_refuses_a_fifo_or_a_link_to_one_at_once() {
+    for linked in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir.path().join(FILE);
+        let fifo = match linked {
+            true => dir.path().join("elsewhere.fifo"),
+            false => name.clone(),
+        };
+        // rustix has no `mknodat` on macOS, so the tool makes the pipe.
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success(), "mkfifo: {made}");
+        if linked {
+            std::os::unix::fs::symlink(&fifo, &name).unwrap();
+        }
+        let root = dir.path().to_path_buf();
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(ControlStore::open_read_only(&root).map(drop));
+        });
+        let read = got
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("{linked}: the read waits on the FIFO"));
+        match read {
+            Err(StoreError::Unopenable { path, problem }) => {
+                assert_eq!(path, name, "{linked}");
+                let words = match linked {
+                    true => "is a link",
+                    false => "is not a regular file",
+                };
+                assert!(problem.contains(words), "{linked}: {problem}");
+            }
+            other => panic!("{linked}: {other:?}"),
+        }
+    }
+}
