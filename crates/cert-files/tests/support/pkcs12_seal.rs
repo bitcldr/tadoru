@@ -22,7 +22,7 @@
 
 use ::pkcs12::kdf::{Pkcs12KeyType, derive_key};
 use cbc::cipher::block_padding::Pkcs7;
-use cbc::cipher::{BlockEncryptMut, InnerIvInit, KeyIvInit};
+use cbc::cipher::{BlockModeEncrypt, InnerIvInit, KeyIvInit};
 use der::asn1::ObjectIdentifier;
 use hmac::{Hmac, Mac};
 
@@ -266,11 +266,11 @@ fn encrypt(way: Way, password: Password, plain: &[u8]) -> Option<(Vec<u8>, Vec<u
 }
 
 /// CBC with the padding of PKCS #7, which adds one block at most.
-fn padded<E: BlockEncryptMut>(encryptor: E, plain: &[u8]) -> Option<Vec<u8>> {
+fn padded<E: BlockModeEncrypt>(encryptor: E, plain: &[u8]) -> Option<Vec<u8>> {
     let mut buffer = plain.to_vec();
     buffer.resize(plain.len() + 16, 0);
     let length = encryptor
-        .encrypt_padded_mut::<Pkcs7>(&mut buffer, plain.len())
+        .encrypt_padded::<Pkcs7>(&mut buffer, plain.len())
         .ok()?
         .len();
     buffer.truncate(length);
