@@ -73,9 +73,8 @@ fn backed_up() -> (tempfile::TempDir, std::path::PathBuf) {
 const DRY_RUN: &[&str] = &[
     "<dir>/backup.tar.gz holds revision 1, written by version <version>",
     "this archive carries no MAC, so nothing checked that its files are as they were written",
-    "this replaces 9 files, including:",
+    "this replaces 8 files, including:",
     "  <dir>/state/control.sqlite",
-    "  <dir>/state/auth.sqlite",
     "  <dir>/state/generations/1/blocking.toml",
     "  <dir>/state/generations/1/clients.toml",
     "  <dir>/state/generations/1/node.toml",
@@ -84,7 +83,10 @@ const DRY_RUN: &[&str] = &[
     "  <dir>/state/generations/1/zones/lab-test/zone.toml",
     "  <dir>/state/generations/current",
     "nothing here will be deleted",
-    "it empties the times of records in <dir>/state/state.sqlite",
+    "a new state file with the accounts of the archive and no time in it takes the place of \
+     <dir>/state/state.sqlite, and the old one goes aside unread",
+    "it puts the accounts of the archive in place of those in <dir>/state/state.sqlite, and ends \
+     the sessions of the archive",
     "and it writes <dir>/config from the restored configuration",
     "1 of the rows of the copy change nothing here",
     "nothing was replaced. Run it again with --yes to do it",
@@ -94,9 +96,8 @@ const DRY_RUN: &[&str] = &[
 const RUN: &[&str] = &[
     "<dir>/backup.tar.gz holds revision 1, written by version <version>",
     "this archive carries no MAC, so nothing checked that its files are as they were written",
-    "this replaces 9 files, including:",
+    "this replaces 8 files, including:",
     "  <dir>/state/control.sqlite",
-    "  <dir>/state/auth.sqlite",
     "  <dir>/state/generations/1/blocking.toml",
     "  <dir>/state/generations/1/clients.toml",
     "  <dir>/state/generations/1/node.toml",
@@ -105,10 +106,19 @@ const RUN: &[&str] = &[
     "  <dir>/state/generations/1/zones/lab-test/zone.toml",
     "  <dir>/state/generations/current",
     "nothing here will be deleted",
-    "it empties the times of records in <dir>/state/state.sqlite",
+    "a new state file with the accounts of the archive and no time in it takes the place of \
+     <dir>/state/state.sqlite, and the old one goes aside unread",
+    "it puts the accounts of the archive in place of those in <dir>/state/state.sqlite, and ends \
+     the sessions of the archive",
     "and it writes <dir>/config from the restored configuration",
     "1 of the rows of the copy change nothing here",
-    "restored 9 files",
+    "a new state file with the accounts of the archive and no time in it took the place of the \
+     one here, which went aside unread to <dir>/state/state.sqlite.damaged",
+    "<dir>/state/state.sqlite.damaged still holds the accounts, the password hashes and the \
+     sessions that this restore replaced: delete it once the restore checks out",
+    "the accounts of the archive took the place of those here, and its sessions ended, \
+     because a session is one node's",
+    "restored 8 files",
     "1 of the rows of the copy change nothing here",
     "the restored configuration is revision 2, recorded as restore:<stamp>",
 ];
@@ -144,9 +154,8 @@ fn lines(lines: &[&str]) -> Vec<String> {
 const BLOCKED: &[&str] = &[
     "<dir>/backup.tar.gz holds revision 1, written by version <version>",
     "this archive carries no MAC, so nothing checked that its files are as they were written",
-    "this replaces 9 files, including:",
+    "this replaces 8 files, including:",
     "  <dir>/state/control.sqlite",
-    "  <dir>/state/auth.sqlite",
     "  <dir>/state/generations/1/blocking.toml",
     "  <dir>/state/generations/1/clients.toml",
     "  <dir>/state/generations/1/node.toml",
@@ -156,7 +165,10 @@ const BLOCKED: &[&str] = &[
     "  <dir>/state/generations/current",
     "this removes 1 directory, including:",
     "  <dir>/state/generations/999",
-    "it empties the times of records in <dir>/state/state.sqlite",
+    "a new state file with the accounts of the archive and no time in it takes the place of \
+     <dir>/state/state.sqlite, and the old one goes aside unread",
+    "it puts the accounts of the archive in place of those in <dir>/state/state.sqlite, and ends \
+     the sessions of the archive",
     "this cannot remove 1 entry that is neither a file nor a directory, including:",
     "  <dir>/state/generations/999/link",
     "with --yes, the restore cannot remove the directories that hold \
@@ -171,9 +183,8 @@ const BLOCKED: &[&str] = &[
 const BLOCKED_RUN: &[&str] = &[
     "<dir>/backup.tar.gz holds revision 1, written by version <version>",
     "this archive carries no MAC, so nothing checked that its files are as they were written",
-    "this replaces 9 files, including:",
+    "this replaces 8 files, including:",
     "  <dir>/state/control.sqlite",
-    "  <dir>/state/auth.sqlite",
     "  <dir>/state/generations/1/blocking.toml",
     "  <dir>/state/generations/1/clients.toml",
     "  <dir>/state/generations/1/node.toml",
@@ -183,7 +194,10 @@ const BLOCKED_RUN: &[&str] = &[
     "  <dir>/state/generations/current",
     "this removes 1 directory, including:",
     "  <dir>/state/generations/999",
-    "it empties the times of records in <dir>/state/state.sqlite",
+    "a new state file with the accounts of the archive and no time in it takes the place of \
+     <dir>/state/state.sqlite, and the old one goes aside unread",
+    "it puts the accounts of the archive in place of those in <dir>/state/state.sqlite, and ends \
+     the sessions of the archive",
 ];
 
 /// What the run with `--yes` over that link prints on standard error.
@@ -223,9 +237,8 @@ fn a_dry_run_over_a_blocker_of_the_sweep_prints_it_in_its_place() {
 const TWO_BLOCKED: &[&str] = &[
     "<dir>/backup.tar.gz holds revision 1, written by version <version>",
     "this archive carries no MAC, so nothing checked that its files are as they were written",
-    "this replaces 9 files, including:",
+    "this replaces 8 files, including:",
     "  <dir>/state/control.sqlite",
-    "  <dir>/state/auth.sqlite",
     "  <dir>/state/generations/1/blocking.toml",
     "  <dir>/state/generations/1/clients.toml",
     "  <dir>/state/generations/1/node.toml",
@@ -235,6 +248,8 @@ const TWO_BLOCKED: &[&str] = &[
     "  <dir>/state/generations/current",
     "this removes 1 directory, including:",
     "  <dir>/state/generations/999",
+    "it puts the accounts of the archive in place of those in <dir>/state/state.sqlite, and ends \
+     the sessions of the archive",
     "this cannot remove 1 entry that is neither a file nor a directory, including:",
     "  <dir>/state/generations/999/link",
     "with --yes, the restore cannot remove the directories that hold \

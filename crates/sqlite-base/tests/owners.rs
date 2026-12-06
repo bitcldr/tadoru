@@ -1,9 +1,9 @@
 //! Who opens each SQLite store, and who gets a raw connection.
 //!
 //! The open of this crate hands out a raw `rusqlite::Connection`. Each store has one owner, the
-//! crate whose type opens it for writes: `state` owns `control.sqlite`, `auth.sqlite` and
-//! `serials.sqlite`, and `query-log` owns `telemetry.sqlite`. The part `record_times` of the state
-//! file is opened by its owner type alone. The backup, the restore, the rewrite and the open of the
+//! crate whose type opens it for writes: `state` owns `control.sqlite` and `serials.sqlite`, and
+//! `query-log` owns `telemetry.sqlite`. The parts `auth` and `record_times` of the state file are
+//! opened by their owner types alone. The backup, the restore, the rewrite and the open of the
 //! state file at a start reach every store as an administrator. And no production path of either
 //! crate hands a connection to another crate.
 //!
@@ -122,18 +122,8 @@ fn in_module(file: &str, module: &str) -> bool {
 const SITES: &[(&str, &str, Role)] = &[
     (
         "crates/state/src/auth.rs",
-        "open",
-        Role::Owner("auth.sqlite"),
-    ),
-    (
-        "crates/state/src/auth.rs",
-        "break_table",
-        Role::Owner("auth.sqlite"),
-    ),
-    (
-        "crates/state/src/auth.rs",
-        "hold_writes",
-        Role::Owner("auth.sqlite"),
+        "open_waiting",
+        Role::Part("auth"),
     ),
     (
         "crates/state/src/control.rs",
@@ -220,7 +210,7 @@ const SITES: &[(&str, &str, Role)] = &[
     ),
     (
         "crates/state/src/state_file.rs",
-        "emptied",
+        "restored",
         Role::Administrator,
     ),
     (
@@ -231,6 +221,60 @@ const SITES: &[(&str, &str, Role)] = &[
     (
         "crates/state/src/state_file.rs",
         "fresh",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file.rs",
+        "copied_accounts",
+        Role::Administrator,
+    ),
+    // The part `auth` in an archive: its snapshot by a backup and its check before the mark of a
+    // restore. And the copy of the accounts of the node that a salvage runs, checked by a restore
+    // before its mark.
+    (
+        "crates/state/src/state_file/accounts.rs",
+        "accounts_snapshot",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/accounts.rs",
+        "accounts_can_restore",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/restore_check.rs",
+        "accounts_copy",
+        Role::Administrator,
+    ),
+    // The narrowing of the modes of the file and its side files before a salvage moves them aside:
+    // a descriptor with no read of a page.
+    (
+        "crates/state/src/state_file/modes.rs",
+        "narrowed",
+        Role::Administrator,
+    ),
+    // The fixtures of the tests of other crates: a table of the part `auth` broken, and the write
+    // lock of the file held, each on a connection of its own to the state file, and the store of a
+    // command on a file that a start made first.
+    (
+        "crates/state/src/state_file/testing.rs",
+        "break_table",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/testing.rs",
+        "command_store",
+        Role::Administrator,
+    ),
+    // A fixture of the tests: the file of the accounts of an older build, which the rewrite takes.
+    (
+        "crates/state/src/auth/older.rs",
+        "older_accounts_file",
+        Role::Owner("auth.sqlite"),
+    ),
+    (
+        "crates/state/src/state_file/testing.rs",
+        "hold_writes",
         Role::Administrator,
     ),
     (

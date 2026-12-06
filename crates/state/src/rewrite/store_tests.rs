@@ -16,7 +16,9 @@ use crate::open::{Durability, open};
 fn made(root: &Path, store: Store) {
     let path = root.join(store.file());
     match store {
-        Store::Auth => drop(crate::AuthStore::open(root).unwrap()),
+        // The accounts are a part of the state file in this build: the store of their own is
+        // the file of an older build.
+        Store::Auth => drop(open(&path, Durability::Flush, crate::auth::MIGRATIONS).unwrap()),
         Store::Control => drop(crate::ControlStore::open(root).unwrap()),
         Store::Serials => drop(open(&path, Durability::Flush, crate::witness::MIGRATIONS).unwrap()),
         Store::State => drop(
@@ -363,10 +365,10 @@ fn a_store_of_another_schema_is_refused() {
         (
             Store::State,
             |c| {
-                c.execute_batch("INSERT INTO schema_parts (part, version) VALUES ('auth', 1)")
+                c.execute_batch("INSERT INTO schema_parts (part, version) VALUES ('control', 1)")
                     .unwrap();
             },
-            "it holds the part auth, which this build keeps in a file of its own",
+            "it holds the part control, which this build keeps in a file of its own",
         ),
     ];
     for (store, change, words) in cases {

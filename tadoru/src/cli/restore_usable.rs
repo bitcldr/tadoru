@@ -221,20 +221,12 @@ pub(super) fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptO
             verifiable(&state_root, record)?;
         }
     }
-    // A sealed credentials database is ciphertext, so opening it says it is not a
-    // database. What happened is that no passphrase was given, and the restore leaves
-    // the file alone for that reason. Checking it here refused a restore that was
-    // going to work.
-    //
-    // `sealed` names paths without the root, but `auth.sqlite` is a state-root file
-    // and a config file is always `*.toml`, so this match cannot mistake one for the
-    // other.
-    let sealed = staged
-        .sealed
-        .iter()
-        .any(|path| path == Path::new(state::auth::FILE));
-    if !sealed && state_root.join(state::auth::FILE).exists() {
-        state::AuthStore::open(&state_root).map_err(|error| {
+    // The accounts of the archive, where this run opened them: a copy of the part into a new
+    // file in a scratch folder, by the same copy that puts them in place after the mark, so
+    // accounts that would not go in refuse while nothing is replaced. A sealed part that no
+    // passphrase opened stays in the archive, and the accounts here stay, so it is not read.
+    if let Some(accounts) = staged.accounts() {
+        state::state_file::accounts_can_restore(&accounts).map_err(|error| {
             format!("this archive's credentials are not ones this build can read: {error}")
         })?;
     }

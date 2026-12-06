@@ -109,6 +109,28 @@ const ADDITIVE: &[(&str, &str, usize, &str)] = &[
         "`testing`, which builds the stubs, the revisions and what a stub learned for a test and \
          which no path of production calls",
     ),
+    (
+        "crates/state/src/state_file.rs",
+        "any(test, feature = \"test-support\")",
+        1,
+        "`testing`, which makes the state file as a start makes it and opens a store of the part \
+         `auth` for a test. Its hooks of a write are behind debug assertions, and no path of \
+         production calls the rest",
+    ),
+    (
+        "crates/state/src/auth.rs",
+        "any(test, feature = \"test-support\")",
+        1,
+        "`older`, which writes an `auth.sqlite` of an older build for a test and which no path of \
+         production calls",
+    ),
+    (
+        "crates/state/src/lib.rs",
+        "feature = \"test-support\"",
+        1,
+        "the re-export of `state_file::testing` as `state::testing`, the fixtures of the state file \
+         for the tests of other crates, which no path of production calls",
+    ),
 ];
 
 #[test]

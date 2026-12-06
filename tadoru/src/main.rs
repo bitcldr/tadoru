@@ -772,7 +772,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     let mut stops = Stops::listen(logged.pipe.clone());
 
     let (_owner, mut state_opened) = (claim_state(&roots)?, state_open::opened(&roots)?);
-    let opened = open_node(&roots)?;
+    let opened = open_node(&roots, state_opened.auth()?)?;
     let mut path = build_query_path();
     let reloading = build_reload(&roots, &opened, &path, &logged.pipe, logged.log);
     let manager = open_manager(&roots, &path, &reloading)?;
@@ -994,7 +994,7 @@ fn claim_state(roots: &Roots) -> Result<config::Owner, Box<dyn std::error::Error
 }
 
 /// The secrets of the node, the store of the accounts and the runtime, under the owner lock.
-fn open_node(roots: &Roots) -> Result<Opened, Box<dyn std::error::Error>> {
+fn open_node(roots: &Roots, auth: state::AuthStore) -> Result<Opened, Box<dyn std::error::Error>> {
     // The secrets of the node, read under the owner lock and before the first revision applies,
     // with each temporary file of a stopped write removed. An
     // unreadable secret is a warning and an entry of the health, never a stop. The listeners and
@@ -1012,9 +1012,9 @@ fn open_node(roots: &Roots) -> Result<Opened, Box<dyn std::error::Error>> {
             .held,
     );
 
-    // What proves a caller. Opened here because two things
+    // What proves a caller, opened from the open of the state file. Held here because two things
     // need it: the API, and the setup token this start may have to write.
-    let auth = Arc::new(state::AuthStore::open(&roots.state.path)?);
+    let auth = Arc::new(auth);
 
     // The runtime first, because the listeners start their tasks on it and the
     // configuration write path can bring a listener up from its own thread.

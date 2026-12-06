@@ -308,13 +308,28 @@ The file is never in the archive, and its side files are not either. The server 
 after each change of the records of a zone.
 
 A restore with `--yes` empties the part `record_times` of the file, before it replaces any other
-file. The file stays in place. After the restore, every record shows no time until it changes
-again: `GET /api/zones/{id}/records` gives it no `modified_at`. The preview says `it empties the
-times of records in` and the path of the file. Where the part does not read, or a page that the
-parts of the file share does not, the restore makes a new state file with the part empty, and
-moves the damaged one aside as `state.sqlite.damaged`. The preview then says `so a new state file
-with no time in it takes its place`. Where there is no state file, the restore makes none, and the
-next start makes it. Where a name of the file or of its side files is no regular file, such as a
+file. After the restore, every record shows no time until it changes again:
+`GET /api/zones/{id}/records` gives it no `modified_at`. How the restore empties the part depends
+on the accounts of the archive.
+
+Where the archive carries accounts that the restore opens, the restore makes a new state file with
+the accounts of the archive and no time in it. An archive with no passphrase, or one whose
+passphrase the restore was given, is such an archive. The state file of the node goes aside unread
+as `state.sqlite.damaged`, mode 0600, with its side files. The preview says `a new state file with
+the accounts of the archive and no time in it takes the place of` and the path of the file. The
+file that goes aside still holds the accounts, the password hashes and the sessions of the node,
+and the run names it. Delete it once the restore checks out.
+
+Where the accounts of the node stay, because the archive keeps its accounts sealed and no
+passphrase opens them, the file stays in place. The preview says `it empties the times of records
+in` and the path of the file. Where the part does not read, or a page that the parts of the file
+share does not, the restore makes a new state file with the part empty and the accounts of the
+node copied into it, and moves the damaged one aside as `state.sqlite.damaged`. The preview then
+says `so a new state file with no time in it takes its place`. Where the accounts of the node do
+not copy, the restore refuses before it replaces anything, and says to give the passphrase of the
+archive, so that its accounts take their place. Where there is no state file, the restore makes
+one where the archive carries accounts that it opens. Else it makes none, and the next start makes
+it. Where a name of the file or of its side files is no regular file, such as a
 directory or a link, the restore refuses before it replaces anything, and the preview names it.
 The restore also refuses before it replaces anything where the file is not the state file of this
 build: a file of another program, a file that is no database, or a file that a later build wrote.

@@ -20,7 +20,7 @@ use tadoru_core::UnixSeconds;
 /// The parts whose tables stand in a file that a start makes, each with its file. A part adds one
 /// row here when its owner type makes it.
 const PARTS: [(Part, &str); 4] = [
-    (Part::Auth, "auth.sqlite"),
+    (Part::Auth, "state.sqlite"),
     (Part::Control, "control.sqlite"),
     (Part::Serials, "serials.sqlite"),
     (Part::RecordTimes, "state.sqlite"),
@@ -67,8 +67,10 @@ fn objects(connection: &Connection) -> (BTreeSet<String>, BTreeSet<(String, Stri
     (tables, others)
 }
 
-/// The faults of the file of `part`, read through `connection`, as lines of words.
-fn faults(part: Part, connection: &Connection) -> Vec<String> {
+/// The faults of the file of `part`, read through `connection`, as lines of words. The tables of
+/// the parts `beside`, the other parts of the same file, and their indexes and triggers, are no
+/// fault of `part`.
+fn faults(part: Part, beside: &[Part], connection: &Connection) -> Vec<String> {
     let (tables, others) = objects(connection);
     let mut bad = Vec::new();
     for table in tables
@@ -77,7 +79,7 @@ fn faults(part: Part, connection: &Connection) -> Vec<String> {
     {
         match Part::of_table(table) {
             None => bad.push(format!("the table `{table}` is listed by no part")),
-            Some(owner) if owner != part => bad.push(format!(
+            Some(owner) if owner != part && !beside.contains(&owner) => bad.push(format!(
                 "the table `{table}` stands in the file of {} and belongs to {}",
                 part.name(),
                 owner.name()
@@ -101,7 +103,7 @@ fn faults(part: Part, connection: &Connection) -> Vec<String> {
         }
     }
     for (name, table) in &others {
-        if !part.holds(table) {
+        if !part.holds(table) && !beside.iter().any(|other| other.holds(table)) {
             bad.push(format!(
                 "the index or trigger `{name}` is on `{table}`, a table that {} does not list",
                 part.name()
@@ -148,13 +150,11 @@ fn the_tables_of_each_file_are_the_tables_of_its_part() {
     drop(
         state::witness::SerialWitness::open_at_start(path, &control, UnixSeconds::new(1)).unwrap(),
     );
-    drop(
-        state::state_file::open_at_start(path, &mut |_| {})
-            .unwrap()
-            .record_times()
-            .unwrap(),
-    );
-    drop(state::AuthStore::open(path).unwrap());
+    {
+        let mut opened = state::state_file::open_at_start(path, &mut |_| {}).unwrap();
+        drop(opened.record_times().unwrap());
+        drop(opened.auth().unwrap());
+    }
     drop(control);
     let mut bad = Vec::new();
     for (part, file) in PARTS {
@@ -163,7 +163,13 @@ fn the_tables_of_each_file_are_the_tables_of_its_part() {
             !objects(&connection).0.is_empty(),
             "{file} holds no table, so the read is wrong"
         );
-        bad.extend(faults(part, &connection));
+        // A table of another part of the same file is no fault of this part.
+        let beside: Vec<Part> = PARTS
+            .iter()
+            .filter(|(other, with)| *with == file && *other != part)
+            .map(|(other, _)| *other)
+            .collect();
+        bad.extend(faults(part, &beside, &connection));
         let versions: &[&str] = match file {
             STATE_FILE => &[SCHEMA_PARTS],
             _ => &OF_A_STORE_FILE,
@@ -197,10 +203,11 @@ fn a_file_that_breaks_a_rule_fails() {
         connection
     };
     let make = |setup: &str| make_for(Part::RecordTimes, setup);
-    assert!(faults(Part::RecordTimes, &make("")).is_empty());
-    assert!(faults(Part::Control, &make_for(Part::Control, "")).is_empty());
+    assert!(faults(Part::RecordTimes, &[], &make("")).is_empty());
+    assert!(faults(Part::Control, &[], &make_for(Part::Control, "")).is_empty());
     let left = faults(
         Part::Control,
+        &[],
         &make_for(
             Part::Control,
             "CREATE TABLE witness_commands_next (a INTEGER)",
@@ -240,7 +247,7 @@ fn a_file_that_breaks_a_rule_fails() {
         ),
     ];
     for (what, setup, reason) in cases {
-        let found = faults(Part::RecordTimes, &make(setup));
+        let found = faults(Part::RecordTimes, &[], &make(setup));
         assert!(
             found.iter().any(|line| line.contains(reason)),
             "{what}: {found:?}"

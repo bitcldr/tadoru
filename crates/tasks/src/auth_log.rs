@@ -51,7 +51,7 @@ mod tests {
     /// A store whose log holds frames: an account written and not cut.
     fn written() -> (tempfile::TempDir, Arc<state::AuthStore>) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(state::AuthStore::open(dir.path()).unwrap());
+        let store = Arc::new(state::testing::auth_store(dir.path()).unwrap());
         store
             .create_account(
                 "bob",
@@ -66,7 +66,7 @@ mod tests {
     }
 
     fn log_bytes(dir: &std::path::Path) -> u64 {
-        std::fs::metadata(dir.join("auth.sqlite-wal")).map_or(0, |found| found.len())
+        std::fs::metadata(dir.join("state.sqlite-wal")).map_or(0, |found| found.len())
     }
 
     /// The line of a command names the file and the reason of the cut that did not end, and says
@@ -75,7 +75,7 @@ mod tests {
     #[test]
     fn a_pending_cut_gives_its_reason() {
         let (dir, store) = written();
-        let reader = rusqlite::Connection::open(dir.path().join("auth.sqlite")).unwrap();
+        let reader = rusqlite::Connection::open(dir.path().join("state.sqlite")).unwrap();
         reader.execute_batch("BEGIN").unwrap();
         let _: i64 = reader
             .query_row("SELECT count(*) FROM accounts", [], |row| row.get(0))
@@ -83,7 +83,7 @@ mod tests {
         assert!(matches!(store.cut_log(), state::LogCut::Pending(_)));
         let line = pending_line(&store).expect("a line");
         assert!(
-            line.contains("auth.sqlite was not cut after this change (another connection reads")
+            line.contains("state.sqlite was not cut after this change (another connection reads")
                 && line.contains("retries every minute"),
             "{line}"
         );

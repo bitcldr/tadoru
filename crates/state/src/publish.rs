@@ -335,6 +335,43 @@ pub fn stop_after_the_marker() {
     hooks::set(None, Some(Event::SyncedPlaced));
 }
 
+/// The acts of a publication, in their order, after each of which [`stop_after_act`] stops it.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+const ACTS: [Event; 14] = [
+    Event::SyncedNew,
+    Event::WroteMarker,
+    Event::SyncedMarker,
+    Event::PlacedMarker,
+    Event::SyncedPlaced,
+    Event::MovedWal,
+    Event::MovedShm,
+    Event::MovedJournal,
+    Event::MovedFile,
+    Event::SyncedMoves,
+    Event::Renamed,
+    Event::SyncedRename,
+    Event::DeletedMarker,
+    Event::SyncedDelete,
+];
+
+/// How many acts a publication has, for [`stop_after_act`].
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub const ACTS_OF_A_PUBLICATION: usize = ACTS.len();
+
+/// Stop the next publication of this thread once, right after its act `act`, counted from 0 in
+/// the order of the steps, as a crash stops it there: for the tests of the binary that look at the
+/// disk that each crash leaves. The first act, 0, is the sync of the new file, before any marker.
+/// An act that a publication skips, such as the move of a side file that does not stand, stops
+/// nothing.
+///
+/// # Panics
+///
+/// Where `act` is not below [`ACTS_OF_A_PUBLICATION`].
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub fn stop_after_act(act: usize) {
+    hooks::set(None, Some(ACTS[act]));
+}
+
 /// Steps 4 to 6.
 fn steps(root: &Path, marker: &Marker) -> Result<Published, PublishError> {
     let file = root.join(FILE);

@@ -1385,15 +1385,25 @@ fn a_restore_takes_a_stub_at_a_cut_that_an_update_added() {
 }
 
 /// A restore without the passphrase succeeds when the archive's credentials are
-/// encrypted. The staged `auth.sqlite` is ciphertext, so opening it as a database
+/// encrypted. The staged `parts/auth.sqlite` is ciphertext, so opening it as a database
 /// fails, and the usability check has to leave a sealed secret alone. The
 /// destination credentials survive untouched, rather than being overwritten with
 /// ciphertext or wiped.
 #[test]
 fn a_restore_without_the_passphrase_keeps_the_existing_credentials() {
     let (dir, roots) = adopted();
-    // A credentials database, so the archive carries one to encrypt.
-    state::AuthStore::open(&roots.state.path).unwrap();
+    // An account, so the archive carries accounts to encrypt and the node has some to keep.
+    state::AuthStore::open(&roots.state.path)
+        .unwrap()
+        .create_account(
+            "alice",
+            tadoru_core::Role::Admin,
+            None,
+            None,
+            &state::Actor::nobody("test"),
+            UnixSeconds::new(100),
+        )
+        .unwrap();
     let archive = dir.path().join("backup.tar.gz");
     let passphrase_file = dir.path().join("passphrase");
     std::fs::write(&passphrase_file, "a long enough passphrase\n").unwrap();
@@ -1408,30 +1418,45 @@ fn a_restore_without_the_passphrase_keeps_the_existing_credentials() {
     .unwrap();
 
     // The archive really carries the credentials, and encrypted. Without this the
-    // test would pass just as well on an archive that left `auth.sqlite` out.
+    // test would pass just as well on an archive that left the accounts out.
     let inspected = state::backup::stage(&archive, "0.1.0", None).unwrap();
     assert!(
         inspected
             .manifest
             .entries
             .iter()
-            .any(|entry| { entry.path == Path::new(state::auth::FILE) && entry.encrypted }),
+            .any(|entry| { entry.path == state::backup::accounts_entry() && entry.encrypted }),
         "the archive did not carry an encrypted credentials database"
     );
     drop(inspected);
 
-    // The credentials on disk before the restore. A passphrase-less restore must
-    // leave this file exactly as it is.
-    let before = std::fs::read(roots.state.path.join(state::auth::FILE)).unwrap();
+    // The accounts here change after the backup. A passphrase-less restore must leave them as
+    // they are now.
+    let store = state::AuthStore::open(&roots.state.path).unwrap();
+    let alice = store.account_named("alice").unwrap().unwrap();
+    store
+        .create_account(
+            "bob",
+            tadoru_core::Role::Viewer,
+            None,
+            None,
+            &state::Actor::nobody("test"),
+            UnixSeconds::new(200),
+        )
+        .unwrap();
+    let before = store.accounts().unwrap();
+    drop(store);
 
     // No passphrase: the configuration comes back and the credentials stay sealed.
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
     assert!(roots.config.path.join("server.toml").exists());
-    let after = std::fs::read(roots.state.path.join(state::auth::FILE)).unwrap();
+    let store = state::AuthStore::open(&roots.state.path).unwrap();
     assert_eq!(
-        before, after,
-        "a sealed credentials database was written back over the existing one"
+        store.accounts().unwrap(),
+        before,
+        "the sealed accounts of the archive were written over those of the node"
     );
+    assert_eq!(store.account_named("alice").unwrap(), Some(alice));
 }
 
 /// A state root with an archive of it, and the lock of the prune that the server makes at its

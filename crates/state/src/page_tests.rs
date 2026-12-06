@@ -65,7 +65,7 @@ fn the_page_states_the_sync_and_the_delete_of_each_store() {
         ("control.sqlite", "control.sqlite"),
         ("serials.sqlite", "serials.sqlite"),
         ("record_times", "state.sqlite"),
-        ("auth.sqlite", "auth.sqlite"),
+        ("auth", "state.sqlite"),
         ("telemetry.sqlite", "telemetry.sqlite"),
     ] {
         let (sync, secure_delete) = opened(opened_as);
@@ -76,11 +76,21 @@ fn the_page_states_the_sync_and_the_delete_of_each_store() {
             1 => "NORMAL",
             other => panic!("{file} opens with synchronous {other}"),
         };
-        assert_eq!(
-            cells[6],
-            format!("WAL, `{word}`"),
-            "the journal and sync of {file} on the page"
-        );
+        // The parts of the state file each keep the sync of their own, so its cell names each.
+        if opened_as == file {
+            assert_eq!(
+                cells[6],
+                format!("WAL, `{word}`"),
+                "the journal and sync of {file} on the page"
+            );
+        } else {
+            assert!(
+                cells[6].starts_with("WAL, ")
+                    && cells[6].contains(&format!("`{word}` for `{opened_as}`")),
+                "the journal and sync of the part {opened_as} of {file} on the page: {}",
+                cells[6]
+            );
+        }
         // 1 is ON and zeroes freed pages too. 2 is FAST and zeroes cells in pages in use.
         let (frees, in_use) = (
             cells[7].contains("pages it frees"),

@@ -1661,6 +1661,41 @@ fn the_record_of_owed_lists_goes_with_its_new_copy() {
     );
 }
 
+/// An archive holds the accounts as `parts/auth.sqlite`, and nothing else under `parts/`: a
+/// manifest that names another entry there is refused. The control: the archive as written stages,
+/// with the part listed. Break: take every entry under `parts/`.
+#[test]
+fn an_archive_holds_the_accounts_under_parts_alone() {
+    let (dir, what) = a_server();
+    drop(crate::state_file::testing::command_store(&what.state_root).unwrap());
+    let archive = dir.path().join("backup.tar.gz");
+    let backed = write(&what, &archive).unwrap();
+    assert!(
+        backed
+            .manifest
+            .entries
+            .iter()
+            .any(|entry| entry.path == accounts_entry())
+    );
+    let words = "is a part of the state file that no backup of this build writes";
+    for name in [
+        "parts/control.sqlite",
+        "parts/auth.sqlite.old",
+        "parts/x/auth.sqlite",
+    ] {
+        let mut manifest = backed.manifest.clone();
+        let mut planted = manifest.entries[0].clone();
+        planted.path = PathBuf::from(name);
+        manifest.entries.push(planted);
+        let crafted = dir.path().join("crafted.tar.gz");
+        rewrite_with(&archive, &crafted, &manifest);
+        let error = stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err(name);
+        assert!(error.to_string().contains(words), "{name}: {error}");
+    }
+    let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+    assert!(staged.accounts().is_some_and(|path| path.is_file()));
+}
+
 /// An archive that names the state file, a side file of it, or a name that a publication, a
 /// salvage, a build or a rewrite gives it, in any case, is refused, so a crafted archive cannot put
 /// rows of another installation in place after the restore emptied them. A backup carries none of
@@ -1850,15 +1885,17 @@ fn a_name_of_the_state_file_that_is_no_regular_file_blocks_the_restore() {
     assert_eq!(record_times_blockers(&pinned).unwrap(), [wal, shm, journal]);
 }
 
-/// An archive holds `auth.sqlite` as the backup's copy of it ended. Sessions
-/// pruned before the backup leave nothing in it, not even in the pages that their prune freed,
-/// and sessions pruned after the copy of the databases and before the archive is written are in
-/// it. Break: `FAST` for `auth.sqlite`, and the freed pages of the copy keep the sessions
-/// pruned before.
+/// An archive holds the part `auth`, `parts/auth.sqlite`, as the backup's copy of it ended.
+/// Sessions pruned before the backup leave nothing in it, not even in the pages that their prune
+/// freed, since the copy takes the rows of the part and no page of the file, and sessions pruned
+/// after the copy of the databases and before the archive is written are in it. Break: take the
+/// copy of the part after the hook that runs after the databases, and the sessions pruned there
+/// are not in it.
 #[test]
 fn an_archive_holds_the_credentials_as_their_copy_ended() {
     let (dir, what) = a_server();
-    let store = std::sync::Arc::new(crate::AuthStore::open(&what.state_root).unwrap());
+    let store =
+        std::sync::Arc::new(crate::state_file::testing::command_store(&what.state_root).unwrap());
     let by = crate::Actor::nobody("test");
     let held = "$argon2id$v=19$m=19456,t=2,p=1$held";
     let bob = store
@@ -1896,14 +1933,7 @@ fn an_archive_holds_the_credentials_as_their_copy_ended() {
     let archive = dir.path().join("backup.tar.gz");
     write(&what, &archive).unwrap();
     let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
-    let copied = std::fs::read(
-        staged
-            .directory
-            .path()
-            .join("state")
-            .join(crate::auth::FILE),
-    )
-    .unwrap();
+    let copied = std::fs::read(staged.accounts().expect("the part auth, opened")).unwrap();
     for n in 0..300 {
         assert!(!in_bytes(&copied, csrf("before", n).as_bytes()), "{n}");
     }
@@ -1999,7 +2029,7 @@ fn a_run_finishes_a_restore_only_where_it_restores_no_less() {
         .unwrap()
         .manifest;
     let pinned = PinnedRoot::open(&what.state_root).unwrap();
-    let auth = PathBuf::from("auth.sqlite");
+    let auth = accounts_entry();
     let key = PathBuf::from("secrets/zone.key");
     let archive = Path::new("an-archive.tar.gz");
 
@@ -2008,7 +2038,7 @@ fn a_run_finishes_a_restore_only_where_it_restores_no_less() {
     let refused = mark_allows(&pinned, &manifest, std::slice::from_ref(&auth))
         .expect_err("a run that restores less");
     let text = refused.to_string();
-    assert!(text.contains("auth.sqlite (1 in all)"), "{text}");
+    assert!(text.contains("parts/auth.sqlite (1 in all)"), "{text}");
     assert!(text.contains("passphrase file of the first run"), "{text}");
 
     mark_unfinished(&pinned, archive, &manifest, &[auth.clone(), key.clone()]).unwrap();
@@ -2341,7 +2371,7 @@ fn two_archives_in_one_second_have_two_fingerprints() {
 #[test]
 fn the_credentials_are_encrypted_when_there_is_a_passphrase() {
     let (dir, what) = a_server();
-    let store = crate::AuthStore::open(&what.state_root).unwrap();
+    let store = crate::state_file::testing::command_store(&what.state_root).unwrap();
     store
         .create_account(
             "alice",
@@ -2360,7 +2390,7 @@ fn the_credentials_are_encrypted_when_there_is_a_passphrase() {
         .manifest
         .entries
         .iter()
-        .find(|entry| entry.path == Path::new(crate::auth::FILE))
+        .find(|entry| entry.path == accounts_entry())
         .expect("the credentials are in the archive");
     assert!(entry.encrypted, "the credentials are in the clear");
 
@@ -2370,15 +2400,29 @@ fn the_credentials_are_encrypted_when_there_is_a_passphrase() {
     tar::Archive::new(flate2::read::GzDecoder::new(file))
         .unpack(unpacked.path())
         .unwrap();
-    let sealed = std::fs::read(unpacked.path().join("state").join(crate::auth::FILE)).unwrap();
+    let sealed = std::fs::read(unpacked.path().join(inside(&accounts_entry()))).unwrap();
     assert!(
         !String::from_utf8_lossy(&sealed).contains("a-verifier-nobody-should-read"),
         "the verifier is in the archive in the clear"
     );
 
-    std::fs::remove_file(what.state_root.join(crate::auth::FILE)).unwrap();
+    // A node with no state file: the restore makes one with the accounts of the archive.
+    for name in ["state.sqlite", "state.sqlite-wal", "state.sqlite-shm"] {
+        let _ = std::fs::remove_file(what.state_root.join(name));
+    }
     let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
-    placed(&staged, &what.state_root).unwrap();
+    {
+        let held = crate::auth_lock::AuthLock::take_waiting(&what.state_root, || {}).unwrap();
+        let pinned = PinnedRoot::open(&what.state_root).unwrap();
+        let accounts = staged
+            .accounts()
+            .expect("the passphrase opened the accounts");
+        let restored = crate::state_file::restore_parts(&pinned, &held, None, Some(&accounts));
+        assert_eq!(
+            restored.unwrap().accounts,
+            crate::state_file::AccountsRestored::Made
+        );
+    }
     let store = crate::AuthStore::open(&what.state_root).unwrap();
     let restored = store.account_named("alice").unwrap().expect("the account");
     assert!(restored.can_log_in());
@@ -2390,7 +2434,7 @@ fn the_credentials_are_encrypted_when_there_is_a_passphrase() {
 #[test]
 fn the_credentials_travel_without_a_passphrase() {
     let (dir, mut what) = a_server();
-    drop(crate::AuthStore::open(&what.state_root).unwrap());
+    drop(crate::state_file::testing::command_store(&what.state_root).unwrap());
     std::fs::remove_dir_all(what.state_root.join("secrets")).unwrap();
     what.passphrase = None;
 
@@ -2400,7 +2444,7 @@ fn the_credentials_travel_without_a_passphrase() {
         .manifest
         .entries
         .iter()
-        .find(|entry| entry.path == Path::new(crate::auth::FILE))
+        .find(|entry| entry.path == accounts_entry())
         .expect("the credentials are in the archive");
     assert!(!entry.encrypted);
     assert!(backed.manifest.encryption.is_none());

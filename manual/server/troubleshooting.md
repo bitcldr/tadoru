@@ -3674,7 +3674,9 @@ starts with `the state file does not open:` and names the file and the cause:
   because the file keeps the part of the later build.
 - A damaged page that the parts share, such as the schema: the start changed nothing, and a
   restore is the way back. The restore makes a new state file, and moves the damaged one aside as
-  `state.sqlite.damaged`.
+  `state.sqlite.damaged`. That works where the archive carries accounts that the restore opens, or
+  where the accounts of the node still copy. Else the restore refuses before it replaces anything,
+  and says to give the passphrase of the archive, so that its accounts take their place.
 - A cause outside the file, such as its permissions or a full disk: fix it, and start again.
 - A publication of a new state file that a crash cut short and that cannot finish, such as
   `names a publication whose new file is gone, and no state file stands`: look at the files that it
@@ -4310,11 +4312,18 @@ again. Where the part of the
 times, or a page that the parts of the file share, does not read, the preview says `so a new state
 file with no time in it takes its place, and the old one goes aside`.
 
+Where the archive carries accounts that the restore opens, the preview says `a new state file with
+the accounts of the archive and no time in it takes the place of` the state file, which goes aside
+unread as `state.sqlite.damaged`. The run names that file: it still holds the accounts, the
+password hashes and the sessions of the node, mode 0600. Delete it once the restore checks out.
+Where the accounts of the node stay and do not copy, the restore refuses before the mark with `the
+part auth does not read` and says to give the passphrase of the archive.
+
 An empty that fails after the mark, such as for the permissions of the state root, stops the
-restore before it replaces a file. The message starts with `emptying the times of records:` and
-names the cause. Fix it, then run the same archive again. Where the part does not read, the restore
-does not stop: it makes a new state file with no time in it, moves the damaged one aside as
-`state.sqlite.damaged`, and says so.
+restore before it replaces a file. The message starts with `putting the accounts and the times of
+records in place:` and names the cause. Fix it, then run the same archive again. Where the part
+does not read, the restore does not stop: it makes a new state file with no time in it, moves the
+damaged one aside as `state.sqlite.damaged`, and says so.
 
 ### A restore and the record of owed lists
 
@@ -4894,8 +4903,7 @@ stay in the two files. The change itself took.
 | ----------------------------------------------------------------------------------- | ---------------------------- |
 | `the write-ahead log of auth.sqlite could not be cut, so it can keep older copies of the rows that changed` | Its `problem` says why. `another connection reads or writes the file` is a `tadoru accounts` command, a backup in its copy, or a `sqlite3` shell left open on `auth.sqlite`. Close a shell that you left open. `N bytes stay in the log` and any other `problem` is a failure, such as a full disk or a file that does not read: free space on the disk of the state root, or fix the permissions of the file. The server retries every minute, and the line `the write-ahead log of auth.sqlite is cut` follows a retry that ended |
 
-When its own step waits, `tadoru accounts` says so on standard error, and `tadoru restore` in its
-report. The line is `the write-ahead log of ... was not cut after this change (problem)`, with a
+When its own step waits, `tadoru accounts` says so on standard error. The line is `the write-ahead log of ... was not cut after this change (problem)`, with a
 `problem` from the table above. A running server retries every minute, and its next start retries too.
 
 ## `tadoru rewrite` refuses

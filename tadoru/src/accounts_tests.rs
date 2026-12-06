@@ -18,6 +18,7 @@ fn two_accounts() -> (tempfile::TempDir, Roots, std::path::PathBuf) {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     let passphrase = dir.path().join("passphrase");
     std::fs::write(&passphrase, "a long enough passphrase\n").unwrap();
     for (name, role) in [("alice", "admin"), ("bob", "operator")] {
@@ -102,4 +103,273 @@ fn the_line_of_a_new_password_counts_the_tokens_that_ended() {
         password_set("alice", 3),
         "alice has a new password. Their sessions ended, and their 3 API tokens ended too"
     );
+}
+
+/// A change of a role that makes bob an administrator.
+fn promote_bob() -> AccountCommand {
+    AccountCommand::Role {
+        name: "bob".to_string(),
+        role: "admin".to_string(),
+    }
+}
+
+/// The role of bob, read once nothing else runs.
+fn role_of_bob(roots: &Roots) -> tadoru_core::Role {
+    AuthStore::open(&roots.state.path)
+        .unwrap()
+        .account_named("bob")
+        .unwrap()
+        .expect("bob has an account")
+        .role
+}
+
+/// Each name under `root`, below it too, with the bytes of each file, in order.
+fn tree_of(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut left = vec![root.to_path_buf()];
+    while let Some(directory) = left.pop() {
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                left.push(path.clone());
+                found.push((path, Vec::new()));
+            } else {
+                found.push((path.clone(), std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Drop the table of the times of the state file of `roots`, so the next start salvages the file.
+fn damage_times(roots: &Roots) {
+    rusqlite::Connection::open(roots.state.path.join(state::publish::FILE))
+        .unwrap()
+        .execute_batch("DROP TABLE times")
+        .unwrap();
+}
+
+/// `tadoru accounts add` on a state root that no start made refuses, and makes no directory and
+/// no file: on roots that do not stand, and on a state root that stands with no state file. A
+/// command that made the file would hide a lost one. Break: make the roots and the file as before.
+#[test]
+fn an_account_command_on_a_root_that_no_start_made_makes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let decided = |name: &str| config::Decided {
+        path: dir.path().join(name),
+        source: config::Source::Flag,
+    };
+    let roots = Roots {
+        config: decided("config"),
+        state: decided("state"),
+        runtime: decided("run"),
+    };
+    let add = || AccountCommand::Add {
+        name: "alice".to_string(),
+        role: "admin".to_string(),
+        password_file: None,
+        display: None,
+    };
+    let refused = with_store(add(), &roots, 100).expect_err("no root stands");
+    assert!(refused.contains("state.sqlite"), "{refused}");
+    assert!(tree_of(dir.path()).is_empty(), "{:?}", tree_of(dir.path()));
+
+    config::prepare(&roots).unwrap();
+    let before = tree_of(dir.path());
+    let refused = with_store(add(), &roots, 100).expect_err("no state file stands");
+    assert!(refused.contains("state.sqlite"), "{refused}");
+    assert_eq!(tree_of(dir.path()), before);
+
+    // The control: once a start made the file, the same command takes.
+    state::testing::state_file(&roots.state.path).unwrap();
+    with_store(add(), &roots, 100).unwrap();
+}
+
+/// `tadoru accounts add` beside a running server, during a whole write of the times of 100,000
+/// records, waits for the write and commits, and the write commits too. The write holds its
+/// transaction, with the lock of the file, which a probe with no wait sees, until SQLite answers
+/// the begin of the command that the file is busy. The command is still waiting a bounded while
+/// later, and then the write goes. The wait of 30 seconds has a test of its own in `state`.
+/// Break: give the command a wait of a millisecond, and it fails on the lock.
+// The hooks of a write exist only with debug assertions, so a release build of the tests leaves
+// this out.
+#[cfg(debug_assertions)]
+#[test]
+fn an_account_command_waits_for_a_whole_write_of_the_times() {
+    use state::record_times::{Switch, Timed, TimesHead, TimesPoint, TimesWrite};
+    use state::testing::{WritePoint, at_the_next};
+    use std::time::Duration;
+    // Each wait on the other thread is bounded, so a step that never comes fails the test.
+    const BOUND: Duration = Duration::from_secs(120);
+    let (_dir, roots, _passphrase) = two_accounts();
+    let times = state::state_file::open_at_start(&roots.state.path, &mut |_| {})
+        .unwrap()
+        .record_times()
+        .unwrap()
+        .store;
+    let timed = Timed::new(300, Switch::On, UnixSeconds::new(1_000)).unwrap();
+    let rows: Vec<([u8; 32], Timed)> = (0..100_000u32)
+        .map(|n| {
+            let mut id = [0u8; 32];
+            id[..4].copy_from_slice(&n.to_be_bytes());
+            (id, timed)
+        })
+        .collect();
+    let point = TimesPoint {
+        version: [1; 16],
+        revision: tadoru_core::Revision::new(1),
+        record: [1; 32],
+        files: [2; 32],
+        head: TimesHead::Files,
+    };
+    let (held, holds) = std::sync::mpsc::channel();
+    let (go, goes) = std::sync::mpsc::channel::<()>();
+    let writing = std::thread::spawn(move || {
+        at_the_next(WritePoint::TimesBeforeCommit, move || {
+            held.send(()).unwrap();
+            goes.recv_timeout(BOUND)
+                .expect("the test lets the write go");
+        });
+        times
+            .write("example-test", TimesWrite::Whole { rows: &rows }, &point)
+            .map(|()| times)
+    });
+    holds
+        .recv_timeout(BOUND)
+        .expect("the write of the times reaches its commit");
+    let probe = rusqlite::Connection::open(roots.state.path.join(state::publish::FILE)).unwrap();
+    // The open sets a wait of 5 seconds, which would let the probe wait out the write.
+    probe.busy_timeout(Duration::ZERO).unwrap();
+    assert!(
+        probe.execute_batch("BEGIN IMMEDIATE").is_err(),
+        "the write of the times holds the lock of the file"
+    );
+    drop(probe);
+
+    let (tries, tried) = std::sync::mpsc::channel();
+    let command = {
+        let roots = roots.clone();
+        std::thread::spawn(move || {
+            at_the_next(WritePoint::CommandBusy, move || {
+                tries.send(()).unwrap();
+            });
+            let add = AccountCommand::Add {
+                name: "carol".to_string(),
+                role: "viewer".to_string(),
+                password_file: None,
+                display: None,
+            };
+            with_store(add, &roots, 300)
+        })
+    };
+    tried
+        .recv_timeout(BOUND)
+        .expect("the begin of the command finds the lock of the file held");
+    // The command waits from its first busy answer. A wait shorter than this look ends first.
+    std::thread::sleep(Duration::from_millis(500));
+    let waited = !command.is_finished();
+    go.send(()).unwrap();
+    let times = writing.join().unwrap().unwrap();
+    let added = command.join().unwrap();
+    assert!(waited, "the command did not wait for the write: {added:?}");
+    added.unwrap();
+    drop(times);
+    let read = state::state_file::open_at_start(&roots.state.path, &mut |_| {})
+        .unwrap()
+        .record_times()
+        .unwrap()
+        .zones;
+    assert_eq!(read["example-test"].rows.len(), 100_000);
+    let store = AuthStore::open(&roots.state.path).unwrap();
+    assert!(store.account_named("carol").unwrap().is_some());
+}
+
+/// An account command during a salvage refuses at once, as beside a restore, and changes nothing:
+/// the salvage holds the locks of the accounts while it copies them, here while it waits for a
+/// backup. After the salvage, the same command takes. Break: let the salvage take no lock of the
+/// accounts, and the command changes bob in the old file.
+#[test]
+fn an_account_command_during_a_salvage_refuses_at_once() {
+    let (_dir, roots, _passphrase) = two_accounts();
+    damage_times(&roots);
+    state::prune_lock::PruneLock::make(&roots.state.path).unwrap();
+    let mut backup = state::prune_lock::PruneLock::share(&roots.state.path).unwrap();
+    assert!(backup.is_some());
+    let mut answers = Vec::new();
+    let mut waiting = |what: state::state_file::Waiting| {
+        if let state::state_file::Waiting::Backup { .. } = what
+            && backup.is_some()
+        {
+            answers.push(with_store(promote_bob(), &roots, 200));
+            backup = None;
+        }
+    };
+    let opened = state::state_file::open_at_start(&roots.state.path, &mut waiting).unwrap();
+    drop(opened);
+    assert_eq!(answers.len(), 1, "the salvage did not wait for the backup");
+    let refused = answers.pop().unwrap().expect_err("beside the salvage");
+    assert!(
+        refused.contains(
+            "a restore, a rewrite or a start of the server that opens the state file holds"
+        ) && refused.contains("neither read nor changed an account"),
+        "{refused}"
+    );
+    assert!(roots.state.path.join("state.sqlite.damaged").exists());
+    assert_eq!(role_of_bob(&roots), tadoru_core::Role::Operator);
+    with_store(promote_bob(), &roots, 300).unwrap();
+    assert_eq!(role_of_bob(&roots), tadoru_core::Role::Admin);
+}
+
+/// An account command after a crash at each act of the publication of a salvage, before any start:
+/// where a marker stands, under its name or its staging name, it refuses and changes no file, and a
+/// start then finishes the publication and the command takes. Where no marker stands, after the
+/// sync of the new file alone, or after the delete of the marker, the command takes, and its
+/// change survives the next start. An act that the publication skips, the move of a side file that
+/// does not stand, stops nothing. Breaks: let the open of the part pass a marker under its staging
+/// name; refuse a staged new file that no marker names.
+// The stops of a publication exist only with debug assertions, so a release build of the tests
+// leaves this out.
+#[cfg(debug_assertions)]
+#[test]
+fn an_account_command_after_a_crash_in_a_publication_refuses_where_a_marker_stands() {
+    let mut refused_at = Vec::new();
+    for act in 0..state::publish::ACTS_OF_A_PUBLICATION {
+        let (_dir, roots, _passphrase) = two_accounts();
+        damage_times(&roots);
+        state::publish::stop_after_act(act);
+        if state::testing::state_file(&roots.state.path).is_ok() {
+            continue;
+        }
+        let marker = [state::publish::MARKER, "state.sqlite.aside.new"]
+            .iter()
+            .any(|name| roots.state.path.join(name).exists());
+        let before = tree_of(&roots.state.path);
+        let answer = with_store(promote_bob(), &roots, 200);
+        match marker {
+            true => {
+                let refused = answer.expect_err("a marker stands");
+                assert!(
+                    refused.contains("a new state file is being put in place"),
+                    "{act}: {refused}"
+                );
+                assert_eq!(tree_of(&roots.state.path), before, "{act}");
+                refused_at.push(act);
+                state::testing::state_file(&roots.state.path).unwrap();
+                with_store(promote_bob(), &roots, 300).unwrap();
+            }
+            false => {
+                answer.unwrap_or_else(|error| panic!("{act}: {error}"));
+                state::testing::state_file(&roots.state.path).unwrap();
+            }
+        }
+        assert_eq!(role_of_bob(&roots), tadoru_core::Role::Admin, "{act}");
+    }
+    // The marker stands from its write to its delete: acts 1 to 11, but the moves of side files
+    // that do not stand.
+    assert!(
+        refused_at.contains(&1) && refused_at.contains(&11),
+        "{refused_at:?}"
+    );
+    assert!(!refused_at.contains(&0), "{refused_at:?}");
 }

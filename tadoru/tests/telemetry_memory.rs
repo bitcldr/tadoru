@@ -73,6 +73,8 @@ impl Roots {
         std::fs::create_dir_all(dir.join("config")).expect("the config root can be made");
         std::fs::create_dir_all(&runtime).expect("the runtime root can be made");
         let roots = Self { dir, runtime };
+        state::testing::state_file(&roots.dir.join("state"))
+            .expect("a state file that a start made");
         let passphrase = roots.dir.join("passphrase");
         std::fs::write(&passphrase, PASSWORD).expect("the passphrase");
         let added = run_within(

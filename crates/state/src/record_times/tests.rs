@@ -358,12 +358,12 @@ fn the_empty_of_a_restore_leaves_no_row() {
 }
 
 /// The longest that a test in a child process may run: only a hang meets it.
-const HANG: std::time::Duration = std::time::Duration::from_secs(120);
+pub(crate) const HANG: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Run the test `name` of this binary again in a child process of its own, with `variable` set, so
 /// it holds the write queue of a process and its long slot with no other test beside it. The test
 /// ends the child after [`HANG`].
-fn in_a_child(name: &str, variable: &str) {
+pub(crate) fn in_a_child(name: &str, variable: &str) {
     let child = std::process::Command::new(std::env::current_exe().expect("the test binary"))
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env(variable, "1")

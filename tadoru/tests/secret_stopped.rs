@@ -76,6 +76,8 @@ impl Roots {
         };
         std::fs::create_dir_all(roots.dir.path().join("config")).expect("the config root");
         std::fs::create_dir_all(roots.runtime()).expect("the runtime root");
+        state::testing::state_file(&roots.dir.path().join("state"))
+            .expect("a state file that a start made");
         let passphrase = roots.dir.path().join("passphrase");
         std::fs::write(&passphrase, PASSWORD).expect("the passphrase");
         let mut add = roots.command();

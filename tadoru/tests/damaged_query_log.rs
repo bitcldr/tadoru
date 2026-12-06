@@ -83,6 +83,7 @@ fn the_server_moves_a_damaged_query_log_aside_and_starts_a_new_one() {
     let roots = Roots { dir };
     std::fs::create_dir_all(roots.dir.join("config")).expect("the config root can be made");
     std::fs::create_dir_all(roots.runtime()).expect("the runtime root can be made");
+    state::testing::state_file(&roots.dir.join("state")).expect("a state file that a start made");
     let passphrase = roots.dir.join("passphrase");
     std::fs::write(&passphrase, "a long enough passphrase").expect("the passphrase");
     let added = Command::new(BINARY)

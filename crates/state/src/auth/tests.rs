@@ -4,7 +4,7 @@ use super::*;
 
 fn store() -> (tempfile::TempDir, AuthStore) {
     let dir = tempfile::tempdir().unwrap();
-    let store = AuthStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::command_store(dir.path()).unwrap();
     (dir, store)
 }
 
@@ -17,8 +17,8 @@ fn store() -> (tempfile::TempDir, AuthStore) {
 #[test]
 fn two_threads_cannot_remove_the_last_administrator_at_once() {
     let dir = tempfile::tempdir().unwrap();
-    let one = AuthStore::open(dir.path()).unwrap();
-    let two = AuthStore::open(dir.path()).unwrap();
+    let one = crate::state_file::testing::command_store(dir.path()).unwrap();
+    let two = crate::state_file::testing::command_store(dir.path()).unwrap();
     let alice = made(&one, "alice", Role::Admin, Some(verifier()));
     let bob = made(&one, "bob", Role::Admin, Some(verifier()));
 
@@ -58,7 +58,7 @@ fn two_threads_cannot_remove_the_last_administrator_at_once() {
     );
 
     // And one administrator is left, seen through a third connection.
-    let store = AuthStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::command_store(dir.path()).unwrap();
     let left = store.accounts().unwrap();
     assert_eq!(left.len(), 1, "{left:?}");
     assert!(left[0].role.may_manage_accounts(), "{left:?}");
@@ -74,8 +74,8 @@ fn two_threads_cannot_remove_the_last_administrator_at_once() {
 #[test]
 fn two_writers_cannot_remove_the_last_administrator_between_them() {
     let dir = tempfile::tempdir().unwrap();
-    let one = AuthStore::open(dir.path()).unwrap();
-    let two = AuthStore::open(dir.path()).unwrap();
+    let one = crate::state_file::testing::command_store(dir.path()).unwrap();
+    let two = crate::state_file::testing::command_store(dir.path()).unwrap();
 
     // Two administrators, both able to log in.
     let alice = made(&one, "alice", Role::Admin, Some(verifier()));
@@ -872,27 +872,30 @@ fn text_that_is_too_long_is_refused_rather_than_cut() {
     assert!(refused.to_string().contains("accepts"), "{refused}");
 }
 
-/// A database from a build before the accounts moved here is refused at the door,
-/// whatever version it records. Its version 1 was a `credentials` table, so the
-/// migration runner has nothing to run and every call after it fails with "no such
-/// table". Found by review.
+/// A state file whose part `auth` lost a table of the accounts is refused at the door, by the
+/// open of the part and by a start, which never makes the accounts again: every call after it
+/// would fail with "no such table". Break: drop the check of the tables at the open.
 #[test]
-fn a_database_without_the_accounts_table_is_refused() {
+fn a_part_without_the_accounts_table_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(FILE);
-    let connection = Connection::open(&path).unwrap();
-    connection
-        .execute_batch(
-            "CREATE TABLE schema_version (version INTEGER NOT NULL);
-                 INSERT INTO schema_version (version) VALUES (1);
-                 CREATE TABLE credentials (user TEXT PRIMARY KEY, verifier TEXT NOT NULL);",
-        )
-        .unwrap();
-    drop(connection);
+    crate::state_file::testing::state_file(dir.path()).unwrap();
+    crate::state_file::testing::break_table(dir.path(), "accounts").unwrap();
 
-    let refused = AuthStore::open(dir.path()).expect_err("that is not this schema");
+    let refused = AuthStore::open(dir.path()).expect_err("a part with no accounts table");
     assert!(
-        refused.to_string().contains("no accounts table"),
+        refused.to_string().contains("has no accounts table"),
+        "{refused}"
+    );
+    let refused = crate::state_file::open_at_start(dir.path(), &mut |_| {})
+        .expect_err("a start over a part with no accounts table");
+    assert!(
+        matches!(
+            refused,
+            crate::state_file::StateFileError::PartDamaged {
+                part: Part::Auth,
+                ..
+            }
+        ),
         "{refused}"
     );
 }
@@ -1629,9 +1632,18 @@ fn a_backup_keeps_the_seq_of_the_account_history() {
         .unwrap()
         .execute("DELETE FROM account_changes WHERE rowid = 25", [])
         .unwrap();
+    // The copy of the part that a backup takes, put in place of the accounts of another node.
+    let snapshot = tempfile::tempdir().unwrap();
+    let part = crate::state_file::accounts_snapshot(dir.path(), snapshot.path())
+        .unwrap()
+        .expect("a state file stands");
     let copy = tempfile::tempdir().unwrap();
-    let target = copy.path().join("auth.sqlite");
-    crate::backup::online_backup(store.path(), &target).unwrap();
+    crate::state_file::testing::state_file(copy.path()).unwrap();
+    {
+        let held = crate::auth_lock::AuthLock::take_waiting(copy.path(), || {}).unwrap();
+        let pinned = crate::backup::PinnedRoot::open(copy.path()).unwrap();
+        crate::state_file::restore_parts(&pinned, &held, None, Some(&part)).unwrap();
+    }
     let restored = AuthStore::open(copy.path()).unwrap();
     let kept = restored.account_changes_page(None, 1000).unwrap();
     assert_eq!(kept, store.account_changes_page(None, 1000).unwrap());

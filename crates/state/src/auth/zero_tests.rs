@@ -1,4 +1,4 @@
-//! What a delete of `auth.sqlite` leaves in the file, its write-ahead log and a backup of it.
+//! What a delete of the part `auth` leaves in the state file, its write-ahead log and a backup of it.
 //! Each scan reads the three while the store stays open, so no close folds the log in
 //! for it.
 
@@ -11,9 +11,14 @@ use super::*;
 #[test]
 fn the_store_zeroes_what_a_delete_frees() {
     let dir = tempfile::tempdir().unwrap();
-    let store = AuthStore::open(dir.path()).unwrap();
-    let set: i64 = store
-        .locked()
+    let store = crate::state_file::testing::command_store(dir.path()).unwrap();
+    let mut connection = store.locked();
+    // The authorizer of the part denies this pragma, so the test takes it off the connection of
+    // the store, which goes with the store at the end of the test.
+    connection
+        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
+        .unwrap();
+    let set: i64 = connection
         .query_row("PRAGMA secure_delete", [], |row| row.get(0))
         .unwrap();
     assert_eq!(set, 1);
@@ -33,7 +38,7 @@ fn by() -> Actor {
 
 fn store() -> (tempfile::TempDir, AuthStore) {
     let dir = tempfile::tempdir().unwrap();
-    let store = AuthStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::command_store(dir.path()).unwrap();
     (dir, store)
 }
 
@@ -84,12 +89,12 @@ fn token(store: &AuthStore, id: &str, kind: TokenKind, account: Option<&Account>
     token
 }
 
-/// The octets of `auth.sqlite` under `dir` (`file`), of its write-ahead log (`log`), and of a
+/// The octets of the state file under `dir` (`file`), of its write-ahead log (`log`), and of a
 /// backup taken now (`backup`), read while the store stays open.
 fn places(dir: &Path) -> [(&'static str, Vec<u8>); 3] {
-    let path = dir.join(FILE);
+    let path = dir.join(sqlite_base::part::FILE);
     let copies = tempfile::tempdir().unwrap();
-    let copy = copies.path().join(FILE);
+    let copy = copies.path().join(sqlite_base::part::FILE);
     crate::backup::online_backup(&path, &copy).unwrap();
     let mut log = path.as_os_str().to_owned();
     log.push("-wal");
@@ -234,17 +239,10 @@ fn a_prune_of_sessions_leaves_nothing_in_the_pages_it_frees() {
         )));
     }
     settled(&store, dir.path(), &markers[..2]);
-    let pages: i64 = store
-        .locked()
-        .query_row("PRAGMA freelist_count", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(pages, 0);
+    assert_eq!(free_pages(dir.path()), 0);
 
     assert_eq!(store.prune_sessions(UnixSeconds::new(200)).unwrap(), 300);
-    let freed: i64 = store
-        .locked()
-        .query_row("PRAGMA freelist_count", [], |row| row.get(0))
-        .unwrap();
+    let freed = free_pages(dir.path());
     assert!(
         freed > 0,
         "the prune freed no page, so the test shows nothing"
@@ -339,13 +337,13 @@ fn value(text: &str, series: &str) -> Option<f64> {
         .find_map(|line| line.strip_prefix(series)?.strip_prefix(' ')?.parse().ok())
 }
 
-/// Well below the 5 seconds that the store waits for another writer, so a cut that waits for a
-/// reader misses it.
+/// Well below the 30 seconds that the store of a command waits for another writer, so a cut that
+/// waits for a reader misses it.
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// A connection that reads `auth.sqlite` under `dir`, and holds its read until it goes.
+/// A connection that reads the state file under `dir`, and holds its read until it goes.
 fn held_reader(dir: &Path) -> Connection {
-    let reader = Connection::open(dir.join(FILE)).unwrap();
+    let reader = Connection::open(dir.join(sqlite_base::part::FILE)).unwrap();
     reader.execute_batch("BEGIN").unwrap();
     let _: i64 = reader
         .query_row("SELECT count(*) FROM accounts", [], |row| row.get(0))
@@ -358,6 +356,20 @@ fn waits(store: &AuthStore) -> i64 {
     store
         .locked()
         .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// The wait of the store of a command for another writer, in milliseconds, which a cut sets back.
+fn command_waits() -> i64 {
+    i64::try_from(COMMAND_WAIT.as_millis()).unwrap()
+}
+
+/// The pages on the free list of the state file under `dir`, read by a connection of its own: the
+/// authorizer of the part denies the pragma to the store.
+fn free_pages(dir: &Path) -> i64 {
+    Connection::open(dir.join(sqlite_base::part::FILE))
+        .unwrap()
+        .query_row("PRAGMA freelist_count", [], |row| row.get(0))
         .unwrap()
 }
 
@@ -387,7 +399,7 @@ fn a_reader_holds_the_cut_and_the_retry_ends_it() {
         store.log_cut_pending().as_deref(),
         Some("another connection reads or writes the file")
     );
-    assert_eq!(waits(&store), 5_000);
+    assert_eq!(waits(&store), command_waits());
     assert_eq!(store.session("held").unwrap(), None);
     assert!(found(dir.path(), &markers[1]).contains(&"file"));
 
@@ -398,7 +410,7 @@ fn a_reader_holds_the_cut_and_the_retry_ends_it() {
         "the retry waited {:?}",
         began.elapsed()
     );
-    assert_eq!(waits(&store), 5_000);
+    assert_eq!(waits(&store), command_waits());
 
     reader.execute_batch("COMMIT").unwrap();
     drop(reader);
@@ -555,8 +567,8 @@ fn the_retry_cuts_what_another_store_left() {
     let bob = account(&server, "bob", Role::Operator);
     let markers = of_session(&session(&server, "theirs", &bob, 9_000));
     settled(&server, dir.path(), &markers);
-    let command = AuthStore::open(dir.path()).unwrap();
-    let reader = Connection::open(dir.path().join(FILE)).unwrap();
+    let command = crate::state_file::testing::command_store(dir.path()).unwrap();
+    let reader = Connection::open(dir.path().join(sqlite_base::part::FILE)).unwrap();
     reader.execute_batch("BEGIN").unwrap();
     let _: i64 = reader
         .query_row("SELECT count(*) FROM sessions", [], |row| row.get(0))
@@ -583,7 +595,7 @@ fn a_child_that_ends_a_session() {
     let Some(root) = std::env::var_os(CHILD_ROOT) else {
         return;
     };
-    let store = AuthStore::open(Path::new(&root)).unwrap();
+    let store = crate::state_file::testing::command_store(Path::new(&root)).unwrap();
     store.forget_session("killed").unwrap();
 }
 
@@ -626,7 +638,7 @@ fn a_kill_after_the_commit() {
         "the child did not stop before its cut"
     );
 
-    let started = AuthStore::open(dir.path()).unwrap();
+    let started = crate::state_file::testing::command_store(dir.path()).unwrap();
     assert_eq!(started.session("killed").unwrap(), None);
     assert!(
         !left(dir.path(), &markers).is_empty(),
@@ -695,7 +707,7 @@ fn a_checkpoint_that_fails_keeps_its_error_and_sets_the_wait_back() {
     };
     assert_ne!(reason, "another connection reads or writes the file");
     assert_eq!(store.log_cut_pending(), Some(reason));
-    assert_eq!(waits(&store), 5_000);
+    assert_eq!(waits(&store), command_waits());
     store.locked().execute_batch("COMMIT").unwrap();
     assert_eq!(store.cut_log(), LogCut::Cut);
 }

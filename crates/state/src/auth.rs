@@ -1,4 +1,4 @@
-//! `auth.sqlite`: the accounts, and what proves one.
+//! The part `auth` of the state file: the accounts, and what proves one.
 //!
 //! The whole account lives here: the name, the role, the password verifier, the
 //! tokens and the sessions. Those parts have one lifecycle, so a create,
@@ -14,6 +14,13 @@
 //! One writer. `synchronous=FULL`, because a lost write here is an account change
 //! that appeared to work and did not.
 //!
+//! The part is never made again: a start that finds it damaged refuses, and a restore is the way
+//! back. Only the start and the restore make the state file, so no account command makes a file
+//! that hides a loss. Each write of the server goes through the write queue of the process: the
+//! ask, the mutex of the part by the deadline of the ask, then one `BEGIN IMMEDIATE` inside the
+//! queue. An account command beside the server is another process, which the queue does not
+//! order: its writes wait for the lock of SQLite through the busy timeout of its connection.
+//!
 //! This file is the schema and the reading and writing of it. What the values mean is decided by
 //! `tadoru_core::verifier` and by the code of the setup token and of the session in the crate
 //! `api`: how a password becomes a verifier, how a setup token is minted and spent, and what a
@@ -21,17 +28,26 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params};
-use sqlite_base::part::Part;
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use sqlite_base::part::{Busy, Part};
+use sqlite_base::write::{Checkpoint, WriteQueue};
 use tadoru_core::{Role, UnixSeconds};
 
 use crate::error::StoreError;
-use crate::open::{Durability, Freed, Migration, open_as};
+use crate::open::Migration;
 use crate::part_lock::{PartLock, Taken};
 
-/// The file name inside the state root.
+/// The file name of the store of an older build, which kept the accounts in a file of their own.
+/// This build never opens it.
 pub const FILE: &str = "auth.sqlite";
+
+/// The longest wait of a write of a command of a person, such as `tadoru accounts`, for the lock
+/// of the state file. The write queue of the server does not order another process, so its writers
+/// can take the lock before such a command again and again: the command waits longer than the
+/// deadline of a write of the server.
+pub const COMMAND_WAIT: Duration = Duration::from_secs(30);
 
 // There is no `totp_seed` column here. No two-factor login is built, and a column nothing reads or
 // writes is a shape that the login would have to guess right without a single caller to check it
@@ -89,9 +105,7 @@ pub const MAX_TEXT: usize = 1024;
 /// table nobody has, and a reader had to read three versions to learn one. Found by
 /// review. From the first release on, this list only grows.
 ///
-/// A state root written by one of those builds records version 3, and this build
-/// refuses to open it, naming both versions. Deleting `auth.sqlite` is the way on:
-/// a start with no account writes a setup token.
+/// The part has no prerelease state root: the state file came after the last of them.
 pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
     version: 1,
     statements: "
@@ -501,7 +515,11 @@ impl AccountChange {
 #[derive(Debug)]
 pub struct AuthStore {
     connection: PartLock,
+    /// The state file, whose write-ahead log the cut empties.
     path: PathBuf,
+    /// How the connection waits for the lock of the file: by the deadline of each write of the
+    /// server, or by the busy timeout of a command of a person.
+    busy: Busy,
     /// Why the write-ahead log holds frames that the last cut of this store could not take, or
     /// `None` after a cut. The gauge [`names::LOG_CUT_PENDING`] follows it.
     pending: Mutex<Option<String>>,
@@ -553,19 +571,35 @@ fn gauge_of(pending: &Option<String>) {
 pub const LOG_LIMIT: i64 = 1024 * 1024;
 
 impl AuthStore {
-    /// Open it under the state root, creating and migrating as needed.
+    /// Open the part in the state file of `state_root`, for a command of a person beside the
+    /// server, such as `tadoru accounts`: its writes wait up to [`COMMAND_WAIT`] for the lock of
+    /// the file. The file must stand, so the call makes no file and no directory: a start or a
+    /// restore makes it. A start of the server opens the part from `OpenedState` alone.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the open of a part, among them [`StoreError::NoStateFile`] where no start
+    /// made the file, and [`StoreError::PublicationPending`] where a publication of a new file
+    /// stands, which a start or a restore finishes.
     pub fn open(state_root: &Path) -> Result<Self, StoreError> {
-        let path = state_root.join(FILE);
-        // ON: the cells that a delete drops and the pages that it frees hold zeros, so no
-        // verifier of a removed account or an old password stays in them.
-        let connection = open_as(&path, Durability::Flush, Freed::Zeroed, MIGRATIONS)?;
+        Self::open_waiting(state_root, Busy::Timeout(COMMAND_WAIT))
+    }
+
+    /// Open the part, with `busy` as the way that its connection waits for the lock of the file.
+    pub(crate) fn open_waiting(state_root: &Path, busy: Busy) -> Result<Self, StoreError> {
+        // The open sets `secure_delete = ON`: the cells that a delete drops and the pages that it
+        // frees hold zeros, so no verifier of a removed account or an old password stays in them.
+        // It sets the limit of the log and `foreign_keys` too, which the reference in `tokens`
+        // needs.
+        let connection = sqlite_base::part::open_part(state_root, Part::Auth, MIGRATIONS, busy)?;
+        // The file that the open resolved, which the cut and the messages name. Only an
+        // administrator names the state file.
+        let path = connection
+            .path()
+            .map_or_else(|| state_root.to_path_buf(), PathBuf::from);
         // A log that a long reader let grow goes back to this at its next reset.
         let limit: i64 = connection
-            .query_row(
-                &format!("PRAGMA journal_size_limit = {LOG_LIMIT}"),
-                [],
-                |row| row.get(0),
-            )
+            .query_row("PRAGMA journal_size_limit", [], |row| row.get(0))
             .map_err(|error| StoreError::unopenable(&path, &error))?;
         if limit != LOG_LIMIT {
             return Err(StoreError::Unopenable {
@@ -573,41 +607,15 @@ impl AuthStore {
                 problem: format!("would not bound its write-ahead log, and reports {limit}"),
             });
         }
-        // Per connection, not per database: SQLite defaults it off, so the
-        // reference in `tokens` does nothing without this.
-        connection
-            .pragma_update(None, "foreign_keys", true)
-            .map_err(|error| StoreError::unopenable(&path, &error))?;
-        // A version number is not enough on its own here. This build's version 1 is the
-        // accounts, and a prerelease build's version 1 was a `credentials` table, so the
-        // migration runner sees nothing to do and every later call fails with "no such
-        // table". Asking the database what it holds is the check that catches all of
-        // those states at the door. Every table, not only the accounts: a database with
-        // the accounts and no sessions opens and then fails at the first login. Found by
-        // review, twice.
-        for table in ["accounts", "tokens", "sessions", "account_changes"] {
-            let found: Option<String> = connection
-                .query_row(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                    params![table],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|error| StoreError::unopenable(&path, &error))?;
-            if found.is_none() {
-                return Err(StoreError::unopenable(
-                    &path,
-                    &format!(
-                        "this database has no {table} table, so a build this one cannot \
-                         read wrote it. There is no release to migrate from: delete the \
-                         file, and a start with no account writes a one-time setup token"
-                    ),
-                ));
-            }
-        }
+        // A version number is not enough on its own here: a part whose row says version 1 and
+        // that lost a table opens, and then fails at the first login. Asking the file what it
+        // holds is the check that catches it at the door. Every table, not only the accounts.
+        // Found by review, twice.
+        tables_stand(&connection, &path)?;
         Ok(Self {
             connection: PartLock::new(Part::Auth, connection),
             path,
+            busy,
             pending: Mutex::new(None),
         })
     }
@@ -666,7 +674,7 @@ impl AuthStore {
                 std::thread::sleep(std::time::Duration::from_secs(60));
             }
         }
-        let cut = checkpoint(connection, &self.path);
+        let cut = checkpoint(connection, &self.path, self.busy);
         let now = match &cut {
             LogCut::Pending(problem) => Some(problem.clone()),
             LogCut::Cut | LogCut::Clean => None,
@@ -729,11 +737,11 @@ impl AuthStore {
             short_enough("verifier", verifier)?;
         }
 
-        let mut connection = self.locked();
         // Retried on an identifier that is taken, so a collision is not reported as a
         // name that is taken. Two random identifiers colliding does not happen at this
         // scale, and answering the wrong question when it does is the kind of defect
-        // nobody finds. Found by review.
+        // nobody finds. Found by review. Each try is a write of its own: a try that meets a
+        // taken identifier wrote nothing.
         for _ in 0..IDENTIFIER_TRIES {
             let account = Account {
                 id: tadoru_core::Secret::generate(ACCOUNT_ID_BYTES)
@@ -746,43 +754,47 @@ impl AuthStore {
                 created_at: now,
                 updated_at: now,
             };
-            let transaction = connection
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-                .map_err(|error| StoreError::failed("making an account", &error))?;
-            match transaction.execute(
-                "INSERT INTO accounts
-                     (id, name, role, display, verifier, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-                params![
-                    account.id,
-                    account.name,
-                    account.role.label(),
-                    account.display,
-                    account.verifier,
-                    now.value()
-                ],
-            ) {
-                Ok(_) => {}
-                Err(error) if taken_identifier(&error) => continue,
-                Err(error) if taken_name(&error) => return Err(StoreError::refused(&TAKEN_NAME)),
-                Err(error) => return Err(StoreError::failed("making an account", &error)),
-            }
-            write_change(
-                &transaction,
-                &AccountChange {
-                    at: now,
-                    actor: by.id.clone(),
-                    actor_name: by.name.clone(),
-                    action: String::from("create"),
-                    account: account.id.clone(),
-                    name: account.name.clone(),
-                    detail: Some(role.label().to_string()),
+            let made = self.write(
+                |transaction| {
+                    match transaction.execute(
+                        "INSERT INTO accounts
+                             (id, name, role, display, verifier, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                        params![
+                            account.id,
+                            account.name,
+                            account.role.label(),
+                            account.display,
+                            account.verifier,
+                            now.value()
+                        ],
+                    ) {
+                        Ok(_) => {}
+                        Err(error) if taken_identifier(&error) => return Ok(false),
+                        Err(error) if taken_name(&error) => {
+                            return Err(StoreError::refused(&TAKEN_NAME));
+                        }
+                        Err(error) => return Err(StoreError::failed("making an account", &error)),
+                    }
+                    write_change(
+                        transaction,
+                        &AccountChange {
+                            at: now,
+                            actor: by.id.clone(),
+                            actor_name: by.name.clone(),
+                            action: String::from("create"),
+                            account: account.id.clone(),
+                            name: account.name.clone(),
+                            detail: Some(role.label().to_string()),
+                        },
+                    )?;
+                    Ok(true)
                 },
+                |_| false,
             )?;
-            transaction
-                .commit()
-                .map_err(|error| StoreError::failed("making an account", &error))?;
-            return Ok(account);
+            if made {
+                return Ok(account);
+            }
         }
         Err(StoreError::failed(
             "making an account",
@@ -930,86 +942,10 @@ impl AuthStore {
             allowed_display(display)?;
         }
 
-        let mut connection = self.locked();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("changing an account", &error))?;
-
-        let Some(account) = one_account(&transaction, id)? else {
-            return Ok(Changed::Missing);
-        };
-
-        // Demoting the last administrator who can log in leaves a server nobody can
-        // administer, and the way back is a setup token rather than a file to edit.
-        if let Some(role) = asked.role
-            && account.role.may_manage_accounts()
-            && account.can_log_in()
-            && !role.may_manage_accounts()
-            && !others_can_administer(&transaction, id)?
-        {
-            return Ok(Changed::LastAdministrator);
-        }
-
-        let mut audit = Vec::new();
-        if let Some(role) = asked.role
-            && role != account.role
-        {
-            transaction
-                .execute(
-                    "UPDATE accounts SET role = ?2, updated_at = ?3 WHERE id = ?1",
-                    params![id, role.label(), now.value()],
-                )
-                .map_err(|error| StoreError::failed("changing a role", &error))?;
-            audit.push(("role", Some(role.label().to_string())));
-        }
-        if let Some(display) = &asked.display {
-            transaction
-                .execute(
-                    "UPDATE accounts SET display = ?2, updated_at = ?3 WHERE id = ?1",
-                    params![id, display, now.value()],
-                )
-                .map_err(|error| StoreError::failed("changing a display name", &error))?;
-            audit.push(("display", display.clone()));
-        }
-        if let Some(name) = &asked.name
-            && name != &account.name
-        {
-            match transaction.execute(
-                "UPDATE accounts SET name = ?2, updated_at = ?3 WHERE id = ?1",
-                params![id, name, now.value()],
-            ) {
-                Ok(_) => {}
-                Err(error) if error.to_string().contains("UNIQUE") => {
-                    return Ok(Changed::NameTaken);
-                }
-                Err(error) => return Err(StoreError::failed("renaming an account", &error)),
-            }
-            audit.push(("rename", Some(name.clone())));
-        }
-
-        for (action, detail) in &audit {
-            write_change(
-                &transaction,
-                &AccountChange {
-                    at: now,
-                    actor: by.id.clone(),
-                    actor_name: by.name.clone(),
-                    action: (*action).to_string(),
-                    account: account.id.clone(),
-                    name: account.name.clone(),
-                    detail: detail.clone(),
-                },
-            )?;
-        }
-
-        let after = one_account(&transaction, id)?;
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("changing an account", &error))?;
-        match after {
-            Some(account) => Ok(Changed::Applied(account)),
-            None => Ok(Changed::Missing),
-        }
+        self.write(
+            |transaction| changed(transaction, id, asked, by, now),
+            |_| false,
+        )
     }
 
     /// Remove an account, with the same guard and the same audit, in one transaction.
@@ -1019,45 +955,10 @@ impl AuthStore {
         by: &Actor,
         now: UnixSeconds,
     ) -> Result<Removed, StoreError> {
-        let mut connection = self.locked();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("removing an account", &error))?;
-
-        let Some(account) = one_account(&transaction, id)? else {
-            return Ok(Removed::Missing);
-        };
-        // An administrator with no password cannot administer anything, so removing
-        // one takes nothing away and the guard does not hold them. The guard used to
-        // ask only about the role, and the refusal then said the account "has a
-        // password" about an account that has none. Found by review.
-        if account.role.may_manage_accounts()
-            && account.can_log_in()
-            && !others_can_administer(&transaction, id)?
-        {
-            return Ok(Removed::LastAdministrator);
-        }
-
-        transaction
-            .execute("DELETE FROM accounts WHERE id = ?1", params![id])
-            .map_err(|error| StoreError::failed("removing an account", &error))?;
-        write_change(
-            &transaction,
-            &AccountChange {
-                at: now,
-                actor: by.id.clone(),
-                actor_name: by.name.clone(),
-                action: String::from("delete"),
-                account: account.id.clone(),
-                name: account.name.clone(),
-                detail: None,
-            },
-        )?;
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("removing an account", &error))?;
-        self.cut(&connection);
-        Ok(Removed::Applied(account))
+        self.write(
+            |transaction| removed(transaction, id, by, now),
+            |removed| matches!(removed, Removed::Applied(_)),
+        )
     }
 
     /// Set a password, end that account's sessions and API tokens, and record it, in one
@@ -1077,44 +978,41 @@ impl AuthStore {
     ) -> Result<Replaced, StoreError> {
         short_enough("verifier", verifier)?;
 
-        let mut connection = self.locked();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("setting a password", &error))?;
+        self.write(
+            |transaction| {
+                let Some(account) = one_account(transaction, id)? else {
+                    return Ok(Replaced::Missing);
+                };
+                if let Some(expected) = expected
+                    && account.verifier.as_deref() != Some(expected)
+                {
+                    return Ok(Replaced::Moved);
+                }
 
-        let Some(account) = one_account(&transaction, id)? else {
-            return Ok(Replaced::Missing);
-        };
-        if let Some(expected) = expected
-            && account.verifier.as_deref() != Some(expected)
-        {
-            return Ok(Replaced::Moved);
-        }
-
-        transaction
-            .execute(
-                "UPDATE accounts SET verifier = ?2, updated_at = ?3 WHERE id = ?1",
-                params![id, verifier, now.value()],
-            )
-            .map_err(|error| StoreError::failed("writing a verifier", &error))?;
-        write_change(
-            &transaction,
-            &AccountChange {
-                at: now,
-                actor: by.id.clone(),
-                actor_name: by.name.clone(),
-                action: String::from("password"),
-                account: account.id.clone(),
-                name: account.name.clone(),
-                detail: None,
+                transaction
+                    .execute(
+                        "UPDATE accounts SET verifier = ?2, updated_at = ?3 WHERE id = ?1",
+                        params![id, verifier, now.value()],
+                    )
+                    .map_err(|error| StoreError::failed("writing a verifier", &error))?;
+                write_change(
+                    transaction,
+                    &AccountChange {
+                        at: now,
+                        actor: by.id.clone(),
+                        actor_name: by.name.clone(),
+                        action: String::from("password"),
+                        account: account.id.clone(),
+                        name: account.name.clone(),
+                        detail: None,
+                    },
+                )?;
+                let tokens_ended =
+                    end_every_way_in(transaction, &account.id, &account.name, by, now)?;
+                Ok(Replaced::Applied { tokens_ended })
             },
-        )?;
-        let tokens_ended = end_every_way_in(&transaction, &account.id, &account.name, by, now)?;
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("setting a password", &error))?;
-        self.cut(&connection);
-        Ok(Replaced::Applied { tokens_ended })
+            |replaced| matches!(replaced, Replaced::Applied { .. }),
+        )
     }
 
     /// Start a session, but only while the account's verifier is the one the login
@@ -1129,24 +1027,28 @@ impl AuthStore {
         short_enough("account", &session.account)?;
         short_enough("csrf", &session.csrf)?;
 
-        let connection = self.locked();
-        let started = connection
-            .execute(
-                "INSERT INTO sessions (id, verifier, account, csrf, created_at, expires_at)
+        self.write(
+            |transaction| {
+                let started = transaction
+                    .execute(
+                        "INSERT INTO sessions (id, verifier, account, csrf, created_at, expires_at)
                  SELECT ?1, ?2, ?3, ?4, ?5, ?6
                  FROM accounts WHERE id = ?3 AND verifier = ?7",
-                params![
-                    session.id,
-                    session.verifier,
-                    session.account,
-                    session.csrf,
-                    session.created_at.value(),
-                    session.expires_at.value(),
-                    expected,
-                ],
-            )
-            .map_err(|error| StoreError::failed("starting a session", &error))?;
-        Ok(started > 0)
+                        params![
+                            session.id,
+                            session.verifier,
+                            session.account,
+                            session.csrf,
+                            session.created_at.value(),
+                            session.expires_at.value(),
+                            expected,
+                        ],
+                    )
+                    .map_err(|error| StoreError::failed("starting a session", &error))?;
+                Ok(started > 0)
+            },
+            |_| false,
+        )
     }
 
     /// Store a token. The identifier is the caller's, and it is what a presented
@@ -1169,34 +1071,32 @@ impl AuthStore {
             short_enough("account", account)?;
         }
 
-        let mut connection = self.locked();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("writing a token", &error))?;
-        transaction
-            .execute(
-                "INSERT INTO tokens
+        self.write(
+            |transaction| {
+                transaction
+                    .execute(
+                        "INSERT INTO tokens
                      (id, verifier, kind, account, created_at, expires_at, spent_at, label)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    token.id,
-                    token.verifier,
-                    token.kind.label(),
-                    token.account,
-                    token.created_at.value(),
-                    token.expires_at.map(UnixSeconds::value),
-                    token.spent_at.map(UnixSeconds::value),
-                    token.label,
-                ],
-            )
-            .map_err(|error| StoreError::failed("writing a token", &error))?;
-        if let Some(by) = by {
-            record_token(&transaction, token, by, now)?;
-        }
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("writing a token", &error))?;
-        Ok(())
+                        params![
+                            token.id,
+                            token.verifier,
+                            token.kind.label(),
+                            token.account,
+                            token.created_at.value(),
+                            token.expires_at.map(UnixSeconds::value),
+                            token.spent_at.map(UnixSeconds::value),
+                            token.label,
+                        ],
+                    )
+                    .map_err(|error| StoreError::failed("writing a token", &error))?;
+                if let Some(by) = by {
+                    record_token(transaction, token, by, now)?;
+                }
+                Ok(())
+            },
+            |()| false,
+        )
     }
 
     /// Store an API token that acts as its account, but only while the account's verifier is the
@@ -1227,37 +1127,35 @@ impl AuthStore {
         short_enough("verifier", &token.verifier)?;
         short_enough("account", account)?;
 
-        let mut connection = self.locked();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("writing a token", &error))?;
-        let written = transaction
-            .execute(
-                "INSERT INTO tokens
+        self.write(
+            |transaction| {
+                let written = transaction
+                    .execute(
+                        "INSERT INTO tokens
                      (id, verifier, kind, account, created_at, expires_at, spent_at, label)
                  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
                  FROM accounts WHERE id = ?4 AND verifier = ?9",
-                params![
-                    token.id,
-                    token.verifier,
-                    token.kind.label(),
-                    account,
-                    token.created_at.value(),
-                    token.expires_at.map(UnixSeconds::value),
-                    token.spent_at.map(UnixSeconds::value),
-                    token.label,
-                    expected,
-                ],
-            )
-            .map_err(|error| StoreError::failed("writing a token", &error))?;
-        if written == 0 {
-            return Ok(false);
-        }
-        record_token(&transaction, token, by, now)?;
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("writing a token", &error))?;
-        Ok(true)
+                        params![
+                            token.id,
+                            token.verifier,
+                            token.kind.label(),
+                            account,
+                            token.created_at.value(),
+                            token.expires_at.map(UnixSeconds::value),
+                            token.spent_at.map(UnixSeconds::value),
+                            token.label,
+                            expected,
+                        ],
+                    )
+                    .map_err(|error| StoreError::failed("writing a token", &error))?;
+                if written == 0 {
+                    return Ok(false);
+                }
+                record_token(transaction, token, by, now)?;
+                Ok(true)
+            },
+            |_| false,
+        )
     }
 
     /// Spend a setup token and make the first account that can administer, or
@@ -1305,162 +1203,158 @@ impl AuthStore {
             updated_at: now,
         };
 
-        let mut connection = self.locked();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("redeeming a setup token", &error))?;
+        self.write(
+            |transaction| {
+                // Nobody who can administer may log in yet, checked **inside** the
+                // transaction. A token is only written when nobody can, and one
+                // that was written before somebody appeared must not still work. Here rather
+                // than in the caller because here it cannot race: two requests holding one
+                // token are serialised by this transaction, and the second one reads the
+                // first one's account. The API used to hold a lock of its own for that, and
+                // it does not need one now.
+                //
+                // The question is whether one can log in, and this asked whether a row
+                // existed. A damaged verifier is a row that exists and answers nothing, so
+                // the start wrote a token because nobody could log in and this call refused
+                // it because somebody was there. Deleting `auth.sqlite` was the only way out
+                // and no message said so. Found by review. One function answers the question
+                // for both callers now.
+                if administrator_can_log_in_on(transaction)? {
+                    return Ok(None);
+                }
 
-        // Nobody who can administer may log in yet, checked **inside** the
-        // transaction. A token is only written when nobody can, and one
-        // that was written before somebody appeared must not still work. Here rather
-        // than in the caller because here it cannot race: two requests holding one
-        // token are serialised by this transaction, and the second one reads the
-        // first one's account. The API used to hold a lock of its own for that, and
-        // it does not need one now.
-        //
-        // The question is whether one can log in, and this asked whether a row
-        // existed. A damaged verifier is a row that exists and answers nothing, so
-        // the start wrote a token because nobody could log in and this call refused
-        // it because somebody was there. Deleting `auth.sqlite` was the only way out
-        // and no message said so. Found by review. One function answers the question
-        // for both callers now.
-        if administrator_can_log_in_on(&transaction)? {
-            return Ok(None);
-        }
-
-        let spent = transaction
-            .execute(
-                "UPDATE tokens SET spent_at = ?2
+                let spent = transaction
+                    .execute(
+                        "UPDATE tokens SET spent_at = ?2
                  WHERE id = ?1
                    AND kind = 'setup'
                    AND spent_at IS NULL
                    AND (expires_at IS NULL OR expires_at > ?2)",
-                params![id, now.value()],
-            )
-            .map_err(|error| StoreError::failed("spending a setup token", &error))?;
-        if spent == 0 {
-            return Ok(None);
-        }
-
-        // The row this name already holds, where that row can manage accounts. The
-        // guard above found none that can log in, so such a row is a locked-out
-        // administrator: a damaged verifier, or none at all.
-        let managers = account_managers();
-        let mut wanted: Vec<&str> = vec![name];
-        wanted.extend(&managers);
-        let locked_out: Option<(String, String, Option<String>, i64)> = transaction
-            .query_row(
-                &format!(
-                    "SELECT id, role, display, created_at FROM accounts
-                     WHERE name = ?1 AND role IN ({})",
-                    placeholders(managers.len(), 2)
-                ),
-                rusqlite::params_from_iter(wanted),
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()
-            .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
-
-        let (set_up, action, detail) = match locked_out {
-            // Mended rather than replaced, so the identifier and the history stay
-            // with the account. This takes over nothing: whoever holds this token
-            // already has a server no administrator can log into, and the row they
-            // are mending is one of the accounts that cannot. Without this the
-            // operator was told their own name was taken and had to guess why.
-            Some((id, label, display, created_at)) => {
-                let Some(role) = Role::from_label(&label) else {
-                    return Err(StoreError::unreadable(
-                        "accounts",
-                        id,
-                        format!("a role this build does not know: {label}"),
-                    ));
-                };
-                transaction
-                    .execute(
-                        "UPDATE accounts SET verifier = ?2, updated_at = ?3 WHERE id = ?1",
-                        params![id, verifier, now.value()],
+                        params![id, now.value()],
                     )
-                    .map_err(|error| {
-                        StoreError::failed("mending the administrator's password", &error)
-                    })?;
-                // And the sessions and the API tokens made under the old password go
-                // with it, which is the rule `set_password` follows for the same reason.
-                // A verifier that stopped working does not end a session or a token
-                // that was already there, and this setting of a password must not
-                // leave one behind.
-                end_every_way_in(
-                    &transaction,
-                    &id,
-                    name,
-                    &Actor::nobody(AccountChange::SETUP),
-                    now,
-                )?;
-                let mended = Account {
-                    id,
-                    name: name.to_string(),
-                    role,
-                    display,
-                    verifier: Some(verifier.to_string()),
-                    created_at: UnixSeconds::new(created_at),
-                    updated_at: now,
-                };
-                // No detail, which is what every other password change writes. The
-                // role did not change, and naming it here read as if it had.
-                (SetUp::Mended(mended), "password", None)
-            }
-            // Otherwise a plain insert, and never an upsert. A name that belongs to
-            // anybody else is refused: a viewer who can still log in is not this
-            // server's locked-out administrator, and a setup token must never be a
-            // way into their account. The failure rolls the whole thing back, so the
-            // token stays unspent and can be presented again. Found by review.
-            None => {
-                transaction
-                    .execute(
-                        "INSERT INTO accounts
+                    .map_err(|error| StoreError::failed("spending a setup token", &error))?;
+                if spent == 0 {
+                    return Ok(None);
+                }
+
+                // The row this name already holds, where that row can manage accounts. The
+                // guard above found none that can log in, so such a row is a locked-out
+                // administrator: a damaged verifier, or none at all.
+                let managers = account_managers();
+                let mut wanted: Vec<&str> = vec![name];
+                wanted.extend(&managers);
+                let locked_out: Option<(String, String, Option<String>, i64)> = transaction
+                    .query_row(
+                        &format!(
+                            "SELECT id, role, display, created_at FROM accounts
+                     WHERE name = ?1 AND role IN ({})",
+                            placeholders(managers.len(), 2)
+                        ),
+                        rusqlite::params_from_iter(wanted),
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )
+                    .optional()
+                    .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
+
+                let (set_up, action, detail) = match locked_out {
+                    // Mended rather than replaced, so the identifier and the history stay
+                    // with the account. This takes over nothing: whoever holds this token
+                    // already has a server no administrator can log into, and the row they
+                    // are mending is one of the accounts that cannot. Without this the
+                    // operator was told their own name was taken and had to guess why.
+                    Some((id, label, display, created_at)) => {
+                        let Some(role) = Role::from_label(&label) else {
+                            return Err(StoreError::unreadable(
+                                "accounts",
+                                id,
+                                format!("a role this build does not know: {label}"),
+                            ));
+                        };
+                        transaction
+                            .execute(
+                                "UPDATE accounts SET verifier = ?2, updated_at = ?3 WHERE id = ?1",
+                                params![id, verifier, now.value()],
+                            )
+                            .map_err(|error| {
+                                StoreError::failed("mending the administrator's password", &error)
+                            })?;
+                        // And the sessions and the API tokens made under the old password go
+                        // with it, which is the rule `set_password` follows for the same reason.
+                        // A verifier that stopped working does not end a session or a token
+                        // that was already there, and this setting of a password must not
+                        // leave one behind.
+                        end_every_way_in(
+                            transaction,
+                            &id,
+                            name,
+                            &Actor::nobody(AccountChange::SETUP),
+                            now,
+                        )?;
+                        let mended = Account {
+                            id,
+                            name: name.to_string(),
+                            role,
+                            display,
+                            verifier: Some(verifier.to_string()),
+                            created_at: UnixSeconds::new(created_at),
+                            updated_at: now,
+                        };
+                        // No detail, which is what every other password change writes. The
+                        // role did not change, and naming it here read as if it had.
+                        (SetUp::Mended(mended), "password", None)
+                    }
+                    // Otherwise a plain insert, and never an upsert. A name that belongs to
+                    // anybody else is refused: a viewer who can still log in is not this
+                    // server's locked-out administrator, and a setup token must never be a
+                    // way into their account. The failure rolls the whole thing back, so the
+                    // token stays unspent and can be presented again. Found by review.
+                    None => {
+                        transaction
+                            .execute(
+                                "INSERT INTO accounts
                              (id, name, role, display, verifier, created_at, updated_at)
                          VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?5)",
-                        params![
-                            account.id,
-                            account.name,
-                            account.role.label(),
-                            verifier,
-                            now.value()
-                        ],
-                    )
-                    .map_err(|error| {
-                        if taken_name(&error) {
-                            StoreError::refused(&TAKEN_NAME)
-                        } else {
-                            StoreError::failed("making the first account", &error)
-                        }
-                    })?;
-                let detail = Some(account.role.label().to_string());
-                (SetUp::Created(account), "create", detail)
-            }
-        };
-        let account = set_up.account();
+                                params![
+                                    account.id,
+                                    account.name,
+                                    account.role.label(),
+                                    verifier,
+                                    now.value()
+                                ],
+                            )
+                            .map_err(|error| {
+                                if taken_name(&error) {
+                                    StoreError::refused(&TAKEN_NAME)
+                                } else {
+                                    StoreError::failed("making the first account", &error)
+                                }
+                            })?;
+                        let detail = Some(account.role.label().to_string());
+                        (SetUp::Created(account), "create", detail)
+                    }
+                };
+                let account = set_up.account();
 
-        // The history in the same transaction. The actor is the token rather than a
-        // person: nobody was logged in to do this.
-        write_change(
-            &transaction,
-            &AccountChange {
-                at: now,
-                actor: String::from(AccountChange::SETUP),
-                actor_name: String::from(AccountChange::SETUP),
-                action: String::from(action),
-                account: account.id.clone(),
-                name: account.name.clone(),
-                detail,
+                // The history in the same transaction. The actor is the token rather than a
+                // person: nobody was logged in to do this.
+                write_change(
+                    transaction,
+                    &AccountChange {
+                        at: now,
+                        actor: String::from(AccountChange::SETUP),
+                        actor_name: String::from(AccountChange::SETUP),
+                        action: String::from(action),
+                        account: account.id.clone(),
+                        name: account.name.clone(),
+                        detail,
+                    },
+                )?;
+
+                Ok(Some(set_up))
             },
-        )?;
-
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("redeeming a setup token", &error))?;
-        // A mend replaces a verifier and ends the sessions of the account.
-        self.cut(&connection);
-        Ok(Some(set_up))
+            // A mend replaces a verifier and ends the sessions of the account.
+            |set_up| matches!(set_up, Some(SetUp::Mended(_))),
+        )
     }
 
     pub fn token(&self, id: &str) -> Result<Option<Token>, StoreError> {
@@ -1513,14 +1407,16 @@ impl AuthStore {
     /// issued to one browser, which the machine restoring an archive never issued. The
     /// accounts stay, because carrying them is what the archive is for. Found by review.
     pub fn forget_every_session(&self) -> Result<usize, StoreError> {
-        let connection = self.locked();
-        let ended = connection
-            .execute("DELETE FROM sessions", [])
-            .map_err(|error| {
-                StoreError::failed("ending the sessions in a restored database", &error)
-            })?;
-        self.cut(&connection);
-        Ok(ended)
+        self.write(
+            |transaction| {
+                transaction
+                    .execute("DELETE FROM sessions", [])
+                    .map_err(|error| {
+                        StoreError::failed("ending the sessions in a restored database", &error)
+                    })
+            },
+            |_| true,
+        )
     }
 
     /// Revoke a token. `false` means there was no such token.
@@ -1537,46 +1433,41 @@ impl AuthStore {
         by: Option<&Actor>,
         now: UnixSeconds,
     ) -> Result<bool, StoreError> {
-        let mut connection = self.locked();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("revoking a token", &error))?;
-        let owner: Option<String> = transaction
-            .query_row(
-                "SELECT account FROM tokens WHERE id = ?1",
-                params![id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| StoreError::failed("reading a token", &error))?
-            .flatten();
-        let removed = transaction
-            .execute("DELETE FROM tokens WHERE id = ?1", params![id])
-            .map_err(|error| StoreError::failed("revoking a token", &error))?;
-        if removed > 0
-            && let (Some(account), Some(by)) = (owner, by)
-            && let Some(held) = one_account(&transaction, &account)?
-        {
-            write_change(
-                &transaction,
-                &AccountChange {
-                    at: now,
-                    actor: by.id.clone(),
-                    actor_name: by.name.clone(),
-                    action: String::from("revoke-token"),
-                    account: held.id,
-                    name: held.name,
-                    detail: Some(id.to_string()),
-                },
-            )?;
-        }
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("revoking a token", &error))?;
-        if removed > 0 {
-            self.cut(&connection);
-        }
-        Ok(removed > 0)
+        self.write(
+            |transaction| {
+                let owner: Option<String> = transaction
+                    .query_row(
+                        "SELECT account FROM tokens WHERE id = ?1",
+                        params![id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|error| StoreError::failed("reading a token", &error))?
+                    .flatten();
+                let removed = transaction
+                    .execute("DELETE FROM tokens WHERE id = ?1", params![id])
+                    .map_err(|error| StoreError::failed("revoking a token", &error))?;
+                if removed > 0
+                    && let (Some(account), Some(by)) = (owner, by)
+                    && let Some(held) = one_account(transaction, &account)?
+                {
+                    write_change(
+                        transaction,
+                        &AccountChange {
+                            at: now,
+                            actor: by.id.clone(),
+                            actor_name: by.name.clone(),
+                            action: String::from("revoke-token"),
+                            account: held.id,
+                            name: held.name,
+                            detail: Some(id.to_string()),
+                        },
+                    )?;
+                }
+                Ok(removed > 0)
+            },
+            |removed| *removed,
+        )
     }
 
     /// One session, whatever its state. The caller decides about expiry, because
@@ -1605,14 +1496,15 @@ impl AuthStore {
 
     /// End one session. `false` means there was no such session.
     pub fn forget_session(&self, id: &str) -> Result<bool, StoreError> {
-        let connection = self.locked();
-        let removed = connection
-            .execute("DELETE FROM sessions WHERE id = ?1", params![id])
-            .map_err(|error| StoreError::failed("ending a session", &error))?;
-        if removed > 0 {
-            self.cut(&connection);
-        }
-        Ok(removed > 0)
+        self.write(
+            |transaction| {
+                transaction
+                    .execute("DELETE FROM sessions WHERE id = ?1", params![id])
+                    .map(|removed| removed > 0)
+                    .map_err(|error| StoreError::failed("ending a session", &error))
+            },
+            |removed| *removed,
+        )
     }
 
     /// Remove every session that has expired, and say how many went.
@@ -1637,17 +1529,17 @@ impl AuthStore {
     /// }
     /// ```
     pub fn prune_sessions(&self, now: UnixSeconds) -> Result<usize, StoreError> {
-        let connection = self.locked();
-        let pruned = connection
-            .execute(
-                "DELETE FROM sessions WHERE expires_at <= ?1",
-                params![now.value()],
-            )
-            .map_err(|error| StoreError::failed("pruning sessions", &error))?;
-        if pruned > 0 {
-            self.cut(&connection);
-        }
-        Ok(pruned)
+        self.write(
+            |transaction| {
+                transaction
+                    .execute(
+                        "DELETE FROM sessions WHERE expires_at <= ?1",
+                        params![now.value()],
+                    )
+                    .map_err(|error| StoreError::failed("pruning sessions", &error))
+            },
+            |pruned| *pruned > 0,
+        )
     }
 
     /// The lock. A panic in the middle of a statement leaves the connection usable: SQLite rolls
@@ -1655,6 +1547,239 @@ impl AuthStore {
     fn locked(&self) -> Taken<'_> {
         self.connection.take()
     }
+
+    /// Run `body` as one write of the part, in one `BEGIN IMMEDIATE`, commit it, and cut the
+    /// write-ahead log where `cuts` says so of its answer: after a delete of a verifier or a
+    /// session. An error of `body` or a panic rolls it back.
+    ///
+    /// A write of the server goes through the write queue of the process: the ask, the mutex of
+    /// the part by the deadline of the ask, then the write inside the queue. A write of a command
+    /// of a person takes the mutex and waits for the lock of the file through its busy timeout, as
+    /// the queue orders no other process. The cut runs with the mutex still held.
+    fn write<T>(
+        &self,
+        body: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError>,
+        cuts: impl FnOnce(&T) -> bool,
+    ) -> Result<T, StoreError> {
+        let (value, connection) = match self.busy {
+            Busy::Handled => {
+                let ask = WriteQueue::of_the_process().ask();
+                let mut connection = self.connection.take_by(ask.deadline())?;
+                let value = ask.write(&mut connection, body)?;
+                (value, connection)
+            }
+            Busy::Timeout(wait) => {
+                let mut connection = self.locked();
+                #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+                let watched = crate::state_file::testing::watch_busy(&mut connection, wait);
+                let written = (|| -> Result<T, StoreError> {
+                    let transaction = connection
+                        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                        .map_err(|error| busy_or_failed("beginning a write", wait, &error))?;
+                    let value = body(&transaction)?;
+                    transaction
+                        .commit()
+                        .map_err(|error| busy_or_failed("committing a write", wait, &error))?;
+                    Ok(value)
+                })();
+                #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+                crate::state_file::testing::unwatch_busy(&mut connection, watched, wait);
+                let value = written?;
+                (value, connection)
+            }
+        };
+        if cuts(&value) {
+            self.cut(&connection);
+        }
+        Ok(value)
+    }
+}
+
+/// The error of `operation` of a write of a command of a person, which waited up to `wait` for the
+/// lock of the state file: where another writer still held it, words that say so and to run the
+/// command again, since nothing changed.
+fn busy_or_failed(operation: &'static str, wait: Duration, error: &rusqlite::Error) -> StoreError {
+    match error.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+            StoreError::Failed {
+                operation,
+                problem: format!(
+                    "another writer held the state file for {} seconds, so nothing was changed. \
+                     Run the command again",
+                    wait.as_secs()
+                ),
+            }
+        }
+        _ => StoreError::failed(operation, error),
+    }
+}
+
+/// The tables of the part, each of which its open checks.
+pub(crate) const TABLES: [&str; 4] = ["accounts", "tokens", "sessions", "account_changes"];
+
+/// Refuse a part of the state file at `path` that lacks one of [`TABLES`], read on `connection`.
+pub(crate) fn tables_stand(connection: &Connection, path: &Path) -> Result<(), StoreError> {
+    match missing_table(connection, "main").map_err(|error| StoreError::unopenable(path, &error))? {
+        None => Ok(()),
+        Some(table) => Err(StoreError::unopenable(
+            path,
+            &format!(
+                "its part {} has no {table} table, so the accounts do not read. A start does not \
+                 make the accounts again: restore an archive",
+                Part::Auth
+            ),
+        )),
+    }
+}
+
+/// The first of [`TABLES`] that does not stand in the database `schema` of `connection`, or `None`.
+/// `schema` is a plain name that the caller names, never a text of a file.
+pub(crate) fn missing_table(
+    connection: &Connection,
+    schema: &str,
+) -> rusqlite::Result<Option<&'static str>> {
+    for table in TABLES {
+        let found: Option<String> = connection
+            .query_row(
+                &format!(
+                    "SELECT name FROM \"{schema}\".sqlite_master WHERE type = 'table' AND name = ?1"
+                ),
+                params![table],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if found.is_none() {
+            return Ok(Some(table));
+        }
+    }
+    Ok(None)
+}
+
+/// The change of [`AuthStore::change_account`], inside its write.
+fn changed(
+    transaction: &Transaction<'_>,
+    id: &str,
+    asked: &Change,
+    by: &Actor,
+    now: UnixSeconds,
+) -> Result<Changed, StoreError> {
+    let Some(account) = one_account(transaction, id)? else {
+        return Ok(Changed::Missing);
+    };
+
+    // Demoting the last administrator who can log in leaves a server nobody can
+    // administer, and the way back is a setup token rather than a file to edit.
+    if let Some(role) = asked.role
+        && account.role.may_manage_accounts()
+        && account.can_log_in()
+        && !role.may_manage_accounts()
+        && !others_can_administer(transaction, id)?
+    {
+        return Ok(Changed::LastAdministrator);
+    }
+
+    // The rename first, so a name that another account holds refuses before any field changed:
+    // an answer of the write commits, and the refusal must leave the account as it was.
+    let renamed = match &asked.name {
+        Some(name) if name != &account.name => {
+            match transaction.execute(
+                "UPDATE accounts SET name = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, name, now.value()],
+            ) {
+                Ok(_) => {}
+                Err(error) if error.to_string().contains("UNIQUE") => {
+                    return Ok(Changed::NameTaken);
+                }
+                Err(error) => return Err(StoreError::failed("renaming an account", &error)),
+            }
+            Some(name.clone())
+        }
+        _ => None,
+    };
+
+    let mut audit = Vec::new();
+    if let Some(role) = asked.role
+        && role != account.role
+    {
+        transaction
+            .execute(
+                "UPDATE accounts SET role = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, role.label(), now.value()],
+            )
+            .map_err(|error| StoreError::failed("changing a role", &error))?;
+        audit.push(("role", Some(role.label().to_string())));
+    }
+    if let Some(display) = &asked.display {
+        transaction
+            .execute(
+                "UPDATE accounts SET display = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, display, now.value()],
+            )
+            .map_err(|error| StoreError::failed("changing a display name", &error))?;
+        audit.push(("display", display.clone()));
+    }
+    if let Some(name) = renamed {
+        audit.push(("rename", Some(name)));
+    }
+
+    for (action, detail) in &audit {
+        write_change(
+            transaction,
+            &AccountChange {
+                at: now,
+                actor: by.id.clone(),
+                actor_name: by.name.clone(),
+                action: (*action).to_string(),
+                account: account.id.clone(),
+                name: account.name.clone(),
+                detail: detail.clone(),
+            },
+        )?;
+    }
+
+    match one_account(transaction, id)? {
+        Some(account) => Ok(Changed::Applied(account)),
+        None => Ok(Changed::Missing),
+    }
+}
+
+/// The removal of [`AuthStore::remove_account`], inside its write.
+fn removed(
+    transaction: &Transaction<'_>,
+    id: &str,
+    by: &Actor,
+    now: UnixSeconds,
+) -> Result<Removed, StoreError> {
+    let Some(account) = one_account(transaction, id)? else {
+        return Ok(Removed::Missing);
+    };
+    // An administrator with no password cannot administer anything, so removing
+    // one takes nothing away and the guard does not hold them. The guard used to
+    // ask only about the role, and the refusal then said the account "has a
+    // password" about an account that has none. Found by review.
+    if account.role.may_manage_accounts()
+        && account.can_log_in()
+        && !others_can_administer(transaction, id)?
+    {
+        return Ok(Removed::LastAdministrator);
+    }
+
+    transaction
+        .execute("DELETE FROM accounts WHERE id = ?1", params![id])
+        .map_err(|error| StoreError::failed("removing an account", &error))?;
+    write_change(
+        transaction,
+        &AccountChange {
+            at: now,
+            actor: by.id.clone(),
+            actor_name: by.name.clone(),
+            action: String::from("delete"),
+            account: account.id.clone(),
+            name: account.name.clone(),
+            detail: None,
+        },
+    )?;
+    Ok(Removed::Applied(account))
 }
 
 /// One row as a token, or a refusal when the row says something this build does
@@ -1957,32 +2082,9 @@ fn allowed_display(display: &str) -> Result<(), StoreError> {
 /// builds it, and only in a build with debug assertions.
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub mod testing {
-    use std::path::Path;
-
-    use crate::error::StoreError;
-
-    /// The tables that [`break_table`] takes, the ones that the store checks at its open.
-    const TABLES: [&str; 4] = ["accounts", "tokens", "sessions", "account_changes"];
-
-    /// Rename `table` of the `auth.sqlite` under `state_root`, through a connection of its own,
-    /// while a store may have it open. Every later read or write of that table fails with a store
-    /// error. Only `state` touches the file, so a test of the API that needs a store which fails
-    /// at one step calls this and not SQLite. A name that is not a table of the store is refused,
-    /// so the call runs one statement on a known table and nothing else.
-    pub fn break_table(state_root: &Path, table: &str) -> Result<(), StoreError> {
-        if !TABLES.contains(&table) {
-            return Err(StoreError::refused(&format!(
-                "{table} is not a table of the store"
-            )));
-        }
-        let path = state_root.join(super::FILE);
-        let connection = super::Connection::open(&path)
-            .map_err(|error| StoreError::unopenable(&path, &error))?;
-        connection
-            .execute(&format!("ALTER TABLE {table} RENAME TO {table}_broken"), [])
-            .map(|_| ())
-            .map_err(|error| StoreError::failed("breaking a table", &error))
-    }
+    // The two that open the state file with a connection of their own are with the open of the
+    // state file, the one module that names the file.
+    pub use crate::state_file::testing::{WriteHeld, break_table, hold_writes};
 
     /// The lock of a store, held by a test as a long write or a cut of the log holds it.
     #[derive(Debug)]
@@ -1998,64 +2100,48 @@ pub mod testing {
     pub fn busy(store: &super::AuthStore) -> bool {
         store.connection.try_take().is_none()
     }
-
-    /// A connection of its own that holds the write lock of a file, as a `tadoru accounts` command
-    /// holds it in its transaction. Dropped, it gives the lock back.
-    #[derive(Debug)]
-    pub struct WriteHeld(super::Connection);
-
-    impl Drop for WriteHeld {
-        fn drop(&mut self) {
-            let _ = self.0.execute_batch("ROLLBACK");
-        }
-    }
-
-    /// Take the write lock of the `auth.sqlite` under `state_root` on a connection of its own, so a
-    /// write of a store waits for it, up to `BUSY_TIMEOUT`, with the lock of that store held.
-    pub fn hold_writes(state_root: &Path) -> Result<WriteHeld, StoreError> {
-        let path = state_root.join(super::FILE);
-        let connection = super::Connection::open(&path)
-            .map_err(|error| StoreError::unopenable(&path, &error))?;
-        connection
-            .execute_batch("BEGIN IMMEDIATE")
-            .map_err(|error| StoreError::failed("holding the write lock", &error))?;
-        Ok(WriteHeld(connection))
-    }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod older;
 
 /// A build without debug assertions holds no module above. A twin of its name makes such a build fail to
 /// compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 mod testing {}
 
-/// Fold the write-ahead log of `path` into its file and empty it, on `connection`, with no wait: a
-/// reader or another writer makes it answer at once. Where its busy timeout
-/// does not come back, the next write of this connection fails at once on a lock rather than
-/// waits, and says so.
-fn checkpoint(connection: &Connection, path: &Path) -> LogCut {
+/// Fold the write-ahead log of the state file at `path` into the file and empty it, on
+/// `connection`, through the helper of maintenance of the write queue: with no wait, so a reader or
+/// a writer of another process makes it answer at once. A connection of a command of a person
+/// waits on a busy lock, and a checkpoint of the helper never waits, so its wait is off for the cut
+/// and back after it. Where that wait does not come back, the next write of the connection fails
+/// at once on a lock rather than waits, and says so.
+pub(crate) fn checkpoint(connection: &Connection, path: &Path, busy: Busy) -> LogCut {
     #[cfg(test)]
     if FAIL_NEXT_CUT.with(|fail| fail.replace(false)) {
         return LogCut::Pending(String::from("a test failed the cut"));
     }
-    if let Err(error) = connection.busy_timeout(std::time::Duration::ZERO) {
+    if let Busy::Timeout(_) = busy
+        && let Err(error) = connection.busy_timeout(Duration::ZERO)
+    {
         return LogCut::Pending(error.to_string());
     }
-    let folded = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-        row.get::<_, i64>(0)
-    });
-    if let Err(error) = connection.busy_timeout(crate::open::BUSY_TIMEOUT) {
+    let folded = WriteQueue::of_the_process().ask().checkpoint(connection);
+    if let Busy::Timeout(wait) = busy
+        && let Err(error) = connection.busy_timeout(wait)
+    {
         tracing::warn!(
             path = %path.display(),
             %error,
-            "auth.sqlite could not set back its wait for another writer"
+            "the part auth could not set back its wait for another writer"
         );
     }
     match folded {
         Err(error) => LogCut::Pending(error.to_string()),
-        Ok(busy) if busy != 0 => {
+        Ok(Checkpoint::Busy) => {
             LogCut::Pending(String::from("another connection reads or writes the file"))
         }
-        Ok(_) => match log_bytes(path) {
+        Ok(Checkpoint::Cut) => match log_bytes(path) {
             0 => LogCut::Cut,
             left => LogCut::Pending(format!("{left} bytes stay in the log")),
         },
@@ -2080,3 +2166,7 @@ mod zero_tests;
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod queue_tests;

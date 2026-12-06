@@ -391,7 +391,7 @@ mod tests {
 
     fn store() -> (tempfile::TempDir, AuthStore) {
         let dir = tempfile::tempdir().unwrap();
-        let store = AuthStore::open(dir.path()).unwrap();
+        let store = state::testing::auth_store(dir.path()).unwrap();
         (dir, store)
     }
 

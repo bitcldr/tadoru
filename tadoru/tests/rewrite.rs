@@ -90,15 +90,15 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// A state root under `dir` with `auth.sqlite`, `control.sqlite` and `telemetry.sqlite`, made
-/// by their own opens, as a stopped server leaves them.
+/// A state root under `dir` with `auth.sqlite` of an older build, `control.sqlite` and
+/// `telemetry.sqlite`, made by their own opens, and no state file.
 fn stores(dir: &Path) -> std::path::PathBuf {
     let state = dir.join("state");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::create_dir_all(dir.join("run")).unwrap();
     // The lock of the state root, as a start makes it: a rewrite makes none.
     drop(state::Owner::take(&state).unwrap());
-    drop(state::AuthStore::open(&state).unwrap());
+    state::testing::older_accounts_file(&state).unwrap();
     drop(state::ControlStore::open(&state).unwrap());
     drop(query_log::TelemetryStore::open(&state, query_log::Retention::default()).unwrap());
     state
@@ -287,7 +287,8 @@ fn a_stopped_root_is_rewritten_and_the_server_starts_on_it() {
     let done = rewrite(dir.path(), &[]);
     let out = text(&done.stdout);
     assert!(done.status.success(), "{out}{}", text(&done.stderr));
-    for file in ["auth.sqlite", "control.sqlite", "telemetry.sqlite"] {
+    // A start keeps the accounts in the state file, and makes no `auth.sqlite`.
+    for file in ["state.sqlite", "control.sqlite", "telemetry.sqlite"] {
         assert!(out.contains(&format!("rewrote {file}: ")), "{out}");
     }
     assert!(out.contains("Start the server"), "{out}");
@@ -528,6 +529,7 @@ fn root_over_the_root_of_another_user_makes_no_file() {
 fn an_account_command_beside_a_rewrite_names_it() {
     let dir = tempfile::tempdir().unwrap();
     let state = stores(dir.path());
+    state::testing::state_file(&state).unwrap();
     let held = state::auth_lock::AuthLock::take_waiting(&state, || {}).unwrap();
     let refused = Command::new(BINARY)
         .arg("--data-dir")
@@ -607,7 +609,10 @@ fn a_file_aside_that_the_sweep_keeps_stops_the_start() {
     assert!(!started, "{said}");
     assert!(said.contains("left a store unresolved"), "{said}");
     assert_eq!(std::fs::read(&auth).unwrap(), before);
-    assert!(!state.join("auth.sqlite-wal").exists(), "the store opened");
+    assert!(
+        !state.join(state::publish::FILE).exists(),
+        "the start opened the state file"
+    );
     assert!(state.join(&stranger).exists());
 }
 
@@ -635,7 +640,10 @@ fn a_put_back_that_fails_at_the_start_stops_it() {
     assert!(!started, "{said}");
     assert!(said.contains("could not sort out"), "{said}");
     assert_eq!(std::fs::read(&auth).unwrap(), before);
-    assert!(!state.join("auth.sqlite-wal").exists(), "the store opened");
+    assert!(
+        !state.join(state::publish::FILE).exists(),
+        "the start opened the state file"
+    );
     assert!(state.join(&aside).exists());
 }
 
@@ -675,7 +683,10 @@ fn a_sweep_that_cannot_take_the_lock_of_the_accounts_stops_the_start() {
         ),
         before
     );
-    assert!(!state.join("auth.sqlite-wal").exists(), "the store opened");
+    assert!(
+        !state.join(state::publish::FILE).exists(),
+        "the start opened the state file"
+    );
 }
 
 /// `telemetry.place` in `state`, naming `root`, with the identity of the state root.

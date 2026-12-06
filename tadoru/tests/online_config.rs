@@ -600,7 +600,8 @@ fn accounts_change_while_the_server_runs() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let (_config, runtime) = roots(dir.path());
 
-    // One account, made with nothing running.
+    // One account, made with nothing running, on a state root that a start made.
+    state::testing::state_file(&dir.path().join("state")).expect("a state file");
     let passphrase = dir.path().join("passphrase");
     std::fs::write(&passphrase, "a long enough passphrase\n").expect("the passphrase");
     let (ok, said) = run(

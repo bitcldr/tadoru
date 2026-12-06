@@ -92,6 +92,8 @@ impl Roots {
             dir,
             runtime,
         };
+        state::testing::state_file(&roots.dir.join("state"))
+            .expect("a state file that a start made");
         let passphrase = roots.dir.join("passphrase");
         std::fs::write(&passphrase, PASSWORD).expect("the passphrase");
         let added = Command::new(BINARY)

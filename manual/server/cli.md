@@ -397,6 +397,8 @@ revisions.
 
 An account is not configuration, so these are commands rather than settings in a file.
 [Accounts](accounts.md) has the roles and the rules about names and passwords.
+These commands work on a state root that a start of the server made. On a new data directory,
+start the server once, then add accounts.
 
 ```bash
 # Who has an account, and what they may do.

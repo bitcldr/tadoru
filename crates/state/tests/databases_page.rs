@@ -15,11 +15,10 @@ use query_log::Retention;
 
 /// The stores of the page. The sync and delete settings of each are held by the unit test
 /// `page_tests`, which reads them from the connection that the constructor configures.
-const STORES: [&str; 5] = [
+const STORES: [&str; 4] = [
     "control.sqlite",
     "serials.sqlite",
     "state.sqlite",
-    "auth.sqlite",
     "telemetry.sqlite",
 ];
 
@@ -73,8 +72,8 @@ fn the_page_names_every_store_and_table() {
     let path = root.path();
     // The server opens these stores at a start, in this order, after `Owner::take`, which makes
     // `owner.lock`, no database: `ControlStore::open`,
-    // `SerialWitness::open_at_start`, the open of the state file and its part `record_times`,
-    // `AuthStore::open`, and
+    // `SerialWitness::open_at_start`, the open of the state file and its parts `record_times` and
+    // `auth`, and
     // `TelemetryStore::start`, which opens on a thread of its own. The whole server start is too
     // heavy for a test of the state crate, so a new store must be added here, and the check of the
     // files below fails on one that a start makes and the page lacks.
@@ -83,13 +82,11 @@ fn the_page_names_every_store_and_table() {
     drop(
         state::witness::SerialWitness::open_at_start(path, &control, UnixSeconds::new(1)).unwrap(),
     );
-    drop(
-        state::state_file::open_at_start(path, &mut |_| {})
-            .unwrap()
-            .record_times()
-            .unwrap(),
-    );
-    drop(state::AuthStore::open(path).unwrap());
+    {
+        let mut opened = state::state_file::open_at_start(path, &mut |_| {}).unwrap();
+        drop(opened.record_times().unwrap());
+        drop(opened.auth().unwrap());
+    }
     let telemetry = query_log::TelemetryStore::start(path, Retention::default());
     let began = std::time::Instant::now();
     while telemetry.store.lifecycle() == query_log::Lifecycle::Opening {

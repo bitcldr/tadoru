@@ -1169,7 +1169,7 @@ pub(crate) mod testing {
         );
         manager.adopt(100).unwrap();
 
-        let store = Arc::new(state::AuthStore::open(&roots.state.path).unwrap());
+        let store = Arc::new(state::testing::auth_store(&roots.state.path).unwrap());
         // The real clock, because the handler under test reads the real clock and a
         // token stamped in 1970 is a token that expired.
         let now = std::time::SystemTime::now()
@@ -1372,7 +1372,7 @@ pub(crate) mod testing {
         }
         manager.adopt(100).unwrap();
 
-        let store = state::AuthStore::open(&roots.state.path).unwrap();
+        let store = state::testing::auth_store(&roots.state.path).unwrap();
         // An administrator as well as the caller, so a test that removes or demotes
         // the caller is not a test about the last administrator.
         let by = state::Actor::nobody("test");

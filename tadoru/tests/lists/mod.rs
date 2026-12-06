@@ -187,6 +187,8 @@ impl Node {
 
     /// The account `alice` with the role `admin`, added with the server stopped.
     pub fn add_account(&self) {
+        state::testing::state_file(&self.dir.join("state"))
+            .expect("a state file that a start made");
         let passphrase = self.dir.join("passphrase");
         std::fs::write(&passphrase, format!("{PASSWORD}\n")).expect("the passphrase");
         let added = self.run(

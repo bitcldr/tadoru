@@ -39,6 +39,9 @@ pub mod record_times;
 pub mod rewrite;
 /// The open of the state file at a start, before any part has a connection.
 pub mod state_file;
+/// What the tests of another crate need of the state file: its make as a start makes it.
+#[cfg(feature = "test-support")]
+pub use state_file::testing;
 pub mod witness;
 
 pub use auth::{

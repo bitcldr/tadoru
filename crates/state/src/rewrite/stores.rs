@@ -76,8 +76,9 @@ impl Store {
             Self::Auth => Spec {
                 file,
                 versions: newest(crate::auth::MIGRATIONS),
-                // A prerelease build wrote version 1 too, with a `credentials` table, so the
-                // tables tell the two apart, as `AuthStore::open` does.
+                // The file of an older build, which kept the accounts apart. A prerelease build
+                // wrote version 1 too, with a `credentials` table, so the tables tell the two
+                // apart.
                 tables: &["accounts", "tokens", "sessions", "account_changes"],
                 application_id: 0,
                 check: Check::Integrity,
@@ -107,7 +108,15 @@ impl Store {
             Self::State => Spec {
                 file,
                 versions: Versions::Parts(&crate::state_file::PARTS),
-                tables: &["schema_parts", "points", "times"],
+                tables: &[
+                    "schema_parts",
+                    "accounts",
+                    "tokens",
+                    "sessions",
+                    "account_changes",
+                    "points",
+                    "times",
+                ],
                 application_id: i64::from(sqlite_base::part::APPLICATION_ID),
                 check: Check::Integrity,
                 lists: false,

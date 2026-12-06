@@ -246,7 +246,7 @@ pub const UNFINISHED: &str = "restore-unfinished";
 
 /// The directories whose files are encrypted in the archive.
 ///
-/// Every directory of the state root that holds secrets. `auth.sqlite` is a secret too, but a
+/// Every directory of the state root that holds secrets. The part `auth` is a secret too, but a
 /// database of verifiers rather than of keys, and it goes in as a database. The setup token is not
 /// here because it is not in the archive at all.
 const SECRET_DIRECTORIES: &[&str] = &["secrets", "pki", "cluster"];
@@ -255,19 +255,16 @@ const SECRET_DIRECTORIES: &[&str] = &["secrets", "pki", "cluster"];
 ///
 /// The cache snapshot, the compiled blocklists, the signed zone output and the
 /// secondary zone data are all left out, because the server rebuilds them.
-/// `state.sqlite`, which holds the times of records, is left out too: the times are this node's,
-/// and a restore empties them, so every time after it is unknown rather than a time of another
-/// installation.
+/// `state.sqlite` is never carried whole: its part `auth` goes in as a database of its own,
+/// `parts/auth.sqlite`, from a read of the file. Its part of the times of records is left out: the
+/// times are this node's, and a restore empties them, so every time after it is unknown rather
+/// than a time of another installation.
 /// `trust-anchors.toml` is left out too, because each machine tracks the root's keys for
 /// itself, and a copy from before a revocation trusts the revoked key again.
 ///
 /// A file that no code writes is not here: it cannot be backed up wrongly, and a row here for one
 /// is a promise this code cannot keep.
-const DATABASES: &[(&str, bool)] = &[
-    (crate::control::FILE, true),
-    (crate::auth::FILE, true),
-    (::query_log::FILE, false),
-];
+const DATABASES: &[(&str, bool)] = &[(crate::control::FILE, true), (::query_log::FILE, false)];
 
 #[cfg(test)]
 thread_local! {
@@ -399,6 +396,15 @@ pub fn write_reporting(
         let copy = staging.path().join(name);
         online_backup(&source, &copy)?;
         files.push((PathBuf::from(name), copy));
+    }
+    // The first snapshot of the state file, before the generations: the accounts, copied from one
+    // read of the file into a database of the part alone. No state file, as on a state root that no
+    // start took, no accounts.
+    if let Some(copy) = crate::state_file::accounts_snapshot(
+        &what.state_root,
+        &staging.path().join(PARTS_DIRECTORY),
+    )? {
+        files.push((accounts_entry(), copy));
     }
     #[cfg(test)]
     AFTER_DATABASES.with(|hook| {
@@ -598,30 +604,26 @@ pub fn write_reporting(
     }
 
     // What proves an identity, encrypted when there is a passphrase to encrypt it
-    // with. `auth.sqlite` is a secret of the state root, and what it holds is
+    // with. The part `auth` is a secret of the state root, and what it holds is
     // verifiers and token hashes rather than keys, so an archive without a passphrase
     // still carries it: a backup nobody can take is a backup nobody has. Found by
     // review.
+    let accounts = accounts_entry();
     if let Some((_, sealing)) = sealing.as_ref()
         && let Some((_, staged_auth)) = files
             .iter()
-            .find(|(relative, _)| relative == Path::new(crate::auth::FILE))
+            .find(|(relative, _)| *relative == accounts)
             .cloned()
     {
-        let sealed = staging.path().join("sealed").join(crate::auth::FILE);
+        let sealed = staging.path().join("sealed").join(&accounts);
         if let Some(parent) = sealed.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 StoreError::failed("making a place for the credentials", &error)
             })?;
         }
-        seal(
-            &staged_auth,
-            &sealed,
-            &sealing.seal,
-            Path::new(crate::auth::FILE),
-        )?;
+        seal(&staged_auth, &sealed, &sealing.seal, &accounts)?;
         for entry in &mut files {
-            if entry.0 == Path::new(crate::auth::FILE) {
+            if entry.0 == accounts {
                 entry.1 = sealed.clone();
             }
         }
@@ -641,8 +643,7 @@ pub fn write_reporting(
             path: relative.clone(),
             bytes,
             blake3: checksum(full)?,
-            encrypted: in_secret_directory(relative)
-                || (encrypted_auth && relative == Path::new(crate::auth::FILE)),
+            encrypted: in_secret_directory(relative) || (encrypted_auth && *relative == accounts),
         });
     }
 
@@ -915,6 +916,20 @@ impl Staged {
             || self.held_back.iter().any(|held| held == path)
     }
 
+    /// The staged database of the part `auth`, `parts/auth.sqlite`, for the copy of the part into
+    /// the state file of the node, or `None` where the manifest names none, or where it stays
+    /// sealed because no passphrase was given: the accounts of the node then stay.
+    pub fn accounts(&self) -> Option<PathBuf> {
+        let entry = accounts_entry();
+        (self
+            .manifest
+            .entries
+            .iter()
+            .any(|found| found.path == entry)
+            && !self.left_in_archive(&entry))
+        .then(|| self.directory.path().join(inside(&entry)))
+    }
+
     /// The staged directory that holds the copy of the serial witness, for
     /// [`crate::SerialWitness::open_copy`], or `None` where the manifest names no copy. It goes by
     /// the manifest entry `witness-copy/serials.sqlite` alone: a `-wal` beside the copy would
@@ -1157,12 +1172,15 @@ pub fn stage_with(
     let mut seen = std::collections::BTreeSet::new();
     for entry in &manifest.entries {
         check_path(&entry.path)?;
+        // The parts of the state file that a backup of this build writes: the accounts alone, and
+        // no file of the accounts of an older build.
+        written_part(&entry.path)?;
         // The flag says how the file is held in the archive, and the layout says which files are
         // secrets. A secret marked as plain would be restored as it stands, and a plain file marked
-        // as sealed would stay in the archive. `auth.sqlite` is either, by whether the backup had a
-        // passphrase. Review found the mode of a restored secret taken from the flag.
+        // as sealed would stay in the archive. The part `auth` is either, by whether the backup had
+        // a passphrase. Review found the mode of a restored secret taken from the flag.
         let secret = in_secret_directory(&entry.path);
-        if entry.encrypted != secret && entry.path != Path::new(crate::auth::FILE) {
+        if entry.encrypted != secret && entry.path != accounts_entry() {
             let (said, is) = match secret {
                 true => ("plain", "a secret"),
                 false => ("encrypted", "no secret"),
@@ -1312,8 +1330,9 @@ pub fn put_in_place(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, 
         if staged.left_in_archive(&entry.path) {
             continue;
         }
-        // The copy of the serial witness is merged, and never put in place.
-        if under_witness_copy(&entry.path) {
+        // The copy of the serial witness is merged, and the parts of the state file go in through
+        // the copy of a part: neither is ever put in place.
+        if under_witness_copy(&entry.path) || under_parts(&entry.path) {
             continue;
         }
         hooks::writing(&entry.path);
@@ -1586,7 +1605,11 @@ pub fn would_replace(staged: &Staged, state_root: &Path) -> Vec<PathBuf> {
         .manifest
         .entries
         .iter()
-        .filter(|entry| !staged.left_in_archive(&entry.path) && !under_witness_copy(&entry.path))
+        .filter(|entry| {
+            !staged.left_in_archive(&entry.path)
+                && !under_witness_copy(&entry.path)
+                && !under_parts(&entry.path)
+        })
         .map(|entry| state_root.join(&entry.path))
         .filter(|path| path.exists())
         .collect()
@@ -2720,6 +2743,7 @@ pub fn database_side_blockers(
     for entry in &staged.manifest.entries {
         if staged.left_in_archive(&entry.path)
             || under_witness_copy(&entry.path)
+            || under_parts(&entry.path)
             || !is_database(&entry.path)
         {
             continue;
@@ -2789,6 +2813,7 @@ const NODE_NAMES: &[&str] = &[COPIES, PROJECTION];
 const ROOT_NAMES: &[&str] = &[
     crate::control::FILE,
     crate::auth::FILE,
+    PARTS_DIRECTORY,
     ::query_log::FILE,
     "generations",
     "secrets",
@@ -3265,6 +3290,9 @@ pub use clock::{now, stamp};
 pub use mac::{
     Checked, HEAD_LIMIT, Head, Keys, MANIFEST_MAC, MOST_MEMORY_KIB, MOST_PASSES, WithoutMac,
 };
+mod parts;
+pub use parts::accounts_entry;
+use parts::{PARTS_DIRECTORY, under_parts, written_part};
 mod query_log;
 pub mod self_signed;
 pub use query_log::{QueryLogPlan, plan_query_log, write_query_log_place};

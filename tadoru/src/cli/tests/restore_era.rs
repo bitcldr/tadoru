@@ -684,16 +684,15 @@ fn a_restore_that_stops_among_its_files_is_finished_by_a_rerun() {
     }
 }
 
-/// A restore that stops after the era moved, after the sessions of an archive that carries
-/// `auth.sqlite` end, after the manager opens, after the adoption, or after the reconcile, before
-/// its mark clears: the era is the archive's plus one, the mark refuses a backup, and a rerun of
-/// the same archive finishes with the same era, not one more.
+/// A restore that stops after the era moved, after the manager opens, after the adoption, or after
+/// the reconcile, before its mark clears: the era is the archive's plus one, the mark refuses a
+/// backup, and a rerun of the same archive finishes with the same era, not one more. The archive
+/// carries the part `auth` with a session, which ended before the era moved.
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
     for step in [
         "after the era",
-        "after the sessions",
         "after the manager",
         "after the adoption",
         "after the reconcile",
@@ -701,7 +700,7 @@ fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
         let (dir, roots) = adopted();
         let root = &roots.state.path;
         three_rows_from(root, 0);
-        // The archive carries `auth.sqlite` with a session, so the restore ends it.
+        // The archive carries the part `auth` with a session, so the restore ends it.
         {
             let auth = state::AuthStore::open(root).unwrap();
             let by = state::Actor::nobody("test");
@@ -733,7 +732,7 @@ fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
                 .manifest
                 .entries
                 .iter()
-                .any(|entry| entry.path == Path::new(state::auth::FILE))
+                .any(|entry| entry.path == state::backup::accounts_entry())
         );
         drop(staged);
         super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some(step)));
@@ -741,13 +740,13 @@ fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
         super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
         let stopped = stopped.unwrap_err();
         assert!(stopped.contains(step), "{stopped}");
-        // The session of the archive is gone at each stop past the step of the sessions, and still
-        // there at the stop before it. Review found the step unproven.
+        // The session of the archive is gone at each stop: the accounts go in place before the era
+        // moves. Review found the step unproven.
         let session = state::AuthStore::open(root)
             .unwrap()
             .session("a-session")
             .unwrap();
-        assert_eq!(session.is_some(), step == "after the era", "{step}");
+        assert!(session.is_none(), "{step}");
         assert_eq!(era_of(root), 2, "{step}");
         assert_eq!(answers(root, 3), ["new", "owed", "owed"], "{step}");
         the_mark_refuses(&roots, dir.path());

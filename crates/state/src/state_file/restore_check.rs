@@ -23,14 +23,18 @@ pub const SCRATCH_PREFIX: &str = ".state-check-";
 /// mark.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Emptying {
-    /// No state file stands and no publication waits: the restore makes none, and the next start
-    /// makes it with the part empty.
+    /// No state file stands and no publication waits. Where the archive carries the accounts, the
+    /// restore makes the file with them. Else it makes none, and the next start makes it with every
+    /// part empty.
     NoFile,
     /// The file reads: the restore deletes every point and row of the part in `file`, in place.
     InPlace { file: PathBuf },
     /// The part of `file`, or a page that the parts share, does not read, for the reason of
     /// `problem`: a new file with the part empty takes its place, and the old one goes aside.
     Salvage { file: PathBuf, problem: String },
+    /// The archive puts its accounts in place: a new file with them and no time takes the place of
+    /// `file`, which goes aside unread.
+    Replaced { file: PathBuf },
 }
 
 /// A publication of a start or a salvage that a stop cut short, which the restore finishes before
@@ -76,7 +80,16 @@ pub struct Planned {
 /// [`StateFileError::RestoreBegun`] where a marker of a restore stands, [`StateFileError::Publish`]
 /// where the finish of another marker would refuse, and the errors of a look, of the copy and of
 /// the checks for a cause that is no damage. Each names the file of the state root, not the copy.
-pub fn restore_can_empty(pinned: &PinnedRoot) -> Result<Planned, StateFileError> {
+///
+/// `accounts` says whether the archive replaces the accounts of the node. Where it does, the restore
+/// makes a new file with them and reads no page of the accounts of the node, so damage of them, or
+/// of a page that the parts share, is no refusal. Where it does not, the accounts of the node
+/// stay, and a salvage after the mark must copy them whole: where the times do not read, where a
+/// page that the parts share does not, or where the empty in place meets a damaged page that no
+/// check read. So the copy of the accounts runs here for every file, and accounts that do not copy
+/// refuse with [`StateFileError::PartDamaged`], with the part named. A page that the parts share
+/// that does not read plans a salvage where they copy.
+pub fn restore_can_empty(pinned: &PinnedRoot, accounts: bool) -> Result<Planned, StateFileError> {
     let state_root = pinned.path();
     // Each act below goes by the path of the state root, so first the path names the root that the
     // restore holds, and no link to another.
@@ -130,21 +143,88 @@ pub fn restore_can_empty(pinned: &PinnedRoot) -> Result<Planned, StateFileError>
         state_root,
     };
     let emptying = match check::parts(scratch.path(), check::Reach::Migrated) {
-        Ok(check::Checked::Whole { .. }) => Emptying::InPlace { file },
-        Ok(check::Checked::Damaged { problem }) => Emptying::Salvage {
-            file,
-            problem: names.words(&problem),
-        },
-        Err(error @ StateFileError::Store(StoreError::NotADatabase { .. })) => Emptying::Salvage {
-            file,
-            problem: names.error(error).to_string(),
-        },
+        // The checks still refuse a file of another program or of a later build, whose name a
+        // restore must not take.
+        Ok(_)
+        | Err(
+            StateFileError::Store(StoreError::NotADatabase { .. })
+            | StateFileError::PartDamaged { .. },
+        ) if accounts => Emptying::Replaced { file },
+        // The accounts of the node stay. A salvage after the mark copies them whole, where the
+        // times or a shared page do not read, and also where the empty in place meets a page that
+        // no check read, such as one of the free list. So the same copy runs here for each file,
+        // from the copy of the file into a new file of the folder: accounts that do not copy
+        // refuse before the mark, and the salvage after it does not stop on them at each run.
+        Ok(check::Checked::Whole { .. }) => {
+            accounts_copy(scratch.path()).map_err(|error| names.error(error))?;
+            Emptying::InPlace { file }
+        }
+        Ok(check::Checked::Damaged { problem }) => {
+            accounts_copy(scratch.path()).map_err(|error| names.error(error))?;
+            Emptying::Salvage {
+                file,
+                problem: names.words(&problem),
+            }
+        }
+        // A page that the parts share: the start refuses it, and the salvage is the way back
+        // where the accounts still copy.
+        Err(StateFileError::Store(error @ StoreError::NotADatabase { .. })) => {
+            // The refusal names the damage of the shared page too, which is its cause.
+            accounts_copy(scratch.path()).map_err(|copy| {
+                names.error(match copy {
+                    StateFileError::PartDamaged {
+                        path,
+                        part,
+                        problem,
+                    } => StateFileError::PartDamaged {
+                        path,
+                        part,
+                        problem: format!("{error}, so {problem}"),
+                    },
+                    copy => copy,
+                })
+            })?;
+            Emptying::Salvage {
+                file,
+                problem: names.words(&error.to_string()),
+            }
+        }
         Err(error) => return Err(names.error(error)),
     };
     Ok(Planned {
         finishing,
         emptying,
     })
+}
+
+/// The copy of the accounts of the state file in `scratch` that a salvage runs, into a new file in
+/// a folder of its own inside `scratch`, which goes with it. Each error of the copy is
+/// [`StateFileError::PartDamaged`] of the accounts, since the salvage would stop on it under the
+/// mark at each run.
+fn accounts_copy(scratch: &Path) -> Result<(), StateFileError> {
+    let folder = scratch.join("salvage");
+    std::fs::create_dir(&folder)
+        .map_err(|error| StoreError::failed("making a folder to check the accounts", &error))?;
+    let new = folder.join(part::FILE);
+    let connection = part::make(&new)?;
+    super::accounts::attached_copy(
+        &connection,
+        &new,
+        &scratch.join(part::FILE),
+        crate::part_copy::Source::Whole,
+    )
+    .map_err(|error| match error {
+        error @ StateFileError::PartDamaged { .. } => error,
+        error => StateFileError::PartDamaged {
+            path: scratch.join(part::FILE),
+            part: part::Part::Auth,
+            problem: error.to_string(),
+        },
+    })?;
+    connection
+        .close()
+        .map_err(|(_, error)| StoreError::unopenable(&new, &error))?;
+    Ok(())
 }
 
 /// The state file `file` and each of its side files that stands, in the order in which the steps
@@ -454,6 +534,15 @@ impl Names<'_> {
                     part,
                 }
             }
+            StateFileError::PartDamaged {
+                path: found,
+                part,
+                problem,
+            } => StateFileError::PartDamaged {
+                path: path(found),
+                part,
+                problem: words(problem),
+            },
             other => other,
         }
     }

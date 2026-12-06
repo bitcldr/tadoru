@@ -27,23 +27,22 @@ of `state.sqlite` that the server can make again, such as `record_times`, comes 
 | --------------------- | ----------------------------------------------------------- | ------------------------------- | ------------------------------------ | ------ | ---------------- | ------------------------------ |
 | `control.sqlite`      | The history of changes and the audit of the [serial witness](glossary.md#serial-witness)  | Yes                             | Replaces it with the copy            | No     | WAL, `FULL`      | Cells in pages still in use    |
 | `serials.sqlite`      | The serial witness of the zones of this node                | A copy, in `witness-copy/`      | Merges the copy into the file        | No     | WAL, `FULL`      | Cells in pages still in use    |
-| `state.sqlite`        | The state file. Its part `record_times`: when each record of a zone last changed on this node | No | Empties the part `record_times` | No | WAL, `NORMAL` | Cells and the pages it frees   |
-| `auth.sqlite`         | The accounts, the API tokens and the sessions               | Yes                             | Replaces it with the copy            | Yes    | WAL, `FULL`      | Cells and the pages it frees   |
+| `state.sqlite`        | The state file. Its part `auth`: the accounts, the API tokens and the sessions. Its part `record_times`: when each record of a zone last changed on this node | The part `auth`, as `parts/auth.sqlite` | Puts the part `auth` of the copy in place, and empties the part `record_times` | Yes | WAL, `FULL` for `auth`, `NORMAL` for `record_times` | Cells and the pages it frees   |
 | `telemetry.sqlite`    | The query log and the hourly statistics                     | Only with `--include-telemetry` | Replaces it where the archive has it | No     | WAL, `NORMAL`    | Cells in pages still in use    |
 
-A secret file holds what proves a person. `auth.sqlite` keeps a verifier for each password: an argon2id hash with its
-own salt. It keeps a SHA-256 hash of each token and of each session cookie. The forgery token of a session is in the file
-in plain text, so the file is secret. The backup encrypts the file when you give it a passphrase. `telemetry.sqlite` is
+A secret file holds what proves a person. The part `auth` of `state.sqlite` keeps a verifier for each password: an
+argon2id hash with its own salt. It keeps a SHA-256 hash of each token and of each session cookie. The forgery token of a
+session is in the file in plain text, so the file is secret. The backup encrypts its copy of the part when you give it a
+passphrase. `telemetry.sqlite` is
 not secret, but it can hold names and client addresses. [The query log](query-log.md) says how to limit that.
 
-What a delete leaves differs by file. `auth.sqlite` and `state.sqlite` zero the pages that a delete frees. `auth.sqlite`
-also tries to cut its `-wal` after each delete of a
-verifier or a session. A reader or a failure can block the cut. Older copies then stay in the `-wal`, and the server
-retries at its start and every minute. The other three zero only the cells inside pages that stay in use. A freed
+What a delete leaves differs by file. `state.sqlite` zeroes the pages that a delete frees. The server also tries to
+cut its `-wal` after each delete of a verifier or a session. A reader or a failure can block the cut. Older copies then stay in the `-wal`, and the server
+retries at its start and every minute. The other files zero only the cells inside pages that stay in use. A freed
 page, an overflow page and an old frame of the `-wal` keep their bytes until the space is reused. A redaction of the query
 log scrubs its free pages and cuts its `-wal` ([The query log](query-log.md) says how). In every file, the unused space
 inside a page that stays in use can keep a copy of old bytes until the file is rewritten.
-`tadoru rewrite`, with the server stopped, writes each of the five files with data again, with
+`tadoru rewrite`, with the server stopped, writes each of the files with data again, with
 every row and none of those copies ([The command line](cli.md#tadoru-rewrite) says how). The file
 then has a new inode, and its next open puts it back in WAL mode.
 
@@ -56,7 +55,7 @@ These names can appear next to a file. The server and `tadoru rewrite` make them
 | `<file>-wal`, `-shm`  | The write-ahead log and its index. They are part of the database. Never delete them by hand: a `-wal` can hold committed writes that the main file lacks. SQLite removes both at a clean close. |
 | `<file>.damaged`      | A file that a start found damaged and moved aside, kept for a person. A second one is `<file>.damaged.2`. The server never reads it. |
 | `<file>.new`          | The new file that a start makes after a loss, before it renames it into place. A start deletes one it finds. |
-| `<file>.rewrite`      | The copy of a file that `tadoru rewrite` writes and checks before it takes the name of the file, with its `-journal` for a moment. A copy of `auth.sqlite` is secret. The next rewrite and the next start delete one that a rewrite left. |
+| `<file>.rewrite`      | The copy of a file that `tadoru rewrite` writes and checks before it takes the name of the file, with its `-journal` for a moment. A copy of `state.sqlite` is secret. The next rewrite and the next start delete one that a rewrite left. |
 | `<file>.rewrite-aside-...` | For a moment while `tadoru rewrite` puts its copy in place: the copy, or the file it replaced. The next rewrite and the next start delete it, or put it back where another program wrote that file. Where they cannot prove which file holds the rows, both stay, a rewrite refuses the store, and the server does not start until you keep one. |
 | `serials.sqlite.aside` | The name that a start picks for a serial witness it moves aside. A start after a crash reads it to finish the move, so leave it. |
 | `state.sqlite.new`    | The new state file that a start makes, on a first start or for a salvage, before it puts it in place. A start deletes one that no publication names. |
@@ -65,8 +64,8 @@ These names can appear next to a file. The server and `tadoru rewrite` make them
 
 A damaged `serials.sqlite` moves aside and a new one takes its place. A damaged part `record_times` of `state.sqlite`
 comes back empty: a start makes a new state file, and moves the damaged one and its side files aside as
-`state.sqlite.damaged`. A damaged `control.sqlite` or `auth.sqlite` stops the start with a message, because those two
-cannot be rebuilt. So does a `state.sqlite` of another program, or one whose shared pages, such as its schema, do not
+`state.sqlite.damaged`, with the part `auth` copied whole into the new file. A damaged `control.sqlite` or part `auth`
+stops the start with a message, because those two cannot be rebuilt. So does a `state.sqlite` of another program, or one whose shared pages, such as its schema, do not
 read. The start then changes nothing, and a restore is the way back.
 
 ## The lock of the state root
@@ -136,9 +135,9 @@ A damaged file moves aside to `serials.sqlite.damaged`, and the server makes a n
 
 ## `state.sqlite`
 
-The state file. It holds one part today, `record_times`: the time at which each record of a zone of the operator last
-changed on this node. The times belong to this node and are derived, so a backup does not carry them and a restore
-empties the part.
+The state file. It holds two parts today. The part `auth` holds the accounts, and the part `record_times` the time at
+which each record of a zone of the operator last changed on this node. The times belong to this node and are derived,
+so a backup does not carry them and a restore empties the part.
 
 A start opens the file first, before any other store and before the server answers: it finishes a publication that a
 crash cut short, makes the file on a first start, checks the part, and makes it again empty where it is damaged. The
@@ -149,36 +148,29 @@ are unchanged, it moves the point forward. For any other mismatch it shows no ti
 cannot keep a time exact, it keeps none for that zone and logs it once ([Troubleshooting](troubleshooting.md) has the
 line). DNS answers do not change.
 
-A damaged part, or a part that a newer build wrote, has the effect of a loss of the times: every record shows no time
-until it changes again. A start makes a new file with the part empty as `state.sqlite.new`, and puts it in place
+A damaged part `record_times`, or one that a newer build wrote, has the effect of a loss of the times: every record
+shows no time until it changes again. A start makes a new file with the part empty as `state.sqlite.new`, and puts it in place
 through the marker `state.sqlite.aside`. The damaged file goes to `state.sqlite.damaged`, a second one to
-`state.sqlite.damaged.2`, and on. The server never reads them.
+`state.sqlite.damaged.2`, and on. The server never reads them. The part `auth` is copied whole into the new file, and
+a part `auth` that does not copy whole stops the start with a message and changes nothing.
 
 Never delete `state.sqlite` by hand. The other stores move into it as parts, and their loss is not the loss of the
 times alone.
+
+The part `auth` holds the accounts: who can log in, what each can do, and what proves it. It holds the only secrets,
+in the form of salted verifiers. The accounts are the same on every node of a cluster, and the part is the node's own.
+The sessions stay on the node that issued them.
+
+A backup copies the part into `parts/auth.sqlite` of the archive, in the clear without a passphrase and encrypted with
+one. A restore puts the accounts of the archive in place of those of the node and ends the sessions that the archive
+carried. A restore without the passphrase leaves the accounts of the node. A delete of an account, a verifier or a
+session zeroes the bytes it frees, and the server cuts the `-wal` after it.
 
 | Table            | What one row stores                                                                                    | Why it exists                                                                           | How long a row stays                                                              |
 | ---------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | `schema_parts`   | One part: its name and the number of the last step that made its schema                                | Tells a start which steps of each part still must run                                   | Forever                                                                           |
 | `points`         | One zone: its id, the version and revision of its records, two digests, and the journal and sequence that the rows match | Tells a start whether the rows match the zone as it is now, or must be mended or dropped | Until the zone is removed. The rows of `times` go with it                          |
 | `times`          | One record: the zone id, a digest of the identity of the record, its lifetime, its off flag and the time of its last change, about 100 bytes with its key | Shows when a record last changed                                                        | Goes with its zone. A record with no row has no known time                         |
-
-## `auth.sqlite`
-
-This file holds the accounts: who can log in, what each can do, and what proves it. It is the only file with secrets, in
-the form of salted verifiers. The accounts are the same on every node of a cluster, and the file is the node's own.
-The sessions stay on the node that issued them.
-
-A backup copies it, in the clear without a passphrase and encrypted with one. A restore replaces the file and ends the
-sessions that the archive carried. If you delete it, nobody can log in, and a start writes a setup token for the first
-account. [Accounts](accounts.md) says how to make one.
-
-A delete of an account, a verifier or a session zeroes the bytes it frees, and the server cuts the `-wal` after it.
-A damaged file stops the start with a message. The server does not move it aside.
-
-| Table             | What one row stores                                                                          | Why it exists                                                                             | How long a row stays                                                                              |
-| ----------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `schema_version`  | The number of one step that made the schema                                                  | Tells a start which steps still must run                                                  | Forever                                                                                           |
 | `accounts`        | One account: an id that never changes, a unique name, a role, a display name, a password verifier, and the times it was made and changed | The whole account in one place, so a rename or a delete cannot leave a credential behind  | Until an administrator deletes the account                                                        |
 | `tokens`          | One token: the verifier of the token, its kind (`setup` or `api`), a label, the account it acts as, and the times it was made, expires and was used up | Lets a script or a first start prove itself without a password. The token itself is never stored | An API token stays until it is revoked, its account gets a new password, or its account is deleted. A setup token expires and is used once |
 | `sessions`        | One login in a browser: an id, the verifier of its cookie, the account, a forgery token, and the times it was made and expires | Keeps a browser logged in, and holds the value that stops another site from acting in the name of the account | Until it expires or ends. The server prunes expired rows. An account delete removes its sessions |

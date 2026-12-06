@@ -34,7 +34,7 @@ fn operator_state(dir: &Path, control: DnsClientControl) -> api::ApiState {
             .with_live(Arc::clone(&live)),
     );
     manager.adopt(100).unwrap();
-    let auth = state::AuthStore::open(&roots.state.path).unwrap();
+    let auth = state::testing::auth_store(&roots.state.path).unwrap();
     let by = state::Actor::nobody("test");
     let account = auth
         .create_account(

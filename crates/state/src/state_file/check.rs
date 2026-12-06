@@ -1,6 +1,7 @@
 //! Steps 5 to 8 of the open of the state file at a start, which a restore runs too: the versions of
-//! the parts, the check of the structure of each part at the version that the file holds, the
-//! migration, and the check of the rows.
+//! the parts, the check of the structure of each part that the salvage makes again at the version
+//! that the file holds, the migration, and the check of the rows. Damage of a part that is never
+//! made again, the accounts, refuses: [`StateFileError::PartDamaged`].
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -9,7 +10,7 @@ use rusqlite::limits::Limit;
 use rusqlite::{Connection, ErrorCode, OptionalExtension as _};
 use sqlite_base::part::{self, Part, SCHEMA_PARTS};
 
-use super::{PARTS, StateFileError};
+use super::{PARTS, StateFileError, remade};
 use crate::error::StoreError;
 use crate::open::Migration;
 use crate::record_times::{Unread, ZoneTimes};
@@ -77,18 +78,37 @@ pub(super) fn parts(state_root: &Path, reach: Reach) -> Result<Checked, StateFil
 
 fn checked(connection: &Connection, path: &Path, reach: Reach) -> Result<Checked, StateFileError> {
     kept(connection, path)?;
+    // The structure of the parts that the salvage makes again alone: the accounts are never made
+    // again, and their size is never damage, so the start reads no page of them to check the times.
     for (part, steps) in PARTS {
-        if let Err(problem) = structure(connection, path, part, steps)? {
+        if remade(part)
+            && let Err(problem) = structure(connection, path, part, steps)?
+        {
             return Ok(Checked::Damaged { problem });
         }
     }
     for (part, steps) in PARTS {
         if let Err(error) = part::migrate_part(connection, path, part, steps) {
             return match Damage::of(&error) {
-                Some(problem) => Ok(Checked::Damaged { problem }),
+                Some(problem) if remade(part) => Ok(Checked::Damaged { problem }),
+                Some(problem) => Err(StateFileError::PartDamaged {
+                    path: path.to_path_buf(),
+                    part,
+                    problem,
+                }),
                 None => Err(error.into()),
             };
         }
+    }
+    // Step 8 of the accounts: each of their tables stands at the schema of the build.
+    if let Some(table) =
+        crate::auth::missing_table(connection, "main").map_err(|error| shared(path, &error))?
+    {
+        return Err(StateFileError::PartDamaged {
+            path: path.to_path_buf(),
+            part: Part::Auth,
+            problem: format!("its table {table} does not stand"),
+        });
     }
     if reach == Reach::Migrated {
         return Ok(Checked::Whole {

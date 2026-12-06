@@ -1,8 +1,12 @@
 //! `tadoru accounts`, and the one-time move off `users.toml`.
 //!
-//! An account is one row in `auth.sqlite`, so changing one is a store
+//! An account is one row in the part `auth` of the state file, so changing one is a store
 //! operation and not a configuration change. That is why this does not go through
 //! the config write path the way `tadoru config` does.
+//!
+//! Only a start of the server and a restore make the state file. So these commands make no root
+//! and no file: on a state root or a state file that no start made, they refuse, and say to start
+//! the server once. A command that made the file would hide a lost one.
 //!
 //! These subcommands take no lock of the state root, so they run while the server runs.
 //! SQLite orders their statements against the server's own. Each one holds
@@ -117,7 +121,8 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
         AccountCommand::Remove { name } => Box::new(move |store| remove(store, &name, now)),
     };
 
-    config::make_roots(roots).map_err(|error| error.to_string())?;
+    // Before any lock file is made: a state root that no start made gets no file from here.
+    made_by_a_start(roots)?;
 
     // The lock of the accounts, shared, before anything opens `auth.sqlite`, and held until the
     // store has closed: `held` is declared before `store`, so it drops after it. A restore holds it
@@ -163,6 +168,26 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
     }
     held_for_tests();
     outcome
+}
+
+/// Refuse a state root, or a state file, that no start of the server made, before anything is made
+/// or opened. The open of the part refuses a missing file too, under the lock: this look keeps the
+/// lock files of the accounts from being made in a state root that no start made.
+fn made_by_a_start(roots: &Roots) -> Result<(), String> {
+    let file = roots.state.path.join(state::publish::FILE);
+    match std::fs::symlink_metadata(&file) {
+        Ok(_) => Ok(()),
+        // A publication that a stop cut short between its moves and its rename: a start finishes
+        // it, and the file is there again.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let marker = roots.state.path.join(state::publish::MARKER);
+            Err(match std::fs::symlink_metadata(&marker) {
+                Ok(_) => state::StoreError::PublicationPending { marker }.to_string(),
+                Err(_) => state::StoreError::NoStateFile { path: file }.to_string(),
+            })
+        }
+        Err(error) => Err(format!("{}: {error}", file.display())),
+    }
 }
 
 /// What an account command does with the store, once it holds the lock.

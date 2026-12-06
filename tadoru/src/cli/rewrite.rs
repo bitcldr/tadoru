@@ -501,7 +501,7 @@ mod tests {
             let state = root.join("state");
             std::fs::create_dir_all(&state).unwrap();
             drop(state::ControlStore::open(&state).unwrap());
-            drop(state::AuthStore::open(&state).unwrap());
+            state::testing::older_accounts_file(&state).unwrap();
         }
         // The lock file of a start, in the root that the rewrite opens alone.
         drop(state::Owner::take(&one.join("state")).unwrap());

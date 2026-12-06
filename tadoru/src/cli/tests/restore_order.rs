@@ -142,11 +142,11 @@ fn each_step_of_a_restore_comes_after_the_same_lines_of_its_report() {
         ("after the claim", 0),
         ("after the preflight", 2),
         ("after the mark", 3),
+        ("after the accounts", 3),
         ("before the owed lists", 3),
         ("before the files", 3),
         ("after the era", 3),
         ("after the merge", 4),
-        ("after the sessions", 4),
         ("after the manager", 4),
         ("after the witness", 4),
         ("after the adoption", 4),
@@ -170,9 +170,9 @@ fn each_step_of_a_restore_comes_after_the_same_lines_of_its_report() {
 /// Each step of a dry run and of a run with `--yes` comes right after the step before it: for each
 /// two steps that follow each other, a restore that runs a hook at the first and stops at the
 /// second has run the hook. So the whole sequence of the steps holds, and two steps that swap fail
-/// it even where they come after the same lines of the report, as "after the sessions" and "after
-/// the manager" do. Break run: call `manager_opened` before `sessions_ended`, and the pair "after
-/// the sessions", "after the manager" fails.
+/// it even where they come after the same lines of the report, as "after the accounts" and "before
+/// the owed lists" do. Break run: move the step "after the accounts" after the delete of the owed
+/// lists, and the pair "after the accounts", "before the owed lists" fails.
 #[test]
 fn each_step_of_a_restore_comes_in_its_order() {
     let dry = ["after the claim", "before the dry run"];
@@ -180,11 +180,11 @@ fn each_step_of_a_restore_comes_in_its_order() {
         "after the claim",
         "after the preflight",
         "after the mark",
+        "after the accounts",
         "before the owed lists",
         "before the files",
         "after the era",
         "after the merge",
-        "after the sessions",
         "after the manager",
         "after the witness",
         "after the adoption",
@@ -260,7 +260,7 @@ enum Obstacle {
     LedgerLink,
     /// A directory at `state.sqlite-journal`.
     Times,
-    /// A directory at `auth.sqlite-journal`, a side file of a database that the restore puts in
+    /// A directory at `control.sqlite-journal`, a side file of a database that the restore puts in
     /// place.
     Side,
     /// A directory at `pending-lists.toml`.
@@ -286,7 +286,7 @@ impl Obstacle {
             Self::Sweep => root.join("generations/999/link"),
             Self::LedgerLink => root.join(state::control::FILE),
             Self::Times => root.join(format!("{}-journal", state::publish::FILE)),
-            Self::Side => root.join(format!("{}-journal", state::auth::FILE)),
+            Self::Side => root.join(format!("{}-journal", state::control::FILE)),
             Self::Pending => root.join(state::backup::PENDING_LISTS),
         }
     }

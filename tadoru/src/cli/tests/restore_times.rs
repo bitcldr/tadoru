@@ -23,9 +23,10 @@ fn names(root: &Path) -> [PathBuf; 4] {
 }
 
 /// What the check of a restore before its mark finds of the times under `root`, held open as a
-/// restore holds it.
+/// restore holds it, for an archive whose accounts stay sealed, as each archive here does that a
+/// restore with no passphrase reads: the accounts of the node stay.
 fn planned(root: &Path) -> Result<state::state_file::Planned, state::state_file::StateFileError> {
-    state::state_file::restore_can_empty(&state::backup::PinnedRoot::open(root).unwrap())
+    state::state_file::restore_can_empty(&state::backup::PinnedRoot::open(root).unwrap(), false)
 }
 
 /// The part of the times under `root`, opened as a start opens it.
@@ -114,10 +115,193 @@ fn rows_of_home(root: &Path) -> usize {
 /// A node with the times of its records, and an archive of it taken with the state file in place.
 fn archived() -> (tempfile::TempDir, Roots, PathBuf) {
     let (dir, roots) = adopted();
+    let archive = dir.path().join("backup.tar.gz");
+    // Sealed with a passphrase that no restore here gives, so the accounts of the node stay, and
+    // the times are emptied in place or by a salvage of the file.
+    let passphrase = dir.path().join("passphrase");
+    std::fs::write(&passphrase, "a long enough passphrase\n").unwrap();
+    backup(
+        &roots,
+        Some(archive.clone()),
+        true,
+        Some(&passphrase),
+        "0.1.0",
+    )
+    .unwrap();
+    // After the backup, whose read of the accounts folds the log into the file at its close.
     seeded(&roots.state.path);
+    (dir, roots, archive)
+}
+
+/// A node with the times of its records, and an archive of it with no passphrase, whose accounts
+/// a restore puts in a new state file in place of the one here.
+fn archived_plain() -> (tempfile::TempDir, Roots, PathBuf) {
+    let (dir, roots) = adopted();
     let archive = dir.path().join("backup.tar.gz");
     backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
+    seeded(&roots.state.path);
     (dir, roots, archive)
+}
+
+/// What the preview and the run with `--yes` say and do where the archive carries its accounts:
+/// the check before the mark plans a new state file in place of the one here, whatever it holds,
+/// the deletion lines of the preview say so, and the run ends with no mark, the old file aside
+/// unread, the accounts of the archive, and a start that finds no time.
+fn replaced_by_the_restore(roots: &Roots, archive: &Path) {
+    let root = &roots.state.path;
+    let file = root.join(FILE);
+    let planned =
+        state::state_file::restore_can_empty(&state::backup::PinnedRoot::open(root).unwrap(), true)
+            .unwrap();
+    assert_eq!(planned.emptying, Emptying::Replaced { file: file.clone() });
+    let staged = state::backup::stage(archive, "0.1.0", None).unwrap();
+    assert!(staged.accounts().is_some());
+    let lines = deletion_lines(&staged, root, Some(&planned)).unwrap();
+    assert_eq!(
+        lines.last().unwrap(),
+        &format!(
+            "a new state file with the accounts of the archive and no time in it takes the place \
+             of {}, and the old one goes aside unread",
+            file.display()
+        ),
+        "{lines:#?}"
+    );
+    drop(staged);
+    restore(roots, archive, None, true, "0.1.0").unwrap();
+    assert!(!state::backup::unfinished(root));
+    assert!(
+        beside_the_file(root)
+            .iter()
+            .any(|path| path.to_string_lossy().ends_with(".damaged")),
+        "{:?}",
+        beside_the_file(root)
+    );
+    let start = started(root);
+    assert_eq!(start.found, TimesFound::Read);
+    assert!(start.zones.is_empty());
+}
+
+/// An archive with its accounts in the clear puts them in a new state file over a state file that
+/// reads: nothing of the file here is emptied in place. The control: the sealed archive of
+/// `a_restore_leaves_no_row` keeps the file. Break: empty the times in place where the archive
+/// carries accounts.
+#[test]
+fn a_restore_with_the_accounts_of_its_archive_makes_a_new_state_file() {
+    let (_dir, roots, archive) = archived_plain();
+    replaced_by_the_restore(&roots, &archive);
+}
+
+/// A restore that keeps the accounts of the node, over a state file whose times do not read and
+/// whose accounts do not copy, refuses before its mark with the part named and the advice to give
+/// the passphrase, and every byte stays: the salvage after the mark would refuse at each run. The
+/// control: the same file with the passphrase given restores. Break: skip the copy of the accounts
+/// in the check before the mark.
+// The break of a table exists only with debug assertions, so a release build of the tests leaves
+// this out.
+#[cfg(debug_assertions)]
+#[test]
+fn accounts_that_no_salvage_copies_refuse_a_restore_that_keeps_them_before_the_mark() {
+    let (dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    changed(root, "DROP TABLE times");
+    state::testing::break_table(root, "tokens").unwrap();
+    refused_before_the_mark(&roots, &archive, "the part auth does not read");
+    let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(
+        refused.contains("Give the passphrase of the archive"),
+        "{refused}"
+    );
+    let passphrase = dir.path().join("passphrase");
+    restore(&roots, &archive, Some(&passphrase), true, "0.1.0").unwrap();
+    assert!(!state::backup::unfinished(root));
+}
+
+/// The state file of `root` closed, with free pages in it, the first trunk page of its free list
+/// and the root page of the accounts overwritten: the times read, and no check of them reads
+/// either page.
+fn free_list_and_accounts_damaged(root: &Path) {
+    use std::io::{Seek as _, SeekFrom, Write as _};
+    drop(started(root));
+    let raw = rusqlite::Connection::open(root.join(FILE)).unwrap();
+    raw.execute_batch(
+        "CREATE TABLE spare (filler BLOB); \
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40) \
+         INSERT INTO spare SELECT zeroblob(3000) FROM n; \
+         DROP TABLE spare; PRAGMA wal_checkpoint(TRUNCATE);",
+    )
+    .unwrap();
+    let accounts: u64 = raw
+        .query_row(
+            "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'accounts'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    drop(raw);
+    let header = std::fs::read(root.join(FILE)).unwrap();
+    let trunk = u64::from(u32::from_be_bytes(header[32..36].try_into().unwrap()));
+    assert!(trunk > 0, "no free list");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(root.join(FILE))
+        .unwrap();
+    for page in [trunk, accounts] {
+        file.seek(SeekFrom::Start((page - 1) * 4096)).unwrap();
+        file.write_all(&[0x5a; 4096]).unwrap();
+    }
+}
+
+/// A restore that keeps the accounts of the node, over times that read beside a damaged free list
+/// and damaged accounts, refuses before its mark with the part named, in the preview and the run,
+/// and every byte stays: the empty in place would meet the free list after the mark, and the
+/// salvage after it would stop on the accounts at each run. Break: copy the accounts only where the
+/// times do not read.
+#[test]
+fn accounts_that_do_not_copy_beside_times_that_read_refuse_before_the_mark() {
+    let (_dir, roots, archive) = archived();
+    free_list_and_accounts_damaged(&roots.state.path);
+    refused_before_the_mark(&roots, &archive, "the part auth does not read");
+}
+
+/// A page that the parts share that does not read, under a restore that keeps the accounts of the
+/// node, plans a salvage where the accounts still copy, which the run does. Break: refuse the
+/// shared page where the accounts of the node stay.
+#[test]
+fn a_damaged_shared_page_is_salvaged_where_the_accounts_of_the_node_copy() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    drop(started(root));
+    let raw = rusqlite::Connection::open(root.join(FILE)).unwrap();
+    raw.execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    raw.execute(
+        "INSERT INTO schema_parts (part, version) VALUES (?1, 1)",
+        ["x".repeat(17 << 20)],
+    )
+    .unwrap();
+    drop(raw);
+    salvaged_by_the_restore(
+        &roots,
+        &archive,
+        "a page that the parts share does not read",
+    );
+}
+
+/// A damaged schema on page 1, under a restore that keeps the accounts of the node, refuses before
+/// the mark with the advice to give the passphrase: the accounts do not copy. Break: say to fix
+/// the cause.
+#[test]
+fn a_damaged_schema_under_kept_accounts_says_to_give_the_passphrase() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    drop(started(root));
+    let file = root.join(FILE);
+    let mut bytes = std::fs::read(&file).unwrap();
+    for byte in &mut bytes[100..4096] {
+        *byte = 0x5a;
+    }
+    std::fs::write(&file, &bytes).unwrap();
+    refused_before_the_mark(&roots, &archive, "Give the passphrase of the archive");
 }
 
 /// A backup copies neither the state file nor its side files, with the query log asked for too.
@@ -167,7 +351,9 @@ fn a_restore_leaves_no_row() {
 /// the damage, after the mark, so no run again ends.
 #[test]
 fn a_restore_over_a_damaged_part_makes_it_again_empty() {
-    let (_dir, roots, archive) = archived();
+    // The pages of the accounts go with those of the times, so the accounts of the archive take
+    // their place: a salvage that keeps those of the node refuses before the mark.
+    let (_dir, roots, archive) = archived_plain();
     let root = &roots.state.path;
     drop(started(root));
     // The pages of the part after the first, overwritten, as a damaged disk leaves them.
@@ -551,20 +737,21 @@ fn a_restore_finishes_a_salvage_that_a_stop_cut_short() {
     assert!(start.zones.is_empty(), "{:?}", start.zones);
 }
 
-/// A restore that finds no state file makes none, and ends: the next start makes the file, with
-/// no time in it. Break: make the file at the restore (the start reads it, and does not make it).
+/// A restore that finds no state file makes one for the accounts of the archive, with no time in
+/// it, and ends: the next start reads it. Break: make no file at the restore (the start makes
+/// it, with no account).
 #[test]
-fn a_restore_with_no_state_file_makes_none() {
-    let (_dir, roots, archive) = archived();
+fn a_restore_with_no_state_file_makes_one_with_no_time() {
+    let (_dir, roots, archive) = archived_plain();
     let root = &roots.state.path;
     for path in names(root) {
         let _ = std::fs::remove_file(path);
     }
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
     assert!(!state::backup::unfinished(root));
-    assert!(bytes_of_the_file(root).is_empty());
+    assert!(!bytes_of_the_file(root).is_empty());
     let start = started(root);
-    assert_eq!(start.found, TimesFound::Made);
+    assert_eq!(start.found, TimesFound::Read);
     assert!(start.zones.is_empty());
 }
 
@@ -663,7 +850,7 @@ fn a_version_that_no_build_writes_is_made_again_by_a_restore() {
 /// say that the run empties the part in place.
 #[test]
 fn the_preview_says_that_a_new_state_file_takes_the_place_of_a_damaged_one() {
-    let (_dir, roots, archive) = archived();
+    let (_dir, roots, archive) = archived_plain();
     let root = &roots.state.path;
     drop(started(root));
     let file = root.join(FILE);
@@ -672,7 +859,7 @@ fn the_preview_says_that_a_new_state_file_takes_the_place_of_a_damaged_one() {
         *byte = 0x5a;
     }
     std::fs::write(&file, &bytes).unwrap();
-    salvaged_by_the_restore(&roots, &archive, "malformed");
+    replaced_by_the_restore(&roots, &archive);
 }
 
 /// A row of `schema_parts` whose value is past the bound of a value is damage of a page that the
@@ -681,7 +868,7 @@ fn the_preview_says_that_a_new_state_file_takes_the_place_of_a_damaged_one() {
 /// as no damage (the check before the mark refuses, the empty after it does too).
 #[test]
 fn a_value_past_the_bound_in_the_parts_is_made_again_by_a_restore() {
-    let (_dir, roots, archive) = archived();
+    let (_dir, roots, archive) = archived_plain();
     let root = &roots.state.path;
     drop(started(root));
     let raw = rusqlite::Connection::open(root.join(FILE)).unwrap();
@@ -702,11 +889,7 @@ fn a_value_past_the_bound_in_the_parts_is_made_again_by_a_restore() {
             .contains("a page that the parts share does not read"),
         "{refused}"
     );
-    salvaged_by_the_restore(
-        &roots,
-        &archive,
-        "a page that the parts share does not read",
-    );
+    replaced_by_the_restore(&roots, &archive);
 }
 
 /// A marker of a salvage whose new file is gone, with no state file, refuses a restore with

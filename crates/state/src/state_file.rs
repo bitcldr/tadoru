@@ -31,11 +31,20 @@
 //!    one, which goes aside.
 //! 10. Lets the locks go, and gives [`OpenedState`].
 //!
-//! The file holds one part today, `record_times`, whose rule of a loss is to come back empty. So
-//! the salvage makes a new file with the part empty, and copies nothing.
+//! The file holds two parts today. `record_times` comes back empty where it does not read. `auth`
+//! is never made again: where it does not read, the start refuses and leaves the file as it is, and
+//! a restore is the way back. So the salvage makes a new file with `record_times` empty and the
+//! part `auth` copied whole from the damaged file, and refuses where `auth` does not copy whole.
 
+mod accounts;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod accounts_tests;
 mod check;
+mod modes;
 mod restore_check;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
@@ -44,16 +53,20 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sqlite_base::part::{self, Part};
+use rusqlite::Connection;
+use sqlite_base::part::{self, Busy, Part};
 
+use crate::auth::AuthStore;
 use crate::auth_lock::AuthLock;
 use crate::backup::PinnedRoot;
 use crate::error::StoreError;
 use crate::open::Migration;
+use crate::part_copy::Source;
 use crate::prune_lock::PruneLock;
 use crate::publish::{self, Kind, PublishError};
 use crate::record_times::{RecordTimes, TimesFound, TimesStart, ZoneTimes};
 
+pub use accounts::{ACCOUNTS_ENTRY_NAME, accounts_can_restore, accounts_snapshot};
 pub(crate) use check::Damage;
 pub use restore_check::{Emptying, Finishing, Planned, SCRATCH_PREFIX, restore_can_empty};
 
@@ -61,8 +74,17 @@ pub use restore_check::{Emptying, Finishing, Planned, SCRATCH_PREFIX, restore_ca
 pub const BACKUP_WAIT_EVERY: Duration = Duration::from_secs(10);
 
 /// The parts that this build keeps in the state file, each with its steps.
-pub(crate) const PARTS: [(Part, &[Migration]); 1] =
-    [(Part::RecordTimes, crate::record_times::MIGRATIONS)];
+pub(crate) const PARTS: [(Part, &[Migration]); 2] = [
+    (Part::Auth, crate::auth::MIGRATIONS),
+    (Part::RecordTimes, crate::record_times::MIGRATIONS),
+];
+
+/// Whether the salvage makes `part` again by its rule of a loss where it does not read: the times
+/// come back empty. Every other part of [`PARTS`], the accounts, is never made again, and its
+/// damage refuses the start.
+pub(crate) fn remade(part: Part) -> bool {
+    part == Part::RecordTimes
+}
 
 /// What the step waits for, which its caller says to a person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +110,13 @@ pub enum StateFileError {
     /// The marker `marker` of a restore stands, with its new file `new`: a later build began a
     /// restore here, and no code of this build finishes the publication of a restore.
     RestoreBegun { marker: PathBuf, new: PathBuf },
+    /// A part that is never made again, the accounts, does not read, for the reason of `problem`.
+    /// The file stays as it was.
+    PartDamaged {
+        path: PathBuf,
+        part: Part,
+        problem: String,
+    },
 }
 
 impl std::fmt::Display for StateFileError {
@@ -110,6 +139,16 @@ impl std::fmt::Display for StateFileError {
                 marker.display(),
                 new.display()
             ),
+            Self::PartDamaged {
+                path,
+                part,
+                problem,
+            } => write!(
+                formatter,
+                "{}: the part {part} does not read: {problem}. A start never makes the {part} \
+                 again, so nothing was changed. Restore an archive",
+                path.display()
+            ),
         }
     }
 }
@@ -119,7 +158,9 @@ impl std::error::Error for StateFileError {
         match self {
             Self::Store(error) => Some(error),
             Self::Publish(error) => Some(error),
-            Self::PartOfAnotherBuild { .. } | Self::RestoreBegun { .. } => None,
+            Self::PartOfAnotherBuild { .. }
+            | Self::RestoreBegun { .. }
+            | Self::PartDamaged { .. } => None,
         }
     }
 }
@@ -144,6 +185,8 @@ pub struct OpenedState {
     /// What the step found of the part `record_times` and the rows that its checks read, until
     /// [`OpenedState::record_times`] takes them.
     times: Option<(TimesFound, BTreeMap<String, ZoneTimes>)>,
+    /// Whether [`OpenedState::auth`] opened the part `auth` already.
+    auth_opened: bool,
 }
 
 impl OpenedState {
@@ -180,6 +223,23 @@ impl OpenedState {
             zones,
         })
     }
+
+    /// Open the part `auth` for the server, whose writes go through the write queue of the
+    /// process, each by its own deadline. Once: a second call is refused.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Refused`] on a second call, and the errors of the open of a part.
+    pub fn auth(&mut self) -> Result<AuthStore, StoreError> {
+        if std::mem::replace(&mut self.auth_opened, true) {
+            return Err(StoreError::Refused {
+                problem: String::from(
+                    "the part auth was opened from this start of the state file already",
+                ),
+            });
+        }
+        AuthStore::open_waiting(&self.root, Busy::Handled)
+    }
 }
 
 /// Open the state file of `state_root` at a start, by the steps of this module. `waiting` runs
@@ -212,6 +272,7 @@ pub fn open_at_start(
         },
         error => error.into(),
     })?;
+    older_accounts(state_root);
     let file = state_root.join(part::FILE);
     let found = match stands(&file)? {
         false => {
@@ -219,7 +280,7 @@ pub fn open_at_start(
                 .iter()
                 .any(|side| stands(side).unwrap_or(true));
             let backups = held_off(&mut backups, state_root, waiting)?;
-            let published = fresh(state_root, Kind::Made, &held, backups.as_ref())?;
+            let published = fresh(state_root, Kind::Made, &held, backups.as_ref(), None)?;
             match orphans {
                 false => (TimesFound::Made, BTreeMap::new()),
                 true => (
@@ -234,7 +295,13 @@ pub fn open_at_start(
             check::Checked::Whole { zones } => (TimesFound::Read, zones),
             check::Checked::Damaged { problem } => {
                 let backups = held_off(&mut backups, state_root, waiting)?;
-                let moved = salvage(state_root, &held, backups.as_ref(), &problem)?;
+                let moved = salvage(
+                    state_root,
+                    &held,
+                    backups.as_ref(),
+                    &problem,
+                    Accounts::Kept,
+                )?;
                 (TimesFound::Damaged { moved, problem }, BTreeMap::new())
             }
         },
@@ -245,57 +312,97 @@ pub fn open_at_start(
         root: state_root.to_path_buf(),
         at_start,
         times: Some(found),
+        auth_opened: false,
     })
 }
 
-/// Make the part `record_times` empty in the state file of the state root `pinned`, for a restore,
-/// which holds the claim of the state root, the hold `held` of the accounts and `backups`, its hold
-/// of the lock of the prune where the state root has one. The acts go by the path of the root, and
-/// each group of them runs only where that path still names the root that `pinned` holds open. It finishes first a publication of a start or a
-/// salvage that a stop cut short, and deletes a staged file that no marker names, as a start does.
-/// Where the file stands, it checks it as a start does, by steps 5 to 7, and deletes every point
-/// and row in one write. Where the part does not read, or a page that the parts share does not, it
-/// makes the part again empty in a new file by the salvage of a start, and the old file goes aside.
-/// With no file it does nothing: the next start makes the file, with the part empty. A run again
-/// does the same. [`restore_can_empty`] runs the same checks before the mark on a copy, so a file
-/// that this refuses refuses the restore there.
+/// Put the parts of the state file of the state root `pinned` in the state that a restore gives
+/// them, under its mark: the part `record_times` empty, and the part `auth` with the accounts of the
+/// archive where `accounts` names their staged database, with every session of the archive ended.
+/// Where `accounts` is `None`, the accounts of the node stay, with their sessions.
+///
+/// The restore holds the claim of the state root, the hold `held` of the accounts and `backups`, its
+/// hold of the lock of the prune where the state root has one. The acts go by the path of the root,
+/// and each group of them runs only where that path still names the root that `pinned` holds open.
+/// It finishes first a publication of a start or a salvage that a stop cut short, and deletes a
+/// staged file that no marker names, as a start does. Then:
+///
+/// - Where no file stands, it makes one, with the accounts of the archive, where the archive carries
+///   them. Else it makes none: the next start makes the file with every part empty.
+/// - Where the archive carries its accounts, it makes a new file with them and the times empty,
+///   by the salvage of a start, and the file of the node goes aside unread. No page of the
+///   accounts of the node is read, so a damaged one never stops the restore under its mark.
+/// - Else, where the file reads by steps 5 to 7 of a start, it deletes every point and row of the
+///   times in one write, and the accounts of the node stay.
+/// - Else, where the times or a page that the parts share do not read, it makes a new file by the
+///   salvage of a start, with the times empty and the accounts of the node copied whole, and the
+///   old file goes aside.
+///
+/// A run again does the same. [`restore_can_empty`] runs the same checks before the mark on a copy,
+/// the copy of the accounts of the node by a salvage included, so a file that this refuses refuses
+/// the restore there.
 ///
 /// # Errors
 ///
-/// The error of the publication, [`StateFileError::PartOfAnotherBuild`], and the errors of the
-/// open, of a check or of the write where they are no damage.
-pub fn empty_record_times(
+/// The error of the publication, [`StateFileError::PartOfAnotherBuild`],
+/// [`StateFileError::PartDamaged`], and the errors of the open, of a check, of a copy or of a write
+/// where they are no damage.
+pub fn restore_parts(
     pinned: &PinnedRoot,
     held: &AuthLock,
     backups: Option<&PruneLock>,
-) -> Result<Emptied, StateFileError> {
+    accounts: Option<&Path>,
+) -> Result<Restored, StateFileError> {
     // Each act below goes by the path of the state root, so each group of them runs only where the
     // path still names the root that the restore holds, and no link to another.
     pinned.still_at_its_path()?;
     let at_start = crate::publish::at_start(pinned.path(), held)?;
-    let times = emptied(pinned, held, backups)?;
-    Ok(Emptied {
+    let (times, accounts) = restored(pinned, held, backups, accounts)?;
+    Ok(Restored {
         finished: at_start.finished,
         times,
+        accounts,
     })
 }
 
-/// The empty of [`empty_record_times`], after the finish of a publication.
-fn emptied(
+/// The acts of [`restore_parts`], after the finish of a publication.
+fn restored(
     pinned: &PinnedRoot,
     held: &AuthLock,
     backups: Option<&PruneLock>,
-) -> Result<TimesEmptied, StateFileError> {
+    accounts: Option<&Path>,
+) -> Result<(TimesEmptied, AccountsRestored), StateFileError> {
     let state_root = pinned.path();
     pinned.still_at_its_path()?;
     if !stands(&state_root.join(part::FILE))? {
-        return Ok(TimesEmptied::NoFile);
+        let Some(source) = accounts else {
+            return Ok((TimesEmptied::NoFile, AccountsRestored::Kept));
+        };
+        pinned.still_at_its_path()?;
+        fresh(
+            state_root,
+            Kind::Made,
+            held,
+            backups,
+            Some((source.to_path_buf(), Source::Alone)),
+        )?;
+        return Ok((TimesEmptied::NoFile, AccountsRestored::Made));
+    }
+    // The accounts of the archive go into a new file, with the times empty, and the file of the
+    // node goes aside: no page of the accounts of the node is read, so none that no check read can
+    // stop the restore under its mark.
+    if let Some(source) = accounts {
+        pinned.still_at_its_path()?;
+        let moved = salvage(state_root, held, backups, REPLACED, Accounts::From(source))?;
+        return Ok((TimesEmptied::Replaced { moved }, AccountsRestored::Put));
     }
     let problem = match check::parts(state_root, check::Reach::Migrated) {
         Ok(check::Checked::Whole { .. }) => {
             pinned.still_at_its_path()?;
             match RecordTimes::open(state_root).and_then(|times| times.empty()) {
-                Ok(points) => return Ok(TimesEmptied::Points(points)),
+                Ok(points) => {
+                    return Ok((TimesEmptied::Points(points), AccountsRestored::Kept));
+                }
                 Err(error) => Damage::of(&error).ok_or(StateFileError::Store(error))?,
             }
         }
@@ -305,86 +412,190 @@ fn emptied(
         Err(error) => return Err(error),
     };
     pinned.still_at_its_path()?;
-    let moved = salvage(state_root, held, backups, &problem)?;
-    Ok(TimesEmptied::Salvaged { moved, problem })
+    let moved = salvage(state_root, held, backups, &problem, Accounts::Kept)?;
+    Ok((
+        TimesEmptied::Salvaged { moved, problem },
+        AccountsRestored::Kept,
+    ))
 }
 
-/// What [`empty_record_times`] did: the publication that it finished first, where a marker stood,
-/// and the empty.
+/// Warn, once for a start, where the file of the accounts of an older build stands in
+/// `state_root`: this build keeps the accounts in the state file and never reads that file, so a
+/// person makes each account again by hand.
+fn older_accounts(state_root: &Path) {
+    let older = state_root.join(crate::auth::FILE);
+    if std::fs::symlink_metadata(&older).is_ok() {
+        tracing::warn!(
+            target: "state::open",
+            file = %older.display(),
+            "this file holds the accounts of an older build, which kept them in a file of their \
+             own, and this build does not read it: make each account again by hand with `tadoru \
+             accounts add`, then delete the file"
+        );
+    }
+}
+
+/// Why a restore makes a new state file where the archive carries its accounts: the words of the
+/// log of [`salvage`].
+const REPLACED: &str = "the archive puts its accounts in place of those of the node";
+
+/// What [`restore_parts`] did: the publication that it finished first, where a marker stood, the
+/// empty of the times, and the accounts.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Emptied {
+pub struct Restored {
     pub finished: Option<publish::Finished>,
     pub times: TimesEmptied,
+    pub accounts: AccountsRestored,
 }
 
-/// What the empty of [`empty_record_times`] did.
+/// What [`restore_parts`] did with the accounts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountsRestored {
+    /// The archive carries none that this run opened: the accounts of the node stay, with their
+    /// sessions.
+    Kept,
+    /// The accounts of the archive took the place of those of the node in a new file, and the
+    /// sessions of the archive ended.
+    Put,
+    /// No state file stood: the restore made one with the accounts of the archive, whose sessions
+    /// ended.
+    Made,
+}
+
+/// What the empty of [`restore_parts`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TimesEmptied {
-    /// No state file stands. The next start makes it, with the part empty.
+    /// No state file stood before the restore. The next start makes the part.
     NoFile,
     /// The part read, and this many points went with their rows.
     Points(usize),
-    /// The part did not read. It is empty in a new file, and the old one went aside.
+    /// The file did not read. It is empty in a new file, and the old one went aside.
     Salvaged {
         moved: Vec<PathBuf>,
         problem: String,
     },
+    /// The archive carries its accounts: a new file holds them with no time, and the file of the
+    /// node went aside, with these names, unread.
+    Replaced { moved: Vec<PathBuf> },
+}
+
+/// Where the part `auth` of the new file of a salvage comes from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Accounts<'a> {
+    /// The part of the damaged file, copied whole with its sessions: the accounts of the node.
+    Kept,
+    /// The database of the part alone at this path, as an archive carries it, which a restore
+    /// puts in place of the accounts of the node. Its sessions end.
+    From(&'a Path),
 }
 
 /// Make a new file in place of the damaged one, with each damaged part made again by its rule,
 /// and publish it, of the kind "a salvage". The damaged file and its side files go aside. `held`
 /// is the hold of the accounts that the caller took exclusive, and `backups` its hold of the lock
 /// of the prune, `None` where the state root holds no such lock: a start and a restore pass theirs,
-/// so the salvage takes no lock of its own and never waits for its own process. Gives the names
-/// that it moved aside.
+/// so the salvage takes no lock of its own, never waits for its own process, and no account command
+/// writes the file during the copy. Gives the names that it moved aside.
 ///
-/// The file holds one part, `record_times`, which comes back empty, so nothing is copied.
+/// The part `record_times` comes back empty. The part `auth` comes from `accounts`: copied whole
+/// from the damaged file, which is never made again, or from a database of the part alone. Where
+/// it does not copy whole, the new file is deleted, the damaged file stays as it is, and the
+/// salvage refuses.
 ///
 /// # Errors
 ///
-/// The errors of the make and of the publication.
+/// [`StateFileError::PartDamaged`] where the accounts do not copy whole, and the errors of the
+/// make, of the copy and of the publication.
 pub(crate) fn salvage(
     state_root: &Path,
     held: &AuthLock,
     backups: Option<&PruneLock>,
     problem: &str,
+    accounts: Accounts<'_>,
 ) -> Result<Vec<PathBuf>, StateFileError> {
-    tracing::warn!(
-        target: "state::open",
-        file = %state_root.join(part::FILE).display(),
-        problem,
-        "the part record_times of the state file does not read, so a new file takes its place \
-         with the part empty, and the damaged file goes aside"
-    );
-    fresh(state_root, Kind::Salvage, held, backups).map(|published| published.moved)
+    match accounts {
+        Accounts::Kept => tracing::warn!(
+            target: "state::open",
+            file = %state_root.join(part::FILE).display(),
+            problem,
+            "the state file does not read whole, so a new file takes its place with the part \
+             record_times empty and the part auth copied whole from the file, and the damaged \
+             file goes aside"
+        ),
+        Accounts::From(_) => tracing::info!(
+            target: "state::open",
+            file = %state_root.join(part::FILE).display(),
+            problem,
+            "a restore puts the accounts of its archive in a new state file with the part \
+             record_times empty, and the file of the node goes aside unread"
+        ),
+    }
+    // The file of the node goes aside with what it holds of the accounts, so with the mode of a
+    // database, which the open of a start gives too, before anything moves.
+    modes::narrowed(state_root)?;
+    let source = match accounts {
+        Accounts::Kept => (state_root.join(part::FILE), Source::Whole),
+        Accounts::From(path) => (path.to_path_buf(), Source::Alone),
+    };
+    fresh(state_root, Kind::Salvage, held, backups, Some(source)).map(|published| published.moved)
 }
 
 /// Make `state.sqlite.new` whole, with every part of [`PARTS`] at the steps of this build, close
-/// it, and publish it as `kind`. A new file that does not publish is deleted where the make or the
-/// steps fail, as a staging leftover: the next start would delete it too.
+/// it, and publish it as `kind`. Where `accounts` names a source, the part `auth` is a copy of it
+/// in place of an empty one: the source and whether it is a whole state file or the part alone.
+/// A new file that does not publish is deleted where the make, the steps or the copy fail, as a
+/// staging leftover: the next start would delete it too.
 fn fresh(
     state_root: &Path,
     kind: Kind,
     held: &AuthLock,
     backups: Option<&PruneLock>,
+    accounts: Option<(PathBuf, Source)>,
 ) -> Result<publish::Published, StateFileError> {
     let _ = backups;
     let new = state_root.join(kind.new_file());
-    let made = part::make(&new).and_then(|connection| {
-        for (part, steps) in PARTS {
-            part::migrate_part(&connection, &new, part, steps)?;
-        }
-        connection
-            .close()
-            .map_err(|(_, error)| StoreError::unopenable(&new, &error))
-    });
+    let made = part::make(&new)
+        .map_err(StateFileError::from)
+        .and_then(|connection| {
+            for (part, steps) in PARTS {
+                match (&accounts, part) {
+                    (Some((source, shape)), Part::Auth) => {
+                        copied_accounts(&connection, &new, source, *shape)?;
+                    }
+                    _ => {
+                        part::migrate_part(&connection, &new, part, steps)?;
+                    }
+                }
+            }
+            connection
+                .close()
+                .map_err(|(_, error)| StoreError::unopenable(&new, &error).into())
+        });
     if let Err(error) = made {
         for name in std::iter::once(new.clone()).chain(side_names(&new)) {
             let _ = std::fs::remove_file(name);
         }
-        return Err(error.into());
+        return Err(error);
     }
     Ok(publish::publish(state_root, kind, held)?)
+}
+
+/// Copy the part `auth` of `source` into the new file `new`, open on `connection`, and bring it to
+/// the steps of this build. A source of the part alone, as an archive carries it, loses its
+/// sessions: a session is one node's.
+fn copied_accounts(
+    connection: &Connection,
+    new: &Path,
+    source: &Path,
+    shape: Source,
+) -> Result<(), StateFileError> {
+    accounts::attached_copy(connection, new, source, shape)?;
+    part::migrate_part(connection, new, Part::Auth, crate::auth::MIGRATIONS)?;
+    if shape == Source::Alone {
+        connection
+            .execute("DELETE FROM main.sessions", [])
+            .map_err(|error| StoreError::failed("ending the sessions of an archive", &error))?;
+    }
+    Ok(())
 }
 
 /// The hold of the lock of the prune that `backups` holds, taken now where it holds none: a step

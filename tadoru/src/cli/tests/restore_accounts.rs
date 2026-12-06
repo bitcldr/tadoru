@@ -58,7 +58,7 @@ fn a_start_reads_the_mark_again_under_its_claim() {
             crate::BEFORE_THE_CLAIM.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(move || {
                     super::super::restore::RESTORE_STOPS_AT
-                        .with(|at| at.set(Some("after the sessions")));
+                        .with(|at| at.set(Some("after the accounts")));
                     let stopped = restore(&roots, &archive, None, true, "0.1.0");
                     super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
                     assert!(stopped.is_err(), "the restore stopped");
@@ -98,12 +98,12 @@ fn a_start_reads_the_mark_again_under_its_claim() {
 }
 
 /// A restore with the passphrase that stops before its credentials, and a run of the same archive
-/// without it, which would leave `auth.sqlite` as it was and clear the mark over that mixture: the
-/// second run is refused, and a run with the passphrase finishes. The plan pass found it.
+/// without it, which would leave the accounts of the node as they were and clear the mark over
+/// that mixture: the second run is refused, and a run with the passphrase finishes. The plan pass
+/// found it.
 #[cfg(debug_assertions)]
 #[test]
 fn a_run_without_the_passphrase_does_not_finish_a_run_with_it() {
-    use state::backup::stops::{Side, stop_at};
     let (dir, roots) = adopted();
     with_store(add("alice", "viewer"), &roots, 100).unwrap();
     let passphrase = dir.path().join("passphrase");
@@ -119,9 +119,9 @@ fn a_run_without_the_passphrase_does_not_finish_a_run_with_it() {
     .unwrap();
     with_store(promote(), &roots, 200).unwrap();
 
-    stop_at(Some((PathBuf::from(state::auth::FILE), Side::Before)));
+    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some("after the mark")));
     let stopped = restore(&roots, &archive, Some(&passphrase), true, "0.1.0");
-    stop_at(None);
+    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
     assert!(stopped.unwrap_err().contains("a test stopped the restore"));
 
     let refused = restore(&roots, &archive, None, true, "0.1.0").expect_err("without it");
@@ -188,8 +188,9 @@ fn gate_freed(roots: &Roots) {
 }
 
 /// An account command refuses at each point of a restore with `--yes`, from its claim to its end:
-/// after the claim, before the files, right before the rename of `auth.sqlite` (after the leftovers
-/// of the database there are gone), after the sessions, and after the adoption. `list` refuses as
+/// after the claim, after the accounts of the archive went in place, before the files, right
+/// before the rename of `control.sqlite` (after the leftovers of the database there are gone), and
+/// after the adoption. `list` refuses as
 /// a change does. After the restore, alice is the viewer of the archive, and nothing said that a
 /// change took.
 #[cfg(debug_assertions)]
@@ -197,9 +198,9 @@ fn gate_freed(roots: &Roots) {
 fn an_account_command_during_a_restore_is_refused() {
     let points = [
         "after the claim",
+        "after the accounts",
         "before the files",
         "before the rename",
-        "after the sessions",
         "after the adoption",
     ];
     for point in points {
@@ -210,7 +211,10 @@ fn an_account_command_during_a_restore_is_refused() {
             Box::new(move || seen.borrow_mut().extend(both(&roots)))
         };
         if point == "before the rename" {
-            state::backup::stops::run_before_rename(Some((PathBuf::from(state::auth::FILE), run)));
+            state::backup::stops::run_before_rename(Some((
+                PathBuf::from(state::control::FILE),
+                run,
+            )));
         } else {
             super::super::restore::RESTORE_RUNS_AT.with(|at| *at.borrow_mut() = Some((point, run)));
         }
@@ -243,7 +247,7 @@ fn an_account_command_during_a_restore_is_refused() {
 #[test]
 fn an_account_command_after_a_restore_that_stopped_is_refused() {
     let (_dir, roots, archive) = archived();
-    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some("after the sessions")));
+    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some("after the accounts")));
     let stopped = restore(&roots, &archive, None, true, "0.1.0");
     super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
     assert!(stopped.unwrap_err().contains("a test stopped the restore"));
@@ -288,7 +292,7 @@ fn a_restore_waits_for_an_account_command_to_end() {
     pause
         .recv_timeout(std::time::Duration::from_secs(10))
         .expect("the command reached its end");
-    let auth_before = std::fs::read(roots.state.path.join(state::auth::FILE)).unwrap();
+    let auth_before = std::fs::read(roots.state.path.join(state::publish::FILE)).unwrap();
     let (waits, waited) = std::sync::mpsc::channel();
     let restoring = {
         let (roots, archive) = (roots.clone(), archive.clone());
@@ -305,9 +309,9 @@ fn a_restore_waits_for_an_account_command_to_end() {
         "the restore wrote its mark beside the command"
     );
     assert_eq!(
-        std::fs::read(roots.state.path.join(state::auth::FILE)).unwrap(),
+        std::fs::read(roots.state.path.join(state::publish::FILE)).unwrap(),
         auth_before,
-        "the restore replaced auth.sqlite beside the command"
+        "the restore replaced the accounts beside the command"
     );
     let second = with_store(add("bob", "viewer"), &roots, 250);
     let refused = second.expect_err("a command that starts while the restore waits");

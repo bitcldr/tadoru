@@ -1826,18 +1826,6 @@ const PART_WRITES: &[PartWrite] = &[
             ),
             ("tadoru/src/accounts_tests.rs", "the tests of that command"),
             (
-                "tadoru/src/cli/restore.rs",
-                "the restore puts the files of an archive back",
-            ),
-            (
-                "tadoru/src/cli/restore_usable.rs",
-                "the restore opens the staged stores to check that the server can run on them",
-            ),
-            (
-                "tadoru/src/cli/rewrite.rs",
-                "the rewrite of each store with the server stopped",
-            ),
-            (
                 "tadoru/src/cli/tests/restore.rs",
                 "a test of a command of the binary that builds the store",
             ),
@@ -1870,10 +1858,6 @@ const PART_WRITES: &[PartWrite] = &[
                 "the start opens the store and hands it to the server",
             ),
             ("tadoru/src/tests/held_read.rs", "through ApiState::auth"),
-            (
-                "tadoru/tests/rewrite.rs",
-                "the test of the command `rewrite` on the binary",
-            ),
         ],
     ),
     (

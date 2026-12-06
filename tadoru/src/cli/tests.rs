@@ -265,6 +265,7 @@ pub(super) fn adopted() -> (tempfile::TempDir, Roots) {
     config::prepare(&roots).unwrap();
     // A start makes the lock of the state root, and the commands take it with no create.
     drop(crate::cli::tests::owned(&roots.state.path));
+    state::testing::state_file(&roots.state.path).unwrap();
     let manager = ConfigManager::open(&roots).unwrap();
     manager.adopt(100).unwrap();
     (dir, roots)

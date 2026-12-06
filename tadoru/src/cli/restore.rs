@@ -95,7 +95,7 @@ pub(super) fn restore_checking(
     let copy = restore_witness::copy_of(&staged)?;
     let at = state::backup::now().value();
 
-    let times = times_planned(&claimed.pinned)?;
+    let times = times_planned(&claimed.pinned, staged.accounts().is_some())?;
     let blockers = sweep_listed(&staged, roots, (&claimed.pinned, &times), yes)?;
     let named = refusals_named(&staged, &claimed.pinned, roots, (yes, times), report)?;
     // The archive carries no journal, so a zone frozen here stays frozen over the restore: the
@@ -127,7 +127,7 @@ pub(super) fn restore_checking(
 
     let here = preflighted(roots, &staged, copy.as_ref(), at, retry, report)?;
     marked(&claimed.pinned, archive, &staged, &query_log_lines, report)?;
-    let written = files_placed(
+    files_placed(
         &claimed.pinned,
         (&claimed.accounts, prune.as_ref()),
         &staged,
@@ -135,7 +135,6 @@ pub(super) fn restore_checking(
     )?;
     era_moved(roots, &staged, keeps_ledger)?;
     let restored_witness = witness_merged(roots, copy.as_ref(), here, at, report)?;
-    sessions_ended(roots, &written, report)?;
     let manager = manager_opened(roots, &restored_witness, at)?;
     let revision = revision_recorded(&manager, roots, &staged, report)?;
     // The ledger that the reconcile read stays open until the mark goes.
@@ -343,6 +342,15 @@ fn sweep_listed(
         &roots.state.path,
         times.emptying(),
     )?);
+    // The accounts of the archive, where this run opened them: no file of the archive carries
+    // them in place, so the list of the files that it replaces does not name them.
+    if staged.accounts().is_some() {
+        println!(
+            "it puts the accounts of the archive in place of those in {}, and ends the sessions \
+             of the archive",
+            roots.state.path.join(state::publish::FILE).display()
+        );
+    }
     // An entry that is neither a file nor a directory, in a directory that goes, stops the
     // restore before its mark and before anything is removed, and the preview names it. Review
     // found the restore stopped after the sweep, at each run of the same archive.
@@ -377,17 +385,22 @@ impl TimesPlan {
 
 /// The plan of the times of records under the pinned state root, read before anything prints, so
 /// the preview and the refusals read one plan.
-pub(super) fn times_planned(pinned: &state::backup::PinnedRoot) -> Result<TimesPlan, String> {
+pub(super) fn times_planned(
+    pinned: &state::backup::PinnedRoot,
+    accounts: bool,
+) -> Result<TimesPlan, String> {
     // A name of the state file that stands as no regular file, such as a directory or a link, which
     // the open of the part that the restore empties after the mark refuses. Then the checks of
     // that empty, on a copy of the file in a scratch directory, so no file of the state root
     // changes: a file that is not the state file of this build, such as a file of another program,
     // one that is no database, or one that a later build wrote, refuses, and a part that does not
-    // read is made again.
+    // read is made again. Where `accounts` says that the archive puts its accounts in place of
+    // those here, accounts here that do not read are no refusal: the salvage takes the archive's.
     let blockers = state::backup::record_times_blockers(pinned)
         .map_err(|error| format!("what a restore would empty cannot be read: {error}"))?;
     let emptying = blockers.is_empty().then(|| {
-        state::state_file::restore_can_empty(pinned).map_err(|error| unread_refusal(&error))
+        state::state_file::restore_can_empty(pinned, accounts)
+            .map_err(|error| unread_refusal(&error))
     });
     Ok(TimesPlan { blockers, emptying })
 }
@@ -696,8 +709,8 @@ fn marked(
     Ok(())
 }
 
-/// The deletes under the mark, the place of the query log, and the files of the archive put in
-/// place. It gives back the names of the files written.
+/// The deletes under the mark, the accounts of the archive, the place of the query log, and the
+/// files of the archive put in place.
 fn files_placed(
     pinned: &state::backup::PinnedRoot,
     (accounts, backups): (
@@ -706,13 +719,20 @@ fn files_placed(
     ),
     staged: &state::backup::Staged,
     query_log: Option<&state::backup::QueryLogPlan>,
-) -> Result<Vec<PathBuf>, String> {
+) -> Result<(), String> {
     // The times of records first, under the mark and before any file is replaced. They are this
     // node's, and no archive carries them, so a row of the installation that was here would stand
     // beside the records of the archive as a time that no change gave. At each run, so a run after
     // a crash empties what the run before left.
-    let emptied = state::state_file::empty_record_times(pinned, accounts, backups)
-        .map_err(|error| format!("emptying the times of records: {error}"))?;
+    // The accounts of the archive in the same act, where it carries them and this run opened
+    // them: a new state file holds them, with no time and no session, because a session is one
+    // node's, and the file here goes aside unread. An archive whose accounts this run did not open
+    // leaves those here.
+    let emptied =
+        state::state_file::restore_parts(pinned, accounts, backups, staged.accounts().as_deref())
+            .map_err(|error| {
+            format!("putting the accounts and the times of records in place: {error}")
+        })?;
     match emptied.finished {
         None => {}
         Some(state::publish::Finished::Published(published)) => println!(
@@ -732,7 +752,35 @@ fn files_placed(
              file took its place with no time in it, and the old one went aside: {}",
             names_of(&moved)
         ),
+        state::state_file::TimesEmptied::Replaced { moved } => {
+            println!(
+                "a new state file with the accounts of the archive and no time in it took the \
+                 place of the one here, which went aside unread to {}",
+                names_of(&moved)
+            );
+            // The file that went aside stays, so a restore that went wrong has its way back, and
+            // the person deletes it.
+            let (holds, it) = match moved.len() {
+                1 => ("holds", "it"),
+                _ => ("hold", "them"),
+            };
+            println!(
+                "{} still {holds} the accounts, the password hashes and the sessions that this \
+                 restore replaced: delete {it} once the restore checks out",
+                names_of(&moved)
+            );
+        }
     }
+    match emptied.accounts {
+        state::state_file::AccountsRestored::Kept => {}
+        state::state_file::AccountsRestored::Put | state::state_file::AccountsRestored::Made => {
+            println!(
+                "the accounts of the archive took the place of those here, and its sessions \
+                 ended, because a session is one node's"
+            );
+        }
+    }
+    restore_step("after the accounts")?;
     // The record of the lists that a pass of the watcher owes is of the config root that this
     // replaces, so it goes too, under the mark and at each run.
     restore_step("before the owed lists")?;
@@ -749,7 +797,7 @@ fn files_placed(
 
     let written = state::backup::put_in_place(staged, pinned).map_err(|error| error.to_string())?;
     println!("restored {} files", written.len());
-    Ok(written)
+    Ok(())
 }
 
 /// The era of the record changes of the ledger moved once, where the restore puts a ledger in place
@@ -806,38 +854,6 @@ fn witness_merged(
     }
     restore_step("after the merge")?;
     Ok(restored_witness)
-}
-
-/// The sessions of the archive ended, where it put the credentials in place.
-fn sessions_ended(
-    roots: &Roots,
-    written: &[PathBuf],
-    report: &mut dyn std::io::Write,
-) -> Result<(), String> {
-    // The sessions the archive carried belong to the machine that made them. A session
-    // is node-local: a cookie one server issued, which a restore onto another
-    // machine has no business handing out again. The accounts stay, because they are
-    // what the archive is for. Found by review.
-    let restored_auth = written
-        .iter()
-        .any(|path| path == Path::new(state::auth::FILE));
-    if restored_auth {
-        let store = state::AuthStore::open(&roots.state.path).map_err(|error| {
-            format!("the files are restored and the credentials could not be opened: {error}")
-        })?;
-        let ended = store.forget_every_session().map_err(|error| {
-            format!("the files are restored and the archive's sessions are still here: {error}")
-        })?;
-        if ended > 0 {
-            println!("{ended} sessions from the archive ended, because a session is one node's");
-        }
-        // A cut of the log after the end of the sessions that did not end, with its reason.
-        if let Some(line) = tasks::auth_log::pending_line(&store) {
-            writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))?;
-        }
-    }
-    restore_step("after the sessions")?;
-    Ok(())
 }
 
 /// The manager of the restored configuration, with the serial witness open where a store stands.
@@ -1136,6 +1152,11 @@ pub(super) fn deletion_lines(
              in it takes its place, and the old one goes aside",
             file.display()
         )),
+        Some(state::state_file::Emptying::Replaced { file }) => lines.push(format!(
+            "a new state file with the accounts of the archive and no time in it takes the place \
+             of {}, and the old one goes aside unread",
+            file.display()
+        )),
     }
     Ok(lines)
 }
@@ -1180,6 +1201,13 @@ fn unread_refusal(error: &state::state_file::StateFileError) -> String {
         | StateFileError::PartOfAnotherBuild { .. } => {
             "A restore replaces nothing at the name of the state file that it cannot read as the \
              state file of this build. Move the file away by hand, then run the same archive again"
+        }
+        // Only the accounts are such a part. A restore that keeps them copies them into a new
+        // state file, and these do not copy, so the run would stop under its mark at each run.
+        StateFileError::PartDamaged { .. } => {
+            "A restore that keeps the accounts here copies them into a new state file, and these \
+             do not copy. Give the passphrase of the archive, so that its accounts take their \
+             place, then run the same archive again"
         }
         _ => "Fix the cause, then run the same archive again",
     };

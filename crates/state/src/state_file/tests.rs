@@ -681,14 +681,19 @@ fn a_part_of_a_later_build_refuses_the_start() {
 }
 
 /// A damaged page that the parts share, here the schema on page 1 after the header, refuses the
-/// start, and is no refusal of a restore: the empty of a restore makes the file again, and the old
-/// one goes aside. A file of another program, by its header, refuses both, and stays as it was.
-/// Breaks: refuse the damaged schema before the mark (the restore has no way back), or salvage the
-/// file of another program.
+/// start, and is no refusal of a restore that puts the accounts of its archive in place: the
+/// restore makes the file again with them, and the old one goes aside. A restore that keeps the
+/// accounts of the node refuses, since they do not read. A file of another program, by its header,
+/// refuses both, and stays as it was. Breaks: refuse the damaged schema before the mark (the
+/// restore has no way back), or salvage the file of another program.
 #[test]
 fn a_damaged_schema_refuses_a_start_and_a_restore_makes_the_file_again() {
     let root = tempfile::tempdir().unwrap();
     written(root.path());
+    let parts = tempfile::tempdir().unwrap();
+    let accounts = accounts_snapshot(root.path(), parts.path())
+        .unwrap()
+        .expect("a state file stands");
     let path = root.path().join(FILE);
     let mut bytes = std::fs::read(&path).unwrap();
     for byte in &mut bytes[100..4096] {
@@ -699,19 +704,23 @@ fn a_damaged_schema_refuses_a_start_and_a_restore_makes_the_file_again() {
     assert!(opened(root.path()).is_err());
     assert_eq!(bytes_of(root.path()), before, "the start");
 
-    let emptying = restore_can_empty(&pinned(root.path())).unwrap().emptying;
+    let refused = restore_can_empty(&pinned(root.path()), false).unwrap_err();
+    assert!(refused.to_string().contains("malformed"), "{refused}");
+    let emptying = restore_can_empty(&pinned(root.path()), true)
+        .unwrap()
+        .emptying;
     assert!(
-        matches!(&emptying, Emptying::Salvage { problem, .. } if problem.contains("malformed")),
+        matches!(&emptying, Emptying::Replaced { file } if file == &path),
         "{emptying:?}"
     );
     assert_eq!(bytes_of(root.path()), before, "the check before the mark");
     let held = AuthLock::take_waiting(root.path(), || {}).unwrap();
-    let emptied = empty_record_times(&pinned(root.path()), &held, None)
+    let emptied = restore_parts(&pinned(root.path()), &held, None, Some(&accounts))
         .unwrap()
         .times;
     drop(held);
     assert!(
-        matches!(&emptied, TimesEmptied::Salvaged { moved, .. } if !moved.is_empty()),
+        matches!(&emptied, TimesEmptied::Replaced { moved } if !moved.is_empty()),
         "{emptied:?}"
     );
     assert_eq!(
@@ -727,7 +736,7 @@ fn a_damaged_schema_refuses_a_start_and_a_restore_makes_the_file_again() {
         .execute_batch("PRAGMA application_id = 7; CREATE TABLE notes (note TEXT)")
         .unwrap();
     let before = bytes_of(root.path());
-    let refused = restore_can_empty(&pinned(root.path())).unwrap_err();
+    let refused = restore_can_empty(&pinned(root.path()), false).unwrap_err();
     assert!(
         matches!(
             &refused,
@@ -825,7 +834,7 @@ fn the_copy_of_a_check_is_a_folder_of_the_state_root_and_a_leftover_goes() {
             mode(&scratch.join(FILE)),
         ));
     });
-    let planned = restore_can_empty(&pinned(root.path())).unwrap();
+    let planned = restore_can_empty(&pinned(root.path()), false).unwrap();
     assert_eq!(
         planned.emptying,
         Emptying::InPlace {
@@ -841,8 +850,10 @@ fn the_copy_of_a_check_is_a_folder_of_the_state_root_and_a_leftover_goes() {
 
 /// A `-journal` that a stop left hot beside the file is copied with it, so the check of the copy
 /// reads the file as SQLite rolls it back, and the file and its journal stay as they were. The
-/// control: the file read alone holds the rows of the transaction that the journal undoes. Break:
-/// copy the file alone (the check meets the part of a later build that the journal undoes).
+/// control: the file read alone is not that file: it holds the rows of the transaction that the
+/// journal undoes, or it does not read at all, as a page of the part `auth` that the transaction
+/// overwrote shows. Break: copy the file alone (the check meets the part of a later build that the
+/// journal undoes, or a malformed file).
 #[test]
 fn a_hot_journal_is_copied_with_the_file() {
     let root = tempfile::tempdir().unwrap();
@@ -873,17 +884,21 @@ fn a_hot_journal_is_copied_with_the_file() {
 
     let alone = tempfile::tempdir().unwrap();
     std::fs::write(alone.path().join(FILE), &held.0).unwrap();
-    let parts: Vec<String> = Connection::open(alone.path().join(FILE))
-        .unwrap()
+    let connection = Connection::open(alone.path().join(FILE)).unwrap();
+    let parts: rusqlite::Result<Vec<String>> = connection
         .prepare("SELECT part FROM schema_parts ORDER BY part")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap();
-    assert!(parts.contains(&String::from("control")), "{parts:?}");
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        });
+    match &parts {
+        Ok(parts) => assert!(parts.contains(&String::from("control")), "{parts:?}"),
+        Err(error) => assert!(error.to_string().contains("malformed"), "{error}"),
+    }
+    drop(connection);
 
-    let planned = restore_can_empty(&pinned(root.path())).unwrap();
+    let planned = restore_can_empty(&pinned(root.path()), false).unwrap();
     assert_eq!(planned.emptying, Emptying::InPlace { file: file.clone() });
     assert_eq!(bytes_of(root.path()), before);
 }
@@ -909,7 +924,7 @@ fn a_check_and_an_empty_refuse_a_state_root_swapped_for_a_link() {
     std::fs::rename(&root, &moved).unwrap();
     std::os::unix::fs::symlink(&other, &root).unwrap();
 
-    let refused = restore_can_empty(&held_open).unwrap_err();
+    let refused = restore_can_empty(&held_open, false).unwrap_err();
     assert!(
         refused
             .to_string()
@@ -919,7 +934,7 @@ fn a_check_and_an_empty_refuse_a_state_root_swapped_for_a_link() {
     assert_eq!((bytes_of(&other), scratch_names(&other)), before);
 
     let held = AuthLock::take_waiting(&moved, || {}).unwrap();
-    let refused = empty_record_times(&held_open, &held, None).unwrap_err();
+    let refused = restore_parts(&held_open, &held, None, None).unwrap_err();
     drop(held);
     assert!(
         refused

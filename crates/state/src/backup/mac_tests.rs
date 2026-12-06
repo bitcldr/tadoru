@@ -514,7 +514,7 @@ fn a_refused_setting_runs_no_argon2() {
 fn a_backup_and_a_restore_run_argon2_once() {
     let (dir, what) = a_server();
     std::fs::write(what.state_root.join("secrets/dnssec/other"), "another key").unwrap();
-    crate::AuthStore::open(&what.state_root).unwrap();
+    crate::state_file::testing::command_store(&what.state_root).unwrap();
     let archive = dir.path().join("backup.tar.gz");
     WRITE_COST.with(|set| set.set(Some(CHEAP)));
     let before = runs();
@@ -562,12 +562,12 @@ fn without_a_passphrase_nothing_is_checked() {
     assert_eq!(staged.sealed, [PathBuf::from("secrets/dnssec/key")]);
 }
 
-/// The archive that b924d293d wrote: refused with a passphrase by default, and restored with
-/// `WithoutMac::Accept`, with one run at the frozen settings, its `auth.sqlite` opened. A wrong
-/// passphrase is refused at the sealed file. Without a passphrase it stages, sealed. Break:
-/// derive the old key at `Cost::ARCHIVE`, or with other settings than 19456 KiB and 2 passes.
+/// The archive that b924d293d wrote: refused with a passphrase by default for its MAC, and with
+/// `WithoutMac::Accept`, after one run at the frozen settings, and with no passphrase, for its
+/// `auth.sqlite`: it comes from an older build, which kept the accounts in a file of their own.
+/// Break: take an archive that names `auth.sqlite`.
 #[test]
-fn an_archive_of_b924d293d_restores() {
+fn an_archive_of_b924d293d_is_refused_as_one_of_an_older_build() {
     let archive = fixture();
     let manifest = manifest_of(&archive).unwrap();
     assert!(manifest.encryption.as_ref().unwrap().keys.is_none());
@@ -578,32 +578,21 @@ fn an_archive_of_b924d293d_restores() {
         "{error}"
     );
 
+    let older = "auth.sqlite is the file of the accounts of an older build";
     let before = runs();
-    let staged = stage_with(&archive, "0.1.0", Some(&old), WithoutMac::Accept).unwrap();
-    assert_eq!(runs(), before + 1);
-    assert_eq!(staged.checked, Checked::NoMac);
-    assert!(staged.sealed.is_empty());
-    let auth = std::fs::read(staged.directory.path().join("state/auth.sqlite")).unwrap();
-    assert!(
-        auth.starts_with(b"SQLite format 3\0"),
-        "the credentials did not open"
-    );
-
-    let wrong = tadoru_core::Secret::new("not the passphrase");
     let error = refusal(stage_with(
         &archive,
         "0.1.0",
-        Some(&wrong),
+        Some(&old),
         WithoutMac::Accept,
     ));
+    assert_eq!(runs(), before + 1);
     assert!(
-        error.contains("does not open this archive's secrets"),
+        error.contains(older) && error.contains("comes from an older build"),
         "{error}"
     );
-
-    let staged = stage(&archive, "0.1.0", None).unwrap();
-    assert_eq!(staged.checked, Checked::NoMac);
-    assert_eq!(staged.sealed, [PathBuf::from(crate::auth::FILE)]);
+    let error = refusal(stage(&archive, "0.1.0", None));
+    assert!(error.contains(older), "{error}");
 }
 
 /// The fingerprint of the mark of a restore of an old archive does not move with the upgrade: the

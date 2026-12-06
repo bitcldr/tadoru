@@ -54,9 +54,10 @@ fn role_of(roots: &Roots, name: &str) -> Option<tadoru_core::Role> {
 }
 
 /// With its passphrase, the archive of b924d293d is refused in the preview and in the run, before
-/// a mark, and the refusal names the flag. With `--without-mac`, the preview and the run say that
-/// nothing checked it, and the run restores alice. Break: take an archive with no MAC by default,
-/// or drop the line.
+/// a mark, and the refusal names the flag. With `--without-mac`, the preview and the run refuse it
+/// as an archive of an older build, which kept its accounts in a file of their own, and nothing
+/// lands. Break: take an archive with no MAC by default, or restore an archive that names that
+/// file.
 #[test]
 fn an_archive_with_no_mac_needs_its_flag() {
     let (dir, roots) = adopted();
@@ -70,49 +71,33 @@ fn an_archive_with_no_mac_needs_its_flag() {
         );
         assert!(!state::backup::unfinished(&roots.state.path), "a mark");
     }
-    assert_eq!(role_of(&roots, "alice"), None);
     for yes in [false, true] {
-        let (result, report) = restored(&roots, &old_archive(), Some(&passphrase), yes, true);
-        result.unwrap();
+        let (result, _) = restored(&roots, &old_archive(), Some(&passphrase), yes, true);
+        let error = result.expect_err("an archive of an older build");
         assert!(
-            report.contains("this archive carries no MAC, so nothing checked"),
-            "{report}"
+            error.contains("auth.sqlite is the file of the accounts of an older build")
+                && error.contains("comes from an older build"),
+            "{error}"
         );
+        assert!(!state::backup::unfinished(&roots.state.path), "a mark");
     }
-    assert_eq!(role_of(&roots, "alice"), Some(tadoru_core::Role::Viewer));
+    assert!(!roots.state.path.join(state::auth::FILE).exists());
+    assert_eq!(role_of(&roots, "alice"), None);
 }
 
-/// A restore of the archive of b924d293d that stops after its mark is finished by a run with its
-/// passphrase and the flag, and by no run without either: one without the passphrase is refused
-/// by the mark, one without the flag by the MAC. Break: let a run without the flag finish it.
+/// The archive of b924d293d with the flag and without its passphrase is refused before a mark as
+/// an archive of an older build too: its sealed file of the accounts names it, whether a run opens
+/// it or not. Break: refuse that file only where a passphrase opens it.
 #[test]
-fn a_stopped_restore_of_an_old_archive_finishes_with_its_flag() {
-    let (dir, roots) = adopted();
-    let passphrase = old_passphrase(dir.path());
-    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some("before the files")));
-    let (stopped, _) = restored(&roots, &old_archive(), Some(&passphrase), true, true);
-    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
-    assert!(stopped.is_err());
-    assert!(state::backup::unfinished(&roots.state.path));
-
-    let (result, _) = restored(&roots, &old_archive(), None, true, true);
-    let error = result.expect_err("the mark of a run with the passphrase");
-    assert!(
-        error.contains("passphrase file of the first run"),
-        "{error}"
-    );
-    let (result, _) = restored(&roots, &old_archive(), Some(&passphrase), true, false);
-    assert!(
-        result
-            .expect_err("no flag")
-            .contains("this archive carries no MAC")
-    );
-    assert!(state::backup::unfinished(&roots.state.path));
-
-    let (result, _) = restored(&roots, &old_archive(), Some(&passphrase), true, true);
-    result.unwrap();
-    assert!(!state::backup::unfinished(&roots.state.path));
-    assert_eq!(role_of(&roots, "alice"), Some(tadoru_core::Role::Viewer));
+fn an_archive_of_an_older_build_is_refused_without_its_passphrase_too() {
+    let (_dir, roots) = adopted();
+    for yes in [false, true] {
+        let (result, _) = restored(&roots, &old_archive(), None, yes, true);
+        let error = result.expect_err("an archive of an older build");
+        assert!(error.contains("comes from an older build"), "{error}");
+        assert!(!state::backup::unfinished(&roots.state.path), "a mark");
+    }
+    assert!(!roots.state.path.join(state::auth::FILE).exists());
 }
 
 /// An archive with a passphrase restores with it and says nothing of a MAC; without it, the

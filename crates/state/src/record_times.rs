@@ -242,7 +242,14 @@ impl RecordTimes {
         point: &TimesPoint,
     ) -> Result<(), StoreError> {
         let point = stored_point(zone, point)?;
-        let body = |transaction: &Transaction<'_>| write_rows(transaction, zone, write, &point);
+        let body = |transaction: &Transaction<'_>| {
+            write_rows(transaction, zone, write, &point)?;
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+            crate::state_file::testing::reached(
+                crate::state_file::testing::WritePoint::TimesBeforeCommit,
+            );
+            Ok(())
+        };
         match write {
             TimesWrite::Delta { .. } => self.short(body),
             TimesWrite::Whole { .. } => self.long(body),

@@ -239,6 +239,7 @@ fn a_deleted_list_stops_blocking_at_once_and_a_rollback_brings_it_back() {
     std::fs::write(config.join("blocklists/other.txt"), "other.example.net\n")
         .expect("the other list");
     std::fs::write(config.join("blocklists/home.txt"), "ads.example.com\n").expect("the list");
+    state::testing::state_file(&dir.path().join("state")).expect("a state file that a start made");
     let passphrase = dir.path().join("passphrase");
     std::fs::write(&passphrase, format!("{PASSWORD}\n")).expect("the passphrase");
     let added = Command::new(BINARY)
