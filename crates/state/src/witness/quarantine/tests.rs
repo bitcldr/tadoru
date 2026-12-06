@@ -732,6 +732,11 @@ fn a_failed_command_writes_neither_its_rows_nor_its_quarantine() {
 /// merge before the reset is refused.
 #[test]
 fn a_reset_with_no_zone_frees_a_place_for_a_merge() {
+    if !crate::witness::tests::alone(
+        "witness::quarantine::tests::a_reset_with_no_zone_frees_a_place_for_a_merge",
+    ) {
+        return;
+    }
     let (_dir, store) = store();
     let full: Vec<WitnessWrite> = (0..MAX_WITNESS_ROWS)
         .map(|at| WitnessWrite::Serve(served(&format!("h{at}.test"), 1, 1)))

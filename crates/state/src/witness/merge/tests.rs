@@ -505,6 +505,11 @@ fn a_copy_of_another_lineage_fences_each_row_that_it_adds_or_changes() {
 /// a union of exactly the limit, with an apex that both hold, merges.
 #[test]
 fn a_union_of_the_apexes_past_the_limit_fails_before_any_change() {
+    if !crate::witness::tests::alone(
+        "witness::merge::tests::a_union_of_the_apexes_past_the_limit_fails_before_any_change",
+    ) {
+        return;
+    }
     let (dir, local) = store();
     let (copy_dir, copy) = copy_of(&local);
     let held = 60_000;
@@ -1057,6 +1062,11 @@ fn a_restored_audit_row_at_received_settles_unknown_before_the_merge() {
 /// ago or more.
 #[test]
 fn entries_added_past_the_restored_limit_fail_before_the_transaction_commits() {
+    if !crate::witness::tests::alone(
+        "witness::merge::tests::entries_added_past_the_restored_limit_fail_before_the_transaction_commits",
+    ) {
+        return;
+    }
     let (dir, local) = store();
     let (copy_dir, copy) = copy_of(&local);
     hold(&local, &[served("a.test", 1, 5)]);
@@ -1097,6 +1107,11 @@ fn entries_added_past_the_restored_limit_fail_before_the_transaction_commits() {
 /// entries of the witness, which the prune takes, hide no entry that the merge adds.
 #[test]
 fn a_table_past_the_restored_limit_takes_a_merge_that_adds_no_entry() {
+    if !crate::witness::tests::alone(
+        "witness::merge::tests::a_table_past_the_restored_limit_takes_a_merge_that_adds_no_entry",
+    ) {
+        return;
+    }
     let (dir, local) = store();
     let (copy_dir, copy) = copy_of(&local);
     hold(&copy, &[served("a.test", 1, 9)]);
@@ -1302,4 +1317,25 @@ fn a_damaged_audit_row_of_an_entry_that_the_merge_leaves_fails_nothing() {
         settles(&local),
         [(0x44, AppliedState::Applied, Some(NOW - 10))]
     );
+}
+
+/// The preview runs in a savepoint that rolls back, so it keeps nothing, also where that rollback
+/// fails: the error goes back, and the write around it commits nothing. Break: give the answer of
+/// the preview with no rollback, and its rows stay in the witness.
+#[test]
+fn a_preview_keeps_nothing_also_where_its_rollback_fails() {
+    let (_dir, local) = store();
+    let (_copy_dir, copy) = copy_of(&local);
+    hold(&local, &[served("a.test", 1, 5)]);
+    hold(&copy, &[served("a.test", 1, 9), served("b.test", 2, 2)]);
+    let before = local.read_all().unwrap();
+
+    crate::witness::tests::FAIL_UNDO.with(|fail| fail.set(true));
+    let refused = preview(&local, &copy).unwrap_err().to_string();
+    assert!(refused.contains("failed this rollback"), "{refused}");
+    assert_eq!(local.read_all().unwrap(), before);
+
+    let previewed = preview(&local, &copy).unwrap();
+    assert_eq!(previewed.rows.len(), 2);
+    assert_eq!(local.read_all().unwrap(), before);
 }

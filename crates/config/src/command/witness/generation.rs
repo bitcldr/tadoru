@@ -752,7 +752,7 @@ impl crate::command::Locked<'_> {
             .cloned()
             .map(WitnessWrite::Serve)
             .collect();
-        let Err(error) = held.store.record(&writes) else {
+        let Err(error) = held.store.record_long(&writes) else {
             held.take_written(&gate.writes);
             gate.catalogs.iter().for_each(CatalogMove::log);
             return Ok(());

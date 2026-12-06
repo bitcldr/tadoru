@@ -310,6 +310,11 @@ fn an_apex_with_a_quarantine_row_and_no_witness_row_on_one_side() {
 /// side: the passed row of this node goes, and the passed row of the copy stays out.
 #[test]
 fn a_union_of_the_quarantine_past_its_limit_fails_before_any_change() {
+    if !crate::witness::tests::alone(
+        "witness::merge::tests::expire::a_union_of_the_quarantine_past_its_limit_fails_before_any_change",
+    ) {
+        return;
+    }
     let (dir, local) = store();
     let (copy_dir, copy) = copy_of(&local);
     fill_deadlines(&dir, MAX_QUARANTINE_ROWS, NOW + 1_000);

@@ -29,6 +29,7 @@ use sqlite_base::part::Part;
 use crate::error::StoreError;
 use crate::open::{Durability, Freed, Migration, open_versioned};
 use crate::part_lock::{PartLock, Taken};
+use sqlite_base::write::WriteQueue;
 
 mod applied;
 mod audit;
@@ -96,6 +97,26 @@ pub const MAX_WITNESS_ROWS: usize = 100_000;
 /// The mark stands, so the zone stops, and the row reads, so no other apex loses its
 /// history. No write uses this time: a writer marks at the time of its process.
 pub const UNREAD_SPENT_AT: i64 = 0;
+
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+thread_local! {
+    /// The writes of the zones of a whole set that this thread asked for.
+    static WHOLE_SET_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread called [`SerialWitness::record_long`], so a test of `config` proves
+/// that the seed and the gates take the long slot. It builds as
+/// [`SerialWitness::fail_next_write`] does.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+#[must_use]
+pub fn whole_set_writes_for_tests() -> usize {
+    WHOLE_SET_WRITES.with(std::cell::Cell::get)
+}
+
+/// The twin of [`whole_set_writes_for_tests`], as for the hook of a failed write.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn whole_set_writes_for_tests() {}
 
 /// Every migration, in order. Append only; never edit one that has shipped.
 pub(crate) const MIGRATIONS: &[Migration] = &[
@@ -480,6 +501,11 @@ impl SerialWitness {
         let path = state_root.join(FILE);
         let (connection, before) =
             open_versioned(&path, Durability::Flush, Freed::ZeroedInPlace, MIGRATIONS)?;
+        // Each write waits by the handler of its own deadline in the write queue, and a busy
+        // timeout of SQLite would clear that handler: so the connection holds none.
+        connection
+            .busy_timeout(std::time::Duration::ZERO)
+            .map_err(|error| StoreError::unopenable(&path, &error))?;
         if read_file(&connection)?.is_none() {
             return Err(StoreError::unreadable(
                 "store",
@@ -564,7 +590,22 @@ impl SerialWitness {
     /// [`StoreError::WitnessPastBound`] for a stored row past the bound that a write other than a
     /// reset meets, and [`StoreError::WitnessFull`] for a batch that adds a row past the limit.
     pub fn record(&self, writes: &[WitnessWrite]) -> Result<(), StoreError> {
-        counted(self.write_batch(Batch::Writer, writes)).map(|_| ())
+        counted(self.write_batch(Batch::Writer, writes, Length::Short)).map(|_| ())
+    }
+
+    /// [`SerialWitness::record`] as a long write of the write queue of the process: the writes of
+    /// the zones of a whole set at once, the seed of a first start and the gates of a start and of
+    /// a generation, each with a row at most for each zone that the operator writes. It takes the
+    /// long slot first, so every short write of the server passes in the gap after it, and two of
+    /// them never follow each other at once. It stays one transaction: each write whole, or none of them.
+    ///
+    /// # Errors
+    ///
+    /// As [`SerialWitness::record`].
+    pub fn record_long(&self, writes: &[WitnessWrite]) -> Result<(), StoreError> {
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        WHOLE_SET_WRITES.with(|count| count.set(count.get() + 1));
+        counted(self.write_batch(Batch::Writer, writes, Length::Long)).map(|_| ())
     }
 
     /// Write the rows of the audited command `command`, `writes`, with its entry in `applied`, in
@@ -598,7 +639,7 @@ impl SerialWitness {
         writes: &[WitnessWrite],
         now: UnixSeconds,
     ) -> Result<(), StoreError> {
-        counted(self.write_batch(Batch::Command(command, now), writes)).map(|_| ())
+        counted(self.write_batch(Batch::Command(command, now), writes, Length::Short)).map(|_| ())
     }
 
     /// The intent of `writes` as a command of kind `kind` at `now`, from a transaction that is
@@ -609,18 +650,21 @@ impl SerialWitness {
         writes: &[WitnessWrite],
         now: UnixSeconds,
     ) -> Result<WitnessIntent, StoreError> {
-        self.write_batch(Batch::Intent(kind, now), writes)?
+        self.write_batch(Batch::Intent(kind, now), writes, Length::Short)?
             .ok_or_else(|| StoreError::failed("reading an intent", &"no intent"))
     }
 
     /// The transaction of [`SerialWitness::record`], of [`SerialWitness::record_command`] and of
-    /// [`SerialWitness::intent_of`]. It gives the intent of a batch of a command. A batch that
-    /// reaches its commit records its time in [`names::WITNESS_SYNC`], and one that commits sets
-    /// [`names::WITNESS_ROWS`].
+    /// [`SerialWitness::intent_of`], one write of `length` in the write queue of the process. It
+    /// gives the intent of a batch of a command. The read of an intent runs in a savepoint that
+    /// rolls back, so it keeps nothing. A batch that reaches its commit records its time in
+    /// [`names::WITNESS_SYNC`], from its first statement to the end of its commit, and one that
+    /// commits sets [`names::WITNESS_ROWS`].
     fn write_batch(
         &self,
         batch: Batch<'_>,
         writes: &[WitnessWrite],
+        length: Length,
     ) -> Result<Option<WitnessIntent>, StoreError> {
         // The seam is spent by this batch, whatever it does. The read of an intent writes nothing,
         // so it leaves the seam for the next write.
@@ -631,12 +675,69 @@ impl SerialWitness {
                 .fail_next
                 .swap(false, std::sync::atomic::Ordering::SeqCst),
         };
-        let mut connection = self.lock();
-        let begun = std::time::Instant::now();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
-        let file = read_file(&transaction)?
+        let begun = std::cell::Cell::new(None);
+        let reached = std::cell::Cell::new(false);
+        let written = self.queued(length, |transaction| {
+            begun.set(Some(std::time::Instant::now()));
+            // An intent is read, and nothing of it is kept.
+            if let Batch::Intent(..) = batch {
+                return rolled_back(transaction, |transaction| {
+                    Self::batched(transaction, batch, writes)
+                })
+                .map(|(intent, _)| (intent, None));
+            }
+            let (intent, rows) = Self::batched(transaction, batch, writes)?;
+            if let (Batch::Command(command, _), Some(intent)) = (batch, &intent)
+                && intent.fingerprint() != command.fingerprint
+            {
+                return Err(StoreError::WitnessIntentMismatch {
+                    command: hex(&command.command),
+                });
+            }
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+            if fail {
+                return Err(StoreError::failed(
+                    "committing the serial witness",
+                    &"the test seam failed this write",
+                ));
+            }
+            reached.set(true);
+            Ok((intent, Some(rows)))
+        });
+        if reached.get()
+            && let Some(begun) = begun.get()
+        {
+            metrics::histogram!(names::WITNESS_SYNC).record(begun.elapsed().as_secs_f64());
+        }
+        let (intent, rows) = written?;
+        if let Some(Ok(rows)) = rows {
+            set_rows(rows);
+        }
+        // The seam fails a write after its commit. The read of an intent commits nothing, so it
+        // leaves the seam for the next write.
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if matches!(batch, Batch::Writer | Batch::Command(..))
+            && self
+                .fail_after_commit
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(StoreError::failed(
+                "syncing the serial witness",
+                &"the test seam failed this write after its commit",
+            ));
+        }
+        Ok(intent)
+    }
+
+    /// The statements of one batch of [`SerialWitness::write_batch`] in `transaction`, up to its
+    /// commit: the intent of a batch of a command, and the count of the rows after it, which the
+    /// gauge takes where the batch commits.
+    fn batched(
+        transaction: &Transaction<'_>,
+        batch: Batch<'_>,
+        writes: &[WitnessWrite],
+    ) -> Result<(Option<WitnessIntent>, rusqlite::Result<usize>), StoreError> {
+        let file = read_file(transaction)?
             .ok_or_else(|| StoreError::unreadable("store", "1", "no row"))?;
         let lost = file.history_lost.is_some();
         let kind = match batch {
@@ -660,24 +761,24 @@ impl SerialWitness {
         let command = match batch {
             Batch::Writer => None,
             Batch::Command(command, now) => {
-                applied::open_entry(&transaction, &file, command, now)?;
+                applied::open_entry(transaction, &file, command, now)?;
                 Some((command.command, now))
             }
             // The read of an intent keeps nothing, so its quarantine rows name no command.
             Batch::Intent(_, now) => Some(([0; 16], now)),
         };
         if let Some((_, now)) = command {
-            quarantine::prune(&transaction, now)?;
+            quarantine::prune(transaction, now)?;
         }
         let mut added = false;
         let mut rows = Vec::new();
         for write in writes {
-            let old = stored(&transaction, write.apex())?;
-            added |= apply(&transaction, write, lost)?;
+            let old = stored(transaction, write.apex())?;
+            added |= apply(transaction, write, lost)?;
             if kind.is_none() {
                 continue;
             }
-            let new = stored(&transaction, write.apex())?;
+            let new = stored(transaction, write.apex())?;
             let (old_content, new_content) = (
                 old.as_ref().map(WitnessRow::content),
                 new.as_ref().map(WitnessRow::content),
@@ -692,12 +793,12 @@ impl SerialWitness {
                     .flatten()
                     .map(|row| row.max_expire)
                     .fold(write.stated_expire(), Option::max);
-                let covered = !uncovered::is_uncovered(&transaction, write.apex())?;
+                let covered = !uncovered::is_uncovered(transaction, write.apex())?;
                 let old_serials = write.old_serials(old.as_ref(), covered);
                 let (old, new) =
-                    quarantine::write(&transaction, write.apex(), counted, old_serials, id, now)?;
+                    quarantine::write(transaction, write.apex(), counted, old_serials, id, now)?;
                 // The quarantine row holds what lies before the first serial of the apex now.
-                uncovered::cover(&transaction, write.apex())?;
+                uncovered::cover(transaction, write.apex())?;
                 written = Some(IntendedQuarantine { old, new });
             }
             rows.push(IntendedRow {
@@ -733,42 +834,7 @@ impl SerialWitness {
                 });
             }
         }
-        match (batch, &intent) {
-            // An intent is read, and nothing of it is kept.
-            (Batch::Intent(..), _) => return Ok(intent),
-            (Batch::Command(command, _), Some(intent))
-                if intent.fingerprint() != command.fingerprint =>
-            {
-                return Err(StoreError::WitnessIntentMismatch {
-                    command: hex(&command.command),
-                });
-            }
-            _ => {}
-        }
-        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-        if fail {
-            return Err(StoreError::failed(
-                "committing the serial witness",
-                &"the test seam failed this write",
-            ));
-        }
-        let committed = transaction.commit();
-        metrics::histogram!(names::WITNESS_SYNC).record(begun.elapsed().as_secs_f64());
-        committed.map_err(|error| StoreError::failed("committing the serial witness", &error))?;
-        if let Ok(rows) = rows {
-            set_rows(rows);
-        }
-        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-        if self
-            .fail_after_commit
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
-        {
-            return Err(StoreError::failed(
-                "syncing the serial witness",
-                &"the test seam failed this write after its commit",
-            ));
-        }
-        Ok(intent)
+        Ok((intent, rows))
     }
 
     /// Make the next [`SerialWitness::record`] fail before its commit, so nothing of it is written.
@@ -819,14 +885,7 @@ impl SerialWitness {
     /// [`SerialWitness::fail_next_write`] does.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn write_row_as_is(&self, row: &WitnessRow) -> Result<(), StoreError> {
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction()
-            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
-        upsert(&transaction, row)?;
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("committing the serial witness", &error))
+        self.short(|transaction| upsert(transaction, row))
     }
 
     /// The twin of [`SerialWitness::write_row_as_is`], as for the hook above.
@@ -852,9 +911,131 @@ impl SerialWitness {
     #[allow(dead_code)]
     fn lock_for_tests(&self) {}
 
+    /// The mutex of the part, for a read.
     fn lock(&self) -> Taken<'_> {
         self.connection.take()
     }
+
+    /// Run `body` as one short write of the part, in the write queue of the process.
+    fn short<T>(
+        &self,
+        body: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        self.queued(Length::Short, body)
+    }
+
+    /// Run `body` as one long write of the part, in the write queue of the process.
+    fn long<T>(
+        &self,
+        body: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        self.queued(Length::Long, body)
+    }
+
+    /// Run `batch`, the deletes of a prune, [`PRUNE_BATCH`] at most, as long writes one after
+    /// another until one deletes fewer, and give how many went in all. A batch that fails stops the
+    /// prune, and the batches before it stay: a row that a prune deletes goes for good, so the next
+    /// prune takes the rest.
+    fn pruned(
+        &self,
+        batch: impl Fn(&Transaction<'_>, usize) -> Result<usize, StoreError>,
+    ) -> Result<usize, StoreError> {
+        let mut gone = 0_usize;
+        loop {
+            let went = self.long(|transaction| batch(transaction, PRUNE_BATCH))?;
+            #[cfg(test)]
+            tests::pruned_a_batch();
+            gone = gone.saturating_add(went);
+            if went < PRUNE_BATCH {
+                return Ok(gone);
+            }
+        }
+    }
+
+    /// Run `body` as one write of `length` of the part, in the write queue of the process: a long
+    /// write first takes the long slot, then each takes the mutex of the part by the deadline of
+    /// the write, then its place in the queue, then one transaction that commits where `body`
+    /// gives `Ok` and rolls back where it gives an error.
+    fn queued<T>(
+        &self,
+        length: Length,
+        body: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let body = |transaction: &Transaction<'_>| {
+            #[cfg(test)]
+            tests::began();
+            body(transaction)
+        };
+        match length {
+            Length::Short => {
+                let ask = WriteQueue::of_the_process().ask();
+                let mut connection = self.connection.take_by(ask.deadline())?;
+                ask.write(&mut connection, body)
+            }
+            Length::Long => {
+                let ask = WriteQueue::of_the_process().ask_long();
+                let mut connection = self.connection.take_by(ask.deadline())?;
+                ask.write(&mut connection, body)
+            }
+        }
+    }
+}
+
+/// How a write of the witness runs in the write queue of the process. A write counts as long by
+/// its kind, not by its hold: the writes of the zones of a whole set, a batch of a prune, and a
+/// merge of a restore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Length {
+    Short,
+    Long,
+}
+
+/// The rows that one write of a prune deletes at most, so no prune holds the write lock long.
+const PRUNE_BATCH: usize = 10_000;
+
+/// The name of the savepoint of [`rolled_back`].
+const KEPT_NOTHING: &str = "kept_nothing";
+
+/// The operation of a rollback of [`rolled_back`] that fails.
+const UNDOING: &str = "rolling back a write that keeps nothing";
+
+/// Run `body` in a savepoint of `transaction` that always rolls back, for a write whose answer is
+/// read and never kept: the read of an intent and the preview of a merge. The answer of `body`
+/// comes back once the savepoint rolled back. An error of `body` or of the rollback goes back to
+/// the caller, so the write around it commits nothing. Where the rollback fails, its error comes
+/// first, with the error of `body` where that failed too.
+fn rolled_back<T>(
+    transaction: &Transaction<'_>,
+    body: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    transaction
+        .execute_batch(&format!("SAVEPOINT {KEPT_NOTHING}"))
+        .map_err(|error| StoreError::failed("beginning a write that keeps nothing", &error))?;
+    let answer = body(transaction);
+    let Err(undone) = undo(transaction) else {
+        return answer;
+    };
+    let problem = match answer {
+        Ok(_) => undone,
+        Err(error) => format!("{undone}, after the write that it undoes failed: {error}"),
+    };
+    Err(StoreError::Failed {
+        operation: UNDOING,
+        problem,
+    })
+}
+
+/// The rollback of the savepoint of [`rolled_back`], and its release, or the problem of either.
+fn undo(transaction: &Transaction<'_>) -> Result<(), String> {
+    #[cfg(test)]
+    if tests::FAIL_UNDO.with(|fail| fail.replace(false)) {
+        return Err(String::from("the test seam failed this rollback"));
+    }
+    transaction
+        .execute_batch(&format!(
+            "ROLLBACK TO {KEPT_NOTHING}; RELEASE {KEPT_NOTHING}"
+        ))
+        .map_err(|error| error.to_string())
 }
 
 const COLUMNS: &str = "apex, name, first, serial, digest, digest_version, state, zone_id, \

@@ -164,42 +164,40 @@ impl SerialWitness {
                 &"the test seam failed this settle",
             ));
         }
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
-        let found: Option<String> = transaction
-            .query_row(
-                "SELECT settled FROM applied WHERE command = ?1",
-                params![command.as_slice()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| StoreError::failed("reading an entry of applied", &error))?;
-        match found.as_deref().and_then(AppliedState::from_label) {
-            None => {
-                return Err(StoreError::refused(
-                    &"applied holds no entry of the command",
-                ));
+        self.short(|transaction| {
+            let found: Option<String> = transaction
+                .query_row(
+                    "SELECT settled FROM applied WHERE command = ?1",
+                    params![command.as_slice()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| StoreError::failed("reading an entry of applied", &error))?;
+            match found.as_deref().and_then(AppliedState::from_label) {
+                None => {
+                    return Err(StoreError::refused(
+                        &"applied holds no entry of the command",
+                    ));
+                }
+                Some(AppliedState::Open) => {
+                    transaction
+                        .execute(
+                            "UPDATE applied SET settled = ?1, settled_at = ?2 WHERE command = ?3",
+                            params![settled.label(), now.value(), command.as_slice()],
+                        )
+                        .map_err(|error| {
+                            StoreError::failed("settling an entry of applied", &error)
+                        })?;
+                }
+                Some(same) if same == settled => {}
+                Some(_) => {
+                    return Err(StoreError::refused(
+                        &"the entry of the command settled already, with another state",
+                    ));
+                }
             }
-            Some(AppliedState::Open) => {
-                transaction
-                    .execute(
-                        "UPDATE applied SET settled = ?1, settled_at = ?2 WHERE command = ?3",
-                        params![settled.label(), now.value(), command.as_slice()],
-                    )
-                    .map_err(|error| StoreError::failed("settling an entry of applied", &error))?;
-            }
-            Some(same) if same == settled => {}
-            Some(_) => {
-                return Err(StoreError::refused(
-                    &"the entry of the command settled already, with another state",
-                ));
-            }
-        }
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("settling an entry of applied", &error))
+            Ok(())
+        })
     }
 
     /// Every entry, in the order of the id: what a merge of a restore takes from a copy.
@@ -218,7 +216,8 @@ impl SerialWitness {
 
     /// Delete each settled entry that settled [`APPLIED_KEEP_SECONDS`] or more before `now`, and
     /// give how many went. An open entry stays. The start and the hourly tick run it, and each
-    /// audited command runs it first.
+    /// audited command runs it first. It deletes in batches, each a long write of its own, as
+    /// [`super::SerialWitness`] prunes.
     ///
     /// The time is a [`UnixSeconds`], so a bare number is refused:
     ///
@@ -236,15 +235,7 @@ impl SerialWitness {
     /// }
     /// ```
     pub fn prune_applied(&self, now: UnixSeconds) -> Result<usize, StoreError> {
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
-        let pruned = prune(&transaction, now)?;
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("pruning applied", &error))?;
-        Ok(pruned)
+        self.pruned(|transaction, most| prune_at_most(transaction, now, most))
     }
 }
 
@@ -297,12 +288,32 @@ pub(super) fn read_entry(
     Ok(built)
 }
 
-/// The deletes of [`SerialWitness::prune_applied`], in `transaction`.
+/// The deletes of [`SerialWitness::prune_applied`], all of them, in `transaction`: a command and
+/// a merge prune first in their own transaction.
 pub(super) fn prune(transaction: &Transaction<'_>, now: UnixSeconds) -> Result<usize, StoreError> {
     transaction
         .execute(
             "DELETE FROM applied WHERE settled <> 'open' AND settled_at <= ?1",
             params![now.value().saturating_sub(APPLIED_KEEP_SECONDS)],
+        )
+        .map_err(|error| StoreError::failed("pruning applied", &error))
+}
+
+/// One batch of [`SerialWitness::prune_applied`] in `transaction`: the same deletes, `most` of
+/// them at most.
+fn prune_at_most(
+    transaction: &Transaction<'_>,
+    now: UnixSeconds,
+    most: usize,
+) -> Result<usize, StoreError> {
+    transaction
+        .execute(
+            "DELETE FROM applied WHERE command IN (SELECT command FROM applied
+             WHERE settled <> 'open' AND settled_at <= ?1 LIMIT ?2)",
+            params![
+                now.value().saturating_sub(APPLIED_KEEP_SECONDS),
+                i64::try_from(most).unwrap_or(i64::MAX)
+            ],
         )
         .map_err(|error| StoreError::failed("pruning applied", &error))
 }

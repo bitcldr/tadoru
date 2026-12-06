@@ -471,7 +471,7 @@ impl ConfigManager {
                 .cloned()
                 .map(WitnessWrite::Serve)
                 .collect();
-            held.store.record(&writes).map_err(|error| {
+            held.store.record_long(&writes).map_err(|error| {
                 CommandError::Storage(state::StoreError::Failed {
                     operation: "writing the serial witness of the zones of the start",
                     problem: error.to_string(),

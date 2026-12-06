@@ -638,6 +638,9 @@ fn a_store_with_a_lost_history_seeds_no_row_and_fences_each_import() {
 /// drops a row makes a place.
 #[test]
 fn each_way_in_past_the_limit_is_refused() {
+    if !crate::witness::tests::alone("witness::tests::each_way_in_past_the_limit_is_refused") {
+        return;
+    }
     let (_dir, store) = store();
     let full: Vec<WitnessWrite> = (0..MAX_WITNESS_ROWS)
         .map(|at| WitnessWrite::Serve(served(&format!("h{at}.test"), 1, 1)))
@@ -876,4 +879,470 @@ fn the_readers_of_the_witness_run_on_a_connection_of_the_part() {
     );
     assert_eq!(read.uncovered, [apex("home.arpa")]);
     assert!(read.quarantine.is_empty());
+}
+
+thread_local! {
+    /// The seam of a failed rollback of a write that keeps nothing: the next rollback of the read
+    /// of an intent or of the preview of a merge on this thread fails before it runs.
+    pub(super) static FAIL_UNDO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When each batch of the witness on this thread began, right after its begin.
+    static BEGAN: std::cell::RefCell<Vec<std::time::Instant>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// How long each batch of the witness on this thread holds its transaction after its begin.
+    static HOLD: std::cell::Cell<std::time::Duration> =
+        const { std::cell::Cell::new(std::time::Duration::ZERO) };
+    /// How many batches of a prune ran on this thread.
+    static PRUNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The hook of each batch of the witness right after its begin: it notes the instant, and holds
+/// the transaction for the time that the test asks.
+pub(super) fn began() {
+    BEGAN.with(|began| began.borrow_mut().push(std::time::Instant::now()));
+    std::thread::sleep(HOLD.with(std::cell::Cell::get));
+}
+
+/// The hook of each batch of a prune that commits.
+pub(super) fn pruned_a_batch() {
+    PRUNED.with(|pruned| pruned.set(pruned.get() + 1));
+}
+
+/// The variable that runs a test of [`alone`] in its child process.
+const ALONE: &str = "TADORU_TEST_WITNESS_ALONE";
+
+/// Whether this run of the test `name` does its work. Every write of the witness goes through the
+/// write queue of the process, which the tests of this binary share. So a test that holds the
+/// queue for seconds, with a write of many thousands of rows, or that holds a place in it on
+/// purpose, runs in a child process of its own, where no other test waits for it past the deadline
+/// of a write. In the parent it runs the child, which must pass, and gives `false`.
+pub(super) fn alone(name: &str) -> bool {
+    if std::env::var_os(ALONE).is_some() {
+        return true;
+    }
+    crate::record_times::tests::in_a_child(name, ALONE);
+    false
+}
+
+/// A write of the witness behind another writer that holds its place in the write queue of the
+/// process fails "in the write queue" at its deadline, and writes nothing. Once the place is free,
+/// the same write lands. Break: write the witness in a transaction of its own outside the queue,
+/// and the write passes at once.
+#[test]
+fn a_write_of_the_witness_behind_a_writer_in_the_queue_fails_at_its_deadline() {
+    use crate::record_times::tests::HANG;
+    use sqlite_base::write::{WRITE_WAIT, WriteQueue};
+
+    if !alone(
+        "witness::tests::a_write_of_the_witness_behind_a_writer_in_the_queue_fails_at_its_deadline",
+    ) {
+        return;
+    }
+    let (_dir, store) = store();
+    let (entered, has_entered) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let mut other = Connection::open_in_memory().unwrap();
+        WriteQueue::of_the_process()
+            .ask()
+            .write(&mut other, |_| {
+                entered.send(()).unwrap();
+                released.recv_timeout(HANG).unwrap();
+                Ok(())
+            })
+            .unwrap();
+    });
+    has_entered.recv_timeout(HANG).unwrap();
+    let write = || store.record(&[WitnessWrite::Serve(served("a.test", 1, 1))]);
+    let asked = std::time::Instant::now();
+    let refused = write().unwrap_err().to_string();
+    let waited = asked.elapsed();
+    assert!(refused.contains("in the write queue"), "{refused}");
+    assert!(
+        waited >= WRITE_WAIT - std::time::Duration::from_millis(100),
+        "{waited:?}"
+    );
+    assert!(
+        store.read_all().unwrap().rows.is_empty(),
+        "the write wrote nothing"
+    );
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    write().unwrap();
+    assert_eq!(store.read_all().unwrap().rows, [served("a.test", 1, 1)]);
+}
+
+/// The writes of the zones of a whole set are long writes: a second one right after the first
+/// begins only after the gap of the first, its hold. A short write of another part that asked while
+/// the first held the lock passes in that gap. Two short writes go one after the other. So do the
+/// two prunes, the merge and its preview, each a long write, while a settle and the hook of a row
+/// as it is go as short writes. Break: run `record_long`, a prune, the merge or its preview as a
+/// short write, and the second of its pair begins at once.
+#[test]
+fn a_write_of_the_zones_of_a_whole_set_takes_the_long_slot() {
+    use sqlite_base::write::WriteQueue;
+    use std::time::{Duration, Instant};
+
+    if !alone("witness::tests::a_write_of_the_zones_of_a_whole_set_takes_the_long_slot") {
+        return;
+    }
+    let hold = Duration::from_secs(1);
+    let (_dir, store) = store();
+    let write = |long: bool, serial: u32| {
+        let writes = [WitnessWrite::Serve(served("a.test", 1, serial))];
+        match long {
+            true => store.record_long(&writes),
+            false => store.record(&writes),
+        }
+    };
+    // Two writes, the first of which holds its lock for `hold`, beside a short write of another
+    // part that asks halfway through that hold: the gap from the end of the first to the begin of
+    // the second, and when each of the three began.
+    let pair = |long: bool, serial: u32| {
+        BEGAN.with(|began| began.borrow_mut().clear());
+        HOLD.with(|held| held.set(hold));
+        let short = std::thread::spawn(move || {
+            std::thread::sleep(hold / 2);
+            let mut other = Connection::open_in_memory().unwrap();
+            WriteQueue::of_the_process()
+                .ask()
+                .write(&mut other, |_| Ok(Instant::now()))
+                .unwrap()
+        });
+        write(long, serial).unwrap();
+        let ended = Instant::now();
+        HOLD.with(|held| held.set(Duration::ZERO));
+        write(long, serial + 1).unwrap();
+        let passed = short.join().unwrap();
+        let (first, second) = BEGAN.with(|began| (began.borrow()[0], began.borrow()[1]));
+        (
+            second.saturating_duration_since(ended),
+            first,
+            passed,
+            second,
+        )
+    };
+    let (short_gap, ..) = pair(false, 1);
+    let (long_gap, first, passed, second) = pair(true, 3);
+    assert!(long_gap >= hold / 2, "the long writes: {long_gap:?}");
+    assert!(short_gap < hold / 2, "the short writes: {short_gap:?}");
+    assert!(
+        passed >= first + hold && passed < second,
+        "the short write passes in the gap: {:?} after the first began, the second {:?}",
+        passed.saturating_duration_since(first),
+        second.saturating_duration_since(first)
+    );
+    assert_eq!(store.read_all().unwrap().rows, [served("a.test", 1, 4)]);
+
+    // Each other way of a write, as a pair of two cases of its own: the first holds its lock for
+    // `hold`, and the gap is from its end to the begin of the second.
+    for way in [
+        Way::Settle,
+        Way::PruneApplied,
+        Way::PruneQuarantine,
+        Way::Merge,
+        Way::Preview,
+        Way::AsIs,
+    ] {
+        let (first, second) = (Case::new(way), Case::new(way));
+        HOLD.with(|held| held.set(hold));
+        first.write().unwrap();
+        let ended = Instant::now();
+        HOLD.with(|held| held.set(Duration::ZERO));
+        second.write().unwrap();
+        let began = BEGAN.with(|began| *began.borrow().last().unwrap());
+        let gap = began.saturating_duration_since(ended);
+        match way {
+            Way::Settle | Way::AsIs => assert!(gap < hold / 2, "{way:?} is short: {gap:?}"),
+            Way::PruneApplied | Way::PruneQuarantine | Way::Merge | Way::Preview => {
+                assert!(gap >= hold / 2, "{way:?} is long: {gap:?}");
+            }
+        }
+    }
+}
+
+/// The time of a prune far past every entry and every quarantine row of the tests.
+const LATER: i64 = NOW + 10 * 365 * 86_400;
+
+/// A way of a write of the witness other than a batch of rows, for the test of the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Settle,
+    PruneApplied,
+    PruneQuarantine,
+    Merge,
+    Preview,
+    AsIs,
+}
+
+/// A witness made ready for one write of `way`, which changes its file, but for the preview, which
+/// keeps nothing. Each has a copy of the lineage of the witness, with a row that the witness does
+/// not hold, and a ledger of its own.
+struct Case {
+    way: Way,
+    dir: tempfile::TempDir,
+    store: SerialWitness,
+    copy: (tempfile::TempDir, SerialWitness),
+    ledger: (tempfile::TempDir, crate::ControlStore),
+}
+
+impl Case {
+    fn new(way: Way) -> Self {
+        let (dir, store) = store();
+        let (copy_dir, copy) = self::store();
+        by_hand(&copy_dir)
+            .execute(
+                "UPDATE store SET lineage = ?1",
+                params![store.file().unwrap().lineage.as_slice()],
+            )
+            .unwrap();
+        copy.record(&[WitnessWrite::Import(served("b.test", 2, 2))])
+            .unwrap();
+        let ledger_dir = tempfile::tempdir().unwrap();
+        let ledger = crate::ControlStore::open(ledger_dir.path()).unwrap();
+        match way {
+            Way::Settle => {
+                let file = store.file().unwrap();
+                let kind = WitnessCommandKind::Reset;
+                let command = AppliedCommand {
+                    command: [1; 16],
+                    kind,
+                    lineage: file.lineage,
+                    history_lost: file.history_lost,
+                    fingerprint: store
+                        .intent_of(kind, &[], UnixSeconds::new(NOW))
+                        .unwrap()
+                        .fingerprint(),
+                };
+                store
+                    .record_command(&command, &[], UnixSeconds::new(NOW))
+                    .unwrap();
+            }
+            Way::PruneApplied => audited(&store, &[]).unwrap(),
+            Way::PruneQuarantine => {
+                store
+                    .record(&[WitnessWrite::Serve(served("home.arpa", 3, 3))])
+                    .unwrap();
+                audited(
+                    &store,
+                    &[WitnessWrite::Forget {
+                        apex: apex("home.arpa"),
+                    }],
+                )
+                .unwrap();
+                assert_eq!(store.read_all().unwrap().quarantine.len(), 1);
+            }
+            Way::Merge | Way::Preview | Way::AsIs => {}
+        }
+        Self {
+            way,
+            dir,
+            store,
+            copy: (copy_dir, copy),
+            ledger: (ledger_dir, ledger),
+        }
+    }
+
+    /// The one write of the way of the case.
+    fn write(&self) -> Result<(), StoreError> {
+        let now = UnixSeconds::new(NOW);
+        match self.way {
+            Way::Settle => self
+                .store
+                .settle_applied([1; 16], AppliedState::Applied, now),
+            Way::PruneApplied => self.store.prune_applied(UnixSeconds::new(LATER)).map(drop),
+            Way::PruneQuarantine => self
+                .store
+                .prune_quarantine(UnixSeconds::new(LATER))
+                .map(drop),
+            Way::Merge => self
+                .store
+                .merge(&self.copy.1, &self.ledger.1, now)
+                .map(drop),
+            Way::Preview => self
+                .store
+                .preview_merge(&self.copy.1, &self.ledger.1, now)
+                .map(drop),
+            Way::AsIs => self.store.write_row_as_is(&served("c.test", 1, 1)),
+        }
+    }
+}
+
+/// Every row of every table of the file of `dir`, each column as SQLite holds it.
+fn everything(dir: &tempfile::TempDir) -> Vec<String> {
+    let connection = by_hand(dir);
+    let tables: Vec<String> = connection
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut rows = Vec::new();
+    for table in tables {
+        let mut statement = connection
+            .prepare(&format!("SELECT * FROM \"{table}\" ORDER BY 1"))
+            .unwrap();
+        let columns = statement.column_count();
+        let mut read = statement.query([]).unwrap();
+        while let Some(row) = read.next().unwrap() {
+            let cells: Vec<String> = (0..columns)
+                .map(|column| format!("{:?}", row.get_ref(column).unwrap()))
+                .collect();
+            rows.push(format!("{table}: {}", cells.join(", ")));
+        }
+    }
+    rows
+}
+
+/// Each write of the witness other than a batch of rows, behind another writer that holds its
+/// place in the write queue of the process, fails "in the write queue" at its deadline and changes
+/// nothing: the settle, the two prunes, the merge, its preview and the hook of a row as it is. Once
+/// the place is free, each lands, and each but the preview changes the file. Break: run any of
+/// them outside the queue, and it passes at once.
+#[test]
+fn every_write_of_the_witness_behind_a_writer_in_the_queue_fails_at_its_deadline() {
+    use crate::record_times::tests::HANG;
+    use sqlite_base::write::{WRITE_WAIT, WriteQueue};
+
+    if !alone(
+        "witness::tests::every_write_of_the_witness_behind_a_writer_in_the_queue_fails_at_its_deadline",
+    ) {
+        return;
+    }
+    let ways = [
+        Way::Settle,
+        Way::PruneApplied,
+        Way::PruneQuarantine,
+        Way::Merge,
+        Way::Preview,
+        Way::AsIs,
+    ];
+    let cases: Vec<(Case, Vec<String>)> = ways
+        .into_iter()
+        .map(|way| {
+            let case = Case::new(way);
+            let before = everything(&case.dir);
+            (case, before)
+        })
+        .collect();
+    let (entered, has_entered) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let mut other = Connection::open_in_memory().unwrap();
+        WriteQueue::of_the_process()
+            .ask()
+            .write(&mut other, |_| {
+                entered.send(()).unwrap();
+                released.recv_timeout(HANG).unwrap();
+                Ok(())
+            })
+            .unwrap();
+    });
+    has_entered.recv_timeout(HANG).unwrap();
+    // Each way on a thread of its own, so the short ones wait together. The long ones take the
+    // long slot one after another.
+    let waiting: Vec<_> = cases
+        .into_iter()
+        .map(|(case, before)| {
+            std::thread::spawn(move || {
+                let asked = std::time::Instant::now();
+                let refused = case.write().unwrap_err().to_string();
+                (case, before, refused, asked.elapsed())
+            })
+        })
+        .collect();
+    let mut cases = Vec::new();
+    for thread in waiting {
+        let (case, before, refused, waited) = thread.join().unwrap();
+        assert!(
+            refused.contains("in the write queue"),
+            "{:?}: {refused}",
+            case.way
+        );
+        assert!(
+            waited >= WRITE_WAIT - std::time::Duration::from_millis(100),
+            "{:?}: {waited:?}",
+            case.way
+        );
+        assert_eq!(
+            everything(&case.dir),
+            before,
+            "{:?} changed nothing",
+            case.way
+        );
+        cases.push((case, before));
+    }
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    for (case, before) in cases {
+        case.write().unwrap();
+        let changed = everything(&case.dir) != before;
+        assert_eq!(changed, case.way != Way::Preview, "{:?}", case.way);
+    }
+}
+
+/// The read of an intent commits nothing, so it leaves the seam of a write that fails after its
+/// commit for the next write, which commits and then fails. Break: spend the seam on every batch,
+/// and the intent spends it.
+#[test]
+fn a_read_of_an_intent_leaves_the_seam_after_a_commit_to_the_next_write() {
+    let (_dir, store) = store();
+    store.fail_next_write_after_commit();
+    store
+        .intent_of(WitnessCommandKind::Reset, &[], UnixSeconds::new(NOW))
+        .unwrap();
+    let failed = store
+        .record(&[WitnessWrite::Serve(served("a.test", 1, 1))])
+        .unwrap_err()
+        .to_string();
+    assert!(failed.contains("after its commit"), "{failed}");
+    assert_eq!(
+        store.read_all().unwrap().rows,
+        [served("a.test", 1, 1)],
+        "the write committed"
+    );
+    store
+        .record(&[WitnessWrite::Serve(served("a.test", 1, 2))])
+        .unwrap();
+}
+
+/// A prune deletes in batches of [`PRUNE_BATCH`], each a write of its own, until one deletes
+/// fewer, and gives every row that went. An open entry stays. Break: stop after the first batch,
+/// and rows past it stay.
+#[test]
+fn a_prune_deletes_in_batches_until_one_deletes_fewer() {
+    if !alone("witness::tests::a_prune_deletes_in_batches_until_one_deletes_fewer") {
+        return;
+    }
+    let (dir, store) = store();
+    let settled = 2 * PRUNE_BATCH + 1;
+    let lineage = store.file().unwrap().lineage;
+    let hand = by_hand(&dir);
+    hand.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+         INSERT INTO applied (command, lineage, fingerprint, at, settled, settled_at)
+         SELECT CAST(printf('%016d', i) AS BLOB), ?2, zeroblob(32), ?3, 'applied', ?3 FROM n",
+        params![i64::try_from(settled).unwrap(), lineage.as_slice(), NOW],
+    )
+    .unwrap();
+    hand.execute(
+        "INSERT INTO applied (command, lineage, fingerprint, at, settled, settled_at)
+         VALUES (zeroblob(16), ?1, zeroblob(32), ?2, 'open', NULL)",
+        params![lineage.as_slice(), NOW],
+    )
+    .unwrap();
+    drop(hand);
+    PRUNED.with(|pruned| pruned.set(0));
+    assert_eq!(
+        store.prune_applied(UnixSeconds::new(LATER)).unwrap(),
+        settled
+    );
+    assert_eq!(PRUNED.with(std::cell::Cell::get), 3);
+    let left: i64 = by_hand(&dir)
+        .query_row("SELECT count(*) FROM applied", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(left, 1, "the open entry stays");
+    PRUNED.with(|pruned| pruned.set(0));
+    assert_eq!(store.prune_applied(UnixSeconds::new(LATER)).unwrap(), 0);
+    assert_eq!(PRUNED.with(std::cell::Cell::get), 1);
 }

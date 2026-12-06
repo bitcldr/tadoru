@@ -27,7 +27,7 @@ use super::audit::{AuditState, SettledCommand, WitnessAudit};
 use super::{
     MAX_WITNESS_ROWS, SerialWitness, WitnessContent, WitnessFile, WitnessRow, WitnessState,
     WitnessWrite, apex_text, apply, content, hex, inside_bound, is_inside_bound, merged_mark,
-    quarantine, read_file, stored, uncovered,
+    quarantine, read_file, rolled_back, stored, uncovered,
 };
 use crate::ControlStore;
 use crate::error::StoreError;
@@ -196,84 +196,86 @@ impl SerialWitness {
             && self
                 .fail_next
                 .swap(false, std::sync::atomic::Ordering::SeqCst);
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
-        let file = read_file(&transaction)?
-            .ok_or_else(|| StoreError::unreadable("store", "1", "no row"))?;
+        // The statements of the merge, in the transaction of one long write. A preview runs them
+        // in a savepoint that rolls back, so it keeps nothing.
+        let merged = |transaction: &Transaction<'_>| -> Result<WitnessMerge, StoreError> {
+            let file = read_file(transaction)?
+                .ok_or_else(|| StoreError::unreadable("store", "1", "no row"))?;
 
-        // The preflight of the union of the apexes, before any write.
-        let locals = archive
-            .rows
-            .iter()
-            .map(|row| stored(&transaction, &row.apex))
-            .collect::<Result<Vec<_>, _>>()?;
-        let held: i64 = transaction
-            .query_row("SELECT COUNT(*) FROM witness", [], |row| row.get(0))
-            .map_err(|error| StoreError::failed("counting the witness", &error))?;
-        let union = usize::try_from(held)
-            .unwrap_or(usize::MAX)
-            .saturating_add(locals.iter().filter(|local| local.is_none()).count());
-        if union > MAX_WITNESS_ROWS {
-            return Err(StoreError::WitnessFull {
-                rows: union,
-                limit: MAX_WITNESS_ROWS,
-            });
-        }
-        // A copy with a lost history carries its mark, before the rows, so the rules of a lost
-        // history hold for each of them.
-        let marked_lost = copy_file.history_lost.is_some() && file.history_lost.is_none();
-        if marked_lost {
-            transaction
-                .execute(
-                    "UPDATE store SET history_lost = ?1 WHERE one = 1",
-                    params![now.value()],
-                )
-                .map_err(|error| StoreError::failed("marking a lost history", &error))?;
-        }
-        let lost = marked_lost || file.history_lost.is_some();
-        // What a copy of another lineage, or a lost history, brings in is fenced.
-        let fence_incoming = lost || copy_file.lineage != file.lineage;
-        let mut merge = WitnessMerge {
-            rows: Vec::new(),
-            copy: copy_file,
-            marked_lost,
-            settled: merge_entries(&transaction, &entries, &copy_file, audits, (now, run))?,
+            // The preflight of the union of the apexes, before any write.
+            let locals = archive
+                .rows
+                .iter()
+                .map(|row| stored(transaction, &row.apex))
+                .collect::<Result<Vec<_>, _>>()?;
+            let held: i64 = transaction
+                .query_row("SELECT COUNT(*) FROM witness", [], |row| row.get(0))
+                .map_err(|error| StoreError::failed("counting the witness", &error))?;
+            let union = usize::try_from(held)
+                .unwrap_or(usize::MAX)
+                .saturating_add(locals.iter().filter(|local| local.is_none()).count());
+            if union > MAX_WITNESS_ROWS {
+                return Err(StoreError::WitnessFull {
+                    rows: union,
+                    limit: MAX_WITNESS_ROWS,
+                });
+            }
+            // A copy with a lost history carries its mark, before the rows, so the rules of a lost
+            // history hold for each of them.
+            let marked_lost = copy_file.history_lost.is_some() && file.history_lost.is_none();
+            if marked_lost {
+                transaction
+                    .execute(
+                        "UPDATE store SET history_lost = ?1 WHERE one = 1",
+                        params![now.value()],
+                    )
+                    .map_err(|error| StoreError::failed("marking a lost history", &error))?;
+            }
+            let lost = marked_lost || file.history_lost.is_some();
+            // What a copy of another lineage, or a lost history, brings in is fenced.
+            let fence_incoming = lost || copy_file.lineage != file.lineage;
+            let mut merge = WitnessMerge {
+                rows: Vec::new(),
+                copy: copy_file,
+                marked_lost,
+                settled: merge_entries(transaction, &entries, &copy_file, audits, (now, run))?,
+            };
+            for (archived, local) in archive.rows.into_iter().zip(locals) {
+                let local = local.map(inside_bound).transpose()?;
+                let (row, kind) = merge_row(local.as_ref(), &archived, fence_incoming);
+                merge.rows.push(MergedRow {
+                    apex: row.apex.clone(),
+                    kind,
+                    local: local.as_ref().map(WitnessRow::content),
+                    archive: archived.content(),
+                    merged: row.content(),
+                    spent: row.spent_at,
+                });
+                apply(transaction, &WitnessWrite::Import(row), fence_incoming)?;
+            }
+            // The union of the quarantine rows, held to their own limit, where a row that the prune
+            // deletes counts nowhere. It comes after the rows, because the prune
+            // reads the witness rows of the merged store.
+            quarantine::union(transaction, &archive.quarantine, now)?;
+            // The marks of the copy, also where its row changes nothing here.
+            uncovered::union(transaction, &archive.uncovered)?;
+            Ok(merge)
         };
-        for (archived, local) in archive.rows.into_iter().zip(locals) {
-            let local = local.map(inside_bound).transpose()?;
-            let (row, kind) = merge_row(local.as_ref(), &archived, fence_incoming);
-            merge.rows.push(MergedRow {
-                apex: row.apex.clone(),
-                kind,
-                local: local.as_ref().map(WitnessRow::content),
-                archive: archived.content(),
-                merged: row.content(),
-                spent: row.spent_at,
-            });
-            apply(&transaction, &WitnessWrite::Import(row), fence_incoming)?;
+        // A merge carries every row of a copy, up to the limit of the rows, so each is a long write.
+        match run {
+            Run::Preview => self.long(|transaction| rolled_back(transaction, merged)),
+            Run::Commit => self.long(|transaction| {
+                let merge = merged(transaction)?;
+                #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+                if fail {
+                    return Err(StoreError::failed(
+                        "committing the serial witness",
+                        &"the test seam failed this write",
+                    ));
+                }
+                Ok(merge)
+            }),
         }
-        // The union of the quarantine rows, held to their own limit, where a row that the prune
-        // deletes counts nowhere. It comes after the rows, because the prune
-        // reads the witness rows of the merged store.
-        quarantine::union(&transaction, &archive.quarantine, now)?;
-        // The marks of the copy, also where its row changes nothing here.
-        uncovered::union(&transaction, &archive.uncovered)?;
-        if run == Run::Preview {
-            return Ok(merge);
-        }
-        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-        if fail {
-            return Err(StoreError::failed(
-                "committing the serial witness",
-                &"the test seam failed this write",
-            ));
-        }
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("committing the serial witness", &error))?;
-        Ok(merge)
     }
 }
 

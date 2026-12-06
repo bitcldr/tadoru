@@ -108,7 +108,17 @@ pub(super) struct Held {
     /// Stop the seed before the mark, as a crash there leaves it.
     #[cfg(test)]
     crash_before_mark: bool,
+    /// Fail the write of this batch of the seed, counted from 0, as a disk that fails part way
+    /// through the seed fails it.
+    #[cfg(all(test, debug_assertions))]
+    fail_seed_batch: Option<usize>,
 }
+
+/// The rows that one write of the seed of a first start carries at most, so each write holds the
+/// write lock for a short time. The seed covers at most the [`zone::MAX_ZONES`] zones of the
+/// operator, so today it is one write. A test seeds in batches of one, so a seed of two zones
+/// takes two.
+const SEED_BATCH: usize = if cfg!(test) { 1 } else { 1_000 };
 
 /// The first and the last serial of each row of the witness, by its apex in lowercased wire form,
 /// with the row as the judgment reads it, `None` for a row past the bound.
@@ -584,6 +594,8 @@ impl WitnessHandle<'_> {
             serials: Arc::clone(&self.manager.witness_serials),
             #[cfg(test)]
             crash_before_mark: false,
+            #[cfg(all(test, debug_assertions))]
+            fail_seed_batch: None,
         };
         held.publish_serials();
         self.manager
@@ -745,15 +757,16 @@ impl ConfigManager {
 
     /// The seed and the mark of a first start, inside the replay of the start, after its checks
     /// and before its publish: a row for each apex of a zone of `zones` that the witness covers,
-    /// that `stopped` does not name and that has no row, from its serial and its digest, in one
-    /// write and one sync. Then the mark `witness_since`. A row that exists stays as it is. A
+    /// that `stopped` does not name and that has no row, from its serial and its digest, in
+    /// batches of [`SEED_BATCH`] rows, each one long write and one sync. Then the mark
+    /// `witness_since`. A row that exists stays as it is. A
     /// store whose history is lost takes no seed, and gets the mark alone. Nothing where no seed
     /// is owed.
     ///
     /// # Errors
     ///
     /// A failed write of the rows or of the mark. The start refuses then: the next start finds
-    /// the store with no mark, and seeds again.
+    /// the store with no mark, keeps the rows of the batches that landed, and seeds the rest.
     pub(super) fn seed_witness(
         &self,
         zones: &zone::Zones,
@@ -794,33 +807,46 @@ impl ConfigManager {
                     },
                 );
             }
-            let writes: Vec<WitnessWrite> =
-                seeds.values().cloned().map(WitnessWrite::Seed).collect();
-            if !writes.is_empty() {
-                held.store.record(&writes).map_err(|error| {
+            let kept = held.rows.len();
+            let seeds: Vec<(Vec<u8>, WitnessRow)> = seeds.into_iter().collect();
+            // In batches, each a long write of its own. A seed that fails part way refuses the
+            // start with no mark, and leaves the rows of the batches before it. The next start
+            // seeds again, and keeps each row that exists, as it keeps any other.
+            for rows in seeds.chunks(SEED_BATCH) {
+                let writes: Vec<WitnessWrite> = rows
+                    .iter()
+                    .map(|(_, row)| WitnessWrite::Seed(row.clone()))
+                    .collect();
+                #[cfg(all(test, debug_assertions))]
+                match held.fail_seed_batch {
+                    Some(0) => held.store.fail_next_write(),
+                    Some(left) => held.fail_seed_batch = Some(left - 1),
+                    None => {}
+                }
+                held.store.record_long(&writes).map_err(|error| {
                     CommandError::Storage(state::StoreError::Failed {
                         operation: "seeding the serial witness at its first start",
                         problem: error.to_string(),
                     })
                 })?;
+                held.rows.extend(rows.iter().cloned());
             }
             let path = held.store.path().display().to_string();
             match seeds.len() {
                 0 => tracing::info!(
                     %path,
                     zones = 0,
-                    kept = held.rows.len(),
+                    kept,
                     "made the serial witness, and no zone starts its history now"
                 ),
                 zones => tracing::warn!(
                     %path,
                     zones,
-                    kept = held.rows.len(),
+                    kept,
                     "made the serial witness, and the zones start their history now"
                 ),
             }
         }
-        held.rows.extend(seeds);
         held.publish_serials();
         #[cfg(test)]
         if held.crash_before_mark {

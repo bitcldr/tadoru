@@ -329,6 +329,40 @@ fn a_frozen_zone_gets_its_row_at_the_serial_that_it_serves() {
     );
 }
 
+/// The seed and both gates write the zones of a whole set, so each takes the long slot of the
+/// write queue: each calls `record_long`, and never `record`. The hook that counts the calls is
+/// not in a build without debug assertions, so neither is this test.
+#[cfg(debug_assertions)]
+#[test]
+fn the_seed_and_both_gates_write_as_long_writes() {
+    let long = state::witness::whole_set_writes_for_tests;
+    let (dir, manager, _live) = serving();
+    add_zone(&manager, "other", 7, 110);
+    drop(manager);
+
+    let before = long();
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    assert_eq!(long() - before, 2, "the seed, one batch for each zone");
+
+    let before = long();
+    add_zone(&manager, "third", 3, NOW + 1);
+    assert_eq!(long() - before, 1, "the gate of a generation");
+    drop(manager);
+
+    offline(&dir, NOW + 2, |manager| {
+        add_zone(manager, "fourth", 4, NOW + 2);
+    });
+    let before = long();
+    let (manager, _live, _witness, replayed) = started(&dir, NOW + 3, |_| {});
+    replayed.unwrap();
+    assert_eq!(long() - before, 1, "the gate of a start");
+    drop(manager);
+    let rows = rows_of(&dir);
+    assert!(row(&rows, "third.test").is_some(), "{rows:?}");
+    assert!(row(&rows, "fourth.test").is_some(), "{rows:?}");
+}
+
 /// Where a first start stops, in the order of its steps. The seam of a failed write is not in a
 /// build without debug assertions, so neither is this test.
 #[cfg(debug_assertions)]
@@ -338,6 +372,8 @@ enum Fault {
     AfterTheOpen,
     /// The write of the seed fails.
     SeedFails,
+    /// The second batch of the seed fails, after the first, the row of `lab.test`, landed.
+    LaterSeedBatchFails,
     /// After the seed, before the mark.
     BeforeTheMark,
     /// After the mark, before the publish.
@@ -354,6 +390,7 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
     for fault in [
         Fault::AfterTheOpen,
         Fault::SeedFails,
+        Fault::LaterSeedBatchFails,
         Fault::BeforeTheMark,
         Fault::BeforeThePublish,
     ] {
@@ -377,6 +414,10 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
                     .fail_next_write();
                 assert!(replay(&manager, &live, true).is_err(), "{fault:?}");
             }
+            Fault::LaterSeedBatchFails => {
+                manager.witness_lock().as_mut().unwrap().fail_seed_batch = Some(1);
+                assert!(replay(&manager, &live, true).is_err(), "{fault:?}");
+            }
             Fault::BeforeTheMark => {
                 manager.witness_lock().as_mut().unwrap().crash_before_mark = true;
                 assert!(replay(&manager, &live, true).is_err(), "{fault:?}");
@@ -389,9 +430,15 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
         drop(manager);
         let before = rows_of(&dir);
         let wrote = row(&before, "lab.test").cloned();
+        if let Fault::LaterSeedBatchFails = fault {
+            assert!(
+                row(&before, "example.test").is_none(),
+                "the batch that failed wrote nothing: {before:?}"
+            );
+        }
         let (rows, mark) = match fault {
             Fault::AfterTheOpen | Fault::SeedFails => (false, None),
-            Fault::BeforeTheMark => (true, None),
+            Fault::LaterSeedBatchFails | Fault::BeforeTheMark => (true, None),
             Fault::BeforeThePublish => (true, Some(NOW)),
         };
         assert_eq!(wrote.is_some(), rows, "{fault:?}");

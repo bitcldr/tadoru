@@ -423,21 +423,30 @@ pub(super) fn prune(transaction: &Transaction<'_>, now: UnixSeconds) -> Result<u
         .map_err(|error| StoreError::failed("pruning the quarantine", &error))
 }
 
+/// One batch of [`super::SerialWitness::prune_quarantine`] in `transaction`: the deletes of
+/// [`prune`], `most` of them at most.
+fn prune_at_most(
+    transaction: &Transaction<'_>,
+    now: UnixSeconds,
+    most: usize,
+) -> Result<usize, StoreError> {
+    transaction
+        .execute(
+            "DELETE FROM quarantine WHERE apex IN (SELECT apex FROM quarantine
+             WHERE until <= ?1 AND apex NOT IN (SELECT apex FROM witness) LIMIT ?2)",
+            params![now.value(), i64::try_from(most).unwrap_or(i64::MAX)],
+        )
+        .map_err(|error| StoreError::failed("pruning the quarantine", &error))
+}
+
 impl super::SerialWitness {
     /// Delete each quarantine row whose deadline passed at `now` and whose apex has no witness row,
     /// and give how many went. The start runs it beside
     /// [`super::SerialWitness::prune_applied`], and each audited command and each restore run it
-    /// first.
+    /// first, the command inside its own transaction. This one deletes in batches, each a long
+    /// write of its own, as the prunes of the witness do.
     pub fn prune_quarantine(&self, now: UnixSeconds) -> Result<usize, StoreError> {
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
-        let pruned = prune(&transaction, now)?;
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("pruning the quarantine", &error))?;
-        Ok(pruned)
+        self.pruned(|transaction, most| prune_at_most(transaction, now, most))
     }
 }
 

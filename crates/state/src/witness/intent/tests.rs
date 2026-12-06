@@ -390,3 +390,63 @@ fn a_quarantine_row_that_changed_since_step_1_refuses_step_2() {
         );
     }
 }
+
+/// The read of an intent runs in a savepoint that rolls back, so it keeps neither its rows nor its
+/// quarantine rows, also where that rollback fails: the error goes back, and the write around it
+/// commits nothing. Break: give the intent with no rollback, and its rows stay in the witness.
+#[test]
+fn a_read_of_an_intent_keeps_nothing_also_where_its_rollback_fails() {
+    let root = root();
+    let writes = raise(40, EXPIRE);
+    let before = root.witness.read_all().unwrap();
+
+    crate::witness::tests::FAIL_UNDO.with(|fail| fail.set(true));
+    let refused = root
+        .witness
+        .intent_of(WitnessCommandKind::Raise, &writes, UnixSeconds::new(NOW))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("failed this rollback"), "{refused}");
+    assert_eq!(root.witness.read_all().unwrap(), before);
+
+    let intent = root
+        .witness
+        .intent_of(WitnessCommandKind::Raise, &writes, UnixSeconds::new(NOW))
+        .unwrap();
+    assert!(intent.rows[0].quarantine.is_some());
+    assert_eq!(root.witness.read_all().unwrap(), before);
+}
+
+/// Where the read of an intent fails and its rollback fails too, the error of the rollback comes
+/// first, with the error of the read in it, and nothing stays. Break: give the error of the read
+/// alone, and the failed rollback is lost.
+#[test]
+fn where_an_intent_and_its_rollback_both_fail_the_rollback_comes_first() {
+    let root = root();
+    let before = root.witness.read_all().unwrap();
+    // A write of a writer, which no command writes: the read of the intent refuses it.
+    let writes = [WitnessWrite::Serve(served("home.arpa", 1, 1))];
+    let refused = root
+        .witness
+        .intent_of(WitnessCommandKind::Raise, &writes, UnixSeconds::new(NOW))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("no audited command"), "{refused}");
+
+    crate::witness::tests::FAIL_UNDO.with(|fail| fail.set(true));
+    let failed = root
+        .witness
+        .intent_of(WitnessCommandKind::Raise, &writes, UnixSeconds::new(NOW))
+        .unwrap_err();
+    assert!(
+        matches!(
+            &failed,
+            crate::StoreError::Failed { operation, problem }
+                if operation.starts_with("rolling back")
+                    && problem.starts_with("the test seam failed this rollback")
+                    && problem.contains(&refused)
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(root.witness.read_all().unwrap(), before);
+}
