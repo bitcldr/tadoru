@@ -169,9 +169,8 @@ fn a_secondary_takes_query_from_notify_and_transfer() {
 }
 
 /// The keys of a primary and of a stub are refused on a secondary, each naming its key with the
-/// words of its kind, and the keys of a secondary on a primary and on a stub. `notify_from` is no
-/// key of any kind yet. Break: drop any key of the lists of `secondary_of` or
-/// `refuse_secondary_keys`.
+/// words of its kind, and the keys of a secondary on a primary and on a stub. Break: drop any key
+/// of the lists of `secondary_of` or `refuse_secondary_keys`.
 #[test]
 fn each_key_is_held_to_its_kind() {
     let primary_keys = [
@@ -214,13 +213,6 @@ fn each_key_is_held_to_its_kind() {
         }
         // The control: the key on a secondary.
         secondary(&format!("{key} = 600\n")).expect(key);
-    }
-    for kind in ["primary", "stub", "secondary"] {
-        let text =
-            format!("name = \"corp.example\"\nkind = {kind:?}\nnotify_from = [\"10.0.0.0/24\"]\n");
-        let parsed: Result<raw::Zone, _> = toml::from_str(&text);
-        let refused = parsed.expect_err("notify_from is no key yet");
-        assert!(refused.to_string().contains("notify_from"), "{refused}");
     }
 }
 
@@ -570,4 +562,195 @@ fn the_check_of_a_restored_set_refuses_a_secondary() {
     assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
     assert_eq!(refused.file, root.join(&meta));
     crate::check_set_of_history(root, &files).expect("a secondary in the history");
+}
+
+/// The zone of the `zone.toml` of the secondary `corp.example` with `lines` after its name and its
+/// kind, as the set holds it. `lines` names the primaries.
+fn compiled(lines: &str) -> Zone {
+    let files = vec![(
+        format!("{DIR}/corp/{META}"),
+        format!("name = \"corp.example\"\nkind = \"secondary\"\n{lines}"),
+    )];
+    let zones = assemble(
+        Path::new(""),
+        parts_of(&files),
+        Served::Upstream,
+        &Catalogs::default(),
+    )
+    .expect("a set");
+    zones
+        .iter()
+        .find(|zone| zone.id().as_str() == "corp")
+        .expect("the secondary")
+        .clone()
+}
+
+/// `notify_from` reads on a secondary, an address and a subnet of each family, and the zone of the
+/// set carries it with the primaries in their order, as `zone::Notifiers`. Without the key the zone
+/// takes the list of `[zones]` (`None`), and `[]` names nobody beyond the primaries. Break: drop
+/// the `with_notifiers` of the read, and the zone holds no notifiers.
+#[test]
+fn notify_from_reads_on_a_secondary() {
+    let zone = compiled(
+        "primaries = [\"10.0.0.53\", \"[2001:db8::53]:5300\"]\nnotify_from = [\"10.0.0.0/24\", \
+         \"192.0.2.7\", \"2001:db8:1::/48\"]\n",
+    );
+    let notifiers = zone
+        .overrides()
+        .notifiers()
+        .expect("the notifiers of a secondary");
+    let primaries: Vec<String> = notifiers
+        .primaries()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(primaries, ["10.0.0.53:53", "[2001:db8::53]:5300"]);
+    let from: Vec<String> = notifiers
+        .from()
+        .expect("its own list")
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(from, ["10.0.0.0/24", "192.0.2.7", "2001:db8:1::/48"]);
+    let taking = compiled("primaries = [\"10.0.0.53\"]\n");
+    assert_eq!(
+        taking.overrides().notifiers().map(zone::Notifiers::from),
+        Some(None)
+    );
+    let closed = compiled("primaries = [\"10.0.0.53\"]\nnotify_from = []\n");
+    assert_eq!(
+        closed.overrides().notifiers().map(zone::Notifiers::from),
+        Some(Some(&[][..]))
+    );
+}
+
+/// `notify_from` is a key of a secondary alone: a primary, a static stub, a stub that learns its
+/// servers, a catalog zone and a local root refuse it, naming it with the words of a key of a
+/// secondary. The control: a secondary reads it. Break: leave it out of `refuse_secondary_keys`.
+#[test]
+fn notify_from_is_refused_on_every_other_kind() {
+    let line = "notify_from = [\"10.0.0.0/24\"]\n";
+    for (kind, more) in [
+        ("primary", ""),
+        ("stub", ""),
+        ("stub", "primaries = [\"10.0.0.53\"]\n"),
+    ] {
+        let refused = of_kind(kind, &format!("{more}{line}")).expect_err(kind);
+        assert_eq!(refused.setting.as_deref(), Some("notify_from"), "{kind}");
+        assert!(
+            refused.to_string().contains("is a key of a secondary zone"),
+            "{kind}: {refused}"
+        );
+    }
+    let text = format!("name = \"catalog.invalid\"\nkind = \"catalog\"\n{line}");
+    let raw: raw::Zone = toml::from_str(&text).expect("a zone.toml that parses");
+    let refused = validate_meta(&raw, Path::new(META)).expect_err("a catalog zone");
+    assert_eq!(refused.setting.as_deref(), Some("notify_from"));
+    assert!(
+        refused.to_string().contains("is a key of a secondary zone"),
+        "{refused}"
+    );
+    secondary(line).expect("a secondary takes it");
+}
+
+/// `notify_from` holds 64 networks, and 65 are refused before any entry is read, as for
+/// `query_from`. Break: no bound.
+#[test]
+fn notify_from_holds_64_entries() {
+    let list = |count: usize| {
+        let entries: Vec<String> = (0..count).map(|n| format!("\"10.{n}.0.0/16\"")).collect();
+        format!("notify_from = [{}]\n", entries.join(", "))
+    };
+    let held = secondary(&list(64)).expect("64 networks");
+    let ZoneKind::Secondary(read) = held.kind() else {
+        panic!("not a secondary");
+    };
+    assert_eq!(read.notifiers().from().map(<[_]>::len), Some(64));
+    let refused = secondary(&list(65)).expect_err("65 networks");
+    assert_eq!(refused.setting.as_deref(), Some("notify_from"));
+    assert!(
+        refused.to_string().contains("holds 65 entries"),
+        "{refused}"
+    );
+}
+
+/// An entry that is no network, a network in the mapped IPv6 form, one network twice, a
+/// link-local address, a link-local range and a range that holds the whole of `fe80::/10` are each
+/// refused, naming `notify_from`. The control: a global IPv6 range reads. Break: the reader of
+/// `notify` in place of that of `query_from`, or no check of the link-local range.
+#[test]
+fn notify_from_refuses_a_bad_entry() {
+    for (entry, words) in [
+        ("\"corp.example\"", "is not an address or a subnet"),
+        (
+            "\"::ffff:10.0.0.0/120\"",
+            "writes an IPv4 address as an IPv6 one",
+        ),
+        ("\"10.0.0.0/24\", \"10.0.0.0/24\"", "is named twice"),
+        ("\"fe80::53\"", "is a link-local address"),
+        ("\"fe80::/64\"", "is a link-local address"),
+        ("\"fe00::/7\"", "holds the whole of fe80::/10"),
+        (
+            "\"::/0\"",
+            "holds the whole of fe80::/10. A link-local address names a different machine on \
+             every link. To take every global IPv6 sender, write 2000::/3",
+        ),
+    ] {
+        let refused = secondary(&format!("notify_from = [{entry}]\n")).expect_err(entry);
+        assert_eq!(refused.setting.as_deref(), Some("notify_from"), "{entry}");
+        assert!(refused.to_string().contains(words), "{entry}: {refused}");
+    }
+}
+
+/// A link-local primary with no number of its link is refused, naming its place, with the words of
+/// a target of `notify`: it names a different machine on every link. The control: the same
+/// address with its link reads, and keeps the link. Break: take the address with no link.
+#[test]
+fn a_link_local_primary_needs_its_link() {
+    for written in ["fe80::53", "[fe80::53]:5300"] {
+        let lines = format!("primaries = [\"10.0.0.53\", \"{written}\"]\n");
+        let refused = of_kind("secondary", &lines).expect_err(written);
+        assert_eq!(
+            refused.setting.as_deref(),
+            Some("primaries[1]"),
+            "{written}"
+        );
+        assert!(
+            refused
+                .to_string()
+                .contains("is a link-local address with no link"),
+            "{written}: {refused}"
+        );
+    }
+    let held = of_kind("secondary", "primaries = [\"[fe80::53%2]:53\"]\n").expect("a link");
+    let ZoneKind::Secondary(read) = held.kind() else {
+        panic!("not a secondary");
+    };
+    let primaries: Vec<String> = read
+        .notifiers()
+        .primaries()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(primaries, ["[fe80::53%2]:53"]);
+}
+
+/// `notify_from` of `[zones]` is empty by default, reads in the forms of a zone, holds 64 networks
+/// and refuses 65, naming `zones.notify_from`. The table takes it with no secondary in the set.
+#[test]
+fn zones_notify_from_reads_and_holds_64_entries() {
+    assert!(ZoneDefaults::default().notify_from().is_empty());
+    let read = defaults("notify_from = [\"10.0.0.0/24\", \"2001:db8::/64\"]\n");
+    let read: Vec<String> = read.notify_from().iter().map(ToString::to_string).collect();
+    assert_eq!(read, ["10.0.0.0/24", "2001:db8::/64"]);
+    let entries: Vec<String> = (0..65).map(|n| format!("\"10.{n}.0.0/16\"")).collect();
+    #[derive(serde::Deserialize)]
+    struct File {
+        zones: Option<raw::ZoneDefaults>,
+    }
+    let text = format!("[zones]\nnotify_from = [{}]\n", entries.join(", "));
+    let file: File = toml::from_str(&text).expect("a table that parses");
+    let refused =
+        ZoneDefaults::validate(file.zones, Path::new("server.toml")).expect_err("65 networks");
+    assert_eq!(refused.setting.as_deref(), Some("zones.notify_from"));
 }

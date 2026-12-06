@@ -193,6 +193,7 @@ pub(super) fn local_root_of(
         serial: _,
         query_from,
         notify,
+        notify_from,
         // The clamps of a secondary, refused through `written_bounds`.
         min_refresh: _,
         max_refresh: _,
@@ -235,6 +236,14 @@ pub(super) fn local_root_of(
                  server.toml. Delete it, or set it in [zones]",
             ));
         }
+    }
+    if notify_from.is_some() {
+        return Err(ConfigError::invalid(
+            meta,
+            "notify_from",
+            "is a key of a secondary zone, and a local root takes no NOTIFY: it reads the root \
+             zone from its sources on its own timers. Delete it",
+        ));
     }
     if zonemd.is_some() {
         return Err(ConfigError::invalid(

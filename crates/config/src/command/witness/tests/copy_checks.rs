@@ -428,8 +428,8 @@ fn the_set_and_the_book_hold_one_zone_after_a_check() {
     assert!(super::copy_steps::one_zone(&manager, &live));
     generation(
         &manager,
-        "more-primaries",
-        meta_with("name = \"copy.test\"\nprimaries = [\"192.0.2.53\", \"192.0.2.54\"]\n"),
+        "a-comment",
+        meta_with("name = \"copy.test\"\nprimaries = [\"192.0.2.53\"]\n# the domain controller\n"),
         NOW + 270,
     );
     assert!(super::copy_steps::one_zone(&manager, &live));

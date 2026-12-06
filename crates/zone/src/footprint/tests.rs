@@ -175,12 +175,31 @@ fn the_warnings_the_policy_the_overrides_and_a_stop_count() {
     let targets: Vec<std::net::SocketAddr> = (1..=16u8)
         .map(|n| std::net::SocketAddr::new([192, 0, 2, n].into(), 53))
         .collect();
-    let notifying = zone("")
-        .with_overrides(overrides.with_notify(Some(crate::NotifyTargets::new(targets).unwrap())));
+    let notifying = zone("").with_overrides(
+        overrides
+            .clone()
+            .with_notify(Some(crate::NotifyTargets::new(targets.clone()).unwrap())),
+    );
     assert!(
         more(&notifying, &opened) >= 16 * size_of::<std::net::SocketAddr>(),
         "the notify list"
     );
+    // The primaries and the networks of a secondary, each on their own, so a charge that dropped
+    // either list falls below its bound.
+    let addresses = 8 * size_of::<std::net::SocketAddr>();
+    let primaries = || targets[..8].to_vec();
+    let secondary = zone("").with_overrides(
+        overrides
+            .clone()
+            .with_notifiers(crate::Notifiers::new(primaries(), None)),
+    );
+    assert!(more(&secondary, &opened) >= addresses, "the primaries");
+    let from: Vec<IpNet> = (0..64u8)
+        .map(|n| IpNet::new([10, 1, 0, n].into(), 32).unwrap())
+        .collect();
+    let notified = zone("")
+        .with_overrides(overrides.with_notifiers(crate::Notifiers::new(primaries(), Some(from))));
+    assert!(more(&notified, &secondary) >= 64 * net, "the notify_from");
 
     let mut stopped = zone("");
     stopped.stopped = Some(Arc::from("r".repeat(1_000)));

@@ -93,7 +93,7 @@ pub use master::crlf_escapes_for_fuzzing;
 pub use master::{Files, Line, LineError, Problem, made_by_a_signer, read_line, read_owner};
 pub use member::Member;
 pub use notes::{Expiry, Notes, RecordComment};
-pub use notify::NotifyTargets;
+pub use notify::{Notifiers, NotifySender, NotifyTargets};
 pub use policy::{Aging, AgingNow, NamePattern, Transport, UpdatePolicy, UpdateRule, UpdateTypes};
 pub use publish::{Emptied, Fresh, Publish, PublishError, Published, Publishing};
 pub use record_expiry::ExpirySweep;
@@ -1484,6 +1484,8 @@ pub struct Overrides {
     query_from: Option<Vec<dns_proto::IpNet>>,
     transfer: Option<TransferRules>,
     notify: Option<NotifyTargets>,
+    /// Who can notify the zone, on a secondary alone.
+    notifiers: Option<Notifiers>,
     member: Option<Member>,
     /// Whether `query_from` is the default of a catalog zone, which its `zone.toml` does not write.
     query_from_default: bool,
@@ -1504,6 +1506,7 @@ impl Overrides {
             query_from,
             transfer: None,
             notify: None,
+            notifiers: None,
             member: None,
             query_from_default: false,
         }
@@ -1528,6 +1531,12 @@ impl Overrides {
     #[must_use]
     pub fn with_notify(self, notify: Option<NotifyTargets>) -> Self {
         Self { notify, ..self }
+    }
+
+    /// These values with the primaries and the `notify_from` of a secondary, which mark it as one.
+    #[must_use]
+    pub fn with_notifiers(self, notifiers: Option<Notifiers>) -> Self {
+        Self { notifiers, ..self }
     }
 
     /// The lifetime of a record that the API adds to the zone without one.
@@ -1558,6 +1567,11 @@ impl Overrides {
     /// Whom the zone notifies when its serial changes. `Some` with no target notifies nobody.
     pub fn notify(&self) -> Option<&NotifyTargets> {
         self.notify.as_ref()
+    }
+
+    /// Who can notify the zone: `Some` on a secondary alone.
+    pub fn notifiers(&self) -> Option<&Notifiers> {
+        self.notifiers.as_ref()
     }
 }
 

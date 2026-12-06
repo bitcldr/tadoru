@@ -124,6 +124,38 @@ pub(crate) fn kept(file: &Path, path: &Path, setting: &str, text: &str, changed:
     }
 }
 
+/// The networks of `notify_from` of `entries` of `file`, checked: `setting` is
+/// `zones.notify_from` in `server.toml` and `notify_from` in `zone.toml`. The forms of
+/// `query_from`: an address or a canonical subnet, none in the mapped IPv6 form, none twice, and
+/// [`zone::Notifiers::MAX_FROM`] at most. As the senders of `[[update.allow]]`, none is a
+/// link-local address or range, and none holds the whole of `fe80::/10`: a link-local address is
+/// another machine on each link, and the sender of a NOTIFY is compared with no link. A primary on
+/// a link goes in `primaries`, with the number of its link.
+pub(crate) fn networks_of(
+    file: &Path,
+    setting: &str,
+    entries: &[String],
+) -> Result<Vec<dns_proto::IpNet>, ConfigError> {
+    // The bound of `client_ranges` is the bound of `notify_from`.
+    const _: () = assert!(zone::Notifiers::MAX_FROM == crate::node::MAX_ALLOW_RECURSION);
+    let networks = crate::node::client_ranges(file, setting, entries)?;
+    for (written, net) in entries.iter().zip(&networks) {
+        crate::check::refuse_a_link_local(net.address(), written, file, setting)?;
+        if net.contains(IpAddr::V6(crate::check::LINK_LOCAL)) {
+            return Err(ConfigError::invalid(
+                file,
+                setting,
+                format!(
+                    "{written} holds the whole of fe80::/10. A link-local address names a \
+                     different machine on every link. To take every global IPv6 sender, write \
+                     2000::/3. Write a primary on a link in primaries, with the number of its link"
+                ),
+            ));
+        }
+    }
+    Ok(networks)
+}
+
 /// One entry of a list, checked, as a canonical address with its port
 /// ([`NotifyTargets::canonical`]).
 fn target_of(file: &Path, place: &str, text: &str) -> Result<SocketAddr, ConfigError> {
@@ -264,6 +296,59 @@ pub enum NotifyWarning {
         family: Family,
         targets: Listed<SocketAddr>,
     },
+    /// Networks of the `notify_from` in force of a secondary that are wide: every address there
+    /// that a forger writes as the source of a NOTIFY gets an answer.
+    #[error(
+        "zone {id} takes NOTIFY from {ranges}, and every address there can make this server \
+         answer a forged NOTIFY"
+    )]
+    Wide {
+        id: ZoneId,
+        ranges: Listed<dns_proto::IpNet>,
+    },
+}
+
+/// The shortest prefix of an IPv4 network of `notify_from` that gives no warning. A `notify_from`
+/// names the few hosts that notify, so a wider one is a reach of forged NOTIFY that the operator
+/// did not mean. Tighter than the warning of a transfer rule, because a transfer answers a TCP
+/// connection and a NOTIFY answers a datagram.
+pub const WIDE_V4: u8 = 16;
+
+/// The shortest prefix of an IPv6 network of `notify_from` that gives no warning, as
+/// [`WIDE_V4`] for IPv4.
+pub const WIDE_V6: u8 = 48;
+
+/// Whether `net` is wider than [`WIDE_V4`] or [`WIDE_V6`].
+fn is_wide(net: &dns_proto::IpNet) -> bool {
+    match net.address() {
+        IpAddr::V4(_) => net.prefix() < WIDE_V4,
+        IpAddr::V6(_) => net.prefix() < WIDE_V6,
+    }
+}
+
+/// The warning of the wide networks of the `notify_from` that `zone` takes, where it is a
+/// secondary: its own list, in `zone.toml`, or else that of `[zones]`, in `server.toml`.
+fn wide_of(zone: &Zone, defaults: &ZoneDefaults) -> Option<(PathBuf, NotifyWarning)> {
+    let notifiers = zone.overrides().notifiers()?;
+    let (list, file) = match notifiers.from() {
+        Some(own) => (
+            own,
+            Path::new(crate::zones::DIR)
+                .join(zone.id().as_str())
+                .join(crate::zones::META),
+        ),
+        None => (defaults.notify_from(), PathBuf::from(crate::server::FILE)),
+    };
+    let wide: Vec<dns_proto::IpNet> = list.iter().filter(|net| is_wide(net)).copied().collect();
+    (!wide.is_empty()).then(|| {
+        (
+            file,
+            NotifyWarning::Wide {
+                id: zone.id().clone(),
+                ranges: Listed::of(wide, TARGETS_IN_A_WARNING),
+            },
+        )
+    })
 }
 
 /// The warnings about the NOTIFY of the zones of `zones`, each with the file it is about, relative
@@ -278,6 +363,10 @@ pub enum NotifyWarning {
 ///
 /// `node` is the `node.toml` of this node, so two nodes can warn apart. An empty
 /// `outbound_addresses` warns nothing, because the system then picks the source address.
+///
+/// A secondary that is on also warns of each network of its `notify_from` in force that is wider
+/// than a `/16` of IPv4 or a `/48` of IPv6, first. A wide list of `[zones]` warns only through a
+/// secondary that takes it.
 pub fn warnings(
     defaults: &ZoneDefaults,
     node: &Node,
@@ -288,6 +377,7 @@ pub fn warnings(
         .iter()
         .filter(|zone| zone.origin() == Origin::Operator && zone.enabled())
     {
+        out.extend(wide_of(zone, defaults));
         let targets = targets_of(zone, defaults).targets();
         if targets.is_empty() {
             continue;

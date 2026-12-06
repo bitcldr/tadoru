@@ -123,8 +123,8 @@ fn the_set_and_the_book_hold_one_zone_after_a_start_and_a_revision() {
     let started = manager.zones().held_copy(&copy_id()).unwrap();
     generation(
         &manager,
-        "more-primaries",
-        meta_with("name = \"copy.test\"\nprimaries = [\"192.0.2.53\", \"192.0.2.54\"]\n"),
+        "a-comment",
+        meta_with("name = \"copy.test\"\nprimaries = [\"192.0.2.53\"]\n# the domain controller\n"),
         NOW + 310,
     );
     assert!(one_zone(&manager, &live));

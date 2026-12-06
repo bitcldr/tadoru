@@ -141,11 +141,15 @@ fn overrides(overrides: &Overrides) -> usize {
         .notify
         .as_ref()
         .map_or(0, crate::NotifyTargets::heap_bound);
+    let notifiers = overrides
+        .notifiers
+        .as_ref()
+        .map_or(0, crate::Notifiers::heap_bound);
     let member = overrides
         .member
         .as_ref()
         .map_or(0, crate::Member::heap_bound);
-    sum([networks, transfer, notify, member])
+    sum([networks, transfer, notify, notifiers, member])
 }
 
 /// The names that a warning holds.

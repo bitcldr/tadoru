@@ -1355,6 +1355,14 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # notify = []
 
+#: The networks whose hosts can notify a secondary zone, beside its primaries,
+#: for every secondary whose zone.toml names no list of its own. Up to 64
+#: entries, each an address or a subnet, such as 10.0.0.0/24. None by default:
+#: the primaries of a zone can always notify it. A NOTIFY from inside one of
+#: them gets an answer, so keep the list to the hosts that notify.
+
+# notify_from = []
+
 #: The four bounds of the timers of a secondary zone, for every secondary whose
 #: zone.toml names none of them. The refresh of the SOA of its copy is held
 #: between min_refresh and max_refresh, and its retry between min_retry and
@@ -2089,7 +2097,7 @@ mod tests {
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`. `zones` is one of the 55, a table, and its own
-        // keys are counted next: fifteen, without `name_server` and `ns_ttl`, which have no
+        // keys are counted next: sixteen, without `name_server` and `ns_ttl`, which have no
         // default either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
@@ -2111,7 +2119,7 @@ mod tests {
             named, typed,
             "[zones] and its type do not name the same settings"
         );
-        assert_eq!(named.len(), 15);
+        assert_eq!(named.len(), 16);
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),
             "server.toml documents root_hints"

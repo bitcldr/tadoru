@@ -196,10 +196,11 @@ fn each_key_that_a_local_root_takes_none_of_is_refused() {
         );
         assert!(!said.contains("set kind"), "{lines}: {said}");
     }
-    // `notify_from` is not a key of this build, so `zone.toml` does not read.
-    let text = format!("{LOCAL_ROOT_TEXT}notify_from = [\"192.0.2.1\"]\n");
-    let refused = toml::from_str::<raw::Zone>(&text).expect_err("an unknown key");
-    assert!(refused.to_string().contains("notify_from"), "{refused}");
+    // `notify_from` is a key of a secondary, and a local root takes no NOTIFY.
+    let (setting, said) = refusal_of("notify_from = [\"192.0.2.1\"]\n");
+    assert_eq!(setting.as_deref(), Some("notify_from"), "{said}");
+    assert!(said.contains("is a key of a secondary zone"), "{said}");
+    assert!(said.ends_with(". Delete it"), "{said}");
 }
 
 /// A local root is at the name `.` and nowhere else, and the name `.` stays refused for every

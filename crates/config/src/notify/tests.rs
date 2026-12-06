@@ -626,3 +626,130 @@ fn the_same_list_keeps_its_text_beside_a_named_forwarder() {
         );
     }
 }
+
+/// The warning of a wide `notify_from` of a secondary.
+mod wide {
+    use std::path::PathBuf;
+
+    use dns_proto::{IpNet, Name};
+    use zone::{Notifiers, Overrides, Zone, ZoneId, Zones};
+
+    use crate::node::Node;
+    use crate::notify::{NotifyWarning, warnings};
+    use crate::zone_defaults::ZoneDefaults;
+
+    /// `[zones]` with `notify_from` of `nets`, checked.
+    fn table(nets: &[&str]) -> ZoneDefaults {
+        let quoted: Vec<String> = nets.iter().map(|net| format!("{net:?}")).collect();
+        let text = format!("[zones]\nnotify_from = [{}]\n", quoted.join(", "));
+        let raw: crate::raw::Server = toml::from_str(&text).unwrap();
+        crate::Server::validate(raw, std::path::Path::new("server.toml"))
+            .unwrap()
+            .zone_defaults()
+            .clone()
+    }
+
+    /// The secondary `corp` at `corp.example` with no copy, its primary `10.0.0.53`, and its own
+    /// `notify_from` of `own` where given.
+    fn secondary(own: Option<&[&str]>) -> Zone {
+        let from = own.map(|nets| nets.iter().map(|net| IpNet::parse(net).unwrap()).collect());
+        let notifiers = Notifiers::new(vec!["10.0.0.53:53".parse().unwrap()], from).unwrap();
+        Zone::unloaded(
+            ZoneId::new("corp").unwrap(),
+            Name::from_text("corp.example").unwrap(),
+        )
+        .with_overrides(Overrides::default().with_notifiers(Some(notifiers)))
+    }
+
+    fn found(defaults: &ZoneDefaults, zone: Zone) -> Vec<(PathBuf, NotifyWarning)> {
+        let zones = Zones::new(vec![zone], zone::Served::Upstream).unwrap();
+        warnings(defaults, &Node::default(), &zones)
+    }
+
+    /// The ranges that the warnings of `found` name, as text.
+    fn named(found: &[(PathBuf, NotifyWarning)]) -> Vec<String> {
+        found
+            .iter()
+            .flat_map(|(_, warning)| match warning {
+                NotifyWarning::Wide { ranges, .. } => ranges.shown.clone(),
+                _ => Vec::new(),
+            })
+            .map(|net| net.to_string())
+            .collect()
+    }
+
+    /// `0.0.0.0/0`, `10.0.0.0/8` and `2001:db8::/32` warn, in one warning of the `zone.toml`
+    /// that names them, with its words. The controls, `192.0.2.0/24` and `2001:db8::/64`, warn
+    /// nothing. Break: the bound of a transfer rule, `/8`, and `10.0.0.0/8` warns nothing.
+    #[test]
+    fn a_wide_notify_from_warns() {
+        let defaults = ZoneDefaults::default();
+        let wide = found(
+            &defaults,
+            secondary(Some(&[
+                "0.0.0.0/0",
+                "10.0.0.0/8",
+                "2001:db8::/32",
+                "192.0.2.0/24",
+                "2001:db8::/64",
+            ])),
+        );
+        assert_eq!(wide.len(), 1, "{wide:?}");
+        assert_eq!(wide[0].0, PathBuf::from("zones/corp/zone.toml"));
+        assert_eq!(named(&wide), ["0.0.0.0/0", "10.0.0.0/8", "2001:db8::/32"]);
+        assert_eq!(
+            wide[0].1.to_string(),
+            "zone corp takes NOTIFY from 0.0.0.0/0, 10.0.0.0/8 and 2001:db8::/32, and every \
+             address there can make this server answer a forged NOTIFY"
+        );
+        let narrow = found(
+            &defaults,
+            secondary(Some(&["192.0.2.0/24", "2001:db8::/64"])),
+        );
+        assert_eq!(narrow, []);
+    }
+
+    /// The edges: `/15` warns and `/16` does not for IPv4, and `/47` warns and `/48` does not for
+    /// IPv6. Break: `<=` in place of `<`.
+    #[test]
+    fn the_edges_of_a_wide_range() {
+        let defaults = ZoneDefaults::default();
+        for (net, warns) in [
+            ("10.0.0.0/15", true),
+            ("10.0.0.0/16", false),
+            ("2001:db8::/47", true),
+            ("2001:db8::/48", false),
+        ] {
+            let warned = !found(&defaults, secondary(Some(&[net]))).is_empty();
+            assert_eq!(warned, warns, "{net}");
+        }
+    }
+
+    /// A secondary that names no list warns of the wide list of `[zones]` that it takes, in
+    /// `server.toml`. Its own list in place of it warns nothing, and so does a secondary turned
+    /// off. Break: read the list of the zone alone.
+    #[test]
+    fn a_wide_notify_from_of_zones_warns_through_each_secondary_that_takes_it() {
+        let defaults = table(&["10.0.0.0/8"]);
+        let taking = found(&defaults, secondary(None));
+        assert_eq!(taking.len(), 1, "{taking:?}");
+        assert_eq!(taking[0].0, PathBuf::from("server.toml"));
+        assert_eq!(named(&taking), ["10.0.0.0/8"]);
+        assert_eq!(found(&defaults, secondary(Some(&["10.0.0.0/24"]))), []);
+        assert_eq!(found(&defaults, secondary(None).with_enabled(false)), []);
+    }
+
+    /// A primary takes no NOTIFY, so a wide list of `[zones]` beside it warns nothing.
+    #[test]
+    fn a_primary_takes_no_warning_of_notify_from() {
+        let defaults = table(&["0.0.0.0/0"]);
+        let primary = Zone::read(
+            ZoneId::new("home").unwrap(),
+            Name::from_text("home.example").unwrap(),
+            "$TTL 300\n@ IN SOA ns.example. admin.example. ( 1 3600 600 604800 300 )\n\
+             @ IN NS ns.example.\n",
+        )
+        .unwrap();
+        assert_eq!(found(&defaults, primary), []);
+    }
+}

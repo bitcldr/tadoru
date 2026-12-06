@@ -76,6 +76,10 @@ pub const RULES: &[Rule] = &[
         "zones.notify",
         &[Limit::MostItems(zone::NotifyTargets::MAX_TARGETS)],
     ),
+    Rule::of(
+        "zones.notify_from",
+        &[Limit::MostItems(zone::Notifiers::MAX_FROM)],
+    ),
     Rule::of("zones.min_refresh", &[between(COPY_REFRESH)]),
     Rule::of("zones.max_refresh", &[between(COPY_REFRESH)]),
     Rule::of("zones.min_retry", &[between(COPY_RETRY)]),
@@ -143,6 +147,7 @@ pub struct ZoneDefaults {
     minimum: u32,
     query_from: QueryFrom,
     notify: zone::NotifyTargets,
+    notify_from: Vec<dns_proto::IpNet>,
     copy_bounds: zone::copy::CopyBounds,
     zonemd: crate::zones::ZonemdPolicy,
     transfer: zone::TransferRules,
@@ -163,6 +168,7 @@ impl Default for ZoneDefaults {
             minimum: 300,
             query_from: QueryFrom::default(),
             notify: zone::NotifyTargets::default(),
+            notify_from: Vec::new(),
             copy_bounds: zone::copy::CopyBounds::DEFAULT,
             zonemd: crate::zones::ZonemdPolicy::Verify,
             transfer: zone::TransferRules::default(),
@@ -237,6 +243,12 @@ impl ZoneDefaults {
     /// default.
     pub fn notify(&self) -> &zone::NotifyTargets {
         &self.notify
+    }
+
+    /// The networks whose hosts can notify a secondary whose `zone.toml` names no `notify_from`,
+    /// beside its primaries. None by default, so only the primaries can.
+    pub fn notify_from(&self) -> &[dns_proto::IpNet] {
+        &self.notify_from
     }
 
     /// Who can transfer a zone that names no rules of its own. No rule by default, which allows
@@ -332,6 +344,10 @@ impl ZoneDefaults {
             None => defaults.notify,
             Some(entries) => crate::notify::list_of(file, "zones.notify", &entries)?,
         };
+        let notify_from = match raw.notify_from {
+            None => defaults.notify_from,
+            Some(entries) => crate::notify::networks_of(file, "zones.notify_from", &entries)?,
+        };
         let copy_bounds = copy_bounds_of(
             file,
             "zones.",
@@ -372,6 +388,7 @@ impl ZoneDefaults {
             minimum: lifetime("minimum", raw.minimum, defaults.minimum, LIFETIME)?,
             query_from,
             notify,
+            notify_from,
             copy_bounds,
             zonemd,
             transfer,
@@ -822,6 +839,8 @@ impl From<&ZoneDefaults> for raw::ZoneDefaults {
                     .map(ToString::to_string)
                     .collect(),
             ),
+            // `[]` where no network is written, as the default file writes it.
+            notify_from: Some(zones.notify_from.iter().map(ToString::to_string).collect()),
             min_refresh: Some(secs(zones.copy_bounds.min_refresh())),
             max_refresh: Some(secs(zones.copy_bounds.max_refresh())),
             min_retry: Some(secs(zones.copy_bounds.min_retry())),

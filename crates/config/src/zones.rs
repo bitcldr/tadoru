@@ -170,6 +170,7 @@ pub struct Secondary {
     primaries: Primaries,
     bounds: WrittenBounds,
     zonemd: Option<ZonemdPolicy>,
+    notifiers: zone::Notifiers,
 }
 
 impl Secondary {
@@ -187,6 +188,12 @@ impl Secondary {
     /// The `zonemd` that `zone.toml` writes, or `None` where the zone takes the one of `[zones]`.
     pub fn written_zonemd(&self) -> Option<ZonemdPolicy> {
         self.zonemd
+    }
+
+    /// Who can notify the zone: its primaries, and the `notify_from` that `zone.toml` writes, or
+    /// `None` where the zone takes the one of `[zones]`, which the query path reads.
+    pub fn notifiers(&self) -> &zone::Notifiers {
+        &self.notifiers
     }
 
     /// The bounds of the timers of the copy: each key that `zone.toml` writes, in place of the key
@@ -1131,7 +1138,10 @@ fn read_entry(
     // A secondary is in the set before it holds a copy, so it answers SERVFAIL for its names, and
     // counts toward the zones of an operator. Its copy comes from its primaries, never from the
     // configuration.
-    if let ZoneKind::Secondary(_) = checked.kind() {
+    if let ZoneKind::Secondary(secondary) = checked.kind() {
+        // Who can notify it rides with the zone, so the query path reads its primaries and its
+        // `notify_from` from the zone that it finds at the apex, and a copy keeps them.
+        let overrides = overrides.with_notifiers(Some(secondary.notifiers().clone()));
         let zone = Zone::unloaded(id.clone(), checked.apex().clone())
             .with_policy(policy)
             .with_enabled(checked.enabled())
@@ -1626,13 +1636,14 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigErr
 }
 
 /// The refusal of a key of a secondary on a zone of the kind `kind`, which reads none of them: the
-/// four bounds of its timers, and `zonemd`, because such a zone takes no copy to verify.
+/// four bounds of its timers, `zonemd`, because such a zone takes no copy to verify, and
+/// `notify_from`, because such a zone takes no NOTIFY.
 fn refuse_secondary_keys(raw: &raw::Zone, meta: &Path, kind: &str) -> Result<(), ConfigError> {
     let written = written_bounds(raw).0.map(|value| value.is_some());
-    let keys = SECONDARY_KEYS
-        .iter()
-        .zip(written)
-        .chain(std::iter::once((&"zonemd", raw.zonemd.is_some())));
+    let keys = SECONDARY_KEYS.iter().zip(written).chain([
+        (&"zonemd", raw.zonemd.is_some()),
+        (&"notify_from", raw.notify_from.is_some()),
+    ]);
     for (key, set) in keys {
         if set {
             return Err(ConfigError::invalid(
@@ -1749,8 +1760,8 @@ fn catalog_of(raw: &raw::Zone, meta: &Path) -> Result<(), ConfigError> {
 }
 
 /// The keys of a secondary zone, checked: `primaries`, one at least, the four bounds of its timers,
-/// each within its range, and each pair in order where the file writes both, and `zonemd`, one of
-/// its words. The keys of a primary and of a stub are refused, each with the words of its kind.
+/// each within its range, and each pair in order where the file writes both, `zonemd`, one of
+/// its words, and `notify_from`, 64 networks at most. The keys of a primary and of a stub are refused, each with the words of its kind.
 fn secondary_of(raw: &raw::Zone, meta: &Path) -> Result<Secondary, ConfigError> {
     refuse_primary_keys(
         raw,
@@ -1824,10 +1835,29 @@ fn secondary_of(raw: &raw::Zone, meta: &Path) -> Result<Secondary, ConfigError> 
         .as_deref()
         .map(|word| zonemd_of(meta, "zonemd", word))
         .transpose()?;
+    let notify_from = raw
+        .notify_from
+        .as_deref()
+        .map(|entries| crate::notify::networks_of(meta, "notify_from", entries))
+        .transpose()?;
+    // `primaries_of` refused a list with no address, and `networks_of` one past 64 networks, so
+    // `new` refuses nothing that reaches it.
+    let notifiers = zone::Notifiers::new(primaries.iter().copied().collect(), notify_from)
+        .ok_or_else(|| {
+            ConfigError::invalid(
+                meta,
+                "notify_from",
+                format!(
+                    "names more than {} networks, or the zone names no primary",
+                    zone::Notifiers::MAX_FROM
+                ),
+            )
+        })?;
     Ok(Secondary {
         primaries,
         bounds,
         zonemd,
+        notifiers,
     })
 }
 
@@ -1921,7 +1951,23 @@ fn primaries_of(
                 ),
             ));
         }
-        primaries.push(crate::check::destination(meta, &setting, text, 53)?);
+        let primary = crate::check::destination(meta, &setting, text, 53)?;
+        // A link-local address is one address on each link, so it names a primary only with the
+        // number of its link, as a target of `notify` does.
+        if let std::net::SocketAddr::V6(six) = primary
+            && six.ip().is_unicast_link_local()
+            && six.scope_id() == 0
+        {
+            return Err(ConfigError::invalid(
+                meta,
+                &setting,
+                format!(
+                    "{text} is a link-local address with no link, and it names a primary only on \
+                     one link. Write the number of the link after a %, such as [fe80::53%2]:53"
+                ),
+            ));
+        }
+        primaries.push(primary);
     }
     let mut primaries = primaries.into_iter();
     let Some(first) = primaries.next() else {

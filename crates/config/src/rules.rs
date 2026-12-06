@@ -771,6 +771,7 @@ mod tests {
             "acme_names" => format!("\"n{at}.example.com\""),
             "rebind_inside"
             | "zones.query_from"
+            | "zones.notify_from"
             | "http_trust"
             | "allow_recursion"
             | "encrypted_allow_recursion"

@@ -2111,6 +2111,7 @@ Every value of the table acts, with no restart:
 - `query_from` decides who gets answers from your zones.
 - `transfer` decides who can transfer them.
 - `notify` names the secondaries that hear of each change.
+- `notify_from` names who, beside its primaries, can tell a secondary zone of a change.
 - `default_ttl` and `ns_ttl` give the lifetime of a record that `POST /api/zones/{id}/records` adds without one.
 - `min_refresh`, `max_refresh`, `min_retry` and `max_retry` bound the timers of a secondary zone,
   and of a [local root](#a-local-root).
@@ -2147,6 +2148,7 @@ query_from = ["192.168.1.0/24", "fd00::/8"]
 | `minimum`        | `300`                                                                                                                | 0 to 2147483647 seconds                   | The lifetime of a negative answer (RFC 2308)             |
 | `query_from`     | `["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7"]` | Up to 64 entries                          | The networks whose clients get answers from a zone       |
 | `notify`         | `[]`                                                                                                                 | Up to 16 addresses                        | The secondaries that a zone notifies of a change         |
+| `notify_from`    | `[]`                                                                                                                 | Up to 64 entries                          | Who, beside the primaries, can notify a secondary        |
 | `min_refresh`    | `300`                                                                                                                | 60 to 2147483647 seconds                  | The least time between two checks of a secondary         |
 | `max_refresh`    | `86400`                                                                                                              | `min_refresh` to 2147483647 seconds       | The most time between two checks of a secondary          |
 | `min_retry`      | `60`                                                                                                                 | 10 to 2147483647 seconds                  | The least wait of a secondary after a failed check       |
@@ -2272,6 +2274,43 @@ notify = ["192.0.2.53", "[2001:db8::53]:5300"]
 - Write `notify` above the first `[[zones.transfer.allow]]` block, as every other key of `[zones]`.
 - A zone whose `zone.toml` names `notify` takes that list in place of this one
   ([NOTIFY: `notify`](#notify-notify)).
+
+`notify_from` names the senders, beside its primaries, whose NOTIFY a secondary zone takes. A
+NOTIFY tells a secondary that the zone changed on its primary, so that it checks the serial at once
+instead of at its next refresh. The primaries of a secondary can always notify it, from any port.
+The list adds other senders, such as a hidden primary behind a load balancer. This build reads and
+checks the list, and does not take a NOTIFY yet.
+
+```toml
+[zones]
+notify_from = ["10.0.0.0/24", "2001:db8:53::7"]
+```
+
+- Each entry is an address or a network, as in `query_from`. The list holds 64 entries at most.
+  An entry that the list already names is refused, and so is an IPv4 network in its mapped IPv6
+  form, such as `::ffff:10.0.0.0/120`.
+- A link-local address or network, such as `fe80::53` or `fe80::/64`, is refused, as in
+  `[[update.allow]]`. So is a network that holds the whole of `fe80::/10`, such as `::/0`. A
+  link-local address is a different machine on each link. Write a primary on a link in
+  `primaries`, with the number of its link, such as `[fe80::53%2]:53`
+  ([A secondary zone](#a-secondary-zone)).
+- A NOTIFY from an address of the list starts a check of the serial, and the check still asks the
+  primaries. So a sender of the list cannot choose where the copy comes from.
+- `notify_from = []`, the default, takes a NOTIFY from the primaries alone.
+- A secondary whose `zone.toml` names `notify_from` takes that list in place of this one
+  ([A secondary zone](#a-secondary-zone)). A primary, a stub, a catalog zone and a local root take
+  no NOTIFY, so they refuse the key, and this list does not act on them.
+
+The server warns as a revision starts to run where a secondary that is on takes a NOTIFY from a
+network wider than a `/16` of IPv4 or a `/48` of IPv6. It refuses nothing. Every address of such a
+network can make this server answer a NOTIFY and check the serial, though a forged NOTIFY moves no
+record. The warning is one line at the level `warn`, with `path` set to `zones/<zone-id>/zone.toml`
+where the zone names its own list, or `server.toml` where it takes the list of `[zones]`. It names 8
+ranges and counts the rest, and it counts toward the 64 lines of the warnings of `notify`.
+
+| What it means                                    | Warning                                                                                                       |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| A network of the list is wider than a /16 or /48 | `zone corp takes NOTIFY from 10.0.0.0/8, and every address there can make this server answer a forged NOTIFY` |
 
 The server warns of three cases as a revision starts to run, and refuses nothing. A secondary can
 transfer from another address than the one it listens on, and a machine can gain an address later.
@@ -3073,6 +3112,7 @@ kind = "primary"
 | `record_expiry`     | `false`        | `true` or `false`                                            | Whether a record takes an expiry time          |
 | `serial`            | From `[zones]` | `increment`, `unixtime` or `date`                            | How the server moves the serial of this zone   |
 | `query_from`        | From `[zones]` | Up to 64 entries                                             | The networks whose clients get answers here    |
+| `notify_from`       | From `[zones]` | Up to 64 entries                                             | Who, beside the primaries, can notify the copy |
 | `min_refresh`       | From `[zones]` | 60 to 2147483647 seconds                                     | The least time between two checks of the copy  |
 | `max_refresh`       | From `[zones]` | `min_refresh` to 2147483647 seconds                          | The most time between two checks of the copy   |
 | `min_retry`         | From `[zones]` | 10 to 2147483647 seconds                                     | The least wait after a failed check            |
@@ -3125,7 +3165,9 @@ This build serves both kinds of stub ([Local Zones](zones.md)). A static stub ha
 its `records.zone`. A stub with `primaries` learns them from the first primary that answers, and
 keeps them in `STATE_ROOT/zones/<zone-id>/stub.zone`. A primary is asked with the outbound settings
 of the walk: `upstream_timeout_ms` of `server.toml`, and `outbound_addresses` and `exclude_ports`
-of `node.toml`. A name server on this machine, such as `127.0.0.1:5353`, can be a primary. A stub
+of `node.toml`. A name server on this machine, such as `127.0.0.1:5353`, can be a primary. A
+link-local primary needs the number of its link after a `%`, such as `[fe80::53%2]:53`, because
+the address alone is a different machine on each link. So `fe80::53` alone is refused. A stub
 and a `[[forward]]` for one name are refused, and so is a stub at the name of a primary zone.
 
 A zone with `enabled = false` stays in the configuration with its journal. Its own records are
@@ -3211,7 +3253,9 @@ min_refresh = 300
 A secondary holds `zone.toml` alone. A `records.zone` or another master file beside it is
 refused, because its records come from the primaries. It needs `primaries`, 1 to 8 addresses in
 the form of the primaries of a stub. It takes `enabled`, `query_from`, `notify` and
-`[[transfer.allow]]` as a primary does. `[[update.allow]]`, `default_ttl`, `ns_ttl`, `serial` and
+`[[transfer.allow]]` as a primary does. It takes `notify_from` too, a key of a secondary alone,
+which replaces the list of [`[zones]`](#defaults-of-a-zone) for this zone. `notify_from = []` here
+takes a NOTIFY from the primaries alone, also where `[zones]` names a list. `[[update.allow]]`, `default_ttl`, `ns_ttl`, `serial` and
 `record_expiry` are keys of a primary, and `dnssec` and `rebind_protection` keys of a stub, so a
 secondary refuses them. A secondary counts toward the 200 zones.
 
@@ -3302,6 +3346,8 @@ A local root refuses every other key:
 - `zonemd`: a local root always verifies ZONEMD, as `require` does.
 - `query_from`, `notify`, `[[transfer.allow]]` and the keys of a member of a catalog zone: a local
   root answers no client. It serves the walk of this server alone.
+- `notify_from`: a local root takes no NOTIFY. It reads the root zone from its sources on its own
+  timers.
 - `[[update.allow]]`, `default_ttl`, `ns_ttl`, `serial` and `record_expiry` are keys of a primary,
   and `dnssec` and `rebind_protection` keys of a stub, so a local root refuses them with the words
   of those keys.

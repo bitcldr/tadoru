@@ -603,6 +603,7 @@ before you apply anything. It reads the zone alone: a bound of a secondary again
 | `holds no address`, or `addresses, and a stub holds` or `a secondary holds` | Write one to eight primaries, 16 on a local root, or delete `primaries` on a local root to take the built-in list |
 | `to take the built-in list`, or `addresses, and a local root holds` | Write one to sixteen primaries, or delete `primaries` to take the built-in list |
 | `asks its primaries over plain DNS`                 | Write the plain address of the primary, without `tls://` and the like   |
+| `is a link-local address with no link`              | Write the number of the link after a `%`, such as `[fe80::53%2]:53`     |
 | `an interval of aging is a time from 1 hour`        | Write a time from `1h` to `365d`, such as `7d` or `36h`                 |
 
 ## A static stub that is refused
@@ -810,6 +811,41 @@ tadoru: ./data/config/server.toml, setting zones.notify[1]: 224.0.0.1 is a multi
 | `is a link-local address with no link`                 | Write the number of the link after a `%`, such as `fe80::53%2`   |
 | `is a key of a primary zone` at `notify`               | Delete `notify`, or set `kind = "primary"`: a stub has no serial |
 | ``unknown field `notify` ``                            | Move the key above the first block of rules of the file          |
+
+## A notify_from list the server will not take
+
+The list of `notify_from` in the `zone.toml` of a secondary, or in `[zones]` of `server.toml`, is
+checked when the file is read and by `tadoru config validate`. A refusal names the key, and the
+last good configuration keeps serving:
+
+```
+tadoru: ./data/config/zones/corp-example/zone.toml, setting notify_from: 10.0.0.0/24 is named twice, and one range holds a client once
+```
+
+| The refusal says                                     | What to change                                                                     |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `holds 65 entries, and this file carries 64`         | Keep 64 entries at most. A network holds many senders in one entry                 |
+| `is not an address or a subnet`                      | Write an IP address or a network, such as `10.0.0.0/24`. A name is not accepted    |
+| `writes an IPv4 address as an IPv6 one`              | Write the entry in the IPv4 form, such as `10.0.0.0/24` for `::ffff:10.0.0.0/120`  |
+| `is named twice`                                     | Delete one of the two                                                              |
+| `is a link-local address`                            | Delete the entry. A link-local address is another machine on each link. Write a primary on a link in `primaries`, with the number of its link, such as `[fe80::53%2]:53` |
+| `holds the whole of fe80::/10`                       | Write a narrower range. `::/0` is refused: to take every global IPv6 sender, write `2000::/3` |
+| `is a key of a secondary zone, and this zone is ...` | Delete `notify_from`, or set `kind = "secondary"`: only a secondary takes a NOTIFY |
+| `is a key of a secondary zone, and a local root ...` | Delete `notify_from`: a local root reads the root zone on its own timers           |
+| ``unknown field `notify_from` ``                     | Move the key above the first block of rules of the file                            |
+
+A revision that runs warns where a secondary that is on takes a NOTIFY from a network wider than a
+`/16` of IPv4 or a `/48` of IPv6, and refuses nothing:
+
+```
+zone corp takes NOTIFY from 10.0.0.0/8, and every address there can make this server answer a forged NOTIFY
+```
+
+A NOTIFY only starts a check of the serial at the primaries, so a forged one moves no record. It
+still costs a check, and an answer to an address that can be forged over UDP. Write the networks of
+the hosts that send a NOTIFY, such as the one address of a hidden primary. Where `path` of the line
+is `server.toml`, the zone takes the list of `[zones]`: narrow that list, or write a `notify_from`
+of its own in its `zone.toml`.
 
 ## An update that is refused
 

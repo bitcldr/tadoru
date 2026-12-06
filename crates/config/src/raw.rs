@@ -759,6 +759,11 @@ pub struct ZoneDefaults {
     /// 53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. A NOTIFY goes to
     /// each entry at a change of the serial and at each start, over UDP.
     pub notify: Option<Vec<String>>,
+    /// The networks whose hosts can notify a secondary zone, beside its primaries, for each
+    /// secondary whose `zone.toml` names none. Up to 64 entries, each an address or a subnet, such
+    /// as `10.0.0.0/24`. None by default: the primaries of a zone can always notify it. A NOTIFY
+    /// from inside one of them gets an answer, so keep the list to the hosts that notify.
+    pub notify_from: Option<Vec<String>>,
     /// The least time between two checks of the serial of a secondary zone, in seconds, for each
     /// secondary whose `zone.toml` names none. The refresh of the SOA of its copy is held to it.
     /// Between 60 and 2147483647, and 300 by default.
@@ -1326,6 +1331,10 @@ pub struct Zone {
     /// nobody. On a primary, a secondary or a catalog zone. A NOTIFY goes to each entry at a change
     /// of the serial and at each start, over UDP.
     pub notify: Option<Vec<String>>,
+    /// The networks whose hosts can notify this secondary, beside its primaries, in place of
+    /// `notify_from` of `[zones]` whole. Up to 64 entries, each an address or a subnet. `[]` lets
+    /// the primaries alone notify it. On a secondary alone.
+    pub notify_from: Option<Vec<String>>,
     /// The least time between two checks of the serial of a secondary, in seconds, in place of
     /// `min_refresh` of `[zones]`. The refresh of the SOA of the copy is held to it. Between 60 and
     /// 2147483647. On a secondary alone.
@@ -1624,6 +1633,7 @@ mod tests {
             minimum: Some(300),
             query_from: Some(vec![String::from("0.0.0.0/0")]),
             notify: Some(vec![String::from("192.0.2.53")]),
+            notify_from: Some(vec![String::from("10.0.0.0/24")]),
             min_refresh: Some(300),
             max_refresh: Some(86400),
             min_retry: Some(60),
@@ -1704,6 +1714,7 @@ mod tests {
             serial: Some(String::from("increment")),
             query_from: Some(vec![String::from("192.168.1.0/24")]),
             notify: Some(vec![String::from("192.0.2.53")]),
+            notify_from: Some(vec![String::from("10.0.0.0/24")]),
             min_refresh: Some(300),
             max_refresh: Some(86400),
             min_retry: Some(60),
