@@ -134,14 +134,85 @@ const READ_BY_SQLITE: &str = "Its mode and the modes of its side files are now 0
 /// What a refusal says after SQLite set write-ahead logging.
 const SET_TO_LOG: &str = "SQLite set write-ahead logging in it, and its mode is 0600";
 
+/// What a refusal of an open to read alone says after the first read of SQLite, where the open
+/// narrowed the modes first. SQLite writes no page of a file that it opens to read alone.
+const READ_ALONE: &str = "Its mode and the modes of its side files are now 0600, and no page of it \
+                          was changed";
+
+/// How long a connection that reads alone waits for a lock of the file, which a writer holds only
+/// for its commit or the recovery of its log.
+const READ_WAIT: Duration = Duration::from_secs(5);
+
+/// How [`open_checked`] has SQLite open the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// To read and write: a part and an administrator.
+    Write,
+    /// To read alone: [`open_part_read_only`].
+    Read,
+}
+
+impl Access {
+    /// The flags of the open of SQLite, which never makes the file.
+    fn flags(self) -> OpenFlags {
+        match self {
+            Self::Write => flags() - OpenFlags::SQLITE_OPEN_CREATE,
+            Self::Read => {
+                (flags() - OpenFlags::SQLITE_OPEN_READ_WRITE - OpenFlags::SQLITE_OPEN_CREATE)
+                    | OpenFlags::SQLITE_OPEN_READ_ONLY
+            }
+        }
+    }
+
+    /// The error of a statement on a connection of this access to the file at `path`. To read
+    /// alone, a file that SQLite reads only after the recovery of a writer refuses, with the way
+    /// back: a hot journal to roll back, a log whose index it cannot build, or a side file that it
+    /// cannot make. `early` is whether the open narrowed the modes before SQLite opened the file.
+    fn failed(self, path: &Path, error: &rusqlite::Error, early: bool) -> StoreError {
+        if self == Self::Read && needs_a_writer(error) {
+            let left = match early {
+                true => READ_ALONE,
+                false => NOTHING_CHANGED,
+            };
+            return refusal(
+                path,
+                format!(
+                    "SQLite does not read it alone: {error}. Its journal or its log waits for the \
+                     recovery that a writer runs, or a side file of it cannot be made. Start the \
+                     server once, which recovers it, then run this again. {left}"
+                ),
+            );
+        }
+        StoreError::unopenable(path, error)
+    }
+}
+
+/// Whether `error` says that SQLite reads the file only after a writer recovers it: a hot journal
+/// that a connection to read alone does not roll back, a log whose index it cannot build or lock,
+/// or a side file that it cannot open.
+fn needs_a_writer(error: &rusqlite::Error) -> bool {
+    use rusqlite::ffi;
+
+    error.sqlite_error().is_some_and(|error| {
+        matches!(
+            error.extended_code,
+            ffi::SQLITE_READONLY_ROLLBACK
+                | ffi::SQLITE_READONLY_RECOVERY
+                | ffi::SQLITE_READONLY_CANTINIT
+                | ffi::SQLITE_READONLY_CANTLOCK
+        ) || error.code == rusqlite::ErrorCode::CannotOpen
+    })
+}
+
 /// A refusal of a file that is not the state file after the open of SQLite, with what the open left
 /// of the file. Where the open narrowed the modes before SQLite opened it, they stay narrowed, and
 /// the read of SQLite may have rolled back a journal or folded in a log. Else SQLite read a file in
 /// rollback-journal mode with no side file, which changes nothing.
-fn refused_after_the_open(error: StoreError, early: bool) -> StoreError {
-    let left = match early {
-        true => READ_BY_SQLITE,
-        false => NOTHING_CHANGED,
+fn refused_after_the_open(error: StoreError, early: bool, access: Access) -> StoreError {
+    let left = match (early, access) {
+        (true, Access::Write) => READ_BY_SQLITE,
+        (true, Access::Read) => READ_ALONE,
+        (false, _) => NOTHING_CHANGED,
     };
     match error {
         StoreError::NotTheStateFile { path, problem } => StoreError::NotTheStateFile {
@@ -201,7 +272,60 @@ pub fn open_part(
     migrations: &[Migration],
     busy: Busy,
 ) -> Result<Connection, StoreError> {
-    opened_part(open_checked(root)?, part, migrations, busy)
+    opened_part(open_checked(root, Access::Write)?, part, migrations, busy)
+}
+
+/// Open the part `part` of the state file of the state root `root` to read alone, and give its
+/// connection with the version of the part, 0 where the file holds none. For a command that reads a
+/// part while the server is stopped, so the read never makes, migrates or recovers a part.
+///
+/// Steps 1 to 5 of [`open_part`] run as there, with SQLite opening the file to read alone. Then it
+/// sets the pragmas of a connection and `query_only`, refuses a part past the newest of
+/// `migrations`, and runs step 9. It sets no journal mode and runs no step of a migration, so it
+/// writes no page of the file, and a file in rollback-journal mode stays in it. Beside a file in
+/// write-ahead logging, SQLite can make an empty `-wal` and a `-shm` with the mode of the file, or
+/// build the `-shm` of a log whose index is gone, and leave them. It can change the bytes of a
+/// `-shm` that stands, where it takes its marks of a read. The file and its `-wal` keep each byte.
+///
+/// Where SQLite reads the file only after the recovery of a writer, such as a hot journal, or a log
+/// with no index in a directory where it cannot make one, the open refuses and says to start the
+/// server once.
+///
+/// # Errors
+///
+/// As steps 1 to 5 of [`open_part`], [`StoreError::PartFromTheFuture`] for a part past the newest
+/// of `migrations`, and [`StoreError::Unopenable`] where SQLite does not read the file alone or
+/// the connection does not take a setting.
+pub fn open_part_read_only(
+    root: &Path,
+    part: Part,
+    migrations: &[Migration],
+) -> Result<(Connection, u32), StoreError> {
+    let (mut connection, path, _) = open_checked(root, Access::Read)?;
+    // The open narrowed the modes by now, before or after the first read of SQLite.
+    let failed = |error: rusqlite::Error| Access::Read.failed(&path, &error, true);
+    set_connection(&connection, &path, part.durability())?;
+    connection
+        .pragma_update(None, "query_only", "ON")
+        .and_then(|()| connection.busy_timeout(READ_WAIT))
+        .map_err(failed)?;
+    let version = version_of(&connection, &path, part)?;
+    let known = migrations.iter().map(|m| m.version).max().unwrap_or(0);
+    if version > known {
+        return Err(StoreError::PartFromTheFuture {
+            path: path.clone(),
+            part: part.name(),
+            found: version,
+            known,
+        });
+    }
+    sees_the_file_alone(&connection, &path, part)?;
+
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    crate::open::seen::record_named(part.name().to_owned(), &connection);
+
+    part.guard(&mut connection).map_err(failed)?;
+    Ok((connection, version))
 }
 
 /// Open the state file of the state root `root` as an administrator, for the open of the file at a
@@ -220,7 +344,7 @@ pub fn open_part(
 /// [`StoreError::NoStateFile`], [`StoreError::NotTheStateFile`], and [`StoreError::Unopenable`]
 /// or [`StoreError::NotADatabase`] where the file does not open or does not take a setting.
 pub fn open_administrator(root: &Path) -> Result<Connection, StoreError> {
-    let (connection, path, _) = open_checked(root)?;
+    let (connection, path, _) = open_checked(root, Access::Write)?;
     set_connection(&connection, &path, Durability::Flush)?;
     connection
         .busy_timeout(MIGRATION_WAIT)
@@ -230,8 +354,9 @@ pub fn open_administrator(root: &Path) -> Result<Connection, StoreError> {
 
 /// Steps 1 to 5 of [`open_part`], which [`open_administrator`] shares: the refusals before SQLite
 /// opens the file, the open of SQLite, and the checks of the name, the id and `schema_parts` after
-/// it. Gives the connection, the path of the file, and the name that SQLite opened.
-fn open_checked(root: &Path) -> Result<(Connection, PathBuf, PathBuf), StoreError> {
+/// it. Gives the connection, the path of the file, and the name that SQLite opened. `access` says
+/// how SQLite opens the file.
+fn open_checked(root: &Path, access: Access) -> Result<(Connection, PathBuf, PathBuf), StoreError> {
     let path = root.join(FILE);
     match std::fs::metadata(root) {
         Ok(found) if found.is_dir() => {}
@@ -264,10 +389,10 @@ fn open_checked(root: &Path) -> Result<(Connection, PathBuf, PathBuf), StoreErro
     #[cfg(test)]
     tests::between_the_opens();
 
-    let connection = Connection::open_with_flags(&opened, flags() - OpenFlags::SQLITE_OPEN_CREATE)
-        .map_err(|error| StoreError::unopenable(&path, &error))?;
+    let connection = Connection::open_with_flags(&opened, access.flags())
+        .map_err(|error| access.failed(&path, &error, early))?;
     drop(opening);
-    let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
+    let failed = |error: rusqlite::Error| access.failed(&path, &error, early);
     // The file that SQLite opened is the file that the look found, unless the name changed between
     // the two, which only another writer of the state root does.
     let named = rustix::fs::lstat(&opened)
@@ -279,6 +404,7 @@ fn open_checked(root: &Path) -> Result<(Connection, PathBuf, PathBuf), StoreErro
                 problem: String::from("its name named another file while it opened"),
             },
             early,
+            access,
         ));
     }
 
@@ -298,9 +424,11 @@ fn open_checked(root: &Path) -> Result<(Connection, PathBuf, PathBuf), StoreErro
                 problem: format!("its application id is {id:#x}"),
             },
             early,
+            access,
         ));
     }
-    versions_stand(&connection, &path).map_err(|error| refused_after_the_open(error, early))?;
+    versions_stand(&connection, &path)
+        .map_err(|error| refused_after_the_open(error, early, access))?;
     #[cfg(test)]
     tests::after_the_first_read(&opened);
     if !early {
@@ -355,7 +483,19 @@ fn opened_part(
     connection.busy_timeout(wait).map_err(failed)?;
 
     migrate_part(&connection, &path, part, migrations)?;
+    sees_the_file_alone(&connection, &path, part)?;
 
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    crate::open::seen::record_named(part.name().to_owned(), &connection);
+
+    part.guard(&mut connection).map_err(failed)?;
+    Ok(connection)
+}
+
+/// Step 9 of [`open_part`] before the authorizer: refuse a connection that sees a temporary object
+/// or another database, which could stand in for a table of the part.
+fn sees_the_file_alone(connection: &Connection, path: &Path, part: Part) -> Result<(), StoreError> {
+    let failed = |error: rusqlite::Error| StoreError::unopenable(path, &error);
     let temporary: i64 = connection
         .query_row("SELECT count(*) FROM temp.sqlite_master", [], |row| {
             row.get(0)
@@ -375,19 +515,14 @@ fn opened_part(
             .any(|name| name != "main" && name != "temp")
     {
         return Err(refusal(
-            &path,
+            path,
             format!(
                 "the connection of the part {part} sees {temporary} temporary objects and the \
                  databases {databases:?}, which could stand in for its tables"
             ),
         ));
     }
-
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    crate::open::seen::record_named(part.name().to_owned(), &connection);
-
-    part.guard(&mut connection).map_err(failed)?;
-    Ok(connection)
+    Ok(())
 }
 
 /// The version of `part` in `schema_parts`: 0 where the part has no row yet.

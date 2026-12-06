@@ -269,3 +269,324 @@ fn the_open_of_an_administrator_reads_the_header_first_and_changes_nothing() {
     drop(connection);
     assert!(!super::header::side(&path, "-wal").exists());
 }
+
+/// The names in `dir`, each with its bytes and its mode.
+fn names_in(dir: &Path) -> std::collections::BTreeMap<String, (Vec<u8>, u32)> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let mode = entry.metadata().unwrap().permissions().mode() & 0o777;
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                (std::fs::read(entry.path()).unwrap(), mode),
+            )
+        })
+        .collect()
+}
+
+/// A state file whose part `record_times` holds the zones `a.test` and `b.test` at the version of
+/// [`STEPS`], closed, so no side file stands.
+fn filled_root() -> (tempfile::TempDir, PathBuf) {
+    let (dir, path) = new_root();
+    let connection = open_part(dir.path(), Part::RecordTimes, STEPS, Busy::Handled).unwrap();
+    connection
+        .execute_batch("INSERT INTO points VALUES ('a.test'), ('b.test')")
+        .unwrap();
+    drop(connection);
+    assert!(!super::header::side(&path, "-wal").exists());
+    (dir, path)
+}
+
+/// The zones of the part `record_times` that `connection` reads.
+fn zones(connection: &Connection) -> Vec<String> {
+    let mut statement = connection
+        .prepare("SELECT zone FROM points ORDER BY zone")
+        .unwrap();
+    statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+/// The copy of SQLite that this build carries reads a part opened to read alone, refuses its
+/// writes, and leaves the bytes and the mode of the file as they were. Beside the file, which is in
+/// write-ahead logging, it leaves only an empty `-wal` and a `-shm`, at the mode of the file.
+/// Break: open the file to read and write, and the close of the last connection deletes the two.
+#[test]
+fn a_part_opened_to_read_alone_reads_and_changes_no_byte_of_the_file() {
+    let (dir, path) = filled_root();
+    let before = std::fs::read(&path).unwrap();
+
+    let (connection, version) = open_part_read_only(dir.path(), Part::RecordTimes, STEPS).unwrap();
+    assert_eq!(version, 2);
+    assert_eq!(zones(&connection), ["a.test", "b.test"]);
+    let refused = connection
+        .execute("INSERT INTO points VALUES ('c.test')", [])
+        .unwrap_err();
+    assert_eq!(
+        refused.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ReadOnly),
+        "{refused}"
+    );
+    drop(connection);
+
+    let after = names_in(dir.path());
+    assert_eq!(after[FILE], (before, 0o600));
+    let sides: Vec<&str> = after
+        .keys()
+        .map(String::as_str)
+        .filter(|name| *name != FILE)
+        .collect();
+    assert_eq!(sides, ["state.sqlite-shm", "state.sqlite-wal"], "{after:?}");
+    assert_eq!(after["state.sqlite-wal"], (Vec::new(), 0o600));
+    assert_eq!(after["state.sqlite-shm"].1, 0o600);
+}
+
+/// A connection to read alone reaches the tables of its part alone, as one of [`open_part`] does.
+/// Break: install no authorizer, and the read of a table of another part goes through.
+#[test]
+fn a_part_opened_to_read_alone_reaches_its_own_tables_alone() {
+    let (dir, _path) = filled_root();
+    let (connection, version) = open_part_read_only(dir.path(), Part::Auth, &[]).unwrap();
+    assert_eq!(version, 0);
+    let refused = connection
+        .prepare("SELECT zone FROM points")
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(
+        refused.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::AuthorizationForStatementDenied),
+        "{refused}"
+    );
+}
+
+/// A part past the newest step of the build refuses an open to read alone, and the file stays as
+/// it was. Break: drop the compare with the steps, and the open gives the connection.
+#[test]
+fn a_part_past_the_build_refuses_an_open_to_read_alone() {
+    let (dir, path) = filled_root();
+    let administrator = open_administrator(dir.path()).unwrap();
+    administrator
+        .execute(
+            "UPDATE schema_parts SET version = 9 WHERE part = 'record_times'",
+            [],
+        )
+        .unwrap();
+    drop(administrator);
+    let before = std::fs::read(&path).unwrap();
+
+    let refused = open_part_read_only(dir.path(), Part::RecordTimes, STEPS).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            StoreError::PartFromTheFuture {
+                found: 9,
+                known: 2,
+                ..
+            }
+        ),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+/// A marker of a publication refuses an open to read alone before SQLite opens the file, as it
+/// refuses an open of a part. Break: pass over the markers for an open to read alone.
+#[test]
+fn a_publication_that_waits_refuses_an_open_to_read_alone() {
+    for marker in [MARKER, MARKER_NEW] {
+        let (dir, _path) = filled_root();
+        std::fs::write(dir.path().join(marker), b"").unwrap();
+        let refused = open_part_read_only(dir.path(), Part::RecordTimes, STEPS).unwrap_err();
+        assert!(
+            matches!(refused, StoreError::PublicationPending { .. }),
+            "{marker}: {refused}"
+        );
+    }
+}
+
+/// A copy of the state file and of its hot journal, which a write cut short left: the file in
+/// rollback-journal mode, as a make leaves it, with the zone `a.test` committed and a write of many
+/// more zones whose pages the journal holds. Gives the folder of the copy and its file.
+fn hot_journal_image() -> (tempfile::TempDir, PathBuf) {
+    let (dir, path) = new_root();
+    let live = Connection::open(&path).unwrap();
+    migrate_part(&live, &path, Part::RecordTimes, STEPS).unwrap();
+    live.execute_batch(
+        "INSERT INTO points VALUES ('a.test');
+         PRAGMA cache_size = 2;
+         BEGIN IMMEDIATE;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+         INSERT INTO points SELECT printf('%0400d.test', i) FROM n;",
+    )
+    .unwrap();
+    let journal = super::header::side(&path, "-journal");
+    assert!(std::fs::metadata(&journal).unwrap().len() > 0);
+    let image = tempfile::tempdir().unwrap();
+    let copy = image.path().join(FILE);
+    std::fs::copy(&path, &copy).unwrap();
+    std::fs::copy(&journal, super::header::side(&copy, "-journal")).unwrap();
+    drop(live);
+    drop(dir);
+    (image, copy)
+}
+
+/// A hot journal, which only a writer rolls back, refuses an open to read alone, which says to
+/// start the server once, and the file and the journal stay as they were. An open of the part
+/// rolls it back and reads the zone that was committed. Break: open to read and write, and the
+/// open rolls the journal back.
+#[test]
+fn a_hot_journal_refuses_an_open_to_read_alone() {
+    let (image, path) = hot_journal_image();
+    let before = names_in(image.path());
+    assert!(before.contains_key("state.sqlite-journal"), "{before:?}");
+
+    let refused = open_part_read_only(image.path(), Part::RecordTimes, STEPS).unwrap_err();
+    let words = refused.to_string();
+    assert!(words.contains("Start the server once"), "{words}");
+    assert!(words.contains("no page of it was changed"), "{words}");
+    let after = names_in(image.path());
+    assert_eq!(after.len(), before.len(), "{after:?}");
+    for (name, (bytes, _)) in &before {
+        assert_eq!(&after[name].0, bytes, "{name}");
+    }
+
+    let connection = open_part(image.path(), Part::RecordTimes, STEPS, Busy::Handled).unwrap();
+    assert_eq!(zones(&connection), ["a.test"]);
+    drop(connection);
+    let _ = path;
+}
+
+/// A copy of the state file in write-ahead logging and of its `-wal`, which holds the commit of the
+/// zone `c.test` that no checkpoint folded in, with no `-shm`, as a crash leaves them on a disk that
+/// kept no shared memory. Gives the folder of the copy and its file.
+fn log_image() -> (tempfile::TempDir, PathBuf) {
+    log_image_with(false)
+}
+
+/// [`log_image`], and where `index`, with a copy of the `-shm` that the writer held at the crash.
+fn log_image_with(index: bool) -> (tempfile::TempDir, PathBuf) {
+    let (dir, path) = filled_root();
+    let live = Connection::open(&path).unwrap();
+    live.execute_batch(
+        "PRAGMA wal_autocheckpoint = 0;
+         INSERT INTO points VALUES ('c.test');",
+    )
+    .unwrap();
+    let log = super::header::side(&path, "-wal");
+    assert!(std::fs::metadata(&log).unwrap().len() > 0);
+    let image = tempfile::tempdir().unwrap();
+    let copy = image.path().join(FILE);
+    std::fs::copy(&path, &copy).unwrap();
+    std::fs::copy(&log, super::header::side(&copy, "-wal")).unwrap();
+    if index {
+        let shm = super::header::side(&path, "-shm");
+        assert!(std::fs::metadata(&shm).unwrap().len() > 0);
+        std::fs::copy(&shm, super::header::side(&copy, "-shm")).unwrap();
+    }
+    drop(live);
+    drop(dir);
+    (image, copy)
+}
+
+/// A log with frames beside the `-shm` that its writer held at a crash reads whole to a
+/// connection to read alone, which folds nothing in: the file and the log keep each byte. The
+/// index is the one side file that a reader may change, as it takes its marks of a read there.
+/// Break: open to read and write, and the close folds the log into the file.
+#[test]
+fn a_log_with_the_index_of_a_crash_reads_whole_to_an_open_to_read_alone() {
+    let (image, path) = log_image_with(true);
+    let file = std::fs::read(&path).unwrap();
+    let log = std::fs::read(super::header::side(&path, "-wal")).unwrap();
+
+    let (connection, _) = open_part_read_only(image.path(), Part::RecordTimes, STEPS).unwrap();
+    assert_eq!(zones(&connection), ["a.test", "b.test", "c.test"]);
+    drop(connection);
+    assert_eq!(std::fs::read(&path).unwrap(), file);
+    assert_eq!(
+        std::fs::read(super::header::side(&path, "-wal")).unwrap(),
+        log
+    );
+    assert!(super::header::side(&path, "-shm").exists());
+}
+
+/// A log with frames and no `-shm`, in a folder where SQLite can make one, reads whole to a
+/// connection to read alone, which builds the index again and folds nothing in: the file and the
+/// log keep each byte. Break: open to read and write, and the close folds the log into the file.
+#[test]
+fn a_log_with_no_index_reads_whole_to_an_open_to_read_alone() {
+    let (image, path) = log_image();
+    let file = std::fs::read(&path).unwrap();
+    let log = std::fs::read(super::header::side(&path, "-wal")).unwrap();
+
+    let (connection, _) = open_part_read_only(image.path(), Part::RecordTimes, STEPS).unwrap();
+    assert_eq!(zones(&connection), ["a.test", "b.test", "c.test"]);
+    drop(connection);
+    assert_eq!(std::fs::read(&path).unwrap(), file);
+    assert_eq!(
+        std::fs::read(super::header::side(&path, "-wal")).unwrap(),
+        log
+    );
+}
+
+/// A log with frames and no `-shm`, in a folder where SQLite cannot make one, refuses an open to
+/// read alone, which says to start the server once, and the file and the log stay as they were.
+/// Root writes every folder, so the test does not run as root. Break: map no error of SQLite to
+/// the refusal, and its words do not say how to go on.
+#[test]
+fn a_log_with_no_index_in_a_folder_that_refuses_writes_refuses_an_open_to_read_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let (image, path) = log_image();
+    let before = names_in(image.path());
+    std::fs::set_permissions(image.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let refused = open_part_read_only(image.path(), Part::RecordTimes, STEPS);
+    std::fs::set_permissions(image.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let words = refused.unwrap_err().to_string();
+    assert!(words.contains("Start the server once"), "{words}");
+    let after = names_in(image.path());
+    assert_eq!(after.len(), before.len(), "{after:?}");
+    for (name, (bytes, _)) in &before {
+        assert_eq!(&after[name].0, bytes, "{name}");
+    }
+    let _ = path;
+}
+
+/// An open to read alone narrows a file of a looser mode to 0600 before SQLite reads it, as every
+/// open of the file does, so the side files that SQLite makes are 0600 too. Beside the `-wal` and
+/// the `-shm` that an earlier open to read alone left, it keeps the names and changes no byte of
+/// the file or of the `-wal`. The `-shm` can change, as a reader takes its marks of a read there.
+/// Break: narrow nothing in an open to read alone, and the file stays 0640.
+#[test]
+fn an_open_to_read_alone_narrows_the_modes_and_keeps_every_byte() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (dir, path) = filled_root();
+    drop(open_part_read_only(dir.path(), Part::RecordTimes, STEPS).unwrap());
+    let before = names_in(dir.path());
+    assert_eq!(before.len(), 3, "{before:?}");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+    let (connection, _) = open_part_read_only(dir.path(), Part::RecordTimes, STEPS).unwrap();
+    assert_eq!(zones(&connection), ["a.test", "b.test"]);
+    drop(connection);
+    let after = names_in(dir.path());
+    assert_eq!(
+        after.keys().collect::<Vec<_>>(),
+        before.keys().collect::<Vec<_>>()
+    );
+    for (name, (bytes, mode)) in &after {
+        assert_eq!(*mode, before[name].1, "{name}");
+        if !name.ends_with("-shm") {
+            assert_eq!(*bytes, before[name].0, "{name}");
+        }
+    }
+}
