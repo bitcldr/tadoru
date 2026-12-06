@@ -42,6 +42,7 @@ mod start_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use files::{Entry as FileEntry, list as list_files};
 pub use folders::{remove_empty_folders, remove_segment};
 pub(crate) use open::entry;
 pub use open::{AppendError, OpenSegment, SegmentError};

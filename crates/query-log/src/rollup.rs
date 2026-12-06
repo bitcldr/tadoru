@@ -9,17 +9,21 @@
 //! to.
 //!
 //! `hour` holds the counters of one hour with their bounds, `lists` the top lists and their merge
-//! into the lists of a day, and `runs` the weight of a row of a sampled log.
+//! into the lists of a day, `runs` the weight of a row of a sampled log, and `month` the month
+//! files.
 
 
 mod hour;
 mod lists;
+mod month;
 mod runs;
 
 #[cfg(test)]
 mod hour_tests;
 #[cfg(test)]
 mod lists_tests;
+#[cfg(test)]
+mod month_tests;
 #[cfg(test)]
 mod runs_tests;
 
@@ -28,6 +32,10 @@ pub use hour::{
     add_counters,
 };
 pub use lists::{LIST_BYTES, LIST_KEYS, OwnedList, OwnedLists, daily, fit_daily, fit_hourly};
+pub use month::{
+    DailyRead, FOLDER as MONTH_FOLDER, MonthError, MonthFile, MonthRead, Months, corrections_len,
+    month_days, month_of, month_path, months, parse_month, read_month, repair,
+};
 pub use runs::Runs;
 
 /// The milliseconds of an hour.

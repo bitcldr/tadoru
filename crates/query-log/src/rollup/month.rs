@@ -1,0 +1,693 @@
+//! The month files of the rollups: `rollups/YYYY-MM.rollup`, one for each UTC month, a sequence of
+//! frames of the magic `TQR1`: the seals of the hours, the daily lists of the days, and the marks
+//! of the days and of the month that are not exact.
+//!
+//! A month file takes appends of whole frames alone. The writer keeps `durable_end`, the end of
+//! the last frame that a sync covered, and `written_end`, the end of the last frame that it wrote.
+//! A write that fails is cut back to `written_end`. A sync that fails is cut back to
+//! `durable_end`, the frames since then are written again from memory, and synced again. A step of
+//! that which fails leaves the file broken: it takes no more writes until a restart.
+//!
+//! A start never cuts a month file. A torn tail can be a mark that damage made look torn, so the
+//! start writes the file again by form 2: its valid frames, and a mark of the whole month in place
+//! of the tail. The marks of its days go, as the mark of the month says the same of each day. A
+//! frame that does not read can be a mark too, so a file with one is not exact in any of its days.
+//! A file with a frame of a later version takes no write.
+
+use std::collections::BTreeSet;
+
+use crate::durable::{Appending, BackupsOut, DurableError, Tree};
+use crate::frame::{self, After, Before, Body, Budget, Kind, Magic, Mark, Seal, State, Unwritable};
+use crate::segment::{FileEntry, Reading, SegmentError, list_files};
+
+use super::DAY_MS;
+use super::lists::OwnedLists;
+
+/// The folder of the month files, below the root of the store.
+pub const FOLDER: &str = "rollups";
+
+/// Why a step of a month file did not end.
+#[derive(Debug, thiserror::Error)]
+pub enum MonthError {
+    #[error(transparent)]
+    Durable(#[from] DurableError),
+    #[error("the frame cannot be written: {0}")]
+    Unwritable(#[from] Unwritable),
+    #[error(transparent)]
+    Read(#[from] SegmentError),
+    #[error("{0} takes no more writes after a step that failed and its repair")]
+    Broken(String),
+    #[error("{0} takes no write: {1}")]
+    Kept(String, &'static str),
+    /// The hold of the backups out of the store did not take.
+    #[error("the backups of the store: {0}")]
+    Backups(String),
+}
+
+impl MonthError {
+    /// Whether the step failed as the file system had no room, or the quota of the store ran
+    /// out.
+    #[must_use]
+    pub fn no_space(&self) -> bool {
+        let errno = |error: &std::io::Error| {
+            error.raw_os_error().is_some_and(|code| {
+                code == rustix::io::Errno::NOSPC.raw_os_error()
+                    || code == rustix::io::Errno::DQUOT.raw_os_error()
+            })
+        };
+        match self {
+            Self::Durable(DurableError::Failed { source, .. }) => errno(source),
+            _ => false,
+        }
+    }
+}
+
+/// The year and the month of the UTC day of `at`, in milliseconds since the Unix epoch.
+#[must_use]
+pub fn month_of(at: i64) -> (i32, u8) {
+    let (year, month, _) = tadoru_core::retry::civil_from_days(at.div_euclid(DAY_MS));
+    (
+        i32::try_from(year).unwrap_or(i32::MAX),
+        u8::try_from(month).unwrap_or(1),
+    )
+}
+
+/// The path of the month file of `year` and `month`, below the root of the store.
+#[must_use]
+pub fn month_path(year: i32, month: u8) -> String {
+    format!("{FOLDER}/{year:04}-{month:02}.rollup")
+}
+
+/// The year and the month that the name of a month file says, in its one written form.
+#[must_use]
+pub fn parse_month(name: &str) -> Option<(i32, u8)> {
+    let stem = name.strip_suffix(".rollup")?;
+    let (year, month) = stem.split_once('-')?;
+    let digits = |text: &str, count: usize| {
+        (text.len() == count && text.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| text.parse::<u32>().ok())
+            .flatten()
+    };
+    let (year, month) = (digits(year, 4)?, digits(month, 2)?);
+    let month = u8::try_from(month)
+        .ok()
+        .filter(|month| (1..=12).contains(month))?;
+    let year = i32::try_from(year).ok().filter(|year| *year >= 1970)?;
+    Some((year, month))
+}
+
+/// The start of the first day of `year` and `month`, and of the month after it.
+#[must_use]
+pub fn month_days(year: i32, month: u8) -> (i64, i64) {
+    let day = |year: i32, month: u8| {
+        tadoru_core::retry::days_from_civil(year.into(), month.into(), 1)
+            .map_or(i64::MIN, |days| days.saturating_mul(DAY_MS))
+    };
+    let (next_year, next_month) = match month {
+        12 => (year.saturating_add(1), 1),
+        month => (year, month + 1),
+    };
+    (day(year, month), day(next_year, next_month))
+}
+
+/// A daily list that a month file holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DailyRead {
+    pub number: u32,
+    pub day: i64,
+    pub missing: u32,
+    pub lists: OwnedLists,
+}
+
+/// What the read of a month file found.
+#[derive(Debug)]
+pub struct MonthRead {
+    pub path: String,
+    pub year: i32,
+    pub month: u8,
+    /// Each valid seal, with its number, in the order of the file.
+    pub seals: Vec<(u32, Seal)>,
+    pub daily: Vec<DailyRead>,
+    /// The days that a mark says are not exact, and whether a mark says it of the whole month.
+    pub marked_days: BTreeSet<i64>,
+    pub month_marked: bool,
+    /// A frame between valid frames does not read, or is no frame of a month file.
+    pub damaged: bool,
+    /// The file ends in a torn tail.
+    pub torn: bool,
+    /// The file holds a frame of a later version.
+    pub later: bool,
+    /// The budget of the scan ran out: nothing past that place is known.
+    pub unknown: bool,
+    /// The number after the largest number of a valid frame.
+    pub next_number: u32,
+    /// The bytes that the corrections of the seals of each day add to their frames, by the day of
+    /// the hour of each seal.
+    pub correction_bytes: std::collections::BTreeMap<i64, usize>,
+    /// The bytes of the file, and the place and length of each valid frame of a month file. A
+    /// read for a start keeps them only where the file needs a repair.
+    bytes: Vec<u8>,
+    frames: Vec<(usize, usize, Kind, u32)>,
+}
+
+impl MonthRead {
+    /// Whether no day of the month is exact by this file: a mark of the month, a frame that does
+    /// not read, which can be a mark, or a torn tail.
+    #[must_use]
+    pub const fn month_not_exact(&self) -> bool {
+        self.month_marked || self.damaged || self.torn || self.unknown
+    }
+
+    /// Whether the day that starts at `day` is not exact by this file.
+    #[must_use]
+    pub fn day_not_exact(&self, day: i64) -> bool {
+        self.month_not_exact() || self.marked_days.contains(&day)
+    }
+
+    /// Whether a start writes the file again: it ends in a torn tail, and holds no frame of a
+    /// later version.
+    #[must_use]
+    pub const fn needs_repair(&self) -> bool {
+        self.torn && !self.later && !self.unknown
+    }
+
+    /// The bytes of the file and the frames that the read keeps.
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        self.bytes.len() + self.frames.len()
+    }
+
+    /// The place and the number of the valid frame of the file whose bytes are `bytes`, where it
+    /// holds one: the last one, as a write that is tried again writes the same frame.
+    #[must_use]
+    pub fn frame_of(&self, bytes: &[u8]) -> Option<(u64, u32)> {
+        self.frames
+            .iter()
+            .rev()
+            .find(|(at, len, _, _)| self.bytes.get(*at..*at + *len) == Some(bytes))
+            .map(|(at, _, _, number)| (*at as u64, *number))
+    }
+}
+
+/// Read the month file of `year` and `month` of `tree`. `None` where it is missing.
+///
+/// # Errors
+///
+/// A folder or a file that the layer does not trust, or a read that failed.
+pub fn read_month(tree: &Tree, year: i32, month: u8) -> Result<Option<MonthRead>, MonthError> {
+    read_month_as(tree, year, month, false)
+}
+
+/// Read the month file of `year` and `month` of `tree`, as [`read_month`] does. Where `summary`,
+/// the read keeps only what a start uses: the seals with no corrections and with the counts of
+/// their questions alone, the days of the daily lists with no lists, and the bytes of the file
+/// only where it needs a repair.
+fn read_month_as(
+    tree: &Tree,
+    year: i32,
+    month: u8,
+    summary: bool,
+) -> Result<Option<MonthRead>, MonthError> {
+    let path = month_path(year, month);
+    let Some(reading) = Reading::open(tree, &path)? else {
+        return Ok(None);
+    };
+    let bytes = reading.all()?;
+    let mut read = MonthRead {
+        path,
+        year,
+        month,
+        seals: Vec::new(),
+        daily: Vec::new(),
+        marked_days: BTreeSet::new(),
+        month_marked: false,
+        damaged: false,
+        torn: false,
+        later: false,
+        unknown: false,
+        next_number: 0,
+        correction_bytes: std::collections::BTreeMap::new(),
+        bytes: Vec::new(),
+        frames: Vec::new(),
+    };
+    scan(&bytes, &mut read, summary);
+    if summary && !read.needs_repair() {
+        read.frames = Vec::new();
+    } else {
+        read.bytes = bytes;
+    }
+    Ok(Some(read))
+}
+
+/// Read the frames of `file` into `read`, by the rules of the scan of a segment.
+fn scan(file: &[u8], read: &mut MonthRead, summary: bool) {
+    let mut budget = Budget::of_file(file);
+    let mut before = Before::default();
+    let mut at = 0;
+    while at < file.len() {
+        let mut unpacked = Vec::new();
+        match frame::state(file, at, before, &mut unpacked, &mut budget) {
+            State::Valid { header, body } => {
+                before.number = Some(header.number);
+                read.next_number = header.number.saturating_add(1);
+                let len = header.frame_len();
+                match (header.kind.magic(), body) {
+                    (Magic::Rollups, body) => {
+                        read.frames.push((at, len, header.kind, header.number));
+                        take(read, header.number, body, summary);
+                    }
+                    // A frame of the log has no place here.
+                    (Magic::Log, _) => read.damaged = true,
+                }
+                at += len;
+            }
+            State::Unsupported(_) => {
+                read.later = true;
+                return;
+            }
+            State::Corrupt {
+                after: After::Frame(next),
+                ..
+            } => {
+                read.damaged = true;
+                at = next;
+            }
+            State::Corrupt {
+                after: After::Unknown,
+                ..
+            } => {
+                read.unknown = true;
+                return;
+            }
+            State::TornTail
+            | State::Corrupt {
+                after: After::Nothing,
+                ..
+            } => {
+                read.torn = true;
+                return;
+            }
+        }
+    }
+}
+
+/// Keep what a valid frame of a month file says, or only what a start uses where `summary`.
+fn take(read: &mut MonthRead, number: u32, body: Body<'_>, summary: bool) {
+    match body {
+        Body::Seal(mut seal) => {
+            if !seal.corrections.is_empty() {
+                *read
+                    .correction_bytes
+                    .entry(seal.hour.div_euclid(DAY_MS) * DAY_MS)
+                    .or_default() += corrections_len(&seal);
+            }
+            if summary {
+                seal.corrections = Vec::new();
+                seal.counters.types = Vec::new();
+                seal.counters.rcodes = Vec::new();
+            }
+            read.seals.push((number, *seal));
+        }
+        Body::DailyLists(lists) => read.daily.push(DailyRead {
+            number,
+            day: lists.day,
+            missing: lists.missing,
+            lists: match summary {
+                true => OwnedLists::default(),
+                false => OwnedLists::of(&lists.lists),
+            },
+        }),
+        Body::Mark(Mark::Day(day)) => {
+            read.marked_days.insert(day);
+        }
+        Body::Mark(Mark::Month { year, month }) => {
+            read.month_marked |= (year, month) == (read.year, read.month);
+        }
+        _ => read.damaged = true,
+    }
+}
+
+/// The bytes that the corrections of `seal` add to its frame.
+#[must_use]
+pub fn corrections_len(seal: &Seal) -> usize {
+    let len =
+        |seal: Seal| frame::write(0, &Body::Seal(Box::new(seal))).map_or(0, |bytes| bytes.len());
+    let bare = Seal {
+        corrections: Vec::new(),
+        ..seal.clone()
+    };
+    len(seal.clone()).saturating_sub(len(bare))
+}
+
+/// Write the month file of `read` again by form 2, under `out`: each valid frame at its number,
+/// but for the marks of its days, then one mark of the whole month, where it holds none. So a
+/// torn tail leaves the month not exact, and repeated repairs keep one mark of the month.
+///
+/// # Errors
+///
+/// A file of a later version, or a step of the rewrite that failed. The old file stays until
+/// the rename.
+pub fn repair(tree: &Tree, out: &BackupsOut<'_>, read: &MonthRead) -> Result<(), MonthError> {
+    if read.later || read.unknown {
+        return Err(MonthError::Kept(
+            read.path.clone(),
+            "it holds frames that this build does not know",
+        ));
+    }
+    let mut rewrite = tree.rewrite(&read.path)?;
+    let mut month_mark = false;
+    for (at, len, kind, _) in &read.frames {
+        let bytes = &read.bytes[*at..*at + *len];
+        if *kind == Kind::Mark {
+            let mut unpacked = Vec::new();
+            match frame::read(bytes, 0, Before::default(), &mut unpacked) {
+                Ok(frame::Read::Valid {
+                    body: Body::Mark(Mark::Month { .. }),
+                    ..
+                }) if !month_mark => month_mark = true,
+                _ => continue,
+            }
+        }
+        rewrite.write(bytes)?;
+    }
+    if !month_mark {
+        let mark = Body::Mark(Mark::Month {
+            year: read.year,
+            month: read.month,
+        });
+        rewrite.write(&frame::write(read.next_number, &mark)?)?;
+    }
+    rewrite.finish(out)?;
+    Ok(())
+}
+
+/// A month file that takes appends.
+#[derive(Debug)]
+pub struct MonthFile {
+    path: String,
+    year: i32,
+    month: u8,
+    file: Appending,
+    durable_end: u64,
+    written_end: u64,
+    next_number: u32,
+    /// The frames since the last sync, for a repair of a sync that failed.
+    unsynced: Vec<Vec<u8>>,
+    /// The last frame whose write was tried and that no sync covers, where the file can hold it.
+    doubt: Option<Vec<u8>>,
+    broken: bool,
+    marked_days: BTreeSet<i64>,
+    month_marked: bool,
+    /// The days whose daily lists the file holds.
+    daily_days: BTreeSet<i64>,
+}
+
+impl MonthFile {
+    /// The month file of `year` and `month`, as `read` found it, or a new one where it is missing.
+    /// A new file is made by form 4.
+    ///
+    /// # Errors
+    ///
+    /// A file that a start must write again first, a file of a later version, or a step that
+    /// failed.
+    pub fn open(
+        tree: &Tree,
+        year: i32,
+        month: u8,
+        read: Option<&MonthRead>,
+    ) -> Result<Self, MonthError> {
+        let path = month_path(year, month);
+        let (file, end, next_number, marked_days, month_marked, daily_days) = match read {
+            None => (
+                tree.create(&path)?,
+                0,
+                0,
+                BTreeSet::new(),
+                false,
+                BTreeSet::new(),
+            ),
+            Some(read) if read.later || read.unknown || read.torn => {
+                return Err(MonthError::Kept(
+                    path,
+                    "it holds frames that do not read at its end",
+                ));
+            }
+            Some(read) => (
+                tree.reopen(&path)?,
+                read.bytes.len() as u64,
+                read.next_number,
+                read.marked_days.clone(),
+                read.month_not_exact(),
+                read.daily.iter().map(|daily| daily.day).collect(),
+            ),
+        };
+        Ok(Self {
+            path,
+            year,
+            month,
+            file,
+            durable_end: end,
+            written_end: end,
+            next_number,
+            unsynced: Vec::new(),
+            doubt: None,
+            broken: false,
+            marked_days,
+            month_marked,
+            daily_days,
+        })
+    }
+
+    /// The year and the month of the file.
+    #[must_use]
+    pub const fn month(&self) -> (i32, u8) {
+        (self.year, self.month)
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    #[must_use]
+    pub const fn durable_end(&self) -> u64 {
+        self.durable_end
+    }
+
+    #[must_use]
+    pub const fn written_end(&self) -> u64 {
+        self.written_end
+    }
+
+    /// Whether the day that starts at `day` takes a mark: it has none, and the month has none.
+    #[must_use]
+    pub fn takes_mark(&self, day: i64) -> bool {
+        !self.month_marked && !self.marked_days.contains(&day)
+    }
+
+    /// Whether the file holds the daily lists of the day that starts at `day`.
+    #[must_use]
+    pub fn holds_daily(&self, day: i64) -> bool {
+        self.daily_days.contains(&day)
+    }
+
+    /// Append `body` as the next frame. A write that fails is cut back, and the file takes the
+    /// frame again later. The number of the frame.
+    ///
+    /// # Errors
+    ///
+    /// A body that cannot be written, a write that failed, or a broken file.
+    pub fn append(&mut self, body: &Body<'_>) -> Result<u32, MonthError> {
+        if self.broken {
+            return Err(MonthError::Broken(self.path.clone()));
+        }
+        let number = self.next_number;
+        let frame = frame::write(number, body)?;
+        self.doubt = Some(frame.clone());
+        if let Err(error) = self.file.write_at(self.written_end, &frame) {
+            match self.file.cut(self.written_end) {
+                Ok(()) => self.doubt = None,
+                Err(_) => self.broken = true,
+            }
+            return Err(error.into());
+        }
+        self.written_end += frame.len() as u64;
+        self.next_number += 1;
+        self.unsynced.push(frame);
+        if let Body::Mark(Mark::Day(day)) = body {
+            self.marked_days.insert(*day);
+        }
+        if let Body::Mark(Mark::Month { .. }) = body {
+            self.month_marked = true;
+        }
+        if let Body::DailyLists(lists) = body {
+            self.daily_days.insert(lists.day);
+        }
+        Ok(number)
+    }
+
+    /// Put the frames since the last sync on the disk. A sync that fails is cut back to the last
+    /// sync, and its frames are written again and synced once more.
+    ///
+    /// # Errors
+    ///
+    /// A sync and its repair that failed, which leave the file broken.
+    pub fn sync(&mut self) -> Result<(), MonthError> {
+        if self.broken {
+            return Err(MonthError::Broken(self.path.clone()));
+        }
+        if self.durable_end == self.written_end {
+            return Ok(());
+        }
+        if let Err(error) = self.file.sync_data() {
+            tracing::warn!(target: TARGET, path = %self.path, %error, "a sync of a month file failed, and is repaired");
+            if let Err(again) = self.repair() {
+                self.broken = true;
+                return Err(again);
+            }
+        }
+        self.durable_end = self.written_end;
+        self.unsynced.clear();
+        self.doubt = None;
+        Ok(())
+    }
+
+    /// The last frame whose write was tried and that no sync covers: the file can hold it, as a
+    /// step that failed after its write leaves it in doubt.
+    #[must_use]
+    pub fn in_doubt(&self) -> Option<&[u8]> {
+        self.doubt.as_deref()
+    }
+
+    /// Write the frame `frame` again at `at`, where the file holds it already, and sync it: the
+    /// frame of a write in doubt is on the disk after this, and needs no copy.
+    ///
+    /// # Errors
+    ///
+    /// A write or a sync that failed, or a broken file.
+    pub fn write_again(&mut self, at: u64, frame: &[u8]) -> Result<(), MonthError> {
+        if self.broken {
+            return Err(MonthError::Broken(self.path.clone()));
+        }
+        self.file.write_at(at, frame)?;
+        self.file.sync_data()?;
+        Ok(())
+    }
+
+    /// The repair of a sync that failed: the cut back to the last sync, the frames since then
+    /// written again, and a sync.
+    fn repair(&self) -> Result<(), MonthError> {
+        self.file.cut(self.durable_end)?;
+        let mut at = self.durable_end;
+        for frame in &self.unsynced {
+            self.file.write_at(at, frame)?;
+            at += frame.len() as u64;
+        }
+        self.file.sync_data()?;
+        Ok(())
+    }
+}
+
+/// The month files of a store, as a start reads them.
+#[derive(Debug, Default)]
+pub struct Months {
+    /// Each month file, the months rising.
+    pub files: Vec<MonthRead>,
+}
+
+impl Months {
+    /// Read every month file of `tree`.
+    ///
+    /// # Errors
+    ///
+    /// A file or a folder that the layer does not trust, or a read that failed.
+    pub fn read(tree: &Tree) -> Result<Self, MonthError> {
+        Self::read_as(tree, false)
+    }
+
+    /// Read every month file of `tree` for a start: only what it uses, as
+    /// [`read_month_as`] keeps it.
+    ///
+    /// # Errors
+    ///
+    /// A file or a folder that the layer does not trust, or a read that failed.
+    pub fn summary(tree: &Tree) -> Result<Self, MonthError> {
+        Self::read_as(tree, true)
+    }
+
+    fn read_as(tree: &Tree, summary: bool) -> Result<Self, MonthError> {
+        let mut files = Vec::new();
+        for (year, month) in months(tree)? {
+            files.extend(read_month_as(tree, year, month, summary)?);
+        }
+        Ok(Self { files })
+    }
+
+    /// The path of a month file that holds a frame of a later version, where one does.
+    #[must_use]
+    pub fn later(&self) -> Option<&str> {
+        self.files
+            .iter()
+            .find(|file| file.later)
+            .map(|file| file.path.as_str())
+    }
+
+    /// Every valid seal of every month file, in the order of the log: by the position that it
+    /// covers, a seal that covers none first, then by the end of its hours, an early seal of an
+    /// hour before its close. A seal that a crash made the writer write twice comes once: the same
+    /// hours at the same position.
+    #[must_use]
+    pub fn seals(&self) -> Vec<&Seal> {
+        let mut seals: Vec<&Seal> = self
+            .files
+            .iter()
+            .flat_map(|file| file.seals.iter().map(|(_, seal)| seal))
+            .collect();
+        let key = |seal: &Seal| {
+            let end = seal
+                .hour
+                .saturating_add(i64::from(seal.hours).saturating_mul(super::HOUR_MS));
+            (seal.covers, end, !seal.early, seal.hour)
+        };
+        seals.sort_by_key(|seal| key(seal));
+        seals.dedup_by_key(|seal| key(seal));
+        seals
+    }
+
+    /// The last seal in the order of the log.
+    #[must_use]
+    pub fn last(&self) -> Option<&Seal> {
+        self.seals().pop()
+    }
+
+    /// Whether the day that starts at `day` is not exact by the month file of its own month: a
+    /// mark of the day or of the month, or a frame of that file that does not read.
+    #[must_use]
+    pub fn day_not_exact(&self, day: i64) -> bool {
+        let (year, month) = month_of(day);
+        self.files
+            .iter()
+            .find(|file| (file.year, file.month) == (year, month))
+            .is_some_and(|file| file.day_not_exact(day))
+    }
+}
+
+/// The target of the events here. It is fixed, so that a move of the module keeps it, and the
+/// tests of the targets hold it to the path of this file.
+const TARGET: &str = "state::telemetry::rollup::month";
+
+/// The month files of `tree`, the months rising. A name that reads as no month file is passed
+/// over.
+///
+/// # Errors
+///
+/// A folder that the layer does not trust, or a list that failed.
+pub fn months(tree: &Tree) -> Result<Vec<(i32, u8)>, MonthError> {
+    let mut found: Vec<(i32, u8)> = list_files(tree, FOLDER)?
+        .iter()
+        .filter(|(_, entry)| *entry == FileEntry::File)
+        .filter_map(|(name, _)| parse_month(name))
+        .collect();
+    found.sort_unstable();
+    Ok(found)
+}
