@@ -70,7 +70,7 @@ fn with_no_mark_no_command_makes_the_witness() {
     replayed.unwrap();
     drop(manager);
     match listed(&dir).unwrap() {
-        WitnessListing::Read { file, rows } => {
+        WitnessListing::Read { file, rows, .. } => {
             assert_eq!(file.history_lost, None);
             assert_eq!(rows.rows.len(), 1);
         }
@@ -716,7 +716,7 @@ fn a_read_that_fails_after_step_3_leaves_the_command_done() {
         assert_ne!(old.first, new.first);
         let audit = ControlStore::open(&state_root(&dir))
             .unwrap()
-            .witness_command(done.command)
+            .witness_command(done.command.unwrap())
             .unwrap()
             .unwrap();
         assert_eq!(audit.state, AuditState::Applied);
@@ -1147,7 +1147,7 @@ fn an_accept_counts_the_stated_expire() {
         );
         let audit = ControlStore::open(&state_root(&dir))
             .unwrap()
-            .witness_command(written.command)
+            .witness_command(written.command.unwrap())
             .unwrap()
             .unwrap();
         assert_eq!(audit.actor, "uid:1000");

@@ -243,13 +243,24 @@ pub(super) fn copy_left_marked(
     now: i64,
     mark: zone::copy::CopyMark,
 ) {
+    copy_left_until(state_root, id, copy, (now, now + i64::from(WEEK)), mark);
+}
+
+/// [`copy_left_marked`] with the deadline `expires`, as `(now, expires)`.
+pub(super) fn copy_left_until(
+    state_root: &std::path::Path,
+    id: &zone::ZoneId,
+    copy: &Copy,
+    (now, expires): (i64, i64),
+    mark: zone::copy::CopyMark,
+) {
     zone_store::secondary_copies::stage(
         state_root,
         id,
         copy,
         primary(),
         at(now),
-        at(now + i64::from(WEEK)),
+        at(expires),
         mark,
     )
     .unwrap()

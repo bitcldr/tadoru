@@ -140,7 +140,7 @@ fn the_copy_of_an_archive_reaches_the_merge_on_a_new_machine() {
         restore(&fresh, &archive, None, true, "0.1.0").unwrap();
         assert!(!fresh.state.path.join("witness-copy").exists(), "{copied}");
         match config::witness_list(&fresh).unwrap() {
-            config::WitnessListing::Read { file, rows } if copied => {
+            config::WitnessListing::Read { file, rows, .. } if copied => {
                 assert!(file.history_lost.is_some());
                 let row = rows
                     .rows

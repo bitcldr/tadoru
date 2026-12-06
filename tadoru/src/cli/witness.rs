@@ -21,7 +21,8 @@ fn now() -> i64 {
 }
 
 /// Run one command of `tadoru zone witness`, and print its lines. `accept` gives an error where
-/// it left a zone out, so the command exits 1.
+/// it left a zone out, and `reset` where the copy of a secondary zone was not deleted, so the
+/// command exits 1.
 pub(super) fn run(roots: &Roots, command: ZoneWitnessCommand) -> Result<(), String> {
     if let ZoneWitnessCommand::List = command {
         super::print_lines(&list(roots)?);
@@ -72,11 +73,19 @@ pub(super) fn run(roots: &Roots, command: ZoneWitnessCommand) -> Result<(), Stri
             )
             .map_err(said)?
             .lines(),
-        ZoneWitnessCommand::Reset { apex } => manager
-            .witness()
-            .reset_witness(&apex, &actor, at)
-            .map_err(said)?
-            .lines(),
+        ZoneWitnessCommand::Reset { apex } => {
+            let done = manager
+                .witness()
+                .reset_witness(&apex, &actor, at)
+                .map_err(said)?;
+            super::print_lines(&done.lines());
+            return match done.exit() {
+                0 => Ok(()),
+                _ => Err(String::from(
+                    "the copy of the secondary zone was not deleted, as the line above says",
+                )),
+            };
+        }
     };
     super::print_lines(&lines);
     Ok(())

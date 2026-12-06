@@ -1,5 +1,6 @@
-//! The retry of a deletion of files that failed or panicked, a load and a check of a zone turned
-//! off before the task follows, a zone of no generation, and a copy that the start left out.
+//! The retry of a deletion of files that failed or panicked, and what the report of the zone says
+//! meanwhile, a load and a check of a zone turned off before the task follows, a zone of no
+//! generation, and a copy that the start left out.
 
 use super::*;
 
@@ -441,4 +442,103 @@ async fn a_failing_deletion_holds_back_no_other_zone() {
             },
         )
         .await;
+}
+
+/// A zone whose files from before cannot go takes no try, and its last try says why, with the
+/// words of the failure, so the report shows what holds it back. Once the deletion works, at the
+/// retry, its first copy loads. Break: keep the failure in the log alone, and the report of the
+/// zone shows no try at all.
+#[tokio::test(start_paused = true)]
+async fn a_zone_whose_old_files_cannot_go_says_why_in_its_last_try() {
+    let primary = Primary::new(&[("x.test", Served::at(10)), ("z.test", Served::at(10))]).await;
+    let running = started(&[("x.test", meta("x.test", &[primary.address], ""))]);
+    running.tries_end(1, Duration::from_secs(60)).await;
+    *running.shared.hooks.fail_remove.lock().unwrap() = Some(zone_id("z.test"));
+    running.revise(
+        "add",
+        Payload::CreateFile {
+            path: meta_path("z.test"),
+            content: meta("z.test", &[primary.address], ""),
+        },
+    );
+    running
+        .until(
+            "the failure in the report",
+            Duration::from_secs(10),
+            |running| {
+                running
+                    .report("z.test")
+                    .and_then(|tried| tried.last_try)
+                    .is_some()
+            },
+        )
+        .await;
+    let (outcome, transfer, detail, _) = running.last("z.test");
+    assert_eq!(
+        (outcome, transfer),
+        (CopyOutcome::Failed, CopyTransferKind::None)
+    );
+    assert!(
+        detail.contains("must go before a transfer")
+            && detail.contains("a test fails this deletion"),
+        "{detail}"
+    );
+    *running.shared.hooks.fail_remove.lock().unwrap() = None;
+    tokio::time::advance(Duration::from_secs(61)).await;
+    running
+        .until(
+            "the first copy of z.test",
+            Duration::from_secs(10),
+            |running| {
+                running
+                    .report("z.test")
+                    .and_then(|tried| tried.last_try)
+                    .is_some_and(|last| last.outcome() == CopyOutcome::Loaded)
+            },
+        )
+        .await;
+}
+
+/// On a system with no `openat2`, a check write and a stage over the copy are refused. Each try
+/// that meets the refusal ends `failed` with words that name `openat2` and say that the copy runs
+/// out at its deadline, not "the log says why", and the refusal logs at error. Break: speak a held
+/// back refusal as any other, and the last try says only that the log says why.
+#[tokio::test(start_paused = true)]
+async fn a_held_back_check_or_stage_says_why_in_its_last_try() {
+    use super::super::attempt::{held_back, spoken_place};
+    let (primary, running) = one((300, 60, 7200)).await;
+    running.tries_end(1, Duration::from_secs(60)).await;
+    *running.shared.hooks.held_back.lock().unwrap() = Some(zone_id("copy.test"));
+    let says = |detail: &str| {
+        assert!(
+            detail.contains("openat2") && detail.contains("runs out at its deadline"),
+            "{detail}"
+        );
+    };
+    running.tries_end(2, Duration::from_secs(400)).await;
+    let (outcome, _, detail, _) = running.last("copy.test");
+    assert_eq!(outcome, CopyOutcome::Failed);
+    assert!(
+        detail.contains("the check of the copy could not be written"),
+        "{detail}"
+    );
+    says(&detail);
+    primary.set("copy.test", |served| served.serial = 11);
+    running.tries_end(3, Duration::from_secs(400)).await;
+    let (outcome, _, detail, _) = running.last("copy.test");
+    assert_eq!(outcome, CopyOutcome::Failed);
+    says(&detail);
+    assert!(!detail.contains("The log says why"), "{detail}");
+    // The level of the log: a held back refusal is an error, any other a warning.
+    let place = zone_store::secondary_copies::PlaceError::NoBeneath(PathBuf::from("copy-test"));
+    assert!(held_back(&place));
+    let other = zone_store::secondary_copies::PlaceError::Io {
+        path: PathBuf::from("copy-test"),
+        source: std::io::Error::other("a full disk"),
+    };
+    assert!(!held_back(&other));
+    assert_eq!(
+        spoken_place(&zone_id("copy.test"), &other, &other),
+        "the copy was not kept on the disk. The log says why"
+    );
 }

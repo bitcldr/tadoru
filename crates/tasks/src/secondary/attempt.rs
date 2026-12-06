@@ -49,6 +49,7 @@ use tokio::time::Instant;
 use zone::ZoneId;
 use zone::copy::{Copy, CopyMark, CopyOutcome, CopyTimers, CopyTransferKind, CopyVerification};
 use zone::zonemd::ZonemdOutcome;
+use zone_store::secondary_copies::PlaceError;
 
 use super::zonemd::{self, Judged, Refusal, Verification};
 use super::{BOOK_WAIT, Definition, PER_PRIMARY, Seen, Shared, TRY_LIMIT, on_manager, seconds};
@@ -278,6 +279,27 @@ fn spoken(id: &ZoneId, refused: &dyn fmt::Display, names_a_file: bool) -> String
     String::from("the copy was not kept on the disk. The log says why")
 }
 
+/// Whether `error` holds every write of the copy of a secondary back until a person acts: a mount
+/// at the directory of the zone, or a system with no `openat2` where a file of the copy must go.
+pub(super) fn held_back(error: &PlaceError) -> bool {
+    matches!(error, PlaceError::MountPoint(_) | PlaceError::NoBeneath(_))
+}
+
+/// The words of a refused write of the copy or of its check, `refused`, which `place` caused. A
+/// write that a mount or no `openat2` holds back logs at error, and its words name the cause and
+/// what follows: no later copy or check is kept, so the copy runs out at its deadline. Any other
+/// refusal speaks as [`spoken`].
+pub(super) fn spoken_place(id: &ZoneId, refused: &dyn fmt::Display, place: &PlaceError) -> String {
+    if !held_back(place) {
+        return spoken(id, refused, true);
+    }
+    tracing::error!(target: TARGET, zone = %id, error = %refused, "a copy of a secondary zone was not kept, and no copy or check of the zone is kept until a person acts");
+    format!(
+        "the copy was not kept on the disk: {refused}. No later copy or check of the zone is kept \
+         until that changes, so the copy runs out at its deadline"
+    )
+}
+
 /// Run `count`, which counts in the metrics. A test can give the blocking threads of the tries a
 /// recorder, as they hold no recorder of the test.
 fn metered<T>(shared: &Shared, count: impl FnOnce() -> T) -> T {
@@ -304,9 +326,10 @@ fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
             serial: *serial,
             copy: *witness,
         }),
-        LoadRefused::Source(_)
-        | LoadRefused::Check(_)
-        | LoadRefused::Row(_)
+        LoadRefused::Source(place) | LoadRefused::Check(place) => {
+            Stop::Next(Why::Other(spoken_place(id, refused, place)))
+        }
+        LoadRefused::Row(_)
         | LoadRefused::Files(_)
         | LoadRefused::Revision(_)
         | LoadRefused::Held(_) => Stop::Next(Why::Other(spoken(id, refused, true))),
@@ -652,7 +675,12 @@ impl With<'_> {
                 ask,
                 zonemd,
             };
-            manager.zones().checked_asked(&id, &checked, seconds(at))
+            let done = manager.zones().checked_asked(&id, &checked, seconds(at));
+            #[cfg(test)]
+            if let Some(place) = shared.hooks.place_refused(&id) {
+                return Err(CheckRefused::Write(place));
+            }
+            done
         })
         .await
         .map_err(Stop::End)?;
@@ -687,7 +715,10 @@ impl With<'_> {
             Err(refused @ CheckRefused::NotHeld { .. }) => {
                 Err(Stop::Next(Why::Other(refused.to_string())))
             }
-            Err(refused @ (CheckRefused::Write(_) | CheckRefused::Row(_))) => {
+            Err(ref refused @ CheckRefused::Write(ref place)) => Err(Stop::Next(Why::Other(
+                spoken_place(self.id, refused, place),
+            ))),
+            Err(refused @ CheckRefused::Row(_)) => {
                 Err(Stop::Next(Why::Other(spoken(self.id, &refused, true))))
             }
         }
@@ -791,16 +822,23 @@ impl With<'_> {
             // The deadline of the bounds of the start of the try, which the load puts right in
             // the header under the lock, from the bounds in force then.
             let expires = CopyTimers::of(copy.zone().soa(), bounds).after_load(now, expire);
-            let staged = zone_store::secondary_copies::stage(
-                &shared.state_root,
-                &id,
-                &copy,
-                primary,
-                now,
-                expires,
-                mark,
-            )
-            .map_err(|error| Stop::End(Why::Other(spoken(&id, &error, true))))?;
+            #[cfg(test)]
+            let refused = shared.hooks.place_refused(&id);
+            #[cfg(not(test))]
+            let refused: Option<PlaceError> = None;
+            let staged = match refused {
+                Some(place) => Err(place),
+                None => zone_store::secondary_copies::stage(
+                    &shared.state_root,
+                    &id,
+                    &copy,
+                    primary,
+                    now,
+                    expires,
+                    mark,
+                ),
+            }
+            .map_err(|error| Stop::End(Why::Other(spoken_place(&id, &error, &error))))?;
             #[cfg(test)]
             let _held = shared.hooks.before_load();
             let load = CopyLoad {

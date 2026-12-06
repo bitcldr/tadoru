@@ -89,6 +89,7 @@ fn each_case_of_list_gives_its_words() {
         ..served.clone()
     };
     let listing = WitnessListing::Read {
+        copies: Ok(Vec::new()),
         file,
         rows: WitnessRows {
             rows: vec![served, fenced],
@@ -128,6 +129,7 @@ fn each_case_of_list_gives_its_words() {
         ]
     );
     let empty = WitnessListing::Read {
+        copies: Ok(Vec::new()),
         file: WitnessFile {
             history_lost: None,
             ..file
@@ -148,6 +150,7 @@ fn the_line_of_a_quarantine_row_names_what_passes_its_arc() {
     let half = 1_u32 << 31;
     let line = |old: state::OldSerials| {
         let listing = WitnessListing::Read {
+            copies: Ok(Vec::new()),
             file: WitnessFile {
                 made_at: UnixSeconds::new(NOW),
                 lineage: [0xab; 16],
@@ -241,7 +244,12 @@ fn a_raise_prints_its_row_and_list_gives_it_after() {
         )
         .unwrap();
     let lines = done.lines();
-    let command: String = done.command.iter().map(|o| format!("{o:02x}")).collect();
+    let command: String = done
+        .command
+        .unwrap()
+        .iter()
+        .map(|o| format!("{o:02x}"))
+        .collect();
     assert_eq!(
         lines,
         [

@@ -1332,6 +1332,26 @@ running revision holds the apex, the row goes. A secondary that holds a serial o
 the reset can take the next serials for older ones. So the command prints what it needs: a fresh
 transfer of the whole zone, or a wait until its copy expires.
 
+A secondary zone serves the serial of its primary, so no start moves its serial past a row. The
+commands read its copy as the next start reads it: `secondary.zone` in the directory of the zone
+under the state root, with the ZONEMD check of the start. They move no file of it. `accept` writes
+the row of a copy from its serial and its records. It leaves a secondary out where the start serves
+no copy of it: no file, a file that does not read, or a copy that fails a ZONEMD check that its load
+passed. It also leaves out a copy behind its row, or one at the serial of its row with other
+records. The way out names a move of the serial of the primary, or a `reset`. A secondary with no
+copy needs a `raise` with `--max-expire`. Give it the serial that the primary serves now, read with
+`dig soa @<primary> <apex>`. `zone witness list` adds to the row of a secondary the serial of its
+copy, or why it has none.
+
+`reset` of the apex of a secondary deletes its row and keeps its whole-zone time. Then it deletes
+`secondary.zone` and `secondary.checked` of the zone, and keeps `secondary.zone.damaged`. The next
+start serves no copy, and the zone transfers again from its primaries. Its next copy starts a new
+history at the serial that the primary serves. Where the delete fails, the command exits 1. Run
+`reset` again before you start the server, as its line says. Do the same after a crash of `reset`.
+Else the next start serves the old copy and writes its row again. A `reset` that finds no row and a
+copy deletes the copy alone, with no audit row. Where the witness was lost, the line of a `reset`
+also names the `raise` with `--max-expire` that lets the next copy load.
+
 ```bash
 tadoru zone witness raise home.arpa 2026110204
 # home.arpa.: first 2026110204, serial 2026110204, served, a new row
@@ -1343,7 +1363,10 @@ tadoru zone witness raise home.arpa 2026110204
 zone can hold. Each of the three commands writes the time until which this node answers every
 incremental transfer of the apex with the whole zone. That time is the time of the command plus that
 EXPIRE, or the largest EXPIRE that the row served, whichever is later. Left out, `accept` and
-`raise` take the EXPIRE of the SOA of the zone at the apex in the running revision. A `raise` of an
+`raise` take the EXPIRE of the SOA of the zone at the apex in the running revision. At a secondary
+with a copy, they take the expire that its load counted. That is the longest of three: the EXPIRE of
+its SOA, the refresh plus the retry of the zone, and the time from its transfer to its deadline. A
+`raise` of an
 apex that no zone holds needs the flag, and is refused without it. So does a `raise` of the apex of
 a secondary zone that holds no copy yet, which has no EXPIRE of its own. After a lost witness, no row says
 what EXPIRE this node gave out, so give the largest that any copy of the zone carried. The server

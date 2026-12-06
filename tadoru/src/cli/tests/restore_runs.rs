@@ -200,7 +200,7 @@ type Row = (Vec<u8>, u32, u32, state::WitnessState, bool);
 /// The rows of the witness of `roots` as `list` reads them, with the mark of a lost history.
 fn rows_of(roots: &Roots) -> (bool, Vec<Row>) {
     match config::witness_list(roots).unwrap() {
-        config::WitnessListing::Read { file, rows } => (
+        config::WitnessListing::Read { file, rows, .. } => (
             file.history_lost.is_some(),
             rows.rows
                 .into_iter()

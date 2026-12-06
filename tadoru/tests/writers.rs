@@ -221,6 +221,11 @@ const WRITES: &[Write] = &[
                 "crates/config/src/command/witness/tests/copies.rs",
                 "a fixture: the files of a copy deleted, as a restore deletes them",
             ),
+            (
+                "crates/config/src/command/witness/command.rs",
+                "a reset of the apex of a secondary, which deletes its copy once its row is gone, \
+                 with the server stopped and the lock of the state root held",
+            ),
         ],
     ),
     (

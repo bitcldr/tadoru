@@ -47,6 +47,10 @@ mod tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod mark_tests;
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod restore_tests;
+
 /// The name of the copy in the directory of its zone.
 pub const COPY: &str = zone::copy::COPY_FILE;
 
@@ -303,7 +307,8 @@ pub fn stage(
     expires: SystemTime,
     mark: CopyMark,
 ) -> Result<Staged, PlaceError> {
-    let directory = place::made_zone(state_root, id)?;
+    // With no `openat2`, only a first copy, where no file of the store stands.
+    let directory = place::zone_to_write(state_root, id, Some(restore_deletes_name))?;
     let text = copy.to_text(from, transferred, expires, mark);
     let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
     // The text of a copy is at most this bound, so the reader of a start takes every file that a
@@ -386,10 +391,14 @@ impl Staged {
     /// leaves the copy that stood, with no check, unless its deletion is what failed: its deadline
     /// is then the one of its load, which is no later. A sync that fails after the rename leaves the new copy in
     /// place, and a power loss can still bring back the one before it. The caller takes each
-    /// failure as a load that failed.
-    pub fn install(mut self) -> Result<(), PlaceError> {
+    /// failure as a load that failed. The directory that the stage held, for the check of the
+    /// copy ([`Installed::write_checked`]).
+    pub fn install(mut self) -> Result<Installed, PlaceError> {
+        let installed = Installed {
+            directory: self.directory.try_clone()?,
+        };
         let Some(temporary) = self.temporary.take() else {
-            return Ok(());
+            return Ok(installed);
         };
         let renamed =
             without_check(&self.directory).and_then(|()| self.directory.rename(&temporary, COPY));
@@ -397,7 +406,22 @@ impl Staged {
             self.directory.remove(&temporary).ok();
             return Err(error);
         }
-        self.directory.sync()
+        self.directory.sync().map(|()| installed)
+    }
+}
+
+/// A copy in place, with the directory of the zone that its stage held.
+#[derive(Debug)]
+pub struct Installed {
+    directory: place::Directory,
+}
+
+impl Installed {
+    /// Write `checked`, the check of the copy in place, as [`write_checked`] writes it, through the
+    /// directory that the stage held. So a check after the first copy of a system with no
+    /// `openat2` goes where that copy went, and opens nothing again.
+    pub fn write_checked(&self, checked: &Checked) -> Result<(), PlaceError> {
+        checked_in(&self.directory, checked)
     }
 }
 
@@ -414,14 +438,19 @@ impl Drop for Staged {
 /// directories up to the zone are made where they are missing. A failure before the rename leaves
 /// the file that stood, and deletes the temporary file. A sync of the directory that fails comes
 /// after the rename, so the new file stands, and a power loss can still bring back the one before
-/// it.
+/// it. The directory of the zone opens with no mount crossed, and a system with no `openat2`
+/// refuses the write: a check replaces the one that stands.
 pub fn write_checked(state_root: &Path, id: &ZoneId, checked: &Checked) -> Result<(), PlaceError> {
-    let directory = place::made_zone(state_root, id)?;
+    checked_in(&place::zone_to_write(state_root, id, None)?, checked)
+}
+
+/// The write of [`write_checked`] in the held directory of a zone.
+fn checked_in(directory: &place::Directory, checked: &Checked) -> Result<(), PlaceError> {
     let temporary = temporary_name(CHECKED);
     directory.write_temporary(&temporary, checked.to_text().as_bytes())?;
     // No file renames over a directory, so one at the name goes aside first.
     let renamed = match directory.holds_directory(CHECKED) {
-        true => aside(&directory, CHECKED),
+        true => aside(directory, CHECKED),
         false => Ok(()),
     }
     .and_then(|()| directory.rename(&temporary, CHECKED));
@@ -430,6 +459,24 @@ pub fn write_checked(state_root: &Path, id: &ZoneId, checked: &Checked) -> Resul
         return Err(error);
     }
     directory.sync()
+}
+
+/// The copy of the zone `id` as a start reads it: as [`read`], and refused where a mount stands at
+/// the directory of the zone, since the copy beneath it can be that of another node. On a system
+/// with no `openat2`, a directory on another device than `zones` counts as that mount.
+///
+/// # Errors
+///
+/// As [`read`], and [`PlaceError::MountPoint`] at a mount.
+pub fn read_at_start(
+    state_root: &Path,
+    id: &ZoneId,
+    apex: &Name<'static>,
+) -> Result<Option<Stored>, CopyUnread> {
+    if let Some(mount) = place::mount_at(state_root, id)? {
+        return Err(CopyUnread::Place(PlaceError::MountPoint(mount)));
+    }
+    read(state_root, id, apex)
 }
 
 /// The copy of the zone `id` at `apex` under `state_root`, with its header and its deadline, or
@@ -502,7 +549,7 @@ pub fn read(
 /// failed deletion or rename leaves it at `secondary.zone`, and a failed last sync comes after the
 /// rename, so it stands at `secondary.zone.damaged`, which a crash can still undo.
 pub fn set_aside(state_root: &Path, id: &ZoneId) -> Result<bool, PlaceError> {
-    let Some(directory) = place::zone(state_root, id)? else {
+    let Some(directory) = place::zone_for_delete(state_root, id, |name| name == COPY)? else {
         return Ok(false);
     };
     if !directory.stands(COPY) {
@@ -595,6 +642,12 @@ fn cleared(directory: &place::Directory, name: &str) -> Result<(), PlaceError> {
 /// Move the directory at `name` to the first free name of `<name>.aside`, `<name>.aside.2` and
 /// on, for a person, and sync `directory`. The server never reads nor deletes what it moved.
 fn aside(directory: &place::Directory, name: &str) -> Result<(), PlaceError> {
+    aside_unsynced(directory, name)?;
+    directory.sync()
+}
+
+/// [`aside`] with no sync, for a caller that syncs the directory once its other names went.
+fn aside_unsynced(directory: &place::Directory, name: &str) -> Result<(), PlaceError> {
     let free = (1..=ASIDE_NAMES)
         .map(|at| match at {
             1 => format!("{name}.{ASIDE}"),
@@ -602,15 +655,14 @@ fn aside(directory: &place::Directory, name: &str) -> Result<(), PlaceError> {
         })
         .find(|kept| !directory.stands(kept))
         .ok_or_else(|| PlaceError::Directory(directory.path_of(name)))?;
-    directory.rename(name, &free)?;
-    directory.sync()
+    directory.rename(name, &free)
 }
 
 /// Delete each temporary file of the files of a secondary in the directory of `id`, which a crash
 /// left, and sync the directory. Only a start calls it, before any write of its run: a staged copy
 /// of this run is a temporary file too. The names that went, in order.
 pub fn remove_strays(state_root: &Path, id: &ZoneId) -> Result<Vec<String>, PlaceError> {
-    let Some(directory) = place::zone(state_root, id)? else {
+    let Some(directory) = place::zone_for_delete(state_root, id, stray)? else {
         return Ok(Vec::new());
     };
     let strays: Vec<String> = directory
@@ -629,23 +681,46 @@ pub fn remove_strays(state_root: &Path, id: &ZoneId) -> Result<Vec<String>, Plac
 
 /// Delete the copy of `id`, its `secondary.checked` and each temporary file of them, and sync the
 /// directory, where the zone is no longer a secondary of the revision, so a zone made again at the
-/// id never takes a stale copy. A file that is gone is no error. A staged copy of the zone then
-/// fails its install. `secondary.zone.damaged` stays for a person. Whether anything went.
+/// id never takes a stale copy, or where a reset forgot its row. Where a mount or a system with no
+/// `openat2` refuses the delete, the copy stays: a start then takes none beneath a mount
+/// ([`read_at_start`]), but with no `openat2` a restart can serve that old copy. A file that is gone is no error. A
+/// staged copy of the zone then fails its install. `secondary.zone.damaged` stays for a person, and
+/// a directory at the name of the copy, of its check or of a temporary file moves aside for a
+/// person, as no deletion of a file takes it. The directory opens with no link followed and no
+/// mount crossed, and where that open is refused while no file to delete stands there, nothing
+/// goes ([`place::zone_to_change`]). It is synced where it stands, also where nothing was left to
+/// delete, so a run again after a sync that failed makes the deletes of the run before durable.
+/// Whether anything went.
 pub fn remove(state_root: &Path, id: &ZoneId) -> Result<bool, PlaceError> {
-    let Some(directory) = place::zone(state_root, id)? else {
-        return Ok(false);
-    };
+    match place::zone_for_delete(state_root, id, removes_name)? {
+        None => Ok(false),
+        Some(directory) => removed_in(&directory),
+    }
+}
+
+/// Whether `name` is a file that [`remove`] deletes: the copy, its check and the temporary files
+/// of both.
+fn removes_name(name: &str) -> bool {
+    name == COPY || name == CHECKED || stray(name)
+}
+
+/// The deletes of [`remove`] in the held directory of a zone, and its sync, also where nothing
+/// went: a run again after a sync that failed makes the deletes of the run before durable. A
+/// directory at one of the names moves aside, as no deletion of a file takes it.
+fn removed_in(directory: &place::Directory) -> Result<bool, PlaceError> {
     let mut removed = false;
     for name in directory.names()? {
-        if name == CHECKED && directory.holds_directory(CHECKED) {
-            aside(&directory, CHECKED)?;
-        } else if name == COPY || name == CHECKED || stray(&name) {
+        if !removes_name(&name) {
+            continue;
+        }
+        if directory.holds_directory(&name) {
+            aside_unsynced(directory, &name)?;
+            removed = true;
+        } else {
             removed |= directory.remove(&name)?;
         }
     }
-    if removed {
-        directory.sync()?;
-    }
+    directory.sync()?;
     Ok(removed)
 }
 
@@ -670,8 +745,10 @@ impl Swept {
 /// Delete the files of a secondary of each zone under `state_root` whose id is not in `kept`, the
 /// secondaries of the revision that a start serves, as [`remove`] does. A failure at one zone does
 /// not stop the others: it goes into [`Swept::failed`]. A name under `zones` that is not the id of
-/// a zone, a link or something that is not a directory at the name of a zone, and a directory with
-/// no file of a secondary hold nothing of this module, and are passed over.
+/// a zone, and a link or something that is not a directory at the name of a zone, hold nothing of
+/// this module, and are passed over. The directory of each other zone is synced, also where
+/// nothing in it went, so a start after a sync that failed makes the deletes before it durable.
+/// A mount there, or a system with no `openat2`, fails the zone only where a file must go.
 ///
 /// # Errors
 ///
@@ -689,13 +766,171 @@ pub fn remove_all_but(state_root: &Path, kept: &BTreeSet<ZoneId>) -> Result<Swep
         if kept.contains(&id) {
             continue;
         }
-        match remove(state_root, &id) {
+        // Synced also where nothing went: a start after a sync that failed finds the directory
+        // empty, and only a sync makes the deletes of the run before durable.
+        let removed = place::zone_to_change(&zones, id.as_str(), removes_name)
+            .and_then(|directory| directory.map_or(Ok(false), |directory| removed_in(&directory)));
+        match removed {
             Ok(true) => swept.removed.push(id),
             Ok(false) | Err(PlaceError::DirectoryLink(_) | PlaceError::NotDirectory(_)) => {}
             Err(error) => swept.failed.push((id, error)),
         }
     }
     Ok(swept)
+}
+
+/// Whether `name` is a file of a secondary that a restore deletes: the copy, its check, the damaged
+/// copy, and the temporary files of the first two. An archive holds none of them.
+fn restore_deletes_name(name: &str) -> bool {
+    name == COPY || name == CHECKED || name == DAMAGED || stray(name)
+}
+
+/// The path of each file of a secondary that a restore deletes under the state root at
+/// `state_root`, in the order of the zones and of the names ([`remove_for_restore`]): in each
+/// directory of a zone, `secondary.zone`, `secondary.checked`, `secondary.zone.damaged` and the
+/// temporary files of the first two. A directory at one of those names is in it too, which the
+/// delete moves aside. It reads by the path, as the preview of a restore reads what it deletes.
+///
+/// # Errors
+///
+/// `zones` or the directory of a zone, where it does not read: a link at `zones`, something that is
+/// not a directory there, or a listing that fails.
+pub fn restore_deletes(state_root: &Path) -> Result<Vec<PathBuf>, PlaceError> {
+    let Some(zones) = place::zones(state_root)? else {
+        return Ok(Vec::new());
+    };
+    Ok(restore_files(&zones)?
+        .iter()
+        .flat_map(|(directory, names)| names.iter().map(|name| directory.path_of(name)))
+        .collect())
+}
+
+/// Each directory of a zone under `zones`, held, with the names in it that a restore deletes, in
+/// order, also a directory with none, which the delete still syncs. A name that is not the id of a
+/// zone, and a link or something that is not a directory at the name of a zone, hold nothing of
+/// this module and are passed over, as [`remove_all_but`] passes them over. A mount at the name of
+/// a zone, or a system with no `openat2`, is refused where a file that a restore deletes stands
+/// there, and passed over where none stands ([`place::zone_to_change`]).
+fn restore_files(
+    zones: &place::Directory,
+) -> Result<Vec<(place::Directory, Vec<String>)>, PlaceError> {
+    let mut found = Vec::new();
+    for name in zones.names()? {
+        let Ok(id) = ZoneId::new(&name) else {
+            continue;
+        };
+        let directory = match place::zone_to_change(zones, id.as_str(), restore_deletes_name) {
+            Ok(Some(directory)) => directory,
+            Ok(None) | Err(PlaceError::DirectoryLink(_) | PlaceError::NotDirectory(_)) => continue,
+            Err(error) => return Err(error),
+        };
+        let names: Vec<String> = directory
+            .names()?
+            .into_iter()
+            .filter(|name| restore_deletes_name(name))
+            .collect();
+        found.push((directory, names));
+    }
+    Ok(found)
+}
+
+/// Delete each file of a secondary that [`restore_deletes`] lists, under the state root that
+/// `root` holds open, and sync each directory of a zone, also one with nothing left to delete.
+/// `root_path` names the root in the words of an error alone: nothing opens it again, so a path
+/// that names another directory now sends no delete there. No link is followed and no mount is
+/// crossed, at `zones` or at a zone. A directory at one of the names moves aside, as [`remove`]
+/// moves one. A restore calls it under its mark at each run, so a run after a crash deletes what
+/// the run before left, and syncs what it did not sync, and the next start finds no copy. The
+/// paths that went, in order.
+///
+/// # Errors
+///
+/// As [`restore_deletes`], and a deletion, a move or a sync that fails. What went before the
+/// failure stays gone.
+pub fn remove_for_restore(
+    root: std::os::fd::BorrowedFd<'_>,
+    root_path: &Path,
+) -> Result<Vec<PathBuf>, PlaceError> {
+    let Some(zones) = place::zones_under(root, root_path)? else {
+        return Ok(Vec::new());
+    };
+    let mut gone = Vec::new();
+    for (directory, names) in restore_files(&zones)? {
+        for name in names {
+            restore_fault(&directory, &name, RestoreFault::Unlink)?;
+            match directory.holds_directory(&name) {
+                true => aside_unsynced(&directory, &name)?,
+                false => match directory.remove(&name) {
+                    Ok(_) => {}
+                    Err(PlaceError::Directory(_)) => aside_unsynced(&directory, &name)?,
+                    Err(error) => return Err(error),
+                },
+            }
+            gone.push(directory.path_of(&name));
+            restore_fault(&directory, &name, RestoreFault::StopAfterOne)?;
+        }
+        restore_fault(&directory, "", RestoreFault::Sync)?;
+        directory.sync()?;
+    }
+    Ok(gone)
+}
+
+/// A point of [`remove_for_restore`] that a test makes fail once on its thread: the deletion of a
+/// file before it runs, a stop after the first file went with no sync, as a crash there leaves
+/// it, and the sync of a directory of a zone.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreFault {
+    Unlink,
+    StopAfterOne,
+    Sync,
+}
+
+/// The points of [`remove_for_restore`] in a build with no hook.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+#[derive(Debug, Clone, Copy)]
+enum RestoreFault {
+    Unlink,
+    StopAfterOne,
+    Sync,
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+thread_local! {
+    /// The point of the next delete of a restore of this thread that fails.
+    static FAIL_RESTORE: std::cell::Cell<Option<RestoreFault>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Make `fault` of the next delete of a restore of this thread fail once ([`remove_for_restore`]).
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn fail_next_restore_delete_at(fault: RestoreFault) {
+    FAIL_RESTORE.with(|fail| fail.set(Some(fault)));
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+pub(crate) fn fail_next_restore_delete_at() {}
+
+/// `fault` of a delete of a restore at `name` in `directory` comes next. It fails where a test
+/// asked for it.
+fn restore_fault(
+    directory: &place::Directory,
+    name: &str,
+    fault: RestoreFault,
+) -> Result<(), PlaceError> {
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    if FAIL_RESTORE.with(std::cell::Cell::get) == Some(fault) {
+        FAIL_RESTORE.with(|fail| fail.set(None));
+        return Err(PlaceError::Io {
+            path: directory.path_of(name),
+            source: std::io::Error::other(format!("{fault:?} of the delete failed in a test")),
+        });
+    }
+    let _ = (directory, name, fault);
+    Ok(())
 }
 
 /// Whether `name` is a temporary file of `secondary.zone` or of `secondary.checked`, as

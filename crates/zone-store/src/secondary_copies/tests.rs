@@ -653,8 +653,9 @@ fn the_files_of_a_zone_that_left_go() {
 
 /// The sweep of a start goes on past a zone directory that holds nothing of a secondary: a link at
 /// `zones/aaa`, to a directory with a copy, and a file at `zones/abc`, beside a stale copy at
-/// `zones/bbb`, whose files go. The copy behind the link stays. A zone whose files cannot go is
-/// named with why, and the sweep goes on past it.
+/// `zones/bbb`, whose files go. The copy behind the link stays. A zone whose files cannot go, here
+/// one whose directory the system refuses to open, also to root, is named with why, and the sweep
+/// goes on past it.
 #[test]
 fn the_sweep_goes_on_past_a_zone_that_fails() {
     let dir = tempfile::tempdir().unwrap();
@@ -675,9 +676,10 @@ fn the_sweep_goes_on_past_a_zone_that_fails() {
     std::fs::rename(root.join("zones/aaa"), &elsewhere).unwrap();
     std::os::unix::fs::symlink(&elsewhere, root.join("zones/aaa")).unwrap();
     std::fs::write(root.join("zones/abc"), "a file").unwrap();
-    // A directory at the copy of ccc, which no deletion of a file takes.
-    std::fs::remove_file(path(&root, &ccc)).unwrap();
-    std::fs::create_dir(path(&root, &ccc)).unwrap();
+    // The open of the directory of ccc is refused, so its copy cannot go.
+    super::place::hooks::BENEATH.with(|next| {
+        *next.borrow_mut() = Some((String::from("ccc"), rustix::io::Errno::ACCESS));
+    });
     let swept = remove_all_but(&root, &BTreeSet::new()).unwrap();
     assert_eq!(swept.removed(), std::slice::from_ref(&bbb));
     assert!(!path(&root, &bbb).exists());
@@ -689,7 +691,8 @@ fn the_sweep_goes_on_past_a_zone_that_fails() {
         panic!("{:?}", swept.failed());
     };
     assert_eq!(failed, &ccc);
-    assert!(matches!(why, PlaceError::Directory(_)), "{why}");
+    assert!(matches!(why, PlaceError::Io { .. }), "{why}");
+    assert!(path(&root, &ccc).exists());
 }
 
 /// A check of an older copy at the same serial never gives the deadline of a newer one: a copy at

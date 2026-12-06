@@ -38,7 +38,7 @@ use dns_proto::Name;
 use zone::copy::{CopyDeadline, CopyMark};
 use zone::zonemd::ZonemdOutcome;
 use zone::{ZoneId, Zones};
-use zone_store::secondary_copies::{CopyUnread, Stored};
+use zone_store::secondary_copies::{CopyUnread, PlaceError, Stored};
 
 use super::{
     HeldCopy, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND, StartCheck,
@@ -111,7 +111,7 @@ struct Done {
 fn read_and_verify(state_root: &Path, job: &Job) -> Done {
     #[cfg(test)]
     hooks_of_the_start::at_read(state_root);
-    let read = zone_store::secondary_copies::read(state_root, &job.id, &job.apex);
+    let read = zone_store::secondary_copies::read_at_start(state_root, &job.id, &job.apex);
     let verification = match (&read, job.policy) {
         (Ok(Some(stored)), Some(policy)) if policy != ZonemdPolicy::Off => {
             Some(Verification::of(stored.copy()))
@@ -127,7 +127,7 @@ fn read_and_verify(state_root: &Path, job: &Job) -> Done {
 
 /// What the start does with a copy, by its mark and its ZONEMD verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Verdict {
+pub(in crate::command) enum Verdict {
     /// The copy goes on to the gate of the start.
     Goes,
     /// The copy goes on and serves where the gate lets it, with a warning that names the reason,
@@ -142,7 +142,7 @@ enum Verdict {
 /// `outcome`, judged as `judged` under the value of the start, which is not `off`. A copy marked
 /// `verified` needs `Verified` by the same pair. Any other copy is judged as a try judges it, and
 /// a refusal only doubts it, because no build verified it.
-fn verdict(
+pub(in crate::command) fn verdict(
     mark: Option<CopyMark>,
     outcome: &ZonemdOutcome,
     judged: Result<CopyMark, &'static str>,
@@ -206,6 +206,9 @@ impl Locked<'_> {
                     tracing::info!(zone = %id, files = ?strays, "the start deleted the temporary files of a copy that a crash left");
                 }
                 Ok(_) => {}
+                Err(error) if held_back(&error) => {
+                    tracing::error!(zone = %id, %error, "the start could not delete the temporary files of a copy")
+                }
                 Err(error) => {
                     tracing::warn!(zone = %id, %error, "the start could not delete the temporary files of a copy")
                 }
@@ -279,7 +282,14 @@ impl Locked<'_> {
                     tracing::info!(zone = %id, "the start deleted the copy of a zone that is no longer a secondary zone");
                 }
                 for (id, error) in swept.failed() {
-                    tracing::warn!(zone = %id, %error, "the start could not delete the copy of a zone that is no longer a secondary zone");
+                    match held_back(error) {
+                        true => {
+                            tracing::error!(zone = %id, %error, "the start could not delete the copy of a zone that is no longer a secondary zone")
+                        }
+                        false => {
+                            tracing::warn!(zone = %id, %error, "the start could not delete the copy of a zone that is no longer a secondary zone")
+                        }
+                    }
                 }
             }
             Err(error) => {
@@ -302,9 +312,14 @@ impl Locked<'_> {
             Err(unread) => unread,
         };
         let path = zone_store::secondary_copies::path(state_root, id);
+        if let CopyUnread::Place(place @ PlaceError::MountPoint(_)) = &unread {
+            tracing::error!(zone = %id, file = %path.display(), reason = %place, "a mount stands at the directory of a secondary zone, so the start takes no copy there and the zone starts with no copy");
+            return None;
+        }
         let moved = match unread.damaged() {
-            true => zone_store::secondary_copies::set_aside(state_root, id).map_err(|error| {
-                tracing::warn!(zone = %id, %error, "the copy of a secondary zone could not be moved aside");
+            true => zone_store::secondary_copies::set_aside(state_root, id).map_err(|error| match held_back(&error) {
+                true => tracing::error!(zone = %id, %error, "the copy of a secondary zone could not be moved aside"),
+                false => tracing::warn!(zone = %id, %error, "the copy of a secondary zone could not be moved aside"),
             }),
             false => Ok(false),
         };
@@ -377,8 +392,9 @@ impl Locked<'_> {
                 )))
             }
             Verdict::Damaged => {
-                let moved = zone_store::secondary_copies::set_aside(state_root, id).map_err(|error| {
-                    tracing::warn!(zone = %id, %error, "the copy of a secondary zone could not be moved aside, so the move did not finish and the copy can stand at either name");
+                let moved = zone_store::secondary_copies::set_aside(state_root, id).map_err(|error| match held_back(&error) {
+                    true => tracing::error!(zone = %id, %error, "the copy of a secondary zone could not be moved aside, so the move did not finish and the copy can stand at either name"),
+                    false => tracing::warn!(zone = %id, %error, "the copy of a secondary zone could not be moved aside, so the move did not finish and the copy can stand at either name"),
                 });
                 tracing::warn!(
                     zone = %id,
@@ -768,4 +784,10 @@ fn taken_into(locked: &Locked<'_>, snapshot: &Snapshot, read: Vec<Read>) -> (Zon
         }
     }
     (set, taken)
+}
+
+/// Whether `error` holds the files of a secondary back until a person acts: a mount at the
+/// directory of the zone, or a system with no `openat2` where a file must go. Those log at error.
+fn held_back(error: &PlaceError) -> bool {
+    matches!(error, PlaceError::MountPoint(_) | PlaceError::NoBeneath(_))
 }

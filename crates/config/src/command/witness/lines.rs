@@ -219,7 +219,7 @@ impl WitnessListing {
     /// its state, its zone, its time and its largest EXPIRE, each row past the bound with its way
     /// out, and the end of the whole-zone time of each apex that has a quarantine row.
     pub fn lines(&self) -> Vec<String> {
-        let (file, rows) = match self {
+        let (file, rows, copies) = match self {
             Self::NotMade => {
                 return vec![String::from(
                     "the serial witness does not exist yet: no start of the server made it",
@@ -258,7 +258,7 @@ impl WitnessListing {
                      lost witness and makes it again"
                 )];
             }
-            Self::Read { file, rows } => (file, rows),
+            Self::Read { file, rows, copies } => (file, rows, copies),
         };
         let mut lines = vec![format!(
             "the serial witness was made at {}, lineage {}",
@@ -290,6 +290,17 @@ impl WitnessListing {
                 utc_text(row.served_at.value()),
                 expire_words(row.max_expire)
             );
+            if let Ok(copies) = copies
+                && let Some(listed) = copies.iter().find(|listed| listed.apex == row.apex)
+            {
+                line.push_str(&match &listed.copy {
+                    Ok(serial) => format!(
+                        ", secondary zone {}, its copy holds serial {serial}",
+                        listed.zone
+                    ),
+                    Err(why) => format!(", secondary zone {} {why}", listed.zone),
+                });
+            }
             if let Some(spent) = row.spent_at {
                 line.push_str(&format!(
                     ", history spent at {}: its zone stops until `tadoru zone witness reset {}`",
@@ -308,6 +319,11 @@ impl WitnessListing {
             ));
         }
         lines.extend(rows.quarantine.iter().map(quarantine_line));
+        if let Err(why) = copies {
+            lines.push(format!(
+                "the copies of the secondary zones were not read, since {why}, so no row names one"
+            ));
+        }
         lines
     }
 }
@@ -325,7 +341,19 @@ impl WitnessCommandDone {
 
     /// The lines of what the command wrote, without what its open found.
     fn written_lines(&self) -> Vec<String> {
-        let mut lines: Vec<String> = self.rows.iter().map(row_line).collect();
+        let secondary = self.copy.as_ref().map(|copy| &copy.zone);
+        let mut lines: Vec<String> = self
+            .rows
+            .iter()
+            .map(|row| row_line(row, secondary))
+            .collect();
+        if let (Some(copy), None) = (&self.copy, self.command) {
+            lines.push(format!(
+                "{}: the serial witness holds no row, so the reset deletes the copy of secondary \
+                 zone {} alone, and writes no row and no audit row",
+                copy.apex, copy.zone
+            ));
+        }
         lines.extend(self.quarantine.iter().map(quarantine_line));
         if self.kind == WitnessCommandKind::Reset {
             for row in &self.rows {
@@ -346,6 +374,9 @@ impl WitnessCommandDone {
                 ));
             }
         }
+        if let Some(copy) = &self.copy {
+            lines.push(copy.line());
+        }
         if let Some(error) = &self.unread {
             lines.push(format!(
                 "the rows landed, and the quarantine rows did not read back: {error}. `tadoru \
@@ -358,12 +389,27 @@ impl WitnessCommandDone {
                  or command settles it"
             ));
         }
-        lines.push(format!(
-            "{} landed as command {}",
-            kind_word(self.kind),
-            hex(&self.command)
-        ));
+        if let Some(command) = &self.command {
+            lines.push(format!(
+                "{} landed as command {}",
+                kind_word(self.kind),
+                hex(command)
+            ));
+        }
         lines
+    }
+
+    /// The exit status of the command: 1 where the delete of the copy of a secondary after a reset
+    /// failed, so a reset again is owed before the start, and 0 otherwise.
+    pub fn exit(&self) -> u8 {
+        match self
+            .copy
+            .as_ref()
+            .is_some_and(|copy| matches!(copy.deleted, super::command::CopyDeleted::Failed(_)))
+        {
+            true => 1,
+            false => 0,
+        }
     }
 }
 
@@ -376,14 +422,20 @@ fn kind_word(kind: WitnessCommandKind) -> &'static str {
     }
 }
 
-/// The line of one row of an audited command: the row after it, and the row before it.
-fn row_line(row: &IntendedRow) -> String {
+/// The line of one row of an audited command: the row after it, and the row before it. A row that
+/// goes names `secondary`, the secondary zone at its apex, where one holds it.
+fn row_line(row: &IntendedRow, secondary: Option<&zone::ZoneId>) -> String {
     let apex = apex_shown(&row.apex);
     match (&row.old, &row.new) {
         (Some(old), Some(new)) => {
             format!("{apex}: {}, was {}", content_words(new), content_words(old))
         }
         (None, Some(new)) => format!("{apex}: {}, a new row", content_words(new)),
+        (Some(old), None) if let Some(zone) = secondary => format!(
+            "{apex}: the row is gone, since secondary zone {zone} holds the apex and its serial is \
+             its primary's, and its quarantine row stays. It was {}",
+            content_words(old)
+        ),
         (Some(old), None) => format!(
             "{apex}: the row is gone, since no zone of the running revision serves the apex, and \
              its quarantine row stays. It was {}",

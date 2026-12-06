@@ -21,6 +21,11 @@ use super::super::ConfigManager;
 use super::WitnessStartError;
 use crate::command::WitnessHandle;
 
+mod secondaries;
+
+use secondaries::secondaries_in_generation;
+use secondaries::{SecondaryAtHead, raise_way};
+
 /// What `list` finds, beside the mark `witness_since`.
 #[derive(Debug)]
 pub enum WitnessListing {
@@ -38,15 +43,29 @@ pub enum WitnessListing {
     /// store with no file. The next start, or `accept`, `raise` or `reset`, makes it again with the
     /// mark of a lost history.
     Lost { cause: String },
-    /// The store, with its store row and every row.
+    /// The store, with its store row and every row, and the copy of each secondary of the running
+    /// revision whose apex has a row, or why the running revision did not read.
     Read {
         file: WitnessFile,
         rows: WitnessRows,
+        copies: Result<Vec<ListedCopy>, String>,
     },
     /// No mark, and a file that does not read or the log of a store with no file. A store existed,
     /// and its mark is gone too. The commands refuse it, so that none of them gives up a history
     /// whose mark alone was lost: start the server first, which reads it as a loss.
     UnmarkedLoss { cause: String },
+}
+
+/// The copy of a secondary zone whose apex has a row, as `list` reads it: by the rules of a copy,
+/// with no ZONEMD verification, and with nothing moved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedCopy {
+    /// The apex in lowercased wire form, as the row holds it.
+    pub apex: Vec<u8>,
+    /// The secondary zone that holds the apex in the running revision.
+    pub zone: zone::ZoneId,
+    /// The serial of its copy, or why it has none, as words that follow "secondary zone <id>".
+    pub copy: Result<Serial, String>,
 }
 
 /// Why a command of the witness refused or failed, with its way out.
@@ -97,17 +116,25 @@ pub enum WitnessCommandError {
     Refused(String),
     /// Step 2 of the audit reported a failure. The command settled its audit row at once, by the
     /// entry that the store holds, so `settled` says whether the rows landed.
-    #[error("{}", step_two_text(.error, .settled.as_ref()))]
+    #[error("{}", step_two_text(.error, .settled.as_ref(), .copy.as_deref()))]
     StepTwo {
         error: state::StoreError,
         /// How the audit row settled, or `None` where that settle failed too.
         settled: Option<AuditState>,
+        /// The delete of the copy of the secondary at the apex of a reset, which follows a row
+        /// that landed, or which waits while nothing proves that it landed. `None` for any other
+        /// command. Boxed, so the error stays small.
+        copy: Option<Box<CopyCleanup>>,
     },
 }
 
 /// The words of a failed step 2, by how its audit row settled.
-fn step_two_text(error: &state::StoreError, settled: Option<&AuditState>) -> String {
-    match settled {
+fn step_two_text(
+    error: &state::StoreError,
+    settled: Option<&AuditState>,
+    copy: Option<&CopyCleanup>,
+) -> String {
+    let text = match settled {
         Some(AuditState::Applied) => format!(
             "the write of the serial witness reported a failure, and its rows landed all the same: \
              {error}. The command is done"
@@ -121,6 +148,75 @@ fn step_two_text(error: &state::StoreError, settled: Option<&AuditState>) -> Str
              landed: {error}. The next start or command settles it. Read the rows with `tadoru \
              zone witness list` before you run it again"
         ),
+    };
+    match copy {
+        Some(copy) => format!("{text}\n{}", copy.line()),
+        None => text,
+    }
+}
+
+/// The delete of the copy of a secondary whose row a reset forgot, so that the next start reads no
+/// old copy, writes no row at its serial, and takes the copy that its primary serves now.
+#[derive(Debug)]
+pub struct CopyCleanup {
+    /// The secondary zone that holds the apex.
+    pub zone: zone::ZoneId,
+    /// The apex, as a name.
+    pub apex: String,
+    /// What came of the delete.
+    pub deleted: CopyDeleted,
+    /// Whether the store holds the mark of a lost history, so that the next copy waits for a raise.
+    pub lost: bool,
+    /// The primaries of the secondary, for the words of a raise. Empty where they do not read.
+    pub primaries: Vec<std::net::SocketAddr>,
+}
+
+/// What came of the delete of the copy of a secondary after a reset.
+#[derive(Debug)]
+pub enum CopyDeleted {
+    /// `secondary.zone` and `secondary.checked` are gone; `true` where one of them stood.
+    Gone(bool),
+    /// The delete failed. The row is gone all the same, and a reset again deletes the copy.
+    Failed(String),
+    /// Nothing proves yet that the row is gone, so the copy stays. A reset again settles the
+    /// command first, and then deletes the copy.
+    Owed,
+}
+
+impl CopyCleanup {
+    /// The line of the delete, with the way out where it is owed or failed, and the raise that a
+    /// lost history needs before the next copy loads.
+    pub fn line(&self) -> String {
+        let (zone, apex) = (&self.zone, &self.apex);
+        let mut line = match &self.deleted {
+            CopyDeleted::Gone(true) => format!(
+                "the copy of secondary zone {zone} on the disk is deleted, so the next start serves \
+                 no copy of {apex}, and the zone transfers again from its primaries. Its next copy \
+                 starts a new history at the serial of its primary"
+            ),
+            CopyDeleted::Gone(false) => format!(
+                "secondary zone {zone} holds no copy on the disk, so the zone transfers again from \
+                 its primaries after the start. Its next copy starts a new history at the serial of \
+                 its primary"
+            ),
+            CopyDeleted::Failed(why) => format!(
+                "the copy of secondary zone {zone} on the disk could not be deleted: {why}. Run \
+                 `tadoru zone witness reset {apex}` again before you start the server, which \
+                 deletes it: else the next start serves the old copy and its serial again"
+            ),
+            CopyDeleted::Owed => format!(
+                "the copy of secondary zone {zone} on the disk is not deleted yet, since nothing \
+                 proves that the row is gone. Run `tadoru zone witness reset {apex}` again before \
+                 you start the server: it settles the command first, and then deletes the copy"
+            ),
+        };
+        if self.lost {
+            line.push_str(&format!(
+                ". The serial witness was lost, so a copy of {apex} loads only once a row stands. {}",
+                secondaries::raise_way(apex, &self.primaries)
+            ));
+        }
+        line
     }
 }
 
@@ -131,8 +227,9 @@ pub struct WitnessCommandDone {
     pub found: WitnessFound,
     /// Each audit row that the last run left, settled before the command.
     pub settled: Vec<SettledCommand>,
-    /// The id of the command, which the audit row holds.
-    pub command: [u8; 16],
+    /// The id of the command, which the audit row holds. `None` for a reset that found no row and
+    /// only deleted the copy of a secondary, which writes no row and so no audit row.
+    pub command: Option<[u8; 16]>,
     /// Which command it was.
     pub kind: WitnessCommandKind,
     /// Each apex with its row before and after, and its quarantine row, as the audit row holds it.
@@ -146,6 +243,8 @@ pub struct WitnessCommandDone {
     /// The read of the quarantine rows after step 3 that failed, where it did. The rows landed all
     /// the same, and `quarantine` is empty: `tadoru zone witness list` shows them.
     pub unread: Option<state::StoreError>,
+    /// The delete of the copy of the secondary at the apex of a reset, where a secondary holds it.
+    pub copy: Option<CopyCleanup>,
 }
 
 /// Where a test stops an audited command. A stop at a crash point returns a refusal that names it,
@@ -170,6 +269,13 @@ pub enum WitnessCommandStop {
     StepTwoFailsAfterCommit,
     /// The read of the quarantine rows after step 3 fails.
     ReadFailsAfterStepThree,
+    /// A crash after the row of a reset landed, before the delete of the copy of its secondary.
+    BeforeCopyCleanup,
+    /// The delete of the copy of the secondary of a reset fails.
+    CopyCleanupFails,
+    /// Step 2 commits and then reports a failure, and the settle after it fails too, so nothing
+    /// proves whether the rows landed.
+    StepTwoAndItsSettleFail,
 }
 
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
@@ -225,6 +331,12 @@ pub(in crate::command) struct ZoneAtHead {
     pub head: state::FreezeHead,
     /// Why the reading stops the zone for its journal, where it does.
     pub stopped: Option<String>,
+    /// E, the expire of the copy of a secondary, as its load and the start count it: the largest
+    /// EXPIRE that its secondaries can hold where the command states none. `None` for a zone of
+    /// files, which states the EXPIRE of its SOA.
+    pub expire: Option<u32>,
+    /// Whether the zone is the copy of a secondary, whose serial is its primary's and never moves.
+    pub copied: bool,
 }
 
 /// What `accept` did: the rows that it wrote, and each zone that it left out with its reason and
@@ -331,8 +443,49 @@ pub fn witness_list(roots: &crate::Roots) -> Result<WitnessListing, WitnessComma
             cause: format!("{} does not read: {problem}", path.display()),
         },
         (true, WitnessLook::Older { version }) => WitnessListing::Older { version },
-        (true, WitnessLook::Store { file, rows }) => WitnessListing::Read { file, rows },
+        (true, WitnessLook::Store { file, rows }) => {
+            let copies = listed_copies(state_root, &rows);
+            WitnessListing::Read { file, rows, copies }
+        }
     })
+}
+
+/// The copy of each secondary of the running revision of `state_root` whose apex has a row of
+/// `rows`, in the order of the rows, or why the running revision did not read. It reads the pointer
+/// of the generations and the `zone.toml` of each zone of the running one, and opens no database.
+fn listed_copies(
+    state_root: &std::path::Path,
+    rows: &WitnessRows,
+) -> Result<Vec<ListedCopy>, String> {
+    let generations = crate::generation::Generations::new(state_root);
+    let Some(revision) = generations
+        .current()
+        .map_err(|error| format!("the running revision does not read: {error}"))?
+    else {
+        return Ok(Vec::new());
+    };
+    let secondaries = secondaries_in_generation(&generations.directory(revision))
+        .ok_or_else(|| format!("the directory of revision {revision} does not read"))?;
+    let mut copies = Vec::new();
+    for row in &rows.rows {
+        let Some((zone, apex)) = secondaries
+            .iter()
+            .find(|(_, apex)| apex.wire().eq_ignore_ascii_case(&row.apex))
+        else {
+            continue;
+        };
+        let copy = match zone_store::secondary_copies::read_at_start(state_root, zone, apex) {
+            Ok(Some(stored)) => Ok(stored.copy().zone().soa().serial),
+            Ok(None) => Err(String::from("holds no copy on the disk")),
+            Err(unread) => Err(format!("holds a copy that does not read: {unread}")),
+        };
+        copies.push(ListedCopy {
+            apex: row.apex.clone(),
+            zone: zone.clone(),
+            copy,
+        });
+    }
+    Ok(copies)
 }
 
 /// The witness that a command opened, with what the open did.
@@ -377,6 +530,11 @@ fn accepted_write(
     };
     let serial = zone.soa().serial;
     let digest = zone.digest();
+    if let Some(row) = row
+        && held.copied
+    {
+        copy_checks(held, row)?;
+    }
     if let Some(row) = row {
         let other_records = row.digest != Some(digest.octets())
             || row.digest_version != zone::ContentDigest::VERSION;
@@ -424,8 +582,47 @@ fn accepted_write(
             spent_at: None,
         },
         head: held.head,
-        stated_expire: Some(max_expire.unwrap_or(zone.soa().expire)),
+        stated_expire: Some(max_expire.unwrap_or(held.expire.unwrap_or(zone.soa().expire))),
     })
+}
+
+/// The checks of `accept` for the copy of a secondary `held` over its row `row`, in the words of
+/// a secondary: its serial is its primary's, so no start moves it past the row, and the way out is
+/// a move of the serial of the primary, or a reset that deletes the row and the copy.
+fn copy_checks(held: &ZoneAtHead, row: &state::WitnessRow) -> Result<(), String> {
+    let zone = &held.zone;
+    let (id, apex) = (zone.id(), zone.apex());
+    let serial = zone.soa().serial;
+    let reset = format!(
+        "run `tadoru zone witness reset {apex}`, which deletes the row and the copy, and start the \
+         server: the zone transfers again and starts a new history at the serial of its primary"
+    );
+    let digest = zone.digest();
+    let other_records =
+        row.digest != Some(digest.octets()) || row.digest_version != zone::ContentDigest::VERSION;
+    if serial == row.serial && other_records {
+        return Err(format!(
+            "the copy of secondary zone {id} holds serial {serial} with other records than {apex} \
+             served at {serial}, so one serial would name two contents: its primary changed the \
+             zone and kept its serial. Move the serial of the primary ahead of {serial}, or {reset}"
+        ));
+    }
+    if serial != row.serial && !serial.is_ahead_of(row.serial) {
+        return Err(format!(
+            "the copy of secondary zone {id} holds serial {serial}, and {apex} served serial {}, \
+             ahead of it: its primary went back. Move the serial of the primary past {}, or {reset}",
+            row.serial, row.serial
+        ));
+    }
+    if !zone::is_inside_bound(serial, row.first) {
+        return Err(format!(
+            "the copy of secondary zone {id} holds serial {serial}, at or past 2^31 from the first \
+             serial {} of {apex}. Run `tadoru zone witness reset {apex}`, which deletes the row and \
+             the copy, and start the server: the zone transfers again",
+            row.first
+        ));
+    }
+    Ok(())
 }
 
 /// The first and the last serial that a `raise` past the row of F `first` and W `witness` can take,
@@ -525,10 +722,21 @@ impl WitnessHandle<'_> {
     /// zone of the running revision at the apex, turned on or off and of any id, F becomes W. With
     /// none, the row goes, and its quarantine row stays.
     ///
+    /// A secondary zone at the apex cannot move its serial past W, so its row goes too, and then its
+    /// copy on the disk ([`CopyCleanup`]): else the next start would serve the old copy and write a
+    /// row at its serial again. The delete comes once the row is proven gone: after the audited
+    /// command, or after a step 2 that failed and whose rows landed all the same. Where nothing
+    /// proves it, the copy stays, and a reset again settles the command first. A reset that finds no
+    /// row at the apex of a secondary deletes its copy alone, with no audit row: that finishes a
+    /// reset whose delete did not, whatever the start did between them. Where it finds no copy
+    /// either, and the quarantine row of a reset before stands, it ends with the line of a copy
+    /// that is gone: its sync made the deletes of the reset before durable.
+    ///
     /// # Errors
     ///
-    /// [`WitnessCommandError::Refused`] for a text that is no name and for an apex with no row,
-    /// before any audit row. The errors of `ConfigManager::open_for_command` and of the audit.
+    /// [`WitnessCommandError::Refused`] for a text that is no name and for an apex with no row, no
+    /// copy of a secondary to delete and no reset before, before any audit row. The errors of
+    /// `ConfigManager::open_for_command` and of the audit.
     pub fn reset_witness(
         self,
         apex: &str,
@@ -539,27 +747,183 @@ impl WitnessHandle<'_> {
         self.manager.next_start_decides()?;
         let opened = self.manager.open_for_command("reset", now)?;
         let rows = opened.store.read_all()?;
+        let lost = opened.store.file()?.history_lost.is_some();
+        let secondary = self.manager.secondary_holding(&wire)?;
         let held = rows.rows.iter().any(|row| row.apex == wire)
             || rows.past_bound.iter().any(|row| row.apex == wire);
         if !held {
-            let raise = match opened.store.file()?.history_lost {
-                Some(_) => format!(
+            let mut primaries_of_secondary = None;
+            if let Some((zone, primaries)) = secondary {
+                let copy = self.manager.copy_cleanup(zone, &name, primaries, lost);
+                primaries_of_secondary = Some(copy.primaries.clone());
+                // The quarantine row that a reset keeps: a reset again after one whose delete
+                // failed finds no copy, and its sync made the deletes durable, so it ends there.
+                let reset_before = rows.quarantine.iter().any(|row| row.apex == wire);
+                if reset_before || !matches!(copy.deleted, CopyDeleted::Gone(false)) {
+                    return Ok(WitnessCommandDone {
+                        found: opened.found,
+                        settled: opened.settled,
+                        command: None,
+                        kind: WitnessCommandKind::Reset,
+                        rows: Vec::new(),
+                        quarantine: rows
+                            .quarantine
+                            .into_iter()
+                            .filter(|row| row.apex == wire)
+                            .collect(),
+                        unsettled: None,
+                        unread: None,
+                        copy: Some(copy),
+                    });
+                }
+            }
+            let raise = match (lost, primaries_of_secondary) {
+                // A secondary with no copy holds no EXPIRE, so its raise names one.
+                (true, Some(primaries)) => format!(
+                    ". The serial witness was lost, and {name} is served by a secondary zone with \
+                     no copy on the disk. {}",
+                    secondaries::raise_way(&name.to_string(), &primaries)
+                ),
+                (true, None) => format!(
                     ". The serial witness was lost, so run `tadoru zone witness raise {name} \
                      <serial>` with the serial that its secondaries hold"
                 ),
-                None => String::new(),
+                (false, _) => String::new(),
             };
             return Err(WitnessCommandError::Refused(format!(
                 "the serial witness holds no row of {name}, so there is no history to start \
                  again{raise}"
             )));
         }
-        let write = match self.manager.zone_at_apex(&wire)? {
-            true => WitnessWrite::Reset { apex: wire },
-            false => WitnessWrite::Forget { apex: wire },
+        let write = match (&secondary, self.manager.zone_at_apex(&wire)?) {
+            (Some(_), _) | (None, false) => WitnessWrite::Forget { apex: wire },
+            (None, true) => WitnessWrite::Reset { apex: wire },
         };
-        self.manager
-            .audited(opened, WitnessCommandKind::Reset, &[write], actor, now)
+        let done = self
+            .manager
+            .audited(opened, WitnessCommandKind::Reset, &[write], actor, now);
+        let Some((zone, primaries)) = secondary else {
+            return done;
+        };
+        match done {
+            Ok(mut done) => {
+                #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+                crash_here(WitnessCommandStop::BeforeCopyCleanup)?;
+                done.copy = Some(self.manager.copy_cleanup(zone, &name, primaries, lost));
+                Ok(done)
+            }
+            // The rows landed, though step 2 reported a failure: the copy goes as after a step 2
+            // that worked.
+            Err(WitnessCommandError::StepTwo {
+                error,
+                settled: Some(AuditState::Applied),
+                ..
+            }) => Err(WitnessCommandError::StepTwo {
+                error,
+                settled: Some(AuditState::Applied),
+                copy: Some(Box::new(
+                    self.manager.copy_cleanup(zone, &name, primaries, lost),
+                )),
+            }),
+            // No row changed: the row stands, and a reset again forgets it and deletes the copy.
+            Err(
+                failed @ WitnessCommandError::StepTwo {
+                    settled: Some(AuditState::Failed),
+                    ..
+                },
+            ) => Err(failed),
+            // Nothing proves whether the row is gone, so the copy stays until a reset again settles
+            // the command.
+            Err(WitnessCommandError::StepTwo { error, settled, .. }) => {
+                Err(WitnessCommandError::StepTwo {
+                    error,
+                    settled,
+                    copy: Some(Box::new(CopyCleanup {
+                        zone,
+                        apex: name.to_string(),
+                        deleted: CopyDeleted::Owed,
+                        lost,
+                        primaries,
+                    })),
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl ConfigManager {
+    /// The secondary zone of the running revision at the apex `wire`, turned on or off, with its
+    /// primaries for the words of a raise, or `None` where no secondary holds the apex. The
+    /// primaries are empty where the settings of the zone, or the revision with its journals, do
+    /// not read.
+    ///
+    /// # Errors
+    ///
+    /// [`WitnessCommandError::Refused`] where the running revision does not read.
+    fn secondary_holding(
+        &self,
+        wire: &[u8],
+    ) -> Result<Option<(zone::ZoneId, Vec<std::net::SocketAddr>)>, WitnessCommandError> {
+        let refused = |error: String| WitnessCommandError::Refused(error);
+        let Some(revision) = self
+            .generations
+            .current()
+            .map_err(|error| refused(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let unserved = self
+            .snapshot_of(revision)
+            .map_err(|error| refused(error.to_string()))?;
+        let Some(zone) = unserved
+            .zones
+            .iter()
+            .find(|zone| unserved.secondaries.contains(zone.id()) && super::apex_of(zone) == wire)
+            .map(|zone| zone.id().clone())
+        else {
+            return Ok(None);
+        };
+        let primaries = self
+            .heads_of_revision()
+            .ok()
+            .flatten()
+            .and_then(|(_, snapshot)| self.secondary_of(&snapshot, &zone).ok().flatten())
+            .map(|secondary| secondary.primaries().iter().copied().collect())
+            .unwrap_or_default();
+        Ok(Some((zone, primaries)))
+    }
+
+    /// Delete `secondary.zone` and `secondary.checked` of the secondary `zone` at `apex`, whose row
+    /// a reset forgot, and sync its directory. The caller holds the lock of the state root, so no
+    /// server reads or writes the copy.
+    fn copy_cleanup(
+        &self,
+        zone: zone::ZoneId,
+        apex: &dns_proto::Name<'_>,
+        primaries: Vec<std::net::SocketAddr>,
+        lost: bool,
+    ) -> CopyCleanup {
+        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+        let failed = stop_here(WitnessCommandStop::CopyCleanupFails).then(|| {
+            String::from("the test makes the delete fail, as a full or a read-only disk does")
+        });
+        #[cfg(not(all(debug_assertions, any(test, feature = "test-support"))))]
+        let failed: Option<String> = None;
+        let deleted = match failed {
+            Some(why) => CopyDeleted::Failed(why),
+            None => match zone_store::secondary_copies::remove(&self.roots.state.path, &zone) {
+                Ok(removed) => CopyDeleted::Gone(removed),
+                Err(error) => CopyDeleted::Failed(error.to_string()),
+            },
+        };
+        CopyCleanup {
+            zone,
+            apex: apex.to_string(),
+            deleted,
+            lost,
+            primaries,
+        }
     }
 }
 
@@ -624,7 +988,7 @@ impl WitnessHandle<'_> {
         let (wire, name) = apex_of_text(apex)?;
         self.manager.next_start_decides()?;
         let opened = self.manager.open_for_command("raise", now)?;
-        let heads = self.manager.zones_at_head()?;
+        let (heads, uncopied) = self.manager.heads_and_copies(Some(&wire), now)?;
         let at_apex = heads
             .iter()
             .find(|held| super::witnessed(&held.zone) && super::apex_of(&held.zone) == wire);
@@ -637,7 +1001,11 @@ impl WitnessHandle<'_> {
             )));
         }
         let head = at_apex.map_or(state::FreezeHead::NotFrozen, |held| held.head);
-        let id = at_apex.map(|held| held.zone.id().to_string());
+        // The secondary with no copy at the apex, which the row names too.
+        let uncopied = uncopied.first();
+        let id = at_apex
+            .map(|held| held.zone.id().to_string())
+            .or_else(|| uncopied.map(|secondary| secondary.id.to_string()));
         let zone_word = id.clone().unwrap_or_default();
         // A row that no raise can pass names the reset first, whatever the serial.
         if let Some(row) = rows.rows.iter().find(|row| row.apex == wire) {
@@ -647,6 +1015,15 @@ impl WitnessHandle<'_> {
             };
             if raise_room(row.first, row.serial, frozen).is_none() {
                 let way = match at_apex {
+                    Some(held) if held.copied => format!(
+                        "No raise past {} has room inside 2^31 from the first serial {}. Run \
+                         `tadoru zone witness reset {name}`, which deletes the row and the copy of \
+                         secondary zone {}, and start the server: the zone transfers again and \
+                         starts a new history at the serial of its primary",
+                        row.serial,
+                        row.first,
+                        held.zone.id()
+                    ),
                     Some(held) => way_past(
                         held.zone.id(),
                         &name.to_string(),
@@ -702,13 +1079,15 @@ impl WitnessHandle<'_> {
         };
         let stated = match (max_expire, at_apex) {
             (Some(stated), _) => stated,
-            (None, Some(held)) => held.zone.soa().expire,
-            // `zones_at_head` leaves out a secondary with no copy, which holds no EXPIRE of its own.
-            (None, None) if let Some(id) = self.manager.secondary_at(&wire) => {
+            (None, Some(held)) => held.expire.unwrap_or(held.zone.soa().expire),
+            // A secondary with no copy that the start serves holds no EXPIRE of its own.
+            (None, None) if let Some(secondary) = uncopied => {
+                let why = secondary.copy.as_ref().err().map_or("", String::as_str);
                 return Err(WitnessCommandError::Refused(format!(
-                    "{name} is served by secondary zone {id}, which holds no copy yet, so nothing \
-                     gives the largest EXPIRE that its secondaries can hold. Give it with \
-                     --max-expire <seconds>"
+                    "{name} is served by secondary zone {}, which holds no copy yet that a start \
+                     serves, so nothing gives the largest EXPIRE that its secondaries can hold: \
+                     secondary zone {} {why}. Give it with --max-expire <seconds>",
+                    secondary.id, secondary.id
                 )));
             }
             (None, None) => {
@@ -741,22 +1120,11 @@ impl WitnessHandle<'_> {
 }
 
 impl ConfigManager {
-    /// The id of the secondary zone of the running revision at the apex `wire` that holds no copy
-    /// yet, for the words of a refusal. `None` where no such zone stands, or the revision does not
-    /// read.
-    fn secondary_at(&self, wire: &[u8]) -> Option<zone::ZoneId> {
-        let revision = self.generations.current().ok().flatten()?;
-        let unserved = self.snapshot_of(revision).ok()?;
-        unserved
-            .zones
-            .iter()
-            .find(|zone| zone.held_soa().is_none() && super::apex_of(zone) == wire)
-            .map(|zone| zone.id().clone())
-    }
-
     /// Each zone of the operator of the running revision as the next start serves it, read with the
     /// server stopped and nothing written, as `tadoru zone export` reads one, with its freeze for
     /// the bound from H. The freeze state of a zone in doubt comes from the reading of its journal.
+    /// A secondary holds no serial of its own here: [`ConfigManager::heads_and_copies`] reads its
+    /// copy.
     ///
     /// # Errors
     ///
@@ -764,6 +1132,51 @@ impl ConfigManager {
     /// command of the last run that did not finish, or a thaw that waits for its append. An
     /// unreadable revision, too.
     pub(in crate::command) fn zones_at_head(&self) -> Result<Vec<ZoneAtHead>, WitnessCommandError> {
+        Ok(self
+            .heads_of_revision()?
+            .map_or_else(Vec::new, |(heads, _)| heads))
+    }
+
+    /// [`ConfigManager::zones_at_head`], with the zone of the copy of each secondary of the
+    /// revision at the apex `only`, or at every apex where `only` is `None`, read at `now` as the
+    /// next start reads it, among the zones. Each secondary with no copy that the start would serve
+    /// comes apart, with why.
+    ///
+    /// # Errors
+    ///
+    /// As [`ConfigManager::zones_at_head`].
+    pub(in crate::command) fn heads_and_copies(
+        &self,
+        only: Option<&[u8]>,
+        now: i64,
+    ) -> Result<(Vec<ZoneAtHead>, Vec<SecondaryAtHead>), WitnessCommandError> {
+        let Some((mut heads, snapshot)) = self.heads_of_revision()? else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let mut uncopied = Vec::new();
+        for secondary in self.secondaries_at_head(&snapshot, only, now) {
+            match secondary.copy {
+                Ok(copy) => heads.push(ZoneAtHead {
+                    zone: copy.zone,
+                    head: state::FreezeHead::NotFrozen,
+                    stopped: None,
+                    expire: Some(copy.expire),
+                    copied: true,
+                }),
+                Err(why) => uncopied.push(SecondaryAtHead {
+                    copy: Err(why),
+                    ..secondary
+                }),
+            }
+        }
+        Ok((heads, uncopied))
+    }
+
+    /// The zones of [`ConfigManager::zones_at_head`] and the snapshot of the running revision with
+    /// its journals replayed, or `None` where no revision runs.
+    fn heads_of_revision(
+        &self,
+    ) -> Result<Option<(Vec<ZoneAtHead>, crate::live::Snapshot)>, WitnessCommandError> {
         let refused =
             |error: super::super::CommandError| WitnessCommandError::Refused(error.to_string());
         self.next_start_decides()?;
@@ -772,7 +1185,7 @@ impl ConfigManager {
             .current()
             .map_err(|error| WitnessCommandError::Refused(error.to_string()))?
         else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         self.verified_base(revision).map_err(refused)?;
         let unserved = self.snapshot_of(revision).map_err(refused)?;
@@ -783,7 +1196,7 @@ impl ConfigManager {
             )
             .map_err(refused)?;
         // A secondary with no copy holds no serial, so `accept` and `raise` find no zone there.
-        Ok(snapshot
+        let heads = snapshot
             .zones
             .iter()
             .filter(|zone| zone.origin() == zone::Origin::Operator && zone.held_soa().is_some())
@@ -804,9 +1217,12 @@ impl ConfigManager {
                     head: freeze_head(zone, frozen, doubted, stopped.is_some()),
                     zone: zone.clone(),
                     stopped,
+                    expire: None,
+                    copied: false,
                 }
             })
-            .collect())
+            .collect();
+        Ok(Some((heads, snapshot)))
     }
 }
 
@@ -831,20 +1247,20 @@ impl WitnessHandle<'_> {
     ) -> Result<WitnessAccepted, WitnessCommandError> {
         self.manager.next_start_decides()?;
         let opened = self.manager.open_for_command("accept", now)?;
-        let heads = self.manager.zones_at_head()?;
+        let (heads, uncopied) = self.manager.heads_and_copies(None, now)?;
         let rows = opened.store.read_all()?;
         let lost = opened.store.file()?.history_lost.is_some();
+        let stopped_by_witness = |apex: &[u8]| match rows.rows.iter().find(|row| row.apex == apex) {
+            Some(row) => row.state == state::WitnessState::Fenced,
+            None => lost && !rows.past_bound.iter().any(|past| past.apex == apex),
+        };
         let mut writes: Vec<WitnessWrite> = Vec::new();
         let mut left_out = Vec::new();
         for held in heads.iter().filter(|held| super::witnessed(&held.zone)) {
             let zone = &held.zone;
             let apex = super::apex_of(zone);
             let row = rows.rows.iter().find(|row| row.apex == apex);
-            let stopped_by_witness = match row {
-                Some(row) => row.state == state::WitnessState::Fenced,
-                None => lost && !rows.past_bound.iter().any(|past| past.apex == apex),
-            };
-            if !stopped_by_witness {
+            if !stopped_by_witness(&apex) {
                 continue;
             }
             let write = match accepted_write(held, row, writes.as_slice(), max_expire, now) {
@@ -865,6 +1281,21 @@ impl WitnessHandle<'_> {
                 continue;
             }
             writes.push(write);
+        }
+        // A secondary with no copy that the start serves has no serial and no digest to lift.
+        for secondary in uncopied.iter().filter(|secondary| {
+            secondary.enabled && stopped_by_witness(&secondary.apex.wire().to_ascii_lowercase())
+        }) {
+            let why = secondary.copy.as_ref().err().map_or("", String::as_str);
+            let apex = secondary.apex.to_string();
+            left_out.push((
+                secondary.id.clone(),
+                format!(
+                    "secondary zone {} {why}, so accept has nothing to lift. {}",
+                    secondary.id,
+                    raise_way(&apex, &secondary.primaries)
+                ),
+            ));
         }
         let (found, settled) = (opened.found.clone(), opened.settled.clone());
         let written = match writes.is_empty() {
@@ -933,8 +1364,10 @@ impl ConfigManager {
             &store.file()?,
             UnixSeconds::new(now),
         )?;
+        // Whether a test makes the settle after a failed step 2 fail, as a ledger that cannot be
+        // written does.
         #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-        {
+        let settle_fails = {
             crash_here(WitnessCommandStop::AfterStepOne)?;
             if stop_here(WitnessCommandStop::StepTwoFails) {
                 store.fail_next_write();
@@ -942,17 +1375,28 @@ impl ConfigManager {
             if stop_here(WitnessCommandStop::StepTwoFailsAfterCommit) {
                 store.fail_next_write_after_commit();
             }
-        }
+            let both = stop_here(WitnessCommandStop::StepTwoAndItsSettleFail);
+            if both {
+                store.fail_next_write_after_commit();
+            }
+            both
+        };
+        #[cfg(not(all(debug_assertions, any(test, feature = "test-support"))))]
+        let settle_fails = false;
         if let Err(error) =
             store.record_command(&audit.applied_command(), writes, UnixSeconds::new(now))
         {
             let mut settles = Vec::new();
-            let settled = state::settle_witness_commands_into(
-                &self.control,
-                &store,
-                UnixSeconds::new(now),
-                &mut settles,
-            )
+            let settled = match settle_fails {
+                true => Err(()),
+                false => state::settle_witness_commands_into(
+                    &self.control,
+                    &store,
+                    UnixSeconds::new(now),
+                    &mut settles,
+                )
+                .map_err(|_| ()),
+            }
             .ok()
             .and_then(|()| {
                 settles
@@ -960,7 +1404,11 @@ impl ConfigManager {
                     .find(|settle| settle.command == command)
                     .map(|settle| settle.state)
             });
-            return Err(WitnessCommandError::StepTwo { error, settled });
+            return Err(WitnessCommandError::StepTwo {
+                error,
+                settled,
+                copy: None,
+            });
         }
         #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
         crash_here(WitnessCommandStop::AfterStepTwo)?;
@@ -997,12 +1445,13 @@ impl ConfigManager {
         Ok(WitnessCommandDone {
             found,
             settled,
-            command,
+            command: Some(command),
             kind,
             rows: intent.rows,
             quarantine,
             unsettled,
             unread,
+            copy: None,
         })
     }
 

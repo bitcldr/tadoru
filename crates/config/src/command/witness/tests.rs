@@ -1007,6 +1007,8 @@ mod converts;
 mod copies;
 mod copy_checks;
 #[cfg(debug_assertions)]
+mod copy_commands;
+#[cfg(debug_assertions)]
 mod copy_lists;
 mod copy_notifiers;
 mod copy_start;

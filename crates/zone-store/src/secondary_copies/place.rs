@@ -53,6 +53,21 @@ pub enum PlaceError {
     /// Something that is not a directory where a directory belongs.
     #[error("{0} is not a directory")]
     NotDirectory(PathBuf),
+    /// A mount point where the directory of a zone belongs, which a change of the files of a
+    /// secondary never crosses: the files beneath it can be those of another node.
+    #[error(
+        "{0} is a mount point, and a change of the files of a secondary crosses no mount: the \
+         files beneath it can be those of another node"
+    )]
+    MountPoint(PathBuf),
+    /// A system with no `openat2`, or one whose filter of system calls refuses it, where a file of
+    /// a secondary must go, and the open of its directory needs `openat2` to cross no mount.
+    #[error(
+        "{0} is not opened, because the system has no openat2 (Linux 5.6 or later), or a filter of \
+         system calls refuses it, and a file of a secondary there must go, which needs openat2 to \
+         cross no mount, so nothing there changed"
+    )]
+    NoBeneath(PathBuf),
     /// The file was replaced between the look and the open, or grew while it was read.
     #[error("{0} changed while it was read: it was replaced, or it grew")]
     Changed(PathBuf),
@@ -142,6 +157,82 @@ pub(super) fn zones(state_root: &Path) -> Result<Option<Directory>, PlaceError> 
     }
 }
 
+/// The directory `zones` under the state root that `root` holds open, at `root_path` for the words
+/// of an error, or `None` where it is not there. The root is not opened again by its path: its
+/// descriptor is copied, so a path that names another directory now changes nothing here. `zones`
+/// opens as [`zones`] opens it: with no link followed, and a mount there is the volume of the
+/// operator.
+pub(super) fn zones_under(
+    root: std::os::fd::BorrowedFd<'_>,
+    root_path: &Path,
+) -> Result<Option<Directory>, PlaceError> {
+    let path: PathBuf = root_path.components().collect();
+    let held = root.try_clone_to_owned().map_err(|source| PlaceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Directory { held, path }.below(crate::zones::DIR)
+}
+
+/// The directory of the zone `id`, for a change that deletes or replaces a file of a secondary
+/// ([`zone_to_change`]). `None` where it, `zones` or the state root is not there, or where nothing
+/// that `deletes` names stands in it.
+pub(super) fn zone_for_delete(
+    state_root: &Path,
+    id: &ZoneId,
+    deletes: impl Fn(&str) -> bool,
+) -> Result<Option<Directory>, PlaceError> {
+    match zones(state_root)? {
+        None => Ok(None),
+        Some(zones) => zone_to_change(&zones, id.as_str(), deletes),
+    }
+}
+
+/// The directory of the zone `id` under `zones`, for a change that deletes or replaces a file of
+/// a secondary: opened with no link followed and no mount crossed ([`Directory::beneath`]), since
+/// a mount at the directory of a zone can hold the files of another node. Where that open meets a
+/// mount, or a system with no `openat2`, a look by the plain open, which reads and changes
+/// nothing, says whether a name that `deletes` names stands there. Where none stands, there is
+/// nothing to delete, and it gives `None`. Else the refusal stands. `None` too where the directory
+/// is not there.
+pub(super) fn zone_to_change(
+    zones: &Directory,
+    id: &str,
+    deletes: impl Fn(&str) -> bool,
+) -> Result<Option<Directory>, PlaceError> {
+    match zones.beneath(id) {
+        Err(refused @ (PlaceError::MountPoint(_) | PlaceError::NoBeneath(_))) => {
+            match zones.below(id)? {
+                Some(look) if look.names()?.iter().any(|name| deletes(name)) => Err(refused),
+                _ => Ok(None),
+            }
+        }
+        opened => opened,
+    }
+}
+
+/// The mount at the directory of the zone `id`, where one stands: an open beneath `zones` that
+/// meets it, or on a system with no `openat2` a directory on another device than `zones`. `None`
+/// where none is found, or where the directory, `zones` or the state root is not there.
+pub(super) fn mount_at(state_root: &Path, id: &ZoneId) -> Result<Option<PathBuf>, PlaceError> {
+    let Some(zones) = zones(state_root)? else {
+        return Ok(None);
+    };
+    match zones.beneath(id.as_str()) {
+        Err(PlaceError::MountPoint(path)) => Ok(Some(path)),
+        Err(PlaceError::NoBeneath(_)) => {
+            let Some(directory) = zones.below(id.as_str())? else {
+                return Ok(None);
+            };
+            match directory.device()? == zones.device()? {
+                true => Ok(None),
+                false => Ok(Some(directory.path)),
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
 /// The directory of the zone `id`, or `None` where it, `zones` or the state root is not there.
 pub(super) fn zone(state_root: &Path, id: &ZoneId) -> Result<Option<Directory>, PlaceError> {
     match zones(state_root)? {
@@ -150,12 +241,46 @@ pub(super) fn zone(state_root: &Path, id: &ZoneId) -> Result<Option<Directory>, 
     }
 }
 
+/// [`zone_to_write`] for a write with no fallback, in the tests of this module.
+#[cfg(test)]
+pub(super) fn made_zone(state_root: &Path, id: &ZoneId) -> Result<Directory, PlaceError> {
+    zone_to_write(state_root, id, None)
+}
+
 /// The directory of the zone `id`, with `zones` and the directory of the zone made where they are
 /// missing, each with a sync of the directory that holds it, so a crash after a write keeps the
-/// name of each. The state root must be there.
-pub(super) fn made_zone(state_root: &Path, id: &ZoneId) -> Result<Directory, PlaceError> {
+/// name of each. The state root must be there. The directory of the zone opens as
+/// [`Directory::beneath`] opens it, since a write there can replace a file: a mount there is
+/// refused. Where the system has no `openat2`, the write is refused, unless `first` names the
+/// files of the store and none of them stands there: it then opens by the plain open, on the
+/// device of `zones`, so the first copy of a zone is staged on any system, and nothing else.
+pub(super) fn zone_to_write(
+    state_root: &Path,
+    id: &ZoneId,
+    first: Option<fn(&str) -> bool>,
+) -> Result<Directory, PlaceError> {
     let root = root(state_root)?.ok_or_else(|| io(state_root.to_path_buf(), Errno::NOENT))?;
-    root.made_below(crate::zones::DIR)?.made_below(id.as_str())
+    let zones = root.made_below(crate::zones::DIR)?;
+    let name = id.as_str();
+    zones.make(name)?;
+    let changed = || PlaceError::Changed(zones.path_of(name));
+    match zones.beneath(name) {
+        Ok(opened) => opened.ok_or_else(changed),
+        Err(refused @ PlaceError::NoBeneath(_)) => {
+            let Some(stored) = first else {
+                return Err(refused);
+            };
+            let directory = zones.below(name)?.ok_or_else(changed)?;
+            if directory.names()?.iter().any(|name| stored(name)) {
+                return Err(refused);
+            }
+            match directory.device()? == zones.device()? {
+                true => Ok(directory),
+                false => Err(PlaceError::MountPoint(directory.path)),
+            }
+        }
+        Err(refused) => Err(refused),
+    }
 }
 
 impl Directory {
@@ -165,7 +290,7 @@ impl Directory {
     }
 
     /// The directory `name` in this one, never through a link. `None` where it is not there.
-    fn below(&self, name: &str) -> Result<Option<Self>, PlaceError> {
+    pub(super) fn below(&self, name: &str) -> Result<Option<Self>, PlaceError> {
         let path = self.path_of(name);
         match rustix::fs::openat(&self.held, name, BELOW, Mode::empty()) {
             Ok(held) => Ok(Some(Self { held, path })),
@@ -181,15 +306,65 @@ impl Directory {
         }
     }
 
+    /// The directory `name` in this one, never through a link and never across a mount, for a
+    /// change: a bind mount of the directory of another node at a zone gives
+    /// [`PlaceError::MountPoint`], so nothing of it goes. `None` where it is not there.
+    pub(super) fn beneath(&self, name: &str) -> Result<Option<Self>, PlaceError> {
+        let path = self.path_of(name);
+        #[cfg(test)]
+        let opened = match hooks::beneath(name) {
+            Some(errno) => Err(errno),
+            None => open_beneath(&self.held, name),
+        };
+        #[cfg(not(test))]
+        let opened = open_beneath(&self.held, name);
+        match opened {
+            Ok(held) => Ok(Some(Self { held, path })),
+            Err(Errno::NOENT) => Ok(None),
+            Err(Errno::XDEV) => Err(PlaceError::MountPoint(path)),
+            Err(Errno::NOSYS | Errno::PERM) => Err(PlaceError::NoBeneath(path)),
+            Err(errno) => Err(match self.kind(name) {
+                Some(FileType::Symlink) => PlaceError::DirectoryLink(path),
+                Some(FileType::Directory) | None => io(path, errno),
+                Some(_) => PlaceError::NotDirectory(path),
+            }),
+        }
+    }
+
     /// The directory `name` in this one, made where it is missing, with a sync of this one.
     fn made_below(&self, name: &str) -> Result<Self, PlaceError> {
-        match rustix::fs::mkdirat(&self.held, name, DIRECTORY_MODE) {
-            Ok(()) => self.sync()?,
-            Err(Errno::EXIST) => {}
-            Err(errno) => return Err(io(self.path_of(name), errno)),
-        }
+        self.make(name)?;
         self.below(name)?
             .ok_or_else(|| PlaceError::Changed(self.path_of(name)))
+    }
+
+    /// Make the directory `name` in this one where it is missing, with a sync of this one.
+    fn make(&self, name: &str) -> Result<(), PlaceError> {
+        match rustix::fs::mkdirat(&self.held, name, DIRECTORY_MODE) {
+            Ok(()) => self.sync(),
+            Err(Errno::EXIST) => Ok(()),
+            Err(errno) => Err(io(self.path_of(name), errno)),
+        }
+    }
+
+    /// A second handle of this directory, for a write after the one that held it went.
+    pub(super) fn try_clone(&self) -> Result<Self, PlaceError> {
+        Ok(Self {
+            held: self.held.try_clone().map_err(|source| PlaceError::Io {
+                path: self.path.clone(),
+                source,
+            })?,
+            path: self.path.clone(),
+        })
+    }
+
+    /// The device of this directory.
+    // The type of `st_dev` differs between the backends of rustix.
+    #[allow(clippy::unnecessary_cast)]
+    fn device(&self) -> Result<u64, PlaceError> {
+        rustix::fs::fstat(&self.held)
+            .map(|stat| stat.st_dev as u64)
+            .map_err(|errno| io(self.path.clone(), errno))
     }
 
     /// Whether anything stands at `name` in this directory, a link included, where a look can say.
@@ -389,6 +564,32 @@ impl Directory {
     }
 }
 
+/// Open the directory `name` of `above` for reading, with no link followed and no mount crossed:
+/// an entry that another mount covers gives `EXDEV`, and a system with no `openat2` gives
+/// `ENOSYS`, or `EPERM` where a filter of system calls refuses it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn open_beneath(above: &OwnedFd, name: &str) -> Result<OwnedFd, Errno> {
+    rustix::fs::openat2(
+        above,
+        name,
+        BELOW,
+        Mode::empty(),
+        rustix::fs::ResolveFlags::NO_XDEV | rustix::fs::ResolveFlags::NO_SYMLINKS,
+    )
+}
+
+/// Open the directory `name` of `above` for reading, with no link followed, and give `EXDEV` where
+/// it is on another device than `above`. There is no `openat2` here, so a mount of a directory of
+/// the same device is not told apart.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn open_beneath(above: &OwnedFd, name: &str) -> Result<OwnedFd, Errno> {
+    let directory = rustix::fs::openat(above, name, BELOW, Mode::empty())?;
+    if rustix::fs::fstat(&directory)?.st_dev != rustix::fs::fstat(above)?.st_dev {
+        return Err(Errno::XDEV);
+    }
+    Ok(directory)
+}
+
 /// The device and the inode, which name one file while it is held.
 // The types of `st_dev` and `st_ino` differ between the backends of rustix.
 #[allow(clippy::unnecessary_cast)]
@@ -420,6 +621,26 @@ pub(super) mod hooks {
         /// The step that fails next on this thread.
         pub(in super::super) static FAIL: std::cell::RefCell<Option<Fail>> =
             const { std::cell::RefCell::new(None) };
+        /// The errno that the next open beneath of this thread gives, as a system with no
+        /// `openat2` gives `ENOSYS`, for the name that it names.
+        pub(in super::super) static BENEATH: std::cell::RefCell<Option<(String, rustix::io::Errno)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// The errno that a test gave the next open beneath of `name`, taken.
+    #[cfg(test)]
+    pub(super) fn beneath(name: &str) -> Option<rustix::io::Errno> {
+        BENEATH.with(|next| {
+            let mut next = next.borrow_mut();
+            match next.as_ref() {
+                Some((at, errno)) if at == name => {
+                    let errno = *errno;
+                    next.take();
+                    Some(errno)
+                }
+                _ => None,
+            }
+        })
     }
 
     /// A step of a write that a test makes fail once.

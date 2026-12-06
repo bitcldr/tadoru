@@ -13,7 +13,7 @@ use super::*;
 /// The copy of `copy.test` at serial 5 that holds `lines`, and a ZONEMD record at its apex by
 /// SIMPLE and `algorithm`, whose digest matches the records where `good`, and else has one octet
 /// changed.
-fn digested(lines: &str, algorithm: HashAlgorithm, good: bool) -> Copy {
+pub(super) fn digested(lines: &str, algorithm: HashAlgorithm, good: bool) -> Copy {
     let plain = copy_of(5, lines);
     let mut digest = zone::zonemd::simple_digest(&copy_apex(), plain.received(), algorithm);
     if !good {
@@ -31,7 +31,7 @@ fn digested(lines: &str, algorithm: HashAlgorithm, good: bool) -> Copy {
 
 const WWW: &str = "www.copy.test. 300 IN A 192.0.2.9\n";
 
-fn verified(algorithm: HashAlgorithm) -> CopyMark {
+pub(super) fn verified(algorithm: HashAlgorithm) -> CopyMark {
     CopyMark::Verified {
         scheme: Scheme::Simple,
         algorithm,

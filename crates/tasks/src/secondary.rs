@@ -68,8 +68,8 @@ use config::{ConfigManager, CopyExpired, HeldCopy, StartCheck};
 use dns_proto::{Name, Serial, Soa};
 use zone::ZoneId;
 use zone::copy::{
-    CopyBounds, CopyDeadline, CopyLastTry, CopyOutcome, CopyState, CopyTimers, CopyTries, CopyTry,
-    CopyVerification,
+    CopyBounds, CopyDeadline, CopyLastTry, CopyOutcome, CopyState, CopyTimers, CopyTransferKind,
+    CopyTries, CopyTry, CopyVerification,
 };
 
 mod attempt;
@@ -260,6 +260,9 @@ struct Hooks {
     removes: std::sync::atomic::AtomicUsize,
     /// The deletion of the files of this zone fails, each time.
     fail_remove: std::sync::Mutex<Option<ZoneId>>,
+    /// The zone whose stages and check writes the next tries see refused, as on a system with no
+    /// `openat2`.
+    held_back: std::sync::Mutex<Option<ZoneId>>,
     /// The next deletion of files panics.
     panic_remove: std::sync::atomic::AtomicBool,
     /// Each read of a revision from this count on, counted from 1, fails: 0 for none.
@@ -301,6 +304,7 @@ impl Default for Hooks {
             before_remove: std::sync::Mutex::new(()),
             removes: std::sync::atomic::AtomicUsize::new(0),
             fail_remove: std::sync::Mutex::new(None),
+            held_back: std::sync::Mutex::new(None),
             panic_remove: std::sync::atomic::AtomicBool::new(false),
             fail_reads_from: std::sync::atomic::AtomicUsize::new(0),
             turns: std::sync::atomic::AtomicUsize::new(0),
@@ -332,6 +336,18 @@ impl Hooks {
             .fail_reads_from
             .load(std::sync::atomic::Ordering::SeqCst);
         from != 0 && at >= from
+    }
+
+    /// The refusal that a test gives a stage or a check write of `id`: that of a system with no
+    /// `openat2`.
+    fn place_refused(&self, id: &ZoneId) -> Option<zone_store::secondary_copies::PlaceError> {
+        let held = self
+            .held_back
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (held.as_ref() == Some(id)).then(|| {
+            zone_store::secondary_copies::PlaceError::NoBeneath(PathBuf::from(id.as_str()))
+        })
     }
 
     /// What a test makes of the deletion of the files of `id`: a panic, or a failure.
@@ -695,9 +711,9 @@ enum Job {
     Tried(ZoneId, u64, Box<Tried>),
     /// The expiry of the zone at a deadline.
     Expired(ZoneId, SystemTime, CopyExpired),
-    /// The deletion of the files of these zones, and those whose files stay, or `None` where the
-    /// server stops.
-    Removed(BTreeSet<ZoneId>, Option<BTreeSet<ZoneId>>),
+    /// The deletion of the files of these zones, and those whose files stay, each with why, or
+    /// `None` where the server stops.
+    Removed(BTreeSet<ZoneId>, Option<BTreeMap<ZoneId, String>>),
 }
 
 /// What runs for each task of the set of jobs, so a job that panicked is known.
@@ -867,8 +883,22 @@ impl Task {
                 let _ = shared;
                 deleting
                     .into_iter()
-                    .filter(|id| match remove_copy_files(manager, shared, id) {
-                        Ok(_) => false,
+                    .filter_map(|id| match remove_copy_files(manager, shared, &id) {
+                        Ok(_) => None,
+                        // A mount at the directory of the zone, or a system with no openat2,
+                        // holds the zone back until a person acts, so it logs at error.
+                        Err(
+                            error @ (zone_store::secondary_copies::PlaceError::MountPoint(_)
+                            | zone_store::secondary_copies::PlaceError::NoBeneath(_)),
+                        ) => {
+                            tracing::error!(
+                                target: TARGET,
+                                zone = %id,
+                                %error,
+                                "the copy of a zone that is no longer a secondary stays, and the task tries again"
+                            );
+                            Some((id, error.to_string()))
+                        }
                         Err(error) => {
                             tracing::warn!(
                                 target: TARGET,
@@ -876,10 +906,10 @@ impl Task {
                                 %error,
                                 "the copy of a zone that is no longer a secondary stays, and the task tries again"
                             );
-                            true
+                            Some((id, error.to_string()))
                         }
                     })
-                    .collect::<BTreeSet<_>>()
+                    .collect::<BTreeMap<_, _>>()
             })
             .await;
             let kept = match deleted {
@@ -887,7 +917,12 @@ impl Task {
                 // The manager is gone, as the server stops.
                 Err(_) if shared.manager.strong_count() == 0 => None,
                 // The deletion panicked: each of its zones stays, and the task tries again.
-                Err(_) => Some(taken.clone()),
+                Err(_) => Some(
+                    taken
+                        .iter()
+                        .map(|id| (id.clone(), String::from("the deletion stopped without an answer")))
+                        .collect(),
+                ),
             };
             Job::Removed(taken, kept)
         });
@@ -1186,14 +1221,28 @@ impl Task {
                         // stays, and the task tries again. Where the server stops, nothing is
                         // deleted, and the next start deletes the files of each zone that is
                         // not a secondary.
-                        // A zone whose delete failed waits for the retry before its next one.
+                        // A zone whose delete failed waits for the retry before its next one. A
+                        // zone that the task follows takes no try until its files go, so its last
+                        // try says why it waits.
                         let at = tokio::time::Instant::now();
                         for id in taken {
-                            match kept.as_ref().is_some_and(|kept| kept.contains(&id)) {
-                                true => {
+                            match kept.as_ref().and_then(|kept| kept.get(&id)) {
+                                Some(why) => {
+                                    if let Some(followed) = self.followed.get_mut(&id) {
+                                        followed.last_try = Some(CopyLastTry::new(
+                                            now,
+                                            CopyOutcome::Failed,
+                                            CopyTransferKind::None,
+                                            &format!(
+                                                "the files of a copy that stand from before must \
+                                                 go before a transfer, and they cannot: {why}. \
+                                                 The task tries again"
+                                            ),
+                                        ));
+                                    }
                                     self.removal_failed.insert(id, at);
                                 }
-                                false => {
+                                None => {
                                     self.removals.remove(&id);
                                     self.removal_failed.remove(&id);
                                 }

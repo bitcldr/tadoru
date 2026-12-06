@@ -983,6 +983,9 @@ pub enum RestoreOutcome {
     /// The zone serves nothing, for the reason with its way out. A row with the mark of a spent
     /// history stops its zone so, with the way out of the reset.
     Stops(String),
+    /// A secondary zone, whose copy no archive holds and the restore deletes: the start serves no
+    /// copy of it, and it transfers again from its primaries. Its serial is not judged.
+    TransfersAgain,
 }
 
 /// The preview of one restored zone that moves or stops. A zone that serves as it is has none.
@@ -1005,7 +1008,30 @@ impl RestoreJudgment {
             RestoreOutcome::Stops(reason) => {
                 format!("zone {} ({}) stops: {reason}", self.zone, self.apex)
             }
+            RestoreOutcome::TransfersAgain => format!(
+                "zone {} ({}) is a secondary zone, and an archive holds no copy, so after the \
+                 start it serves nothing until it transfers again from its primaries",
+                self.zone, self.apex
+            ),
         }
+    }
+
+    /// The line of each secondary zone of `restored`, the revision that a restore puts back, in
+    /// the order of the ids: each transfers again, whatever the witness holds, so it needs no
+    /// judgment.
+    pub fn transfers_again(restored: &crate::Unserved) -> Vec<Self> {
+        let mut judged: Vec<Self> = restored
+            .zones
+            .iter()
+            .filter(|zone| restored.secondaries.contains(zone.id()))
+            .map(|zone| Self {
+                zone: zone.id().clone(),
+                apex: zone.apex().to_string(),
+                outcome: RestoreOutcome::TransfersAgain,
+            })
+            .collect();
+        judged.sort_by(|a, b| a.zone.cmp(&b.zone));
+        judged
     }
 }
 

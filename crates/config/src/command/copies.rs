@@ -484,8 +484,15 @@ impl ConfigManager {
                 #[cfg(not(test))]
                 let installed = load.staged.install();
                 let check = Checked::new(serial, load.transferred, load.expires, load.from);
-                let checked =
-                    zone_store::secondary_copies::write_checked(&self.roots.state.path, id, &check);
+                // Through the directory that the stage held where the install worked.
+                let checked = match &installed {
+                    Ok(installed) => installed.write_checked(&check),
+                    Err(_) => zone_store::secondary_copies::write_checked(
+                        &self.roots.state.path,
+                        id,
+                        &check,
+                    ),
+                };
                 installed.map_err(LoadRefused::Source)?;
                 checked.map_err(LoadRefused::Check)?;
                 let kept = served_copy(&published, locked.held_copy(id).as_ref(), id);
@@ -528,16 +535,17 @@ impl ConfigManager {
         // Step 4: the source.
         #[cfg(test)]
         hooks::fail_at(hooks::Step::Source).map_err(LoadRefused::Source)?;
-        load.staged.install().map_err(LoadRefused::Source)?;
+        let installed = load.staged.install().map_err(LoadRefused::Source)?;
         #[cfg(test)]
         if hooks::crashes_after(hooks::Step::Source) {
             return Err(Ended::Crashed);
         }
-        // Step 5: the check.
+        // Step 5: the check, through the directory that the stage held.
         let check = Checked::new(serial, load.transferred, load.expires, load.from);
         #[cfg(test)]
         hooks::fail_at(hooks::Step::Check).map_err(LoadRefused::Check)?;
-        zone_store::secondary_copies::write_checked(&self.roots.state.path, id, &check)
+        installed
+            .write_checked(&check)
             .map_err(LoadRefused::Check)?;
         #[cfg(test)]
         if hooks::crashes_after(hooks::Step::Check) {
@@ -571,7 +579,7 @@ impl ConfigManager {
     /// The secondary zone `id` of the revision of `published`, with its primaries and the bounds
     /// of its timers, from its `zone.toml` and the `[zones]` of that revision, or `None` where the
     /// revision holds no secondary at the id.
-    fn secondary_of(
+    pub(in crate::command) fn secondary_of(
         &self,
         published: &Snapshot,
         id: &ZoneId,
@@ -710,7 +718,10 @@ fn still_held(snapshot: &Snapshot, id: &ZoneId, held: &HeldCopy) -> bool {
 }
 
 /// The operator's zone `id` that `published` serves.
-fn served_zone<'s>(published: &'s Snapshot, id: &ZoneId) -> Option<&'s zone::Zone> {
+pub(in crate::command) fn served_zone<'s>(
+    published: &'s Snapshot,
+    id: &ZoneId,
+) -> Option<&'s zone::Zone> {
     published
         .zones
         .iter()
@@ -770,7 +781,7 @@ fn serving_under_lock(
 
 /// The whole seconds from `from` to `to`, rounded up, at most `u32::MAX`, and 0 where `to` is not
 /// after `from`: the expire that a deadline at `to` needs from `from`.
-fn seconds_until(from: SystemTime, to: SystemTime) -> u32 {
+pub(in crate::command) fn seconds_until(from: SystemTime, to: SystemTime) -> u32 {
     let span = to.duration_since(from).unwrap_or_default();
     let seconds = span.as_secs() + u64::from(span.subsec_nanos() > 0);
     u32::try_from(seconds).unwrap_or(u32::MAX)
@@ -786,7 +797,10 @@ fn set_refused(refused: SetRefused) -> LoadRefused {
 
 /// E, the expire of the SOA of `zone` after the clamps of the bounds of `secondary`, in seconds:
 /// the largest EXPIRE that this server tells its own secondaries.
-fn expire_of(secondary: &crate::zones::SecondaryZone, zone: &zone::Zone) -> u32 {
+pub(in crate::command) fn expire_of(
+    secondary: &crate::zones::SecondaryZone,
+    zone: &zone::Zone,
+) -> u32 {
     let expire = CopyTimers::of(zone.soa(), secondary.bounds())
         .expire()
         .as_secs();

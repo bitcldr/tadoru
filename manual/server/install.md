@@ -41,6 +41,12 @@ transfers need Linux 5.6 or later, and a filter of system calls, such as that of
 of a unit, that allows `openat2`. A kernel that is older, or a filter that refuses the call,
 refuses a revision that needs one of them, with words that name `openat2`.
 
+A secondary zone needs `openat2` too, to write and delete its copy with no mount crossed. On an
+older kernel, or under a filter that refuses the call, a secondary zone takes its first copy
+only. Each later transfer and each check of that copy is then refused, with words that name
+`openat2`. So the copy runs out at its deadline. A restart can also serve an old copy whose
+delete was refused.
+
 A release comes only from a tag that the maintainer pushes. A push to `main` makes no release.
 The tag is `v` and the version, in one of four forms, where N is a number from 1:
 
