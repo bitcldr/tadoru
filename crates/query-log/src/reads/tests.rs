@@ -318,7 +318,7 @@ fn a_newer_read_gives_the_rows_past_its_id_in_order_and_starts_again_past_the_lo
 }
 
 #[test]
-fn a_cursor_of_another_order_and_a_sort_by_time_taken_are_refused() {
+fn a_cursor_of_another_order_is_refused_and_a_sort_by_time_taken_answers() {
     let log = overlapping();
     let first = read(
         &log.reads,
@@ -327,8 +327,17 @@ fn a_cursor_of_another_order_and_a_sort_by_time_taken_are_refused() {
     )
     .unwrap();
     let before = first.before.unwrap();
-    for asked in [
-        Asked::every(OLDEST, Cursor::Before(before), 5),
+    assert!(matches!(
+        read(
+            &log.reads,
+            &log.snapshots,
+            Asked::every(OLDEST, Cursor::Before(before), 5)
+        ),
+        Err(ReadError::Refused(_))
+    ));
+    let slowest = read(
+        &log.reads,
+        &log.snapshots,
         Asked::every(
             Order {
                 sort: Sort::Duration,
@@ -337,12 +346,9 @@ fn a_cursor_of_another_order_and_a_sort_by_time_taken_are_refused() {
             Cursor::Newest,
             5,
         ),
-    ] {
-        assert!(matches!(
-            read(&log.reads, &log.snapshots, asked),
-            Err(ReadError::Refused(_))
-        ));
-    }
+    )
+    .unwrap();
+    assert_eq!(slowest.rows.len(), 5);
 }
 
 #[test]

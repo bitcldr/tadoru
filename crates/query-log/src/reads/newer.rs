@@ -7,9 +7,11 @@
 //! most to the ceiling.
 
 use super::owned::Owned;
+use super::rank::Rank;
 use super::walk::{Fault, FrameRef, Walk};
 use super::{Busy, ReadError};
-use crate::page::{Direction, Logged, Page};
+use crate::frame::Row;
+use crate::page::{Logged, Page};
 
 impl<C> Walk<'_, C> {
     /// The page of the rows past `after`, up to `limit`, in the order of the page.
@@ -36,11 +38,10 @@ impl<C> Walk<'_, C> {
             None => newest,
         };
         let next = next.max(after);
-        let key = |row: &Owned| (row.at, row.id);
-        match self.ask.order.direction {
-            Direction::Descending => given.sort_by_key(|row| std::cmp::Reverse(key(row))),
-            Direction::Ascending => given.sort_by_key(key),
-        }
+        let order = self.ask.order;
+        given.sort_by_key(|row| {
+            std::cmp::Reverse(Rank::of(order, row.elapsed_us, row.at, row.id as i64))
+        });
         Ok(Page {
             rows: given
                 .into_iter()
@@ -70,27 +71,52 @@ impl<C> Walk<'_, C> {
                 continue;
             }
             let segment = self.copied.segments[at].clone();
-            let frames = match self.frames_of(&segment) {
-                // A walk of frames that the time of the page ended ends the page at its edge.
+            // The rows of a segment that the filters pass over, or of its frames that they pass
+            // over, hold no row of the page: the edge moves past them, up to the synced id. The
+            // time of the page is checked before each segment, so the filters that pass many
+            // segments over end the page at the edge of the last one that they checked.
+            let past = synced.map(|synced| segment.last_id.min(synced));
+            let checked = match self.segment_holds(&segment) {
                 Err(Fault::Interrupted) => return Ok((given, Some(edge))),
                 other => other?,
             };
-            let Some(frames) = frames else {
+            if !checked {
+                edge = edge.max(past.unwrap_or(edge));
+                continue;
+            }
+            let frames = match self.frames_of(&segment) {
+                // A walk of frames, or a check of the filters, that the time of the page ended
+                // ends the page at its edge.
+                Err(Fault::Interrupted) => return Ok((given, Some(edge))),
+                other => other?,
+            };
+            let Some(kept) = frames else {
                 continue;
             };
+            let frames: Vec<FrameRef> = kept
+                .entries()
+                .map(|entry| FrameRef::of(segment.number, entry))
+                .collect();
             if let Some(edge) =
                 self.frames_past(&frames, after, limit, synced, &mut given, &mut edge)?
             {
                 return Ok((given, edge));
             }
+            edge = edge.max(past.unwrap_or(edge));
         }
-        let frames = self.open_frames();
+        let frames: Vec<FrameRef> = self
+            .open_frames()
+            .into_iter()
+            .map(|(frame, _)| frame)
+            .collect();
         if let Some(edge) =
             self.frames_past(&frames, after, limit, synced, &mut given, &mut edge)?
         {
             return Ok((given, edge));
         }
-        let ranked = |row: &crate::frame::Row<'_>| (row.id > after).then_some(u128::from(row.id));
+        // Every row up to the synced id is in a frame that the walk read or passed over.
+        edge = edge.max(synced.unwrap_or(edge));
+        let ranked = |row: &Row<'_>| (row.id > after).then_some(Rank::of_id(row.id));
         for chunk in self.chunks() {
             if chunk.last_id <= after {
                 continue;
@@ -124,7 +150,7 @@ impl<C> Walk<'_, C> {
         let Some(synced) = synced else {
             return Ok(None);
         };
-        let ranked = |row: &crate::frame::Row<'_>| (row.id > after).then_some(u128::from(row.id));
+        let ranked = |row: &Row<'_>| (row.id > after).then_some(Rank::of_id(row.id));
         for frame in frames
             .iter()
             .filter(|frame| frame.last_id > after && frame.first_id <= synced)

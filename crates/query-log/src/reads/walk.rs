@@ -2,16 +2,22 @@
 //! index, its one descriptor of a segment, and its counts. Also the decode of a frame and of a chunk.
 
 use std::io;
+use std::sync::Arc;
 use std::time::Instant;
 
+use super::hooks;
 use super::owned::{Owned, Texts};
-use super::trailer::sealed_entries;
+use super::rank::Rank;
+use super::trailer::sealed_index;
 use super::{Ask, Bounds, Busy, Published, ReadError, Reads, View};
 use crate::durable::DurableError;
+use crate::filter::Names;
 use crate::frame::{self, Before, Body, Envelope, FIXED_BYTES, IndexEntry, Kind, MAX_FRAME, Read};
-use crate::index::{CacheFull, Copied, SegmentEntry};
-use crate::page::Direction;
+use crate::index::{CacheFull, Copied, Loaded, SegmentEntry, SegmentIndex};
 use crate::segment::{First, Footing, Reading, SegmentError, entry, first, footing};
+
+/// The frames whose blooms a read checks between two checks of the time of the page.
+const CHECK_STEP: usize = 64;
 
 /// Why a walk stopped short of its page.
 #[derive(Debug)]
@@ -21,8 +27,8 @@ pub(super) enum Fault {
     Gone,
     /// The head of a segment does not read: the walk counts its rows as unreadable.
     Headless,
-    /// The budget of the page ended inside the walk of the frames of a segment, which gives no
-    /// index.
+    /// The time of the page ended before a segment, or inside the walk of its frames, the search
+    /// of its dictionary or the checks of its blooms: nothing of the segment is known.
     Interrupted,
     Read(ReadError),
 }
@@ -35,6 +41,9 @@ pub(super) struct Spent {
     examined: usize,
     /// The frames and chunks that it decoded.
     decodes: usize,
+    /// Whether the page loaded an index from the disk, or its filters searched a dictionary or
+    /// checked blooms, which counts against its time as a decode does.
+    worked: bool,
 }
 
 impl Spent {
@@ -43,6 +52,7 @@ impl Spent {
             started: Instant::now(),
             examined: 0,
             decodes: 0,
+            worked: false,
         }
     }
 
@@ -52,9 +62,16 @@ impl Spent {
         self.examined >= bounds.examined || self.out_of_time(bounds)
     }
 
-    /// Whether the time of `bounds` is up, checked once one frame decoded.
+    /// Whether the time of `bounds` is up, checked once one frame decoded, an index loaded from
+    /// the disk, or the filters did a step of their work.
     fn out_of_time(&self, bounds: &Bounds) -> bool {
-        self.decodes > 0 && self.started.elapsed() >= bounds.time
+        (self.decodes > 0 || self.worked) && self.started.elapsed() >= bounds.time
+    }
+
+    /// [`Spent::out_of_time`] after a step of the work of the filters.
+    fn worked_out(&mut self, bounds: &Bounds) -> bool {
+        self.worked = true;
+        self.out_of_time(bounds)
     }
 }
 
@@ -120,27 +137,22 @@ pub(super) struct ChunkRef {
     pub(super) last_id: u64,
     pub(super) min_at: i64,
     pub(super) max_at: i64,
+    pub(super) min_elapsed_us: u32,
+    pub(super) max_elapsed_us: u32,
 }
 
-/// The rank of the place `(at, id)` in the order of `way`: a larger rank comes first in the walk.
-pub(super) const fn rank(way: Direction, at: i64, id: i64) -> u128 {
-    let bits = ((((at as u64) ^ (1 << 63)) as u128) << 64) | (((id as u64) ^ (1 << 63)) as u128);
-    match way {
-        Direction::Descending => bits,
-        Direction::Ascending => !bits,
+/// The frames of a sealed segment that can hold a row of the filters: its index, and the place of
+/// each such frame in it.
+pub(super) struct Kept {
+    pub(super) index: Arc<SegmentIndex>,
+    pub(super) frames: Vec<usize>,
+}
+
+impl Kept {
+    /// The entries of the frames kept, in their order.
+    pub(super) fn entries(&self) -> impl Iterator<Item = &IndexEntry> {
+        self.frames.iter().map(|at| &self.index.entries()[*at])
     }
-}
-
-/// The place `(at, id)` of a rank in the order of `way`.
-pub(super) const fn place(way: Direction, rank: u128) -> (i64, i64) {
-    let bits = match way {
-        Direction::Descending => rank,
-        Direction::Ascending => !rank,
-    };
-    (
-        (((bits >> 64) as u64) ^ (1 << 63)) as i64,
-        ((bits as u64) ^ (1 << 63)) as i64,
-    )
 }
 
 /// A page that walks the log.
@@ -232,29 +244,40 @@ impl<'w, C> Walk<'w, C> {
                 last_id: row.id,
                 min_at: row.at,
                 max_at: row.at,
+                min_elapsed_us: row.elapsed_us,
+                max_elapsed_us: row.elapsed_us,
             };
             for row in kept {
                 range.first_id = range.first_id.min(row.id);
                 range.last_id = range.last_id.max(row.id);
                 range.min_at = range.min_at.min(row.at);
                 range.max_at = range.max_at.max(row.at);
+                range.min_elapsed_us = range.min_elapsed_us.min(row.elapsed_us);
+                range.max_elapsed_us = range.max_elapsed_us.max(row.elapsed_us);
             }
             refs.push(range);
         }
         refs
     }
 
-    /// The frames of rows of the open segment of the snapshot.
-    pub(super) fn open_frames(&self) -> Vec<FrameRef> {
+    /// The frames of rows of the open segment of the snapshot that can hold a row of the filters,
+    /// by their blooms alone: the snapshot holds no dictionary of the names of the open segment.
+    pub(super) fn open_frames(&self) -> Vec<(FrameRef, &'w IndexEntry)> {
         let Some(open) = self.published.open else {
             return Vec::new();
         };
+        let filter = self.ask.filter;
+        // With no dictionary, only a name alone gives its candidate, and every other filter of the
+        // name decodes each frame.
+        let names = filter
+            .names_of(None, &mut || false)
+            .unwrap_or(Names::Unknown);
         self.published
             .frames
             .iter()
             .flat_map(|frames| frames.iter())
-            .filter(|entry| entry.kind == Kind::Rows)
-            .map(|entry| FrameRef::of(open, entry))
+            .filter(|entry| entry.kind == Kind::Rows && filter.frame_holds(entry, &names))
+            .map(|entry| (FrameRef::of(open, entry), entry))
             .collect()
     }
 
@@ -292,17 +315,30 @@ impl<'w, C> Walk<'w, C> {
         }
     }
 
-    /// The frames of rows of the sealed segment `segment`, from the cache of the index. `None`
-    /// where it went and the walk passes it over, or where its head does not read, which counts
-    /// its rows as unreadable. [`Fault::Interrupted`] where the budget of the page ended in a
-    /// walk of its frames.
-    pub(super) fn frames_of(
-        &mut self,
-        segment: &SegmentEntry,
-    ) -> Result<Option<Vec<FrameRef>>, Fault> {
+    /// Whether the sealed segment `segment` can hold a row of the client filter, by the union of
+    /// the client blooms of its frames. A segment passed over counts as work of the filters, and
+    /// [`Fault::Interrupted`] where the time of the page ended before the check.
+    pub(super) fn segment_holds(&mut self, segment: &SegmentEntry) -> Result<bool, Fault> {
+        if self.spent.out_of_time(&self.bounds) {
+            return Err(Fault::Interrupted);
+        }
+        let holds = self.ask.filter.segment_holds(segment);
+        self.spent.worked |= !holds;
+        Ok(holds)
+    }
+
+    /// The frames of rows of the sealed segment `segment` that can hold a row of the filters,
+    /// from the cache of the index, by their blooms and the dictionary of the names of the
+    /// segment. `None` where it went and the walk passes it over, or where its head does not read,
+    /// which counts its rows as unreadable. [`Fault::Interrupted`] where the time of the page
+    /// ended in a walk of its frames, in the search of its dictionary or in the checks of its
+    /// blooms: then nothing of the segment is known.
+    pub(super) fn frames_of(&mut self, segment: &SegmentEntry) -> Result<Option<Kept>, Fault> {
         let reads = self.reads;
         let bounds = self.bounds;
+        let mut missed = false;
         let loaded = reads.cache.get(segment.number, || {
+            missed = true;
             let (_, head) = self.open(segment.number)?;
             let reading = match &self.reading {
                 Some((_, reading, _)) => reading,
@@ -310,6 +346,9 @@ impl<'w, C> Walk<'w, C> {
             };
             index_of(reading, head, segment.sealed, self.spent, &bounds)
         });
+        // A load of an index from the disk counts against the time of the page, as a decode does,
+        // so a walk that loads indexes and decodes nothing still ends at its time.
+        self.spent.worked |= missed;
         let loaded = match loaded {
             Err(Fault::Headless) => {
                 self.unreadable += segment.rows;
@@ -320,14 +359,27 @@ impl<'w, C> Walk<'w, C> {
         let Some(index) = self.passed(loaded)? else {
             return Ok(None);
         };
-        Ok(Some(
-            index
-                .entries()
-                .iter()
-                .filter(|entry| entry.kind == Kind::Rows)
-                .map(|entry| FrameRef::of(segment.number, entry))
-                .collect(),
-        ))
+        let filter = self.ask.filter;
+        let spent = &mut *self.spent;
+        let names = filter
+            .names_of(index.names(), &mut || spent.worked_out(&bounds))
+            .map_err(|_| Fault::Interrupted)?;
+        let checked = names != Names::Every || filter.client.is_some();
+        let mut frames = Vec::new();
+        for (at, entry) in index.entries().iter().enumerate() {
+            if entry.kind != Kind::Rows {
+                continue;
+            }
+            if checked && at > 0 && at % CHECK_STEP == 0 && self.spent.worked_out(&bounds) {
+                return Err(Fault::Interrupted);
+            }
+            if filter.frame_holds(entry, &names) {
+                frames.push(at);
+            }
+        }
+        // The checks of the filters count against the time of the page from here.
+        self.spent.worked |= checked;
+        Ok(Some(Kept { index, frames }))
     }
 
     /// Whether `row` is of the range, under the ceiling, of the part of the snapshot that it was
@@ -341,7 +393,8 @@ impl<'w, C> Walk<'w, C> {
         place
             && row.id <= self.ceiling
             && (self.ask.from..=self.ask.to).contains(&row.at)
-            && (self.ask.keep)(row)
+            && self.ask.filter.matches(row)
+            && hooks::keeps(row)
     }
 
     /// The rows of `frame` that the walk keeps, each with its rank by `ranked`, sorted by it. A
@@ -350,8 +403,8 @@ impl<'w, C> Walk<'w, C> {
     pub(super) fn decode(
         &mut self,
         frame: &FrameRef,
-        ranked: &dyn Fn(&frame::Row<'_>) -> Option<u128>,
-    ) -> Result<Option<Vec<(u128, Owned)>>, Fault> {
+        ranked: &dyn Fn(&frame::Row<'_>) -> Option<Rank>,
+    ) -> Result<Option<Vec<(Rank, Owned)>>, Fault> {
         self.spent.decodes += 1;
         self.spent.examined += frame.rows as usize;
         let read = self.open(frame.segment).and_then(|(reading, _)| {
@@ -377,14 +430,28 @@ impl<'w, C> Walk<'w, C> {
             return Ok(None);
         };
         let mut unpacked = Vec::new();
+        let filter = self.ask.filter;
+        // A filter of the client reads the dictionary of clients of the frame first, and its rows
+        // decode only where it holds such a client. A frame that is not the one of the index, or
+        // whose dictionary does not read, goes on to the whole decode, which counts it as
+        // unreadable.
+        let wanted = |header: &frame::Header, unpacked: &[u8]| {
+            !filter.reads_clients()
+                || header.number != frame.number
+                || header.first_id != frame.first_id
+                || header.last_id != frame.last_id
+                || frame::clients_of(header, unpacked)
+                    .map_or(true, |clients| filter.clients_hold(&clients))
+        };
         let rows = match bytes
             .as_deref()
-            .map(|bytes| frame::read(bytes, 0, Before::default(), &mut unpacked))
+            .map(|bytes| frame::read_where(bytes, 0, Before::default(), &mut unpacked, &wanted))
         {
-            Some(Ok(Read::Valid {
+            Some(Ok(None)) => return Ok(Some(Vec::new())),
+            Some(Ok(Some(Read::Valid {
                 header,
                 body: Body::Rows(rows),
-            })) if header.number == frame.number
+            }))) if header.number == frame.number
                 && header.first_id == frame.first_id
                 && header.last_id == frame.last_id =>
             {
@@ -403,8 +470,8 @@ impl<'w, C> Walk<'w, C> {
     pub(super) fn decode_chunk(
         &mut self,
         chunk: &ChunkRef,
-        ranked: &dyn Fn(&frame::Row<'_>) -> Option<u128>,
-    ) -> Vec<(u128, Owned)> {
+        ranked: &dyn Fn(&frame::Row<'_>) -> Option<Rank>,
+    ) -> Vec<(Rank, Owned)> {
         self.spent.decodes += 1;
         let rows = (self.view)(&self.published.chunks[chunk.at]);
         self.spent.examined += rows.len();
@@ -415,10 +482,10 @@ impl<'w, C> Walk<'w, C> {
         &self,
         rows: &[frame::Row<'u>],
         on_disk: bool,
-        ranked: &dyn Fn(&frame::Row<'_>) -> Option<u128>,
-    ) -> Vec<(u128, Owned)> {
+        ranked: &dyn Fn(&frame::Row<'_>) -> Option<Rank>,
+    ) -> Vec<(Rank, Owned)> {
         let mut texts = Texts::default();
-        let mut kept: Vec<(u128, Owned)> = rows
+        let mut kept: Vec<(Rank, Owned)> = rows
             .iter()
             .filter(|row| self.kept(row, on_disk))
             .filter_map(|row| Some((ranked(row)?, Owned::of(row, &mut texts))))
@@ -437,14 +504,14 @@ fn index_of(
     sealed: bool,
     spent: &mut Spent,
     bounds: &Bounds,
-) -> Result<Vec<IndexEntry>, Fault> {
+) -> Result<Loaded, Fault> {
     if sealed
         && let Footing::Valid(footer) = footing(reading)?
-        && let Some(entries) = sealed_entries(reading, footer, head)?
+        && let Some(loaded) = sealed_index(reading, footer, head)?
     {
-        return Ok(entries);
+        return Ok(loaded);
     }
-    walk_frames(reading, spent, bounds)
+    walk_frames(reading, spent, bounds).map(Loaded::from)
 }
 
 /// The entries of the valid frames of the file of `reading`, in their order from its head, up to

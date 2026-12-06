@@ -260,5 +260,11 @@ impl Sql {
     }
 }
 
+mod segments;
+
+#[cfg(test)]
+mod segments_tests;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use segments::Names;

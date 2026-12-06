@@ -1,10 +1,11 @@
-//! The second level of the index: the index of the frames of a sealed segment, read from its
-//! trailer on demand and kept in a cache of a bounded size, the least used out first.
+//! The second level of the index: the index of the frames of a sealed segment and the dictionary
+//! of its names, read from its trailer on demand and kept in a cache of a bounded size, the least
+//! used out first.
 //!
 //! Each index is an `Arc`. Its bytes count against the bound from its load until its last holder
 //! lets it go, the cache or a read, so an index that left the cache while a read holds it still
-//! counts. A read holds one at a time. The bytes are those of its allocation: a load gives back
-//! its spare room before the charge.
+//! counts. A read holds one at a time. The bytes are those of its allocations, the entries and the
+//! dictionary: a load gives back their spare room before the charge.
 //!
 //! A load runs outside the lock of the cache. A delete of its segment during the load cancels the
 //! load in the cache: the read that loaded it still gets the index, and the cache keeps none.
@@ -13,13 +14,32 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use super::Dictionary;
 use crate::frame::IndexEntry;
+
+/// What a load of an index gives: the entries of its frames, and the dictionary of its names
+/// where its trailer holds one.
+#[derive(Debug, Default)]
+pub struct Loaded {
+    pub entries: Vec<IndexEntry>,
+    pub names: Option<Dictionary>,
+}
+
+impl From<Vec<IndexEntry>> for Loaded {
+    fn from(entries: Vec<IndexEntry>) -> Self {
+        Self {
+            entries,
+            names: None,
+        }
+    }
+}
 
 /// The index of a sealed segment, as a read holds it.
 #[derive(Debug)]
 pub struct SegmentIndex {
     number: u64,
     entries: Vec<IndexEntry>,
+    names: Option<Dictionary>,
     bytes: usize,
     charged: Arc<AtomicUsize>,
 }
@@ -35,6 +55,13 @@ impl SegmentIndex {
     #[must_use]
     pub fn entries(&self) -> &[IndexEntry] {
         &self.entries
+    }
+
+    /// The sorted dictionary of the names of its segment, where its trailer gave one. An index
+    /// from a walk of the frames has none.
+    #[must_use]
+    pub const fn names(&self) -> Option<&Dictionary> {
+        self.names.as_ref()
     }
 
     /// The bytes that it counts against the bound.
@@ -178,7 +205,7 @@ impl Cache {
     pub fn get<E: From<CacheFull>>(
         &self,
         number: u64,
-        load: impl FnOnce() -> Result<Vec<IndexEntry>, E>,
+        load: impl FnOnce() -> Result<Loaded, E>,
     ) -> Result<Arc<SegmentIndex>, E> {
         if let Some(index) = self.hit(number) {
             return Ok(index);
@@ -191,9 +218,16 @@ impl Cache {
         let loaded = load();
         let mut kept = self.lock();
         let forgotten = pending.end(&mut kept);
-        let mut entries = loaded?;
+        let Loaded {
+            mut entries,
+            mut names,
+        } = loaded?;
         entries.shrink_to_fit();
+        if let Some(names) = &mut names {
+            names.shrink_to_fit();
+        }
         let bytes = entries.capacity() * std::mem::size_of::<IndexEntry>()
+            + names.as_ref().map_or(0, Dictionary::bytes)
             + std::mem::size_of::<SegmentIndex>();
         kept.tick += 1;
         let tick = kept.tick;
@@ -216,6 +250,7 @@ impl Cache {
         let index = Arc::new(SegmentIndex {
             number,
             entries,
+            names,
             bytes,
             charged: Arc::clone(&self.charged),
         });

@@ -15,7 +15,7 @@ use crate::index::Catalog;
 use crate::keep_out::{Hold, KeepBackupsOut};
 use crate::page::{Cursor, Order, Page};
 use crate::segment::{OpenSegment, Place, Rule, Sealed, remove_segment, segment_bytes};
-use crate::{Kind, PolicyState, Source};
+use crate::{Filter, Kind, PolicyState, Source};
 
 /// 2026-12-03 00:00 UTC, in milliseconds.
 pub(crate) const DAY: i64 = 1_796_256_000_000;
@@ -112,7 +112,12 @@ pub(crate) struct TestLog {
     pub(crate) rows: BTreeMap<u64, Written>,
     /// The segments deleted so far.
     pub(crate) deleted: Vec<u64>,
+    /// How the log makes the row of an id, a time and a client.
+    pub(crate) make: Make,
 }
+
+/// How a log of the tests makes its rows.
+pub(crate) type Make = fn(u64, i64, u8) -> Row<'static>;
 
 fn free() -> Arc<dyn KeepBackupsOut> {
     Arc::new(|| Ok(Some(Box::new(()) as Hold)))
@@ -151,7 +156,14 @@ impl TestLog {
             next_id: 1,
             rows: BTreeMap::new(),
             deleted: Vec::new(),
+            make: row,
         }
+    }
+
+    /// The row of the id `id`, as the log made it.
+    pub(crate) fn row_of(&self, id: u64) -> Row<'static> {
+        let written = self.rows[&id];
+        (self.make)(id, written.at, written.client)
     }
 
     /// Publish the state as one snapshot.
@@ -233,7 +245,7 @@ impl TestLog {
             let id = self.next_id;
             self.next_id += 1;
             let client = clients[n % clients.len()];
-            self.waiting.push(row(id, *at, client));
+            self.waiting.push((self.make)(id, *at, client));
             self.rows.insert(
                 id,
                 Written {
@@ -298,7 +310,7 @@ impl TestLog {
     }
 }
 
-/// The filter of a page of a test.
+/// A check of a test of its own on each row that a page decodes, beside its filters.
 pub(crate) type Keep = Arc<dyn Fn(&Row<'_>) -> bool + Send + Sync>;
 
 /// A page that a test asks for.
@@ -309,6 +321,7 @@ pub(crate) struct Asked {
     pub(crate) order: Order,
     pub(crate) cursor: Cursor,
     pub(crate) limit: usize,
+    pub(crate) filter: Filter,
     pub(crate) keep: Keep,
     pub(crate) bounds: Bounds,
 }
@@ -322,6 +335,7 @@ impl Asked {
             order,
             cursor,
             limit,
+            filter: Filter::default(),
             keep: Arc::new(|_| true),
             bounds: Bounds::PAGE,
         }
@@ -355,8 +369,11 @@ pub(crate) fn start(
             order: asked.order,
             cursor: asked.cursor,
             limit: asked.limit,
-            keep: &*asked.keep,
+            filter: &asked.filter,
         };
-        held.page_within(slot, &take, view, &ask, asked.bounds)
+        let keep = Arc::clone(&asked.keep);
+        super::hooks::keeping(Box::new(move |row| keep(row)), || {
+            held.page_within(slot, &take, view, &ask, asked.bounds)
+        })
     })
 }

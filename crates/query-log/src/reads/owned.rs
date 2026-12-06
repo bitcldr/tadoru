@@ -31,7 +31,7 @@ impl<'u> Texts<'u> {
 pub(super) struct Owned {
     pub(super) id: u64,
     pub(super) at: i64,
-    elapsed_us: u32,
+    pub(super) elapsed_us: u32,
     qtype: u16,
     rcode: u16,
     answers: u32,

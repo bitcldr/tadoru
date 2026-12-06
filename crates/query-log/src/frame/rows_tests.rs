@@ -613,3 +613,51 @@ fn a_file_of_frames_that_pack_well_reads_to_its_end() {
     assert_eq!(valid, 120);
     assert_eq!(budget.spent(), 0);
 }
+
+/// The dictionary of clients that a read takes before the rows decode is the set of the clients
+/// of the rows. A frame that the check does not want gives no rows and no refusal, and the same
+/// frame that it wants reads whole. Break: take the dictionary from stream 24 for stream 25.
+#[test]
+fn the_dictionary_of_clients_is_the_clients_of_the_rows() {
+    use std::cell::Cell;
+    use std::collections::HashSet;
+    let mut rng = StdRng::seed_from_u64(0x636c_6965);
+    for round in 0..40 {
+        let count = match round {
+            0 => MAX_ROWS,
+            1 => 1,
+            _ => rng.random_range(1..400),
+        };
+        let texts = texts(&mut rng, count, false);
+        let rows = rows(&mut rng, 1, &texts);
+        let frame = write(3, &Body::Rows(rows.clone())).unwrap();
+        let expected: HashSet<Client<'_>> = rows.iter().filter_map(|row| row.client).collect();
+        let asked = Cell::new(false);
+        let mut unpacked = Vec::new();
+        let read = read_where(
+            &frame,
+            0,
+            Before::default(),
+            &mut unpacked,
+            &|header, body| {
+                let clients = clients_of(header, body).unwrap();
+                assert_eq!(clients.len(), expected.len(), "one entry for each client");
+                let held: HashSet<Client<'_>> = clients.iter().copied().collect();
+                assert_eq!(held, expected);
+                asked.set(true);
+                false
+            },
+        )
+        .unwrap();
+        assert!(read.is_none(), "a frame that is not wanted gives no rows");
+        assert!(asked.get(), "the check ran");
+        let mut unpacked = Vec::new();
+        match read_where(&frame, 0, Before::default(), &mut unpacked, &|_, _| true).unwrap() {
+            Some(Read::Valid {
+                body: Body::Rows(read),
+                ..
+            }) => assert_eq!(read, rows),
+            other => panic!("{other:?}"),
+        }
+    }
+}

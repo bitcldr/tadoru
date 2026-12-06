@@ -1,5 +1,5 @@
 //! The index of a sealed segment from its trailer, as a read loads it into the cache: one part in
-//! memory at a time. A read needs the entries of the index alone, so the names of each part go
+//! memory at a time. The entries and the names of each part go into the index and its dictionary
 //! once the part is checked, and the bounds of the whole trailer hold while it loads.
 //!
 //! The checks are those of a trailer as a start reads it: the parts follow each other up to the
@@ -10,24 +10,26 @@ use crate::frame::{
     self, Before, Body, Envelope, FIXED_BYTES, FOOTER_BYTES, Footer, IndexEntry, Kind, MAX_ENTRIES,
     MAX_FRAME, MAX_NAME_BYTES, MAX_NAMES, Read,
 };
+use crate::index::{Dictionary, Loaded};
 use crate::segment::{First, Reading, SegmentError};
 
-/// The entries of the index that `footer` names in the file of `reading`, whose head is `head`.
-/// `None` where the trailer does not read, does not hold together, or is of a later version.
-pub(super) fn sealed_entries(
+/// The entries of the index and the dictionary of the names that `footer` names in the file of
+/// `reading`, whose head is `head`. `None` where the trailer does not read, does not hold
+/// together, or is of a later version.
+pub(super) fn sealed_index(
     reading: &Reading,
     footer: Footer,
     head: First,
-) -> Result<Option<Vec<IndexEntry>>, SegmentError> {
+) -> Result<Option<Loaded>, SegmentError> {
     let Some(end) = reading.size().checked_sub(FOOTER_BYTES as u64) else {
         return Ok(None);
     };
     let mut entries: Vec<IndexEntry> = Vec::new();
+    let mut dictionary = Dictionary::default();
     let mut at = footer.offset;
     let mut number: Option<u32> = None;
     let mut first_part: Option<u32> = None;
     let (mut names, mut name_bytes) = (0usize, 0usize);
-    let mut last_name: Option<String> = None;
     let mut last_id: Option<u64> = None;
     let mut unpacked = Vec::new();
     for _ in 0..footer.parts {
@@ -61,8 +63,9 @@ pub(super) fn sealed_entries(
         if part.first_name as usize != names {
             return Ok(None);
         }
-        if let (Some(last), Some(first)) = (&last_name, part.names.first())
-            && last.as_str() >= *first
+        let last_name = dictionary.len().checked_sub(1).map(|at| dictionary.get(at));
+        if let (Some(last), Some(first)) = (last_name, part.names.first())
+            && last >= *first
         {
             return Ok(None);
         }
@@ -74,9 +77,7 @@ pub(super) fn sealed_entries(
         {
             return Ok(None);
         }
-        if let Some(name) = part.names.last() {
-            last_name = Some((*name).to_owned());
-        }
+        part.names.iter().for_each(|name| dictionary.push(name));
         for entry in part.entries {
             if let Some(last) = entries.last()
                 && (last.number >= entry.number
@@ -115,5 +116,8 @@ pub(super) fn sealed_entries(
         (Some(entry), First::Nothing) => entry.kind == Kind::Head && entry.offset == 0,
         _ => false,
     };
-    Ok((parts_follow && head_first).then_some(entries))
+    Ok((parts_follow && head_first).then_some(Loaded {
+        entries,
+        names: Some(dictionary),
+    }))
 }

@@ -215,13 +215,7 @@ pub(super) fn decode<'u>(header: &Header, streams: Vec<In<'u>>) -> Result<Vec<Ro
     let names = dictionary(&mut names_dictionary, rows, |stream| {
         stream.text(MAX_NAME_TEXT)
     })?;
-    let clients = dictionary(&mut clients_dictionary, rows, |stream| {
-        Ok(Client {
-            address: stream.address()?,
-            name: stream.some_text(ClientName::MAX)?,
-            group: stream.some_text(GroupName::MAX)?,
-        })
-    })?;
+    let clients = dictionary(&mut clients_dictionary, rows, client_of)?;
     let texts = dictionary(&mut texts_dictionary, rows * TEXTS.len(), |stream| {
         stream.text(MAX_PATH_TEXT)
     })?;
@@ -337,6 +331,31 @@ pub(super) fn decode<'u>(header: &Header, streams: Vec<In<'u>>) -> Result<Vec<Ro
     Ok(decoded)
 }
 
+/// The dictionary of clients of a body of rows of `header`, from its streams, by the checks of
+/// [`decode`] for that stream alone: so a read that asks for a client reads it before the rows.
+pub(super) fn decode_clients<'u>(
+    header: &Header,
+    streams: Vec<In<'u>>,
+) -> Result<Vec<Client<'u>>, Refusal> {
+    let mut stream = streams
+        .into_iter()
+        .nth(CLIENTS_STREAM)
+        .ok_or(Refusal::Table)?;
+    dictionary(&mut stream, header.rows as usize, client_of)
+}
+
+/// The place of the dictionary of clients in the streams of a body of rows.
+const CLIENTS_STREAM: usize = 25;
+
+/// One entry of the dictionary of clients.
+fn client_of<'u>(stream: &mut In<'u>) -> Result<Client<'u>, Refusal> {
+    Ok(Client {
+        address: stream.address()?,
+        name: stream.some_text(ClientName::MAX)?,
+        group: stream.some_text(GroupName::MAX)?,
+    })
+}
+
 /// A dictionary of at most `most` values, each read by `value`, to the end of its stream.
 fn dictionary<'u, T>(
     stream: &mut In<'u>,
@@ -388,7 +407,7 @@ fn add_to_bloom(bloom: &mut [u8; BLOOM_BYTES], address: IpAddr) {
 }
 
 /// Whether `bloom` can hold a row of the client `address`. A false answer is certain.
-pub(super) fn bloom_holds(bloom: &[u8; BLOOM_BYTES], address: IpAddr) -> bool {
+pub fn bloom_holds(bloom: &[u8; BLOOM_BYTES], address: IpAddr) -> bool {
     bloom_bits(address)
         .iter()
         .all(|bit| bloom[bit / 8] & (1 << (bit % 8)) != 0)

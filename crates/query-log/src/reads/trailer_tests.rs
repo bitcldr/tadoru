@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::testing::{DAY, TestLog};
-use super::trailer::sealed_entries;
+use super::trailer::sealed_index;
 use crate::frame::{self, Body, FOOTER_BYTES, Footer, IndexEntry, Kind, TrailerPart};
 use crate::index::INDEX_CACHE;
 use crate::segment::{Footing, Place, Reading, Start, first, footing, segment_bytes, start};
@@ -35,9 +35,10 @@ fn before_trailer(log: &TestLog, place: Place) -> (Vec<u8>, Vec<IndexEntry>) {
     let Footing::Valid(footer) = footing(&reading).unwrap() else {
         panic!("a sealed segment has a footer");
     };
-    let entries = sealed_entries(&reading, footer, first(&reading).unwrap())
+    let entries = sealed_index(&reading, footer, first(&reading).unwrap())
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .entries;
     let bytes = std::fs::read(log.tree.path().join(place.path())).unwrap();
     let offset = usize::try_from(footer.offset).unwrap();
     (bytes[..offset].to_vec(), entries)
@@ -187,9 +188,9 @@ fn a_read_gives_no_index_from_a_trailer_exactly_where_a_start_finds_it_broken() 
         std::fs::write(log.tree.path().join(place.path()), file(&prefix, &case)).unwrap();
         let reading = Reading::open(&log.tree, &place.path()).unwrap().unwrap();
         let read = match footing(&reading).unwrap() {
-            Footing::Valid(footer) => {
-                sealed_entries(&reading, footer, first(&reading).unwrap()).unwrap()
-            }
+            Footing::Valid(footer) => sealed_index(&reading, footer, first(&reading).unwrap())
+                .unwrap()
+                .map(|loaded| loaded.entries),
             _ => None,
         };
         drop(reading);
@@ -219,5 +220,51 @@ fn a_read_gives_no_index_from_a_trailer_exactly_where_a_start_finds_it_broken() 
         broken,
         cases(&index).len() - 2,
         "each case but the first two breaks a rule"
+    );
+}
+
+/// The dictionary that a read loads from a trailer is the dictionary of the seal: the sorted
+/// names of the rows of the segment, and across two parts the names of both. Break: drop the
+/// names of the last part.
+#[test]
+fn the_dictionary_that_a_read_loads_is_the_dictionary_of_the_seal() {
+    let log = sample();
+    let (_, place) = log.sealed[0];
+    let load = |log: &TestLog| {
+        let reading = Reading::open(&log.tree, &place.path()).unwrap().unwrap();
+        let Footing::Valid(footer) = footing(&reading).unwrap() else {
+            panic!("a sealed segment has a footer");
+        };
+        sealed_index(&reading, footer, first(&reading).unwrap())
+            .unwrap()
+            .unwrap()
+    };
+    let loaded = load(&log);
+    let mut expected: Vec<&str> = loaded
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == Kind::Rows)
+        .flat_map(|entry| entry.first_id..=entry.last_id)
+        .filter_map(|id| log.row_of(id).name)
+        .collect();
+    expected.sort_unstable();
+    expected.dedup();
+    let names = loaded.names.unwrap();
+    let held: Vec<&str> = (0..names.len()).map(|at| names.get(at)).collect();
+    assert_eq!(held, expected);
+    assert!(expected.len() > 1);
+    for name in &expected {
+        assert!(names.contains(name));
+    }
+    assert!(!names.contains("z.example"));
+    // A trailer of two parts gives the names of both.
+    let (prefix, index) = before_trailer(&log, place);
+    let two = cases(&index).swap_remove(1);
+    assert_eq!(two.name, "two parts");
+    std::fs::write(log.tree.path().join(place.path()), file(&prefix, &two)).unwrap();
+    let names = load(&log).names.unwrap();
+    assert_eq!(
+        (0..names.len()).map(|at| names.get(at)).collect::<Vec<_>>(),
+        ["a.example", "b.example"]
     );
 }

@@ -11,11 +11,13 @@
 //! - It answers, for every input: a body or a refusal that names its rule.
 //! - A body that it took writes as a frame, and the frame reads back to the same body. Only a body
 //!   past a bound of the frame can fail to write.
+//! - The dictionary of clients that a read takes before the rows decode answers for every input,
+//!   and for a body of rows that decoded it holds the client of each row.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use query_log::frame::{self, Before, HEADER_BYTES, Header, Read, Refusal, Unwritable};
+use query_log::frame::{self, Before, Body, HEADER_BYTES, Header, Read, Refusal, Unwritable};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(header) = Header::parse(data) else {
@@ -24,9 +26,19 @@ fuzz_target!(|data: &[u8]| {
     let Some(unpacked) = data.get(HEADER_BYTES..) else {
         return;
     };
+    let clients = frame::clients_of(&header, unpacked);
     let Ok(body) = frame::decode_body(&header, unpacked) else {
         return;
     };
+    if let Body::Rows(rows) = &body {
+        let clients = clients.expect("the clients of rows that decoded read");
+        for client in rows.iter().filter_map(|row| row.client) {
+            assert!(
+                clients.contains(&client),
+                "{client:?} is not in the dictionary"
+            );
+        }
+    }
     let frame = match frame::write(header.number, &body) {
         Ok(frame) => frame,
         Err(Unwritable::Refused(Refusal::UnpackedLength(_) | Refusal::BodyLength(_))) => return,

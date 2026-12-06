@@ -233,9 +233,10 @@ fn the_index_that_a_read_loads_from_a_trailer_is_the_index_of_the_seal() {
     let crate::segment::Footing::Valid(footer) = crate::segment::footing(&reading).unwrap() else {
         panic!("a sealed segment has a footer");
     };
-    let loaded = super::trailer::sealed_entries(&reading, footer, head)
+    let loaded = super::trailer::sealed_index(&reading, footer, head)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .entries;
     let started = crate::segment::start(
         &log.tree,
         &crate::segment::Start {
@@ -264,7 +265,7 @@ fn the_index_that_a_read_loads_from_a_trailer_is_the_index_of_the_seal() {
         .unwrap()
         .unwrap();
     assert!(
-        super::trailer::sealed_entries(&reading, footer, head)
+        super::trailer::sealed_index(&reading, footer, head)
             .unwrap()
             .is_none()
     );

@@ -381,6 +381,61 @@ fn read_within<'u>(
     unpacked: &'u mut Vec<u8>,
     budget: &mut Budget,
 ) -> Result<Read<'u>, Refusal> {
+    match unpack_checked(file, at, before, unpacked, budget)? {
+        Checked::Unsupported(envelope) => Ok(Read::Unsupported(envelope)),
+        Checked::Valid(header) => decoded(header, unpacked, before),
+    }
+}
+
+/// [`read`] of a frame whose header and unpacked body `wanted` takes. `Ok(None)` where it takes
+/// a valid frame of version 1 that it does not want, whose body then does not decode. So a read
+/// that asks for a client checks the dictionary of clients of a frame before its rows decode.
+pub fn read_where<'u>(
+    file: &[u8],
+    at: usize,
+    before: Before,
+    unpacked: &'u mut Vec<u8>,
+    wanted: &dyn Fn(&Header, &[u8]) -> bool,
+) -> Result<Option<Read<'u>>, Refusal> {
+    match unpack_checked(file, at, before, unpacked, &mut Budget::unlimited())? {
+        Checked::Unsupported(envelope) => Ok(Some(Read::Unsupported(envelope))),
+        Checked::Valid(header) if !wanted(&header, unpacked) => Ok(None),
+        Checked::Valid(header) => decoded(header, unpacked, before).map(Some),
+    }
+}
+
+/// The dictionary of clients of an unpacked body of rows of `header`, by the rules of the body for
+/// that stream alone: the table of streams, and each entry with its bounds.
+pub fn clients_of<'u>(header: &Header, unpacked: &'u [u8]) -> Result<Vec<Client<'u>>, Refusal> {
+    if header.kind != Kind::Rows || !(1..=MAX_ROWS).contains(&(header.rows as usize)) {
+        return Err(Refusal::Rows(header.rows));
+    }
+    if unpacked.len() != header.unpacked_len as usize {
+        return Err(Refusal::Unpacked);
+    }
+    rows::decode_clients(header, wire::split(unpacked, Kind::Rows.streams())?)
+}
+
+/// Whether a client bloom can hold a row of the client `address`. A false answer is certain.
+pub fn client_bloom_holds(bloom: &[u8; BLOOM_BYTES], address: std::net::IpAddr) -> bool {
+    rows::bloom_holds(bloom, address)
+}
+
+/// A frame whose envelope, CRC and header hold, with its body unpacked.
+enum Checked {
+    Valid(Header),
+    Unsupported(Envelope),
+}
+
+/// The checks of [`read`] up to the unpack of the body: the envelope, the CRC, the version, the
+/// header, the number against `before`, and the unpack into `unpacked`.
+fn unpack_checked(
+    file: &[u8],
+    at: usize,
+    before: Before,
+    unpacked: &mut Vec<u8>,
+    budget: &mut Budget,
+) -> Result<Checked, Refusal> {
     let bytes = file.get(at..).ok_or(Refusal::PastEnd)?;
     let envelope = Envelope::parse(bytes)?;
     let frame = bytes.get(..envelope.frame_len()).ok_or(Refusal::PastEnd)?;
@@ -389,7 +444,7 @@ fn read_within<'u>(
         return Err(Refusal::Crc);
     }
     if envelope.version > VERSION {
-        return Ok(Read::Unsupported(envelope));
+        return Ok(Checked::Unsupported(envelope));
     }
     let header = Header::parse(frame)?;
     if let Some(number) = before.number
@@ -406,6 +461,11 @@ fn read_within<'u>(
         header.unpacked_len as usize,
         unpacked,
     )?;
+    Ok(Checked::Valid(header))
+}
+
+/// The body of `header` from `unpacked`, and its first id against `before`.
+fn decoded<'u>(header: Header, unpacked: &'u [u8], before: Before) -> Result<Read<'u>, Refusal> {
     let body = decode_body(&header, unpacked)?;
     if let (Body::Rows(_), Some(last)) = (&body, before.last_id)
         && header.first_id <= last
@@ -530,7 +590,7 @@ pub fn write(number: u32, body: &Body<'_>) -> Result<Vec<u8>, Unwritable> {
 impl Header {
     /// Whether a row of the client `address` can be in the frame. A false answer is certain.
     pub fn client_holds(&self, address: std::net::IpAddr) -> bool {
-        rows::bloom_holds(&self.client_bloom, address)
+        client_bloom_holds(&self.client_bloom, address)
     }
 
     /// The header of a kind that holds no row: every field of the rows at zero.

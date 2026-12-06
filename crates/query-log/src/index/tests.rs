@@ -126,7 +126,7 @@ fn the_cache_puts_the_least_used_index_out_first_and_loads_once() {
         cache
             .get::<CacheFull>(number, || {
                 loads.set(loads.get() + 1);
-                Ok(entries(10))
+                Ok(entries(10).into())
             })
             .unwrap()
     };
@@ -150,8 +150,12 @@ fn the_cache_puts_the_least_used_index_out_first_and_loads_once() {
 #[test]
 fn an_index_counts_until_its_last_read_lets_it_go_and_holds_alone_fill_the_cache() {
     let cache = Cache::new(bytes_of(10) * 2 + 1);
-    let held = cache.get::<CacheFull>(1, || Ok(entries(10))).unwrap();
-    let also = cache.get::<CacheFull>(2, || Ok(entries(10))).unwrap();
+    let held = cache
+        .get::<CacheFull>(1, || Ok(entries(10).into()))
+        .unwrap();
+    let also = cache
+        .get::<CacheFull>(2, || Ok(entries(10).into()))
+        .unwrap();
     assert!(Arc::ptr_eq(
         &held,
         &cache.get::<CacheFull>(1, || unreachable!()).unwrap()
@@ -163,14 +167,18 @@ fn an_index_counts_until_its_last_read_lets_it_go_and_holds_alone_fill_the_cache
     // Two holds alone fill the cache: the next index finds no room, and nothing was put out
     // that a read holds.
     assert_eq!(
-        cache.get::<CacheFull>(3, || Ok(entries(10))).unwrap_err(),
+        cache
+            .get::<CacheFull>(3, || Ok(entries(10).into()))
+            .unwrap_err(),
         CacheFull
     );
     assert_eq!(cache.len(), 0, "the index that only the cache held went");
     assert_eq!(cache.charged(), bytes_of(10) * 2);
     drop(held);
     assert_eq!(cache.charged(), bytes_of(10));
-    let third = cache.get::<CacheFull>(3, || Ok(entries(10))).unwrap();
+    let third = cache
+        .get::<CacheFull>(3, || Ok(entries(10).into()))
+        .unwrap();
     assert_eq!(cache.charged(), bytes_of(10) * 2);
     drop((also, third));
     assert_eq!(cache.charged(), bytes_of(10));
@@ -194,7 +202,7 @@ fn an_index_counts_the_bytes_of_its_allocation_and_keeps_no_spare_room() {
         .get::<CacheFull>(1, || {
             let mut loaded = Vec::with_capacity(100);
             loaded.extend(entries(10));
-            Ok(loaded)
+            Ok(loaded.into())
         })
         .unwrap();
     assert_eq!(index.room(), 10, "the load gave back its spare room");
@@ -212,7 +220,7 @@ fn a_delete_during_a_load_leaves_no_index_of_the_segment_in_the_cache() {
                 .get::<CacheFull>(1, || {
                     loading.wait();
                     deleted.wait();
-                    Ok(entries(10))
+                    Ok(entries(10).into())
                 })
                 .unwrap()
         });
@@ -231,7 +239,11 @@ fn a_delete_during_a_load_leaves_no_index_of_the_segment_in_the_cache() {
     });
     assert_eq!(cache.charged(), 0);
     // A later load of another segment goes into the cache as before.
-    drop(cache.get::<CacheFull>(2, || Ok(entries(10))).unwrap());
+    drop(
+        cache
+            .get::<CacheFull>(2, || Ok(entries(10).into()))
+            .unwrap(),
+    );
     assert_eq!(cache.len(), 1);
 }
 
@@ -243,7 +255,11 @@ fn a_load_that_panics_ends_its_load_and_a_later_load_is_kept() {
     }));
     assert!(panicked.is_err());
     assert_eq!(cache.loading(), 0, "the load that panicked ended");
-    drop(cache.get::<CacheFull>(1, || Ok(entries(10))).unwrap());
+    drop(
+        cache
+            .get::<CacheFull>(1, || Ok(entries(10).into()))
+            .unwrap(),
+    );
     assert_eq!((cache.len(), cache.loading()), (1, 0));
 }
 
@@ -266,4 +282,168 @@ fn a_roll_seals_a_segment_and_opens_the_next_in_one_change() {
     let copy = catalog.copy(Some(1), |segment| segment.number < 1);
     assert!(copy.segments.is_empty());
     assert_eq!(copy.open, Some((1, first)));
+}
+
+/// The longest that a test waits for another thread.
+const OUTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A gate that threads wait at until it opens, for [`OUTER`] at most.
+#[derive(Default)]
+struct Gate {
+    open: std::sync::Mutex<bool>,
+    opened: std::sync::Condvar,
+}
+
+impl Gate {
+    fn wait(&self) {
+        let open = self.open.lock().unwrap();
+        let (open, _) = self
+            .opened
+            .wait_timeout_while(open, OUTER, |open| !*open)
+            .unwrap();
+        assert!(*open, "the gate opened in time");
+    }
+
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.opened.notify_all();
+    }
+}
+
+/// Opens its gate when it ends, by its end or by a panic.
+struct Opens<'g>(&'g Gate);
+
+impl Drop for Opens<'_> {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+/// A dictionary of `count` names of `width` bytes each, in their order.
+fn dictionary(count: usize, width: usize) -> Dictionary {
+    let mut names = Dictionary::default();
+    for n in 0..count {
+        names.push(&format!("{n:0width$}"));
+    }
+    names
+}
+
+/// The dictionary of a segment counts in the charge of its index, with no spare room: a read
+/// that holds the index holds its names too. Break: leave the names out of the charge.
+#[test]
+fn the_dictionary_of_a_segment_counts_in_the_charge_of_its_index() {
+    let cache = Cache::new(INDEX_CACHE);
+    let index = cache
+        .get::<CacheFull>(1, || {
+            Ok(Loaded {
+                entries: entries(10),
+                names: Some(dictionary(3, 9)),
+            })
+        })
+        .unwrap();
+    let names = index.names().unwrap();
+    assert_eq!(names.len(), 3);
+    assert_eq!(
+        names.bytes(),
+        3 * 9 + 3 * 4,
+        "the load gave back the spare room"
+    );
+    assert_eq!(index.bytes(), bytes_of(10) + names.bytes());
+    assert_eq!(cache.charged(), index.bytes());
+    drop(index);
+    cache.forget(1);
+    assert_eq!(cache.charged(), 0);
+}
+
+/// The largest index that a read accepts, with `MAX_ENTRIES` entries and a dictionary of
+/// `MAX_NAMES` names in `MAX_NAME_BYTES`, counts at most `INDEX_HELD`. A read of each thread
+/// loads one at the same time, and all of them fit in the cache while each read holds its own;
+/// one more finds no room. Once a read lets go, the next load finds room, and an index whose
+/// segment went while a read holds it counts until the read lets it go. With no hold of a read, a
+/// load puts the least used index out. Break: leave the ends of the names out of `INDEX_HELD`.
+#[test]
+fn the_largest_indexes_of_every_read_thread_fit_in_the_cache_at_once() {
+    use crate::frame::{MAX_ENTRIES, MAX_NAME_BYTES, MAX_NAMES};
+    use crate::reads::READ_THREADS;
+    let largest = || Loaded {
+        entries: entries(u32::try_from(MAX_ENTRIES).unwrap()),
+        names: Some(dictionary(MAX_NAMES, MAX_NAME_BYTES / MAX_NAMES)),
+    };
+    let cache = Cache::new(INDEX_CACHE);
+    let gate = Gate::default();
+    let (started, arrivals) = std::sync::mpsc::channel();
+    let held: Vec<Arc<SegmentIndex>> = std::thread::scope(|scope| {
+        // The loads go on when this ends, also where an assertion fails first.
+        let opens = Opens(&gate);
+        let loads: Vec<_> = (1..=READ_THREADS as u64)
+            .map(|number| {
+                let (cache, gate, largest) = (&cache, &gate, &largest);
+                let started = started.clone();
+                scope.spawn(move || {
+                    cache
+                        .get::<CacheFull>(number, || {
+                            let loaded = largest();
+                            let _ = started.send(());
+                            gate.wait();
+                            Ok(loaded)
+                        })
+                        .unwrap()
+                })
+            })
+            .collect();
+        for _ in 0..READ_THREADS {
+            arrivals.recv_timeout(OUTER).expect("each read loads");
+        }
+        // Every read loads at once, and a load counts once it is read.
+        assert_eq!((cache.loading(), cache.charged()), (READ_THREADS, 0));
+        drop(opens);
+        loads.into_iter().map(|load| load.join().unwrap()).collect()
+    });
+    for index in &held {
+        assert_eq!(index.names().unwrap().len(), MAX_NAMES);
+        assert!(
+            index.bytes() <= INDEX_HELD,
+            "{} > {INDEX_HELD}",
+            index.bytes()
+        );
+    }
+    assert!(cache.charged() <= INDEX_CACHE);
+    assert_eq!(cache.len(), READ_THREADS);
+    let more = READ_THREADS as u64 + 1;
+    let full = cache.charged();
+    assert_eq!(
+        cache.get::<CacheFull>(more, || Ok(largest())).unwrap_err(),
+        CacheFull,
+        "the holds of the reads leave no room"
+    );
+    assert_eq!(cache.len(), 0, "the cache let its own holds go");
+    assert_eq!(cache.charged(), full, "the reads still hold theirs");
+    // The first read lets go, and the next load finds room.
+    let mut held = held.into_iter();
+    drop(held.next());
+    let next = cache.get::<CacheFull>(more, || Ok(largest())).unwrap();
+    assert!(cache.charged() <= INDEX_CACHE);
+    // The segment of a held index goes: it counts until its read lets it go.
+    let second = held.next().unwrap();
+    let bytes = second.bytes();
+    let before = cache.charged();
+    cache.forget(second.number());
+    assert_eq!(cache.charged(), before);
+    drop(second);
+    assert_eq!(cache.charged(), before - bytes);
+    drop((held, next));
+    // With no hold of a read, the cache keeps as many as fit, and a load puts the least used out.
+    for number in 10..10 + READ_THREADS as u64 - 1 {
+        drop(cache.get::<CacheFull>(number, || Ok(largest())).unwrap());
+    }
+    assert_eq!(cache.len(), READ_THREADS);
+    drop(cache.get::<CacheFull>(more, || unreachable!()).unwrap());
+    drop(cache.get::<CacheFull>(20, || Ok(largest())).unwrap());
+    assert_eq!(cache.len(), READ_THREADS);
+    assert!(
+        cache.get::<CacheFull>(10, || Err(CacheFull)).is_err(),
+        "10 went"
+    );
+    drop(cache.get::<CacheFull>(more, || unreachable!()).unwrap());
+    assert!(cache.charged() <= INDEX_CACHE);
 }

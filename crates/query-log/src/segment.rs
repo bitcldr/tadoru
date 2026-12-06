@@ -231,7 +231,7 @@ const NAME_BITS: u64 = (NAME_BLOOM_BYTES * 8) as u64;
 /// The bloom is keyed by the bytes of the name, not by its place in the sorted dictionary of the
 /// segment: the open segment sorts its names only at its seal, so the place of a name changes while
 /// it is open, and its bloom of each frame must hold from the first append.
-fn name_bits(name: &str) -> [usize; NAME_HASHES as usize] {
+pub(crate) fn name_bits(name: &str) -> [usize; NAME_HASHES as usize] {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for byte in name.as_bytes() {
         hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);

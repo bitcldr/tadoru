@@ -153,6 +153,7 @@ fn walk_older(rng: &mut StdRng, clock: &mut i64, log: &mut TestLog, direction: D
         order,
         cursor: Cursor::Newest,
         limit: rng.random_range(1..15),
+        filter: crate::Filter::default(),
         keep,
         bounds: bounds(rng),
     };
@@ -218,6 +219,7 @@ fn walk_newer(rng: &mut StdRng, clock: &mut i64, log: &mut TestLog) {
         },
         cursor: Cursor::After(0),
         limit: rng.random_range(1..15),
+        filter: crate::Filter::default(),
         keep,
         bounds: bounds(rng),
     };

@@ -8,7 +8,8 @@
 //! the rows of that segment went by retention.
 //!
 //! The order of a page is newest first by `at`, and by `id` among rows of the same `at`, or the
-//! other way round. A frame holds its rows in the order of their ids, and `at` is near that order
+//! other way round, or by the time taken and then the same. The filters of the page pass over the
+//! segments and the frames that their blooms and dictionaries say hold no row of them. A frame holds its rows in the order of their ids, and `at` is near that order
 //! but not always in it, so a read sorts the rows of each frame that it decodes, and merges the
 //! frames and the chunks of rows that wait with a heap. A row is given only where no frame that the
 //! read did not decode can hold a row before it: the certified prefix. Each page has a bound of rows
@@ -16,9 +17,11 @@
 //! frames that it holds ([`READ_ENTRIES`]). A page that a bound ends gives its certified rows, and a
 //! cursor that never passes a row that it did not see.
 
+mod hooks;
 mod merge;
 mod newer;
 mod owned;
+mod rank;
 mod threads;
 mod trailer;
 mod walk;
@@ -26,13 +29,19 @@ mod walk;
 #[cfg(test)]
 mod cursor_tests;
 #[cfg(test)]
+mod filter_tests;
+#[cfg(test)]
 mod hold_tests;
+#[cfg(test)]
+mod rank_tests;
 #[cfg(test)]
 mod snapshot_tests;
 #[cfg(test)]
 pub(crate) mod testing;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod time_tests;
 #[cfg(test)]
 mod trailer_tests;
 
@@ -41,16 +50,20 @@ use std::time::Duration;
 
 pub use threads::Slot;
 
+use crate::Filter;
 use crate::durable::Tree;
 use crate::frame::{IndexEntry, Row};
-use crate::index::{Cache, CacheFull, Catalog, INDEX_CACHE};
-use crate::page::{Cursor, MAX_EXAMINED, MAX_PAGE, Order, Page, Sort};
+use crate::index::{Cache, CacheFull, Catalog, INDEX_CACHE, INDEX_HELD};
+use crate::page::{Cursor, MAX_EXAMINED, MAX_PAGE, Order, Page};
 use crate::segment::SegmentError;
 use threads::Threads;
 
 /// The threads that run the reads of the log: so the store holds at most this many descriptors of
 /// segments.
 pub const READ_THREADS: usize = 4;
+
+// Each read holds one index at a time, so the reads never find the cache full by their holds alone.
+const _: () = assert!(READ_THREADS * INDEX_HELD <= INDEX_CACHE);
 
 /// The most time of one page, checked between frames.
 pub const READ_TIME: Duration = Duration::from_secs(10);
@@ -90,6 +103,7 @@ pub struct Published<C> {
 pub type View<'v, C> = dyn for<'c> Fn(&'c C) -> Vec<Row<'c>> + 'v;
 
 /// One page that a caller asks for.
+#[derive(Debug)]
 pub struct Ask<'k> {
     pub from: i64,
     pub to: i64,
@@ -97,20 +111,8 @@ pub struct Ask<'k> {
     pub cursor: Cursor,
     /// Read as 1 to [`MAX_PAGE`].
     pub limit: usize,
-    /// Whether a row matches the filters of the page.
-    pub keep: &'k (dyn Fn(&Row<'_>) -> bool + 'k),
-}
-
-impl std::fmt::Debug for Ask<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Ask")
-            .field("from", &self.from)
-            .field("to", &self.to)
-            .field("order", &self.order)
-            .field("cursor", &self.cursor)
-            .field("limit", &self.limit)
-            .finish_non_exhaustive()
-    }
+    /// The filters of the page.
+    pub filter: &'k Filter,
 }
 
 /// Why a read answers 429 `busy`.
@@ -120,7 +122,8 @@ pub enum Busy {
     Threads,
     /// The cache of the index has no room for the index that the read needs.
     Cache,
-    /// The page certified no row within its bounds, and its cursor cannot move.
+    /// The page certified no row within its bounds, and its cursor cannot move. A page of the
+    /// time taken that a bound ends with no row is always this.
     NoProgress,
 }
 
@@ -221,8 +224,7 @@ impl Reads {
     ///
     /// # Errors
     ///
-    /// A cursor of another order, or a sort by the time taken, which this read does not give yet.
-    /// [`ReadError::Busy`] where the cache has no room, or where the page certified no row and
+    /// A cursor of another order. [`ReadError::Busy`] where the cache has no room, or where the page certified no row and
     /// cannot move its cursor. A read of a file that failed.
     pub fn page<C>(
         &self,
@@ -242,11 +244,6 @@ impl Reads {
         ask: &Ask<'_>,
         bounds: Bounds,
     ) -> Result<Page, ReadError> {
-        if ask.order.sort == Sort::Duration {
-            return Err(ReadError::Refused(String::from(
-                "the sort by the time taken is not read from the segment log yet",
-            )));
-        }
         if let Cursor::Before(position) = ask.cursor
             && position.order != ask.order
         {
