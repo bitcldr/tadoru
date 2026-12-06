@@ -145,7 +145,7 @@ pub(super) fn example_waiting_with(
     let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
     replayed.unwrap();
     drop(manager);
-    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
     let mut ahead = row(&store.read_all().unwrap(), "example.test")
         .unwrap()
         .clone();

@@ -242,8 +242,8 @@ pub(super) fn backup_reporting(
         passphrase,
         revision: tadoru_core::Revision::new(revision),
         version: version.to_string(),
-        // The copy of the serial witness, `witness-copy/serials.sqlite`, after the generations,
-        // which a restore merges into the witness of its node.
+        // The copy of the serial witness, the part `serials` alone in `parts/serials.sqlite`,
+        // after the generations, which a restore merges into the witness of its node.
         witness: true,
     };
     // A change of the certificate that the node makes holds its store for a moment, and the
@@ -354,7 +354,7 @@ pub(super) fn backup_reporting(
             "the archive carries no copy of the serial witness, because {} is no witness that \
              a restore can read: {why}. A restore of this archive keeps the witness of its node, \
              and merges no row into it",
-            roots.state.path.join(state::witness::FILE).display()
+            roots.state.path.join(state::STATE_FILE).display()
         ))?;
     }
     // A name of the store of the certificate that the node makes in another case, which is not

@@ -951,7 +951,7 @@ mod tests {
         let (manager, live) = started_with_witness(&dir, 200);
         assert_eq!(home(&live), (1, false));
         drop((manager, live));
-        let (store, _) = state::SerialWitness::open(&dir.path().join("state")).unwrap();
+        let store = state::testing::witness(&dir.path().join("state")).unwrap();
         let mut ahead = store
             .read_all()
             .unwrap()

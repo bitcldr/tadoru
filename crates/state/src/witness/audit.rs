@@ -3,7 +3,7 @@
 //! runs before it writes.
 //!
 //! A command writes its audit row first, at `received` (step 1). It writes its rows and its entry
-//! in `applied` in one transaction of `serials.sqlite` (step 2). It settles the audit row as
+//! in `applied` in one transaction of the part `serials` (step 2). It settles the audit row as
 //! `applied` (step 3). A crash between the steps leaves an audit row at `received`, an entry
 //! `open`, or both, and [`settle_witness_commands`] settles them before any other write.
 

@@ -45,17 +45,16 @@ fn each_case_of_list_gives_its_words() {
     );
     assert!(first_line(&WitnessListing::FirstStartUnfinished).contains("The next start finishes"));
     assert!(first_line(&WitnessListing::Older { version: 3 }).contains("version 3 of its schema"));
-    assert!(first_line(&WitnessListing::Pending).contains("lists no row until then"));
     assert_eq!(
-        first_line(&lost("state/serials.sqlite is gone")),
-        "the serial witness is lost: state/serials.sqlite is gone. The next start, or `tadoru \
-         zone witness accept`, `raise` or `reset`, makes it again with the mark of a lost history"
+        first_line(&lost("state/state.sqlite is gone")),
+        "the serial witness is lost: state/state.sqlite is gone. The next start makes it again \
+         with the mark of a lost history"
     );
     let unmarked = first_line(&WitnessListing::UnmarkedLoss {
-        cause: String::from("state/serials.sqlite does not read"),
+        cause: String::from("the part serials of state/state.sqlite does not read"),
     });
     assert!(
-        unmarked.starts_with("state/serials.sqlite does not read, and the mark")
+        unmarked.starts_with("the part serials of state/state.sqlite does not read, and the mark")
             && unmarked.contains("Start the server first"),
         "{unmarked}"
     );
@@ -292,7 +291,7 @@ fn a_reset_prints_what_a_secondary_needs_with_a_zone_and_without() {
     replayed.unwrap();
     drop(manager);
     {
-        let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+        let store = state::testing::witness(&state_root(&dir)).unwrap();
         let template = row(&store.read_all().unwrap(), "example.test")
             .unwrap()
             .clone();
@@ -346,11 +345,11 @@ fn a_reset_prints_what_a_secondary_needs_with_a_zone_and_without() {
     assert!(gone.last().unwrap().starts_with("reset landed as command "));
 }
 
-/// A command that made the store again after a loss says so first, with the mark of a lost
-/// history and its way out. The control: a command over a marked store says nothing of it.
-/// Break: leave out the line of a store made again.
+/// A command never makes the witness: over a lost one it refuses with the way out, a start, and
+/// writes no line of a remake. The control: a command over a part that reads lands, and its first
+/// line is its row. Break: make the part again in the command.
 #[test]
-fn a_command_that_made_the_witness_again_says_so_first() {
+fn a_command_over_a_lost_witness_refuses_and_names_the_start() {
     for lost in [false, true] {
         let (dir, manager, _live) = serving();
         drop(manager);
@@ -358,30 +357,29 @@ fn a_command_that_made_the_witness_again_says_so_first() {
         replayed.unwrap();
         drop(manager);
         if lost {
-            std::fs::remove_file(state_root(&dir).join("serials.sqlite")).unwrap();
+            std::fs::remove_file(state_root(&dir).join("state.sqlite")).unwrap();
         }
-        let lines = stopped(&dir)
-            .witness()
-            .raise_witness(
-                "example.test",
-                Serial::new(9),
-                None,
-                None,
-                "uid:1000",
-                NOW + 10,
-            )
-            .unwrap()
-            .lines();
-        let first = lines[0].as_str();
+        let raised = stopped(&dir).witness().raise_witness(
+            "example.test",
+            Serial::new(9),
+            None,
+            None,
+            "uid:1000",
+            NOW + 10,
+        );
         match lost {
-            true => assert!(
-                first.starts_with(
-                    "the serial witness was lost, so this command made it again with the mark of \
-                     a lost history"
-                ),
-                "{lines:?}"
-            ),
-            false => assert!(first.starts_with("example.test.: first 1"), "{lines:?}"),
+            true => {
+                let refused = raised.unwrap_err();
+                assert!(
+                    refused.to_string().contains("Start the server once"),
+                    "{refused}"
+                );
+                assert!(!state_root(&dir).join("state.sqlite").exists());
+            }
+            false => {
+                let lines = raised.unwrap().lines();
+                assert!(lines[0].starts_with("example.test.: first 1"), "{lines:?}");
+            }
         }
     }
 }
@@ -408,7 +406,7 @@ fn accept_exits_1_where_it_left_a_zone_out_and_0_otherwise() {
     replayed.unwrap();
     drop(manager);
     {
-        let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+        let store = state::testing::witness(&state_root(&dir)).unwrap();
         let mut held = row(&store.read_all().unwrap(), "example.test")
             .unwrap()
             .clone();

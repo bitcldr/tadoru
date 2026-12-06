@@ -1,8 +1,8 @@
 //! Who opens each SQLite store, and who gets a raw connection.
 //!
 //! The open of this crate hands out a raw `rusqlite::Connection`. Each store has one owner, the
-//! crate whose type opens it for writes: `state` owns `control.sqlite` and `serials.sqlite`, and
-//! `query-log` owns `telemetry.sqlite`. The parts `auth` and `record_times` of the state file are
+//! crate whose type opens it for writes: `state` owns `control.sqlite`, and `query-log` owns
+//! `telemetry.sqlite`. The parts `auth`, `record_times` and `serials` of the state file are
 //! opened by their owner types alone. The backup, the restore, the rewrite and the open of the
 //! state file at a start reach every store as an administrator. And no production path of either
 //! crate hands a connection to another crate.
@@ -89,7 +89,13 @@ const NOT_OPENED_YET: [&str; 0] = [];
 
 /// The names that no file but an administrator may import from `sqlite_base::part` by name, and no
 /// import may rename, because a bare call of each is then no `part::` path to find.
-const PART_ITEMS: [&str; 4] = ["make", "migrate_part", "open_administrator", "open_part"];
+const PART_ITEMS: [&str; 5] = [
+    "make",
+    "migrate_part",
+    "open_administrator",
+    "open_part",
+    "open_part_read_only",
+];
 
 /// The names that the publication gives its staged files: the new file of a start and of a
 /// restore. Each names the state file, so they are held like `part::FILE`.
@@ -146,25 +152,13 @@ const SITES: &[(&str, &str, Role)] = &[
         "open",
         Role::Part("record_times"),
     ),
-    (
-        "crates/state/src/witness.rs",
-        "open",
-        Role::Owner("serials.sqlite"),
-    ),
+    // The part `serials`, the serial witness: its open by its owner type, and the look of a reader
+    // that writes no page.
+    ("crates/state/src/witness.rs", "open", Role::Part("serials")),
     (
         "crates/state/src/witness/start.rs",
         "look",
-        Role::Owner("serials.sqlite"),
-    ),
-    (
-        "crates/state/src/witness/start.rs",
-        "probe",
-        Role::Owner("serials.sqlite"),
-    ),
-    (
-        "crates/state/src/witness/start.rs",
-        "make_lost",
-        Role::Owner("serials.sqlite"),
+        Role::Part("serials"),
     ),
     (
         "crates/state/src/backup.rs",
@@ -190,7 +184,41 @@ const SITES: &[(&str, &str, Role)] = &[
     ),
     (
         "crates/state/src/state_file/restore_check.rs",
-        "restore_can_empty",
+        "planned",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/restore_check.rs",
+        "preview_here",
+        Role::Administrator,
+    ),
+    // The name of the state file for the words and the tests of other crates, and its path for
+    // the words of an owner type of a part.
+    (
+        "crates/state/src/state_file.rs",
+        "a site outside any function",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file.rs",
+        "file_in",
+        Role::Administrator,
+    ),
+    // The part `serials` in an archive: its snapshot by a backup, the scratch state file of a copy
+    // or of the preview of a restore, and the steps of the copy of an older build.
+    (
+        "crates/state/src/state_file/serials.rs",
+        "witness_snapshot",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/serials.rs",
+        "scratch_witness",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/serials.rs",
+        "steps",
         Role::Administrator,
     ),
     (
@@ -266,6 +294,11 @@ const SITES: &[(&str, &str, Role)] = &[
         "command_store",
         Role::Administrator,
     ),
+    (
+        "crates/state/src/state_file/testing.rs",
+        "witness",
+        Role::Administrator,
+    ),
     // A fixture of the tests: the file of the accounts of an older build, which the rewrite takes.
     (
         "crates/state/src/auth/older.rs",
@@ -285,6 +318,12 @@ const SITES: &[(&str, &str, Role)] = &[
     (
         "crates/state/src/state_file/check.rs",
         "checked",
+        Role::Administrator,
+    ),
+    // The read of each part with no write that refuses a part past the build before any writer.
+    (
+        "crates/state/src/state_file/check.rs",
+        "later_refused",
         Role::Administrator,
     ),
     // The backup and the restore name the state file, whose times a restore empties and which no
@@ -409,16 +448,15 @@ const SITES: &[(&str, &str, Role)] = &[
 ];
 
 /// The module of each store: the files whose path starts so may own it.
-const MODULES: [(&str, &str); 4] = [
+const MODULES: [(&str, &str); 3] = [
     ("auth.sqlite", "crates/state/src/auth"),
     ("control.sqlite", "crates/state/src/control"),
-    ("serials.sqlite", "crates/state/src/witness"),
     ("telemetry.sqlite", "crates/query-log/src/"),
 ];
 
 /// The calls that open a SQLite connection: those of `rusqlite`, and the open functions of this
 /// crate. An attach of a database in the text of a statement opens one too ([`attaches`]).
-const OPENS: [&str; 11] = [
+const OPENS: [&str; 12] = [
     "Connection::open",
     "open_as(",
     "open_versioned(",
@@ -427,6 +465,7 @@ const OPENS: [&str; 11] = [
     "online_backup(",
     "open::open(",
     "open_part(",
+    "open_part_read_only(",
     "part::make(",
     "migrate_part(",
     "open_administrator(",
@@ -1282,27 +1321,33 @@ fn site_problems(
     let mut seen = BTreeSet::new();
     let mut opens_part = BTreeSet::new();
     let mut made = BTreeSet::new();
-    for at in calls_of(&code, &tests, "open_part") {
-        let function = function_at(&code, at);
-        seen.insert(function.clone());
-        opens_part.insert(function.clone());
-        match role_of(&function) {
-            Some(Role::Part(part)) => {
-                for argument in part_arguments(&code, at, "open_part") {
-                    match argument {
-                        Ok(name) if name == part => {}
-                        Ok(name) => bad.push(format!(
-                            "{file}: {function} opens the part {name}, and its row says {part}"
-                        )),
-                        Err(reason) => {
-                            bad.push(format!("{file}: {function} calls open_part, and {reason}"))
+    // The open of a part, as a writer or as a reader that writes no page: either is the open of
+    // that part, and only a `Part` row of it may hold one. An administrator may also read each
+    // part with no write, as the check of the state file at a start does.
+    for needle in ["open_part", "open_part_read_only"] {
+        for at in calls_of(&code, &tests, needle) {
+            let function = function_at(&code, at);
+            seen.insert(function.clone());
+            opens_part.insert(function.clone());
+            match role_of(&function) {
+                Some(Role::Administrator) if needle == "open_part_read_only" => {}
+                Some(Role::Part(part)) => {
+                    for argument in part_arguments(&code, at, needle) {
+                        match argument {
+                            Ok(name) if name == part => {}
+                            Ok(name) => bad.push(format!(
+                                "{file}: {function} opens the part {name}, and its row says {part}"
+                            )),
+                            Err(reason) => {
+                                bad.push(format!("{file}: {function} calls {needle}, and {reason}"))
+                            }
                         }
                     }
                 }
+                _ => bad.push(format!(
+                    "{file}: {function} calls {needle} and is no `Part` row of SITES"
+                )),
             }
-            _ => bad.push(format!(
-                "{file}: {function} calls open_part and is no `Part` row of SITES"
-            )),
         }
     }
     for (path, name, role) in sites {
@@ -1679,6 +1724,40 @@ fn a_site_that_breaks_a_rule_of_the_parts_fails() {
         auth,
         "fn open(r: &Path) {\n    let a = 1;\n}\n",
         "calls no open_part",
+    );
+    // `open_part_read_only`, the open of a part by a reader that writes no page, under the same
+    // rules: a `Part` row of the part, and no open where no row stands.
+    passes(
+        auth,
+        "fn open(r: &Path) {\n    part::open_part_read_only(r, Part::Auth, M);\n}\n",
+    );
+    fails(
+        auth,
+        "fn look(r: &Path) {\n    part::open_part_read_only(r, Part::Auth, M);\n}\n",
+        "calls open_part_read_only and is no `Part` row",
+    );
+    fails(
+        auth,
+        "fn old(r: &Path) {\n    part::open_part_read_only(r, Part::Auth, M);\n}\n",
+        "calls open_part_read_only and is no `Part` row",
+    );
+    fails(
+        auth,
+        "fn open(r: &Path) {\n    part::open_part_read_only(r, Part::Control, M);\n}\n",
+        "opens the part control, and its row says auth",
+    );
+    fails(
+        other,
+        "use sqlite_base::part::open_part_read_only;\n",
+        "as a single name",
+    );
+    // An administrator reads each part with no write, and opens no part as a writer.
+    let reads = "fn copy(r: &Path, p: Part) {\n    part::open_part_read_only(r, p, M);\n}\n";
+    passes("crates/state/src/backup.rs", reads);
+    fails(
+        "crates/state/src/backup.rs",
+        &reads.replace("open_part_read_only(r, p, M)", "open_part(r, p, M, B)"),
+        "calls open_part and is no `Part` row",
     );
     passes(
         auth,

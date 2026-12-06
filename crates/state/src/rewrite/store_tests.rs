@@ -396,8 +396,8 @@ fn a_store_of_another_schema_is_refused() {
 #[test]
 fn the_files_of_a_start_refuse_their_store() {
     for (store, blocker) in [
-        (Store::Serials, crate::witness::NEW_FILE),
-        (Store::Serials, crate::witness::ASIDE_FILE),
+        (Store::Serials, "serials.sqlite.new"),
+        (Store::Serials, "serials.sqlite.aside"),
         (Store::State, crate::publish::NEW_FILE),
         (Store::State, crate::publish::RESTORE_FILE),
         (Store::State, sqlite_base::part::MARKER),

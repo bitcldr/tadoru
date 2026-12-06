@@ -353,21 +353,6 @@ pub enum StoreError {
     #[error("the serial witness holds an entry of command {command} already")]
     WitnessCommandTaken { command: String },
 
-    /// A name of the serial witness, `serials.sqlite`, its `-wal` or its `-shm`, holds something
-    /// other than a regular file of one name: a link, a file of another kind, or a file with a
-    /// second name. An open or a write there would reach a file that is not the state root's alone.
-    /// Nothing was opened or changed. Its caller gives the way out, which depends on where the
-    /// restore stands.
-    #[error(
-        "{} {why}, so the serial witness there is not the state root's alone, and nothing was \
-         changed",
-        path.display()
-    )]
-    WitnessNotPlain {
-        path: std::path::PathBuf,
-        why: String,
-    },
-
     /// The copy of the serial witness in an archive does not read: it is no store, its integrity
     /// check fails, or a part of its schema or a row is wrong. A restore merges nothing of it.
     #[error(

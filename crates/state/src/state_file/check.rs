@@ -10,10 +10,11 @@ use rusqlite::limits::Limit;
 use rusqlite::{Connection, ErrorCode, OptionalExtension as _};
 use sqlite_base::part::{self, Part, SCHEMA_PARTS};
 
-use super::{Later, PARTS, StateFileError, rule};
+use super::{Later, PARTS, StateFileError, rule, serials};
 use crate::error::StoreError;
 use crate::open::Migration;
 use crate::record_times::{Unread, ZoneTimes};
+use crate::witness::{WitnessFile, WitnessRows};
 
 /// The most lines of an answer of `integrity_check` that a problem names.
 const MOST_LINES: usize = 8;
@@ -30,12 +31,33 @@ pub(super) enum Reach {
 /// What the checks found.
 #[derive(Debug)]
 pub(super) enum Checked {
-    /// Every part reads whole, and these are the rows of `record_times`, none where the checks
-    /// stopped at [`Reach::Migrated`].
-    Whole { zones: BTreeMap<String, ZoneTimes> },
+    /// Every part reads whole. `zones` are the rows of `record_times`, none where the checks stopped
+    /// at [`Reach::Migrated`]. `witness` holds the store row and the rows of the serial witness, `None` where the
+    /// file holds no part and [`NoWitness::Leave`] left it so. `made` says whether the migration
+    /// made the part in place, from no part.
+    Whole {
+        zones: BTreeMap<String, ZoneTimes>,
+        witness: Option<(WitnessFile, WitnessRows)>,
+        made: bool,
+    },
     /// The part `part` does not read, for the reason of `problem`. The checks stop at the first
     /// damage that they find.
     Damaged { part: Part, problem: String },
+    /// The file holds no part `serials`, and [`NoWitness::Lost`] said that a witness existed: the
+    /// mark `witness_since` stands, or a restore decided a loss. The checks made nothing.
+    WitnessLost,
+}
+
+/// What the checks do where the file holds no part `serials`, asked only then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoWitness {
+    /// Make it in place by its steps, with a new lineage and no mark: no witness existed.
+    Make,
+    /// A witness existed, so the checks stop with [`Checked::WitnessLost`] and make nothing: the
+    /// part comes back in a new file whose first commit holds the mark of a lost history.
+    Lost,
+    /// Leave the file with no part: a restore that has no witness to keep and none lost.
+    Leave,
 }
 
 /// Why an error of an open or a statement is damage of a part, which its rule of a loss takes: the
@@ -57,9 +79,21 @@ impl Damage {
 }
 
 /// Steps 5 to 8 over the state file of `state_root`, which stands, on a connection of an
-/// administrator that this closes before it returns, as far as `reach`.
-pub(super) fn parts(state_root: &Path, reach: Reach) -> Result<Checked, StateFileError> {
+/// administrator that this closes before it returns, as far as `reach`. `no_witness` says what to
+/// do where the file holds no part `serials`, and runs only then.
+///
+/// The versions of the parts are read first through an open to read alone, before any writer opens
+/// the file: a part that a later build wrote and this build refuses then keeps every page, and a
+/// writer never recovers a journal or folds a log of it. Where the open to read alone needs a
+/// writer, as for a crash image, the writer of the checks recovers it, which decides nothing, and
+/// the check of the structure refuses the part after it.
+pub(super) fn parts(
+    state_root: &Path,
+    reach: Reach,
+    no_witness: &mut dyn FnMut() -> Result<NoWitness, StoreError>,
+) -> Result<Checked, StateFileError> {
     let path = state_root.join(part::FILE);
+    later_refused(state_root)?;
     let connection = part::open_administrator(state_root)?;
     // The bound of the copy of a part holds for every check of this connection: a damaged cell that
     // claims a longer value fails at once, in the check of the structure and in the read of the
@@ -70,14 +104,35 @@ pub(super) fn parts(state_root: &Path, reach: Reach) -> Result<Checked, StateFil
             crate::part_copy::MAX_VALUE_BYTES,
         )
         .map_err(|error| StoreError::unopenable(&path, &error))?;
-    let checked = checked(&connection, &path, reach);
+    let checked = checked(&connection, &path, reach, no_witness);
     connection
         .close()
         .map_err(|(_, error)| StoreError::unopenable(&path, &error))?;
     checked
 }
 
-fn checked(connection: &Connection, path: &Path, reach: Reach) -> Result<Checked, StateFileError> {
+/// The refusal of a part past the build whose rule refuses it, read with no writer. Every other
+/// answer of the open to read alone goes on to the writer of the checks, which meets it again.
+fn later_refused(state_root: &Path) -> Result<(), StateFileError> {
+    for (part, steps) in PARTS {
+        if rule(part).later != Later::Refuses {
+            continue;
+        }
+        match part::open_part_read_only(state_root, part, steps) {
+            Err(error @ StoreError::PartFromTheFuture { .. }) => return Err(error.into()),
+            Ok((connection, _)) => drop(connection),
+            Err(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn checked(
+    connection: &Connection,
+    path: &Path,
+    reach: Reach,
+    no_witness: &mut dyn FnMut() -> Result<NoWitness, StoreError>,
+) -> Result<Checked, StateFileError> {
     kept(connection, path)?;
     // The structure of the parts that the salvage makes again alone: the accounts are never made
     // again, and their size is never damage, so the start reads no page of them to check the times.
@@ -88,7 +143,20 @@ fn checked(connection: &Connection, path: &Path, reach: Reach) -> Result<Checked
             return Ok(Checked::Damaged { part, problem });
         }
     }
+    // A file with no witness: the question goes to the caller, which knows whether one existed.
+    let made = part::version_of(connection, path, Part::Serials)? == 0;
+    let leave = match made {
+        true => match no_witness()? {
+            NoWitness::Make => false,
+            NoWitness::Lost => return Ok(Checked::WitnessLost),
+            NoWitness::Leave => true,
+        },
+        false => false,
+    };
     for (part, steps) in PARTS {
+        if leave && part == Part::Serials {
+            continue;
+        }
         if let Err(error) = part::migrate_part(connection, path, part, steps) {
             return match Damage::of(&error) {
                 Some(problem) if rule(part).remade() => Ok(Checked::Damaged { part, problem }),
@@ -111,13 +179,33 @@ fn checked(connection: &Connection, path: &Path, reach: Reach) -> Result<Checked
             problem: format!("its table {table} does not stand"),
         });
     }
+    // Step 8 of the witness, for a start and for a restore: its schema, its store row and every
+    // row by the rules of its read.
+    let witness = match leave {
+        true => None,
+        false => match witness_rows(connection, path)? {
+            Ok(rows) => Some(rows),
+            Err(problem) => {
+                return Ok(Checked::Damaged {
+                    part: Part::Serials,
+                    problem: format!("the part {}: {problem}", Part::Serials),
+                });
+            }
+        },
+    };
     if reach == Reach::Migrated {
         return Ok(Checked::Whole {
             zones: BTreeMap::new(),
+            witness,
+            made: made && !leave,
         });
     }
     match rows(connection, path)? {
-        Ok(zones) => Ok(Checked::Whole { zones }),
+        Ok(zones) => Ok(Checked::Whole {
+            zones,
+            witness,
+            made: made && !leave,
+        }),
         Err(problem) => Ok(Checked::Damaged {
             part: Part::RecordTimes,
             problem: format!("the part {}: {problem}", Part::RecordTimes),
@@ -125,6 +213,18 @@ fn checked(connection: &Connection, path: &Path, reach: Reach) -> Result<Checked
     }
 }
 
+/// Step 8 of the witness in one read. `Ok(Err(problem))` where the part does not read. A statement
+/// that fails for a cause that is no damage, such as the disk, refuses.
+fn witness_rows(
+    connection: &Connection,
+    path: &Path,
+) -> Result<Result<(WitnessFile, WitnessRows), String>, StateFileError> {
+    let failed = |error: rusqlite::Error| StoreError::unopenable(path, &error);
+    connection.execute_batch("BEGIN").map_err(failed)?;
+    let read = serials::rows_read(connection);
+    connection.execute_batch("COMMIT").map_err(failed)?;
+    Ok(read?)
+}
 /// The refusal of a part that `schema_parts` names and this build does not keep in the file.
 fn kept(connection: &Connection, path: &Path) -> Result<(), StateFileError> {
     let failed = |error: rusqlite::Error| shared(path, &error);
@@ -150,7 +250,7 @@ fn kept(connection: &Connection, path: &Path) -> Result<(), StateFileError> {
 
 /// Step 5 and 6 for `part`: its version, and `integrity_check` of each of its tables at that
 /// version. `Ok(Err(problem))` where the part does not read.
-pub(super) fn structure(
+pub(crate) fn structure(
     connection: &Connection,
     path: &Path,
     part: Part,

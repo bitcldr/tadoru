@@ -101,9 +101,10 @@ impl Store {
                 application_id: 0,
                 check: Check::Integrity,
                 lists: false,
-                // A start that renames its new store into place, or moves a damaged one aside,
-                // would then act on the rewritten file.
-                blockers: &[crate::witness::NEW_FILE, crate::witness::ASIDE_FILE],
+                // A start of an older build that renames its new store into place, or moves a
+                // damaged one aside, would then act on the rewritten file. The names are those of
+                // that build, which this build no longer writes.
+                blockers: &["serials.sqlite.new", "serials.sqlite.aside"],
             },
             Self::State => Spec {
                 file,
@@ -116,6 +117,11 @@ impl Store {
                     "account_changes",
                     "points",
                     "times",
+                    "witness",
+                    "store",
+                    "applied",
+                    "quarantine",
+                    "uncovered",
                 ],
                 application_id: i64::from(sqlite_base::part::APPLICATION_ID),
                 check: Check::Integrity,

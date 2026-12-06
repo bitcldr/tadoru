@@ -94,9 +94,23 @@ pub(super) fn restore_checking(
     // from its manifest entry alone, and before anything else opens it.
     let copy = restore_witness::copy_of(&staged)?;
     let at = state::backup::now().value();
-
-    let times = times_planned(&claimed.pinned, staged.accounts().is_some())?;
+    // A dry run copies the ledgers first, so the plan of the times reads their marks from the
+    // copies and opens no ledger of the node.
+    let dry = match yes {
+        true => None,
+        false => Some(restore_witness::dry_copies(roots, &staged)?),
+    };
+    let witnessed = WitnessRead {
+        staging: staged.directory.path(),
+        marks: restore_witness::marks(roots, &staged, dry.as_ref()),
+        copy: copy.is_some(),
+        now: at,
+    };
+    let (times, here) = times_planned(&claimed.pinned, staged.accounts().is_some(), &witnessed)?;
     let blockers = sweep_listed(&staged, roots, (&claimed.pinned, &times), yes)?;
+    // The act of the plan on the state file, which the lines of the run say from here: the preflight
+    // plans it again, and says the act that it does where its decision plans another.
+    let early = times.emptying().map(|planned| planned.emptying.clone());
     let named = refusals_named(&staged, &claimed.pinned, roots, (yes, times), report)?;
     // The archive carries no journal, so a zone frozen here stays frozen over the restore: the
     // projection would leave its files in the config root while the restored revision serves
@@ -113,7 +127,8 @@ pub(super) fn restore_checking(
             named: &named,
             retry,
         };
-        return dry_run(roots, &staged, copy.as_ref(), at, &checked, report);
+        let witness = (dry, here);
+        return dry_run(roots, &staged, copy.as_ref(), at, witness, &checked, report);
     }
     // Whether the ledger here stays, which an archive with no ledger keeps. The check above held it
     // to a regular file.
@@ -125,13 +140,24 @@ pub(super) fn restore_checking(
         kept_ledger_checked(roots)?;
     }
 
-    let here = preflighted(roots, &staged, copy.as_ref(), at, retry, report)?;
+    // The plan of the times read the witness for its preview alone. The preflight reads it again,
+    // after the finish of a publication that waits, and decides.
+    drop(here);
+    let (here, witness) = preflighted(
+        roots,
+        &claimed,
+        &staged,
+        copy.as_ref(),
+        (at, retry, early.as_ref()),
+        report,
+    )?;
     marked(&claimed.pinned, archive, &staged, &query_log_lines, report)?;
     files_placed(
         &claimed.pinned,
         (&claimed.accounts, prune.as_ref()),
         &staged,
         query_log.as_ref(),
+        witness,
     )?;
     era_moved(roots, &staged, keeps_ledger)?;
     let restored_witness = witness_merged(roots, copy.as_ref(), here, at, report)?;
@@ -388,7 +414,8 @@ impl TimesPlan {
 pub(super) fn times_planned(
     pinned: &state::backup::PinnedRoot,
     accounts: bool,
-) -> Result<TimesPlan, String> {
+    witnessed: &WitnessRead<'_>,
+) -> Result<(TimesPlan, Option<state::WitnessHere>), String> {
     // A name of the state file that stands as no regular file, such as a directory or a link, which
     // the open of the part that the restore empties after the mark refuses. Then the checks of
     // that empty, on a copy of the file in a scratch directory, so no file of the state root
@@ -398,11 +425,37 @@ pub(super) fn times_planned(
     // those here, accounts here that do not read are no refusal: the salvage takes the archive's.
     let blockers = state::backup::record_times_blockers(pinned)
         .map_err(|error| format!("what a restore would empty cannot be read: {error}"))?;
-    let emptying = blockers.is_empty().then(|| {
-        state::state_file::restore_can_empty(pinned, accounts)
-            .map_err(|error| unread_refusal(&error))
-    });
-    Ok(TimesPlan { blockers, emptying })
+    // The witness of the node, read from the same copy of the file, gives the decision that the
+    // plan reads: the run decides again after its preflight.
+    let (here_marked, put_back_marked) = witnessed.marks;
+    let leaves_witness = witnessed.copy || put_back_marked;
+    let decide =
+        |here: &state::WitnessHere| config::decided_here(here, leaves_witness, witnessed.now);
+    let (emptying, here) = match blockers.is_empty() {
+        false => (None, None),
+        true => match state::state_file::restore_preview(
+            pinned,
+            accounts,
+            witnessed.staging,
+            here_marked,
+            &decide,
+        ) {
+            Ok((planned, here)) => (Some(Ok(planned)), Some(here)),
+            Err(error) => (Some(Err(unread_refusal(&error))), None),
+        },
+    };
+    Ok((TimesPlan { blockers, emptying }, here))
+}
+
+/// What the plan of the times reads to decide for the serial witness, as the preflight decides: the
+/// staging directory of the restore, where the copy of the part of the node goes, the mark
+/// `witness_since` here and in the ledger that the restore puts in place, whether the archive
+/// carries a copy of the witness, and the time of the restore.
+pub(super) struct WitnessRead<'a> {
+    pub(super) staging: &'a Path,
+    pub(super) marks: (bool, bool),
+    pub(super) copy: bool,
+    pub(super) now: i64,
 }
 
 /// What the checks before the mark found, past the sweep, which the dry run reads.
@@ -552,6 +605,10 @@ fn dry_run(
     staged: &state::backup::Staged,
     copy: Option<&state::SerialWitness>,
     at: i64,
+    (dry, here): (
+        Option<restore_witness::DryStart>,
+        Option<state::WitnessHere>,
+    ),
     checked: &DryRun<'_>,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
@@ -576,7 +633,8 @@ fn dry_run(
             "nothing was replaced. Run it again with --yes to do it",
         );
     }
-    let preview = restore_witness::preview(roots, staged, copy, at)?;
+    let dry = dry.ok_or("the dry run of the serial witness made no copies")?;
+    let preview = restore_witness::preview(roots, staged, copy, at, dry, here)?;
     // The stub zones first, as the run with `--yes` judges them before the serial witness and
     // the frozen journals: over the copy of the ledger that the dry run settled, or not at all.
     let stub_refuses = match &preview.settled {
@@ -661,15 +719,15 @@ fn kept_ledger_checked(roots: &Roots) -> Result<(), String> {
 }
 
 /// The stub zones, the preflight of the serial witness and the frozen journals, before the mark.
-/// It gives back what the witness here is.
+/// It gives back what the witness here is, and the decision of the restore for it.
 fn preflighted(
     roots: &Roots,
+    claimed: &Claimed,
     staged: &state::backup::Staged,
     copy: Option<&state::SerialWitness>,
-    at: i64,
-    retry: bool,
+    (at, retry, early): (i64, bool, Option<&state::state_file::Emptying>),
     report: &mut dyn std::io::Write,
-) -> Result<config::WitnessHereKind, String> {
+) -> Result<(config::WitnessHereKind, state::state_file::RestoreWitness), String> {
     // The preflight of the serial witness, before the mark, and the check of the frozen journals
     // against the rows after the restore. Then the frozen journals of
     // the running configuration, whose warnings say that the restore goes on, so they come once
@@ -680,10 +738,36 @@ fn preflighted(
     // reads it by its path.
     places_readable(roots)?;
     stubs_at_restore(roots, staged, retry, report)?;
-    let here = restore_witness::preflight(roots, staged, copy, at)?.here;
+    // A publication of a new state file that a stop cut short is finished first, as each start
+    // finishes it, so the preflight reads the witness of the file that the next start opens. The
+    // finish decides nothing: its marker named the new file before the stop.
+    let finished = state::state_file::restore_finish(&claimed.pinned, &claimed.accounts)
+        .map_err(|error| format!("{}. Nothing was replaced", unread_refusal(&error)))?;
+    finished_reported(finished);
+    let preflight = restore_witness::preflight(roots, staged, copy, at)?;
+    let witness = preflight.decision(at);
+    // The check of the empty again, with the decision of the preflight, on the file that the
+    // finish left: a salvage that the decision plans and that would stop under the mark refuses
+    // here. Only this check removes the folders of a check that a stop left.
+    let planned =
+        state::state_file::restore_can_empty(&claimed.pinned, staged.accounts().is_some(), witness)
+            .map_err(|error| unread_refusal(&error))?;
+    // The lines above said the act on the state file that the read of the witness for the preview
+    // planned. Where the decision of the preflight plans another, the run says the act it does.
+    if let Some(early) = early
+        && early != &planned.emptying
+    {
+        let now = state::state_file::Planned {
+            finishing: None,
+            emptying: planned.emptying,
+        };
+        for line in times_lines(Some(&now)) {
+            println!("after the preflight of the serial witness, {line}");
+        }
+    }
     frozen_at_restore(roots, staged, report)?;
     restore_step("after the preflight")?;
-    Ok(here)
+    Ok((preflight.here, witness))
 }
 
 /// The mark of an unfinished restore, and the lines of the query log that a run with `--yes` says
@@ -719,6 +803,7 @@ fn files_placed(
     ),
     staged: &state::backup::Staged,
     query_log: Option<&state::backup::QueryLogPlan>,
+    witness: state::state_file::RestoreWitness,
 ) -> Result<(), String> {
     // The times of records first, under the mark and before any file is replaced. They are this
     // node's, and no archive carries them, so a row of the installation that was here would stand
@@ -728,34 +813,54 @@ fn files_placed(
     // them: a new state file holds them, with no time and no session, because a session is one
     // node's, and the file here goes aside unread. An archive whose accounts this run did not open
     // leaves those here.
-    let emptied =
-        state::state_file::restore_parts(pinned, accounts, backups, staged.accounts().as_deref())
-            .map_err(|error| {
-            format!("putting the accounts and the times of records in place: {error}")
-        })?;
-    match emptied.finished {
-        None => {}
-        Some(state::publish::Finished::Published(published)) => println!(
-            "a publication of a new state file that a stop cut short is finished: {} went aside \
-             to {}",
-            names_of(&published.moved),
-            published.aside.display()
-        ),
-        Some(state::publish::Finished::MarkerDeleted) => println!(
-            "a publication of a new state file that a stop cut short is finished: its marker went"
-        ),
-    }
+    let emptied = state::state_file::restore_parts(
+        pinned,
+        accounts,
+        backups,
+        staged.accounts().as_deref(),
+        witness,
+    )
+    .map_err(|error| format!("putting the accounts and the times of records in place: {error}"))?;
+    finished_reported(emptied.finished);
+    let witness_marked = matches!(
+        emptied.witness,
+        state::state_file::WitnessRestored::Marked { .. }
+    );
     match emptied.times {
         state::state_file::TimesEmptied::NoFile | state::state_file::TimesEmptied::Points(_) => {}
+        // The new file holds the serial witness again, with the mark of a lost history.
+        state::state_file::TimesEmptied::Salvaged { moved, problem } if witness_marked => println!(
+            "a new state file took the place of the one here ({problem}), with no time of \
+             records in it and the serial witness with the mark of a lost history, and the old \
+             one went aside: {}",
+            names_of(&moved)
+        ),
         state::state_file::TimesEmptied::Salvaged { moved, problem } => println!(
             "the times of records in the state file did not read ({problem}), so a new state \
              file took its place with no time in it, and the old one went aside: {}",
             names_of(&moved)
         ),
         state::state_file::TimesEmptied::Replaced { moved } => {
+            // The part of the file here is copied into the new file where it stays, so that file
+            // went aside read. Else no page of it was read.
+            let (witness, read) = match &emptied.witness {
+                state::state_file::WitnessRestored::Kept => {
+                    (", the serial witness of the node", "")
+                }
+                // A copy of the part that did not read: the file was read, and the part came back
+                // with the mark.
+                state::state_file::WitnessRestored::Marked {
+                    problem: Some(_), ..
+                } => (", the serial witness with the mark of a lost history", ""),
+                state::state_file::WitnessRestored::Marked { problem: None, .. } => (
+                    ", the serial witness with the mark of a lost history",
+                    " unread",
+                ),
+                state::state_file::WitnessRestored::Unmade => ("", " unread"),
+            };
             println!(
-                "a new state file with the accounts of the archive and no time in it took the \
-                 place of the one here, which went aside unread to {}",
+                "a new state file with the accounts of the archive{witness} and no time in it \
+                 took the place of the one here, which went aside{read} to {}",
                 names_of(&moved)
             );
             // The file that went aside stays, so a restore that went wrong has its way back, and
@@ -891,7 +996,7 @@ fn manager_opened(
     // lost history stops. Only where a store stands after the merge: where the node has no witness
     // and the archive no copy, the next start is a first start.
     if config::restore_holds_witness(restored_witness, &roots.state.path) {
-        manager.witness().open_witness(at).map_err(|error| {
+        manager.witness().open_restored(at).map_err(|error| {
             format!(
                 "the files are restored and the serial witness could not be opened: {error}. Run \
                  the same archive again"
@@ -1153,6 +1258,15 @@ pub(super) fn deletion_lines(
     let emptied = state::backup::would_remove_directories(staged, state_root)
         .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
     let mut lines = deletions(&removing, &emptied);
+    lines.extend(times_lines(times));
+    Ok(lines)
+}
+
+/// The lines of what a restore does with the state file by the plan `times`: the finish of a
+/// publication that a stop cut short, then the empty of the times of records or the new file that
+/// takes its place.
+fn times_lines(times: Option<&state::state_file::Planned>) -> Vec<String> {
+    let mut lines = Vec::new();
     // The times of records, which no archive carries. A restore that finds no state file makes
     // none, and the next start makes it with no time in it.
     if let Some(finishing) = times.and_then(|times| times.finishing.as_ref()) {
@@ -1177,18 +1291,54 @@ pub(super) fn deletion_lines(
             "it empties the times of records in {}",
             file.display()
         )),
-        Some(state::state_file::Emptying::Salvage { file, problem }) => lines.push(format!(
+        Some(state::state_file::Emptying::Salvage {
+            file,
+            problem,
+            of_witness: true,
+        }) => lines.push(format!(
+            "the serial witness in {} comes back with the mark of a lost history ({problem}), so a \
+             new state file with that witness and no time of records in it takes its place, and \
+             the old one goes aside",
+            file.display()
+        )),
+        Some(state::state_file::Emptying::Salvage {
+            file,
+            problem,
+            of_witness: false,
+        }) => lines.push(format!(
             "the times of records in {} do not read ({problem}), so a new state file with no time \
              in it takes its place, and the old one goes aside",
             file.display()
         )),
-        Some(state::state_file::Emptying::Replaced { file }) => lines.push(format!(
+        Some(state::state_file::Emptying::Replaced { file, witness }) => {
+            lines.push(replaced_line(file, *witness));
+        }
+    }
+    lines
+}
+
+/// The line of the plan where the accounts of the archive go into a new state file in place of
+/// `file`, by the decision `witness` for the serial witness: the part of `file` is copied into the
+/// new file where it stays, and else no page of `file` is read.
+fn replaced_line(file: &Path, witness: state::state_file::RestoreWitness) -> String {
+    match witness {
+        state::state_file::RestoreWitness::Kept => format!(
+            "a new state file with the accounts of the archive, the serial witness of {} and no \
+             time in it takes its place, and the old one goes aside",
+            file.display()
+        ),
+        state::state_file::RestoreWitness::Lost { .. } => format!(
+            "a new state file with the accounts of the archive, the serial witness with the mark \
+             of a lost history and no time in it takes the place of {}, and the old one goes \
+             aside unread",
+            file.display()
+        ),
+        state::state_file::RestoreWitness::Unmade => format!(
             "a new state file with the accounts of the archive and no time in it takes the place \
              of {}, and the old one goes aside unread",
             file.display()
-        )),
+        ),
     }
-    Ok(lines)
 }
 
 /// The lines of the preview that name the entries that stand as no file at a name that the restore
@@ -1245,6 +1395,23 @@ fn unread_refusal(error: &state::state_file::StateFileError) -> String {
 }
 
 /// `paths`, each as it displays, in one line.
+/// The line of a publication of a new state file that a stop cut short, which the restore
+/// finished.
+fn finished_reported(finished: Option<state::publish::Finished>) {
+    match finished {
+        None => {}
+        Some(state::publish::Finished::Published(published)) => println!(
+            "a publication of a new state file that a stop cut short is finished: {} went aside \
+             to {}",
+            names_of(&published.moved),
+            published.aside.display()
+        ),
+        Some(state::publish::Finished::MarkerDeleted) => println!(
+            "a publication of a new state file that a stop cut short is finished: its marker went"
+        ),
+    }
+}
+
 fn names_of(paths: &[PathBuf]) -> String {
     paths
         .iter()

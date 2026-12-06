@@ -113,9 +113,9 @@ pub use command::copies::{
     LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND, StartCheck,
 };
 pub use command::{
-    FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, RunningKind,
+    DryCopies, FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoredRow, RunningKind,
     WitnessHereKind, WitnessPreflight, WitnessRestore, WitnessRestoreError, WitnessRestoreRefused,
-    WitnessRestored, frozen_past_restore, restore_holds_witness, restore_judgments,
+    WitnessRestored, decided_here, frozen_past_restore, restore_holds_witness, restore_judgments,
     restore_settle_line,
 };
 #[cfg(all(debug_assertions, feature = "test-support"))]

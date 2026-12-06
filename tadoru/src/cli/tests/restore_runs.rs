@@ -22,7 +22,7 @@ type Entry = (u32, u64, i128, Option<Vec<u8>>);
 enum Opened {
     /// Nothing: every octet and every time stays.
     Nothing,
-    /// Each database, as a start opens it. An open of `control.sqlite` or `serials.sqlite` by
+    /// Each database, as a start opens it. An open of `control.sqlite` or `state.sqlite` by
     /// this build moves the file change counter of the header of SQLite and the number beside it
     /// that says for which change the header holds (octets 24 to 27 and 92 to 95), and the time
     /// of the file, with no row written. Those eight octets and the time are left out; every
@@ -148,7 +148,7 @@ fn moved_after_the_backup() -> (tempfile::TempDir, Roots, PathBuf) {
 /// `received` in the ledger, and nothing in the witness. A preflight settles it `failed`, which
 /// writes both stores.
 fn a_command_after_step_one(roots: &Roots) {
-    let (store, _) = state::SerialWitness::open(&roots.state.path).unwrap();
+    let store = state::testing::witness(&roots.state.path).unwrap();
     let mut row = store
         .read_all()
         .unwrap()
@@ -323,7 +323,7 @@ fn the_dry_run_gives_the_rows_and_the_serials_of_the_run() {
 /// A row of `count` served apexes `<prefix>N.test` at serial 40, written into the witness of
 /// `roots`.
 fn rows_into(roots: &Roots, prefix: &str, count: usize) {
-    let (store, _) = state::SerialWitness::open(&roots.state.path).unwrap();
+    let store = state::testing::witness(&roots.state.path).unwrap();
     let writes: Vec<state::WitnessWrite> = (0..count)
         .map(|n| {
             let name = format!("{prefix}{n}");

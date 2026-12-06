@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
+use state::SerialWitness;
 
 use super::commands::raised_by_hand;
 use super::commands::stopped;
-use super::restores::{copy_of, ledger, served_node, served_row};
+use super::restores::{copy_of, ledger, lost_at, parts_restored, served_node, served_row};
 use super::*;
 use crate::command::witness::{
     WitnessPreflight, WitnessRestore, WitnessRestoreError, WitnessRestoreRefused,
@@ -51,7 +52,7 @@ enum Here {
     Missing,
     /// A store whose last write waits in its `-wal`.
     Pending,
-    /// The mark, and a file that does not read.
+    /// The mark, and a part that does not read: its row of the lineage is gone.
     Damaged,
     /// The mark, and a lone `-wal`.
     LoneLog,
@@ -67,7 +68,7 @@ fn node(here: Here) -> tempfile::TempDir {
         return dir;
     }
     let dir = served_node();
-    let file = state_root(&dir).join(state::witness::FILE);
+    let file = state_root(&dir).join(state::STATE_FILE);
     match here {
         Here::Settles | Here::Landed => {
             let control = ControlStore::open(&state_root(&dir)).unwrap();
@@ -75,13 +76,13 @@ fn node(here: Here) -> tempfile::TempDir {
         }
         Here::Missing => std::fs::remove_file(&file).unwrap(),
         Here::Pending => {
-            let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+            let store = state::testing::witness(&state_root(&dir)).unwrap();
             let mut held = row(&store.read_all().unwrap(), "example.test")
                 .unwrap()
                 .clone();
             held.serial = Serial::new(9);
             store.write_row_as_is(&held).unwrap();
-            let names = ["serials.sqlite", "serials.sqlite-wal", "serials.sqlite-shm"];
+            let names = ["state.sqlite", "state.sqlite-wal", "state.sqlite-shm"];
             let crashed: Vec<Vec<u8>> = names
                 .iter()
                 .map(|name| std::fs::read(state_root(&dir).join(name)).unwrap())
@@ -91,10 +92,13 @@ fn node(here: Here) -> tempfile::TempDir {
                 std::fs::write(state_root(&dir).join(name), octets).unwrap();
             }
         }
-        Here::Damaged => std::fs::write(&file, b"not a database").unwrap(),
+        Here::Damaged => rusqlite::Connection::open(&file)
+            .unwrap()
+            .execute_batch("DELETE FROM store")
+            .unwrap(),
         Here::LoneLog => {
             std::fs::remove_file(&file).unwrap();
-            std::fs::write(state_root(&dir).join("serials.sqlite-wal"), b"a log").unwrap();
+            std::fs::write(state_root(&dir).join("state.sqlite-wal"), b"a log").unwrap();
         }
         Here::Absent => {}
     }
@@ -111,6 +115,40 @@ const EVERY: [Here; 7] = [
     Here::Absent,
 ];
 
+/// The dry run of the witness as `tadoru restore` runs it, at `NOW + 10`: the copies of the
+/// ledgers first, the read of the witness of the node from a copy of its state file, which
+/// decides as the run decides, then the preflight on the copies.
+pub(super) fn dry_run_at(
+    root: &Path,
+    staged: &Path,
+    copy: Option<&SerialWitness>,
+    scratch: &Path,
+) -> Result<WitnessPreflight, WitnessRestoreRefused> {
+    let copies = WitnessRestore::dry_copies(root, staged, scratch)?;
+    let (here_marked, staged_marked) = copies.marks()?;
+    let pinned = state::backup::PinnedRoot::open(root).unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let witnessed = copy.is_some() || staged_marked;
+    let decide = |here: &state::WitnessHere| {
+        crate::command::witness::decided_here(here, witnessed, NOW + 10)
+    };
+    let (_, here) =
+        state::state_file::restore_preview(&pinned, false, staging.path(), here_marked, &decide)
+            .map_err(|error| WitnessRestoreRefused {
+                settled: Vec::new(),
+                error: WitnessRestoreError::Store(match error {
+                    state::state_file::StateFileError::Store(error) => error,
+                    other => state::StoreError::Failed {
+                        operation: "reading the state file for the dry run",
+                        problem: other.to_string(),
+                    },
+                }),
+                dry_run: true,
+                copied: false,
+            })?;
+    WitnessRestore::dry_run(copies, here, copy, false, NOW + 10, scratch)
+}
+
 /// The dry run over `dir` with the copy of another node that served, and a staged ledger of its
 /// own.
 fn dry(
@@ -119,14 +157,7 @@ fn dry(
     copy: &SerialWitness,
 ) -> Result<WitnessPreflight, WitnessRestoreRefused> {
     let scratch = tempfile::tempdir().unwrap();
-    WitnessRestore::dry_run(
-        &state_root(dir),
-        staged,
-        Some(copy),
-        false,
-        NOW + 10,
-        scratch.path(),
-    )
+    dry_run_at(&state_root(dir), staged, Some(copy), scratch.path())
 }
 
 /// The dry run changes no octet, no name and no inode of the state root, the two databases and each
@@ -191,15 +222,14 @@ fn the_dry_run_gives_the_rows_of_the_run() {
     }
 }
 
-/// The dry run holds the names of the witness here to a regular file of one name before it copies
-/// anything, as the preflight does: a link at `serials.sqlite` refuses it, and
-/// the file that the link names keeps its octets. The control: the regular file of the tests
-/// above.
+/// The dry run holds the state file to a regular file before it copies anything, as the run does:
+/// a link at `state.sqlite` refuses it, with the name, and the file that the link names keeps its
+/// octets. The control: the regular file of the tests above.
 #[test]
 fn the_dry_run_refuses_a_link_at_a_name_of_the_witness() {
     let (_other, copy) = copy_of(&served_node());
     let dir = served_node();
-    let file = state_root(&dir).join(state::witness::FILE);
+    let file = state_root(&dir).join(state::STATE_FILE);
     let outside = dir.path().join("outside.sqlite");
     std::fs::rename(&file, &outside).unwrap();
     std::os::unix::fs::symlink(&outside, &file).unwrap();
@@ -207,7 +237,7 @@ fn the_dry_run_refuses_a_link_at_a_name_of_the_witness() {
     let (staged_dir, _staged) = ledger();
     let refused = dry(&dir, staged_dir.path(), &copy).unwrap_err();
     assert!(
-        matches!(refused.error, WitnessRestoreError::NotPlain { .. }),
+        refused.to_string().contains(&file.display().to_string()),
         "{refused}"
     );
     assert_eq!(std::fs::read(&outside).unwrap(), before);
@@ -265,12 +295,13 @@ fn the_lines_of_a_preflight_say_what_it_would_do() {
     );
 }
 
-/// The restore holds the witness for its revision only where a store stands after the merge: a node
+/// The restore holds the witness for its revision only where a part stands after the merge: a node
 /// with no witness and an archive with no copy makes none, and holds none. The controls: the same
-/// node with a copy, which makes a store with a lost history, and a node with its own store. Break:
-/// hold the witness after every merge.
+/// node with a copy, which the restore gives a part with a lost history, and a node with its own
+/// part. Break: hold the witness after every merge.
 #[test]
 fn the_restore_holds_the_witness_only_where_a_store_stands() {
+    use state::state_file::RestoreWitness;
     let (_other, copy) = copy_of(&served_node());
     for (here, with_copy, holds) in [
         (Here::Absent, false, false),
@@ -278,6 +309,14 @@ fn the_restore_holds_the_witness_only_where_a_store_stands() {
         (Here::Settles, false, true),
     ] {
         let dir = node(here);
+        parts_restored(
+            &dir,
+            match (here, with_copy) {
+                (Here::Absent, false) => RestoreWitness::Unmade,
+                (Here::Absent, true) => lost_at(NOW + 10),
+                _ => RestoreWitness::Kept,
+            },
+        );
         let control = ControlStore::open(&state_root(&dir)).unwrap();
         let restored = WitnessRestore {
             state_root: &state_root(&dir),
@@ -292,11 +331,11 @@ fn the_restore_holds_the_witness_only_where_a_store_stands() {
             holds,
             "{here:?} {with_copy}"
         );
-        assert_eq!(
-            state_root(&dir).join(state::witness::FILE).exists(),
-            holds,
-            "{here:?} {with_copy}"
+        let stands = !matches!(
+            SerialWitness::look(&state_root(&dir)).unwrap(),
+            state::WitnessLook::Absent
         );
+        assert_eq!(stands, holds, "{here:?} {with_copy}");
         let lines = restored.lines();
         match (here, with_copy) {
             (Here::Absent, false) => assert_eq!(
@@ -471,13 +510,13 @@ fn merged_past(
     first: u32,
     copied: u32,
 ) -> crate::command::witness::WitnessRestored {
-    rusqlite::Connection::open(state_root(dir).join(state::witness::FILE))
+    rusqlite::Connection::open(state_root(dir).join(state::STATE_FILE))
         .unwrap()
         .execute_batch(&format!("UPDATE witness SET first = {first}"))
         .unwrap();
     let there = tempfile::tempdir().unwrap();
     {
-        let (store, _) = SerialWitness::open(there.path()).unwrap();
+        let store = state::testing::witness(there.path()).unwrap();
         store
             .record(&[state::WitnessWrite::Serve(served_row(
                 "example.test",
@@ -485,7 +524,8 @@ fn merged_past(
             ))])
             .unwrap();
     }
-    let copy = SerialWitness::open_copy(there.path()).unwrap();
+    let copy_dir = tempfile::tempdir().unwrap();
+    let copy = state::testing::witness_copy(there.path(), copy_dir.path()).unwrap();
     let control = ControlStore::open(&state_root(dir)).unwrap();
     WitnessRestore {
         state_root: &state_root(dir),
@@ -637,9 +677,10 @@ fn the_way_out_of_a_copy_past_the_bound_serves_the_zone_for_each_scheme() {
     }
 }
 
-/// A witness here that does not read names its cause, in the dry run and in the merge. The
-/// control: a missing file names the mark with no store, and its merge says only that the witness
-/// was lost. Break: drop the cause of the loss.
+/// A witness here that does not read names its cause in the dry run. The run puts the parts back
+/// first, which moves the file that does not read aside and makes the part again with the mark of
+/// a lost history, so the merge says only that the witness was lost. The control: a missing file
+/// names the mark with no store, and moves nothing. Break: drop the cause of the loss.
 #[test]
 fn a_witness_that_does_not_read_names_its_cause() {
     let (_other, copy) = copy_of(&served_node());
@@ -659,6 +700,15 @@ fn a_witness_that_does_not_read_names_its_cause() {
             )),
             "{lines:?}"
         );
+        let put = parts_restored(&dir, lost_at(NOW + 10));
+        let state::state_file::WitnessRestored::Marked { moved, .. } = put.witness else {
+            panic!("{put:?}");
+        };
+        assert_eq!(
+            moved.is_empty(),
+            here == Here::Missing,
+            "{here:?}: {moved:?}"
+        );
         let merged = WitnessRestore {
             state_root: &state_root(&dir),
             ledger: &control,
@@ -668,21 +718,13 @@ fn a_witness_that_does_not_read_names_its_cause() {
         .merge()
         .unwrap()
         .lines();
-        match here {
-            Here::Damaged => assert!(
-                merged[0].starts_with("the serial witness of this node did not read: ")
-                    && merged[0].contains(". It was lost, so the restore made it again"),
-                "{merged:?}"
-            ),
-            _ => {
-                assert!(problem.contains("no store stands"), "{problem}");
-                assert!(
-                    merged[0]
-                        .starts_with("the serial witness of this node was lost, so the restore"),
-                    "{merged:?}"
-                );
-            }
+        if here == Here::Missing {
+            assert!(problem.contains("no part stands"), "{problem}");
         }
+        assert!(
+            merged[0].starts_with("the serial witness of this node was lost, so the restore"),
+            "{here:?}: {merged:?}"
+        );
     }
 }
 
@@ -749,12 +791,10 @@ fn a_refused_dry_run_names_the_files_of_the_node() {
         .unwrap();
     let (staged_dir, staged) = ledger();
     let scratch = tempfile::tempdir().unwrap();
-    let refused = WitnessRestore::dry_run(
+    let refused = dry_run_at(
         &state_root(&dir),
         staged_dir.path(),
         Some(&copy),
-        false,
-        NOW + 10,
         scratch.path(),
     )
     .unwrap_err()
@@ -795,12 +835,10 @@ fn an_archive_with_no_ledger_takes_one_copy_of_the_ledger() {
         };
         let root = state_root(&dir);
         if lost_after {
-            std::fs::remove_file(root.join(state::witness::FILE)).unwrap();
+            std::fs::remove_file(root.join(state::STATE_FILE)).unwrap();
         }
         let scratch = tempfile::tempdir().unwrap();
-        let dry =
-            WitnessRestore::dry_run(&root, &root, Some(&copy), false, NOW + 10, scratch.path())
-                .unwrap();
+        let dry = dry_run_at(&root, &root, Some(&copy), scratch.path()).unwrap();
         let control = ControlStore::open(&root).unwrap();
         let run = WitnessRestore {
             state_root: &root,
@@ -876,12 +914,10 @@ fn a_dry_run_with_no_place_for_its_merge_is_scratch() {
         if !room {
             std::fs::write(scratch.path().join("merge"), "").unwrap();
         }
-        let result = WitnessRestore::dry_run(
+        let result = dry_run_at(
             &state_root(&dir),
             staged_dir.path(),
             Some(&copy),
-            false,
-            NOW + 10,
             scratch.path(),
         );
         match room {

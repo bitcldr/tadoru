@@ -16,7 +16,7 @@ struct Root {
 fn root() -> Root {
     let dir = tempfile::tempdir().unwrap();
     let control = ControlStore::open(dir.path()).unwrap();
-    let (witness, _) = SerialWitness::open(dir.path()).unwrap();
+    let witness = crate::state_file::testing::witness(dir.path()).unwrap();
     Root {
         dir,
         control,

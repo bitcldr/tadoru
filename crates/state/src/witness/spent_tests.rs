@@ -51,7 +51,7 @@ fn a_spend_marks_only_a_history_with_no_next_serial() {
     store.record(&[spend("a.test", NOW + 5)]).unwrap();
     assert_eq!(mark(&store, "a.test"), Some(Some(NOW)));
     drop(store);
-    let (again, _) = SerialWitness::open(dir.path()).unwrap();
+    let again = crate::state_file::testing::witness(dir.path()).unwrap();
     assert_eq!(mark(&again, "a.test"), Some(Some(NOW)));
 }
 
@@ -197,16 +197,19 @@ fn an_older_build_refuses_the_file_and_leaves_the_mark() {
         .unwrap();
     store.record(&[spend("a.test", NOW)]).unwrap();
     drop(store);
-    let path = dir.path().join(FILE);
     let older = &MIGRATIONS[..MIGRATIONS.len() - 1];
-    let error =
-        crate::open::open_versioned(&path, Durability::Flush, crate::open::Freed::Left, older)
-            .map(|_| ())
-            .expect_err("the file is newer than the build");
+    let error = sqlite_base::part::open_part(
+        dir.path(),
+        sqlite_base::part::Part::Serials,
+        older,
+        sqlite_base::part::Busy::Handled,
+    )
+    .map(|_| ())
+    .expect_err("the part is newer than the build");
     assert!(
-        matches!(error, StoreError::SchemaFromTheFuture { .. }),
+        matches!(error, StoreError::PartFromTheFuture { .. }),
         "{error:?}"
     );
-    let (again, _) = SerialWitness::open(dir.path()).unwrap();
+    let again = crate::state_file::testing::witness(dir.path()).unwrap();
     assert_eq!(mark(&again, "a.test"), Some(Some(NOW)));
 }

@@ -187,11 +187,9 @@ fn a_copy_from_before_the_mark_brings_none() {
     let (_dir, local) = store();
     let copy_dir = tempfile::tempdir().unwrap();
     {
-        let (hand, _) = crate::open::open_versioned(
-            &copy_dir.path().join(crate::witness::FILE),
-            crate::open::Durability::Flush,
-            crate::open::Freed::Left,
-            &crate::witness::MIGRATIONS[..3],
+        let hand = crate::state_file::testing::witness_part_at(
+            &copy_dir.path().join(crate::state_file::WITNESS_ENTRY_NAME),
+            3,
         )
         .unwrap();
         hand.execute(
@@ -207,6 +205,11 @@ fn a_copy_from_before_the_mark_brings_none() {
         )
         .unwrap();
     }
-    let (copy, _) = SerialWitness::open(copy_dir.path()).unwrap();
+    let opened = tempfile::tempdir().unwrap();
+    let copy = SerialWitness::open_copy(
+        &copy_dir.path().join(crate::state_file::WITNESS_ENTRY_NAME),
+        opened.path(),
+    )
+    .unwrap();
     assert_eq!(marks_of_merge(&local, &copy), [None]);
 }

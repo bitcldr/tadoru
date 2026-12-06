@@ -27,7 +27,7 @@ fn copied() -> tempfile::TempDir {
 /// Delete the witness of `dir`, and start at `now`: the start makes it again with the mark of a
 /// lost history.
 fn lose(dir: &tempfile::TempDir, now: i64) -> (ConfigManager, Arc<Live>) {
-    std::fs::remove_file(state_root(dir).join(state::witness::FILE)).unwrap();
+    std::fs::remove_file(state_root(dir).join(state::STATE_FILE)).unwrap();
     start(dir, now)
 }
 
@@ -186,7 +186,7 @@ fn accept_of_a_fenced_row_reads_the_copy_in_the_words_of_a_secondary() {
     for fenced_at in [5, 7] {
         let dir = copied();
         {
-            let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+            let store = state::testing::witness(&state_root(&dir)).unwrap();
             let mut held = copy_row(&dir).unwrap();
             held.state = WitnessState::Fenced;
             held.serial = Serial::new(fenced_at);

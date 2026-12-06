@@ -39,8 +39,7 @@ pub(super) fn in_doubt() -> tempfile::TempDir {
 
 /// Set the row of `example.test` by hand to the first and last serial `serial`.
 pub(super) fn row_at(dir: &tempfile::TempDir, serial: u32) {
-    let connection =
-        rusqlite::Connection::open(state_root(dir).join(state::witness::FILE)).unwrap();
+    let connection = rusqlite::Connection::open(state_root(dir).join(state::STATE_FILE)).unwrap();
     let changed = connection
         .execute(
             "UPDATE witness SET first = ?1, serial = ?1 WHERE apex = ?2",

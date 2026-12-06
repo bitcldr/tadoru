@@ -12,18 +12,20 @@ use config::{ConfigManager, Roots};
 use super::restore_zones::restored_zones;
 
 /// The copy of the serial witness of the archive, from its manifest entry alone, opened once and
-/// before anything else opens it: an open makes the `-wal` and the `-shm` of the copy beside it.
-/// `None` where the archive carries none, as one of an older build.
+/// before anything else opens it: the database of the part alone is copied into a state file of
+/// its own in a folder under the staging directory, with the checks of a start. `None` where the
+/// archive carries none.
 pub(super) fn copy_of(
     staged: &state::backup::Staged,
 ) -> Result<Option<state::SerialWitness>, String> {
-    let Some(directory) = staged
+    let Some(file) = staged
         .witness_copy()
         .map_err(|error| format!("{error}. Nothing was replaced"))?
     else {
         return Ok(None);
     };
-    state::SerialWitness::open_copy(&directory)
+    let directory = scratch(staged, "witness-copy")?;
+    state::SerialWitness::open_copy(&file, &directory)
         .map(Some)
         .map_err(|error| {
             format!(
@@ -31,6 +33,69 @@ pub(super) fn copy_of(
                  was replaced. Restore another archive"
             )
         })
+}
+
+/// The start of the dry run of the witness: its scratch directory under the staging directory,
+/// and the copies of the ledgers there, or the refusal of their copy, which the dry run names in
+/// its place.
+pub(super) struct DryStart {
+    scratch: PathBuf,
+    copies: Result<config::DryCopies, config::WitnessRestoreRefused>,
+}
+
+/// The scratch copies of `control.sqlite` here and of the ledger that the restore puts in place,
+/// first in the dry run, so it reads the mark `witness_since` of each from its copy and opens no
+/// ledger of the node.
+pub(super) fn dry_copies(
+    roots: &Roots,
+    staged: &state::backup::Staged,
+) -> Result<DryStart, String> {
+    let scratch = scratch(staged, "witness-dry-run")?;
+    #[cfg(all(test, debug_assertions))]
+    if let Some(taken) = NO_ROOM.with(std::cell::Cell::take) {
+        // A file where a copy goes, as a full disk refuses that copy.
+        let taken = scratch.join(taken);
+        std::fs::create_dir_all(taken.parent().unwrap_or(&scratch))
+            .and_then(|()| std::fs::write(&taken, ""))
+            .map_err(|error| format!("the hook of the tests failed: {error}"))?;
+    }
+    let copies = config::WitnessRestore::dry_copies(
+        &roots.state.path,
+        &ledger_put_back(roots, staged),
+        &scratch,
+    );
+    Ok(DryStart { scratch, copies })
+}
+
+/// Whether the mark `witness_since` stands in the ledger here, and whether it stands in the ledger
+/// that the restore puts in place: from the copies of the dry run where `dry` holds them, and else
+/// from the ledgers, which the run opens. A ledger that does not read gives no mark: the check that
+/// reads it refuses later, with its own words.
+pub(super) fn marks(
+    roots: &Roots,
+    staged: &state::backup::Staged,
+    dry: Option<&DryStart>,
+) -> (bool, bool) {
+    if let Some(dry) = dry {
+        return match &dry.copies {
+            Ok(copies) => copies.marks().unwrap_or((false, false)),
+            Err(_) => (false, false),
+        };
+    }
+    // The ledger here is read before the checks of its names, so the read writes nothing, makes no
+    // file and follows no link: a ledger that this read refuses gives no mark, and the preflight
+    // reads it again after those checks. The staged ledger is a copy of the restore.
+    let marked = |ledger: Result<state::ControlStore, state::StoreError>| {
+        ledger
+            .and_then(|ledger| ledger.witness_since())
+            .is_ok_and(|since| since.is_some())
+    };
+    let here = marked(state::ControlStore::open_read_only(&roots.state.path));
+    let put_back = ledger_put_back(roots, staged);
+    match put_back == roots.state.path {
+        true => (here, here),
+        false => (here, marked(state::ControlStore::open(&put_back))),
+    }
 }
 
 /// The directory of the ledger that the restore puts in place: the staged one of an archive that
@@ -219,9 +284,10 @@ pub(super) enum DryLedger {
     Unwritten,
 }
 
-/// The dry run of the witness: the preflight on scratch copies of `control.sqlite`,
-/// `serials.sqlite` and the ledger that the restore puts in place, which changes no file of this
-/// node, what it would settle, the preview of the merge, what the revision of the restore does with
+/// The dry run of the witness: the preflight on the scratch copies of `control.sqlite` and of the
+/// ledger that the restore puts in place from `dry`, and on `here`, the witness that the plan of
+/// the times read from its copy of the state file. It changes no file of this node, and says what
+/// it would settle, the preview of the merge, what the revision of the restore does with
 /// each zone, and each refusal of the run with `--yes`. The caller holds the claim of the state
 /// root, so no writer of SQLite runs while the copies are made.
 pub(super) fn preview(
@@ -229,31 +295,25 @@ pub(super) fn preview(
     staged: &state::backup::Staged,
     copy: Option<&state::SerialWitness>,
     now: i64,
+    dry: DryStart,
+    here: Option<state::WitnessHere>,
 ) -> Result<Preview, String> {
     let rerun = state::backup::unfinished(&roots.state.path);
-    let scratch = scratch(staged, "witness-dry-run")?;
+    let DryStart { scratch, copies } = dry;
     let mut preview = Preview {
         lines: Vec::new(),
         refused: BTreeSet::new(),
         ledger: DryLedger::Refused,
         settled: None,
     };
-    #[cfg(all(test, debug_assertions))]
-    if let Some(taken) = NO_ROOM.with(std::cell::Cell::take) {
-        // A file where a copy goes, as a full disk refuses that copy.
-        let taken = scratch.join(taken);
-        std::fs::create_dir_all(taken.parent().unwrap_or(&scratch))
-            .and_then(|()| std::fs::write(&taken, ""))
-            .map_err(|error| format!("the hook of the tests failed: {error}"))?;
-    }
-    let preflight = match config::WitnessRestore::dry_run(
-        &roots.state.path,
-        &ledger_put_back(roots, staged),
-        copy,
-        rerun,
-        now,
-        &scratch,
-    ) {
+    // The plan of the times read no witness where it refused, and the dry run named that refusal:
+    // the run with `--yes` stops there, before the witness.
+    let Some(here) = here else {
+        return Ok(preview);
+    };
+    let preflight = match copies.and_then(|copies| {
+        config::WitnessRestore::dry_run(copies, here, copy, rerun, now, &scratch)
+    }) {
         Ok(preflight) => {
             preview.ledger = DryLedger::Settled(scratch.join("here"));
             preview.settled = Some(scratch.join("here"));

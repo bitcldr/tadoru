@@ -6,7 +6,7 @@ use std::path::Path;
 use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
-use state::WitnessWrite;
+use state::{SerialWitness, WitnessWrite};
 
 use super::*;
 use crate::command::witness::{
@@ -15,15 +15,26 @@ use crate::command::witness::{
 use crate::command::{ChangeOrigin, Command, CommandId};
 
 /// What a backup of a node holds for these tests: its generations, its ledger, and the copy of its
-/// witness under `witness-copy/` where it has one.
+/// witness under `parts/` where it has one.
 struct Archive {
     dir: tempfile::TempDir,
 }
 
 impl Archive {
     fn copy(&self) -> Option<SerialWitness> {
-        let at = self.dir.path().join("witness-copy");
-        at.exists().then(|| SerialWitness::open_copy(&at).unwrap())
+        let at = self
+            .dir
+            .path()
+            .join("parts")
+            .join(state::state_file::WITNESS_ENTRY_NAME);
+        at.exists().then(|| {
+            let opened = tempfile::Builder::new()
+                .prefix("opened")
+                .tempdir_in(self.dir.path())
+                .unwrap()
+                .keep();
+            SerialWitness::open_copy(&at, &opened).unwrap()
+        })
     }
 }
 
@@ -51,18 +62,10 @@ fn backed_up(dir: &tempfile::TempDir) -> Archive {
         &archive.path().join(state::control::FILE),
     )
     .unwrap();
-    let witness = state_root(dir).join(state::witness::FILE);
-    if witness.exists() {
-        std::fs::create_dir_all(archive.path().join("witness-copy")).unwrap();
-        state::backup::online_backup(
-            &witness,
-            &archive
-                .path()
-                .join("witness-copy")
-                .join(state::witness::FILE),
-        )
-        .unwrap();
-    }
+    drop(
+        state::state_file::witness_snapshot(&state_root(dir), &archive.path().join("parts"))
+            .unwrap(),
+    );
     Archive { dir: archive }
 }
 
@@ -116,6 +119,8 @@ fn restored(
         &state_root(dir).join(state::control::FILE),
     )
     .unwrap();
+    // The parts of the state file, with the witness as the preflight decided it.
+    super::restores::parts_restored(dir, preflight.decision(now));
     {
         let control = ControlStore::open(&state_root(dir)).unwrap();
         WitnessRestore {
@@ -130,7 +135,10 @@ fn restored(
     let manager = ConfigManager::open(&roots_of(dir)).unwrap();
     let put_back = manager.generations.current().unwrap().unwrap();
     let judged = restore_judgments(&manager.snapshot_of(put_back).unwrap(), &preflight, now);
-    if state_root(dir).join(state::witness::FILE).exists() {
+    if matches!(
+        SerialWitness::look(&state_root(dir)),
+        Ok(state::WitnessLook::Store { .. })
+    ) {
         manager.witness().open_witness(now).unwrap();
     }
     let command = Command {
@@ -268,7 +276,7 @@ fn only_the_content_that_this_node_served_at_w_serves_at_w() {
     for case in ["same", "other", "none"] {
         let dir = lab_node();
         let archive = backed_up(&dir);
-        let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+        let store = state::testing::witness(&state_root(&dir)).unwrap();
         let held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
         let digest = match case {
             "same" => held.digest,
@@ -359,7 +367,7 @@ fn a_lost_witness_fences_a_served_row_of_an_archive() {
         let archive = backed_up(&dir);
         forget_by_hand(&dir, "lab.test");
         if lost {
-            std::fs::remove_file(state_root(&dir).join(state::witness::FILE)).unwrap();
+            std::fs::remove_file(state_root(&dir).join(state::STATE_FILE)).unwrap();
         }
         restored(&dir, &archive, NOW + 20);
         let state = row(&rows_of(&dir), "lab.test").unwrap().state;
@@ -386,8 +394,7 @@ fn a_lost_witness_fences_a_served_row_of_an_archive() {
 /// Delete the row of `apex` from the witness of `dir` by hand, as a test of a node that never
 /// served it.
 fn forget_by_hand(dir: &tempfile::TempDir, apex: &str) {
-    let connection =
-        rusqlite::Connection::open(state_root(dir).join(state::witness::FILE)).unwrap();
+    let connection = rusqlite::Connection::open(state_root(dir).join(state::STATE_FILE)).unwrap();
     connection
         .execute(
             "DELETE FROM witness WHERE apex = ?1",
@@ -419,7 +426,7 @@ fn the_rows_of_a_restore_never_lower_a_row_of_this_node() {
         let there_digest = [u8::try_from(next(3)).unwrap(); 32];
         ahead_here += usize::from(here_w > there_w);
         let here = tempfile::tempdir().unwrap();
-        let (local, _) = SerialWitness::open(here.path()).unwrap();
+        let local = state::testing::witness(here.path()).unwrap();
         let lineage = local.file().unwrap().lineage;
         let held = |serial: u32, digest: [u8; 32]| WitnessRow {
             apex: wire("lab.test"),
@@ -438,8 +445,8 @@ fn the_rows_of_a_restore_never_lower_a_row_of_this_node() {
             .unwrap();
         drop(local);
         let there = tempfile::tempdir().unwrap();
-        let (copy, _) = SerialWitness::open(there.path()).unwrap();
-        rusqlite::Connection::open(there.path().join(state::witness::FILE))
+        let copy = state::testing::witness(there.path()).unwrap();
+        rusqlite::Connection::open(there.path().join(state::STATE_FILE))
             .unwrap()
             .execute(
                 "UPDATE store SET lineage = ?1",
@@ -587,7 +594,7 @@ fn the_preview_names_a_row_with_the_mark_of_a_spent_history() {
     for spent in [true, false] {
         let dir = lab_node();
         let archive = backed_up(&dir);
-        let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+        let store = state::testing::witness(&state_root(&dir)).unwrap();
         let held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
         store
             .write_row_as_is(&WitnessRow {

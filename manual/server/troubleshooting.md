@@ -1554,7 +1554,7 @@ others, fix what E names, for example a full disk, and send the update again.
 
 ## A zone that the serial witness stops
 
-The server keeps the serial witness in `serials.sqlite` in the state root. For the apex of each
+The server keeps the serial witness in the part `serials` of `state.sqlite` in the state root. For the apex of each
 zone, it holds the first and the last serial that the zone served, a digest of its records, and the
 largest SOA EXPIRE that it served. A secondary server follows a zone by its serial. A serial that
 goes back, or one serial with two sets of records, splits a secondary from this server with no word
@@ -1565,7 +1565,7 @@ starts with one of these:
 
 | Reason starts with      | Why                                                                                                                                                 | Way out                                                                                                                                                                                                                  |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `witness-history-lost:` | The witness was lost: `serials.sqlite` is gone, or it does not read. The apex has no row                                                           | Stop the server. Run `tadoru zone witness raise <apex> <serial>` with the serial that the secondaries of the zone hold. Or run `tadoru zone witness accept` where no secondary holds a serial ahead of the one the zone serves now. A secondary zone with no copy has no EXPIRE of its own, so its `raise` needs `--max-expire <seconds>` too |
+| `witness-history-lost:` | The witness was lost: `state.sqlite` or its part `serials` is gone, or it does not read. The apex has no row                                                           | Stop the server. Run `tadoru zone witness raise <apex> <serial>` with the serial that the secondaries of the zone hold. Or run `tadoru zone witness accept` where no secondary holds a serial ahead of the one the zone serves now. A secondary zone with no copy has no EXPIRE of its own, so its `raise` needs `--max-expire <seconds>` too |
 | `witness-fenced:`       | The row of the apex came from a restore, and the server cannot tell which serials the secondaries hold                                             | Stop the server, and run `tadoru zone witness accept`, or `tadoru zone witness raise <apex> <serial>`                                                                                                                  |
 | `witness-bound:`        | The zone cannot serve or move inside 2^31 from the first serial of its row. Or a change found no next serial there, and the row holds the mark that the history of the apex is spent, which a restart keeps | Stop the server, and run `tadoru zone witness reset <apex>`. That starts the history of the apex again on purpose. A secondary of the zone then needs a fresh transfer, as the command prints                         |
 | `witness:`              | The serial of the zone moves past the serial that it served, or waits for something to let it move. The rest of the reason says which             | As the reason says: nothing where the stop lifts in the same start, `tadoru zone thaw <zone-id> --serial-bump` for a frozen zone behind its row, or a restart after a rollback or a failed write                      |
@@ -1599,52 +1599,52 @@ the zone a fresh transfer of the whole zone, as the command prints.
 
 ### A lost witness
 
-Where the state root holds the mark that the witness exists, and `serials.sqlite` is gone or does
-not read, the history of every zone is lost. A `serials.sqlite` that does not read is a loss even
-where no mark stands, because a witness existed: the start then writes the mark first. The start
-makes a new `serials.sqlite` with a mark of the loss, and logs `the serial witness is lost, and
-every zone with no row stops` at error. The line names the path, and with `moved` each file that
-it moved aside. Every zone stops with `witness-history-lost`, and so does a zone that you make
-later, until a command names its apex. The mark of the loss stays for good, and each start logs the
-line again.
+The serial witness is the part `serials` of the state file, `state.sqlite`. Where the state root
+holds the mark that the witness exists, and the state file is gone or holds no part `serials`, the
+history of every zone is lost. A part that does not read is a loss even where no mark stands,
+because a witness existed. So is a lone `state.sqlite-wal`, `-shm` or `-journal` with no state
+file, because a state file stood. The start makes the part again with a mark of the loss, writes
+the mark that the witness exists, and logs `the serial witness is lost, and every zone with no row
+stops` at error. The line names the path, and with `moved` each file that it moved aside. Every
+zone stops with `witness-history-lost`, and so does a zone that you make later, until a command
+names its apex. The mark of the loss stays for good, and each start logs the line again.
 
-A file does not read where SQLite reads it as no database, where it is larger than its rows can
-make it, where its integrity check finds a fault, or where a part of its schema or a row is wrong.
-Such a file moves aside to `serials.sqlite.damaged`, with its `-wal` and its `-shm` where they are
-still there. A second such file goes to `serials.sqlite.damaged.2`, and on. A `-wal` or a `-shm`
-with no file beside it moves aside the same way, because a store existed. While it moves them, the
-start keeps the name aside in `serials.sqlite.aside` until the new `serials.sqlite` opens, so a
-start that stopped halfway puts the rest under the same name, and names every file of the group.
-The server never reads the files aside. They are for you, and you can delete them with the server
-stopped.
+A part does not read where a table, an index, a column or a row of it is wrong, or where its row
+`store` is missing. The start then makes a new state file. It copies the accounts whole, leaves the
+times of records empty, and makes the part `serials` again with the mark of a loss. The damaged
+file goes aside as `state.sqlite.damaged`, with its `-wal` and its `-shm` where they stand, and a
+second one as `state.sqlite.damaged.2`, and on. The log says `the state file does not read whole,
+so a new file takes its place` at warning, with the part that did not read. The server never reads
+the files aside. They hold the accounts too, so keep them as secret as the state file, and delete
+them with the server stopped.
 
-Where `serials.sqlite` cannot be opened for another cause, the start stops, and the message says
-`the serial witness ... cannot be opened, and nothing was moved`. Examples are the permissions of
-the file, a full disk, and a file of a newer build of the server. Fix the cause and start again.
-Where the file cannot come back, move it aside with the server stopped. The next start then reads
-the witness as lost.
+A damage of the times of records alone keeps the witness: the new file holds the part `serials`
+copied whole, with its rows and its mark. Where the part `serials` is of a later build, the start
+stops with a message and changes nothing, even beside damaged times. Start the build that wrote it,
+or restore an archive.
 
-Where the start cannot make the new store, the message says `the serial witness was lost, and the
-start could not make it again`, with the step that failed and each file that it had moved aside.
-Fix the cause, such as a full disk, and start again: the next start goes on where this one
-stopped. Where it cannot settle the commands that did not finish, the message says how many it
-settled before the failure, and the log names each. The next start settles the rest. Where it
-cannot prune the entries of the witness, the message says so. Neither changes a row of the
-witness.
+Where the state file cannot be opened for another cause, such as the permissions of the file or a
+full disk, the start stops with a message and changes nothing. Fix the cause and start again.
+
+A build before this one kept the witness in a file of its own, `serials.sqlite`. This build does not
+read it, and each start logs a warning while it stands. The first start of this build reads the
+witness as lost, as above. Delete `serials.sqlite` once the zones serve again.
 
 The serial witness holds for the commands of this server alone. Do not copy, edit or roll back
-`serials.sqlite` by hand. Use `tadoru backup` and `tadoru restore`, which carry it and merge it. A
-snapshot of the whole state root put back, by a VM or by a file system such as ZFS, goes round it
-too: each zone serves its old serial again, and nothing logs it.
+`state.sqlite` by hand. Use `tadoru backup` and `tadoru restore`, which carry the witness and merge
+it. A snapshot of the whole state root put back, by a VM or by a file system such as ZFS, goes round
+it too: each zone serves its old serial again, and nothing logs it.
 
 ### The first start of the witness
 
-The first start of a build with the witness makes `serials.sqlite`. It starts the history of each
+The first start of a build with the witness makes the part `serials`. It starts the history of each
 zone that serves at the serial that the zone serves, and logs `made the serial witness, and the
 zones start their history now` at warning, with the count of zones. Where the start stops before
 it writes the mark of the witness, the next start does the same again, and keeps each row that it
 finds. Until one start has made it, `tadoru zone witness accept`, `raise` and `reset` refuse with
-`the serial witness does not exist yet: no start of the server made it`, and `list` says so.
+`the serial witness does not exist yet: no start of the server made it`, and `list` says so. A
+command of the witness never makes the part. Where the witness is lost, a command refuses and says
+to start the server once, which makes the part again with the mark of the loss.
 
 ### A command of the witness that did not finish
 
@@ -1709,7 +1709,7 @@ way out.
 | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | `the serial witness does not exist yet`                       | Start the server once, which makes it, then stop it and run the command again                                                               |
 | `the first start of the serial witness did not finish`        | Start the server, which finishes it, then stop it and run the command again                                                                 |
-| `the mark that the serial witness exists is gone, and serials.sqlite does not read` | Start the server first, which reads it as a lost witness and makes it again, then stop it and run the command again   |
+| `the serial witness is lost: ...` | Start the server once, which makes it again with the mark of a lost history, then stop it and run the command again. Every zone then stops until `accept` or `raise` names it |
 | `this needs the state root to itself`                         | Stop the server, run the command again, and start the server afterwards                                                                     |
 | `a restore of this state root started and did not finish`     | Run the same archive again with `tadoru restore --yes`, which finishes it                                                                   |
 | `at or past 2^31 from its first serial`                       | `raise` refuses a row past the bound. Run `tadoru zone witness reset <apex>` first                                                         |
@@ -3858,7 +3858,7 @@ server makes it at its start, as its own user, with mode 0644. These refusals na
 | `prune.lock: is made by a hard link, and the file system of the state root refuses one` | Put the state root on a file system that allows hard links, such as ext4, XFS or Btrfs. The same refusal names `auth.gate` or `auth.lock` for an `accounts` command or a restore |
 | `is in the state root`                                          | Write the archive of a backup somewhere outside the state root                                                      |
 | `is a lock of the node that the archive came from`              | The archive is not one that `tadoru backup` wrote. Use one that it wrote                                            |
-| `is the serial witness of the node, which a restore merges and never replaces` | The archive is not one that `tadoru backup` wrote. Use one that it wrote. A restore keeps the `serials.sqlite` of this machine |
+| `is the serial witness of the node, which a restore merges and never replaces` | The archive is not one that `tadoru backup` wrote. Use one that it wrote. A restore never puts a `serials.sqlite` in place |
 | `is the file of the zone clock of the node, which no archive holds and a restore keeps` | The archive is not one that `tadoru backup` wrote. Use one that it wrote. A restore keeps the `aging.clock` of this machine |
 | `is the record of the place of the query log of the node`, `is the directory of the log files of the node` or `is a file of the query log in memory` | The archive is not one that `tadoru backup` wrote: no archive holds `telemetry.place`, `logs/`, a marker of a reset or a directory of a store in memory. Use an archive that it wrote |
 | `is a side file of a database, which no backup writes` | The archive is not one that `tadoru backup` wrote: a backup copies each database through SQLite as one file, with no `-wal`, `-shm` or `-journal` beside it. Use an archive that it wrote |
@@ -3946,8 +3946,8 @@ the certificate before it keeps serving:
 
 ## A restore that the serial witness refuses
 
-A restore merges the copy of the serial witness that the archive carries into `serials.sqlite` of
-this node, as [Backup and restore](backup.md#the-serial-witness) says. Before its mark, it reads the
+A restore merges the copy of the serial witness that the archive carries into the part `serials` of
+`state.sqlite` of this node, as [Backup and restore](backup.md#the-serial-witness) says. Before its mark, it reads the
 witness of the node, settles each command of the witness that did not finish, and runs the merge on
 a copy. A refusal there replaces nothing. The dry run, with no `--yes`, runs the same steps on
 copies of the two databases, and prints each refusal as `with --yes, ...`. Each line of a settle
@@ -3955,9 +3955,7 @@ that a refusal wrote comes first.
 
 | The refusal says                                                       | What to change                                                                                                    |
 | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `... so the serial witness there is not the state root's alone`        | `serials.sqlite`, its `-wal`, its `-shm` or `serials.sqlite.aside` is a link, not a regular file, or a file with a second name. Put the file itself there, alone, and run the restore again |
 | `the copy of the serial witness in this archive does not read`         | The archive is damaged. Restore another archive                                                                   |
-| `the manifest names ... beside the copy of the serial witness`, `the archive holds ... beside the copy` | The archive is not one that `tadoru backup` wrote. Use one that it wrote                  |
 | `the serial witness would hold N apexes after the restore`             | Stop the server, and run `tadoru zone witness reset <apex>` for the apexes that no secondary follows any more, then restore again |
 | `a restore would leave N apexes in the quarantine of the serial witness` | A quarantine row of an apex with no zone goes once its deadline passes. A row of an apex with a zone stays. Restore again after the first one goes, or restore another archive |
 | `the archive and the serial witness here each hold command C with another intent` | One id names two commands. Restore another archive                                                     |

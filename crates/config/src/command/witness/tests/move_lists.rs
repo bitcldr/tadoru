@@ -69,7 +69,7 @@ fn kept_start_armed(
 /// Write the row of `example.test` in `dir` by hand, with the server stopped, at `first` and
 /// `serial`.
 fn example_row_at(dir: &tempfile::TempDir, first: u32, serial: u32) {
-    let (store, _) = SerialWitness::open(&state_root(dir)).unwrap();
+    let store = state::testing::witness(&state_root(dir)).unwrap();
     let mut held = row(&store.read_all().unwrap(), "example.test")
         .unwrap()
         .clone();

@@ -232,7 +232,7 @@ fn the_row_of_a_generation_is_on_the_disk_before_its_pointer_moves() {
     let hold = std::rc::Rc::clone(&seen);
     crate::generation::BEFORE_POINTER.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move |_| {
-            let (store, _) = SerialWitness::open(&state).unwrap();
+            let store = state::testing::witness(&state).unwrap();
             let serial = row(&store.read_all().unwrap(), "lab.test").map(|row| row.serial);
             let pointer =
                 std::fs::read_to_string(state.join(crate::generation::DIRECTORY).join("current"))
@@ -493,7 +493,7 @@ fn a_zone_with_other_records_at_the_same_serial_is_judged() {
 fn a_change_that_does_not_name_a_zone_stops_it_at_the_bound() {
     let (dir, manager, live) = running(1);
     drop((manager, live));
-    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
     let mut half = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
     half.serial = Serial::new(1 << 30);
     store.record(&[state::WitnessWrite::Import(half)]).unwrap();
@@ -1185,7 +1185,7 @@ fn a_bystander_that_cannot_take_its_serial_waits() {
     made.extend(split_lab(5, 7));
     generation(&manager, "split", Payload::Batch(made), NOW + 5);
     drop((manager, live));
-    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
     let mut ahead = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
     ahead.serial = Serial::new(9);
     store.record(&[state::WitnessWrite::Import(ahead)]).unwrap();

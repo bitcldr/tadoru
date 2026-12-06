@@ -147,7 +147,7 @@ fn the_cost_of_the_sync_of_the_witness_on_the_update_path() {
 /// Fill the witness of `dir` to `rows` rows: the row of `example.test` and rows of apexes that no
 /// zone holds, as a server keeps after its zones go. Written in batches, with the server stopped.
 fn filled(dir: &tempfile::TempDir, rows: usize) {
-    let (store, _) = SerialWitness::open(&state_root(dir)).unwrap();
+    let store = state::testing::witness(&state_root(dir)).unwrap();
     let extra: Vec<WitnessWrite> = (1..rows)
         .map(|index| {
             WitnessWrite::Serve(WitnessRow {
@@ -217,10 +217,10 @@ fn the_cost_of_a_start_with_a_full_witness() {
         let began = Instant::now();
         filled(&dir, rows);
         println!("{rows} rows: filled in {:?}", began.elapsed());
-        let size = std::fs::metadata(state_root(&dir).join(state::witness::FILE))
+        let size = std::fs::metadata(state_root(&dir).join(state::STATE_FILE))
             .map(|metadata| metadata.len())
             .unwrap_or(0);
-        println!("{rows} rows: serials.sqlite holds {size} bytes");
+        println!("{rows} rows: state.sqlite holds {size} bytes");
         let mut parts: Vec<Vec<Duration>> = vec![Vec::new(); PARTS.len()];
         let mut reads = Vec::new();
         for start in 0..STARTS {
@@ -229,7 +229,7 @@ fn the_cost_of_a_start_with_a_full_witness() {
                 parts[part].push(took);
             }
             let began = Instant::now();
-            let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+            let store = state::testing::witness(&state_root(&dir)).unwrap();
             let read = store.read_all().unwrap();
             reads.push(began.elapsed());
             assert_eq!(read.rows.len(), rows);

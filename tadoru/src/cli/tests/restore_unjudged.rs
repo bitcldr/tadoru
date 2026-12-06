@@ -192,7 +192,7 @@ pub(super) fn corp_trace(roots: &Roots) {
 /// The row of `home.arpa` in the witness here at `serial`.
 #[cfg(debug_assertions)]
 fn row_at(roots: &Roots, serial: u32) {
-    let (store, _) = state::SerialWitness::open(&roots.state.path).unwrap();
+    let store = state::testing::witness(&roots.state.path).unwrap();
     let mut row = store
         .read_all()
         .unwrap()
@@ -305,7 +305,8 @@ fn a_dry_run_judges_the_stubs_past_a_thaw_that_no_journal_holds() {
 }
 
 /// Where the dry run of the witness refuses before it makes its copy of the ledger, here for a link
-/// at the name of the witness, the dry run judges no stub zone and says so, and where it could not
+/// at the name of the state file, which holds the witness, the dry run judges no stub zone and says
+/// so, and the run refuses on the link before the stubs. Where it could not
 /// write its copies, it says that too. Where it refuses after it made the copy, here for a row of the
 /// witness past the bound, it judges the stubs over that copy, and names the stub that refuses, as
 /// with no refusal at all. Breaks run: judge nothing past a refusal of the preflight, and the row past
@@ -314,13 +315,18 @@ fn a_dry_run_judges_the_stubs_past_a_thaw_that_no_journal_holds() {
 #[cfg(debug_assertions)]
 #[test]
 fn a_dry_run_says_where_it_did_not_judge_the_stubs() {
-    for case in ["past the bound", "a linked witness", "no room", "control"] {
+    for case in [
+        "past the bound",
+        "a linked state file",
+        "no room",
+        "control",
+    ] {
         let (dir, roots, archive) = frozen_damaged(true);
         corp_trace(&roots);
         match case {
             "past the bound" => row_at(&roots, 1 + (1 << 31)),
-            "a linked witness" => {
-                let store = roots.state.path.join(state::witness::FILE);
+            "a linked state file" => {
+                let store = roots.state.path.join(state::STATE_FILE);
                 let aside = dir.path().join("elsewhere.sqlite");
                 std::fs::rename(&store, &aside).unwrap();
                 std::os::unix::fs::symlink(&aside, &store).unwrap();
@@ -332,7 +338,7 @@ fn a_dry_run_says_where_it_did_not_judge_the_stubs() {
         let judged = matches!(case, "past the bound" | "control");
         assert_eq!(
             said.contains(STUBS_UNJUDGED),
-            case == "a linked witness",
+            case == "a linked state file",
             "{case}: {said}"
         );
         assert_eq!(
@@ -342,10 +348,11 @@ fn a_dry_run_says_where_it_did_not_judge_the_stubs() {
         );
         assert_eq!(said.contains(STUB_REFUSED), judged, "{case}: {said}");
         let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
-        assert!(
-            refused.starts_with("zone corp is a stub zone"),
-            "{case}: {refused}"
-        );
+        let words = match case {
+            "a linked state file" => "the restore cannot empty the times of records",
+            _ => "zone corp is a stub zone",
+        };
+        assert!(refused.starts_with(words), "{case}: {refused}");
     }
 }
 

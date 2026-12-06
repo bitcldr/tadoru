@@ -37,6 +37,7 @@ pub mod publish;
 pub mod record_times;
 /// The rewrite of each state store with the server stopped.
 pub mod rewrite;
+pub use state_file::STATE_FILE;
 /// The open of the state file at a start, before any part has a connection.
 pub mod state_file;
 /// What the tests of another crate need of the state file: its make as a start makes it.
@@ -78,7 +79,7 @@ pub use witness::{
     MAX_RESTORED_APPLIED, MAX_SUMMARY, MAX_WITNESS_ROWS, MergeKind, MergedRow, OldSerials,
     PastBoundRow, QuarantineContent, QuarantineRow, SerialWitness, SettledCommand, UNKNOWN_EXPIRE,
     WitnessAudit, WitnessCommandKind, WitnessContent, WitnessFile, WitnessFound, WitnessHere,
-    WitnessIntent, WitnessLook, WitnessMerge, WitnessOpened, WitnessRow, WitnessRows, WitnessStart,
-    WitnessState, WitnessWrite, new_command_id, settle_of, settle_restored_witness_commands,
+    WitnessIntent, WitnessLook, WitnessMerge, WitnessRow, WitnessRows, WitnessStart, WitnessState,
+    WitnessWrite, new_command_id, settle_of, settle_restored_witness_commands,
     settle_witness_commands, settle_witness_commands_into,
 };

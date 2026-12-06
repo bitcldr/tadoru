@@ -198,7 +198,7 @@ fn lab_gone(manager: &ConfigManager) -> Payload {
 /// write of a row as it is is in a build with debug assertions alone.
 #[cfg(debug_assertions)]
 fn lab_row_at(dir: &tempfile::TempDir, past: u32) {
-    let (store, _) = SerialWitness::open(&state_root(dir)).unwrap();
+    let store = state::testing::witness(&state_root(dir)).unwrap();
     let mut held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
     held.serial = held.first.plus(past);
     store.write_row_as_is(&held).unwrap();

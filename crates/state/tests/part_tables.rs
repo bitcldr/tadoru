@@ -15,14 +15,13 @@ use std::path::Path;
 
 use rusqlite::Connection;
 use sqlite_base::part::{Part, SCHEMA_PARTS};
-use tadoru_core::UnixSeconds;
 
 /// The parts whose tables stand in a file that a start makes, each with its file. A part adds one
 /// row here when its owner type makes it.
 const PARTS: [(Part, &str); 4] = [
     (Part::Auth, "state.sqlite"),
     (Part::Control, "control.sqlite"),
-    (Part::Serials, "serials.sqlite"),
+    (Part::Serials, "state.sqlite"),
     (Part::RecordTimes, "state.sqlite"),
 ];
 
@@ -147,11 +146,9 @@ fn the_tables_of_each_file_are_the_tables_of_its_part() {
     let path = root.path();
     drop(state::Owner::take(path).unwrap());
     let control = state::ControlStore::open(path).unwrap();
-    drop(
-        state::witness::SerialWitness::open_at_start(path, &control, UnixSeconds::new(1)).unwrap(),
-    );
     {
         let mut opened = state::state_file::open_at_start(path, &mut |_| {}).unwrap();
+        drop(opened.witness(&control).unwrap());
         drop(opened.record_times().unwrap());
         drop(opened.auth().unwrap());
     }

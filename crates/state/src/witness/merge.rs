@@ -1,4 +1,4 @@
-//! The merge of the copy of `serials.sqlite` from an archive into the witness of this node.
+//! The merge of the copy of the part `serials` from an archive into the witness of this node.
 //!
 //! A restore never replaces the witness, because the witness says what this node served. It merges
 //! the copy row by row, through the kind `import` of the table of transitions alone. The merge

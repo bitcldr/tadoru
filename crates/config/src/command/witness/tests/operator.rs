@@ -127,7 +127,7 @@ fn a_lost_witness_logs_its_line_counts_its_stops_and_names_each_zone() {
         replayed.unwrap();
         drop(manager);
         if lost {
-            std::fs::remove_file(state_root(&dir).join("serials.sqlite")).unwrap();
+            std::fs::remove_file(state_root(&dir).join("state.sqlite")).unwrap();
         }
         let mut outcome = None;
         let (logs, metrics) = seen(|| {
@@ -141,7 +141,7 @@ fn a_lost_witness_logs_its_line_counts_its_stops_and_names_each_zone() {
             holds_fields(
                 &lines[0],
                 &[
-                    &format!("path={}", state_root(&dir).join("serials.sqlite").display()),
+                    &format!("path={}", state_root(&dir).join("state.sqlite").display()),
                     "way_out=\"stop the server, and run `tadoru zone witness accept`",
                 ],
             );
@@ -294,7 +294,7 @@ fn a_move_whose_row_fails_after_its_commit_reads_the_rows_back() {
     let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
     replayed.unwrap();
     drop(manager);
-    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
     let mut held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
     held.first = Serial::new(first);
     store.write_row_as_is(&held).unwrap();

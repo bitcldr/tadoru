@@ -137,7 +137,7 @@ fn a_restore_onto_an_empty_root_stops_each_zone_until_accept() {
 /// witness of `dir`, with the server stopped, as a node whose zone served that far.
 #[cfg(debug_assertions)]
 fn lab_row_at(dir: &Path, serial: u32) {
-    let (store, _) = state::SerialWitness::open(&dir.join("state")).expect("the witness opens");
+    let store = state::testing::witness(&dir.join("state")).expect("the witness opens");
     let mut row = store
         .read_all()
         .expect("the rows read")

@@ -5,7 +5,7 @@
 
 use state::{
     AuditState, IntendedRow, QuarantineRow, SettledCommand, WitnessCommandKind, WitnessContent,
-    WitnessFound, WitnessState,
+    WitnessState,
 };
 
 use super::{WitnessAccepted, WitnessCommandDone, WitnessListing};
@@ -182,35 +182,10 @@ fn quarantine_line(row: &QuarantineRow) -> String {
     )
 }
 
-/// The lines of what the open of a command found and settled: a store made again after a loss,
-/// and each settle of an audited command that the last run left.
-fn opened_lines(found: &WitnessFound, settled: &[SettledCommand]) -> Vec<String> {
-    let mut lines = Vec::new();
-    let made_again = |moved: &[std::path::PathBuf], cause: String| {
-        let mut lines = vec![format!(
-            "the serial witness was lost{cause}, so this command made it again with the mark of a \
-             lost history: each zone at an apex with no row stops until `tadoru zone witness \
-             accept` or `tadoru zone witness raise`"
-        )];
-        lines.extend(
-            moved
-                .iter()
-                .map(|moved| format!("moved {} aside", moved.display())),
-        );
-        lines
-    };
-    match found {
-        WitnessFound::Lost { moved } => lines.extend(made_again(moved, String::new())),
-        WitnessFound::Damaged { moved, problem } => {
-            lines.extend(made_again(moved, format!(": {problem}")));
-        }
-        WitnessFound::First
-        | WitnessFound::Unmarked
-        | WitnessFound::Marked
-        | WitnessFound::Unowned { .. } => {}
-    }
-    lines.extend(settled.iter().map(command_settle_line));
-    lines
+/// The lines of what the open of a command settled: each settle of an audited command that the
+/// last run left. A command never makes the witness, so it found a part that reads.
+fn opened_lines(settled: &[SettledCommand]) -> Vec<String> {
+    settled.iter().map(command_settle_line).collect()
 }
 
 impl WitnessListing {
@@ -238,17 +213,10 @@ impl WitnessListing {
                      then stop it and list it again"
                 )];
             }
-            Self::Pending => {
-                return vec![String::from(
-                    "the serial witness holds a log of writes beside its file, which the next \
-                     start or command folds in, so this lists no row until then. Start the \
-                     server once, then stop it and list it again",
-                )];
-            }
             Self::Lost { cause } => {
                 return vec![format!(
-                    "the serial witness is lost: {cause}. The next start, or `tadoru zone witness \
-                     accept`, `raise` or `reset`, makes it again with the mark of a lost history"
+                    "the serial witness is lost: {cause}. The next start makes it again with the \
+                     mark of a lost history"
                 )];
             }
             Self::UnmarkedLoss { cause } => {
@@ -334,7 +302,7 @@ impl WitnessCommandDone {
     /// what a secondary needs after a reset, and a settle or a read after step 3 that
     /// failed.
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = opened_lines(&self.found, &self.settled);
+        let mut lines = opened_lines(&self.settled);
         lines.extend(self.written_lines());
         lines
     }
@@ -450,7 +418,7 @@ impl WitnessAccepted {
     /// each zone that it left out with its reason and its way out, and the sentence of a run that
     /// found no zone stopped.
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = opened_lines(&self.found, &self.settled);
+        let mut lines = opened_lines(&self.settled);
         if let Some(written) = &self.written {
             lines.extend(written.written_lines());
         }

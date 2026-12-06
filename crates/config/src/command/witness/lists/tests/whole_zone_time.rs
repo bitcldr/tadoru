@@ -6,7 +6,6 @@
 use std::cell::Cell;
 
 use dns_proto::Serial;
-use state::SerialWitness;
 
 use super::*;
 use crate::command::MoveOutcome;
@@ -73,7 +72,7 @@ fn stopped(dir: &tempfile::TempDir) -> ConfigManager {
 /// serial. A test of the arc of a reset takes them out, as for a zone that was
 /// first served after the witness, whose history the witness knows whole.
 fn known(dir: &tempfile::TempDir) {
-    rusqlite::Connection::open(dir.path().join("state").join("serials.sqlite"))
+    rusqlite::Connection::open(dir.path().join("state").join("state.sqlite"))
         .unwrap()
         .execute("DELETE FROM uncovered", [])
         .unwrap();
@@ -185,7 +184,7 @@ fn the_first_change_at_until_adds_a_difference_again() {
 /// The row of `example.test` in `dir` at `first` and `serial`, written by hand with the server
 /// stopped, as a restore can leave it.
 fn example_row_at(dir: &tempfile::TempDir, first: u32, serial: u32) {
-    let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
+    let store = state::testing::witness(&dir.path().join("state")).unwrap();
     let apex = Name::from_text("example.test").unwrap().wire().to_vec();
     let rows = store.read_all().unwrap();
     let mut held = rows
@@ -316,7 +315,7 @@ fn deleted_and_made_again(reset: bool) -> (tempfile::TempDir, Arc<ConfigManager>
         NOW + 5,
     );
     if reset {
-        let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
+        let store = state::testing::witness(&dir.path().join("state")).unwrap();
         let rows = store.read_all().unwrap();
         drop(store);
         assert_eq!(rows.rows.len(), 1, "the row before the reset");
@@ -324,7 +323,7 @@ fn deleted_and_made_again(reset: bool) -> (tempfile::TempDir, Arc<ConfigManager>
             .witness()
             .reset_witness("example.test", "test", NOW + 10)
             .unwrap();
-        let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
+        let store = state::testing::witness(&dir.path().join("state")).unwrap();
         let rows = store.read_all().unwrap();
         assert!(rows.rows.is_empty(), "a reset with no zone drops the row");
         assert_eq!(rows.quarantine.len(), 1, "and keeps the quarantine row");
@@ -369,9 +368,15 @@ fn accepted(max_expire: Option<u32>) -> (tempfile::TempDir, Arc<ConfigManager>, 
     let (dir, manager, live) = kept();
     drop((manager, live));
     drop(start(&dir, NOW));
-    for name in ["serials.sqlite", "serials.sqlite-wal", "serials.sqlite-shm"] {
+    for name in ["state.sqlite", "state.sqlite-wal", "state.sqlite-shm"] {
         let _ = std::fs::remove_file(dir.path().join("state").join(name));
     }
+    // Only a start makes the witness again after a loss, with the mark of a lost history.
+    ConfigManager::open(&roots_of(&dir))
+        .unwrap()
+        .witness()
+        .open_witness(NOW + 5)
+        .unwrap();
     let accepted = stopped(&dir)
         .witness()
         .accept_witness(max_expire, "test", NOW + 10)
@@ -432,7 +437,7 @@ fn the_seeds_of_a_first_start_are_uncovered() {
     drop(manager);
     let wire = |name: &str| Name::from_text(name).unwrap().wire().to_vec();
     let read = |dir: &tempfile::TempDir| {
-        let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
+        let store = state::testing::witness(&dir.path().join("state")).unwrap();
         store.read_all().unwrap()
     };
     let before = read(&dir);
@@ -462,7 +467,7 @@ fn the_seeds_of_a_first_start_are_uncovered() {
 /// server stopped, as `raise --old-serials` writes it.
 fn example_old_at(dir: &tempfile::TempDir, old: state::OldSerials) {
     let apex = Name::from_text("example.test").unwrap().wire().to_vec();
-    let changed = rusqlite::Connection::open(dir.path().join("state").join("serials.sqlite"))
+    let changed = rusqlite::Connection::open(dir.path().join("state").join("state.sqlite"))
         .unwrap()
         .execute(
             "UPDATE quarantine SET old_first = ?1, old_last = ?2 WHERE apex = ?3",
@@ -474,7 +479,7 @@ fn example_old_at(dir: &tempfile::TempDir, old: state::OldSerials) {
 
 /// Delete each quarantine row in `dir` by hand: the control of a run with no row.
 fn no_quarantine(dir: &tempfile::TempDir) {
-    rusqlite::Connection::open(dir.path().join("state").join("serials.sqlite"))
+    rusqlite::Connection::open(dir.path().join("state").join("state.sqlite"))
         .unwrap()
         .execute("DELETE FROM quarantine", [])
         .unwrap();
@@ -482,7 +487,7 @@ fn no_quarantine(dir: &tempfile::TempDir) {
 
 /// The quarantine rows in `dir`.
 fn quarantined(dir: &tempfile::TempDir) -> usize {
-    let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
+    let store = state::testing::witness(&dir.path().join("state")).unwrap();
     store.read_all().unwrap().quarantine.len()
 }
 
@@ -553,9 +558,15 @@ fn after_accept_no_difference_starts_at_a_serial_that_no_statement_names() {
         generation(&manager, "add-example", long_lived(100), 100);
         drop((manager, live));
         drop(start(&dir, NOW));
-        for name in ["serials.sqlite", "serials.sqlite-wal", "serials.sqlite-shm"] {
+        for name in ["state.sqlite", "state.sqlite-wal", "state.sqlite-shm"] {
             let _ = std::fs::remove_file(dir.path().join("state").join(name));
         }
+        // Only a start makes the witness again after a loss, with the mark of a lost history.
+        ConfigManager::open(&roots_of(&dir))
+            .unwrap()
+            .witness()
+            .open_witness(NOW + 5)
+            .unwrap();
         stopped(&dir)
             .witness()
             .accept_witness(None, "test", NOW + 10)
@@ -807,7 +818,7 @@ fn histories(logs: &str) -> Vec<&str> {
 
 /// The command id of the quarantine row of `example.test` in `dir`, in hexadecimal.
 fn quarantine_command(dir: &tempfile::TempDir) -> String {
-    let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
+    let store = state::testing::witness(&dir.path().join("state")).unwrap();
     let rows = store.read_all().unwrap().quarantine;
     let row = rows.first().unwrap();
     row.command

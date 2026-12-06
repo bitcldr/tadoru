@@ -112,7 +112,7 @@ fn waiting_at(
     let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
     replayed.unwrap();
     drop(manager);
-    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
     let mut held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
     held.first = Serial::new(row_at);
     held.serial = Serial::new(row_at);
@@ -461,7 +461,7 @@ fn an_owed_result_holds_the_move_until_it_settles() {
         let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
         replayed.unwrap();
         drop(manager);
-        let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+        let store = state::testing::witness(&state_root(&dir)).unwrap();
         let mut ahead = row(&store.read_all().unwrap(), "example.test")
             .unwrap()
             .clone();
@@ -555,7 +555,7 @@ fn owing_example_cut(cut: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>,
             )
             .unwrap();
     }
-    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
     let mut ahead = row(&store.read_all().unwrap(), "example.test")
         .unwrap()
         .clone();

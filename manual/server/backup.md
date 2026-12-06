@@ -36,9 +36,9 @@ The backup needs free space while it runs:
 
 - In `$TMPDIR`, where it stages all that goes into the archive:
   - For each database that it copies: the size of its file and of its `-wal` file together. Pages
-    that are only in the `-wal` file go into the copy too. The databases are `control.sqlite`,
-    `auth.sqlite`, the query log `telemetry.sqlite` where the archive carries it, and the
-    [serial witness](glossary.md#serial-witness) `serials.sqlite`.
+    that are only in the `-wal` file go into the copy too. The databases are `control.sqlite`, the
+    parts `auth` and `serials` of `state.sqlite`, each copied into a file of its own, and the query
+    log `telemetry.sqlite` where the archive carries it.
   - The size of each [revision](glossary.md#revision) of the configuration that it carries, at most
     the `generations` directory of the state root.
   - With a passphrase: the size of the secrets, which it stages sealed. Add the size of the copy of
@@ -198,12 +198,15 @@ what the server runs. The config root is a copy of it that you can edit, so a re
 copy from the generation it put back. An archive that carried both would restore an edit nobody
 adopted, and then adopt it.
 
-The archive carries a copy of the serial witness, `serials.sqlite`, under
-`witness-copy/serials.sqlite`. It is copied after the generations, so it holds a row at or past each
-serial that a carried revision serves. A restore merges it into the witness of the node. It puts
-no file of it in place, as [The serial witness](#the-serial-witness) says. Where the file is no
-witness that a restore can read, the backup leaves the copy out. It says so on a line of its own.
-A state root with no `serials.sqlite` gives an archive with no copy.
+The archive carries a copy of the serial witness, the part `serials` of `state.sqlite`, as
+`parts/serials.sqlite`. It is copied in a second read of the state file, after the generations, so it
+holds a row at or past each serial that a carried revision serves. A restore merges it into the
+witness of the node. It puts no file of it in place, as [The serial witness](#the-serial-witness)
+says. Where the part is no witness that a restore can read, the backup leaves the copy out. It says
+so on a line of its own. A state root with no state file, or a state file with no part `serials`,
+gives an archive with no copy. An archive of an older build, which kept the witness in
+`witness-copy/serials.sqlite`, is refused before the restore changes anything. Restore it with the
+build that wrote it, or make a new backup.
 
 The query log is left out unless `--include-telemetry` asks for it. It is the one an
 operator sometimes wants and never needs. A backup carries the query log only from the state root.
@@ -333,10 +336,11 @@ on the accounts of the archive.
 
 Where the archive carries accounts that the restore opens, the restore makes a new state file with
 the accounts of the archive and no time in it. An archive with no passphrase, or one whose
-passphrase the restore was given, is such an archive. The state file of the node goes aside unread
-as `state.sqlite.damaged`, mode 0600, with its side files. The preview says `a new state file with
-the accounts of the archive and no time in it takes the place of` and the path of the file. The
-file that goes aside still holds the accounts, the password hashes and the sessions of the node,
+passphrase the restore was given, is such an archive. The state file of the node goes aside as
+`state.sqlite.damaged`, mode 0600, with its side files. Where the serial witness of the node stays,
+the restore copies it into the new file first. Else it reads no page of the old file. The preview
+names the file and says which serial witness the new file holds: the one of the node, one with the
+mark of a lost history, or none. The file that goes aside still holds the accounts, the password hashes and the sessions of the node,
 and the run names it. Delete it once the restore checks out.
 
 Where the accounts of the node stay, because the archive keeps its accounts sealed and no
@@ -748,9 +752,9 @@ days. An archive with no `control.sqlite` keeps the ledger here, with its stamps
 ## The serial witness
 
 A secondary server follows a zone by its serial, and takes a serial only where it is ahead of the
-one it holds. The serial witness, `serials.sqlite`, holds the first and the last serial that each
-apex served on this node, so that no serial goes back. It belongs to this node, so a restore never
-replaces it. The restore merges the copy of the archive into it, row by row:
+one it holds. The serial witness, the part `serials` of `state.sqlite`, holds the first and the last
+serial that each apex served on this node, so that no serial goes back. It belongs to this node, so
+a restore never replaces it. The restore merges the copy of the archive into it, row by row:
 
 - An apex with no row here takes the row of the archive.
 - An apex whose rows share one first serial keeps the last serial that is ahead.
@@ -769,30 +773,39 @@ replaces it. The restore merges the copy of the archive into it, row by row:
 The revision of the restore then judges each restored zone against the merged rows, as a start
 does. A zone backed up at serial 100 that served 105 since comes back at a serial past 105, with
 the records of the archive. The preview with no `--yes` prints what the merge would change: which
-zone moves to which serial, and which zone stops and why. It changes no file of the witness,
-because it runs on copies of `control.sqlite` and `serials.sqlite`.
+zone moves to which serial, and which zone stops and why. It changes no name, byte or mode of a
+database file in the state root, or of its side files. It runs on copies of `control.sqlite` and of
+the state file. It can make a missing root and the lock files of the roots.
 
 On a new machine, with no witness of its own, the restore makes one with the mark of a lost
 history. So each restored zone comes in fenced, and answers SERVFAIL until `tadoru zone witness
 accept` or `raise` with the server stopped. The machine cannot tell which serials the secondaries of
 the old one hold. Read them with `dig soa @secondary <apex>`, and `raise` an apex where a secondary
 holds a serial ahead of the zone. An archive of a node whose witness was lost carries that mark,
-and a restore keeps it. An archive with no copy, from a build before the witness, onto a node with
-no witness and no mark, makes none. The next start is a first start, which starts the history of
-each zone at the serial that it serves.
+and a restore keeps it. An archive with no copy and no mark onto a node with no witness and no
+mark makes none. The next start is a first start, which starts the history of each zone at the
+serial that it serves. A lone `state.sqlite-wal`, `-shm` or `-journal` with no state file says
+that a state file stood, so the restore reads it as a lost witness, with the mark or without it.
 
-Before its mark, the restore reads the witness of this node. It settles each command of `tadoru zone
-witness` that did not finish, and runs the merge on a copy, so a refusal replaces nothing. After
-the files are in place, it merges the copy. A merge that refuses then leaves the mark of the
-restore, and the same archive run again takes it up.
+Before its mark, the restore decides the witness from what stands on this node, the copy and the
+mark of the archive. The state file that the restore writes holds that decision from its first
+publication, so a run again after a stop reads the same witness. Where a start or a restore left a
+publication of the state file unfinished, the run with `--yes` finishes it first, and then reads
+the witness. The preview finishes nothing, and reads the witness from a copy of the file that the
+finish would put in place.
+
+Before its mark, the restore also reads the witness of this node. It settles each command of
+`tadoru zone witness` that did not finish, and runs the merge on a copy, so a refusal replaces
+nothing. After the files are in place, it merges the copy. A merge that refuses then leaves the
+mark of the restore, and the same archive run again takes it up.
 [A restore that the serial witness refuses](troubleshooting.md#a-restore-that-the-serial-witness-refuses)
 lists each refusal and its way out.
 
 The serial witness holds for the commands of this server alone. Do not copy, edit or roll back
-`serials.sqlite` by hand. Use `tadoru restore`. Two losses go round it, and the witness cannot see
+`state.sqlite` by hand. Use `tadoru restore`. Two losses go round it, and the witness cannot see
 them:
 
-- A copy of `serials.sqlite`, old or from another node, put into place by hand. It reads as
+- A copy of `state.sqlite`, old or from another node, put into place by hand. It reads as
   valid, and misses what this node served since. `tadoru restore` brings a copy in the supported
   way.
 - A snapshot of the whole state root put back, by a VM or a file system such as ZFS. It takes

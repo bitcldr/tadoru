@@ -458,9 +458,9 @@ pub use stub_restore::{StubAtRestore, UnjudgedStub};
 pub use witness::lists::DifferenceLists;
 pub(crate) use witness::owed_lists::{OwedLists, lists_of};
 pub use witness::{
-    FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, RunningKind,
+    DryCopies, FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoredRow, RunningKind,
     WitnessHereKind, WitnessPreflight, WitnessRestore, WitnessRestoreError, WitnessRestoreRefused,
-    WitnessRestored, frozen_past_restore, restore_holds_witness, restore_judgments,
+    WitnessRestored, decided_here, frozen_past_restore, restore_holds_witness, restore_judgments,
     restore_settle_line,
 };
 pub use witness::{

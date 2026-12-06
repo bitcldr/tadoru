@@ -943,7 +943,7 @@ async fn a_fenced_row_and_a_row_past_the_bound_give_their_serials_and_a_stub_non
         max_expire: Some(604_800),
         spent_at: None,
     };
-    let (store, _) = state::SerialWitness::open(&dir.path().join("state")).unwrap();
+    let store = state::testing::witness(&dir.path().join("state")).unwrap();
     for written in [
         row("static.test", 3, 5, state::WitnessState::Fenced),
         row("dynamic.test", 0, 1 << 31, state::WitnessState::Served),

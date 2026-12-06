@@ -1642,7 +1642,14 @@ fn a_backup_keeps_the_seq_of_the_account_history() {
     {
         let held = crate::auth_lock::AuthLock::take_waiting(copy.path(), || {}).unwrap();
         let pinned = crate::backup::PinnedRoot::open(copy.path()).unwrap();
-        crate::state_file::restore_parts(&pinned, &held, None, Some(&part)).unwrap();
+        crate::state_file::restore_parts(
+            &pinned,
+            &held,
+            None,
+            Some(&part),
+            crate::state_file::RestoreWitness::Kept,
+        )
+        .unwrap();
     }
     let restored = AuthStore::open(copy.path()).unwrap();
     let kept = restored.account_changes_page(None, 1000).unwrap();

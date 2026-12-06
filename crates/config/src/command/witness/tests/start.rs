@@ -225,7 +225,7 @@ fn a_dynamic_zone_2_pow_31_from_its_row_moves_at_its_start_in_two_steps() {
             true => 2u32.wrapping_add(1 << 31),
             false => 2u32.wrapping_sub((1 << 31) - 1),
         };
-        let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+        let store = state::testing::witness(&state_root(&dir)).unwrap();
         let mut held = row(&store.read_all().unwrap(), "example.test")
             .unwrap()
             .clone();

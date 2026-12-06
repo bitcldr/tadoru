@@ -45,7 +45,7 @@ fn witnessed() -> (tempfile::TempDir, Roots) {
 
 /// The octets of the two stores and their logs, which a refused command leaves as they were.
 fn stores(roots: &Roots) -> Vec<Option<Vec<u8>>> {
-    ["control.sqlite", "serials.sqlite"]
+    ["control.sqlite", "state.sqlite"]
         .iter()
         .flat_map(|name| ["", "-wal"].map(|side| format!("{name}{side}")))
         .map(|name| std::fs::read(roots.state.path.join(name)).ok())
@@ -307,7 +307,7 @@ fn the_stated_old_serials_reach_the_row_and_the_audit() {
             },
         )
         .unwrap();
-        let (store, _) = state::SerialWitness::open(&roots.state.path).unwrap();
+        let store = state::testing::witness(&roots.state.path).unwrap();
         let row = store.read_all().unwrap().quarantine.remove(0);
         assert_eq!(row.old, stated.unwrap_or(state::OldSerials::EVERY));
         let audit = state::ControlStore::open(&roots.state.path)

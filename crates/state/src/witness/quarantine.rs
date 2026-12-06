@@ -1,4 +1,4 @@
-//! The largest SOA EXPIRE that an apex served, and the table `quarantine` of `serials.sqlite`,
+//! The largest SOA EXPIRE that an apex served, and the table `quarantine` of the part `serials`,
 //! which give the time that an IXFR answers with the whole zone.
 //!
 //! After `reset`, `accept` or `raise`, a serial of the new history of an apex can reuse the number
@@ -15,7 +15,7 @@ use tadoru_core::UnixSeconds;
 use super::{OldSerials, QuarantineContent, apex_text, hex};
 use crate::error::StoreError;
 
-/// The third migration of `serials.sqlite`.
+/// The third migration of the part `serials`.
 pub(super) const MIGRATION_3: &str = "
     -- The largest SOA EXPIRE that the apex served, in seconds. Each serve raises it, and no write
     -- lowers it. A row from before this migration holds NULL.
@@ -38,7 +38,7 @@ pub(super) const MIGRATION_3: &str = "
     ) STRICT;
 ";
 
-/// The sixth migration of `serials.sqlite`: the old serials of each quarantine row.
+/// The sixth migration of the part `serials`: the old serials of each quarantine row.
 pub(super) const MIGRATION_6: &str = "
     -- The arc of every serial that a secondary can still hold of the old histories of the apex,
     -- from `old_first` forward to `old_last` by RFC 1982 steps. The arc from 1 to 0 holds every

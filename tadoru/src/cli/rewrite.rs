@@ -20,7 +20,7 @@ pub enum RewriteStore {
     Auth,
     /// `control.sqlite`: the revisions and the command log.
     Control,
-    /// `serials.sqlite`: the serial witness.
+    /// `serials.sqlite`: the serial witness of an older build, which kept it in a file of its own.
     Serials,
     /// `state.sqlite`: the state file, which holds the time each record last changed.
     State,

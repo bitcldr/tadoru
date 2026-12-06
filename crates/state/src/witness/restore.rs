@@ -1,179 +1,144 @@
 //! The serial witness of a restore.
 //!
 //! A restore reads the witness of this node twice. Before its mark `restore-unfinished`, its
-//! preflight reads what stands with no remake and no move ([`SerialWitness::read_at_restore`]), so
-//! a restore that it refuses changes no file of the witness but by the migrations and the settles
-//! that a start makes too. After its files, the merge opens the witness as a start does, a loss
-//! included ([`SerialWitness::open_at_restore`]). Both hold the three names of the store to a
-//! regular file of one name first ([`SerialWitness::check_names`]).
+//! preflight reads what stands with no writer ([`SerialWitness::read_at_restore`]): the decision of
+//! the restore comes from it. Only a part that stands at the build or below is opened as a writer
+//! there, which runs the steps, the settles and the prunes that a start runs too. After its files,
+//! the merge opens the part that the restore left, with no make
+//! ([`SerialWitness::open_at_restore`]).
 //!
-//! The copy of an archive opens with the checks of a start, in the staging directory of the
-//! restore ([`SerialWitness::open_copy`]). Where the node has no store that reads, the preflight of
-//! the merge runs against a store with the mark of a lost history in a directory of its own
-//! ([`SerialWitness::lost_scratch`]), which gives the rows that the merge gives after the remake.
+//! The copy of an archive is a database of the part alone. It is copied into a state file of its
+//! own in the staging directory of the restore, with the checks of a start
+//! ([`SerialWitness::open_copy`]). Where the node has no part that reads, the preview of the merge
+//! runs against a part with the mark of a lost history in a state file of its own
+//! ([`SerialWitness::lost_scratch`]), which gives the rows that the merge gives after the restore
+//! makes the part again.
 
 use std::path::Path;
 use tadoru_core::UnixSeconds;
 
-use super::start::{Probe, make_lost, probe, reads, sides};
-use super::{ASIDE_FILE, FILE, SerialWitness, WitnessRows};
+use super::{SerialWitness, WitnessLook, WitnessRows};
 use crate::ControlStore;
 use crate::error::StoreError;
+use crate::state_file::{Scratch, scratch_witness};
 
-/// What a restore finds of the witness of this node before its mark, read with no remake.
+/// What a restore finds of the witness of this node before its mark, read with no writer first.
 #[derive(Debug)]
 pub enum WitnessHere {
-    /// A store that reads, with its rows. Its open applied the migrations of this build, as a
-    /// start does.
+    /// A part that reads, with its rows. Its open applied the steps of this build, as a start
+    /// does.
     Store {
         store: Box<SerialWitness>,
         rows: WitnessRows,
     },
-    /// The witness is lost: the mark and no store, a `-wal` or a `-shm` with no file, or a file
-    /// that does not read, for `problem`. The merge of the restore makes the store again, as a
-    /// start does.
+    /// The witness is lost: the mark and no part, side files with no state file with or without
+    /// the mark, or a part that does not read, for `problem`. The restore makes the part again
+    /// with the mark of a lost history.
     Lost { problem: String },
-    /// Neither the mark nor a store: the node has no witness of its own.
+    /// Neither the mark nor a part: the node has no witness of its own.
     Absent,
 }
 
 impl SerialWitness {
-    /// Hold `serials.sqlite`, its `-wal` and its `-shm` under `state_root` each to a regular file
-    /// of one name, or to no file, with no link followed. A link, a file of another kind or a file
-    /// of two names would take an open, a migration or a checkpoint to a file that is not the state
-    /// root's alone.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::WitnessNotPlain`] for the first name that fails, and
-    /// [`StoreError::Unopenable`] where a name cannot be read.
-    pub fn check_names(state_root: &Path) -> Result<(), StoreError> {
-        use std::os::unix::fs::MetadataExt as _;
-        // The record of the name aside too, which a loss reads and writes.
-        let names = sides(&state_root.join(FILE))
-            .into_iter()
-            .chain([state_root.join(ASIDE_FILE)]);
-        for path in names {
-            let found = match std::fs::symlink_metadata(&path) {
-                Ok(found) => found,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(StoreError::unopenable(&path, &error)),
-            };
-            let kind = found.file_type();
-            let why = if kind.is_symlink() {
-                String::from("is a link")
-            } else if !kind.is_file() {
-                String::from("is not a regular file")
-            } else if found.nlink() != 1 {
-                format!("has {} names", found.nlink())
-            } else {
-                continue;
-            };
-            return Err(StoreError::WitnessNotPlain { path, why });
-        }
-        Ok(())
-    }
-
     /// What stands of the witness under `state_root`, beside the mark `witness_since` of
-    /// `control`, for the preflight of a restore before its mark. It moves nothing and makes no
-    /// store. A store that reads is opened, which brings it to this build and folds its `-wal`, as
-    /// the next start does.
+    /// `control`, for the preflight of a restore before its mark. It reads with
+    /// [`SerialWitness::look`] first, and makes, moves and writes nothing where no part stands or
+    /// where the part does not read. A part at the build or below is opened as a writer, which
+    /// brings it to this build, as the next start does. The caller finished a publication that a
+    /// stop cut short first, as the restore does under its claim.
     ///
     /// # Errors
     ///
-    /// [`StoreError::WitnessNotPlain`] from [`SerialWitness::check_names`], and each error of an
-    /// open that is no damage, such as the permissions, the disk or a schema of a newer build.
+    /// [`StoreError::PartFromTheFuture`] for a part of a newer build, the refusal of a read that
+    /// needs a writer first, and each error of an open that is no damage.
     pub fn read_at_restore(
         state_root: &Path,
         control: &ControlStore,
     ) -> Result<WitnessHere, StoreError> {
-        Self::check_names(state_root)?;
         let marked = control.witness_since()?.is_some();
-        Ok(match probe(&state_root.join(FILE))? {
-            Probe::Absent | Probe::NoSchema if !marked => WitnessHere::Absent,
-            Probe::Absent | Probe::NoSchema => WitnessHere::Lost {
-                problem: String::from("the mark says that the witness exists, and no store stands"),
+        Ok(match Self::look(state_root)? {
+            WitnessLook::Absent if !marked => WitnessHere::Absent,
+            WitnessLook::Absent => WitnessHere::Lost {
+                problem: String::from("the mark says that the witness exists, and no part stands"),
             },
-            Probe::Orphans => WitnessHere::Lost {
-                problem: String::from("a -wal or a -shm stands with no file beside it"),
+            WitnessLook::Orphans => WitnessHere::Lost {
+                problem: String::from(
+                    "a -wal, a -shm or a -journal stands with no state file beside it",
+                ),
             },
-            Probe::Damaged(problem) => WitnessHere::Lost { problem },
-            Probe::Holds => match reads(state_root) {
-                Ok((store, rows)) => WitnessHere::Store {
-                    store: Box::new(store),
-                    rows,
-                },
-                Err(
-                    error @ (StoreError::Unreadable { .. }
-                    | StoreError::MigrationFailed { schema: true, .. }),
-                ) => WitnessHere::Lost {
-                    problem: error.to_string(),
-                },
-                Err(error) => return Err(error),
-            },
+            WitnessLook::Damaged { problem } => WitnessHere::Lost { problem },
+            WitnessLook::Older { .. } | WitnessLook::Store { .. } => {
+                match Self::open(state_root).and_then(|store| {
+                    let rows = store.read_all()?;
+                    Ok((store, rows))
+                }) {
+                    Ok((store, rows)) => WitnessHere::Store {
+                        store: Box::new(store),
+                        rows,
+                    },
+                    Err(
+                        error @ (StoreError::Unreadable { .. }
+                        | StoreError::MigrationFailed { schema: true, .. }),
+                    ) => WitnessHere::Lost {
+                        problem: error.to_string(),
+                    },
+                    Err(error) => return Err(error),
+                }
+            }
         })
     }
 
-    /// Open the copy of the witness of an archive, staged under `directory`, with the checks of a
-    /// start: its names, its size, its integrity check, its schema and every row. The open brings
-    /// it to this build in the staging directory, so a copy from before migration 3 or 4 reads with
-    /// no quarantine and no mark of a spent history.
+    /// Open the part that the restore left under `state_root`, for its merge, with no make:
+    /// `None` where the state file holds no part.
     ///
     /// # Errors
     ///
-    /// [`StoreError::WitnessCopyDamaged`] for a copy that is no store or does not read, and each
-    /// error of an open that is no damage, such as a schema of a newer build.
-    pub fn open_copy(directory: &Path) -> Result<SerialWitness, StoreError> {
-        let damaged = |problem: String| StoreError::WitnessCopyDamaged { problem };
-        // The directory of the copy is a directory of its own, and no link.
-        match std::fs::symlink_metadata(directory) {
-            Ok(found) if found.file_type().is_dir() => {}
-            Ok(_) => {
-                return Err(damaged(format!(
-                    "{} is no directory of its own",
-                    directory.display()
-                )));
+    /// [`StoreError::Refused`] where side files alone stand or where the part does not read, which
+    /// the files of the restore never leave, and the errors of the look and of the open.
+    pub fn open_at_restore(state_root: &Path) -> Result<Option<SerialWitness>, StoreError> {
+        match Self::look(state_root)? {
+            WitnessLook::Absent => Ok(None),
+            WitnessLook::Store { .. } | WitnessLook::Older { .. } => {
+                Self::open(state_root).map(Some)
             }
-            Err(error) => return Err(StoreError::unopenable(directory, &error)),
-        }
-        match Self::check_names(directory) {
-            Ok(()) => {}
-            Err(StoreError::WitnessNotPlain { path, why }) => {
-                return Err(damaged(format!("{} {why}", path.display())));
-            }
-            Err(error) => return Err(error),
-        }
-        match probe(&directory.join(FILE))? {
-            Probe::Absent | Probe::Orphans => Err(damaged(String::from("it holds no file"))),
-            Probe::NoSchema => Err(damaged(String::from("it holds no store"))),
-            Probe::Damaged(problem) => Err(damaged(problem)),
-            Probe::Holds => match reads(directory) {
-                Ok((store, _)) => Ok(store),
-                Err(
-                    error @ (StoreError::Unreadable { .. }
-                    | StoreError::MigrationFailed { schema: true, .. }),
-                ) => Err(damaged(error.to_string())),
-                Err(error) => Err(error),
-            },
+            WitnessLook::Orphans => Err(StoreError::Refused {
+                problem: String::from(
+                    "the restore left no state file beside a -wal, a -shm or a -journal",
+                ),
+            }),
+            WitnessLook::Damaged { problem } => Err(StoreError::Refused {
+                problem: format!(
+                    "the serial witness that the restore left does not read: {problem}"
+                ),
+            }),
         }
     }
 
-    /// A store with a new lineage and the mark of a lost history at `now`, made under
-    /// `directory`, which holds no store: the target of the preflight of a merge where the node has
-    /// no store that reads. A merge into it gives the rows that the merge of the restore gives
-    /// after it makes the store again.
+    /// Open the copy of the witness of an archive, the database of the part alone at `copy`, in
+    /// a state file of its own that this makes under `directory`, with the checks of a start: the
+    /// copy of the part, its steps to this build, its schema and every row. So a copy from before
+    /// migration 3 or 4 reads with no quarantine and no mark of a spent history.
     ///
     /// # Errors
     ///
-    /// [`StoreError::Failed`] where the store cannot be made, and the errors of its open.
+    /// [`StoreError::WitnessCopyDamaged`] for a copy that holds no part or does not read, and each
+    /// error that is no damage, such as a part of a newer build.
+    pub fn open_copy(copy: &Path, directory: &Path) -> Result<SerialWitness, StoreError> {
+        scratch_witness(directory, &Scratch::Alone(copy.to_path_buf()))?;
+        Self::open(directory)
+    }
+
+    /// A part with a new lineage and the mark of a lost history at `now`, in a state file of its
+    /// own made under `directory`, which holds none: the target of the preview of a merge where
+    /// the node has no part that reads. A merge into it gives the rows that the merge of the
+    /// restore gives after it makes the part again.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the make of the file and of its open.
     pub fn lost_scratch(directory: &Path, now: UnixSeconds) -> Result<SerialWitness, StoreError> {
-        make_lost(directory, now.value()).map_err(|(step, problem)| {
-            StoreError::failed(
-                "making a store for the preflight of a restore",
-                &format!("{}: {problem}", step.label()),
-            )
-        })?;
-        Ok(Self::open(directory)?.0)
+        scratch_witness(directory, &Scratch::Marked { at: now.value() })?;
+        Self::open(directory)
     }
 }
 

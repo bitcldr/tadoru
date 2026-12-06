@@ -41,8 +41,7 @@ pub(super) fn statements_of(dir: &tempfile::TempDir) -> Vec<state::FreezeStateme
 
 /// Run SQL on the serial witness of `dir` with the server stopped.
 fn on_witness(dir: &tempfile::TempDir, sql: &str) {
-    let connection =
-        rusqlite::Connection::open(state_root(dir).join(state::witness::FILE)).unwrap();
+    let connection = rusqlite::Connection::open(state_root(dir).join(state::STATE_FILE)).unwrap();
     connection.execute_batch(sql).unwrap();
 }
 

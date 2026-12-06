@@ -10,7 +10,7 @@ use rusqlite::TransactionBehavior;
 
 use super::*;
 #[cfg(debug_assertions)]
-use crate::{ControlStore, SerialWitness};
+use crate::ControlStore;
 
 /// The longest wait of a test for another thread: only a hang meets it.
 const HANG: Duration = Duration::from_secs(20);
@@ -126,7 +126,7 @@ fn a_take_of_another_part_inside_a_transaction_panics() {
 fn a_read_of_the_ledger_inside_a_transaction_of_the_witness_panics() {
     let dir = tempfile::tempdir().unwrap();
     let ledger = ControlStore::open(dir.path()).unwrap();
-    let (witness, _) = SerialWitness::open(dir.path()).unwrap();
+    let witness = crate::state_file::testing::witness(dir.path()).unwrap();
     let panicked = catch_unwind(AssertUnwindSafe(|| {
         let mut connection = witness.lock_for_tests();
         let _transaction = connection

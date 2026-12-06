@@ -884,7 +884,7 @@ impl ConfigManager {
         let (file, rows) = match look {
             Ok(state::WitnessLook::Store { file, rows }) => (file, rows),
             // No witness yet: a start of this build makes it, and seeds the zone.
-            Ok(state::WitnessLook::Absent | state::WitnessLook::NoSchema) if !marked => {
+            Ok(state::WitnessLook::Absent) if !marked => {
                 return serves;
             }
             _ => return NextStart::Unknown,

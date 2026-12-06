@@ -6,7 +6,7 @@ use crate::error::StoreError;
 use crate::witness::tests::{EXPIRE, NOW, apex, by_hand, served};
 use crate::witness::{
     APPLIED_KEEP_SECONDS, FreezeHead, IntendedQuarantine, IntendedRow, IntentVersion,
-    QuarantineContent, WitnessOpened, WitnessRow, WitnessState, WitnessWrite, new_command_id,
+    QuarantineContent, WitnessRow, WitnessState, WitnessWrite, new_command_id,
 };
 
 /// The two stores of one state root.
@@ -19,7 +19,7 @@ struct Root {
 fn root() -> Root {
     let dir = tempfile::tempdir().unwrap();
     let control = ControlStore::open(dir.path()).unwrap();
-    let (witness, _) = SerialWitness::open(dir.path()).unwrap();
+    let witness = crate::state_file::testing::witness(dir.path()).unwrap();
     Root {
         dir,
         control,
@@ -161,10 +161,12 @@ fn each_crash_of_an_audited_command_settles_by_its_id() {
     } = lost;
     drop(witness);
     for side in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(dir.path().join(format!("{}{side}", crate::witness::FILE)));
+        let _ = std::fs::remove_file(
+            dir.path()
+                .join(format!("{}{side}", sqlite_base::part::FILE)),
+        );
     }
-    let (witness, opened) = SerialWitness::open(dir.path()).unwrap();
-    assert_eq!(opened, WitnessOpened::New);
+    let witness = crate::state_file::testing::witness(dir.path()).unwrap();
     let lost = Root {
         dir,
         control,

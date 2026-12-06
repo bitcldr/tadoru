@@ -704,28 +704,49 @@ fn a_damaged_schema_refuses_a_start_and_a_restore_makes_the_file_again() {
     assert!(opened(root.path()).is_err());
     assert_eq!(bytes_of(root.path()), before, "the start");
 
-    let refused = restore_can_empty(&pinned(root.path()), false).unwrap_err();
+    let refused = restore_can_empty(
+        &pinned(root.path()),
+        false,
+        crate::state_file::RestoreWitness::Kept,
+    )
+    .unwrap_err();
     assert!(refused.to_string().contains("malformed"), "{refused}");
-    let emptying = restore_can_empty(&pinned(root.path()), true)
-        .unwrap()
-        .emptying;
+    let emptying = restore_can_empty(
+        &pinned(root.path()),
+        true,
+        crate::state_file::RestoreWitness::Kept,
+    )
+    .unwrap()
+    .emptying;
     assert!(
-        matches!(&emptying, Emptying::Replaced { file } if file == &path),
+        matches!(&emptying, Emptying::Replaced { file, .. } if file == &path),
         "{emptying:?}"
     );
     assert_eq!(bytes_of(root.path()), before, "the check before the mark");
     let held = AuthLock::take_waiting(root.path(), || {}).unwrap();
-    let emptied = restore_parts(&pinned(root.path()), &held, None, Some(&accounts))
-        .unwrap()
-        .times;
+    let emptied = restore_parts(
+        &pinned(root.path()),
+        &held,
+        None,
+        Some(&accounts),
+        crate::state_file::RestoreWitness::Kept,
+    )
+    .unwrap()
+    .times;
     drop(held);
     assert!(
         matches!(&emptied, TimesEmptied::Replaced { moved } if !moved.is_empty()),
         "{emptied:?}"
     );
-    assert_eq!(
-        beside(root.path()),
-        vec![String::from("state.sqlite.damaged")]
+    // The copy of the witness of the node attaches the damaged file to read alone, which can leave
+    // its -wal and its -shm, and those go aside with it.
+    let aside = beside(root.path());
+    assert!(
+        aside.contains(&String::from("state.sqlite.damaged"))
+            && aside.iter().all(|name| ["", "-wal", "-shm"]
+                .iter()
+                .any(|side| *name == format!("state.sqlite.damaged{side}"))),
+        "{aside:?}"
     );
     let times = start(root.path());
     assert_eq!(times.found, TimesFound::Read);
@@ -736,7 +757,12 @@ fn a_damaged_schema_refuses_a_start_and_a_restore_makes_the_file_again() {
         .execute_batch("PRAGMA application_id = 7; CREATE TABLE notes (note TEXT)")
         .unwrap();
     let before = bytes_of(root.path());
-    let refused = restore_can_empty(&pinned(root.path()), false).unwrap_err();
+    let refused = restore_can_empty(
+        &pinned(root.path()),
+        false,
+        crate::state_file::RestoreWitness::Kept,
+    )
+    .unwrap_err();
     assert!(
         matches!(
             &refused,
@@ -834,7 +860,12 @@ fn the_copy_of_a_check_is_a_folder_of_the_state_root_and_a_leftover_goes() {
             mode(&scratch.join(FILE)),
         ));
     });
-    let planned = restore_can_empty(&pinned(root.path()), false).unwrap();
+    let planned = restore_can_empty(
+        &pinned(root.path()),
+        false,
+        crate::state_file::RestoreWitness::Kept,
+    )
+    .unwrap();
     assert_eq!(
         planned.emptying,
         Emptying::InPlace {
@@ -898,7 +929,12 @@ fn a_hot_journal_is_copied_with_the_file() {
     }
     drop(connection);
 
-    let planned = restore_can_empty(&pinned(root.path()), false).unwrap();
+    let planned = restore_can_empty(
+        &pinned(root.path()),
+        false,
+        crate::state_file::RestoreWitness::Kept,
+    )
+    .unwrap();
     assert_eq!(planned.emptying, Emptying::InPlace { file: file.clone() });
     assert_eq!(bytes_of(root.path()), before);
 }
@@ -924,7 +960,8 @@ fn a_check_and_an_empty_refuse_a_state_root_swapped_for_a_link() {
     std::fs::rename(&root, &moved).unwrap();
     std::os::unix::fs::symlink(&other, &root).unwrap();
 
-    let refused = restore_can_empty(&held_open, false).unwrap_err();
+    let refused =
+        restore_can_empty(&held_open, false, crate::state_file::RestoreWitness::Kept).unwrap_err();
     assert!(
         refused
             .to_string()
@@ -934,7 +971,14 @@ fn a_check_and_an_empty_refuse_a_state_root_swapped_for_a_link() {
     assert_eq!((bytes_of(&other), scratch_names(&other)), before);
 
     let held = AuthLock::take_waiting(&moved, || {}).unwrap();
-    let refused = restore_parts(&held_open, &held, None, None).unwrap_err();
+    let refused = restore_parts(
+        &held_open,
+        &held,
+        None,
+        None,
+        crate::state_file::RestoreWitness::Kept,
+    )
+    .unwrap_err();
     drop(held);
     assert!(
         refused
@@ -976,4 +1020,201 @@ fn a_start_that_meets_the_marker_of_a_restore_says_what_to_do() {
             && !words.contains("Run the same restore again"),
         "{words}"
     );
+}
+
+/// Each name, its bytes and its mode under `root`, a folder of a check left by a stop included.
+fn names_bytes_and_modes(root: &Path) -> Vec<(String, Vec<u8>, u32)> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fn walk(root: &Path, at: &Path, into: &mut Vec<(String, Vec<u8>, u32)>) {
+        for entry in std::fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            let found = std::fs::symlink_metadata(&path).unwrap();
+            let name = path.strip_prefix(root).unwrap().display().to_string();
+            let mode = found.permissions().mode() & 0o7777;
+            if found.is_dir() {
+                into.push((name, Vec::new(), mode));
+                walk(root, &path, into);
+            } else {
+                into.push((name, std::fs::read(&path).unwrap_or_default(), mode));
+            }
+        }
+    }
+    let mut all = Vec::new();
+    walk(root, root, &mut all);
+    all.sort();
+    all
+}
+
+/// The preview of the dry run of a restore over `root`, with the staging directory `staging`: what
+/// it read of the witness, decided as a node with no copy of an archive decides.
+fn previewed(root: &Path, staging: &Path, marked: bool) -> crate::witness::WitnessHere {
+    let decide = |here: &crate::witness::WitnessHere| match here {
+        crate::witness::WitnessHere::Store { .. } => RestoreWitness::Kept,
+        crate::witness::WitnessHere::Lost { .. } => RestoreWitness::Lost {
+            at: UnixSeconds::new(1),
+        },
+        crate::witness::WitnessHere::Absent => RestoreWitness::Unmade,
+    };
+    restore_preview(&pinned(root), false, staging, marked, &decide)
+        .unwrap()
+        .1
+}
+
+/// The dry run changes no name, byte or mode of the state root: a clean file at 0640 in
+/// write-ahead logging with no side file, a file beside a `-wal` with frames and a `-shm`, a
+/// publication that waits, and a folder of a check that an earlier stop left, which stands after
+/// the dry run, and which the run removes. It reads the part of the node from its copy alone.
+/// Breaks: run the look on the file of the node (its mode becomes 0600 and side files appear).
+/// Remove the folders that a stop left in the dry run (the folder goes).
+#[test]
+fn the_dry_run_changes_no_name_byte_or_mode_of_the_state_root() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for case in ["clean", "log", "pending", "leftover"] {
+        let root = tempfile::tempdir().unwrap();
+        let store = crate::state_file::testing::witness(root.path()).unwrap();
+        store
+            .record(&[crate::witness::WitnessWrite::Serve(a_row())])
+            .unwrap();
+        drop(store);
+        let file = root.path().join(FILE);
+        let held = match case {
+            "clean" => {
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+                None
+            }
+            "log" => {
+                let connection = Connection::open(&file).unwrap();
+                connection
+                    .execute_batch(
+                        "PRAGMA wal_autocheckpoint = 0; UPDATE witness SET served_at = 9",
+                    )
+                    .unwrap();
+                Some(connection)
+            }
+            "pending" => {
+                let _ = damaged_with_a_log(root.path());
+                hooks::set(None, Some(Event::MovedFile));
+                assert!(opened(root.path()).is_err());
+                hooks::set(None, None);
+                None
+            }
+            _ => {
+                let left = root.path().join(format!("{SCRATCH_PREFIX}left"));
+                std::fs::create_dir(&left).unwrap();
+                std::fs::write(left.join(FILE), b"a copy that a stop left").unwrap();
+                None
+            }
+        };
+        let before = names_bytes_and_modes(root.path());
+        let staging = tempfile::tempdir().unwrap();
+        let here = previewed(root.path(), staging.path(), true);
+        drop(here);
+        assert_eq!(
+            names_bytes_and_modes(root.path()),
+            before,
+            "{case}: the dry run changed the state root"
+        );
+        drop(held);
+        if case == "leftover" {
+            restore_can_empty(&pinned(root.path()), false, RestoreWitness::Kept).unwrap();
+            assert_eq!(
+                scratch_names(root.path()),
+                Vec::<String>::new(),
+                "the run removes it"
+            );
+        }
+    }
+}
+
+/// With no state file, the dry run sorts the node by the names alone, before any copy, as the run
+/// reads it: each side file alone, with the mark and with none, is a lost witness. No file and no
+/// side file is a lost witness beside the mark, and none without it. Break: sort only after the
+/// copy, and a lone side file reads as none where the run reads it lost.
+#[test]
+fn with_no_file_the_dry_run_reads_the_side_files_as_the_run_does() {
+    for side in [None, Some("-wal"), Some("-shm"), Some("-journal")] {
+        for marked in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let control = crate::ControlStore::open(root.path()).unwrap();
+            if marked {
+                control.mark_witness_since(UnixSeconds::new(1)).unwrap();
+            }
+            if let Some(side) = side {
+                std::fs::write(root.path().join(format!("{FILE}{side}")), b"a side file").unwrap();
+            }
+            let staging = tempfile::tempdir().unwrap();
+            let dry = previewed(root.path(), staging.path(), marked);
+            let run =
+                crate::witness::SerialWitness::read_at_restore(root.path(), &control).unwrap();
+            let lost = side.is_some() || marked;
+            for (what, here) in [("dry run", &dry), ("run", &run)] {
+                assert_eq!(
+                    matches!(here, crate::witness::WitnessHere::Lost { .. }),
+                    lost,
+                    "{what} {side:?} marked {marked}: {here:?}"
+                );
+                assert_eq!(
+                    matches!(here, crate::witness::WitnessHere::Absent),
+                    !lost,
+                    "{what} {side:?} marked {marked}: {here:?}"
+                );
+            }
+            assert!(
+                std::fs::read_dir(staging.path()).unwrap().next().is_none(),
+                "{side:?}: no copy was made"
+            );
+        }
+    }
+}
+
+/// The dry run copies the part `serials` alone into the staging directory, and no table of `auth`:
+/// the copy holds the tables of the witness and none of the accounts. Break: copy the whole file.
+#[test]
+fn the_dry_run_copies_no_table_of_the_accounts() {
+    let root = tempfile::tempdir().unwrap();
+    let store = crate::state_file::testing::witness(root.path()).unwrap();
+    store
+        .record(&[crate::witness::WitnessWrite::Serve(a_row())])
+        .unwrap();
+    drop(store);
+    drop(crate::state_file::testing::command_store(root.path()).unwrap());
+    let staging = tempfile::tempdir().unwrap();
+    let here = previewed(root.path(), staging.path(), true);
+    let crate::witness::WitnessHere::Store { rows, .. } = &here else {
+        panic!("{here:?}");
+    };
+    assert_eq!(rows.rows.len(), 1);
+    drop(here);
+    let copy = staging.path().join(HERE_FOLDER).join(FILE);
+    let tables: Vec<String> = Connection::open(&copy)
+        .unwrap()
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(tables.contains(&String::from("witness")), "{tables:?}");
+    for table in Part::Auth.tables() {
+        assert!(
+            !tables.contains(&(*table).to_string()),
+            "{table}: {tables:?}"
+        );
+    }
+}
+
+/// A served row of `home.arpa.` at F and W 40.
+fn a_row() -> crate::witness::WitnessRow {
+    crate::witness::WitnessRow {
+        apex: b"\x04home\x04arpa\x00".to_vec(),
+        first: dns_proto::Serial::new(40),
+        serial: dns_proto::Serial::new(40),
+        digest: Some([7; 32]),
+        digest_version: 1,
+        state: crate::witness::WitnessState::Served,
+        zone_id: None,
+        served_at: UnixSeconds::new(1),
+        max_expire: Some(604_800),
+        spent_at: None,
+    }
 }

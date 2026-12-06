@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use dns_proto::{Name, Serial};
-use state::{SerialWitness, WitnessRow, WitnessState};
+use state::{WitnessRow, WitnessState};
 use tadoru_core::UnixSeconds;
 
 use crate::command::journal::updates::tests::generation;
@@ -103,13 +103,13 @@ fn row_for(serial: u32, members: &[&str], state: WitnessState) -> WitnessRow {
 
 /// Write `row` into the witness of `dir` as it is.
 fn seat(dir: &tempfile::TempDir, row: &WitnessRow) {
-    let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
+    let store = state::testing::witness(&dir.path().join("state")).unwrap();
     store.write_row_as_is(row).unwrap();
 }
 
 /// The row of the catalog zone in the witness of `dir`, read with no server.
 fn row_of(dir: &tempfile::TempDir) -> Option<WitnessRow> {
-    let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
+    let store = state::testing::witness(&dir.path().join("state")).unwrap();
     let wire = apex().wire().to_ascii_lowercase();
     store
         .read_all()
@@ -303,7 +303,7 @@ fn a_lost_history_stops_the_catalog_until_accept() {
     let (manager, _live, replayed) = start(&dir, NOW + 10, true);
     replayed.unwrap();
     drop(manager);
-    std::fs::remove_file(dir.path().join("state").join("serials.sqlite")).unwrap();
+    std::fs::remove_file(dir.path().join("state").join("state.sqlite")).unwrap();
     let (manager, live, replayed) = start(&dir, NOW + 20, true);
     replayed.unwrap();
     let (_, stop) = served(&live);
@@ -437,7 +437,7 @@ fn a_catalog_whose_row_is_past_the_bound_stops() {
     let stop = served(&live).1.expect("the catalog zone stops");
     assert!(stop.starts_with(crate::command::STOP_BOUND), "{stop}");
     drop(manager);
-    let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
+    let store = state::testing::witness(&dir.path().join("state")).unwrap();
     let rows = store.read_all().unwrap();
     let wire = apex().wire().to_ascii_lowercase();
     assert!(

@@ -561,7 +561,7 @@ fn behind_its_row(reset_it: bool) -> (tempfile::TempDir, String) {
     if reset_it {
         reset(dir.path());
     }
-    let (store, _) = state::SerialWitness::open(&dir.path().join("state")).expect("the witness");
+    let store = state::testing::witness(&dir.path().join("state")).expect("the witness");
     let mut row = store
         .read_all()
         .expect("the rows")

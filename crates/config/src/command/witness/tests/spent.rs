@@ -36,7 +36,7 @@ fn spend(manager: &ConfigManager) {
 
 /// The mark of the row of `example.test` in the store of `dir`, with the server stopped.
 fn mark_in(dir: &tempfile::TempDir) -> Option<i64> {
-    let (store, _) = SerialWitness::open(&state_root(dir)).unwrap();
+    let store = state::testing::witness(&state_root(dir)).unwrap();
     row(&store.read_all().unwrap(), "example.test")
         .unwrap()
         .spent_at
@@ -202,7 +202,7 @@ fn a_mark_on_a_row_with_room_stops_its_zone_with_a_warning() {
         let (dir, manager, live) = example();
         drop((manager, live));
         if marked {
-            let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+            let store = state::testing::witness(&state_root(&dir)).unwrap();
             let held = row(&store.read_all().unwrap(), "example.test")
                 .unwrap()
                 .clone();
@@ -246,7 +246,7 @@ fn a_mark_on_a_row_with_room_stops_its_zone_with_a_warning() {
 #[test]
 fn a_spent_history_holds_its_apex_and_not_the_zone_id() {
     let dir = super::freeze::seeded_pair();
-    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
     let held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
     store
         .write_row_as_is(&WitnessRow {

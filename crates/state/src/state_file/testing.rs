@@ -16,6 +16,7 @@ use super::StateFileError;
 use crate::auth::AuthStore;
 pub use crate::auth::older::older_accounts_file;
 use crate::error::StoreError;
+use crate::witness::SerialWitness;
 
 /// Make the state file of `state_root`, as the open of a start makes it, and close it: the fixture
 /// of a state root that a server started on. Where the directory does not stand, it is made first,
@@ -60,6 +61,65 @@ pub fn command_store(state_root: &Path) -> Result<AuthStore, StateFileError> {
         state_file(state_root)?;
     }
     Ok(AuthStore::open(state_root)?)
+}
+
+/// The part `serials` of the state file of `state_root`, as the server opens it after the step of
+/// the state file: the file is made as a start makes it, where it does not stand, and the part with
+/// it, as a first start makes it, with a new lineage. Every write goes through the write queue of
+/// the process.
+///
+/// # Errors
+///
+/// The errors of [`super::open_at_start`] and of the open of a part.
+pub fn witness(state_root: &Path) -> Result<SerialWitness, StateFileError> {
+    if !super::stands(&state_root.join(part::FILE))? {
+        state_file(state_root)?;
+    }
+    Ok(SerialWitness::open(state_root)?)
+}
+
+/// The copy of the witness of `state_root` that a backup puts in an archive, opened as a restore
+/// opens it: the part alone is copied as the second snapshot of a backup copies it, into a folder
+/// under `directory`, and that copy into a state file of its own in another folder there.
+///
+/// # Errors
+///
+/// [`StoreError::Refused`] where the backup would carry no copy, and the errors of the snapshot
+/// and of [`SerialWitness::open_copy`].
+pub fn witness_copy(state_root: &Path, directory: &Path) -> Result<SerialWitness, StoreError> {
+    let archived = directory.join("archived");
+    let file = match super::witness_snapshot(state_root, &archived)? {
+        super::WitnessSnapshot::Copied(file) => file,
+        other => {
+            return Err(StoreError::refused(&format!(
+                "the backup carries no copy of the witness: {other:?}"
+            )));
+        }
+    };
+    let opened = directory.join("opened");
+    std::fs::create_dir_all(&opened)
+        .map_err(|error| StoreError::failed("making a place for the copy", &error))?;
+    SerialWitness::open_copy(&file, &opened)
+}
+
+/// A database of the part `serials` alone at `path`, as an archive carries it, made with the first
+/// `steps` steps of the part, so a test writes the copy of an older build by hand on the connection
+/// that it gives.
+///
+/// # Errors
+///
+/// The errors of the make of the database and of the steps.
+#[cfg(test)]
+pub(crate) fn witness_part_at(
+    path: &Path,
+    steps: usize,
+) -> Result<rusqlite::Connection, StoreError> {
+    let connection = part::make(path)?;
+    let steps = crate::witness::MIGRATIONS
+        .get(..steps)
+        .ok_or_else(|| StoreError::refused(&format!("the part has fewer steps than {steps}")))?;
+    part::migrate_part(&connection, path, part::Part::Serials, steps)?;
+    Ok(connection)
 }
 
 /// The tables that [`break_table`] takes, the ones that the part checks at its open.

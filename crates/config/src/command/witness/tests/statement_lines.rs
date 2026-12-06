@@ -73,7 +73,7 @@ fn a_statement_prints_what_it_stated_and_what_the_next_start_does() {
     );
 
     let dir = in_doubt();
-    rusqlite::Connection::open(state_root(&dir).join(state::witness::FILE))
+    rusqlite::Connection::open(state_root(&dir).join(state::STATE_FILE))
         .unwrap()
         .execute_batch("UPDATE witness SET state = 'fenced'")
         .unwrap();

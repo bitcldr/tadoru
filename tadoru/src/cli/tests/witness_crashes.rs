@@ -31,7 +31,7 @@ enum Kind {
 enum Crash {
     /// The stop alone, or none where the command runs to its end.
     At(Option<Stop>),
-    /// A crash after step 1, then the loss of `serials.sqlite`.
+    /// A crash after step 1, then the loss of `state.sqlite`.
     AfterStepOneThenLost,
     /// A crash after step 2, and an entry of `applied` whose fingerprint another intent gave.
     AfterStepTwoOtherFingerprint,
@@ -78,7 +78,7 @@ fn ready_for(kind: Kind) -> (tempfile::TempDir, Roots) {
     super::witness_commands::a_start(&roots);
     match kind {
         Kind::Accept => {
-            std::fs::remove_file(roots.state.path.join(state::witness::FILE)).unwrap();
+            std::fs::remove_file(roots.state.path.join(state::STATE_FILE)).unwrap();
             super::witness_commands::a_start(&roots);
         }
         Kind::Raise => {}
@@ -92,7 +92,7 @@ fn ready_for(kind: Kind) -> (tempfile::TempDir, Roots) {
 
 /// The row of `apex` in the witness of `roots`, or `None` where it holds none.
 fn row(roots: &Roots, apex: &[u8]) -> Option<state::WitnessRow> {
-    let (store, _) = state::SerialWitness::open(&roots.state.path).unwrap();
+    let store = state::testing::witness(&roots.state.path).unwrap();
     store
         .read_all()
         .unwrap()
@@ -147,13 +147,13 @@ fn audit_state(roots: &Roots, id: [u8; 16]) -> AuditState {
 
 /// How the entry of `id` stands in `applied` of the witness of `roots`, or `None`.
 fn entry_state(roots: &Roots, id: [u8; 16]) -> Option<AppliedState> {
-    let (store, _) = state::SerialWitness::open(&roots.state.path).unwrap();
+    let store = state::testing::witness(&roots.state.path).unwrap();
     store.applied(id).unwrap().map(|entry| entry.settled)
 }
 
 /// Give the entry of `id` the fingerprint of no intent, as an id that another intent wrote.
 fn other_fingerprint(roots: &Roots, id: [u8; 16]) {
-    let (store, _) = state::SerialWitness::open(&roots.state.path).unwrap();
+    let store = state::testing::witness(&roots.state.path).unwrap();
     let changed = store
         .lock_for_tests()
         .execute(
@@ -218,7 +218,7 @@ fn a_crash_at_each_row_of_the_audit_settles_at_the_next_start() {
             assert_eq!(landed, entry.is_some(), "{case}");
             match crash {
                 Crash::AfterStepOneThenLost => {
-                    std::fs::remove_file(roots.state.path.join(state::witness::FILE)).unwrap();
+                    std::fs::remove_file(roots.state.path.join(state::STATE_FILE)).unwrap();
                 }
                 Crash::AfterStepTwoOtherFingerprint => other_fingerprint(&roots, id.unwrap()),
                 Crash::At(_) => {}
@@ -354,13 +354,14 @@ fn a_restore_settles_each_restored_command_at_received_unknown() {
 }
 
 /// Fill `applied` of the witness of `roots` to `entries`, each settled a day ago, so no prune
-/// takes one.
+/// takes one. The rows go in on a connection of its own to the state file, as a hand edit would
+/// write them, since the connection of a part takes no statement with a `WITH`.
 fn fill_applied(roots: &Roots, entries: usize) {
-    let (store, _) = state::SerialWitness::open(&roots.state.path).unwrap();
+    let store = state::testing::witness(&roots.state.path).unwrap();
     let lineage = store.file().unwrap().lineage;
     let held = store.open_applied().unwrap();
     assert!(held.is_empty());
-    let connection = store.lock_for_tests();
+    let connection = rusqlite::Connection::open(roots.state.path.join(state::STATE_FILE)).unwrap();
     let count: i64 = connection
         .query_row("SELECT count(*) FROM applied", [], |row| row.get(0))
         .unwrap();
@@ -382,7 +383,7 @@ fn fill_applied(roots: &Roots, entries: usize) {
 
 /// How many entries `applied` of the witness of `roots` holds.
 fn applied_count(roots: &Roots) -> usize {
-    let (store, _) = state::SerialWitness::open(&roots.state.path).unwrap();
+    let store = state::testing::witness(&roots.state.path).unwrap();
     let count: i64 = store
         .lock_for_tests()
         .query_row("SELECT count(*) FROM applied", [], |row| row.get(0))

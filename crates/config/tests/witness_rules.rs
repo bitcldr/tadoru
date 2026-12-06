@@ -56,7 +56,7 @@ fn the_store_and_the_judgment_agree_at_the_edges_of_the_circle() {
         for width in EDGES.into_iter().filter(|width| *width < 1 << 31) {
             let serial = first.wrapping_add(width);
             let dir = tempfile::tempdir().unwrap();
-            let (store, _) = SerialWitness::open(dir.path()).unwrap();
+            let store = state::testing::witness(dir.path()).unwrap();
             let mut writes = vec![WitnessWrite::Serve(row(first, first))];
             if serial != first {
                 writes.push(WitnessWrite::Serve(row(first, serial)));
@@ -116,7 +116,7 @@ fn the_store_marks_a_spent_history_where_the_writer_finds_it_exhausted() {
         for width in widths {
             let serial = first.wrapping_add(width);
             let dir = tempfile::tempdir().unwrap();
-            let (store, _) = SerialWitness::open(dir.path()).unwrap();
+            let store = state::testing::witness(dir.path()).unwrap();
             let mut writes = vec![WitnessWrite::Serve(row(first, first))];
             if serial != first {
                 writes.push(WitnessWrite::Serve(row(first, serial)));

@@ -144,11 +144,9 @@ fn a_copy_of_schema_4_over_an_identical_row_leaves_it_of_unknown_past() {
         if restored {
             let staged = tempfile::tempdir().unwrap();
             {
-                let (hand, _) = crate::open::open_versioned(
-                    &staged.path().join(crate::witness::FILE),
-                    crate::open::Durability::Flush,
-                    crate::open::Freed::Left,
-                    &crate::witness::MIGRATIONS[..4],
+                let hand = crate::state_file::testing::witness_part_at(
+                    &staged.path().join(crate::state_file::WITNESS_ENTRY_NAME),
+                    4,
                 )
                 .unwrap();
                 hand.execute(
@@ -170,7 +168,12 @@ fn a_copy_of_schema_4_over_an_identical_row_leaves_it_of_unknown_past() {
                 )
                 .unwrap();
             }
-            let copy = SerialWitness::open_copy(staged.path()).unwrap();
+            let opened = tempfile::tempdir().unwrap();
+            let copy = SerialWitness::open_copy(
+                &staged.path().join(crate::state_file::WITNESS_ENTRY_NAME),
+                opened.path(),
+            )
+            .unwrap();
             assert_eq!(marks(&copy), [apex("home.arpa")]);
             let ledger_dir = tempfile::tempdir().unwrap();
             let ledger = ControlStore::open(ledger_dir.path()).unwrap();

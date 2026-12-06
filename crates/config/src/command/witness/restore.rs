@@ -12,7 +12,7 @@
 //! [`restore_settle_line`] gives.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
@@ -23,17 +23,6 @@ use state::{
 
 use super::lines::{Settler, apex_shown, content_words, settle_line};
 
-/// Where a restore stands when its witness refuses it, for the way out of a refusal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RestoreStage {
-    /// The preflight of a first run, before the mark of the restore: nothing was replaced.
-    Preflight,
-    /// The preflight of a run again, while the mark of an unfinished restore stands.
-    Rerun,
-    /// The merge, after the files of the restore are in place.
-    Merge,
-}
-
 /// Why the serial witness refused a restore, with the way out of each. A refusal of the preflight
 /// of a first run comes before the mark of the restore, so nothing was replaced.
 #[derive(Debug, thiserror::Error)]
@@ -42,14 +31,6 @@ pub enum WitnessRestoreError {
     /// cause that the error names.
     #[error("{0}")]
     Store(StoreError),
-    /// A name of the witness here holds a link, a file of another kind or a file of two names, with
-    /// the way out of the stage of the restore.
-    #[error("{} {why}, so the serial witness there is not the state root's alone. {}", path.display(), not_plain_way_out(*stage))]
-    NotPlain {
-        path: std::path::PathBuf,
-        why: String,
-        stage: RestoreStage,
-    },
     /// A settle of an audited command failed. Each settle that stands is in the refusal, and the
     /// next run or start settles the rest.
     #[error(
@@ -69,23 +50,6 @@ pub enum WitnessRestoreError {
          disk of TMPDIR, or run the dry run with TMPDIR on a larger disk, to see what --yes does"
     )]
     Scratch(StoreError),
-}
-
-/// The way out of a name of the witness that is not the state root's alone, at `stage`.
-fn not_plain_way_out(stage: RestoreStage) -> &'static str {
-    match stage {
-        RestoreStage::Preflight => {
-            "Nothing was replaced. Put the file itself there, alone, and run the restore again"
-        }
-        RestoreStage::Rerun => {
-            "The restore that stopped is still unfinished. Put the file itself there, alone, and \
-             run the same archive again"
-        }
-        RestoreStage::Merge => {
-            "The files of the restore are in place, and its witness is not merged yet. Put the \
-             file itself there, alone, and run the same archive again"
-        }
-    }
 }
 
 impl WitnessRestoreError {
@@ -112,20 +76,7 @@ impl WitnessRestoreError {
             Self::Settle(error) if at_scratch(&error) => Self::Settle(restated(error)),
             Self::Merge(error) if at_scratch(&error) => Self::Merge(restated(error)),
             Self::Scratch(error) if at_scratch(&error) => Self::Scratch(restated(error)),
-            Self::NotPlain { path, why, stage } => Self::NotPlain {
-                path: std::path::PathBuf::from(named(path.display().to_string())),
-                why,
-                stage,
-            },
             other => other,
-        }
-    }
-
-    /// `error` of the witness at `stage`.
-    fn at(stage: RestoreStage) -> impl Fn(StoreError) -> Self {
-        move |error| match error {
-            StoreError::WitnessNotPlain { path, why } => Self::NotPlain { path, why, stage },
-            error => Self::Store(error),
         }
     }
 }
@@ -293,8 +244,7 @@ impl WitnessRestore<'_> {
     ///
     /// [`WitnessRestoreRefused`], with each settle that the preflight wrote before the refusal:
     /// [`WitnessRestoreError::Merge`] for each refusal of the merge,
-    /// [`WitnessRestoreError::Settle`] for a settle that failed, [`WitnessRestoreError::NotPlain`]
-    /// for a name of the witness here that is not the state root's alone, and
+    /// [`WitnessRestoreError::Settle`] for a settle that failed, and
     /// [`WitnessRestoreError::Store`] for a witness that cannot be read for a cause that is no
     /// damage.
     pub fn preflight(
@@ -304,7 +254,7 @@ impl WitnessRestore<'_> {
         scratch: &Path,
     ) -> Result<WitnessPreflight, WitnessRestoreRefused> {
         let mut settled = Vec::new();
-        match self.preflight_into(staged, rerun, scratch, &mut settled) {
+        match self.preflight_into(staged, rerun, scratch, &mut settled, None) {
             Ok(mut preflight) => {
                 preflight.settled = settled;
                 Ok(preflight)
@@ -324,20 +274,21 @@ impl WitnessRestore<'_> {
         rerun: bool,
         scratch: &Path,
         settled: &mut Vec<SettledCommand>,
+        here: Option<WitnessHere>,
     ) -> Result<WitnessPreflight, WitnessRestoreError> {
-        let stage = match rerun {
-            true => RestoreStage::Rerun,
-            false => RestoreStage::Preflight,
-        };
-        let store_error = WitnessRestoreError::at(stage);
+        let store_error = WitnessRestoreError::Store;
         if rerun {
             settled.extend(
                 state::settle_restored_witness_commands(self.ledger, UnixSeconds::new(self.now))
                     .map_err(WitnessRestoreError::Settle)?,
             );
         }
-        let here =
-            SerialWitness::read_at_restore(self.state_root, self.ledger).map_err(&store_error)?;
+        let here = match here {
+            Some(here) => here,
+            None => {
+                SerialWitness::read_at_restore(self.state_root, self.ledger).map_err(store_error)?
+            }
+        };
         let mut preflight = WitnessPreflight {
             here: WitnessHereKind::Absent,
             settled: Vec::new(),
@@ -360,15 +311,15 @@ impl WitnessRestore<'_> {
                     settled,
                 )
                 .map_err(WitnessRestoreError::Settle)?;
-                fault(Step::PruneApplied).map_err(&store_error)?;
+                fault(Step::PruneApplied).map_err(store_error)?;
                 store
                     .prune_applied(UnixSeconds::new(self.now))
-                    .map_err(&store_error)?;
-                fault(Step::PruneQuarantine).map_err(&store_error)?;
+                    .map_err(store_error)?;
+                fault(Step::PruneQuarantine).map_err(store_error)?;
                 store
                     .prune_quarantine(UnixSeconds::new(self.now))
-                    .map_err(&store_error)?;
-                let lost = store.file().map_err(&store_error)?.history_lost.is_some();
+                    .map_err(store_error)?;
+                let lost = store.file().map_err(store_error)?.history_lost.is_some();
                 preflight.here = WitnessHereKind::Own { lost };
                 preflight.lost = lost;
                 for row in &rows.rows {
@@ -393,7 +344,7 @@ impl WitnessRestore<'_> {
                 // node is forgotten.
                 staged
                     .mark_witness_since(UnixSeconds::new(self.now))
-                    .map_err(&store_error)?;
+                    .map_err(store_error)?;
                 preflight.here = WitnessHereKind::Lost;
                 preflight.lost_cause = Some(problem.clone());
                 None
@@ -402,7 +353,7 @@ impl WitnessRestore<'_> {
                 // With no copy, the restore makes a store only where the restored ledger says that
                 // a witness existed: then it is lost.
                 preflight.witnessed =
-                    self.copy.is_some() || staged.witness_since().map_err(&store_error)?.is_some();
+                    self.copy.is_some() || staged.witness_since().map_err(store_error)?.is_some();
                 preflight.lost = preflight.witnessed;
                 None
             }
@@ -414,7 +365,7 @@ impl WitnessRestore<'_> {
             Some(store) => store,
             None => {
                 scratch_store = SerialWitness::lost_scratch(scratch, UnixSeconds::new(self.now))
-                    .map_err(&store_error)?;
+                    .map_err(store_error)?;
                 &scratch_store
             }
         };
@@ -436,95 +387,108 @@ impl WitnessRestore<'_> {
         Ok(preflight)
     }
 
-    /// The dry run of the preflight, which changes no file of `state_root` and none of `staged`: it
-    /// holds the names of the witness of `state_root` to a regular file of one name, as the
-    /// preflight does, then copies `control.sqlite` and `serials.sqlite` of `state_root`, each with
-    /// its `-wal` and its `-shm`, and the ledger in `staged` that the restore puts in place, into
-    /// `scratch`, and runs [`WitnessRestore::preflight`] on the copies. `staged` is the directory
-    /// of that ledger, or `state_root` itself where the archive carries none and the ledger here
-    /// stays. The caller holds the lock of the state root, so no writer changes a store while it is
-    /// copied, and each copy is the file itself, so a damaged witness, a lone log and a log that
-    /// waits read as the preflight reads them. `copy` is the copy of the archive, which the preview
-    /// reads alone.
+    /// The scratch copies of the dry run: `control.sqlite` of `state_root`, with its side files,
+    /// and the ledger in `staged` that the restore puts in place, copied into `scratch` and opened
+    /// there. `staged` is the directory of that ledger, or `state_root` itself where the archive
+    /// carries none and the ledger here stays. The caller holds the lock of the state root, so no
+    /// writer changes a store while it is copied. The copies come first, so the dry run reads the
+    /// mark `witness_since` of each ledger from them before it reads the witness of the node.
     ///
     /// # Errors
     ///
-    /// As [`WitnessRestore::preflight`], with each settle that it would write. A name that is not
-    /// a regular file is [`WitnessRestoreError::NotPlain`]. A store of the node that does not read
-    /// is [`WitnessRestoreError::Store`], and a scratch copy that cannot be written is
-    /// [`WitnessRestoreError::Scratch`], which the run with `--yes` never meets.
-    pub fn dry_run(
+    /// A ledger of the node that does not read is [`WitnessRestoreError::Store`], and a scratch
+    /// copy that cannot be written is [`WitnessRestoreError::Scratch`], which the run with `--yes`
+    /// never meets.
+    pub fn dry_copies(
         state_root: &Path,
         staged: &Path,
+        scratch: &Path,
+    ) -> Result<DryCopies, WitnessRestoreRefused> {
+        let (here_at, staged_at) = (scratch.join("here"), scratch.join("staged"));
+        // A refusal names the files of the node, and no path of their copies.
+        let mut places = vec![(here_at.clone(), state_root.to_path_buf())];
+        if staged != state_root {
+            places.push((staged_at.clone(), staged.to_path_buf()));
+        }
+        let (ledger, staged) = {
+            let shown = DryCopies::shown(&places);
+            let store_error =
+                |error: StoreError| shown(on_copies(WitnessRestoreError::Store(error)));
+            copy_store(state_root, state::control::FILE, &here_at).map_err(&shown)?;
+            let ledger = ControlStore::open(&here_at)
+                .and_then(|ledger| fault(Step::Open).map(|()| ledger))
+                .map_err(store_error)?;
+            let staged = match staged == state_root {
+                true => None,
+                false => {
+                    copy_store(staged, state::control::FILE, &staged_at).map_err(&shown)?;
+                    Some(ControlStore::open(&staged_at).map_err(store_error)?)
+                }
+            };
+            (ledger, staged)
+        };
+        Ok(DryCopies {
+            ledger,
+            staged,
+            places,
+        })
+    }
+
+    /// The dry run of the preflight on the scratch copies of [`WitnessRestore::dry_copies`], which
+    /// changes no file of the node and none of the archive. `here` is what
+    /// `state::state_file::restore_preview` read of the witness of the node from its copy of the
+    /// state file, with the part copied alone into a state file under the staging directory where
+    /// it reads. It runs [`WitnessRestore::preflight`] on the copies. `copy` is the copy of the
+    /// archive, which the preview reads alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`WitnessRestore::preflight`], with each settle that it would write, and a scratch place
+    /// that cannot be made, [`WitnessRestoreError::Scratch`].
+    pub fn dry_run(
+        copies: DryCopies,
+        here: WitnessHere,
         copy: Option<&SerialWitness>,
         rerun: bool,
         now: i64,
         scratch: &Path,
     ) -> Result<WitnessPreflight, WitnessRestoreRefused> {
-        let stage = match rerun {
-            true => RestoreStage::Rerun,
-            false => RestoreStage::Preflight,
-        };
-        let (here, staged_at) = (scratch.join("here"), scratch.join("staged"));
-        // A refusal names the files of the node, and no path of their copies.
-        let mut places = vec![(here.as_path(), state_root)];
-        if staged != state_root {
-            places.push((staged_at.as_path(), staged));
-        }
-        let refused = |error: WitnessRestoreError| WitnessRestoreRefused {
-            settled: Vec::new(),
-            error: error.shown_at(&places),
-            dry_run: true,
-            copied: false,
-        };
-        // A write on a copy that finds no room is the dry run's alone.
-        let store_error = |error: StoreError| refused(on_copies(WitnessRestoreError::Store(error)));
-        SerialWitness::check_names(state_root)
-            .map_err(|error| refused(WitnessRestoreError::at(stage)(error)))?;
-        copy_store(state_root, state::control::FILE, &here)
-            .and_then(|()| copy_store(state_root, state::witness::FILE, &here))
-            .map_err(refused)?;
-        let ledger = ControlStore::open(&here)
-            .and_then(|ledger| fault(Step::Open).map(|()| ledger))
-            .map_err(store_error)?;
-        let staged_copy = match staged == state_root {
-            true => None,
-            false => {
-                copy_store(staged, state::control::FILE, &staged_at).map_err(refused)?;
-                Some(ControlStore::open(&staged_at).map_err(store_error)?)
-            }
-        };
+        let shown = DryCopies::shown(&copies.places);
         let merge = scratch.join("merge");
         std::fs::create_dir_all(&merge).map_err(|error| {
-            refused(WitnessRestoreError::Scratch(StoreError::Failed {
+            shown(WitnessRestoreError::Scratch(StoreError::Failed {
                 operation: "making a place for the dry run of a restore",
                 problem: error.to_string(),
             }))
         })?;
+        let here_at = scratch.join("here");
         let restore = WitnessRestore {
-            state_root: &here,
-            ledger: &ledger,
+            state_root: &here_at,
+            ledger: &copies.ledger,
             copy,
             now,
         };
-        match restore.preflight(staged_copy.as_ref().unwrap_or(&ledger), rerun, &merge) {
+        let staged = copies.staged.as_ref().unwrap_or(&copies.ledger);
+        let mut settled = Vec::new();
+        match restore.preflight_into(staged, rerun, &merge, &mut settled, Some(here)) {
             Ok(mut preflight) => {
+                preflight.settled = settled;
                 preflight.dry_run = true;
                 Ok(preflight)
             }
             Err(error) => Err(WitnessRestoreRefused {
-                settled: error.settled,
+                settled,
                 copied: true,
-                ..refused(on_copies(error.error))
+                ..shown(on_copies(error))
             }),
         }
     }
 
     /// The merge, after the files of the restore are in place: `ledger` is the restored ledger.
-    /// It settles that ledger's rows at `received` as `unknown`, opens the witness as a start does
-    /// ([`SerialWitness::open_at_restore`]), merges the copy, and writes the mark `witness_since`
-    /// where a store stands. Where no store stands and the archive carries no copy, it changes
-    /// nothing of the witness.
+    /// It settles that ledger's rows at `received` as `unknown`, opens the part that the restore
+    /// left with no make ([`SerialWitness::open_at_restore`]), merges the copy, and writes the mark
+    /// `witness_since` where a part stands. Where no part stands, which the restore leaves where
+    /// the node had no witness and the archive no copy, it changes nothing of the witness.
     ///
     /// # Errors
     ///
@@ -550,19 +514,13 @@ impl WitnessRestore<'_> {
         &self,
         settled: &mut Vec<SettledCommand>,
     ) -> Result<WitnessRestored, WitnessRestoreError> {
-        let store_error = WitnessRestoreError::at(RestoreStage::Merge);
+        let store_error = WitnessRestoreError::Store;
         settled.extend(
             state::settle_restored_witness_commands(self.ledger, UnixSeconds::new(self.now))
                 .map_err(WitnessRestoreError::Settle)?,
         );
-        let opened = SerialWitness::open_at_restore(
-            self.state_root,
-            self.ledger,
-            UnixSeconds::new(self.now),
-            self.copy.is_some(),
-        )
-        .map_err(&store_error)?;
-        let Some(start) = opened else {
+        let Some(store) = SerialWitness::open_at_restore(self.state_root).map_err(store_error)?
+        else {
             return Ok(WitnessRestored {
                 found: None,
                 settled: Vec::new(),
@@ -570,10 +528,19 @@ impl WitnessRestore<'_> {
                 marked: false,
             });
         };
+        // What the part says, beside the ledger that the restore put back: a part with the mark of
+        // a lost history that a copy comes to with no mark here is a node with no witness of its own.
+        let marked = self.ledger.witness_since().map_err(store_error)?.is_some();
+        let lost = store.file().map_err(store_error)?.history_lost.is_some();
+        let found = match (lost, marked) {
+            (true, false) if self.copy.is_some() => WitnessFound::Unowned { moved: Vec::new() },
+            (true, _) => WitnessFound::Lost { moved: Vec::new() },
+            (false, true) => WitnessFound::Marked,
+            (false, false) => WitnessFound::Unmarked,
+        };
         let merge = match self.copy {
             Some(copy) => {
-                let merge = start
-                    .store
+                let merge = store
                     .merge(copy, self.ledger, UnixSeconds::new(self.now))
                     .map_err(WitnessRestoreError::Merge)?;
                 settled.extend(merge.settled.iter().cloned());
@@ -583,14 +550,113 @@ impl WitnessRestore<'_> {
         };
         self.ledger
             .mark_witness_since(UnixSeconds::new(self.now))
-            .map_err(&store_error)?;
+            .map_err(store_error)?;
         Ok(WitnessRestored {
-            found: Some(start.found),
+            found: Some(found),
             settled: Vec::new(),
             merge,
             marked: true,
         })
     }
+}
+
+impl WitnessPreflight {
+    /// The decision of the restore for the witness, from what the preflight read at `now`: the
+    /// part of the node stays where it reads, it comes back with the mark of a lost history where
+    /// a witness existed or a copy comes to a node with none, and none is made where neither.
+    pub fn decision(&self, now: i64) -> state::state_file::RestoreWitness {
+        decided(self.here, self.witnessed, now)
+    }
+}
+
+/// The decision of the restore for the witness, from what stands here and whether the restore
+/// leaves a witness, as the preflight reads it, at `now`.
+pub fn decided(
+    here: WitnessHereKind,
+    witnessed: bool,
+    now: i64,
+) -> state::state_file::RestoreWitness {
+    use state::state_file::RestoreWitness;
+    match here {
+        WitnessHereKind::Own { .. } => RestoreWitness::Kept,
+        WitnessHereKind::Lost => RestoreWitness::Lost {
+            at: UnixSeconds::new(now),
+        },
+        WitnessHereKind::Absent if witnessed => RestoreWitness::Lost {
+            at: UnixSeconds::new(now),
+        },
+        WitnessHereKind::Absent => RestoreWitness::Unmade,
+    }
+}
+
+/// The scratch copies of the ledgers that a dry run of a restore reads, from
+/// [`WitnessRestore::dry_copies`].
+pub struct DryCopies {
+    ledger: ControlStore,
+    staged: Option<ControlStore>,
+    /// Each scratch directory with the directory of the node that it copies, so a refusal names
+    /// the files of the node.
+    places: Vec<(PathBuf, PathBuf)>,
+}
+
+impl DryCopies {
+    /// Whether the mark `witness_since` stands in the copy of the ledger here, and whether it
+    /// stands in the copy of the ledger that the restore puts in place.
+    ///
+    /// # Errors
+    ///
+    /// A copy that does not read, as [`WitnessRestoreError::Store`].
+    pub fn marks(&self) -> Result<(bool, bool), WitnessRestoreRefused> {
+        let shown = Self::shown(&self.places);
+        let read = |ledger: &ControlStore| {
+            ledger
+                .witness_since()
+                .map(|since| since.is_some())
+                .map_err(|error| shown(on_copies(WitnessRestoreError::Store(error))))
+        };
+        let here = read(&self.ledger)?;
+        let staged = match &self.staged {
+            Some(staged) => read(staged)?,
+            None => here,
+        };
+        Ok((here, staged))
+    }
+
+    /// The refusal of the dry run for `error`, with each path of a copy named as the path of the
+    /// node.
+    fn shown(
+        places: &[(PathBuf, PathBuf)],
+    ) -> impl Fn(WitnessRestoreError) -> WitnessRestoreRefused + '_ {
+        move |error| {
+            let places: Vec<(&Path, &Path)> = places
+                .iter()
+                .map(|(scratch, real)| (scratch.as_path(), real.as_path()))
+                .collect();
+            WitnessRestoreRefused {
+                settled: Vec::new(),
+                error: error.shown_at(&places),
+                dry_run: true,
+                copied: false,
+            }
+        }
+    }
+}
+
+/// The decision of the restore for the witness from what the dry run read of the node, `here`, as
+/// [`decided`] gives it from the preflight: `witnessed` says whether the restore leaves a witness
+/// where the node has none, because the archive carries a copy or the ledger that the restore puts
+/// in place holds the mark.
+pub fn decided_here(
+    here: &WitnessHere,
+    witnessed: bool,
+    now: i64,
+) -> state::state_file::RestoreWitness {
+    let kind = match here {
+        WitnessHere::Store { .. } => WitnessHereKind::Own { lost: false },
+        WitnessHere::Lost { .. } => WitnessHereKind::Lost,
+        WitnessHere::Absent => WitnessHereKind::Absent,
+    };
+    decided(kind, witnessed, now)
 }
 
 /// Copy the database `name` of `from`, with its side files where they stand (`-wal`, `-shm` and
@@ -856,11 +922,12 @@ impl WitnessRestored {
 }
 
 /// Whether the process of a restore holds the serial witness for the revision of the restore: only
-/// where a store stands under `state_root` after the merge. Where the node has no witness and the
-/// archive no copy, the merge made none, and the next start is a first start.
+/// where the merge opened the part `serials` of the state file under `state_root`. Where the node
+/// has no witness and the archive no copy, the restore made no part, and the next start is a first
+/// start.
 pub fn restore_holds_witness(restored: &WitnessRestored, state_root: &Path) -> bool {
     restored.found.is_some()
-        && std::fs::symlink_metadata(state_root.join(state::witness::FILE))
+        && std::fs::symlink_metadata(state_root.join(state::STATE_FILE))
             .is_ok_and(|found| found.file_type().is_file())
 }
 

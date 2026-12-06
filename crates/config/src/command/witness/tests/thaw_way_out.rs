@@ -214,7 +214,7 @@ fn a_thaw_behind_a_row_far_from_its_first_serial_takes_two_rounds() {
         root_files(&dir);
         let witness = H.wrapping_sub((1 << 31) - 1);
         {
-            let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+            let store = state::testing::witness(&state_root(&dir)).unwrap();
             let row = |first, serial| WitnessRow {
                 spent_at: None,
                 apex: wire("new.test"),
@@ -274,7 +274,7 @@ fn a_thaw_behind_a_row_far_from_its_first_serial_takes_two_rounds() {
 /// Put the row of `apex` by hand at F `first` and W `witness`, fenced where `fenced`, as a restore
 /// or a crash can leave it.
 fn row_by_hand(dir: &tempfile::TempDir, apex: &str, (first, witness): (u32, u32), fenced: bool) {
-    let (store, _) = SerialWitness::open(&state_root(dir)).unwrap();
+    let store = state::testing::witness(&state_root(dir)).unwrap();
     store
         .write_row_as_is(&WitnessRow {
             spent_at: None,

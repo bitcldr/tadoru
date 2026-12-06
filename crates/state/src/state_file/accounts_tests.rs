@@ -93,7 +93,13 @@ fn snapshot(root: &Path, directory: &Path) -> std::path::PathBuf {
 fn restored(root: &Path, accounts: Option<&Path>) -> Result<Restored, StateFileError> {
     let held = AuthLock::take_waiting(root, || {}).unwrap();
     let pinned = PinnedRoot::open(root).unwrap();
-    restore_parts(&pinned, &held, None, accounts)
+    // The decision of a preflight: the part of a file that stands stays, and a root with no file
+    // has no witness.
+    let witness = match root.join(FILE).exists() {
+        true => crate::state_file::RestoreWitness::Kept,
+        false => crate::state_file::RestoreWitness::Unmade,
+    };
+    restore_parts(&pinned, &held, None, accounts, witness)
 }
 
 /// A salvage of a file whose times do not read copies the accounts whole into the new file, their
@@ -198,7 +204,8 @@ fn a_restore_with_accounts_reads_no_page_of_those_of_the_node() {
     assert!(AuthStore::open(root.path()).unwrap().accounts().is_err());
 
     let pinned = PinnedRoot::open(root.path()).unwrap();
-    let planned = restore_can_empty(&pinned, true).unwrap();
+    let planned =
+        restore_can_empty(&pinned, true, crate::state_file::RestoreWitness::Kept).unwrap();
     assert!(
         matches!(planned.emptying, Emptying::Replaced { .. }),
         "{planned:?}"
@@ -225,7 +232,8 @@ fn a_restore_that_keeps_accounts_that_no_salvage_copies_refuses_before_the_mark(
     break_table(root.path(), "tokens").unwrap();
     let before = files_of(root.path());
     let pinned = PinnedRoot::open(root.path()).unwrap();
-    let refused = restore_can_empty(&pinned, false).unwrap_err();
+    let refused =
+        restore_can_empty(&pinned, false, crate::state_file::RestoreWitness::Kept).unwrap_err();
     assert!(
         matches!(
             &refused,
@@ -301,16 +309,18 @@ fn a_restore_that_keeps_accounts_that_do_not_copy_refuses_over_times_that_read()
     with_a_session(root.path(), "alice");
     free_list_and_accounts_damaged(root.path());
     assert!(
-        crate::state_file::check::parts(root.path(), crate::state_file::check::Reach::Migrated)
-            .is_ok_and(|checked| matches!(
-                checked,
-                crate::state_file::check::Checked::Whole { .. }
-            )),
+        crate::state_file::check::parts(
+            root.path(),
+            crate::state_file::check::Reach::Migrated,
+            &mut || Ok(crate::state_file::check::NoWitness::Leave),
+        )
+        .is_ok_and(|checked| matches!(checked, crate::state_file::check::Checked::Whole { .. })),
         "the checks read neither page"
     );
     let before = files_of(root.path());
     let pinned = PinnedRoot::open(root.path()).unwrap();
-    let refused = restore_can_empty(&pinned, false).unwrap_err();
+    let refused =
+        restore_can_empty(&pinned, false, crate::state_file::RestoreWitness::Kept).unwrap_err();
     assert!(
         matches!(
             &refused,
@@ -345,7 +355,8 @@ fn a_damaged_shared_page_with_accounts_that_copy_plans_a_salvage() {
     .unwrap();
     drop(raw);
     let pinned = PinnedRoot::open(root.path()).unwrap();
-    let planned = restore_can_empty(&pinned, false).unwrap();
+    let planned =
+        restore_can_empty(&pinned, false, crate::state_file::RestoreWitness::Kept).unwrap();
     assert!(
         matches!(&planned.emptying, Emptying::Salvage { problem, .. }
             if problem.contains("a page that the parts share does not read")),
@@ -524,7 +535,8 @@ fn a_restore_over_accounts_that_do_not_read_makes_a_new_file_with_those_of_the_a
     break_table(root.path(), "tokens").unwrap();
 
     let pinned = PinnedRoot::open(root.path()).unwrap();
-    let refused = restore_can_empty(&pinned, false).unwrap_err();
+    let refused =
+        restore_can_empty(&pinned, false, crate::state_file::RestoreWitness::Kept).unwrap_err();
     assert!(
         matches!(
             &refused,
@@ -535,7 +547,8 @@ fn a_restore_over_accounts_that_do_not_read_makes_a_new_file_with_those_of_the_a
         ),
         "{refused}"
     );
-    let planned = restore_can_empty(&pinned, true).unwrap();
+    let planned =
+        restore_can_empty(&pinned, true, crate::state_file::RestoreWitness::Kept).unwrap();
     assert!(
         matches!(planned.emptying, Emptying::Replaced { .. }),
         "{planned:?}"

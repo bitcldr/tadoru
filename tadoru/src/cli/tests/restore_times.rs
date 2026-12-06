@@ -26,7 +26,11 @@ fn names(root: &Path) -> [PathBuf; 4] {
 /// restore holds it, for an archive whose accounts stay sealed, as each archive here does that a
 /// restore with no passphrase reads: the accounts of the node stay.
 fn planned(root: &Path) -> Result<state::state_file::Planned, state::state_file::StateFileError> {
-    state::state_file::restore_can_empty(&state::backup::PinnedRoot::open(root).unwrap(), false)
+    state::state_file::restore_can_empty(
+        &state::backup::PinnedRoot::open(root).unwrap(),
+        false,
+        state::state_file::RestoreWitness::Kept,
+    )
 }
 
 /// The part of the times under `root`, opened as a start opens it.
@@ -150,18 +154,27 @@ fn archived_plain() -> (tempfile::TempDir, Roots, PathBuf) {
 fn replaced_by_the_restore(roots: &Roots, archive: &Path) {
     let root = &roots.state.path;
     let file = root.join(FILE);
-    let planned =
-        state::state_file::restore_can_empty(&state::backup::PinnedRoot::open(root).unwrap(), true)
-            .unwrap();
-    assert_eq!(planned.emptying, Emptying::Replaced { file: file.clone() });
+    let planned = state::state_file::restore_can_empty(
+        &state::backup::PinnedRoot::open(root).unwrap(),
+        true,
+        state::state_file::RestoreWitness::Kept,
+    )
+    .unwrap();
+    assert_eq!(
+        planned.emptying,
+        Emptying::Replaced {
+            file: file.clone(),
+            witness: state::state_file::RestoreWitness::Kept,
+        }
+    );
     let staged = state::backup::stage(archive, "0.1.0", None).unwrap();
     assert!(staged.accounts().is_some());
     let lines = deletion_lines(&staged, root, Some(&planned)).unwrap();
     assert_eq!(
         lines.last().unwrap(),
         &format!(
-            "a new state file with the accounts of the archive and no time in it takes the place \
-             of {}, and the old one goes aside unread",
+            "a new state file with the accounts of the archive, the serial witness of {} and no \
+             time in it takes its place, and the old one goes aside",
             file.display()
         ),
         "{lines:#?}"
@@ -791,6 +804,7 @@ fn salvaged_by_the_restore(roots: &Roots, archive: &Path, words: &str) {
     let Emptying::Salvage {
         file: named,
         problem,
+        ..
     } = &planned.emptying
     else {
         panic!("{planned:?}");

@@ -1,8 +1,9 @@
 //! The serial witness at a start.
 //!
-//! The start opens `serials.sqlite` before it recovers anything
-//! ([`WitnessHandle::open_witness`]): it makes the store at the first start of this build, makes
-//! it again with the mark of a lost history where it was lost, settles each audited command that
+//! The start opens the part `serials` of the state file before it recovers anything
+//! ([`WitnessHandle::open_started`]), from the step of the state file, which makes the part at the
+//! first start of this build and makes it again with the mark of a lost history where it was lost.
+//! The open settles each audited command that
 //! the last run did not finish, and prunes `applied`. The manager then holds the store and every
 //! row in memory.
 //!
@@ -57,8 +58,8 @@ pub(super) use generation::{GenerationGate, Unmovable, unmoved_why};
 pub use lines::command_settle_line;
 pub(in crate::command) use lines::{apex_shown, hex, utc_text};
 pub use restore::{
-    RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, WitnessHereKind, WitnessPreflight,
-    WitnessRestore, WitnessRestoreError, WitnessRestoreRefused, WitnessRestored,
+    DryCopies, RestoreJudgment, RestoreOutcome, RestoredRow, WitnessHereKind, WitnessPreflight,
+    WitnessRestore, WitnessRestoreError, WitnessRestoreRefused, WitnessRestored, decided_here,
     restore_holds_witness, restore_judgments, restore_settle_line,
 };
 pub use restore_frozen::{FrozenPastRestore, RunningKind, frozen_past_restore};
@@ -461,30 +462,90 @@ impl Held {
 }
 
 impl WitnessHandle<'_> {
-    /// Open the serial witness for the start of the server, at `now`, before the recovery: make
-    /// it at the first start of this build, or again with the mark of a lost history where it was
-    /// lost, settle each audited command that the last run did not finish, and prune `applied`.
-    /// The manager holds the store and its rows from then on. Each settle and a lost history get
-    /// a log line.
+    /// Open the serial witness for the start of the server, at `now`, before the recovery, from the
+    /// part `serials` that the step of the state file `opened` made, checked, migrated or salvaged:
+    /// settle each audited command that the last run did not finish, and prune `applied` and the
+    /// quarantine. The manager holds the store and its rows from then on. Each settle and a lost
+    /// history get a log line.
     ///
     /// # Errors
     ///
-    /// [`WitnessStartError`], by the stage that failed: the open, the remake of a lost store, the
-    /// settle, or the prune. The start refuses then, and serves nothing.
+    /// [`WitnessStartError`], by the stage that failed: the open, the settle, or the prune. The
+    /// start refuses then, and serves nothing.
+    pub fn open_started(
+        self,
+        opened: &mut state::state_file::OpenedState,
+        now: i64,
+    ) -> Result<WitnessStarted, WitnessStartError> {
+        let path = self.manager.roots.state.path.join(state::STATE_FILE);
+        let start =
+            opened
+                .witness(&self.manager.control)
+                .map_err(|error| WitnessStartError::Open {
+                    path: path.clone(),
+                    error,
+                })?;
+        self.started(start, path, now)
+    }
+
+    /// [`WitnessHandle::open_started`] for a process that has not run the step of the state file
+    /// yet, such as a test: it runs the step first, then opens the witness from it. The binary runs
+    /// the step once at its start, before any part has a connection, and calls
+    /// [`WitnessHandle::open_started`] instead.
+    ///
+    /// # Errors
+    ///
+    /// As [`WitnessHandle::open_started`], and the refusal of the step.
     pub fn open_witness(self, now: i64) -> Result<WitnessStarted, WitnessStartError> {
-        let path = self.manager.roots.state.path.join(state::witness::FILE);
-        let start = SerialWitness::open_at_start(
+        let path = self.manager.roots.state.path.join(state::STATE_FILE);
+        let mut opened =
+            state::state_file::open_at_start(&self.manager.roots.state.path, &mut |_| {}).map_err(
+                |error| WitnessStartError::Open {
+                    path: path.clone(),
+                    error: match error {
+                        state::state_file::StateFileError::Store(error) => error,
+                        error => state::StoreError::Failed {
+                            operation: "opening the state file",
+                            problem: error.to_string(),
+                        },
+                    },
+                },
+            )?;
+        self.open_started(&mut opened, now)
+    }
+
+    /// [`WitnessHandle::open_started`] for the process of a restore, after its merge: it opens the
+    /// part that the restore left, with no step, since the restore holds the lock of the accounts
+    /// that the step takes.
+    ///
+    /// # Errors
+    ///
+    /// As [`WitnessHandle::open_started`], and [`WitnessStartError::Open`] where the state file
+    /// holds no part, which the merge never leaves where a store stands.
+    pub fn open_restored(self, now: i64) -> Result<WitnessStarted, WitnessStartError> {
+        let path = self.manager.roots.state.path.join(state::STATE_FILE);
+        let opened = state::state_file::witness_at_restore(
             &self.manager.roots.state.path,
             &self.manager.control,
-            UnixSeconds::new(now),
         )
-        .map_err(|error| match error {
-            state::StoreError::WitnessRemake { .. } => WitnessStartError::Remake(error),
-            error => WitnessStartError::Open {
-                path: path.clone(),
-                error,
-            },
+        .and_then(|start| {
+            start.ok_or_else(|| state::StoreError::Refused {
+                problem: String::from("the state file that the restore left holds no part serials"),
+            })
+        });
+        let start = opened.map_err(|error| WitnessStartError::Open {
+            path: path.clone(),
+            error,
         })?;
+        self.started(start, path, now)
+    }
+
+    fn started(
+        self,
+        start: state::WitnessStart,
+        path: std::path::PathBuf,
+        now: i64,
+    ) -> Result<WitnessStarted, WitnessStartError> {
         let mut settled = Vec::new();
         let settling = state::settle_witness_commands_into(
             &self.manager.control,

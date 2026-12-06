@@ -205,6 +205,9 @@ mod restore_query_log_place;
 /// The serial witness of a restore after the call: the dry run, the limit, and a stop at each
 /// step.
 mod restore_runs;
+/// The serial witness of a restore over each kind of archive and of node, in one run and in a run
+/// again after a stop at the first publication.
+mod restore_serials;
 /// The side files of a database that an archive must not hold.
 mod restore_side_files;
 mod restore_stub;

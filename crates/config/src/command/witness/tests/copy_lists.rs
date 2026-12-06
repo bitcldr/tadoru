@@ -31,7 +31,7 @@ fn quarantined_copy_test(dir: &tempfile::TempDir) {
         .unwrap()
         .wire()
         .to_vec();
-    rusqlite::Connection::open(state_root(dir).join("serials.sqlite"))
+    rusqlite::Connection::open(state_root(dir).join("state.sqlite"))
         .unwrap()
         .execute(
             "INSERT INTO quarantine (apex, name, until, max_expire, command, old_first, old_last)

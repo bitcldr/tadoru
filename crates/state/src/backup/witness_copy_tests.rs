@@ -1,4 +1,4 @@
-//! The copy of the serial witness in an archive, `witness-copy/serials.sqlite`.
+//! The copy of the serial witness in an archive, the part `serials` alone in `parts/serials.sqlite`.
 
 use super::*;
 use crate::witness::{SerialWitness, WitnessRow, WitnessState, WitnessWrite};
@@ -43,7 +43,7 @@ fn a_root(witness: bool, copy: bool) -> (tempfile::TempDir, What) {
     drop(crate::ControlStore::open(&state_root).unwrap());
     crate::prune_lock::PruneLock::make(&state_root).unwrap();
     if witness {
-        let (store, _) = SerialWitness::open(&state_root).unwrap();
+        let store = crate::state_file::testing::witness(&state_root).unwrap();
         store
             .record(&[WitnessWrite::Serve(served(HOME, 100))])
             .unwrap();
@@ -62,30 +62,42 @@ fn a_root(witness: bool, copy: bool) -> (tempfile::TempDir, What) {
 
 /// The rows of the copy of `staged`, opened as a restore opens it.
 fn copied_rows(staged: &Staged) -> Vec<WitnessRow> {
-    let directory = staged.witness_copy().unwrap().expect("a copy");
-    SerialWitness::open_copy(&directory)
+    let file = staged.witness_copy().unwrap().expect("a copy");
+    let opened = staged.directory.path().join("opened");
+    std::fs::create_dir_all(&opened).unwrap();
+    let rows = SerialWitness::open_copy(&file, &opened)
         .unwrap()
         .read_all()
         .unwrap()
-        .rows
+        .rows;
+    std::fs::remove_dir_all(&opened).unwrap();
+    rows
+}
+
+/// Whether the manifest of `backed` names the copy of the witness.
+fn carries_the_copy(backed: &Backed) -> bool {
+    backed
+        .manifest
+        .entries
+        .iter()
+        .any(|entry| entry.path == witness_entry())
 }
 
 /// A backup of a state root with the witness, asked for the copy, carries it under
-/// `witness-copy/serials.sqlite` with its rows, and a restore finds it there. The controls: the
-/// copy not asked for, and a state root with no witness, carry no entry and give no copy. Break:
-/// carry the copy where `What::witness` is false.
+/// `parts/serials.sqlite` with its rows, and a restore finds it there. The controls: the copy not
+/// asked for, and a state root with no state file, carry no entry and give no copy. Break: carry
+/// the copy where `What::witness` is false.
 #[test]
 fn an_archive_carries_the_copy_of_the_witness_where_asked_and_present() {
     for (witness, copy) in [(true, true), (true, false), (false, true)] {
         let (dir, what) = a_root(witness, copy);
         let archive = dir.path().join("backup.tar.gz");
         let backed = write(&what, &archive).unwrap();
-        let carried = backed
-            .manifest
-            .entries
-            .iter()
-            .any(|entry| entry.path == Path::new("witness-copy/serials.sqlite"));
-        assert_eq!(carried, witness && copy, "{witness} {copy}");
+        assert_eq!(
+            carries_the_copy(&backed),
+            witness && copy,
+            "{witness} {copy}"
+        );
         let staged = stage(&archive, "0.1.0", None).unwrap();
         match witness && copy {
             true => assert_eq!(copied_rows(&staged), [served(HOME, 100)]),
@@ -94,9 +106,10 @@ fn an_archive_carries_the_copy_of_the_witness_where_asked_and_present() {
     }
 }
 
-/// A row that the witness takes after the copy of the generations is in the copy: the copy comes
-/// after them, so it holds a row at or past each serial that a carried generation serves. Break:
-/// copy the witness with the databases, before the generations, and the row is missing.
+/// A row that the witness takes after the copy of the generations is in the copy: the copy is the
+/// second snapshot, after them, so it holds a row at or past each serial that a carried generation
+/// serves. Break: take the witness in the first snapshot, beside the accounts, and the row is
+/// missing.
 #[cfg(debug_assertions)]
 #[test]
 fn a_row_written_after_the_generations_is_in_the_copy() {
@@ -104,7 +117,7 @@ fn a_row_written_after_the_generations_is_in_the_copy() {
     let root = what.state_root.clone();
     AFTER_GENERATIONS.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move || {
-            let (store, _) = SerialWitness::open(&root).unwrap();
+            let store = crate::state_file::testing::witness(&root).unwrap();
             store
                 .record(&[WitnessWrite::Serve(served(LAB, 5))])
                 .unwrap();
@@ -119,9 +132,9 @@ fn a_row_written_after_the_generations_is_in_the_copy() {
 }
 
 /// A restore of an archive with the copy puts no file of it in place and lists none as replaced or
-/// written, since the restore merges the copy. A stray copy that a build before the merge placed
-/// stays with its octets. The control: the generations are replaced as before. Break: place and
-/// list the entry as any other file.
+/// written, since the restore merges the copy. A stray copy that an older build placed under
+/// `witness-copy/` stays with its octets. The control: the generations are replaced as before.
+/// Break: place and list the entry as any other file.
 #[test]
 fn a_restore_places_no_file_of_the_copy() {
     for stray in [false, true] {
@@ -131,10 +144,10 @@ fn a_restore_places_no_file_of_the_copy() {
         let target = dir.path().join("target");
         std::fs::create_dir_all(target.join("generations/1")).unwrap();
         std::fs::write(target.join("generations/1/server.toml"), "old\n").unwrap();
-        let placed = target.join("witness-copy/serials.sqlite");
+        let older = target.join("witness-copy/serials.sqlite");
         if stray {
-            std::fs::create_dir_all(placed.parent().unwrap()).unwrap();
-            std::fs::write(&placed, b"left by an older build").unwrap();
+            std::fs::create_dir_all(older.parent().unwrap()).unwrap();
+            std::fs::write(&older, b"left by an older build").unwrap();
         }
         let staged = stage(&archive, "0.1.0", None).unwrap();
         assert!(
@@ -146,11 +159,16 @@ fn a_restore_places_no_file_of_the_copy() {
             replacing.contains(&target.join("generations/1/server.toml")),
             "{replacing:?}"
         );
-        assert!(!replacing.contains(&placed), "{replacing:?}");
+        assert!(
+            !replacing
+                .iter()
+                .any(|path| path.starts_with(target.join("parts"))),
+            "{replacing:?}"
+        );
         let written = put_in_place(&staged, &PinnedRoot::open(&target).unwrap()).unwrap();
         assert!(written.contains(&PathBuf::from("generations/current")));
         assert!(
-            !written.iter().any(|path| path.starts_with("witness-copy")),
+            !written.iter().any(|path| path.starts_with("parts")),
             "{written:?}"
         );
         assert_eq!(
@@ -158,105 +176,105 @@ fn a_restore_places_no_file_of_the_copy() {
             "max_retries = 4\n"
         );
         match stray {
-            true => assert_eq!(std::fs::read(&placed).unwrap(), b"left by an older build"),
+            true => assert_eq!(std::fs::read(&older).unwrap(), b"left by an older build"),
             false => assert!(!target.join("witness-copy").exists()),
         }
+        assert!(!target.join("parts").exists());
         assert!(!target.join(crate::witness::FILE).exists());
     }
 }
 
-/// A read of whether the witness stands that fails for a cause other than a missing file fails the
-/// backup, and writes no archive, so no archive leaves the copy out for a fault. The control: a
-/// witness that is not there gives an archive with no copy. Break: read any error of the read as no
-/// witness.
-#[cfg(debug_assertions)]
+/// A part past the build fails the backup, and writes no archive, so no archive leaves the copy out
+/// for a cause that is no damage. The control: a state root with no state file gives an archive
+/// with no copy and no word. Break: read a part past the build as damage, and leave it out.
 #[test]
-fn a_failed_read_of_the_witness_fails_the_backup() {
+fn a_part_past_the_build_fails_the_backup() {
     let (dir, what) = a_root(true, true);
+    rusqlite::Connection::open(what.state_root.join(sqlite_base::part::FILE))
+        .unwrap()
+        .execute_batch("UPDATE schema_parts SET version = 99 WHERE part = 'serials'")
+        .unwrap();
     let archive = dir.path().join("backup.tar.gz");
-    WITNESS_UNREAD.with(|unread| unread.set(true));
     let error = write(&what, &archive).unwrap_err().to_string();
-    assert!(error.contains("serials.sqlite"), "{error}");
+    assert!(error.contains("serials"), "{error}");
     assert!(!archive.exists());
     let (dir, what) = a_root(false, true);
     let archive = dir.path().join("backup.tar.gz");
     let backed = write(&what, &archive).unwrap();
-    assert!(
-        !backed
-            .manifest
-            .entries
-            .iter()
-            .any(|entry| entry.path.starts_with("witness-copy"))
-    );
+    assert!(!carries_the_copy(&backed));
     assert_eq!(backed.witness_left_out, None);
 }
 
-/// A file at the name of the witness that is no store that a restore can read, such as a database
-/// with no witness schema or an empty file, stays out of the archive with why, and the backup goes
-/// on: a restore refuses a copy that it cannot read. The controls: a witness goes in, and opens as
-/// a restore opens it; no file, no copy and no word. Break: put the copy in with no check.
+/// A part that does not read stays out of the archive with why, and the backup goes on: a restore
+/// would refuse a copy that it cannot read. The controls: a witness that reads goes in, and opens as
+/// a restore opens it. Break: put the copy in with no check.
 #[test]
-fn a_file_that_is_no_witness_stays_out_of_the_archive() {
-    for kind in ["witness", "other tables", "empty", "absent"] {
-        let (dir, what) = a_root(kind == "witness", true);
-        let file = what.state_root.join(crate::witness::FILE);
-        match kind {
-            "other tables" => rusqlite::Connection::open(&file)
+fn a_part_that_does_not_read_stays_out_of_the_archive() {
+    for damage in [
+        None,
+        Some("DELETE FROM store"),
+        Some("ALTER TABLE witness DROP COLUMN zone_id"),
+        Some("UPDATE witness SET apex = x'04484f4d45046172706100'"),
+    ] {
+        let (dir, what) = a_root(true, true);
+        if let Some(edit) = damage {
+            rusqlite::Connection::open(what.state_root.join(sqlite_base::part::FILE))
                 .unwrap()
-                .execute_batch("CREATE TABLE notes (text TEXT)")
-                .unwrap(),
-            "empty" => std::fs::write(&file, b"").unwrap(),
-            _ => {}
+                .execute_batch(edit)
+                .unwrap();
         }
         let archive = dir.path().join("backup.tar.gz");
         let backed = write(&what, &archive).unwrap();
-        let carried = backed
-            .manifest
-            .entries
-            .iter()
-            .any(|entry| entry.path == Path::new("witness-copy/serials.sqlite"));
-        assert_eq!(carried, kind == "witness", "{kind}");
+        assert_eq!(carries_the_copy(&backed), damage.is_none(), "{damage:?}");
         let staged = stage(&archive, "0.1.0", None).unwrap();
-        match kind {
-            "witness" => {
+        match damage {
+            None => {
                 assert_eq!(backed.witness_left_out, None);
                 assert_eq!(copied_rows(&staged), [served(HOME, 100)]);
             }
-            "absent" => assert_eq!(backed.witness_left_out, None),
-            _ => {
+            Some(edit) => {
                 let why = backed.witness_left_out.expect("why the copy stays out");
-                assert!(
-                    why.contains("store") || why.contains("file"),
-                    "{kind}: {why}"
-                );
-                assert_eq!(staged.witness_copy().unwrap(), None);
+                assert!(!why.is_empty(), "{edit}");
+                assert_eq!(staged.witness_copy().unwrap(), None, "{edit}");
             }
         }
+        assert!(
+            !backed
+                .manifest
+                .entries
+                .iter()
+                .any(|entry| entry.path.starts_with("witness-copy")),
+            "{damage:?}"
+        );
     }
 }
 
-/// The copy comes from its manifest entry alone: a name beside it in the staged directory, such as
-/// a `-wal` that no checksum covers and that would replay into the copy, refuses it, and so does
-/// another entry of the manifest under `witness-copy/`. The control: the copy as staged.
+/// An archive that names the copy of the witness of an older build, `witness-copy/serials.sqlite`,
+/// is refused at its stage, before any mark of a restore: this build restores no archive of a build
+/// that kept the witness in a file of its own. The control: the archive as written stages. Break:
+/// accept the old entry.
 #[test]
-fn the_copy_comes_from_its_manifest_entry_alone() {
+fn an_archive_with_the_copy_of_an_older_build_is_refused() {
     let (dir, what) = a_root(true, true);
     let archive = dir.path().join("backup.tar.gz");
-    write(&what, &archive).unwrap();
-    let staged = stage(&archive, "0.1.0", None).unwrap();
-    let directory = staged.witness_copy().unwrap().expect("a copy");
-    std::fs::write(directory.join("serials.sqlite-wal"), b"a log").unwrap();
-    let error = staged.witness_copy().unwrap_err().to_string();
+    let backed = write(&what, &archive).unwrap();
+    let mut manifest = backed.manifest.clone();
+    let mut planted = manifest
+        .entries
+        .iter()
+        .find(|entry| entry.path == witness_entry())
+        .expect("the copy")
+        .clone();
+    planted.path = PathBuf::from("witness-copy/serials.sqlite");
+    manifest.entries.push(planted);
+    let crafted = dir.path().join("crafted.tar.gz");
+    super::tests::rewrite_with(&archive, &crafted, &manifest);
+    let error = stage(&crafted, "0.1.0", None).unwrap_err().to_string();
     assert!(
-        error.contains("witness-copy/serials.sqlite-wal beside the copy"),
+        error.contains(
+            "witness-copy/serials.sqlite is the copy of the serial witness of an older build"
+        ),
         "{error}"
     );
-    std::fs::remove_file(directory.join("serials.sqlite-wal")).unwrap();
-    let mut extra = stage(&archive, "0.1.0", None).unwrap();
-    let mut entry = extra.manifest.entries[0].clone();
-    entry.path = PathBuf::from("witness-copy/notes");
-    extra.manifest.entries.push(entry);
-    let error = extra.witness_copy().unwrap_err().to_string();
-    assert!(error.contains("names witness-copy/notes beside"), "{error}");
-    assert_eq!(copied_rows(&staged), [served(HOME, 100)]);
+    stage(&archive, "0.1.0", None).unwrap();
 }

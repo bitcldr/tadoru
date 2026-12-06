@@ -2040,20 +2040,12 @@ const PART_WRITES: &[PartWrite] = &[
                 "the one write path of the configuration holds the witness in its carriers",
             ),
             (
-                "crates/api/src/zones/tests.rs",
-                "a test that builds the store",
-            ),
-            (
                 "crates/config/src/command/",
                 "the steps of each command that the applier runs, in the one write path of the configuration, and their tests",
             ),
             (
                 "crates/config/tests/witness_rules.rs",
                 "the test of the rules of the witness through the applier",
-            ),
-            (
-                "crates/tasks/src/updates.rs",
-                "a test of the channel of updates that makes the store",
             ),
             (
                 "tadoru/src/cli/restore.rs",
@@ -2064,36 +2056,8 @@ const PART_WRITES: &[PartWrite] = &[
                 "the copy, the dry run and the merge of the witness of a restore",
             ),
             (
-                "tadoru/src/cli/tests/restore_frozen.rs",
-                "a test of a command of the binary that builds the store",
-            ),
-            (
-                "tadoru/src/cli/tests/restore_runs.rs",
-                "a test of a command of the binary that builds the store",
-            ),
-            (
-                "tadoru/src/cli/tests/restore_unjudged.rs",
-                "a test of a command of the binary that builds the store",
-            ),
-            (
-                "tadoru/src/cli/tests/witness_commands.rs",
-                "a test of a command of the binary that builds the store",
-            ),
-            (
-                "tadoru/src/cli/tests/witness_crashes.rs",
-                "a test of a command of the binary that builds the store",
-            ),
-            (
-                "tadoru/tests/witness_commands.rs",
-                "the test of the commands of the witness on the binary",
-            ),
-            (
-                "tadoru/tests/witness_restore.rs",
-                "the test of the restore of a witness",
-            ),
-            (
-                "tadoru/tests/zone_ixfr.rs",
-                "a test of the binary that builds the store",
+                "tadoru/src/cli/tests/restore_serials.rs",
+                "a test of a command of the binary that reads the part with no write",
             ),
         ],
     ),
@@ -2768,7 +2732,7 @@ fn a_source_that_names_an_owner_type_without_a_place_fails() {
         (setup, "fn f() { let a = state::count() * 2; }"),
         (setup, "struct Job { id: u32, name: String }"),
         (
-            "crates/api/src/zones/tests.rs",
+            "tadoru/src/cli/tests/restore_serials.rs",
             "struct Kept { store: state::SerialWitness }",
         ),
         (setup, "mod inner { use state::{AuthStore, StoreError}; }"),

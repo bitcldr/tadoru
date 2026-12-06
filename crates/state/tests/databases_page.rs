@@ -9,18 +9,12 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use tadoru_core::UnixSeconds;
 
 use query_log::Retention;
 
 /// The stores of the page. The sync and delete settings of each are held by the unit test
 /// `page_tests`, which reads them from the connection that the constructor configures.
-const STORES: [&str; 4] = [
-    "control.sqlite",
-    "serials.sqlite",
-    "state.sqlite",
-    "telemetry.sqlite",
-];
+const STORES: [&str; 3] = ["control.sqlite", "state.sqlite", "telemetry.sqlite"];
 
 fn connection(root: &Path, file: &str) -> rusqlite::Connection {
     rusqlite::Connection::open_with_flags(
@@ -72,18 +66,15 @@ fn the_page_names_every_store_and_table() {
     let path = root.path();
     // The server opens these stores at a start, in this order, after `Owner::take`, which makes
     // `owner.lock`, no database: `ControlStore::open`,
-    // `SerialWitness::open_at_start`, the open of the state file and its parts `record_times` and
-    // `auth`, and
+    // the open of the state file and its parts `serials`, `record_times` and `auth`, and
     // `TelemetryStore::start`, which opens on a thread of its own. The whole server start is too
     // heavy for a test of the state crate, so a new store must be added here, and the check of the
     // files below fails on one that a start makes and the page lacks.
     drop(state::Owner::take(path).unwrap());
     let control = state::ControlStore::open(path).unwrap();
-    drop(
-        state::witness::SerialWitness::open_at_start(path, &control, UnixSeconds::new(1)).unwrap(),
-    );
     {
         let mut opened = state::state_file::open_at_start(path, &mut |_| {}).unwrap();
+        drop(opened.witness(&control).unwrap());
         drop(opened.record_times().unwrap());
         drop(opened.auth().unwrap());
     }

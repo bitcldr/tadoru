@@ -18,7 +18,7 @@ fn lost_after_the_backup(lose: bool) -> (tempfile::TempDir, Roots, PathBuf) {
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
     super::witness_commands::a_start(&roots);
     if lose {
-        std::fs::remove_file(roots.state.path.join(state::witness::FILE)).unwrap();
+        std::fs::remove_file(roots.state.path.join(state::STATE_FILE)).unwrap();
     }
     (dir, roots, archive)
 }
@@ -69,7 +69,7 @@ fn a_ledger_whose_log_does_not_fold_refuses_before_the_mark() {
         "{refused}"
     );
     assert!(!state::backup::unfinished(root), "the mark of the restore");
-    assert!(!root.join(state::witness::FILE).exists(), "the merge ran");
+    assert!(!root.join(state::STATE_FILE).exists(), "the merge ran");
     assert_eq!(
         std::fs::read(root.join("generations/current")).unwrap(),
         pointer

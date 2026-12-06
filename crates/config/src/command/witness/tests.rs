@@ -3,8 +3,8 @@ use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use state::{
-    AuditState, ControlStore, IntendedRow, IntentVersion, SerialWitness, WitnessCommandKind,
-    WitnessContent, WitnessIntent, WitnessRow, WitnessState,
+    AuditState, ControlStore, IntendedRow, IntentVersion, WitnessCommandKind, WitnessContent,
+    WitnessIntent, WitnessRow, WitnessState,
 };
 
 use super::*;
@@ -152,7 +152,7 @@ fn wire(text: &str) -> Vec<u8> {
 
 /// The rows of the witness of `dir`, with the server stopped.
 fn rows_of(dir: &tempfile::TempDir) -> state::WitnessRows {
-    let (store, _) = SerialWitness::open(&state_root(dir)).unwrap();
+    let store = state::testing::witness(&state_root(dir)).unwrap();
     store.read_all().unwrap()
 }
 
@@ -565,10 +565,13 @@ fn a_lost_witness_stops_every_zone() {
         let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
         replayed.unwrap();
         drop(manager);
-        let path = state_root(&dir).join("serials.sqlite");
+        let path = state_root(&dir).join(state::STATE_FILE);
         match loss {
             "deleted" => std::fs::remove_file(&path).unwrap(),
-            "damaged" => std::fs::write(&path, vec![0x5a; 8192]).unwrap(),
+            "damaged" => rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute_batch("DELETE FROM store")
+                .unwrap(),
             _ => {}
         }
         let mut outcome = None;
@@ -608,10 +611,9 @@ fn a_lost_witness_stops_every_zone() {
             );
         }
         drop(manager);
-        let aside = state_root(&dir).join(state::witness::DAMAGED_FILE);
+        let aside = state_root(&dir).join(format!("{}.damaged", state::STATE_FILE));
         assert_eq!(aside.exists(), loss == "damaged", "{loss}");
         if loss == "damaged" {
-            assert_eq!(std::fs::read(&aside).unwrap(), vec![0x5a; 8192]);
             assert!(matches!(witness.found, WitnessFound::Damaged { .. }));
         }
         // No start seeds a row in a store whose history is lost.
@@ -630,7 +632,7 @@ fn a_row_past_the_bound_stops_its_zone_alone() {
     let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
     replayed.unwrap();
     drop(manager);
-    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
     let mut past = row(&store.read_all().unwrap(), "example.test")
         .unwrap()
         .clone();
@@ -669,7 +671,7 @@ fn a_fenced_row_stops_its_zone_through_each_generation() {
     let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
     replayed.unwrap();
     drop(manager);
-    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
     let fenced = WitnessRow {
         state: WitnessState::Fenced,
         ..row(&store.read_all().unwrap(), "example.test")
@@ -711,7 +713,7 @@ fn a_crash_after_step_1_of_an_accept_then_a_lost_witness_settles_unknown() {
         let command = [0x42; 16];
         {
             let control = ControlStore::open(&state_root(&dir)).unwrap();
-            let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+            let store = state::testing::witness(&state_root(&dir)).unwrap();
             let read = store.read_all().unwrap();
             let old = row(&read, "example.test").unwrap();
             let content = WitnessContent {
@@ -744,7 +746,7 @@ fn a_crash_after_step_1_of_an_accept_then_a_lost_witness_settles_unknown() {
                 .unwrap();
         }
         if lose {
-            std::fs::remove_file(state_root(&dir).join("serials.sqlite")).unwrap();
+            std::fs::remove_file(state_root(&dir).join("state.sqlite")).unwrap();
         }
         let mut outcome = None;
         let logged = crate::zones::tests::logged(|| {
@@ -799,7 +801,7 @@ fn raised(
     at: i64,
     settle: bool,
 ) {
-    let (store, _) = SerialWitness::open(&state_root(dir)).unwrap();
+    let store = state::testing::witness(&state_root(dir)).unwrap();
     let old = row(&store.read_all().unwrap(), "example.test")
         .unwrap()
         .clone();
@@ -858,7 +860,7 @@ fn the_start_prunes_the_entries_that_settled_long_ago() {
     assert_eq!(witness.pruned, 1);
     assert!(witness.settled.is_empty());
     drop(manager);
-    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
     assert!(store.applied([0x31; 16]).unwrap().is_none());
     assert!(store.applied([0x29; 16]).unwrap().is_some());
 }
@@ -890,7 +892,7 @@ fn the_start_prunes_the_quarantine_rows_whose_deadline_passed() {
         );
         drop(manager);
         assert_eq!(rows_of(&dir).quarantine.len(), 1);
-        rusqlite::Connection::open(state_root(&dir).join("serials.sqlite"))
+        rusqlite::Connection::open(state_root(&dir).join("state.sqlite"))
             .unwrap()
             .execute("DELETE FROM witness", [])
             .unwrap();
@@ -1006,7 +1008,7 @@ fn a_settle_that_fails_halfway_names_the_settles_that_stand() {
         [([0x66; 16], AuditState::Applied)]
     );
     drop(manager);
-    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
     assert_eq!(
         store
             .applied([0x66; 16])
@@ -1014,38 +1016,6 @@ fn a_settle_that_fails_halfway_names_the_settles_that_stand() {
             .map(|entry| entry.settled),
         Some(state::AppliedState::Applied)
     );
-}
-
-/// A remake that fails after it moved the damaged file aside names each file moved, and is no
-/// error of an open that moved nothing. A directory in the place of the new store makes it fail.
-/// The next start, with the place free, ends it and reports the same file.
-#[test]
-fn a_remake_that_fails_names_what_it_moved() {
-    let (dir, manager, _live) = serving();
-    drop(manager);
-    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
-    replayed.unwrap();
-    drop(manager);
-    std::fs::write(state_root(&dir).join("serials.sqlite"), vec![0x5a; 8192]).unwrap();
-    let blocker = state_root(&dir).join(state::witness::NEW_FILE);
-    std::fs::create_dir(&blocker).unwrap();
-    let aside = state_root(&dir).join(state::witness::DAMAGED_FILE);
-    let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-    let error = manager.witness().open_witness(NOW + 100).unwrap_err();
-    drop(manager);
-    assert!(
-        matches!(&error, WitnessStartError::Remake(state::StoreError::WitnessRemake { moved, .. })
-            if moved == std::slice::from_ref(&aside)),
-        "{error:?}"
-    );
-    let text = error.to_string();
-    assert!(text.contains(&aside.display().to_string()), "{text}");
-    assert!(!text.contains("nothing was moved"), "{text}");
-    std::fs::remove_dir(&blocker).unwrap();
-    let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-    let ended = manager.witness().open_witness(NOW + 200).unwrap();
-    assert_eq!(ended.found, WitnessFound::Lost { moved: vec![aside] });
-    assert!(ended.history_lost);
 }
 
 #[cfg(debug_assertions)]

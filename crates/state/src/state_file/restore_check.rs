@@ -11,10 +11,11 @@ use std::path::{Path, PathBuf};
 
 use sqlite_base::part;
 
-use super::{StateFileError, check, side_names, stands};
+use super::{RestoreWitness, StateFileError, check, side_names, stands};
 use crate::backup::PinnedRoot;
 use crate::error::StoreError;
 use crate::publish::{self, Kind};
+use crate::witness::{SerialWitness, WitnessHere, WitnessLook};
 
 /// The start of the name of the folder of the copy, in the state root.
 pub const SCRATCH_PREFIX: &str = ".state-check-";
@@ -31,10 +32,20 @@ pub enum Emptying {
     InPlace { file: PathBuf },
     /// The part of `file`, or a page that the parts share, does not read, for the reason of
     /// `problem`: a new file with the part empty takes its place, and the old one goes aside.
-    Salvage { file: PathBuf, problem: String },
+    /// `of_witness` says that the cause is the serial witness, which comes back in the new file
+    /// with the mark of a lost history, and not the times of records.
+    Salvage {
+        file: PathBuf,
+        problem: String,
+        of_witness: bool,
+    },
     /// The archive puts its accounts in place: a new file with them and no time takes the place of
-    /// `file`, which goes aside unread.
-    Replaced { file: PathBuf },
+    /// `file`, which goes aside. `witness` is the decision for the serial witness: the part of
+    /// `file` is copied into the new file where it stays, and else nothing of `file` is read.
+    Replaced {
+        file: PathBuf,
+        witness: RestoreWitness,
+    },
 }
 
 /// A publication of a start or a salvage that a stop cut short, which the restore finishes before
@@ -89,12 +100,142 @@ pub struct Planned {
 /// check read. So the copy of the accounts runs here for every file, and accounts that do not copy
 /// refuse with [`StateFileError::PartDamaged`], with the part named. A page that the parts share
 /// that does not read plans a salvage where they copy.
-pub fn restore_can_empty(pinned: &PinnedRoot, accounts: bool) -> Result<Planned, StateFileError> {
+///
+/// `witness` is the decision of the restore for the serial witness, which the preflight took from
+/// the node: where it is a loss, a part with no mark yet, or a file with no part, plans a salvage,
+/// as the run makes the part again in a new file.
+pub fn restore_can_empty(
+    pinned: &PinnedRoot,
+    accounts: bool,
+    witness: RestoreWitness,
+) -> Result<Planned, StateFileError> {
+    planned(pinned, accounts, Mode::Run(witness)).map(|(planned, _)| planned)
+}
+
+/// [`restore_can_empty`] for the dry run of a restore, which reads the witness of the node from
+/// the same copy of the file, and never from the file of the node. Where no file stands, it sorts
+/// the node by its names alone: a `-wal`, a `-shm` or a `-journal` reads as a lost witness, as in
+/// the run. Where the copy holds a part that reads, the part is copied alone into a state file in a
+/// new folder under `staging`, which the caller holds, so the preview of the merge reads it.
+/// `marked` says whether the mark `witness_since` stands in the copy of the ledger, and `decide`
+/// gives the decision of the restore from what the copy holds. The dry run removes no folder of a
+/// copy that a stop left: only the run does.
+///
+/// # Errors
+///
+/// As [`restore_can_empty`], and the errors of the read of the witness of the copy that are no
+/// damage, such as a part of a newer build, or a folder under `staging` that cannot be made.
+pub fn restore_preview(
+    pinned: &PinnedRoot,
+    accounts: bool,
+    staging: &Path,
+    marked: bool,
+    decide: &dyn Fn(&WitnessHere) -> RestoreWitness,
+) -> Result<(Planned, WitnessHere), StateFileError> {
+    let mode = Mode::Preview {
+        staging,
+        marked,
+        decide,
+    };
+    let (planned, here) = planned(pinned, accounts, mode)?;
+    let here = here.ok_or_else(|| StoreError::Failed {
+        operation: "reading the serial witness of the dry run",
+        problem: String::from("the check gave no witness"),
+    })?;
+    Ok((planned, here))
+}
+
+/// The run or the dry run of [`planned`].
+enum Mode<'a> {
+    Run(RestoreWitness),
+    Preview {
+        staging: &'a Path,
+        marked: bool,
+        decide: &'a dyn Fn(&WitnessHere) -> RestoreWitness,
+    },
+}
+
+/// What the dry run reads of the witness where no state file stands, by the names in `state_root`
+/// alone: no file is opened.
+fn here_by_names(state_root: &Path, marked: bool) -> Result<WitnessHere, StoreError> {
+    Ok(match SerialWitness::look(state_root)? {
+        WitnessLook::Orphans => WitnessHere::Lost {
+            problem: String::from(
+                "a -wal, a -shm or a -journal stands with no state file beside it",
+            ),
+        },
+        _ if marked => WitnessHere::Lost {
+            problem: String::from("the mark says that the witness exists, and no part stands"),
+        },
+        _ => WitnessHere::Absent,
+    })
+}
+
+/// What the dry run reads of the witness in the copy of the file under `scratch`. A part that reads
+/// is copied alone into a state file in a new folder under `staging`. Damage that the copy proves
+/// after the steps of an older part is a loss, as in the run.
+fn preview_here(scratch: &Path, staging: &Path, marked: bool) -> Result<WitnessHere, StoreError> {
+    let older = match SerialWitness::look(scratch)? {
+        WitnessLook::Absent | WitnessLook::Orphans if marked => {
+            return Ok(WitnessHere::Lost {
+                problem: String::from("the mark says that the witness exists, and no part stands"),
+            });
+        }
+        WitnessLook::Absent | WitnessLook::Orphans => return Ok(WitnessHere::Absent),
+        WitnessLook::Damaged { problem } => return Ok(WitnessHere::Lost { problem }),
+        WitnessLook::Older { .. } => true,
+        WitnessLook::Store { .. } => false,
+    };
+    let folder = staging.join(HERE_FOLDER);
+    std::fs::create_dir(&folder).map_err(|error| {
+        StoreError::failed(
+            "making a folder for the serial witness of the dry run",
+            &error,
+        )
+    })?;
+    let whole = super::Scratch::Whole(scratch.join(part::FILE));
+    match super::scratch_witness(&folder, &whole) {
+        Ok(()) => {}
+        Err(StoreError::WitnessCopyDamaged { problem }) if older => {
+            return Ok(WitnessHere::Lost { problem });
+        }
+        // The part read whole at the build in the look, so a copy that does not read is a read that
+        // changed between two reads, and claims no loss.
+        Err(StoreError::WitnessCopyDamaged { problem }) => {
+            return Err(StoreError::Failed {
+                operation: "reading the serial witness of the dry run",
+                problem: format!("it read whole and then did not: {problem}"),
+            });
+        }
+        Err(error) => return Err(error),
+    }
+    let store = SerialWitness::open(&folder)?;
+    let rows = store.read_all()?;
+    Ok(WitnessHere::Store {
+        store: Box::new(store),
+        rows,
+    })
+}
+
+/// The folder under the staging directory of a dry run that holds the copy of the witness of the
+/// node.
+pub const HERE_FOLDER: &str = "witness-here";
+
+/// The checks of [`restore_can_empty`] and [`restore_preview`].
+fn planned(
+    pinned: &PinnedRoot,
+    accounts: bool,
+    mode: Mode<'_>,
+) -> Result<(Planned, Option<WitnessHere>), StateFileError> {
     let state_root = pinned.path();
     // Each act below goes by the path of the state root, so first the path names the root that the
     // restore holds, and no link to another.
     pinned.still_at_its_path()?;
-    leftovers_removed(state_root)?;
+    // Only the run removes the folders of a copy that a stop left: the dry run changes no name of
+    // the state root but the folder that it makes and removes.
+    if matches!(mode, Mode::Run(_)) {
+        leftovers_removed(state_root)?;
+    }
     let file = state_root.join(part::FILE);
     let (source, sides, finishing) = match publish::pending(state_root)? {
         Some(marker) => {
@@ -118,10 +259,19 @@ pub fn restore_can_empty(pinned: &PinnedRoot, accounts: bool) -> Result<Planned,
         }
         None if stands(&file)? => (file.clone(), true, None),
         None => {
-            return Ok(Planned {
-                finishing: None,
-                emptying: Emptying::NoFile,
-            });
+            // The dry run sorts the node by its names alone where no file stands: a side file is
+            // evidence of a lost witness, as the run reads it, and no copy is made.
+            let here = match &mode {
+                Mode::Run(_) => None,
+                Mode::Preview { marked, .. } => Some(here_by_names(state_root, *marked)?),
+            };
+            return Ok((
+                Planned {
+                    finishing: None,
+                    emptying: Emptying::NoFile,
+                },
+                here,
+            ));
         }
     };
     writable(state_root, &source, sides)?;
@@ -135,35 +285,81 @@ pub fn restore_can_empty(pinned: &PinnedRoot, accounts: bool) -> Result<Planned,
     }
     .map_err(|error| StoreError::failed("making a folder to check the state file", &error))?;
     copied(&source, sides, scratch.path())?;
-    #[cfg(test)]
-    tests::copied(scratch.path());
     let names = Names {
         scratch: scratch.path(),
         source: &source,
         state_root,
     };
-    let emptying = match check::parts(scratch.path(), check::Reach::Migrated) {
+    // The dry run reads the witness from the copy, as the run reads it from the node, and decides.
+    // A refusal of that read, such as a file of another program, names the file of the node.
+    let (witness, here) = match &mode {
+        Mode::Run(witness) => (*witness, None),
+        Mode::Preview {
+            staging,
+            marked,
+            decide,
+        } => {
+            let here = preview_here(scratch.path(), staging, *marked)
+                .map_err(|error| names.error(StateFileError::Store(error)))?;
+            (decide(&here), Some(here))
+        }
+    };
+    #[cfg(test)]
+    tests::copied(scratch.path());
+    let mut no_witness = || {
+        Ok(match witness {
+            // A part that the preflight read and that the file no longer holds is a loss.
+            RestoreWitness::Lost { .. } | RestoreWitness::Kept => check::NoWitness::Lost,
+            RestoreWitness::Unmade => check::NoWitness::Leave,
+        })
+    };
+    let emptying = match check::parts(scratch.path(), check::Reach::Migrated, &mut no_witness) {
         // The checks still refuse a file of another program or of a later build, whose name a
         // restore must not take.
         Ok(_)
         | Err(
             StateFileError::Store(StoreError::NotADatabase { .. })
             | StateFileError::PartDamaged { .. },
-        ) if accounts => Emptying::Replaced { file },
+        ) if accounts => Emptying::Replaced { file, witness },
         // The accounts of the node stay. A salvage after the mark copies them whole, where the
         // times or a shared page do not read, and also where the empty in place meets a page that
         // no check read, such as one of the free list. So the same copy runs here for each file,
         // from the copy of the file into a new file of the folder: accounts that do not copy
         // refuse before the mark, and the salvage after it does not stop on them at each run.
+        // A lost witness whose part holds no mark yet, and a file with no part beside a loss: the
+        // run makes the part again with the mark in a new file, by a salvage.
+        Ok(check::Checked::Whole {
+            witness: Some((found, _)),
+            ..
+        }) if matches!(witness, RestoreWitness::Lost { .. }) && found.history_lost.is_none() => {
+            accounts_copy(scratch.path()).map_err(|error| names.error(error))?;
+            Emptying::Salvage {
+                file,
+                problem: String::from(super::LOST_HERE),
+                of_witness: true,
+            }
+        }
+        Ok(check::Checked::WitnessLost) => {
+            accounts_copy(scratch.path()).map_err(|error| names.error(error))?;
+            Emptying::Salvage {
+                file,
+                problem: String::from(match witness {
+                    RestoreWitness::Kept => super::GONE_HERE,
+                    RestoreWitness::Lost { .. } | RestoreWitness::Unmade => super::NO_WITNESS,
+                }),
+                of_witness: true,
+            }
+        }
         Ok(check::Checked::Whole { .. }) => {
             accounts_copy(scratch.path()).map_err(|error| names.error(error))?;
             Emptying::InPlace { file }
         }
-        Ok(check::Checked::Damaged { problem, .. }) => {
+        Ok(check::Checked::Damaged { part, problem }) => {
             accounts_copy(scratch.path()).map_err(|error| names.error(error))?;
             Emptying::Salvage {
                 file,
                 problem: names.words(&problem),
+                of_witness: part == part::Part::Serials,
             }
         }
         // A page that the parts share: the start refuses it, and the salvage is the way back
@@ -187,14 +383,18 @@ pub fn restore_can_empty(pinned: &PinnedRoot, accounts: bool) -> Result<Planned,
             Emptying::Salvage {
                 file,
                 problem: names.words(&error.to_string()),
+                of_witness: false,
             }
         }
         Err(error) => return Err(names.error(error)),
     };
-    Ok(Planned {
-        finishing,
-        emptying,
-    })
+    Ok((
+        Planned {
+            finishing,
+            emptying,
+        },
+        here,
+    ))
 }
 
 /// The copy of the accounts of the state file in `scratch` that a salvage runs, into a new file in

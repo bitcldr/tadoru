@@ -16,15 +16,36 @@ pub fn accounts_entry() -> PathBuf {
     Path::new(PARTS_DIRECTORY).join(crate::state_file::ACCOUNTS_ENTRY_NAME)
 }
 
+/// The manifest path of the part `serials`, the serial witness: `parts/serials.sqlite`.
+pub fn witness_entry() -> PathBuf {
+    Path::new(PARTS_DIRECTORY).join(crate::state_file::WITNESS_ENTRY_NAME)
+}
+
+/// The manifest path of the copy of the serial witness that an older build wrote, which kept the
+/// witness in a file of its own.
+const OLDER_WITNESS_COPY: &str = "witness-copy/serials.sqlite";
+
 /// Whether the manifest path `path` lies under the directory of the parts of the state file.
 pub(super) fn under_parts(path: &Path) -> bool {
     path.starts_with(PARTS_DIRECTORY)
 }
 
 /// Refuse an entry `path` under `parts/` that is not a part that a backup of this build writes,
-/// the accounts alone, and the file of the accounts of an older build, which kept them in a file
-/// of their own: no code of this build reads an archive of such a build.
+/// the accounts and the serial witness. Refuse also the file of the accounts and the copy of the
+/// witness of an older build, which kept each in a file of its own: no code of this build reads an
+/// archive of such a build.
 pub(super) fn written_part(path: &Path) -> Result<(), StoreError> {
+    if path == Path::new(OLDER_WITNESS_COPY) {
+        return Err(StoreError::failed(
+            "checking the archive",
+            &Message(format!(
+                "{} is the copy of the serial witness of an older build, which kept it in a file \
+                 of its own, so this archive comes from an older build, and this build restores \
+                 none. Restore it with the build that wrote it, or make a new backup",
+                path.display()
+            )),
+        ));
+    }
     if path == Path::new(crate::auth::FILE) {
         return Err(StoreError::failed(
             "checking the archive",
@@ -36,7 +57,7 @@ pub(super) fn written_part(path: &Path) -> Result<(), StoreError> {
             )),
         ));
     }
-    if !under_parts(path) || path == accounts_entry() {
+    if !under_parts(path) || path == accounts_entry() || path == witness_entry() {
         return Ok(());
     }
     Err(StoreError::failed(

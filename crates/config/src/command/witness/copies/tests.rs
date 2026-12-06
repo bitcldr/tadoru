@@ -105,7 +105,7 @@ fn the_store_takes_the_write_of_each_verdict_and_no_other() {
             ];
             for (digest, version) in kinds {
                 let dir = tempfile::tempdir().unwrap();
-                let (store, _) = state::SerialWitness::open(dir.path()).unwrap();
+                let store = state::testing::witness(dir.path()).unwrap();
                 let held = row(first, serial, digest, version);
                 store.write_row_as_is(&held).unwrap();
                 let candidates = EDGES

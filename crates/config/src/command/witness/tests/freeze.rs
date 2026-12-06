@@ -341,7 +341,7 @@ pub(super) fn cut_after_damage(dir: &tempfile::TempDir) {
 /// Raise the row of `example.test` by five serials with the server stopped, as a crash between
 /// the row of a writer and its append leaves it.
 pub(super) fn ahead_by_five(dir: &tempfile::TempDir) {
-    let (store, _) = SerialWitness::open(&state_root(dir)).unwrap();
+    let store = state::testing::witness(&state_root(dir)).unwrap();
     let mut ahead = row(&store.read_all().unwrap(), "example.test")
         .unwrap()
         .clone();

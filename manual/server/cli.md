@@ -72,8 +72,8 @@ one command's own.
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
 | `zone journal cut`  | Refused. It writes the journal that the server holds            |
 | `zone journal settle-freeze` | Refused. It writes the journal and `control.sqlite`, which the server holds |
-| `zone witness list` | Refused. It reads `serials.sqlite`, which the server writes, as a file that nothing changes |
-| `zone witness accept`, `raise`, `reset` | Refused. They write `serials.sqlite` and `control.sqlite`, which the server holds |
+| `zone witness list` | Refused. It reads the part `serials` of `state.sqlite`, which the server writes, as a file that nothing changes |
+| `zone witness accept`, `raise`, `reset` | Refused. They write `state.sqlite` and `control.sqlite`, which the server holds |
 | `cache show`        | Needs it. The cache is in the server's memory                   |
 | `cache flush`       | Needs it, except `--all`, which then deletes the snapshot       |
 | `acme rotate-account-key` | Refused. The server writes the ACME account itself       |
@@ -94,7 +94,7 @@ lock too. `acme rotate-account-key` writes the account key, which the
 running server writes too. `zone journal
 remake`, `zone journal cut` and `zone journal settle-freeze` write the journal of a zone and
 `control.sqlite`, which the server holds. The four commands of `zone witness` read or write the
-[serial witness](glossary.md#serial-witness), `serials.sqlite`, which the server writes at each change of a zone. Each of those
+[serial witness](glossary.md#serial-witness), the part `serials` of `state.sqlite`, which the server writes at each change of a zone. Each of those
 five also refuses while the mark of a restore that did not finish stands, as `zone export` does,
 and writes nothing. `zone checkpoint`, `zone freeze` and `zone thaw` write them too. While the server runs, they
 go to it over the socket, which does the checkpoint, the freeze or the thaw itself.
@@ -318,7 +318,7 @@ path source names it. The next change writes the running list over it and keeps 
 
 A rollback keeps the serial of each zone going forward, so that a secondary takes the zone that it
 puts back. It counts from the last serial that the apex served under any zone id, which the serial
-witness `serials.sqlite` holds, and from each serial that the apex serves now, under any zone id.
+witness holds, and from each serial that the apex serves now, under any zone id.
 The served serials are these:
 
 - the serial of each zone at the apex in the running server, a stopped zone with the SOA of its
@@ -1278,7 +1278,7 @@ tadoru zone journal settle-freeze home-arpa --not-frozen
 
 A secondary server follows a zone by its serial, and takes a serial only where it is ahead of the
 one it holds. So a serial that goes back splits a secondary from this server with no word in a log.
-So does one serial with two sets of records. The server keeps `serials.sqlite` in the state root to
+So does one serial with two sets of records. The server keeps the part `serials` of `state.sqlite` to
 prevent that. It holds, for the apex of each zone, the first and the last serial that the zone
 served, and a digest of its records. Every change of a zone counts from it. Where it cannot say
 which serials a zone served, the zone stops. It answers SERVFAIL for every name until a command of
@@ -1289,9 +1289,13 @@ The four commands of `zone witness` need the server stopped. They take the lock 
 and refuse while the mark of a restore that did not finish stands. `accept`, `raise` and `reset`
 write the audit row of their command first and settle it last, with the uid of the process, as
 `uid:1000`. A command that did not finish is settled by the next start or command, which prints a
-line for it. Where the witness is lost, the first of these commands makes it again with the mark
-of a lost history, as a start does. Where no start of this build made the witness yet, `accept`,
-`raise` and `reset` refuse, and `list` says so: start the server once first.
+line for it. A command of `zone witness` never makes the witness. Where the witness is lost,
+`accept`, `raise` and `reset` refuse with `the serial witness is lost` and its cause, and change
+nothing, and `list` says so: start the server once, which makes it again with the mark of a lost
+history. Where no start of this build made the witness yet, `accept`, `raise` and `reset` refuse,
+and `list` says so: start the server once first. `list` changes no row and no page. Where the
+state file needs a writer to read, such as a journal that a crash left, each command says to start
+the server.
 
 `zone witness list` prints each row. A row says the apex, the first and the last serial, and whether
 it holds a digest. It says its state and the id of its zone. It says the time and the largest SOA
@@ -2054,9 +2058,10 @@ Run `restore` as the user of the server. Run as root, it refuses a state root th
 owns, before it makes a root or takes the lock. The files it writes would be root's, and the server
 could not open them.
 
-`backup` carries a copy of the serial witness, `serials.sqlite`, and `restore` merges it into the
-witness of the node, as [The serial witness](backup.md#the-serial-witness) says. A restore of an
-archive with no copy, from an older build, keeps the witness of the node as it is.
+`backup` carries a copy of the serial witness, the part `serials` of `state.sqlite`, as
+`parts/serials.sqlite`, and `restore` merges it into the witness of the node, as [The serial
+witness](backup.md#the-serial-witness) says. A restore of an archive with no copy keeps the witness
+of the node as it is.
 
 `restore --passphrase-file` refuses an archive that carries no MAC, before it unpacks anything. Such
 an archive is one written without a passphrase, one that a version before the MAC wrote, or one

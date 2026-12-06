@@ -47,7 +47,7 @@ fn the_page_states_the_sync_and_the_delete_of_each_store() {
     let root: &Path = dir.path();
     OPENED.with(|opened| opened.borrow_mut().clear());
     let control = crate::ControlStore::open(root).unwrap();
-    drop(crate::witness::SerialWitness::open(root).unwrap());
+    drop(crate::state_file::testing::witness(root).unwrap());
     drop(
         crate::state_file::open_at_start(root, &mut |_| {})
             .unwrap()
@@ -63,7 +63,7 @@ fn the_page_states_the_sync_and_the_delete_of_each_store() {
     // Each open by its file, or by its part for a part of the state file, and its row on the page.
     for (opened_as, file) in [
         ("control.sqlite", "control.sqlite"),
-        ("serials.sqlite", "serials.sqlite"),
+        ("serials", "state.sqlite"),
         ("record_times", "state.sqlite"),
         ("auth", "state.sqlite"),
         ("telemetry.sqlite", "telemetry.sqlite"),

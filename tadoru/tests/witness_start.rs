@@ -1,8 +1,9 @@
-//! The serial witness of the built binary. A first start makes `serials.sqlite`, and the zone
-//! serves. A start after the file is deleted stops every zone of the operator: its SOA answers
-//! SERVFAIL, and the log says that the witness is lost. Two tests hold the call of the start
-//! itself, and fail where it goes: a command of the witness that a fresh state root refuses until
-//! one start, and a restore that moves a zone past the serial that it served after the backup.
+//! The serial witness of the built binary. A first start makes the part `serials` of
+//! `state.sqlite`, and the zone serves. A start after the file is deleted stops every zone of the
+//! operator: its SOA answers SERVFAIL, and the log says that the witness is lost. Two tests hold
+//! the call of the start itself, and fail where it goes: a command of the witness that a fresh
+//! state root refuses until one start, and a restore that moves a zone past the serial that it
+//! served after the backup.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -16,7 +17,7 @@ use witness::*;
 #[test]
 fn a_deleted_witness_stops_every_zone_and_a_kept_one_serves() {
     let dir = a_zone_at(7);
-    let witness = dir.path().join("state").join("serials.sqlite");
+    let witness = dir.path().join("state").join("state.sqlite");
 
     let (server, first) = started(dir.path(), 1);
     assert_eq!(soa(&first), (0, Some(7)), "{}", logged(dir.path(), 1));
@@ -82,7 +83,7 @@ fn a_fresh_state_root_takes_a_raise_after_one_start() {
         "{}",
         said(&refused)
     );
-    assert!(!dir.path().join("state/serials.sqlite").exists());
+    assert!(!dir.path().join("state/state.sqlite").exists());
 
     let (server, _) = started(dir.path(), 1);
     stop(server);

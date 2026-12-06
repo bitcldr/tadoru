@@ -65,7 +65,7 @@ fn a_move_of_three_steps_serves_its_target_alone() {
     let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
     replayed.unwrap();
     drop(manager);
-    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
     let mut held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
     held.first = Serial::new(4_147_483_649);
     held.serial = Serial::new(4_147_483_649);
@@ -120,7 +120,7 @@ fn a_move_of_three_steps_times_its_soa_alone() {
     let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
     replayed.unwrap();
     drop(manager);
-    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
     let mut held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
     held.first = Serial::new(4_147_483_649);
     held.serial = Serial::new(4_147_483_649);
@@ -262,7 +262,7 @@ fn wide_move() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
     replayed.unwrap();
     drop(manager);
-    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
     let mut held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
     held.first = Serial::new(2_147_483_647);
     held.serial = Serial::new(2_147_483_647);
@@ -661,7 +661,7 @@ fn a_start_with_a_lost_witness_keeps_a_zone_with_no_copy_unloaded() {
     let (manager, _live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
     replayed.unwrap();
     drop(manager);
-    std::fs::remove_file(state_root(&dir).join(state::witness::FILE)).unwrap();
+    std::fs::remove_file(state_root(&dir).join(state::STATE_FILE)).unwrap();
     let (_manager, live, _witness, _replayed) = started(&dir, NOW + 200, |_| {});
     assert_eq!(
         stop_in(&live, "copy-test"),

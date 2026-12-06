@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[cfg(debug_assertions)]
 use dns_proto::{Name, Serial};
 #[cfg(debug_assertions)]
-use state::{SerialWitness, WitnessRow, WitnessState};
+use state::{WitnessRow, WitnessState};
 use tadoru_core::ChangeOrigin;
 #[cfg(debug_assertions)]
 use tadoru_core::UnixSeconds;
@@ -214,7 +214,7 @@ fn a_catalog_takes_the_serial_of_the_row_of_its_apex() {
     let seconds = serial_in(&offline.zones.clone().check().unwrap()).unwrap();
     assert!(seconds > 1_700_000_000, "{seconds}");
     drop(manager);
-    let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
+    let store = state::testing::witness(&dir.path().join("state")).unwrap();
     store.write_row_as_is(&row_at(9)).unwrap();
     drop(store);
 

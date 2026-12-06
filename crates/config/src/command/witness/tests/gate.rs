@@ -191,7 +191,7 @@ fn a_frozen_zone_behind_its_row_waits_for_the_bump() {
                 )
                 .unwrap();
         }
-        let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+        let store = state::testing::witness(&state_root(&dir)).unwrap();
         let mut ahead = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
         ahead.serial = Serial::new(6);
         store.record(&[WitnessWrite::Import(ahead)]).unwrap();
@@ -224,7 +224,7 @@ fn a_zone_that_another_stop_holds_is_not_judged() {
         // A file in place of a journal that no ledger names stops the zone for its journal.
         let id = zone::ZoneId::new("lab-test").unwrap();
         drop(manager);
-        let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+        let store = state::testing::witness(&state_root(&dir)).unwrap();
         let before = store.read_all().unwrap();
         drop(store);
         if damaged {
@@ -319,7 +319,7 @@ fn the_prune_of_a_journal_leaves_a_waiting_zone_held() {
         replayed.unwrap();
         drop(manager);
         if waits {
-            let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+            let store = state::testing::witness(&state_root(&dir)).unwrap();
             let mut ahead = row(&store.read_all().unwrap(), "example.test")
                 .unwrap()
                 .clone();

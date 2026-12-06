@@ -1,8 +1,8 @@
-//! `serials.sqlite`: the serial witness of the zones.
+//! The part `serials` of the state file `state.sqlite`: the serial witness of the zones.
 //!
 //! A row per apex holds F, the first serial that the apex served, W, the last one, and the digest
 //! of the records served with W. The store row holds the lineage of the file and the mark of a lost
-//! history. The file belongs to this node and is not replicated. `config` is its one writer.
+//! history. The part belongs to this node and is not replicated. `config` is its one writer.
 //!
 //! The judgment lives in `zone::Witnessed`. This store holds the rules a second time, below every
 //! writer: each write names its kind, and only the changes of the table of transitions pass. So a
@@ -27,7 +27,7 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use sqlite_base::part::Part;
 
 use crate::error::StoreError;
-use crate::open::{Durability, Freed, Migration, open_versioned};
+use crate::open::Migration;
 use crate::part_lock::{PartLock, Taken};
 use sqlite_base::write::WriteQueue;
 
@@ -41,7 +41,7 @@ mod restore;
 mod start;
 mod uncovered;
 
-/// The names of the metrics of this store, `serials.sqlite`.
+/// The names of the metrics of this store, the part `serials`.
 /// They follow the rule
 /// that `pipeline::telemetry` sets, and `telemetry_tests.rs` holds them to it.
 pub mod names {
@@ -69,9 +69,8 @@ pub use old_serials::OldSerials;
 use quarantine::OldWrite;
 pub use quarantine::{MAX_QUARANTINE_ROWS, QuarantineRow, UNKNOWN_EXPIRE};
 pub use restore::WitnessHere;
-pub use start::{
-    ASIDE_FILE, DAMAGED_FILE, MAX_FILE_BYTES, NEW_FILE, WitnessFound, WitnessLook, WitnessStart,
-};
+pub(crate) use start::schema_stands;
+pub use start::{WitnessFound, WitnessLook, WitnessStart};
 
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use applied::fail_next_settle_for_tests;
@@ -85,7 +84,8 @@ pub use audit::{
     settle_restored_witness_commands, settle_witness_commands, settle_witness_commands_into,
 };
 
-/// The file name inside the state root.
+/// The name of the file of the serial witness of an older build, which kept it in a file of its own
+/// in the state root. This build never reads it: a start warns once where it stands.
 pub const FILE: &str = "serials.sqlite";
 
 /// How many rows the witness holds. A row stays after its zone goes, so a zone made again at the
@@ -214,16 +214,6 @@ impl WitnessState {
             _ => None,
         }
     }
-}
-
-/// Whether an open made the file or found one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WitnessOpened {
-    /// The open made the store: no file was there, or an empty one, or a database with no schema.
-    /// The caller tells a first start from a lost witness by its own mark.
-    New,
-    /// The open found a store that an earlier open made.
-    Existing,
 }
 
 /// What the witness holds for one apex.
@@ -494,32 +484,55 @@ pub struct SerialWitness {
 }
 
 impl SerialWitness {
-    /// Open it under the state root, creating and migrating as needed, and say whether the open
-    /// made the store. Migration 1 makes the store row with the tables, so a file that has its
-    /// schema and no store row lost it, and is refused.
-    pub fn open(state_root: &Path) -> Result<(Self, WitnessOpened), StoreError> {
-        let path = state_root.join(FILE);
-        let (connection, before) =
-            open_versioned(&path, Durability::Flush, Freed::ZeroedInPlace, MIGRATIONS)?;
-        // Each write waits by the handler of its own deadline in the write queue, and a busy
-        // timeout of SQLite would clear that handler: so the connection holds none.
-        connection
-            .busy_timeout(std::time::Duration::ZERO)
-            .map_err(|error| StoreError::unopenable(&path, &error))?;
+    /// Open the part `serials` of the state file under the state root for the server, whose writes
+    /// go through the write queue of the process, each by its own deadline. The open migrates a
+    /// part of an older build, and makes the part where the file holds none, so only the step of
+    /// the state file calls it at a start, after its decision, and a caller with the server stopped
+    /// only after [`SerialWitness::look`] found the part ([`SerialWitness::open_existing`]).
+    /// Migration 1 makes the store row with the tables, so a part that has its schema and no store
+    /// row lost it, and is refused.
+    pub(crate) fn open(state_root: &Path) -> Result<Self, StoreError> {
+        let path = crate::state_file::file_in(state_root);
+        let connection = sqlite_base::part::open_part(
+            state_root,
+            Part::Serials,
+            MIGRATIONS,
+            sqlite_base::part::Busy::Handled,
+        )?;
         if read_file(&connection)?.is_none() {
             return Err(StoreError::unreadable(
                 "store",
                 "1",
-                "no row, though the file holds its schema: the mark of a lost history and the \
-                 lineage of the file are gone",
+                "no row, though the part holds its schema: the mark of a lost history and the \
+                 lineage of the witness are gone",
             ));
         }
-        let opened = if before == 0 {
-            WitnessOpened::New
-        } else {
-            WitnessOpened::Existing
-        };
-        Ok((Self::of_connection(connection, path), opened))
+        Ok(Self::of_connection(connection, path))
+    }
+
+    /// Open the part `serials` that a start made, for a command with the server stopped. It looks
+    /// first with [`SerialWitness::look`], which writes no page, and opens the part as a writer only
+    /// where it stands, at the build or below. So no command ever makes the part.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Refused`] where no part stands, where side files alone stand, or where the
+    /// part does not read: a start decides each of those. The errors of the look and of the open.
+    pub fn open_existing(state_root: &Path) -> Result<Self, StoreError> {
+        match Self::look(state_root)? {
+            WitnessLook::Store { .. } | WitnessLook::Older { .. } => Self::open(state_root),
+            WitnessLook::Absent | WitnessLook::Orphans => Err(StoreError::Refused {
+                problem: String::from(
+                    "the state file holds no serial witness: start the server once, which makes it",
+                ),
+            }),
+            WitnessLook::Damaged { problem } => Err(StoreError::Refused {
+                problem: format!(
+                    "the serial witness does not read: {problem}. Start the server once, which \
+                     makes it again with the mark of a lost history"
+                ),
+            }),
+        }
     }
 
     /// The store over `connection`, the database at `path`.

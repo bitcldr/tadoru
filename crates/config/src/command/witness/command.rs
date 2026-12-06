@@ -34,14 +34,11 @@ pub enum WitnessListing {
     /// The first start of the witness did not finish: no mark, and a store. The next start ends
     /// it, and keeps each row.
     FirstStartUnfinished,
-    /// A store of an older build, which the next start or command brings to this build.
+    /// A part of an older build, which the next start or command brings to this build.
     Older { version: u32 },
-    /// A log with frames beside the file, which the next start or command folds in. `list` changes
-    /// nothing, so it does not read the rows until then.
-    Pending,
-    /// The witness is lost: the mark, and no store, a file that does not read, or the log of a
-    /// store with no file. The next start, or `accept`, `raise` or `reset`, makes it again with the
-    /// mark of a lost history.
+    /// The witness is lost: the mark, and no part, a part that does not read, or a side file of a
+    /// state file that is gone. Only the next start makes it again, with the mark of a lost
+    /// history.
     Lost { cause: String },
     /// The store, with its store row and every row, and the copy of each secondary of the running
     /// revision whose apex has a row, or why the running revision did not read.
@@ -80,11 +77,18 @@ pub enum WitnessCommandError {
     /// No mark, and a store that does not read: the mark and the store are both gone or damaged. A
     /// command does not make a new history then.
     #[error(
-        "the mark that the serial witness exists is gone, and serials.sqlite does not read, so \
-         nothing says whether a history stands. Start the server first, which reads it as a lost \
+        "the mark that the serial witness exists is gone, and the serial witness of state.sqlite \
+         does not read, so nothing says whether a history stands. Start the server first, which reads it as a lost \
          witness and makes it again, then stop it and run this again"
     )]
     Unmarked,
+    /// The mark stands, and the witness is lost: no part, side files with no state file, or a part
+    /// that does not read. Only a start makes it again, with the mark of a lost history.
+    #[error(
+        "the serial witness is lost: {0}. Start the server once, which makes it again with the \
+         mark of a lost history, then stop it and run this again"
+    )]
+    Lost(String),
     /// A server holds the state root, and `list` reads the store with the server stopped, so that
     /// nothing changes the file while it reads.
     #[error(
@@ -414,33 +418,38 @@ pub fn witness_list(roots: &crate::Roots) -> Result<WitnessListing, WitnessComma
         Err(error) => return Err(error.into()),
     };
     let look = SerialWitness::look(state_root)?;
-    let path = state_root.join(state::witness::FILE);
+    let path = state_root.join(state::STATE_FILE);
     Ok(match (marked, look) {
-        (false, WitnessLook::Absent | WitnessLook::NoSchema) => WitnessListing::NotMade,
+        (false, WitnessLook::Absent) => WitnessListing::NotMade,
         (false, WitnessLook::Store { .. } | WitnessLook::Older { .. }) => {
             WitnessListing::FirstStartUnfinished
         }
-        (_, WitnessLook::Pending) => WitnessListing::Pending,
         (false, WitnessLook::Orphans) => WitnessListing::UnmarkedLoss {
             cause: format!(
-                "{} is gone, and its log stands beside its name",
+                "{} is gone, and a side file of it stands beside its name",
                 path.display()
             ),
         },
         (false, WitnessLook::Damaged { problem }) => WitnessListing::UnmarkedLoss {
-            cause: format!("{} does not read: {problem}", path.display()),
-        },
-        (true, WitnessLook::Orphans) => WitnessListing::Lost {
             cause: format!(
-                "{} is gone, and its log stands beside its name",
+                "the serial witness of {} does not read: {problem}",
                 path.display()
             ),
         },
-        (true, WitnessLook::Absent | WitnessLook::NoSchema) => WitnessListing::Lost {
-            cause: format!("{} is gone", path.display()),
+        (true, WitnessLook::Orphans) => WitnessListing::Lost {
+            cause: format!(
+                "{} is gone, and a side file of it stands beside its name",
+                path.display()
+            ),
+        },
+        (true, WitnessLook::Absent) => WitnessListing::Lost {
+            cause: format!("{} holds no serial witness", path.display()),
         },
         (true, WitnessLook::Damaged { problem }) => WitnessListing::Lost {
-            cause: format!("{} does not read: {problem}", path.display()),
+            cause: format!(
+                "the serial witness of {} does not read: {problem}",
+                path.display()
+            ),
         },
         (true, WitnessLook::Older { version }) => WitnessListing::Older { version },
         (true, WitnessLook::Store { file, rows }) => {
@@ -1473,28 +1482,45 @@ impl ConfigManager {
         now: i64,
     ) -> Result<OpenedWitness, WitnessCommandError> {
         let state_root = &self.roots.state.path;
-        if self.control.witness_since()?.is_none() {
-            match SerialWitness::look(state_root)? {
-                WitnessLook::Absent | WitnessLook::NoSchema => {
-                    return Err(WitnessCommandError::NotMade(word));
-                }
-                WitnessLook::Store { .. } | WitnessLook::Older { .. } | WitnessLook::Pending => {
-                    return Err(WitnessCommandError::FirstStartUnfinished);
-                }
-                WitnessLook::Orphans | WitnessLook::Damaged { .. } => {
-                    return Err(WitnessCommandError::Unmarked);
-                }
+        let marked = self.control.witness_since()?.is_some();
+        // The look writes no page and makes no part, so a command that refuses here changes
+        // nothing: only a start decides a witness that is not there or does not read.
+        match (marked, SerialWitness::look(state_root)?) {
+            (false, WitnessLook::Absent) => return Err(WitnessCommandError::NotMade(word)),
+            (false, WitnessLook::Store { .. } | WitnessLook::Older { .. }) => {
+                return Err(WitnessCommandError::FirstStartUnfinished);
             }
+            (false, WitnessLook::Orphans | WitnessLook::Damaged { .. }) => {
+                return Err(WitnessCommandError::Unmarked);
+            }
+            (true, WitnessLook::Absent) => {
+                return Err(WitnessCommandError::Lost(String::from(
+                    "the state file holds no serial witness",
+                )));
+            }
+            (true, WitnessLook::Orphans) => {
+                return Err(WitnessCommandError::Lost(String::from(
+                    "the state file is gone, and a side file of it stands",
+                )));
+            }
+            (true, WitnessLook::Damaged { problem }) => {
+                return Err(WitnessCommandError::Lost(format!(
+                    "it does not read: {problem}"
+                )));
+            }
+            (true, WitnessLook::Store { .. } | WitnessLook::Older { .. }) => {}
         }
-        let path = state_root.join(state::witness::FILE);
-        let start = SerialWitness::open_at_start(state_root, &self.control, UnixSeconds::new(now))
-            .map_err(|error| match error {
-                state::StoreError::WitnessRemake { .. } => WitnessStartError::Remake(error),
-                error => WitnessStartError::Open {
-                    path: path.clone(),
-                    error,
-                },
+        let path = state_root.join(state::STATE_FILE);
+        let store =
+            SerialWitness::open_existing(state_root).map_err(|error| WitnessStartError::Open {
+                path: path.clone(),
+                error,
             })?;
+        let start = state::WitnessStart {
+            rows: store.read_all()?,
+            store,
+            found: WitnessFound::Marked,
+        };
         let mut settled = Vec::new();
         state::settle_witness_commands_into(
             &self.control,

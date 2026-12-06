@@ -561,7 +561,7 @@ fn a_rollback_stop_leaves_a_wait_for_a_thaw_as_it_is() {
                 .unwrap();
         }
         drop(manager);
-        let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+        let store = state::testing::witness(&state_root(&dir)).unwrap();
         store
             .record(&[state::WitnessWrite::Serve(WitnessRow {
                 spent_at: None,

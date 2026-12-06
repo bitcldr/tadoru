@@ -7,21 +7,28 @@ const HALF: u32 = 1 << 31;
 
 pub(super) fn store() -> (tempfile::TempDir, SerialWitness) {
     let dir = tempfile::tempdir().unwrap();
-    let (store, opened) = SerialWitness::open(dir.path()).unwrap();
-    assert_eq!(opened, WitnessOpened::New);
+    let store = crate::state_file::testing::witness(dir.path()).unwrap();
     (dir, store)
 }
 
-/// The witness zeroes the cells that a delete drops, and adds no write for it: FAST. Break: open it
-/// with the default of SQLite.
+/// The witness zeroes the cells and the pages that a delete frees, as each part of the state file
+/// does: ON. Break: open it with the default of SQLite.
+// Only a build with debug assertions records the settings of each open.
+#[cfg(debug_assertions)]
 #[test]
 fn the_witness_zeroes_the_cells_that_it_drops() {
-    let (_dir, store) = store();
-    let set: i64 = store
-        .lock()
-        .query_row("PRAGMA secure_delete", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(set, 2);
+    use crate::open::seen::OPENED;
+    OPENED.with(|opened| opened.borrow_mut().clear());
+    let (_dir, _store) = store();
+    let set = OPENED.with(|opened| {
+        opened
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(name, _, _)| name == "serials")
+            .map(|(_, _, secure)| *secure)
+    });
+    assert_eq!(set, Some(1));
 }
 
 /// The lowercased wire form of `text`, such as `home.arpa`.
@@ -67,7 +74,7 @@ pub(super) fn served(name: &str, first: u32, serial: u32) -> WitnessRow {
 
 /// A connection of its own to the file of `dir`, as a hand edit would use.
 pub(super) fn by_hand(dir: &tempfile::TempDir) -> Connection {
-    Connection::open(dir.path().join(FILE)).unwrap()
+    Connection::open(dir.path().join(sqlite_base::part::FILE)).unwrap()
 }
 
 /// Put `row` into the file of `dir` by hand, with the text `name` in its column of that name.
@@ -178,33 +185,11 @@ fn a_reopened_file_gives_the_same_rows_and_the_same_lineage() {
     assert_eq!(rows(&store), written);
     drop(store);
 
-    let (again, opened) = SerialWitness::open(dir.path()).unwrap();
-    assert_eq!(opened, WitnessOpened::Existing);
+    let again = SerialWitness::open(dir.path()).unwrap();
     assert_eq!(rows(&again), written);
     assert_eq!(again.file().unwrap(), file);
     let (_other_dir, other) = self::store();
     assert_ne!(other.file().unwrap().lineage, file.lineage);
-}
-
-/// An empty file, a database with no schema and no file at all are each a store that the open
-/// makes, `New`, with its store row. The caller tells a first start from a loss by its own mark.
-#[test]
-fn an_empty_file_opens_as_a_new_store() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join(FILE), b"").unwrap();
-    let (store, opened) = SerialWitness::open(dir.path()).unwrap();
-    assert_eq!(opened, WitnessOpened::New);
-    assert_eq!(store.file().unwrap().history_lost, None);
-
-    let other = tempfile::tempdir().unwrap();
-    Connection::open(other.path().join(FILE))
-        .unwrap()
-        .execute_batch("CREATE TABLE unrelated (one INTEGER)")
-        .unwrap();
-    assert_eq!(
-        SerialWitness::open(other.path()).unwrap().1,
-        WitnessOpened::New
-    );
 }
 
 /// A file that holds its schema and has lost its store row is refused: with rows of the witness,

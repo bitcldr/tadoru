@@ -3,22 +3,17 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use dns_proto::Serial;
-use state::{StoreError, WitnessFound, WitnessWrite};
+use state::{SerialWitness, StoreError, WitnessFound, WitnessWrite};
 use tadoru_core::UnixSeconds;
 
 use super::*;
-use crate::command::witness::{RestoreStage, WitnessHereKind, WitnessRestore, WitnessRestoreError};
+use crate::command::witness::{WitnessHereKind, WitnessRestore, WitnessRestoreError};
 
 /// The copy of the witness of `dir` that a backup carries, opened as a restore opens it, with the
 /// directory that holds it.
 pub(super) fn copy_of(dir: &tempfile::TempDir) -> (tempfile::TempDir, SerialWitness) {
     let copy = tempfile::tempdir().unwrap();
-    state::backup::online_backup(
-        &state_root(dir).join(state::witness::FILE),
-        &copy.path().join(state::witness::FILE),
-    )
-    .unwrap();
-    let opened = SerialWitness::open_copy(copy.path()).unwrap();
+    let opened = state::testing::witness_copy(&state_root(dir), copy.path()).unwrap();
     (copy, opened)
 }
 
@@ -27,6 +22,26 @@ pub(super) fn ledger() -> (tempfile::TempDir, ControlStore) {
     let dir = tempfile::tempdir().unwrap();
     let ledger = ControlStore::open(dir.path()).unwrap();
     (dir, ledger)
+}
+
+/// The parts of the state file of `dir` as a restore puts them back before its merge, with the
+/// witness as `witness` decides: the part here stays, or comes back with the mark of a lost
+/// history, or none is made.
+pub(super) fn parts_restored(
+    dir: &tempfile::TempDir,
+    witness: state::state_file::RestoreWitness,
+) -> state::state_file::Restored {
+    let root = state_root(dir);
+    let pinned = state::backup::PinnedRoot::open(&root).unwrap();
+    let held = state::auth_lock::AuthLock::take_waiting(&root, || {}).unwrap();
+    state::state_file::restore_parts(&pinned, &held, None, None, witness).unwrap()
+}
+
+/// The decision of a restore for the witness at `now` where a witness existed or a copy comes.
+pub(super) fn lost_at(now: i64) -> state::state_file::RestoreWitness {
+    state::state_file::RestoreWitness::Lost {
+        at: UnixSeconds::new(now),
+    }
 }
 
 /// A node that served `example.test` through one start, stopped again.
@@ -57,7 +72,7 @@ pub(super) fn served_row(name: &str, serial: u32) -> WitnessRow {
 
 /// A store under `dir` with `count` served rows of the names `<prefix>N.test`.
 fn store_of(dir: &std::path::Path, prefix: &str, count: usize) -> SerialWitness {
-    let (store, _) = SerialWitness::open(dir).unwrap();
+    let store = state::testing::witness(dir).unwrap();
     let writes: Vec<WitnessWrite> = (0..count)
         .map(|n| WitnessWrite::Serve(served_row(&format!("{prefix}{n}.test"), 40)))
         .collect();
@@ -89,7 +104,7 @@ fn the_preflight_refuses_a_union_past_the_limit_with_its_way_out_and_changes_not
             now: NOW,
         };
         let preflight = restore.preflight(&staged, false, scratch.path());
-        let (local, _) = SerialWitness::open(here.path()).unwrap();
+        let local = state::testing::witness(here.path()).unwrap();
         assert_eq!(local.read_all().unwrap(), before, "{each}");
         match refused {
             true => {
@@ -227,7 +242,7 @@ fn a_copy_with_a_lost_history_stops_each_apex_with_no_row_until_accept() {
         let there = tempfile::tempdir().unwrap();
         let copy = match lost {
             true => SerialWitness::lost_scratch(there.path(), UnixSeconds::new(NOW - 50)).unwrap(),
-            false => SerialWitness::open(there.path()).unwrap().0,
+            false => state::testing::witness(there.path()).unwrap(),
         };
         let control = ControlStore::open(&state_root(&dir)).unwrap();
         let restored = WitnessRestore {
@@ -266,7 +281,7 @@ fn a_copy_with_a_lost_history_stops_each_apex_with_no_row_until_accept() {
     }
 }
 
-/// A node with no witness of its own, and an archive with a copy: the merge makes the store with
+/// A node with no witness of its own, and an archive with a copy: the restore makes the part with
 /// the mark of a lost history, each restored zone stops fenced, and `accept` lifts it. The control:
 /// the same copy restored onto the node that made it serves.
 #[test]
@@ -285,6 +300,9 @@ fn a_node_with_no_witness_of_its_own_stops_each_restored_zone_until_accept() {
             true => copy_of(&dir),
             false => copy_of(&origin),
         };
+        if !own {
+            parts_restored(&dir, lost_at(NOW + 1));
+        }
         let control = ControlStore::open(&state_root(&dir)).unwrap();
         let restored = WitnessRestore {
             state_root: &state_root(&dir),
@@ -342,9 +360,17 @@ fn a_restore_writes_the_witness_and_its_mark_only_where_a_store_stands_or_comes(
                     .mark_witness_since(UnixSeconds::new(NOW - 10))
                     .unwrap();
             }
-            "store" => drop(SerialWitness::open(&state_root(&dir)).unwrap()),
+            "store" => drop(state::testing::witness(&state_root(&dir)).unwrap()),
             _ => {}
         }
+        parts_restored(
+            &dir,
+            match case {
+                "neither" => state::state_file::RestoreWitness::Unmade,
+                "store" => state::state_file::RestoreWitness::Kept,
+                _ => lost_at(NOW + 1),
+            },
+        );
         let restored = WitnessRestore {
             state_root: &state_root(&dir),
             ledger: &control,
@@ -353,7 +379,7 @@ fn a_restore_writes_the_witness_and_its_mark_only_where_a_store_stands_or_comes(
         }
         .merge()
         .unwrap();
-        let file = state_root(&dir).join(state::witness::FILE);
+        let file = state_root(&dir).join(state::STATE_FILE);
         match case {
             "neither" => {
                 assert_eq!(restored.found, None);
@@ -397,17 +423,17 @@ fn put_ledger(dir: &tempfile::TempDir, staged: &std::path::Path) {
 }
 
 /// A node whose witness is lost, restored from an archive whose ledger holds no mark and that
-/// carries no copy: the preflight writes the mark into the staged ledger, so the merge reads the
-/// loss and makes the store again, and the next start keeps the lost history. The control: a node
-/// with no mark comes back as a first start. Break: write no mark into the staged ledger, and the
-/// lost node comes back as a first start too.
+/// carries no copy: the preflight writes the mark into the staged ledger, so the preflight decides
+/// the loss, the restore makes the part again, and the next start keeps the lost history. The
+/// control: a node with no mark comes back as a first start. Break: write no mark into the staged
+/// ledger, and the lost node comes back as a first start too.
 #[test]
 fn a_lost_witness_stays_lost_over_an_archive_with_no_mark() {
     for lost in [true, false] {
         let dir = match lost {
             true => {
                 let dir = served_node();
-                std::fs::remove_file(state_root(&dir).join(state::witness::FILE)).unwrap();
+                std::fs::remove_file(state_root(&dir).join(state::STATE_FILE)).unwrap();
                 dir
             }
             false => {
@@ -444,6 +470,7 @@ fn a_lost_witness_stays_lost_over_an_archive_with_no_mark() {
         assert_eq!(staged.witness_since().unwrap().is_some(), lost);
         drop(staged);
         put_ledger(&dir, staged_dir.path());
+        parts_restored(&dir, preflight.decision(NOW + 1));
         let control = ControlStore::open(&state_root(&dir)).unwrap();
         let restored = WitnessRestore {
             state_root: &state_root(&dir),
@@ -472,7 +499,7 @@ fn a_lost_witness_stays_lost_over_an_archive_with_no_mark() {
 
 /// A store under `dir` whose one row lies at 2^31 from its first serial, which no write makes.
 fn past_the_bound_copy(dir: &std::path::Path) -> SerialWitness {
-    let (copy, _) = SerialWitness::open(dir).unwrap();
+    let copy = state::testing::witness(dir).unwrap();
     copy.write_row_as_is(&WitnessRow {
         first: Serial::new(0),
         serial: Serial::new(1 << 31),
@@ -495,7 +522,7 @@ fn the_settles_before_a_refusal_come_with_it() {
         let there = tempfile::tempdir().unwrap();
         let copy = match refused {
             true => past_the_bound_copy(there.path()),
-            false => SerialWitness::open(there.path()).unwrap().0,
+            false => state::testing::witness(there.path()).unwrap(),
         };
         let (_staged_dir, staged) = ledger();
         let scratch = tempfile::tempdir().unwrap();
@@ -534,56 +561,5 @@ fn the_settles_before_a_refusal_come_with_it() {
         };
         let states: Vec<_> = settled.iter().map(|one| (one.command, one.state)).collect();
         assert_eq!(states, [(other, AuditState::Unknown)], "refused {refused}");
-    }
-}
-
-/// A name of the witness here that is not the state root's alone names the way out of where the
-/// restore stands: the restore again before the mark, the same archive again on a run again and
-/// after the files.
-#[test]
-fn a_name_of_the_witness_here_names_the_way_out_of_its_stage() {
-    let dir = served_node();
-    let outside = tempfile::tempdir().unwrap();
-    let elsewhere = outside.path().join("elsewhere");
-    std::fs::rename(state_root(&dir).join(state::witness::FILE), &elsewhere).unwrap();
-    std::fs::hard_link(&elsewhere, state_root(&dir).join(state::witness::FILE)).unwrap();
-    let control = ControlStore::open(&state_root(&dir)).unwrap();
-    let (_staged_dir, staged) = ledger();
-    let scratch = tempfile::tempdir().unwrap();
-    let restore = WitnessRestore {
-        state_root: &state_root(&dir),
-        ledger: &control,
-        copy: None,
-        now: NOW + 2,
-    };
-    let texts = [
-        (
-            RestoreStage::Preflight,
-            restore
-                .preflight(&staged, false, scratch.path())
-                .unwrap_err(),
-            "Nothing was replaced",
-        ),
-        (
-            RestoreStage::Rerun,
-            restore
-                .preflight(&staged, true, scratch.path())
-                .unwrap_err(),
-            "still unfinished",
-        ),
-        (
-            RestoreStage::Merge,
-            restore.merge().unwrap_err(),
-            "are in place",
-        ),
-    ];
-    for (stage, refused, said) in texts {
-        assert!(
-            matches!(refused.error, WitnessRestoreError::NotPlain { stage: at, .. } if at == stage),
-            "{refused}"
-        );
-        let text = refused.to_string();
-        assert!(text.contains(said), "{stage:?}: {text}");
-        assert!(!text.contains("run the command again"), "{text}");
     }
 }

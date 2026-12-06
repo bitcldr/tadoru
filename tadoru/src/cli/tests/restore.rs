@@ -1605,8 +1605,9 @@ fn a_restore_over_a_frozen_zone_is_refused() {
     );
     assert_eq!(digests_under(&roots.config.path), config_before);
     // The run with --yes reads the running revision beside the owner, which opens
-    // `control.sqlite` and can rewrite its own pages. Nothing else in the state root moves,
-    // the staging directory included, and the ledger keeps its rows.
+    // `control.sqlite`, and its preflight reads the serial witness, which opens `state.sqlite` as
+    // a start does. Each can rewrite its own pages. Nothing else in the state root moves, the
+    // staging directory included, and the ledger keeps its rows.
     let kept = |set: std::collections::BTreeMap<PathBuf, Vec<u8>>| {
         set.into_iter()
             .filter(|(path, _)| {
@@ -1618,6 +1619,7 @@ fn a_restore_over_a_frozen_zone_is_refused() {
                     && name != state::auth_lock::FILE
                     && name != state::auth_lock::GATE
                     && !name.starts_with("control.sqlite")
+                    && !name.starts_with(state::STATE_FILE)
             })
             .collect::<std::collections::BTreeMap<_, _>>()
     };

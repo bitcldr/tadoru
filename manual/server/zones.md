@@ -832,12 +832,13 @@ is ahead of the one that it holds. So the server holds each zone to two rules:
   arithmetic of RFC 1982.
 - One serial names one set of records. A change of the records always comes with a new serial.
 
-It keeps the serial witness in `serials.sqlite` in the state root for that. The witness holds the
-name of each zone, its apex, the first and the last serial that it served, and a digest of its
-records. Every change counts from it, whatever zone id serves the apex. These are a dynamic update,
-a change through the API, a hand edit, a thaw, a rollback and a restore. Where a change would serve
-a serial that is not ahead, the server moves the serial past the one that the zone served. It uses
-the `serial` scheme of the zone. It logs `moved the serial of a zone past the serial it served`. A
+It keeps the serial witness, the part `serials` of `state.sqlite` in the state root, for that. The
+witness holds the name of each zone, its apex, the first and the last serial that it served, and a
+digest of its records. Every change counts from it, whatever zone id serves the apex. These are a
+dynamic update, a change through the API, a hand edit, a thaw, a rollback and a restore. Where a
+change would serve a serial that is not ahead, the server moves the serial past the one that the
+zone served. It uses the `serial` scheme of the zone. It logs `moved the serial of a zone past the
+serial it served`. A
 command with the server stopped, such as an offline rollback, holds no witness. It keeps its serial,
 with a warning where the serial cannot move. The next start moves it past the witness. A hand edit
 that keeps the serial, or writes one behind, gets the moved serial back in its own `records.zone`.
@@ -880,9 +881,13 @@ freeze can reach past the witness in one step, the thaw is refused with its way 
 the same thaw with the server stopped. After it, the next start moves the serial past the witness.
 
 Where the witness cannot say which serials a zone served, the zone stops until a command of `tadoru
-zone witness` names it. That happens after the file is lost, and after a restore onto a new machine.
-[A zone that the serial witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops) says
-what to run.
+zone witness` names it. That happens after the witness is lost, and after a restore onto a new
+machine. A command of `tadoru zone witness` needs a witness that a start made, and never makes one:
+where the witness is lost, the command refuses and says to start the server once, which makes it
+again with the mark of a lost history. `tadoru zone witness list` changes no row. Where the state
+file needs a writer to read, such as a journal that a crash left, a command says to start the
+server. [A zone that the serial witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops)
+says what to run.
 
 ## Zone transfers
 

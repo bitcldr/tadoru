@@ -61,7 +61,7 @@ fn a_raise_lifts_one_apex_and_accept_lifts_the_rest() {
     assert_eq!(others(&listen), [(0, Some(7)); 2]);
     stop(server);
 
-    std::fs::remove_file(dir.path().join("state/serials.sqlite")).expect("the witness goes");
+    std::fs::remove_file(dir.path().join("state/state.sqlite")).expect("the witness goes");
     let (server, _) = started_on(dir.path(), 2, Some(&listen));
     assert_eq!(soa(&listen).0, 2, "SERVFAIL: {}", logged(dir.path(), 2));
     assert_eq!(others(&listen), [(2, None); 2], "{}", logged(dir.path(), 2));
@@ -213,7 +213,7 @@ fn the_audit_row_names_the_uid_of_the_process() {
 /// histories leaves it. With `other`, the row names other records at its serial than its zone.
 #[cfg(debug_assertions)]
 fn fenced(dir: &std::path::Path, name: &str, other: bool) {
-    let (store, _) = state::SerialWitness::open(&dir.join("state")).expect("the witness opens");
+    let store = state::testing::witness(&dir.join("state")).expect("the witness opens");
     let mut row = store
         .read_all()
         .expect("the rows read")

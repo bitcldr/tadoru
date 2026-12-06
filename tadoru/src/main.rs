@@ -780,7 +780,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     if let Some(signal) = stops.pending() {
         return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
     }
-    open_serial_witness(&manager)?;
+    open_serial_witness(&manager, &mut state_opened)?;
     if let Some(signal) = stops.pending() {
         return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
     }
@@ -1339,14 +1339,15 @@ fn open_manager(
 }
 
 /// The serial witness, opened and settled before the recovery.
-fn open_serial_witness(manager: &config::ConfigManager) -> Result<(), Box<dyn std::error::Error>> {
-    // The serial witness, before the recovery and before anything publishes a zone: it is made at
-    // the first start of this build, made again with the mark of a lost history where it is lost,
-    // and each command of `tadoru zone witness` that the last run did not finish is settled.
-    // A file that cannot be read for
-    // another cause than damage refuses the start, and nothing moves. The error names the stage
-    // that failed and what the start left.
-    let witness = manager.witness().open_witness(unix_time())?;
+fn open_serial_witness(
+    manager: &config::ConfigManager,
+    state_opened: &mut state::state_file::OpenedState,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Before the recovery and before anything publishes a zone, from the part `serials` that the
+    // step of the state file made, checked or made again with the mark of a lost history. Each
+    // command of `tadoru zone witness` that the last run did not finish is settled. A read that
+    // fails for another cause than damage refuses the start, and the error names the stage.
+    let witness = manager.witness().open_started(state_opened, unix_time())?;
     tracing::info!(
         found = ?witness.found,
         rows = witness.rows,

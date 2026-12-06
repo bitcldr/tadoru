@@ -579,11 +579,10 @@ fn a_row_with_no_expire_needs_a_stated_one() {
     );
 }
 
-/// Fill the quarantine of `store` by hand with `rows` rows of the apexes `z000001.` on, each with
-/// the deadline `until`.
-fn fill_quarantine(store: &SerialWitness, rows: usize, until: i64) {
-    store
-        .lock()
+/// Fill the quarantine of the witness of `dir` by hand with `rows` rows of the apexes `z000001.`
+/// on, each with the deadline `until`.
+fn fill_quarantine(dir: &tempfile::TempDir, rows: usize, until: i64) {
+    by_hand(dir)
         .execute(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
              INSERT INTO quarantine (apex, name, until, max_expire, command)
@@ -601,7 +600,7 @@ fn fill_quarantine(store: &SerialWitness, rows: usize, until: i64) {
 /// keeps its prune of the passed row nowhere.
 #[test]
 fn a_full_quarantine_refuses_a_new_quarantine_row() {
-    let (_dir, store) = store();
+    let (dir, store) = store();
     store
         .record(&[
             WitnessWrite::Serve(served("home.arpa", 5, 5)),
@@ -610,7 +609,7 @@ fn a_full_quarantine_refuses_a_new_quarantine_row() {
             WitnessWrite::Serve(served("z000001", 1, 2)),
         ])
         .unwrap();
-    fill_quarantine(&store, MAX_QUARANTINE_ROWS, NOW + 1_000);
+    fill_quarantine(&dir, MAX_QUARANTINE_ROWS, NOW + 1_000);
     for result in [
         store
             .intent_of(
@@ -745,7 +744,7 @@ fn a_reset_with_no_zone_frees_a_place_for_a_merge() {
     let ledger_dir = tempfile::tempdir().unwrap();
     let ledger = crate::ControlStore::open(ledger_dir.path()).unwrap();
     let copy_dir = tempfile::tempdir().unwrap();
-    let (copy, _) = SerialWitness::open(copy_dir.path()).unwrap();
+    let copy = crate::state_file::testing::witness(copy_dir.path()).unwrap();
     copy.record(&[WitnessWrite::Serve(served("new.test", 1, 1))])
         .unwrap();
     match store.merge(&copy, &ledger, UnixSeconds::new(NOW)) {
@@ -815,13 +814,13 @@ fn the_prune_keeps_a_row_while_a_witness_row_stands() {
 #[test]
 fn a_kept_row_counts_against_the_limit() {
     for kept in [true, false] {
-        let (_dir, store) = store();
+        let (dir, store) = store();
         for serial in [5, 6] {
             store
                 .record(&[WitnessWrite::Serve(served("home.arpa", 5, serial))])
                 .unwrap();
         }
-        fill_quarantine(&store, MAX_QUARANTINE_ROWS, NOW - 1);
+        fill_quarantine(&dir, MAX_QUARANTINE_ROWS, NOW - 1);
         // The last row waits for its deadline, so the witness, which holds home.arpa, has room
         // for the apexes of all the others.
         store
@@ -832,8 +831,8 @@ fn a_kept_row_counts_against_the_limit() {
             )
             .unwrap();
         if kept {
-            store
-                .lock()
+            // By hand: the authorizer of the part takes no table of a statement of its own.
+            by_hand(&dir)
                 .execute(
                     "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
                      INSERT INTO witness (apex, name, first, serial, digest, digest_version,

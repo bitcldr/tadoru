@@ -24,7 +24,7 @@ fn restart(
 /// server stopped.
 #[cfg(debug_assertions)]
 fn change_row(dir: &tempfile::TempDir, change: impl FnOnce(WitnessRow) -> WitnessRow) {
-    let (store, _) = SerialWitness::open(&state_root(dir)).unwrap();
+    let store = state::testing::witness(&state_root(dir)).unwrap();
     let rows = store.read_all().unwrap();
     let row = row(&rows, "copy.test").unwrap().clone();
     store.write_row_as_is(&change(row)).unwrap();

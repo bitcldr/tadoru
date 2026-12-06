@@ -83,8 +83,8 @@ const DRY_RUN: &[&str] = &[
     "  <dir>/state/generations/1/zones/lab-test/zone.toml",
     "  <dir>/state/generations/current",
     "nothing here will be deleted",
-    "a new state file with the accounts of the archive and no time in it takes the place of \
-     <dir>/state/state.sqlite, and the old one goes aside unread",
+    "a new state file with the accounts of the archive, the serial witness of \
+     <dir>/state/state.sqlite and no time in it takes its place, and the old one goes aside",
     "it puts the accounts of the archive in place of those in <dir>/state/state.sqlite, and ends \
      the sessions of the archive",
     "and it writes <dir>/config from the restored configuration",
@@ -92,7 +92,9 @@ const DRY_RUN: &[&str] = &[
     "nothing was replaced. Run it again with --yes to do it",
 ];
 
-/// What the run with `--yes` prints on standard output, word for word.
+/// What the run with `--yes` prints on standard output, word for word. The reads of the part
+/// `serials` of the file here before it goes aside leave its `-wal` and its `-shm`, which go aside
+/// with it.
 const RUN: &[&str] = &[
     "<dir>/backup.tar.gz holds revision 1, written by version <version>",
     "this archive carries no MAC, so nothing checked that its files are as they were written",
@@ -106,16 +108,18 @@ const RUN: &[&str] = &[
     "  <dir>/state/generations/1/zones/lab-test/zone.toml",
     "  <dir>/state/generations/current",
     "nothing here will be deleted",
-    "a new state file with the accounts of the archive and no time in it takes the place of \
-     <dir>/state/state.sqlite, and the old one goes aside unread",
+    "a new state file with the accounts of the archive, the serial witness of \
+     <dir>/state/state.sqlite and no time in it takes its place, and the old one goes aside",
     "it puts the accounts of the archive in place of those in <dir>/state/state.sqlite, and ends \
      the sessions of the archive",
     "and it writes <dir>/config from the restored configuration",
     "1 of the rows of the copy change nothing here",
-    "a new state file with the accounts of the archive and no time in it took the place of the \
-     one here, which went aside unread to <dir>/state/state.sqlite.damaged",
-    "<dir>/state/state.sqlite.damaged still holds the accounts, the password hashes and the \
-     sessions that this restore replaced: delete it once the restore checks out",
+    "a new state file with the accounts of the archive, the serial witness of the node and no \
+     time in it took the place of the one here, which went aside to <dir>/state/state.sqlite.damaged-wal, \
+     <dir>/state/state.sqlite.damaged-shm, <dir>/state/state.sqlite.damaged",
+    "<dir>/state/state.sqlite.damaged-wal, <dir>/state/state.sqlite.damaged-shm, \
+     <dir>/state/state.sqlite.damaged still hold the accounts, the password hashes and the \
+     sessions that this restore replaced: delete them once the restore checks out",
     "the accounts of the archive took the place of those here, and its sessions ended, \
      because a session is one node's",
     "restored 8 files",
@@ -165,8 +169,8 @@ const BLOCKED: &[&str] = &[
     "  <dir>/state/generations/current",
     "this removes 1 directory, including:",
     "  <dir>/state/generations/999",
-    "a new state file with the accounts of the archive and no time in it takes the place of \
-     <dir>/state/state.sqlite, and the old one goes aside unread",
+    "a new state file with the accounts of the archive, the serial witness of \
+     <dir>/state/state.sqlite and no time in it takes its place, and the old one goes aside",
     "it puts the accounts of the archive in place of those in <dir>/state/state.sqlite, and ends \
      the sessions of the archive",
     "this cannot remove 1 entry that is neither a file nor a directory, including:",
@@ -194,8 +198,8 @@ const BLOCKED_RUN: &[&str] = &[
     "  <dir>/state/generations/current",
     "this removes 1 directory, including:",
     "  <dir>/state/generations/999",
-    "a new state file with the accounts of the archive and no time in it takes the place of \
-     <dir>/state/state.sqlite, and the old one goes aside unread",
+    "a new state file with the accounts of the archive, the serial witness of \
+     <dir>/state/state.sqlite and no time in it takes its place, and the old one goes aside",
     "it puts the accounts of the archive in place of those in <dir>/state/state.sqlite, and ends \
      the sessions of the archive",
 ];
@@ -233,7 +237,8 @@ fn a_dry_run_over_a_blocker_of_the_sweep_prints_it_in_its_place() {
 }
 
 /// What the dry run over the link and a directory at `state.sqlite-journal` prints on
-/// standard output.
+/// standard output. The serial witness is a part of the state file, so the refusal of the times
+/// stops its dry run too, and no line of a merge comes.
 const TWO_BLOCKED: &[&str] = &[
     "<dir>/backup.tar.gz holds revision 1, written by version <version>",
     "this archive carries no MAC, so nothing checked that its files are as they were written",
@@ -262,7 +267,6 @@ const TWO_BLOCKED: &[&str] = &[
      side files with no link followed, and moves nothing at their names. Move it away by hand, \
      then run the same archive again",
     "and it writes <dir>/config from the restored configuration",
-    "1 of the rows of the copy change nothing here",
     "nothing was replaced. Run it again with --yes to do it",
 ];
 

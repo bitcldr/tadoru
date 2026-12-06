@@ -1,4 +1,4 @@
-//! The table `applied` of `serials.sqlite`: one entry per audited command, `accept`, `raise` or
+//! The table `applied` of the part `serials`: one entry per audited command, `accept`, `raise` or
 //! `reset`, written in the transaction of its rows.
 //!
 //! The command writes its audit row in `control.sqlite` first, at `received`. Then it writes its
@@ -12,7 +12,7 @@ use tadoru_core::UnixSeconds;
 use super::{SerialWitness, WitnessFile};
 use crate::error::StoreError;
 
-/// The second migration of `serials.sqlite`.
+/// The second migration of the part `serials`.
 pub(super) const MIGRATION_2: &str = "
     -- One entry per audited command. `settled` is 'open' from the transaction of the rows until
     -- the settle, and `settled_at` is set exactly when it is not 'open'.

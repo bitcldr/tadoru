@@ -3,7 +3,7 @@
 //!
 //! A table of their own, and no rows of `commands`. A row of `commands` at `received` is one that
 //! the recovery of a start discards, and an audit row at `received` settles by the id that
-//! `serials.sqlite` holds ([`crate::witness::settle_of`]). Each row holds what the settle needs:
+//! the part `serials` holds ([`crate::witness::settle_of`]). Each row holds what the settle needs:
 //! the lineage of the witness that the command writes to, its mark of a lost history, and the
 //! intent whole, one row of `witness_command_rows` per apex. Its fingerprint is the fingerprint
 //! that `applied` holds, so the read checks the two together.

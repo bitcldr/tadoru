@@ -1,4 +1,5 @@
-//! The apexes whose old serials no quarantine row holds: the table `uncovered` of `serials.sqlite`.
+//! The apexes whose old serials no quarantine row holds: the table `uncovered` of the part
+//! `serials`.
 //!
 //! A witness row says what this node served from its first serial F on. A quarantine row holds the
 //! serials that a secondary can still hold of the histories before F. An apex is uncovered where no
@@ -13,7 +14,7 @@ use rusqlite::{Connection, Transaction, params};
 use super::{MAX_WITNESS_ROWS, apex_text};
 use crate::error::StoreError;
 
-/// The fifth migration of `serials.sqlite`: the table, with each witness row that stands.
+/// The fifth migration of the part `serials`: the table, with each witness row that stands.
 pub(super) const MIGRATION_5: &str = "
     -- Each apex whose serials before the first serial of its witness row no quarantine row
     -- holds: a build before this migration pruned a quarantine row at its deadline, an import

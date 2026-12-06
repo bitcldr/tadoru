@@ -646,17 +646,19 @@ fn a_path_that_names_a_dot_is_refused() {
     stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
 }
 
-/// No archive unpacks the serial witness of the node, at any of its names or spellings, so a
-/// restore never puts a file in its place. The control: the copy under
-/// `witness-copy/` stages, and the witness of the node keeps its octets.
+/// No archive unpacks a file of the serial witness of an older build, which kept it apart, at any
+/// of its names or spellings, so a restore never puts such a file in place. The control: the
+/// archive as written, with the copy of the part at `parts/serials.sqlite`, stages, and the state
+/// file of the node keeps its octets.
 #[test]
 fn no_archive_unpacks_the_serial_witness_of_the_node() {
-    let (dir, what) = a_server();
-    crate::SerialWitness::open(&what.state_root).unwrap();
-    let witness = what.state_root.join(crate::witness::FILE);
-    let before = std::fs::read(&witness).unwrap();
+    let (dir, mut what) = a_server();
+    what.witness = true;
+    crate::state_file::testing::witness(&what.state_root).unwrap();
+    let witness = what.state_root.join(sqlite_base::part::FILE);
     let archive = dir.path().join("backup.tar.gz");
     let backed = write(&what, &archive).unwrap();
+    let before = std::fs::read(&witness).unwrap();
     let control = PathBuf::from(crate::control::FILE);
     let carried = backed
         .manifest
@@ -696,7 +698,15 @@ fn no_archive_unpacks_the_serial_witness_of_the_node() {
         };
         assert!(error.to_string().contains(said), "{name}: {error}");
     }
-    staged_with("witness-copy/serials.sqlite").unwrap();
+    let manifest = stage(&archive, "0.1.0", what.passphrase.as_ref())
+        .unwrap()
+        .manifest;
+    assert!(
+        manifest
+            .entries
+            .iter()
+            .any(|entry| entry.path == Path::new("parts/serials.sqlite"))
+    );
     assert_eq!(std::fs::read(&witness).unwrap(), before);
 }
 
@@ -828,8 +838,8 @@ fn a_path_is_checked_by_one_identity_whatever_its_case() {
 #[test]
 fn a_first_part_outside_ascii_is_refused_before_any_other_check() {
     let (dir, what) = a_server();
-    crate::SerialWitness::open(&what.state_root).unwrap();
-    let witness = what.state_root.join(crate::witness::FILE);
+    crate::state_file::testing::witness(&what.state_root).unwrap();
+    let witness = what.state_root.join(sqlite_base::part::FILE);
     let lock = what.state_root.join(crate::prune_lock::FILE);
     let inode =
         |path: &Path| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(path).unwrap());
@@ -2417,7 +2427,13 @@ fn the_credentials_are_encrypted_when_there_is_a_passphrase() {
         let accounts = staged
             .accounts()
             .expect("the passphrase opened the accounts");
-        let restored = crate::state_file::restore_parts(&pinned, &held, None, Some(&accounts));
+        let restored = crate::state_file::restore_parts(
+            &pinned,
+            &held,
+            None,
+            Some(&accounts),
+            crate::state_file::RestoreWitness::Kept,
+        );
         assert_eq!(
             restored.unwrap().accounts,
             crate::state_file::AccountsRestored::Made
