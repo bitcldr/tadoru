@@ -43,8 +43,10 @@ mod start_tests;
 mod tests;
 
 pub use folders::{remove_empty_folders, remove_segment};
+pub(crate) use open::entry;
 pub use open::{AppendError, OpenSegment, SegmentError};
 pub(crate) use read::after_panic;
+pub(crate) use read::{First, Footing, Reading, first, footing};
 pub use seal::Sealed;
 pub use start::{Kept, Known, Log, Report, Shape, Start, open_next, start};
 

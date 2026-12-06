@@ -170,6 +170,7 @@ mod prune;
 #[cfg(test)]
 mod prune_tests;
 mod reader;
+pub mod reads;
 #[cfg(all(test, target_os = "linux"))]
 mod record_closed_tests;
 mod recount;
