@@ -231,6 +231,19 @@ pub(crate) struct Shared {
     pub(crate) in_hand: Marks,
     /// The writer has not passed the start of its run yet.
     pub(crate) starting: AtomicBool,
+    /// A seal of the rollups waits: the intake drops each item as the store is full.
+    pub(crate) seal_waits: AtomicBool,
+    /// The last close of the rollups found no room on the disk for a seal or for daily lists, for
+    /// the health.
+    pub(crate) no_room: AtomicBool,
+    /// The questions that the rollups dropped in this run, as `late_dropped`.
+    pub(crate) late_dropped: AtomicU64,
+    /// The hourly lists that the rollups dropped in this run, as `lists_dropped`.
+    pub(crate) lists_dropped: AtomicU64,
+    /// Why a seal of the rollups waits, where one does.
+    rollups_waits: Mutex<Option<String>>,
+    /// Why the rollups write nothing in this run.
+    pub(crate) rollups_stopped: OnceLock<String>,
     /// The most that `pending` held.
     #[cfg(test)]
     pub(crate) peak: AtomicUsize,
@@ -387,6 +400,12 @@ impl Shared {
             taken: Marks::default(),
             in_hand: Marks::default(),
             starting: AtomicBool::new(true),
+            seal_waits: AtomicBool::new(false),
+            no_room: AtomicBool::new(false),
+            late_dropped: AtomicU64::new(0),
+            lists_dropped: AtomicU64::new(0),
+            rollups_waits: Mutex::new(None),
+            rollups_stopped: OnceLock::new(),
             #[cfg(test)]
             peak: AtomicUsize::new(0),
             #[cfg(test)]
@@ -485,6 +504,21 @@ impl Shared {
                 Some(pending.saturating_sub(bytes))
             });
         self.turned.notify_all();
+    }
+
+    pub(crate) fn rollups_waits(&self) -> Option<String> {
+        self.rollups_waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Why a seal of the rollups waits, or none where none does.
+    pub(crate) fn set_rollups_waits(&self, why: Option<String>) {
+        *self
+            .rollups_waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = why;
     }
 
     pub(crate) fn pending(&self) -> usize {

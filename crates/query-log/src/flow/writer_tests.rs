@@ -65,11 +65,12 @@ fn the_start_frame_is_synced_before_the_first_id_and_rows_before_it_wait() {
         .iter()
         .rposition(|line| line.starts_with(&format!("write {SEGMENT}")))
         .expect("the write of the start frame");
-    assert_eq!(
-        lines[write + 1..],
-        [format!("fdatasync {SEGMENT}")],
-        "{lines:#?}"
-    );
+    // The first close of the rollups writes the month file after the start frame.
+    let after: Vec<&String> = lines[write + 1..]
+        .iter()
+        .filter(|line| line.contains(SEGMENT))
+        .collect();
+    assert_eq!(after, [&format!("fdatasync {SEGMENT}")], "{lines:#?}");
     let start = all_frames(&run)
         .into_iter()
         .find_map(|frame| frame.start)

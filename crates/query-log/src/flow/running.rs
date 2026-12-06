@@ -13,7 +13,6 @@ use super::shared::{Shared, Snapshot};
 use super::{Feed, QUEUE_DEPTH, intake, micros, writer};
 use crate::Privacy;
 use crate::durable::Tree;
-use crate::frame::Position;
 
 /// The age of the oldest item in the queue from which the health says `lag`.
 pub const LAG_FROM: Duration = Duration::from_secs(1);
@@ -32,8 +31,8 @@ pub struct Settings {
     pub privacy: Privacy,
     /// The size at which a segment seals, in bytes.
     pub size_bound: u64,
-    /// The position in the log that the last seal of the rollups covers, where one does.
-    pub covered: Option<Position>,
+    /// The days of the stats: a late question of an hour before them drops.
+    pub stats_days: u32,
 }
 
 /// What the health says of the flow.
@@ -48,6 +47,16 @@ pub struct Health {
     pub writes_stopped: Option<String>,
     /// The age of the oldest item in the queue, or more, where it passed [`LAG_FROM`].
     pub lag: Option<Duration>,
+    /// The last close of the rollups found no room on the disk for a seal or for daily lists.
+    pub full: bool,
+    /// Why a seal of the rollups waits, where one does: while it waits, every item drops.
+    pub rollups_waits: Option<String>,
+    /// The late questions that the rollups dropped in this run.
+    pub late_dropped: u64,
+    /// The hourly lists that the rollups dropped in this run, as a write of them failed.
+    pub lists_dropped: u64,
+    /// Why the rollups write nothing in this run, as for a month file of a later version.
+    pub rollups_stopped: Option<String>,
 }
 
 /// The queue, the intake and the writer of one run.
@@ -98,7 +107,7 @@ impl Flow {
             .name("query-log-writer".to_owned())
             .spawn(move || {
                 let _end = end;
-                writer::run(into, tree, settings.size_bound, settings.covered);
+                writer::run(into, tree, settings.size_bound, settings.stats_days);
             });
         let flow = Self {
             feed,
@@ -196,7 +205,7 @@ impl Flow {
     }
 }
 
-/// The health of the flow of `shared`, from its atomics alone.
+/// The health of the flow of `shared`, from its atomics and the reason of a wait.
 pub(crate) fn health_of(shared: &Shared) -> Health {
     let behind = shared.behind.load(Ordering::Acquire);
     let lag = match shared.queued.load(Ordering::Acquire) {
@@ -212,5 +221,10 @@ pub(crate) fn health_of(shared: &Shared) -> Health {
         writes_behind: (behind > 0).then(|| Duration::from_micros(behind)),
         writes_stopped: shared.stopped.get().cloned(),
         lag,
+        full: shared.no_room.load(Ordering::Acquire),
+        rollups_waits: shared.rollups_waits(),
+        late_dropped: shared.late_dropped.load(Ordering::Acquire),
+        lists_dropped: shared.lists_dropped.load(Ordering::Acquire),
+        rollups_stopped: shared.rollups_stopped.get().cloned(),
     }
 }

@@ -60,7 +60,9 @@ pub(crate) fn run(shared: Arc<Shared>, items: &Receiver<Item>) {
     let intake = &mut end.intake;
     loop {
         intake.tick_when_due();
-        if intake.shared.pending() >= TAKE_BOUND {
+        // While a seal waits, each item drops, which needs no room.
+        let seal_waits = intake.shared.seal_waits.load(Ordering::Acquire);
+        if intake.shared.pending() >= TAKE_BOUND && !seal_waits {
             // At a stop with the writes stopped, with the writer gone, or past the limit of the
             // stop, nothing frees room: what the queue holds is lost, and counted.
             let shared = &intake.shared;
@@ -178,6 +180,16 @@ impl Intake {
         }
         let handled = match item.what {
             What::Wake => false,
+            // A seal of the rollups waits for room: the log takes nothing until it passes.
+            What::Row(row) if shared.seal_waits.load(Ordering::Acquire) => {
+                shared.dropped.record(row.at());
+                Loss::StoreFull.count(1);
+                true
+            }
+            What::Count(count) if shared.seal_waits.load(Ordering::Acquire) => {
+                shared.lose(count.at(), 1, Loss::StoreFull);
+                true
+            }
             What::Row(row) => {
                 let held = Held::of(&row, shared.switches.reading());
                 self.keep(held, now);

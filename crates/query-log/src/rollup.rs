@@ -11,9 +11,8 @@
 //! `hour` holds the counters of one hour with their bounds, `lists` the top lists and their merge
 //! into the lists of a day, `runs` the weight of a row of a sampled log, and `month` the month
 //! files. `count` holds the open hour, the next hour and the corrections, `close` the close of an
-//! hour and the daily lists, `frames` the reads of the log that they need, and `start` the start
-//! from the month files and the log.
-
+//! hour and the daily lists, `start` the start of the rollups, and `frames` the reads of the log
+//! that they need.
 
 mod close;
 mod count;
@@ -25,6 +24,10 @@ mod runs;
 mod start;
 
 #[cfg(test)]
+pub(crate) mod bench;
+#[cfg(test)]
+mod close_tests;
+#[cfg(test)]
 mod count_tests;
 #[cfg(test)]
 mod hour_tests;
@@ -33,7 +36,13 @@ mod lists_tests;
 #[cfg(test)]
 mod month_tests;
 #[cfg(test)]
+mod property_tests;
+#[cfg(test)]
+mod retry_tests;
+#[cfg(test)]
 mod runs_tests;
+#[cfg(test)]
+mod start_tests;
 
 pub use close::{Closed, HOURLY_KEPT, Log, LogFault, OWED_TRIES, Rollups, target_before};
 pub use count::{Counting, MAX_CORRECTIONS, Plan};

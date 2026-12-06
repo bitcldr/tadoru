@@ -17,6 +17,7 @@ use crate::durable::Tree;
 use crate::durable::hooks::Recorder;
 use crate::frame::{self, Body, Kind};
 use crate::keep_out::{Hold, KeepBackupsOut};
+use crate::rollup;
 use crate::segment::segment_bytes;
 use crate::testing::facts;
 use crate::{Privacy, QueryRow, Source};
@@ -32,6 +33,32 @@ pub(crate) const PATIENCE: Duration = Duration::from_secs(120);
 
 /// The real time that the threads get to act on a step of the clock, before the next step.
 const SETTLE: Duration = Duration::from_millis(500);
+
+/// The days of the stats of the runs of the tests: more than any log of a test spans.
+pub(crate) const STATS_DAYS: u32 = 400;
+
+/// Append the seal of the empty hour `hour`, covering `covers`, to the month file of that hour.
+pub(crate) fn put_seal(tree: &Tree, hour: i64, covers: Option<frame::Position>) {
+    let (year, month) = rollup::month_of(hour);
+    let found = rollup::read_month(tree, year, month).unwrap();
+    let mut file = rollup::MonthFile::open(tree, year, month, found.as_ref()).unwrap();
+    let seal = frame::Seal {
+        hour,
+        hours: 1,
+        counters: frame::Counters::default(),
+        devices: 0,
+        percentiles: None,
+        devices_estimated: false,
+        times_estimated: false,
+        early: false,
+        purged: false,
+        lists: None,
+        covers,
+        corrections: Vec::new(),
+    };
+    file.append(&Body::Seal(Box::new(seal))).unwrap();
+    file.sync().unwrap();
+}
 
 /// A hold of `prune.lock` that no backup holds.
 pub(crate) fn free() -> Arc<dyn KeepBackupsOut> {
@@ -74,17 +101,22 @@ impl Run {
         self.start_with(keep_out, None)
     }
 
-    /// Start the flow on the store with `keep_out`, as after a seal that covers `covered`.
+    /// Start the flow on the store with `keep_out`, as after a seal that covers `covered`: the
+    /// seal of the hour before [`NOW`], which the month file of that hour then holds.
     pub(crate) fn start_with(
         &mut self,
         keep_out: Arc<dyn KeepBackupsOut>,
         covered: Option<frame::Position>,
     ) -> &Flow {
+        if covered.is_some() {
+            let tree = Tree::make(self.root.path(), "telemetry", free()).unwrap();
+            put_seal(&tree, NOW.div_euclid(HOUR) * HOUR - HOUR, covered);
+        }
         let tree = Tree::make(self.root.path(), "telemetry", keep_out).unwrap();
         let settings = Settings {
             privacy: Privacy::STORE_ALL,
             size_bound: self.size_bound,
-            covered,
+            stats_days: STATS_DAYS,
         };
         let flow = Flow::start_on(tree, settings, Clock::Manual(Arc::clone(&self.clock))).unwrap();
         self.flow.insert(flow)

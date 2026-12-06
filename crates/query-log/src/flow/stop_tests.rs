@@ -16,8 +16,8 @@ use rustix::io::Errno;
 
 use super::clock::Clock;
 use super::testing::{
-    HOUR, NOW, PATIENCE, Run, all_frames, count, counted, once, row, send, shown, switch, taken,
-    until,
+    HOUR, NOW, PATIENCE, Run, STATS_DAYS, all_frames, count, counted, once, row, send, shown,
+    switch, taken, until,
 };
 use super::{FLUSH_EVERY, Flow, Held, QUEUE_BYTES, SYNC_GAP, Settings, TAKE_BOUND};
 use crate::durable::{Step, Tree};
@@ -424,7 +424,7 @@ fn a_stop_while_a_backup_holds_the_start_ends_within_its_limit_on_the_clock_of_t
     let settings = Settings {
         privacy: Privacy::STORE_ALL,
         size_bound: segment_bytes(1024),
-        covered: None,
+        stats_days: STATS_DAYS,
     };
     let flow = Flow::start_on(tree, settings, Clock::system()).unwrap();
     let shared = Arc::clone(flow.shared());

@@ -34,6 +34,8 @@ mod panic_tests;
 #[cfg(test)]
 mod restart_tests;
 #[cfg(test)]
+mod rollup_tests;
+#[cfg(test)]
 mod stop_tests;
 #[cfg(test)]
 pub(crate) mod testing;
@@ -49,7 +51,7 @@ pub use begin::START_AGAIN;
 pub use held::Held;
 pub use running::{Flow, Health, LAG_FROM, Settings};
 pub use shared::{Chunk, Snapshot};
-pub use writer::SYNC_GAP;
+pub use writer::{CLOSE_AGAIN, SYNC_GAP};
 
 use crate::counted::QueryCount;
 use crate::row::QueryRow;

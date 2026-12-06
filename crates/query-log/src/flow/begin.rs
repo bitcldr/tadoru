@@ -13,6 +13,7 @@ use super::writer::stopped;
 use crate::durable::Tree;
 use crate::frame::Position;
 use crate::part::{self, Ids, Part, StoreId};
+use crate::rollup::Segment;
 use crate::segment::{self, AppendError, OpenSegment, Rule, SegmentError, Start};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
@@ -23,13 +24,14 @@ const TARGET: &str = "state::telemetry::flow::begin";
 pub const START_AGAIN: Duration = Duration::from_secs(1);
 
 /// A run that started: the part, the store, the open segment with the start frame of the run
-/// synced, and the ids.
-pub(super) type Ready = (Part, [u8; 16], OpenSegment, Ids);
+/// synced, the ids, and the segments of the log in its order with the open one last.
+pub(super) type Ready = (Part, [u8; 16], OpenSegment, Ids, Vec<Segment>);
 
 /// What a step of the start after the segment log gave.
 enum Begun {
-    /// The part, the store, the open segment with the start frame of the run synced, and the ids.
-    Started(Box<(Part, [u8; 16], OpenSegment, Ids)>),
+    /// The part, the store, the open segment with the start frame of the run synced, the ids, and
+    /// the segments of the log.
+    Started(Box<Ready>),
     /// A backup holds the lock that the part needs: try again with this log.
     Wait(Box<segment::Log>),
     /// The start failed, for this reason.
@@ -130,7 +132,24 @@ fn begin(tree: &Tree, log: segment::Log, fresh: [u8; 16], now: i64, size_bound: 
         Ok(None) => return Begun::Wait(Box::new(log)),
         Err(error) => return Begun::Failed(format!("the hold of the backups: {error}")),
     };
-    let segment::Log { open, report, .. } = log;
+    let segment::Log {
+        open,
+        report,
+        segments,
+    } = log;
+    let mut log_segments: Vec<Segment> = segments
+        .iter()
+        .filter_map(|known| {
+            known.number.map(|number| Segment {
+                number,
+                path: known.place.path(),
+            })
+        })
+        .chain(std::iter::once(Segment {
+            number: open.number(),
+            path: open.place().path(),
+        }))
+        .collect();
     let found = part::Log {
         store: report.store.map(StoreId::of_bytes),
         newest: report.newest(),
@@ -154,7 +173,16 @@ fn begin(tree: &Tree, log: segment::Log, fresh: [u8; 16], now: i64, size_bound: 
     };
     // The start frame of the run is on the disk: the ids open.
     ids.start_synced();
-    Begun::Started(Box::new((part, store.bytes(), open, ids)))
+    if log_segments
+        .last()
+        .is_none_or(|last| last.number != open.number())
+    {
+        log_segments.push(Segment {
+            number: open.number(),
+            path: open.place().path(),
+        });
+    }
+    Begun::Started(Box::new((part, store.bytes(), open, ids, log_segments)))
 }
 
 /// The start frame of the run with its first id and its time, `at`, appended and synced. Where

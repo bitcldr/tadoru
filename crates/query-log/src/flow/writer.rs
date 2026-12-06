@@ -24,6 +24,18 @@
 //!
 //! A panic of the writer or of the intake counts as a crash, and no exact count is kept after it:
 //! the writes stop, and gaps of an unknown count cover the time of the loss.
+//!
+//! The writer also keeps the rollups. It counts each frame of rows or counts after its append,
+//! and after the sync of a flush it closes each hour before the hour of the clock. Where the
+//! clock is past the open hour, a row or a count group past the next hour of the rollups ends the
+//! frames of the flush before it: after the sync, the hours before the hour before it close, or
+//! those before the hour of the clock where that is earlier, and it goes at the next turn. A
+//! question more than an hour ahead of the clock so counts into a correction. At a stop no close
+//! comes, and the frames go on. The rows of a frame share one N of the sample, and a run frame
+//! comes before them where the N of the segment differs. While a seal of the rollups waits, the
+//! writer appends nothing, tries the close again each [`CLOSE_AGAIN`], and the intake drops each
+//! item. A close of the start that waits goes again the same way, and the start then counts the
+//! rest of its frames.
 
 use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
@@ -38,12 +50,15 @@ use super::{FLUSH_BYTES, FLUSH_EVERY, FLUSH_ROWS, PUBLISH_ROWS, RETRY_ROOM, TAKE
 use super::{begin, panicked};
 use crate::durable::Tree;
 use crate::frame::{
-    Body, CountGroup, Counters, Gap, GapCause, MAX_HEADER, Position, Row, Unwritable,
+    Body, CountGroup, Counters, Gap, GapCause, MAX_HEADER, Position, Row, Run, Unwritable,
 };
 use crate::part::{Ids, Part};
+use crate::rollup::{
+    Closed, Found, LogFault, OPEN_HOUR, Rollups, Runs, Segment, StartError, hour_of, target_before,
+};
 use crate::segment::{self, AppendError, MAX_SPAN_MS, OpenSegment, Rule, SegmentError, Start};
 use crate::writer::{Loss, Window};
-use crate::{HOUR_MS, Privacy};
+use crate::{HOUR_MS, OneIn, Privacy};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.
@@ -55,6 +70,9 @@ pub const SYNC_GAP: Duration = Duration::from_secs(1);
 
 /// How long the writer waits at a stop for the intake to hand it more, before it looks again.
 const DRAIN_TICK: Duration = Duration::from_millis(10);
+
+/// How long a close of the rollups whose seal found no room waits before it goes again.
+pub const CLOSE_AGAIN: Duration = Duration::from_secs(60);
 
 /// Why a step of the writer did not end.
 #[derive(Debug)]
@@ -111,15 +129,37 @@ pub(crate) struct Writer {
     /// Frames wait past [`RETRY_ROOM`] for the next turn, after the sync of this one. At a stop the
     /// next turn comes at once.
     more: bool,
+    /// The days of the stats, for the late questions of the rollups.
+    stats_days: u32,
+    /// The rollups, where they write in this run.
+    rollups: Option<Rollups>,
+    /// The run of the rows of the open segment, or none where it is not known: the next frame of
+    /// rows then has a run frame before it.
+    runs: Option<Runs>,
+    /// The N of the frame of rows that an append holds, for the run frame of a new segment.
+    rows_one_in: Option<OneIn>,
+    /// A seal of the rollups waits for room: the close goes again at this time of the monotonic
+    /// clock, and nothing is appended until it passes.
+    seal_waits: Option<Duration>,
+    /// A row or a count group past the next hour of the rollups waits: after the sync of this
+    /// flush, the hours before this hour close.
+    close_first: Option<i64>,
 }
 
 /// Run the writer: the start of its run, its turns until a stop, and the hand back of what it did
 /// not write, so the end of the flow counts it. A panic of the writer, or of the intake, counts as
 /// a crash: the writes stop, and the gaps of the panic cover the time from the least time that the
 /// panic can lose to the stop, or to the largest such time where it is later.
-pub(crate) fn run(shared: Arc<Shared>, tree: Tree, size_bound: u64, covered: Option<Position>) {
+pub(crate) fn run(shared: Arc<Shared>, tree: Tree, size_bound: u64, stats_days: u32) {
     let _end = End(Arc::clone(&shared));
     let fresh: [u8; 16] = rand::random();
+    // The month files come first: the start of the log writes no frame at a position that a seal
+    // covers.
+    let found = match shared.on_disk(|| Found::read(&tree)) {
+        Ok(found) => found,
+        Err(error) => return stop(&shared, format!("the month files of the rollups: {error}")),
+    };
+    let covered = found.covered;
     let mut tree = Some(tree);
     let mut writer = None;
     let served = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -128,7 +168,7 @@ pub(crate) fn run(shared: Arc<Shared>, tree: Tree, size_bound: u64, covered: Opt
             &mut tree,
             &mut writer,
             fresh,
-            (size_bound, covered),
+            (size_bound, stats_days, found),
         );
     }));
     if served.is_err() {
@@ -159,9 +199,10 @@ fn serve(
     tree: &mut Option<Tree>,
     slot: &mut Option<Writer>,
     fresh: [u8; 16],
-    bounds: (u64, Option<Position>),
+    bounds: (u64, u32, Found),
 ) {
-    let (size_bound, covered) = bounds;
+    let (size_bound, stats_days, found) = bounds;
+    let covered = found.covered;
     let Some(ready) = tree
         .as_ref()
         .and_then(|tree| begin::start(shared, tree, fresh, size_bound, covered))
@@ -171,13 +212,16 @@ fn serve(
     let Some(tree) = tree.take() else {
         return;
     };
-    let (part, store, open, ids) = ready;
+    let (part, store, open, ids, segments) = ready;
     let writer = slot.insert(Writer::started(
         Arc::clone(shared),
         tree,
         (part, store, size_bound),
         open,
     ));
+    writer.stats_days = stats_days;
+    let shared = Arc::clone(shared);
+    shared.on_disk(|| writer.start_rollups(found, segments));
     writer.give(ids);
     writer.serve();
     writer.hand_back();
@@ -244,7 +288,121 @@ impl Writer {
             appended: Vec::new(),
             again: false,
             more: false,
+            stats_days: 0,
+            rollups: None,
+            runs: None,
+            rows_one_in: None,
+            seal_waits: None,
+            close_first: None,
         }
+    }
+
+    /// The start of the rollups: the counting rebuilt from the log past the seals, and the close
+    /// of the hours that are past. A month file of a later version, or a segment that does not
+    /// read to its end, leaves the rollups off for the run: the log goes on, and no seal is
+    /// written. A close of the start that waits goes again from the writer, as any seal that waits.
+    fn start_rollups(&mut self, found: Found, segments: Vec<Segment>) {
+        let off = |shared: &Shared, why: String| {
+            tracing::warn!(target: TARGET, %why, "the rollups write nothing in this run");
+            let _ = shared.rollups_stopped.set(why);
+        };
+        if let Some(why) = found.kept() {
+            return off(&self.shared, why);
+        }
+        let now = self.shared.clock.wall_ms();
+        let started = Rollups::start(found, segments, now, OPEN_HOUR, self.stats_days, self);
+        match started {
+            Ok(mut rollups) => {
+                self.take_runs(&mut rollups);
+                self.rollups = Some(rollups);
+                self.close(now, None);
+            }
+            Err(StartError::Stop(why)) => self.stop(why),
+            Err(error) => off(&self.shared, format!("the start of the rollups: {error}")),
+        }
+    }
+
+    /// The run of the rows at the end of the segment that the start of `rollups` read last, once
+    /// it counted every frame: where that segment is still the open one. A close of the start
+    /// can seal it, and the next one starts at one in 1.
+    fn take_runs(&mut self, rollups: &mut Rollups) {
+        if let Some((number, runs)) = rollups.take_runs()
+            && self
+                .open
+                .as_ref()
+                .is_some_and(|open| open.number() == number)
+        {
+            self.runs = Some(runs);
+        }
+    }
+
+    /// Close the hours of the rollups before the hour of `now`, or before `target` where it is
+    /// given. A seal that waits goes again after [`CLOSE_AGAIN`], and the intake drops each item
+    /// until it passes. The frames that the start has left count first.
+    fn close(&mut self, now: i64, target: Option<i64>) {
+        let Some(mut rollups) = self.rollups.take() else {
+            return;
+        };
+        let closed = match target {
+            Some(target) => rollups.close_to(self, now, target),
+            None => rollups.close(self, now),
+        };
+        self.take_runs(&mut rollups);
+        self.shared.no_room.store(rollups.full(), Ordering::Release);
+        self.shared
+            .late_dropped
+            .store(rollups.late_dropped(), Ordering::Release);
+        self.shared
+            .lists_dropped
+            .store(rollups.lists_dropped(), Ordering::Release);
+        self.rollups = Some(rollups);
+        let waits = match closed {
+            Closed::Done => {
+                self.seal_waits = None;
+                None
+            }
+            Closed::Waits(why) => {
+                self.seal_waits = Some(self.shared.clock.mono() + CLOSE_AGAIN);
+                Some(why)
+            }
+            Closed::Stop(why) => {
+                self.seal_waits = None;
+                self.stop(why);
+                None
+            }
+            Closed::Off(why) => {
+                tracing::warn!(target: TARGET, %why, "the rollups write nothing more in this run");
+                let _ = self.shared.rollups_stopped.set(why);
+                self.rollups = None;
+                self.seal_waits = None;
+                None
+            }
+        };
+        self.shared
+            .seal_waits
+            .store(self.seal_waits.is_some(), Ordering::Release);
+        self.shared.set_rollups_waits(waits);
+    }
+
+    /// The next hour of the rollups, past which a row or a count group waits for a close, where
+    /// the rollups write, no stop runs and the clock is past the open hour.
+    fn split_hour(&self) -> Option<i64> {
+        match self.shared.is_stopping() {
+            true => None,
+            false => self
+                .rollups
+                .as_ref()
+                .and_then(|rollups| rollups.split_hour(self.shared.clock.wall_ms())),
+        }
+    }
+
+    /// A row or a count group of `hour`, past the next hour of the rollups, waits: the hours
+    /// before the hour before it close after the sync, or those before the hour of the clock
+    /// where that is earlier, and the rest goes at the next turn.
+    fn close_first(&mut self, hour: i64) {
+        self.more = true;
+        let target = target_before(hour, self.shared.clock.wall_ms());
+        self.close_first = Some(self.close_first.map_or(target, |first| first.min(target)));
     }
 
     /// The tree of the writer, alone of all that it holds.
@@ -356,6 +514,10 @@ impl Writer {
 
     /// Whether the intake drained the queue and every item is on the disk.
     fn drained(&self) -> bool {
+        // While a seal waits, nothing more is written: the end of the flow counts what waits.
+        if self.seal_waits.is_some() {
+            return true;
+        }
         let state = self.shared.lock();
         state.drained
             && state.chunks.is_empty()
@@ -430,6 +592,17 @@ impl Writer {
     /// The steps of [`Self::flush`].
     fn flush_steps(&mut self) {
         self.last_flush = self.shared.clock.mono();
+        // A seal of the rollups that waits for room holds every append: the close goes again
+        // once its time comes, and the flush goes on only once it passed.
+        if let Some(again) = self.seal_waits {
+            if self.last_flush < again {
+                return;
+            }
+            self.close(self.shared.clock.wall_ms(), None);
+            if self.seal_waits.is_some() {
+                return;
+            }
+        }
         self.again = false;
         self.more = false;
         self.reserve();
@@ -452,6 +625,27 @@ impl Writer {
                 // The sync covers what the flush took: the marks fall back to what the writer
                 // still holds for the next turn.
                 self.shared.taken.set(self.held_span());
+                // The close of an hour waits for a flush that wrote all that it took, and comes
+                // at no stop: the next start closes the hour.
+                // A row past the next hour closes the hours before it in any case.
+                let now = self.shared.clock.wall_ms();
+                let due = self
+                    .rollups
+                    .as_ref()
+                    .is_some_and(|rollups| rollups.due(now));
+                let first = self.close_first.take();
+                if !self.shared.is_stopping() {
+                    match first {
+                        Some(target) => self.close(now, Some(target)),
+                        None if due && !self.more => self.close(now, None),
+                        None => {}
+                    }
+                }
+                if let Some(rollups) = self.rollups.as_ref() {
+                    self.shared
+                        .late_dropped
+                        .store(rollups.late_dropped(), Ordering::Release);
+                }
             }
             Err(Fault::Again | Fault::Unwritable(_)) => self.again = true,
             Err(Fault::Stop(why)) => self.stop(why),
@@ -552,21 +746,36 @@ impl Writer {
             .flat_map(|chunk| chunk.rows.iter())
             .filter(|row| row.id() > after)
             .peekable();
-        while rows.peek().is_some() {
+        let limit = self.split_hour();
+        let mut past = None;
+        while rows.peek().is_some() && past.is_none() {
             let mut frame: Vec<Row<'_>> = Vec::new();
             let (mut bytes, mut least, mut most) = (0, i64::MAX, i64::MIN);
+            // The rows of a frame share one N: a row of another N starts the next frame.
+            let mut one_in = None;
             while let Some(row) = rows.peek() {
                 let (at, more) = (row.at(), row.encoded_bytes());
+                // A row past the next hour of the rollups waits for the close of the hours
+                // before it.
+                if limit.is_some_and(|limit| hour_of(at) > limit) {
+                    past = Some(hour_of(at));
+                    break;
+                }
                 let span = i128::from(most.max(at)) - i128::from(least.min(at));
                 let fits = frame.len() < FLUSH_ROWS
                     && bytes + more <= FLUSH_BYTES
                     && span <= i128::from(MAX_SPAN_MS);
-                if !frame.is_empty() && !fits {
+                let other = one_in.is_some_and(|one_in| row.one_in().is_some_and(|n| n != one_in));
+                if !frame.is_empty() && (!fits || other) {
                     break;
                 }
+                one_in = one_in.or(row.one_in());
                 frame.push(row.view(privacy));
                 (bytes, least, most) = (bytes + more, least.min(at), most.max(at));
                 rows.next();
+            }
+            if frame.is_empty() {
+                break;
             }
             let last = frame.last().map(|row| row.id);
             if !self.has_room(bytes + bytes / 64 + MAX_HEADER) {
@@ -576,8 +785,20 @@ impl Writer {
                 self.shared.splits.fetch_add(1, Ordering::AcqRel);
                 return Ok(());
             }
-            match self.append(&Body::Rows(frame)) {
-                Ok(()) => {}
+            let one_in =
+                one_in.unwrap_or_else(|| self.runs.map_or(OneIn::EVERY, |runs| runs.one_in()));
+            let body = Body::Rows(frame);
+            self.rows_one_in = Some(one_in);
+            let appended = self.append(&body);
+            self.rows_one_in = None;
+            match appended {
+                Ok(at) => {
+                    if let (Some(rollups), Body::Rows(rows)) = (self.rollups.as_mut(), &body) {
+                        rollups
+                            .counting_mut()
+                            .count_rows(at, rows, &Runs::of(one_in));
+                    }
+                }
                 Err(Fault::Unwritable(why)) => {
                     tracing::warn!(target: TARGET, %why, "a frame of rows could not be encoded, and its rows are dropped");
                     self.lost_frame(chunks, after.max(self.written.unwrap_or(0)), last);
@@ -585,6 +806,9 @@ impl Writer {
                 Err(fault) => return Err(fault),
             }
             self.written = last.or(self.written);
+        }
+        if let Some(hour) = past {
+            self.close_first(hour);
         }
         Ok(())
     }
@@ -614,11 +838,32 @@ impl Writer {
         tail == 0 || tail + bound <= RETRY_ROOM
     }
 
+    /// The counts frames of the groups that the writer took, as [`Self::write_counts_within`]
+    /// writes them. The groups past the next hour of the rollups wait for the close of the hours
+    /// before them, and go at the next turn.
+    fn write_counts(&mut self) -> Result<(), Fault> {
+        let later = match self.split_hour() {
+            Some(limit) => self.counts.split_off(&limit.saturating_add(1)),
+            None => BTreeMap::new(),
+        };
+        if let Some(hour) = later.keys().next() {
+            self.close_first(hour_of(*hour));
+        }
+        let done = self.write_counts_within();
+        merge_groups(
+            &mut self.counts,
+            later
+                .into_iter()
+                .map(|(hour, counters)| CountGroup { hour, counters }),
+        );
+        done
+    }
+
     /// The counts frames of the groups that the writer took, split within the bounds of a frame,
     /// the hours of each rising. The groups of a frame that is appended wait for its sync. A frame
     /// that fails, and the frames after it, go back into the groups, each merged into the group of
     /// its hour, and go again at the next turn.
-    fn write_counts(&mut self) -> Result<(), Fault> {
+    fn write_counts_within(&mut self) -> Result<(), Fault> {
         if self.counts.is_empty() {
             return Ok(());
         }
@@ -647,7 +892,12 @@ impl Writer {
                 break Ok(());
             };
             match appended {
-                Ok(()) => self.appended.extend(groups),
+                Ok(at) => {
+                    if let Some(rollups) = self.rollups.as_mut() {
+                        rollups.counting_mut().count_groups(at, &groups);
+                    }
+                    self.appended.extend(groups);
+                }
                 Err(Fault::Unwritable(why)) => {
                     tracing::warn!(target: TARGET, %why, "a counts frame could not be encoded, and its questions are counted as dropped");
                     for group in &groups {
@@ -677,7 +927,7 @@ impl Writer {
             cause: GapCause::Dropped,
         };
         match self.append(&Body::Gap(gap)) {
-            Ok(()) => Ok(()),
+            Ok(_) => Ok(()),
             Err(Fault::Unwritable(why)) => {
                 tracing::warn!(target: TARGET, %why, "the gap of the items that dropped could not be encoded, and goes again");
                 self.shared.dropped.put_back(window);
@@ -691,22 +941,51 @@ impl Writer {
     }
 
     /// Append `body` to the open segment. A rule of the seal seals it first and opens the next
-    /// segment. A write that fails is cut back, and goes again at the next turn.
-    fn append(&mut self, body: &Body<'_>) -> Result<(), Fault> {
+    /// segment. A write that fails is cut back, and goes again at the next turn. A frame of rows
+    /// whose N, in `rows_one_in`, differs from the run of the open segment has a run frame before
+    /// it, in the same segment. The position of the frame.
+    fn append(&mut self, body: &Body<'_>) -> Result<Position, Fault> {
         #[cfg(test)]
         if self.shared.unencodable(body.kind()) {
             return Err(Fault::Unwritable(Unwritable::Differs));
         }
-        for _ in 0..2 {
+        for _ in 0..3 {
             let Some(open) = self.open.as_mut() else {
                 return Err(Fault::Again);
             };
-            let before = open.unsynced_bytes();
-            let error = match open.append(body) {
-                Ok(_) => {
+            let run = match (body, self.rows_one_in) {
+                (Body::Rows(rows), Some(one_in))
+                    if self.runs.is_none_or(|runs| runs.one_in() != one_in) =>
+                {
+                    rows.first().map(|row| Run {
+                        first_id: row.id,
+                        one_in,
+                    })
+                }
+                _ => None,
+            };
+            let mut before = open.unsynced_bytes();
+            let mut refused = None;
+            if let Some(run) = run {
+                match open.append(&Body::Run(run)) {
+                    Ok(_) => {
+                        self.runs = Some(Runs::of(run.one_in));
+                        let grew = open.unsynced_bytes().saturating_sub(before);
+                        self.shared.add_pending(grew);
+                        before = open.unsynced_bytes();
+                    }
+                    Err(error) => refused = Some(error),
+                }
+            }
+            let appended = match refused {
+                Some(error) => Err(error),
+                None => open.append(body),
+            };
+            let error = match appended {
+                Ok(at) => {
                     let grew = open.unsynced_bytes().saturating_sub(before);
                     self.shared.add_pending(grew);
-                    return Ok(());
+                    return Ok(at);
                 }
                 Err(AppendError::SealFirst(rule)) => {
                     self.roll(rule)?;
@@ -789,6 +1068,8 @@ impl Writer {
         drop(state);
         self.published = 0;
         self.open = Some(open);
+        // Each segment starts at one in 1.
+        self.runs = Some(Runs::new());
         Ok(())
     }
 
@@ -846,6 +1127,39 @@ impl Writer {
     fn stop(&mut self, why: String) {
         self.open = None;
         stop(&self.shared, why);
+    }
+}
+
+/// The writer as the log of a close of the rollups: its appends, with the seals of segments and
+/// the repairs of a write, and its syncs.
+impl crate::rollup::Log for Writer {
+    fn append(&mut self, body: &Body<'_>) -> Result<Position, LogFault> {
+        Self::append(self, body).map_err(|fault| match fault {
+            Fault::Again | Fault::Unwritable(_) => LogFault::Again,
+            Fault::Stop(why) => LogFault::Stop(why),
+        })
+    }
+
+    fn sync(&mut self) -> Result<(), LogFault> {
+        match Self::sync(self) {
+            Ok(()) => {
+                self.after_sync();
+                Ok(())
+            }
+            Err(Fault::Stop(why)) => Err(LogFault::Stop(why)),
+            Err(_) => Err(LogFault::Again),
+        }
+    }
+
+    fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
+    fn segment(&self) -> Option<Segment> {
+        self.open.as_ref().map(|open| Segment {
+            number: open.number(),
+            path: open.place().path(),
+        })
     }
 }
 

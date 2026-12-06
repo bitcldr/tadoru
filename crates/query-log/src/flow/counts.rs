@@ -91,7 +91,8 @@ fn add(counters: &mut Counters, count: &QueryCount) {
     if count.source != Source::Blocked && !matches!(rcode, 0 | 3) {
         one(&mut counters.failures);
     }
-    if count.authoritative {
+    // As today: an answer of a zone of this server, with the AA bit.
+    if count.authoritative && count.source == Source::Local {
         one(&mut counters.authoritative);
     }
     one(counters.source_mut(count.source));

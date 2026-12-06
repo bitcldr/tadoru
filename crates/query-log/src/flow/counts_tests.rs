@@ -56,6 +56,27 @@ fn a_question_counts_into_the_counters_of_today() {
     assert!(counts.is_empty());
 }
 
+/// The AA bit of an answer that this server did not give from a zone of its own is no
+/// authoritative answer, as the counters of today and the rows say. Break: count the AA bit of
+/// any source.
+#[test]
+fn only_a_local_answer_with_the_aa_bit_counts_as_authoritative() {
+    let mut counts = Counts::default();
+    for (source, aa) in [
+        (Source::Local, true),
+        (Source::Local, false),
+        (Source::Forwarded, true),
+        (Source::Recursed, true),
+    ] {
+        let mut facts = facts(NOW, 1, 0, source);
+        facts.authoritative = Some(aa);
+        counts.add(&QueryCount::new(&facts, Privacy::STORE_ALL), Duration::ZERO);
+    }
+    let (groups, _, _) = counts.take();
+    assert_eq!(groups[0].counters.queries, 4);
+    assert_eq!(groups[0].counters.authoritative, 1);
+}
+
 #[test]
 fn keys_past_their_bound_count_in_the_rest_and_hours_rise() {
     let mut counts = Counts::default();
