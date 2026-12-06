@@ -28,6 +28,7 @@ fn sender(n: u32, serial: u32, targets: &[&str]) -> Sender {
         zone: zone(n),
         apex: apex(n),
         serial: Serial::new(serial),
+        serving: 1,
         refresh: Duration::from_secs(3600),
         targets: targets.iter().map(|one| target(one)).collect(),
     }
@@ -80,6 +81,52 @@ fn only_a_change_of_the_serial_starts_a_round() {
     assert_eq!(
         (next[0].serial, next[0].kind),
         (Serial::new(8), Kind::Change)
+    );
+}
+
+/// A zone whose number of serving moved stopped and served again between two reads: an idle entry
+/// at the same serial starts a start round, and a round in flight is cancelled as a zone that left,
+/// with a start round after it. Control: the same serial at the same number starts nothing. Break:
+/// keep the entry whatever its number, and nothing starts.
+#[test]
+fn a_zone_that_serves_again_at_the_same_serial_starts_a_start_round() {
+    let again = |serial, serving| Sender {
+        serving,
+        ..sender(1, serial, &[T])
+    };
+    let t0 = Instant::now();
+    let mut rounds = Rounds::default();
+    rounds.observe(&[again(7, 1)], t0);
+    let first = rounds.due(t0, none).starts;
+    assert!(rounds.end(first[0].round, End::Other, at(t0, 1)));
+    assert_eq!(rounds.observe(&[again(7, 1)], at(t0, 100)), vec![]);
+    assert_eq!(rounds.due(at(t0, 100), none).starts, vec![], "the control");
+
+    assert_eq!(rounds.observe(&[again(7, 4)], at(t0, 200)), vec![]);
+    let served = rounds.due(at(t0, 200), none).starts;
+    assert_eq!(served.len(), 1);
+    assert_eq!(
+        (served[0].serial, served[0].kind),
+        (Serial::new(7), Kind::Start)
+    );
+
+    let cancelled = rounds.observe(&[again(7, 9)], at(t0, 210));
+    assert_eq!(
+        cancelled,
+        vec![Cancelled {
+            round: served[0].round,
+            aim: aim(1, T),
+            serial: Serial::new(7),
+            left: Left::Zone,
+        }]
+    );
+    let next = rounds.due(at(t0, 230), none).starts;
+    assert_eq!(next.len(), 1, "a start round after the cancelled one");
+    assert_eq!(next[0].kind, Kind::Start);
+    assert_ne!(next[0].round, served[0].round);
+    assert!(
+        !rounds.end(served[0].round, End::Other, at(t0, 231)),
+        "the cancelled round is not the new one"
     );
 }
 

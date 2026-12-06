@@ -256,6 +256,42 @@ async fn a_publish_at_the_same_serial_sends_none() {
     assert_eq!(serials, [Some(2)]);
 }
 
+/// A zone that stops and serves again at the same serial, in two publishes that the task cannot
+/// read between, sends a start round of that serial, as a copy that expired and that a check
+/// serves again does. The test makes no await between the two publishes, so the task, on the one
+/// thread of the runtime, reads only the set after both. Control: two publishes of the zone that
+/// serves on, at the same serial, as a check of a copy that serves, send nothing. Break: keep the
+/// entry of the plan whatever its number of serving, and the start round is lost.
+#[tokio::test(start_paused = true)]
+async fn a_zone_that_serves_again_between_two_reads_sends_a_start_round() {
+    let mut secondary = Secondary::new(true).await;
+    let to = [secondary.address];
+    let serving = zones(vec![notifying(read("example", 10, ""), &to, None)]);
+    let live = Arc::new(config::Live::new(snapshot(
+        1,
+        config::Server::default(),
+        vec![notifying(read("example", 10, ""), &to, None)],
+    )));
+    let _task = started(&live);
+    pass(5).await;
+    assert_eq!(rounds(&secondary.got()), [(Some(10), 1)], "the start round");
+
+    live.publish_zones(Arc::clone(&serving), |_| {});
+    live.publish_zones(Arc::clone(&serving), |_| {});
+    pass(200).await;
+    assert!(secondary.got().is_empty(), "the control: it serves on");
+
+    let stops = [(ZoneId::new("example").unwrap(), Arc::from("expired"))];
+    live.publish_zones(Arc::new(serving.with_stopped(&stops)), |_| {});
+    live.publish_zones(Arc::clone(&serving), |_| {});
+    pass(5).await;
+    assert_eq!(
+        rounds(&secondary.got()),
+        [(Some(10), 1)],
+        "the start round of the zone that serves again"
+    );
+}
+
 /// A stopped zone, a zone with an ANAME and a stub zone send nothing. Controls: the stopped zone
 /// sends once it serves again, the zone sends once its ANAME is gone, and a primary that takes the
 /// list of `[zones]`, as the stub would, sends.

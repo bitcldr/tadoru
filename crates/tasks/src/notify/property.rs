@@ -138,6 +138,7 @@ impl Model {
                     zone: ZoneId::new(&format!("z{n}")).unwrap(),
                     apex: Name::from_text(&format!("z{n}.test.")).unwrap(),
                     serial: Serial::new(1),
+                    serving: 1,
                     refresh: Duration::from_secs(*random.pick(REFRESHES)),
                     targets,
                 };

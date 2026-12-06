@@ -18,6 +18,7 @@ use super::{Asks, Hooks, Places, Shared, TRY_LIMIT, Wall, run};
 mod again;
 mod asked;
 mod asks;
+mod downstream;
 mod flows;
 mod notified;
 mod primary;

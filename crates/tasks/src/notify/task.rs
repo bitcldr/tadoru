@@ -37,6 +37,15 @@ const TARGET: &str = "tadoru::notify::task";
 /// build moves where its members, their groups, a `coo` or an epoch change. It sends to its own
 /// list, or to the list of `[zones]` where it names none, as a primary does. A member keeps its
 /// own list, and the catalog adds nothing to it.
+///
+/// A secondary zone is an operator's zone too, so it sends at each load of a copy that moves its
+/// serial: the load publishes the copy after its file and its witness row, so no NOTIFY names a
+/// copy that a crash can take back. Its first copy sends a start round, as a zone that a revision
+/// adds does. A check at the same serial publishes nothing, and sends nothing. A secondary with no
+/// copy and an `expired` one are stopped, so they send nothing. One that serves again sends a
+/// start round, which the number of [`config::Snapshot::serving`] gives also where the task did
+/// not read the set in which it was stopped. It takes the list of `[zones]` where it names none,
+/// as a primary does.
 fn senders(snapshot: &config::Snapshot) -> Vec<Sender> {
     let defaults = snapshot.server.zone_defaults();
     snapshot
@@ -56,6 +65,9 @@ fn senders(snapshot: &config::Snapshot) -> Vec<Sender> {
                 zone: zone.id().clone(),
                 apex: zone.apex().clone(),
                 serial: soa.serial,
+                // A snapshot that no `Live` published has no number, and every zone of it serves
+                // since the same moment.
+                serving: snapshot.serving.since(zone.id()).unwrap_or(0),
                 refresh: Duration::from_secs(u64::from(soa.refresh)),
                 targets: targets.to_vec(),
             })

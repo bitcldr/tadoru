@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use arc_swap::ArcSwap;
 use tadoru_core::GroupName;
@@ -84,6 +85,65 @@ pub struct Snapshot {
     /// stop. A stopped zone keeps its name alone, so a reader of the members of a stopped catalog
     /// zone reads them here. Empty unless [`Snapshot::with_catalog_members`] gives them.
     pub catalog_members: Arc<std::collections::HashMap<zone::ZoneId, zone::catalog::Catalog>>,
+    /// For each operator zone of `zones`, the publish at which it came to serve last, where it
+    /// serves now. [`Live`] writes it at each publish, in place of what the caller gave, because
+    /// only `Live` sees every publish. A snapshot that no `Live` published has none.
+    pub serving: Serving,
+}
+
+/// For each operator zone of a snapshot, whether it serves, and the publish of [`Live`] at which
+/// it came to serve last.
+///
+/// A zone serves where it is on and not stopped. A zone with no copy is stopped, so it does not
+/// serve. A publish where a zone serves that did not serve before, or that the set did not hold,
+/// gives the zone the number of that publish. No publish before had that number. So a reader that
+/// skips publishes still sees that a zone stopped and served again between two of its reads,
+/// because the number moved. The task of NOTIFY reads it, so a zone that serves again sends its
+/// start round, also where it serves again at the same serial before the task reads the set.
+///
+/// It holds the ids of the zones of its snapshot alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Serving(Arc<std::collections::HashMap<zone::ZoneId, Option<u64>>>);
+
+impl Serving {
+    /// The publish at which zone `id` came to serve last, or `None` where it does not serve now
+    /// or the snapshot does not hold it.
+    pub fn since(&self, id: &zone::ZoneId) -> Option<u64> {
+        self.0.get(id).copied().flatten()
+    }
+
+    /// The serving of `zones` after `self`, the serving of the snapshot before, at the publish
+    /// `at`. Where no zone came to serve, stopped serving, came or left, it is `self` again, with
+    /// no allocation: one pass over the zones, with one look-up each.
+    fn after(&self, zones: &zone::Zones, at: u64) -> Self {
+        let operators = || {
+            zones
+                .iter()
+                .filter(|zone| zone.origin() == zone::Origin::Operator)
+        };
+        let serves = |zone: &zone::Zone| zone.enabled() && zone.stopped().is_none();
+        let mut held = 0;
+        let kept = operators().all(|zone| {
+            held += 1;
+            self.0
+                .get(zone.id())
+                .is_some_and(|since| since.is_some() == serves(zone))
+        });
+        if kept && held == self.0.len() {
+            return self.clone();
+        }
+        let next = operators()
+            .map(|zone| {
+                let since = match (serves(zone), self.since(zone.id())) {
+                    (false, _) => None,
+                    (true, Some(since)) => Some(since),
+                    (true, None) => Some(at),
+                };
+                (zone.id().clone(), since)
+            })
+            .collect();
+        Self(Arc::new(next))
+    }
 }
 
 impl Snapshot {
@@ -112,6 +172,7 @@ impl Snapshot {
             catalogs: Arc::default(),
             salted: Arc::default(),
             catalog_members: Arc::default(),
+            serving: Serving::default(),
         }
     }
 
@@ -257,6 +318,9 @@ pub struct Live {
     /// Nothing on the query path takes it. A query reads pointers, and a report that waited for a
     /// writer would put the cost of publishing on the thing being published.
     publishing: std::sync::Mutex<()>,
+    /// The count of the publishes, which numbers each publish for [`Snapshot::serving`]. It moves
+    /// under the publishing lock alone.
+    publishes: AtomicU64,
 }
 
 impl Live {
@@ -285,12 +349,26 @@ impl Live {
 
     pub fn new(snapshot: Snapshot) -> Self {
         let revision = snapshot.revision;
+        // The first snapshot is publish 1, so no number of `Live` is 0, which a reader can take
+        // for a snapshot that no `Live` published.
+        let serving = Serving::default().after(&snapshot.zones, 1);
         Self {
-            current: ArcSwap::from_pointee(snapshot),
+            current: ArcSwap::from_pointee(Snapshot {
+                serving,
+                ..snapshot
+            }),
             changed: watch::Sender::new(revision),
             zones_changed: watch::Sender::new(0),
             publishing: std::sync::Mutex::new(()),
+            publishes: AtomicU64::new(1),
         }
+    }
+
+    /// The serving of `zones` after the snapshot `before`, at the next publish. The caller holds
+    /// the publishing lock, so two publishes never take one number.
+    fn serving_after(&self, before: &Snapshot, zones: &zone::Zones) -> Serving {
+        let at = self.publishes.fetch_add(1, Ordering::Relaxed) + 1;
+        before.serving.after(zones, at)
     }
 
     /// What is running. Lock-free, and called on every query.
@@ -340,6 +418,10 @@ impl Live {
         // held behind another decides after that one has published.
         let before = self.current.load_full();
         let new = before.revision != revision;
+        let snapshot = Snapshot {
+            serving: self.serving_after(&before, &snapshot.zones),
+            ..snapshot
+        };
         activate(&snapshot);
         let published = Arc::new(snapshot);
         self.current.store(Arc::clone(&published));
@@ -364,8 +446,9 @@ impl Live {
     /// Make the query path use these zones, then put them in force here, in the snapshot that runs.
     ///
     /// For an RFC 2136 update, which changes the zones alone and makes no revision. The
-    /// revision and every other part of the snapshot stay. `activate` runs first and inside the
-    /// publishing lock, as in [`Live::publish_after`]. No signal goes out on [`Live::changed`],
+    /// revision and every other part of the snapshot stay, but [`Snapshot::serving`], which
+    /// follows the zones. `activate` runs first and inside the publishing lock, as in
+    /// [`Live::publish_after`]. No signal goes out on [`Live::changed`],
     /// because the signal says a new revision runs, and its readers reload or restart work on it.
     /// Review found every update restarting the probes of the negative trust anchors. The signal of
     /// the zones, [`Live::zones_changed`], moves.
@@ -373,8 +456,10 @@ impl Live {
         let held = self.hold();
         activate(&zones);
         let current = self.current.load_full();
+        let serving = self.serving_after(&current, &zones);
         self.current.store(Arc::new(Snapshot {
             zones,
+            serving,
             ..(*current).clone()
         }));
         drop(held);
@@ -810,5 +895,182 @@ mod tests {
         writer.join().unwrap();
         assert_eq!(live.revision(), 2);
         assert_eq!(read().matches(LINE).count(), 1, "{}", read());
+    }
+
+    /// The operator zone `id` at `id.test.` at `serial`.
+    fn serving_zone(id: &str, serial: u32) -> zone::Zone {
+        let text = format!(
+            "$TTL 300\n@ IN SOA ns1 hostmaster {serial} 3600 900 604800 300\n@ IN NS ns1\n\
+             ns1 IN A 192.0.2.1\n"
+        );
+        let apex = dns_proto::Name::from_text(&format!("{id}.test.")).unwrap();
+        zone::Zone::read(zone::ZoneId::new(id).unwrap(), apex, &text).unwrap()
+    }
+
+    fn set_of(zones: Vec<zone::Zone>) -> Arc<zone::Zones> {
+        Arc::new(zone::Zones::new(zones, zone::Served::Upstream).unwrap())
+    }
+
+    fn id(text: &str) -> zone::ZoneId {
+        zone::ZoneId::new(text).unwrap()
+    }
+
+    fn since(live: &Live, zone: &str) -> Option<u64> {
+        live.snapshot().serving.since(&id(zone))
+    }
+
+    /// A zone that stops and serves again takes a new number, also at the same serial and with
+    /// the same records, and the zone beside it keeps its number. A stopped zone has none. Break:
+    /// a zone that comes to serve keeps the number that it had before its stop, or takes 0.
+    #[test]
+    fn a_zone_that_stops_and_serves_again_takes_a_new_number() {
+        let zones = set_of(vec![serving_zone("a", 10), serving_zone("b", 1)]);
+        let live = Live::new(Snapshot {
+            zones: Arc::clone(&zones),
+            ..snapshot(1)
+        });
+        let (first, beside) = (since(&live, "a"), since(&live, "b"));
+        assert!(
+            first > Some(0) && beside > Some(0),
+            "each zone serves, from publish 1, so no number is 0"
+        );
+
+        let stops = [(id("a"), Arc::from("expired"))];
+        live.publish_zones(Arc::new(zones.with_stopped(&stops)), |_| {});
+        assert_eq!(since(&live, "a"), None, "a stopped zone does not serve");
+        assert_eq!(since(&live, "b"), beside);
+
+        live.publish_zones(Arc::clone(&zones), |_| {});
+        let again = since(&live, "a");
+        assert!(again.is_some(), "the zone serves again");
+        assert_ne!(again, first, "a new number");
+        assert_eq!(
+            since(&live, "b"),
+            beside,
+            "the zone beside keeps its number"
+        );
+    }
+
+    /// A zone that is turned off does not serve, though it is not stopped, and once it is turned on
+    /// again it takes a new number. The zone beside it keeps its number. Break: count a zone that
+    /// is turned off as one that serves, and it keeps its number through the off.
+    #[test]
+    fn a_zone_turned_off_and_on_takes_a_new_number() {
+        let set = |on: bool| {
+            set_of(vec![
+                serving_zone("a", 10).with_enabled(on),
+                serving_zone("b", 1),
+            ])
+        };
+        let live = Live::new(Snapshot {
+            zones: set(true),
+            ..snapshot(1)
+        });
+        let (first, beside) = (since(&live, "a"), since(&live, "b"));
+        assert!(first.is_some(), "the zone serves");
+
+        live.publish(Snapshot {
+            zones: set(false),
+            ..snapshot(2)
+        });
+        assert_eq!(since(&live, "a"), None, "a zone turned off does not serve");
+        assert_eq!(since(&live, "b"), beside);
+
+        live.publish(Snapshot {
+            zones: set(true),
+            ..snapshot(3)
+        });
+        let again = since(&live, "a");
+        assert!(again.is_some(), "the zone turned on serves again");
+        assert_ne!(again, first, "a new number");
+        assert_eq!(since(&live, "b"), beside);
+    }
+
+    /// A publish where no zone changes whether it serves keeps every number and the very same
+    /// map, so it allocates nothing: a new serial of a zone, and a new revision with the same
+    /// zones. Break: build the map again at each publish.
+    #[test]
+    fn a_publish_that_keeps_each_zone_serving_keeps_the_map() {
+        let live = Live::new(Snapshot {
+            zones: set_of(vec![serving_zone("a", 10)]),
+            ..snapshot(1)
+        });
+        let before = live.snapshot().serving.clone();
+        live.publish_zones(set_of(vec![serving_zone("a", 11)]), |_| {});
+        live.publish(Snapshot {
+            zones: set_of(vec![serving_zone("a", 12)]),
+            ..snapshot(2)
+        });
+        let after = live.snapshot().serving.clone();
+        assert!(Arc::ptr_eq(&before.0, &after.0), "the same map");
+        assert_eq!(after.since(&id("a")), before.since(&id("a")));
+    }
+
+    /// A zone that a revision takes out and a later revision puts back takes a new number, and
+    /// the map holds the ids of the zones of its snapshot alone. A zone that a revision adds takes
+    /// the number of that publish. Break: keep the ids of the zones that left, and the zone that
+    /// comes back takes the number that it had before.
+    #[test]
+    fn a_zone_that_leaves_and_comes_back_takes_a_new_number() {
+        let live = Live::new(Snapshot {
+            zones: set_of(vec![serving_zone("a", 10), serving_zone("b", 1)]),
+            ..snapshot(1)
+        });
+        let (first, beside) = (since(&live, "a"), since(&live, "b"));
+        live.publish(Snapshot {
+            zones: set_of(vec![serving_zone("b", 1)]),
+            ..snapshot(2)
+        });
+        assert_eq!(since(&live, "a"), None, "a zone that left");
+        assert_eq!(since(&live, "b"), beside);
+        assert_eq!(
+            live.snapshot().serving.0.len(),
+            1,
+            "the ids of the snapshot"
+        );
+
+        live.publish(Snapshot {
+            zones: set_of(vec![serving_zone("a", 10), serving_zone("b", 1)]),
+            ..snapshot(3)
+        });
+        let back = since(&live, "a");
+        assert!(back.is_some(), "the zone that came back serves");
+        assert_ne!(back, first, "a new number");
+        assert_eq!(since(&live, "b"), beside);
+
+        live.publish(Snapshot {
+            zones: set_of(vec![
+                serving_zone("a", 10),
+                serving_zone("b", 1),
+                serving_zone("c", 1),
+            ]),
+            ..snapshot(4)
+        });
+        let added = since(&live, "c");
+        assert!(added.is_some(), "a zone that a revision adds serves");
+        assert_ne!(added, back, "a number of its own publish");
+    }
+
+    /// The numbers come from `Live` alone. A snapshot that a caller builds has none, and the
+    /// serving that a caller gives with a publish is replaced. Break: keep the serving of the
+    /// caller.
+    #[test]
+    fn the_serving_of_the_caller_is_replaced() {
+        let built = Snapshot {
+            zones: set_of(vec![serving_zone("a", 10)]),
+            ..snapshot(1)
+        };
+        assert_eq!(built.serving.since(&id("a")), None, "a built snapshot");
+        let live = Live::new(snapshot(1));
+        let forged = Serving(Arc::new(std::collections::HashMap::from([(
+            id("a"),
+            Some(u64::MAX),
+        )])));
+        live.publish(Snapshot {
+            serving: forged,
+            ..built
+        });
+        let given = since(&live, "a");
+        assert!(given.is_some_and(|number| number != u64::MAX), "{given:?}");
     }
 }

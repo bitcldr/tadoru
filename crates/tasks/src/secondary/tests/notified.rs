@@ -66,7 +66,7 @@ async fn notify_through(
 }
 
 /// The host of `primary`, from another port, as a primary sends a NOTIFY.
-fn from_host(primary: &Primary) -> SocketAddr {
+pub(super) fn from_host(primary: &Primary) -> SocketAddr {
     SocketAddr::new(primary.address.ip(), 40_000)
 }
 
@@ -85,7 +85,7 @@ impl Running {
 
     /// A NOTIFY of `apex` from `from` with `hint`, through the revision in force. Whether it got
     /// NOERROR.
-    async fn notify(&self, apex: &str, from: SocketAddr, hint: Option<u32>) -> bool {
+    pub(super) async fn notify(&self, apex: &str, from: SocketAddr, hint: Option<u32>) -> bool {
         notify_through(&self.service(), apex, from, hint).await
     }
 }

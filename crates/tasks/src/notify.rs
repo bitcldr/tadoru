@@ -80,13 +80,16 @@ pub(crate) struct Spacing {
     pub(crate) prefix: Duration,
 }
 
-/// A zone that sends, as the task reads it from the live set: an operator's primary zone that
-/// serves, holds no ANAME, and has a target.
+/// A zone that sends, as the task reads it from the live set: an operator's primary, secondary
+/// or catalog zone that serves, holds no ANAME, and has a target.
 #[derive(Debug, Clone)]
 pub(crate) struct Sender {
     pub(crate) zone: ZoneId,
     pub(crate) apex: Name<'static>,
     pub(crate) serial: Serial,
+    /// The publish at which the zone came to serve last (`config::Snapshot::serving`). A new
+    /// number says that the zone stopped and served again, also between two reads of the task.
+    pub(crate) serving: u64,
     /// The REFRESH of the SOA of the zone, the longest a round of it waits.
     pub(crate) refresh: Duration,
     pub(crate) targets: Vec<SocketAddr>,
@@ -208,6 +211,8 @@ enum State {
 #[derive(Debug, Clone)]
 struct Entry {
     refresh: Duration,
+    /// The [`Sender::serving`] of the zone when the entry came.
+    serving: u64,
     state: State,
 }
 
@@ -256,8 +261,14 @@ impl Rounds {
     /// round. A waiting entry takes the new serial, and a start round becomes a change round. A
     /// round in flight runs on, and the new serial waits behind it. An entry that no sender names
     /// goes.
+    ///
+    /// A zone whose [`Sender::serving`] moved stopped and served again since the read before. Its
+    /// entries go, as for a zone that left, and come again as start rounds, and its round in
+    /// flight is cancelled. So a zone that serves again sends its start round, also where the task
+    /// read none of the sets in which it was stopped.
     pub(crate) fn observe(&mut self, senders: &[Sender], now: Instant) -> Vec<Cancelled> {
         let mut named = HashSet::new();
+        let mut cancelled = Vec::new();
         for sender in senders {
             for target in &sender.targets {
                 let aim = Aim {
@@ -265,7 +276,25 @@ impl Rounds {
                     apex: sender.apex.clone(),
                     target: *target,
                 };
-                self.read(&aim, sender.serial, sender.refresh, now);
+                let served_again = self
+                    .entries
+                    .get(&aim)
+                    .is_some_and(|entry| entry.serving != sender.serving);
+                // The entry goes whatever its state. Only a round in flight has more to cancel.
+                if served_again
+                    && let Some(Entry {
+                        state: State::Sending { round, serial, .. },
+                        ..
+                    }) = self.entries.remove(&aim)
+                {
+                    cancelled.push(Cancelled {
+                        round,
+                        aim: aim.clone(),
+                        serial,
+                        left: Left::Zone,
+                    });
+                }
+                self.read(&aim, sender.serial, sender.serving, sender.refresh, now);
                 named.insert(aim);
             }
         }
@@ -275,7 +304,6 @@ impl Rounds {
             .filter(|aim| !named.contains(*aim))
             .cloned()
             .collect();
-        let mut cancelled = Vec::new();
         for aim in gone {
             if let Some(Entry {
                 state: State::Sending { round, serial, .. },
@@ -299,7 +327,7 @@ impl Rounds {
     }
 
     /// One entry of [`Rounds::observe`].
-    fn read(&mut self, aim: &Aim, serial: Serial, refresh: Duration, now: Instant) {
+    fn read(&mut self, aim: &Aim, serial: Serial, serving: u64, refresh: Duration, now: Instant) {
         let place = self.places;
         let waiting = |kind| Waiting {
             serial,
@@ -313,6 +341,7 @@ impl Rounds {
                 aim.clone(),
                 Entry {
                     refresh,
+                    serving,
                     state: State::Waiting(waiting(Kind::Start)),
                 },
             );
