@@ -1019,10 +1019,25 @@ fn a_panic_drains_the_log_during_its_unwind() {
     assert!(String::from_utf8_lossy(&errors).contains("panicked at"));
 }
 
+/// The names of the frames of a backtrace in `text`, from its lines of the form `<n>: <name>`.
+#[cfg(debug_assertions)]
+fn frame_names(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter_map(|line| {
+            let (number, name) = line.trim_start().split_once(": ")?;
+            (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+                .then_some(name.trim_end())
+        })
+        .collect()
+}
+
 /// The panic message on standard error, in the form of std: the thread, its id, the place, the
 /// payload, and the note on a backtrace. With `RUST_BACKTRACE=1`, a short backtrace instead, which
-/// starts at the start and holds no frame of the hook. Breaks: a hook that loses the message or
-/// changes its head; a backtrace written whole.
+/// starts at the start and holds no frame of the hook or of the machinery of std. The frames are
+/// read by their names in both forms: `tadoru::start` where the build carries the full debug
+/// info, and `start` where it carries only the line tables, which give no path of a function.
+/// The same holds for the hook, `panicked` in either form, and for its file. Breaks: a hook that
+/// loses the message or changes its head; a backtrace written whole.
 #[cfg(debug_assertions)]
 #[test]
 fn a_panic_message_reaches_standard_error() {
@@ -1041,8 +1056,21 @@ fn a_panic_message_reaches_standard_error() {
         assert!(text.contains(&format!(":\n{PANIC}\n")), "{text}");
         assert_eq!(text.contains("stack backtrace:\n"), backtrace, "{text}");
         if backtrace {
-            assert!(text.contains("tadoru::start"), "{text}");
-            assert!(!text.contains("logging::errors"), "{text}");
+            let names = frame_names(&text);
+            assert!(
+                names
+                    .iter()
+                    .any(|name| *name == "tadoru::start" || *name == "start"),
+                "{text}"
+            );
+            assert!(
+                !names.iter().any(|name| name.contains("panicked")
+                    || name.contains("force_capture")
+                    || name.contains("__rust_end_short_backtrace")
+                    || name.contains("__rust_begin_short_backtrace")),
+                "{text}"
+            );
+            assert!(!text.contains("src/logging/errors"), "{text}");
         }
         assert_eq!(
             text.contains("note: run with `RUST_BACKTRACE=1` environment variable"),
