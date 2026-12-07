@@ -286,7 +286,7 @@ jobs:
               copy_apply catalog_read root_records zonemd_verify
           - crate: resolver
             targets: >-
-              step_read signature_check plan_denial local_root_reply
+              step_read signature_check plan_denial local_root_reply transfer_in
           - crate: acme
             targets: >-
               certificate_read order_step

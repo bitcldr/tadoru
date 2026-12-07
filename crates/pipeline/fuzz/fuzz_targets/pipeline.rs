@@ -32,6 +32,18 @@
 //!   The zone is frozen for
 //!   some inputs, and then an update that its policy lets in is REFUSED, with
 //!   code 18 and the text `zone frozen` over a connection.
+//! - The service holds three secondaries beside `home.arpa`: `copy.test`, the copy of a secondary
+//!   whose deadline is a day ahead and that only `192.168.0.1` may ask, `corp.test`, which holds no
+//!   copy, and `gone.test`, whose copy expired. An update at the apex of a secondary, from a sender
+//!   that may ask it, is REFUSED, with code 18 and the text `a secondary zone takes no update` over
+//!   a connection, DoH included. Below the apex it is NOTAUTH, and a sender that may not ask the
+//!   zone gets the REFUSED of a name outside every zone. An answer for a name at or below
+//!   `corp.test` or `gone.test` never has AA set with NOERROR or NXDOMAIN, and a plain query of
+//!   data there gets SERVFAIL. An answer carries EDNS
+//!   EXPIRE only with AA set, to a query that asked for it with no data. An answer for a name of
+//!   `home.arpa` or `copy.test` in class IN, to such a query, with AA set, TC clear and an OPT
+//!   record, carries it: the EXPIRE field of the SOA of `home.arpa`, and at most a day for
+//!   `copy.test`.
 //! - A query over TCP or TLS whose first byte divided by 5 is odd goes through
 //!   `DnsService::handle_stream`, the entry of a stream transport, and divided
 //!   by 10 picks a client that the transfer rule of `home.arpa` names or a
@@ -66,10 +78,11 @@
 
 use std::net::SocketAddr;
 use std::sync::OnceLock;
+use std::time::{Duration, SystemTime};
 
 use std::sync::Arc;
 
-use dns_proto::{Header, Message, MessageKind, Name, Opcode, Rcode, RecordType, Update};
+use dns_proto::{Expire, Header, Message, MessageKind, Name, Opcode, Rcode, RecordType, Update};
 use libfuzzer_sys::fuzz_target;
 use pipeline::{DnsService, QueryContext, Response, Transport};
 use tokio::runtime::Runtime;
@@ -99,6 +112,28 @@ fn sender(named: bool) -> [u8; 4] {
 /// The text of the code 18 on the refusal of an update of a frozen zone.
 const FROZEN: &str = "zone frozen";
 
+/// The text of the code 18 on the refusal of an update of a secondary zone.
+const SECONDARY: &str = "a secondary zone takes no update";
+
+/// The secondaries of [`zones`], each with whether only `192.168.0.1` may ask it, by its
+/// `query_from`. The default `query_from` holds both senders of the target.
+const SECONDARIES: [(&str, bool); 3] = [
+    ("copy.test", true),
+    ("corp.test", false),
+    ("gone.test", false),
+];
+
+/// The secondaries of [`zones`] that answer no name: `corp.test` holds no copy, and the copy of
+/// `gone.test` expired.
+const STOPPED: [&str; 2] = ["corp.test", "gone.test"];
+
+/// The longest EDNS EXPIRE of an answer of `copy.test`: its deadline is a day ahead when the
+/// fixture is built.
+const DAY: u32 = 86_400;
+
+/// The EXPIRE field of the SOA of `home.arpa`, which each answer of it gives.
+const HOME_EXPIRE: u32 = 604_800;
+
 /// [`zones`], frozen where `frozen` says so. Built once each.
 fn zones_of(frozen: bool) -> Arc<zone::Zones> {
     static FROZEN_ZONES: OnceLock<Arc<zone::Zones>> = OnceLock::new();
@@ -118,8 +153,51 @@ fn zones_of(frozen: bool) -> Arc<zone::Zones> {
     }
 }
 
+/// The name `text`, which this target writes.
+fn name(text: &str) -> Name<'static> {
+    Name::from_text(text).expect("a name this target writes")
+}
+
+/// The id of the zone at `apex`.
+fn id_of(apex: &str) -> zone::ZoneId {
+    zone::ZoneId::new(&apex.replace('.', "-")).expect("an id this target writes")
+}
+
+/// The values of a secondary of `192.0.2.53`, that only `192.168.0.1` may ask where `only_named`.
+fn of_a_secondary(only_named: bool) -> zone::Overrides {
+    let query_from = only_named
+        .then(|| vec![dns_proto::IpNet::parse("192.168.0.1").expect("a range this target writes")]);
+    let primaries = vec![SocketAddr::from(([192, 0, 2, 53], 53))];
+    zone::Overrides::new(None, None, query_from)
+        .with_notifiers(zone::Notifiers::new(primaries, None))
+}
+
+/// The secondary at `apex` as `config` puts it in a set: the copy of a transfer of a small zone,
+/// with the values of the secondary, and answering by a deadline a day ahead. The EXPIRE field of
+/// its SOA is two weeks, which no answer of the copy gives.
+fn copy_of(apex: &str, only_named: bool) -> zone::Zone {
+    let text = format!(
+        "$TTL 300\n@ IN SOA ns.{apex}. admin.{apex}. ( 7 3600 600 1209600 300 )\n\
+         @ IN NS ns.{apex}.\nns IN A 192.0.2.7\nwww IN A 192.0.2.80\n"
+    );
+    let sent = zone::Zone::read(id_of(apex), name(apex), &text).expect("a zone this target writes");
+    let mut records: Vec<_> = sent.transfer_order().cloned().collect();
+    // The closing SOA is the opening one again.
+    records.pop();
+    let served =
+        zone::Zone::unloaded(id_of(apex), name(apex)).with_overrides(of_a_secondary(only_named));
+    let deadline =
+        zone::copy::CopyDeadline::new(SystemTime::now() + Duration::from_secs(DAY.into()));
+    zone::copy::Copy::whole(id_of(apex), name(apex), records)
+        .expect("a copy this target writes")
+        .with_values_of(&served)
+        .with_deadline(&deadline)
+        .into_zone()
+}
+
 /// `home.arpa`, whose policy lets the client of every input change the A records below its apex,
-/// over UDP too. Built once, because a zone per input would measure the reader.
+/// over UDP too, and the [`SECONDARIES`]: `copy.test`, `corp.test` with no copy, and `gone.test`,
+/// whose copy is stopped `expired`. Built once, because a zone per input would measure the reader.
 fn zones() -> Arc<zone::Zones> {
     static ZONES: OnceLock<Arc<zone::Zones>> = OnceLock::new();
     ZONES
@@ -139,10 +217,16 @@ fn zones() -> Arc<zone::Zones> {
             let held = zone::Zone::read(id, apex, text)
                 .expect("a zone this target writes")
                 .with_policy(rule.and_then(|rule| zone::UpdatePolicy::new(vec![rule])));
-            Arc::new(
-                zone::Zones::new(vec![held], zone::Served::Upstream)
-                    .expect("one zone this target writes"),
-            )
+            let held = vec![
+                held,
+                copy_of("copy.test", true),
+                zone::Zone::unloaded(id_of("corp.test"), name("corp.test"))
+                    .with_overrides(of_a_secondary(false)),
+                copy_of("gone.test", false),
+            ];
+            let set = zone::Zones::new(held, zone::Served::Upstream)
+                .expect("the zones this target writes");
+            Arc::new(set.with_stopped(&[(id_of("gone.test"), Arc::from("expired"))]))
         })
         .clone()
 }
@@ -239,7 +323,87 @@ fuzz_target!(|data: &[u8]| {
     if let Err(failure) = pipeline::answer_for_fuzzing(query, &out, transport, server_limit) {
         panic!("{failure}");
     }
+    check_secondaries(query, &out);
 });
+
+/// Whether `request` is a plain query, which a zone answers by its state: opcode QUERY, one
+/// question in class IN of a type of data, no DS, which the zone above answers, no record outside
+/// the OPT record, and an OPT record of version 0 with no option but EDNS EXPIRE and padding.
+/// Every sender of the target may ask `corp.test` and `gone.test`.
+fn plain(request: &Message<'_>) -> bool {
+    let [question] = request.questions.as_slice() else {
+        return false;
+    };
+    request.flags.opcode() == Opcode::QUERY
+        && question.qclass == dns_proto::Class::IN
+        && question.qtype.is_data()
+        && question.qtype != RecordType::DS
+        && request.answers.is_empty()
+        && request.authorities.is_empty()
+        && request.additionals.is_empty()
+        && request.edns.as_ref().is_none_or(|edns| {
+            edns.version == 0
+                && edns
+                    .options()
+                    .all(|(code, _)| code == 9 || code == dns_proto::PADDING)
+        })
+}
+
+/// The rules of the secondaries and of EDNS EXPIRE in the module documentation, over an answer
+/// that keeps the rules of every answer, so both read.
+fn check_secondaries(query: &[u8], out: &[u8]) {
+    let request = Message::parse(query).expect("a query that was answered reads");
+    let answer = Message::parse(out).expect("an answer we wrote reads");
+    let flags = answer.flags;
+    let Some(question) = answer.questions.first() else {
+        return;
+    };
+    let under = |apex: &str| question.name.is_subdomain_of(&name(apex));
+    if STOPPED.into_iter().any(under) {
+        assert!(
+            !(flags.authoritative() && matches!(answer.rcode(), Rcode::NOERROR | Rcode::NXDOMAIN)),
+            "a secondary that answers no name answered {:?} with AA set",
+            answer.rcode()
+        );
+        if plain(&request) {
+            assert_eq!(
+                answer.rcode(),
+                Rcode::SERVFAIL,
+                "a plain query of a secondary that answers no name"
+            );
+        }
+    }
+    let asked = request
+        .edns
+        .as_ref()
+        .is_some_and(|edns| edns.expire() == Some(Expire::Asked));
+    let expire = answer.edns.as_ref().and_then(|edns| edns.expire());
+    if expire.is_some() {
+        assert!(
+            asked && flags.authoritative(),
+            "EDNS EXPIRE {expire:?} with AA {} to a query that asked {asked}",
+            flags.authoritative()
+        );
+    }
+    let given = asked
+        && flags.authoritative()
+        && !flags.truncated()
+        && answer.edns.is_some()
+        && question.qclass == dns_proto::Class::IN;
+    if given && under("home.arpa") {
+        assert_eq!(
+            expire,
+            Some(Expire::Seconds(HOME_EXPIRE)),
+            "the EXPIRE of a primary"
+        );
+    }
+    if given && under("copy.test") {
+        assert!(
+            matches!(expire, Some(Expire::Seconds(seconds)) if seconds <= DAY),
+            "the EXPIRE of a copy a day from its deadline: {expire:?}"
+        );
+    }
+}
 
 /// The rules of an update in the module documentation.
 #[allow(clippy::too_many_arguments)]
@@ -369,16 +533,40 @@ fn apex() -> Name<'static> {
     Name::from_text("home.arpa").expect("a name this target writes")
 }
 
-/// The zone section alone, by the rules of RFC 2136 section 3.1.1: `Ok` where it names `home.arpa`,
-/// with whether the one rule names the sender, and the code otherwise.
-fn zone_alone(section: &dns_proto::Question<'_>, named: bool) -> Result<bool, Rcode> {
-    if section.qclass != dns_proto::Class::IN || !section.name.is_subdomain_of(&apex()) {
-        return Err(Rcode::REFUSED);
+/// The verdict on the zone section alone, by the rules of RFC 2136 section 3.1.1.
+enum Alone {
+    /// The apex of `home.arpa`, with whether its one rule names the sender.
+    Primary(bool),
+    /// The apex of a secondary, to a sender that may ask it.
+    Secondary,
+    /// The code of every other section.
+    Code(Rcode),
+}
+
+/// The zone section alone: a secondary takes no update, and has no rule to name a sender, so a
+/// sender that may ask it counts as named.
+fn zone_alone(section: &dns_proto::Question<'_>, named: bool) -> Alone {
+    if section.qclass != dns_proto::Class::IN {
+        return Alone::Code(Rcode::REFUSED);
+    }
+    for (secondary, only_named) in SECONDARIES {
+        let secondary = name(secondary);
+        if section.name.is_subdomain_of(&secondary) {
+            let inside = named || !only_named;
+            return match (section.name == secondary, inside) {
+                (true, true) => Alone::Secondary,
+                (false, true) => Alone::Code(Rcode::NOTAUTH),
+                (_, false) => Alone::Code(Rcode::REFUSED),
+            };
+        }
+    }
+    if !section.name.is_subdomain_of(&apex()) {
+        return Alone::Code(Rcode::REFUSED);
     }
     match (section.name == apex(), named) {
-        (true, named) => Ok(named),
-        (false, true) => Err(Rcode::NOTAUTH),
-        (false, false) => Err(Rcode::REFUSED),
+        (true, named) => Alone::Primary(named),
+        (false, true) => Alone::Code(Rcode::NOTAUTH),
+        (false, false) => Alone::Code(Rcode::REFUSED),
     }
 }
 
@@ -401,9 +589,9 @@ fn expected(
             let code = match dns_proto::Question::parse(query, Header::LEN) {
                 Ok((section, _)) if section.qtype == RecordType::SOA => {
                     match zone_alone(&section, named) {
-                        Ok(true) => Rcode::FORMERR,
-                        Ok(false) => Rcode::REFUSED,
-                        Err(code) => code,
+                        Alone::Primary(true) => Rcode::FORMERR,
+                        Alone::Primary(false) | Alone::Secondary => Rcode::REFUSED,
+                        Alone::Code(code) => code,
                     }
                 }
                 _ => Rcode::FORMERR,
@@ -414,10 +602,14 @@ fn expected(
     if update.edns().is_some_and(|edns| edns.version > 0) {
         return (Rcode::BADVERS, None);
     }
+    // A code goes over a connection alone, and only in an OPT record.
+    let coded = !transport.is_datagram() && update.edns().is_some();
     match zone_alone(update.zone(), named) {
-        Err(code) => (code, None),
-        Ok(false) => (Rcode::REFUSED, None),
-        Ok(true) => {
+        Alone::Code(code) => (code, None),
+        Alone::Primary(false) => (Rcode::REFUSED, None),
+        // Before the refusal of DoH, which reads the policy of a primary.
+        Alone::Secondary => (Rcode::REFUSED, coded.then_some(SECONDARY)),
+        Alone::Primary(true) => {
             let held = zones().covering(&apex()).cloned();
             let sender = std::net::IpAddr::from([192, 168, 0, 1]);
             let over_wire = if transport == Transport::Udp {
@@ -427,8 +619,6 @@ fn expected(
             };
             let allowed = !transport.is_http()
                 && held.is_some_and(|zone| zone.allows(&update, sender, over_wire));
-            // A code goes over a connection alone, and only in an OPT record.
-            let coded = !transport.is_datagram() && update.edns().is_some();
             match (allowed, frozen) {
                 (true, false) => (Rcode::NOTIMP, None),
                 (true, true) => (Rcode::REFUSED, coded.then_some(FROZEN)),

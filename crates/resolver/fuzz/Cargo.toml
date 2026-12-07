@@ -23,6 +23,10 @@ path = ".."
 [dependencies.tadoru-core]
 path = "../../core"
 
+[dependencies.tokio]
+version = "1"
+features = ["rt", "net", "io-util", "time", "macros"]
+
 [[bin]]
 name = "step_read"
 path = "fuzz_targets/step_read.rs"
@@ -47,6 +51,13 @@ bench = false
 [[bin]]
 name = "local_root_reply"
 path = "fuzz_targets/local_root_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transfer_in"
+path = "fuzz_targets/transfer_in.rs"
 test = false
 doc = false
 bench = false

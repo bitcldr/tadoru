@@ -831,6 +831,7 @@ dependencies = [
  "libfuzzer-sys",
  "resolver",
  "tadoru-core",
+ "tokio",
 ]
 
 [[package]]

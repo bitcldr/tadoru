@@ -29,6 +29,15 @@
 //!   it. An IXFR gets one only from a serial behind the zone, or 2^31 away.
 //! - An IXFR at the serial of the zone, or ahead of it, gets one message, which reads as current,
 //!   with the SOA of the zone. An AXFR never gets a single NOERROR message.
+//! - The fixture holds three secondaries beside `home.arpa`, each open to a transfer from the named
+//!   client: `copy.test`, the copy of a secondary whose deadline is a day ahead, `corp.test`, which
+//!   holds no copy, and `gone.test`, whose copy expired. A transfer comes only of `home.arpa` or
+//!   of `copy.test`, and reads back to the records of that zone. Its first message carries EDNS
+//!   EXPIRE where the query asked for it with no data, and only there: the EXPIRE field of the SOA
+//!   of `home.arpa`, and at most a day for the copy. No later message carries an OPT record. A
+//!   transfer query for a name at or below `corp.test` or `gone.test` gets no transfer, no
+//!   NOERROR and no AA. One over TCP from the named client at the apex of either, past the checks
+//!   of its shape, gets SERVFAIL.
 //!
 //! With the gate open, the rules of every answer and of a stranger hold as above, and [`ixfr`]
 //! holds the answer that each query of the named client must get.
@@ -74,32 +83,193 @@ pub(crate) enum Outcome {
 #[cfg(debug_assertions)]
 mod ixfr;
 
-/// `home.arpa`, open to a transfer from [`NAMED`]. Built once, because a zone per input would
-/// measure the reader of a zone.
+/// The zones that give a transfer to [`NAMED`]: `home.arpa`, a primary, and `copy.test`, the copy
+/// of a secondary.
+const SERVING: [&str; 2] = ["home.arpa", "copy.test"];
+
+/// The secondaries that answer no name: `corp.test` holds no copy, and the copy of `gone.test`
+/// expired.
+const STOPPED: [&str; 2] = ["corp.test", "gone.test"];
+
+/// The EXPIRE field of the SOA of `home.arpa`, which the first message of its transfer gives.
+const HOME_EXPIRE: u32 = 604_800;
+
+/// The longest EDNS EXPIRE of a transfer of `copy.test`: its deadline is a day ahead when the
+/// fixture is built.
+const DAY: u32 = 86_400;
+
+/// The transfer rule of every zone of the fixture: [`NAMED`] alone.
+fn named_alone() -> Option<zone::TransferRules> {
+    zone::TransferRule::new(vec![
+        dns_proto::IpNet::parse("192.168.0.1")
+            .unwrap_or_else(|| unreachable!("a range this module writes")),
+    ])
+    .and_then(|rule| zone::TransferRules::new(vec![rule]))
+}
+
+/// The id and the apex of the zone at `apex`.
+fn named_zone(apex: &str) -> Option<(zone::ZoneId, Name<'static>)> {
+    let id = zone::ZoneId::new(&apex.replace('.', "-")).ok()?;
+    Some((id, Name::from_text(apex)?))
+}
+
+/// The values of a secondary of `192.0.2.53` that [`NAMED`] alone may ask and transfer.
+fn of_a_secondary() -> zone::Overrides {
+    let named = dns_proto::IpNet::parse("192.168.0.1")
+        .unwrap_or_else(|| unreachable!("a range this module writes"));
+    let primaries = vec![SocketAddr::from(([192, 0, 2, 53], 53))];
+    zone::Overrides::new(None, None, Some(vec![named]))
+        .with_transfer(named_alone())
+        .with_notifiers(zone::Notifiers::new(primaries, None))
+}
+
+/// The secondary at `apex` as `config` puts it in a set: the copy of a transfer of a small zone,
+/// with the values of [`of_a_secondary`], and answering by a deadline a day ahead. The EXPIRE field
+/// of its SOA is two weeks, which no answer of the copy gives.
+fn copy_of(apex: &str) -> Option<zone::Zone> {
+    let text = format!(
+        "$TTL 300\n@ IN SOA ns.{apex}. admin.{apex}. ( 7 3600 600 1209600 300 )\n\
+         @ IN NS ns.{apex}.\nns IN A 192.0.2.7\nwww IN A 192.0.2.80\n"
+    );
+    let (id, name) = named_zone(apex)?;
+    let sent = zone::Zone::read(id.clone(), name.clone(), &text).ok()?;
+    let mut records: Vec<_> = sent.transfer_order().cloned().collect();
+    // The closing SOA is the opening one again.
+    records.pop();
+    let served = zone::Zone::unloaded(id.clone(), name.clone()).with_overrides(of_a_secondary());
+    let deadline = zone::copy::CopyDeadline::new(
+        std::time::SystemTime::now() + std::time::Duration::from_secs(DAY.into()),
+    );
+    let copy = zone::copy::Copy::whole(id, name, records).ok()?;
+    Some(
+        copy.with_values_of(&served)
+            .with_deadline(&deadline)
+            .into_zone(),
+    )
+}
+
+/// `home.arpa`, open to a transfer from [`NAMED`], and the three secondaries of the module
+/// documentation, open to it too. Built once, because a zone per input would measure the reader of
+/// a zone.
 fn zones() -> Arc<zone::Zones> {
     static ZONES: OnceLock<Arc<zone::Zones>> = OnceLock::new();
     ZONES
         .get_or_init(|| {
             let text = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n\
                         ns IN A 192.168.0.53\nnas IN A 192.168.0.10\n";
-            let rules = zone::TransferRule::new(vec![
-                dns_proto::IpNet::parse("192.168.0.1")
-                    .unwrap_or_else(|| unreachable!("a range this module writes")),
-            ])
-            .and_then(|rule| zone::TransferRules::new(vec![rule]));
-            let held = zone::ZoneId::new("home-arpa")
-                .ok()
-                .and_then(|id| Name::from_text("home.arpa").map(|apex| (id, apex)))
+            let home = named_zone("home.arpa")
                 .and_then(|(id, apex)| zone::Zone::read(id, apex, text).ok())
                 .map(|read| {
-                    read.with_overrides(zone::Overrides::new(None, None, None).with_transfer(rules))
+                    read.with_overrides(
+                        zone::Overrides::new(None, None, None).with_transfer(named_alone()),
+                    )
                 });
+            let corp = named_zone("corp.test")
+                .map(|(id, apex)| zone::Zone::unloaded(id, apex).with_overrides(of_a_secondary()));
+            let held: Option<Vec<_>> = [home, copy_of("copy.test"), corp, copy_of("gone.test")]
+                .into_iter()
+                .collect();
+            let gone = named_zone("gone.test").map(|(id, _)| (id, Arc::from("expired")));
             Arc::new(
-                held.and_then(|held| zone::Zones::new(vec![held], zone::Served::Upstream).ok())
+                held.and_then(|held| zone::Zones::new(held, zone::Served::Upstream).ok())
+                    .zip(gone)
+                    .map(|(set, gone)| set.with_stopped(&[gone]))
                     .unwrap_or_default(),
             )
         })
         .clone()
+}
+
+/// The zone of [`SERVING`] at `name`, with its apex.
+fn serving<'z>(zones: &'z zone::Zones, name: &Name<'_>) -> Option<(&'z zone::Zone, Name<'static>)> {
+    let apex = SERVING
+        .into_iter()
+        .filter_map(Name::from_text)
+        .find(|apex| apex == name)?;
+    Some((zones.at_apex(&apex)?.as_ref(), apex))
+}
+
+/// Whether `name` is at or below a zone of [`STOPPED`].
+fn under_a_stopped(name: &Name<'_>) -> bool {
+    STOPPED
+        .into_iter()
+        .filter_map(Name::from_text)
+        .any(|apex| name.is_subdomain_of(&apex))
+}
+
+/// Whether `name` is the apex of a zone of [`STOPPED`].
+fn at_a_stopped_apex(name: &Name<'_>) -> bool {
+    STOPPED
+        .into_iter()
+        .filter_map(Name::from_text)
+        .any(|apex| &apex == name)
+}
+
+/// Whether a transfer query of `qtype` gets past the checks of its shape and its OPT record, which
+/// come before the zone: no record in the answer section and no additional record but OPT, an
+/// authority section that is empty for AXFR and holds one SOA of the apex in class IN for IXFR,
+/// and an OPT record of version 0 with no option of the client subnet.
+fn well_shaped(request: &Message<'_>, qtype: RecordType) -> bool {
+    let authorities = match (qtype, request.authorities.as_slice()) {
+        (RecordType::IXFR, [record]) => {
+            matches!(record.rdata, RData::Soa(_))
+                && record.class == Class::IN
+                && record.name == request.questions[0].name
+        }
+        (RecordType::IXFR, _) => false,
+        _ => request.authorities.is_empty(),
+    };
+    authorities
+        && request.answers.is_empty()
+        && request.additionals.is_empty()
+        && request.edns.as_ref().is_none_or(|edns| {
+            edns.version == 0 && edns.options().all(|(code, _)| code != CLIENT_SUBNET)
+        })
+}
+
+/// The code of the option of the client subnet (RFC 7871).
+const CLIENT_SUBNET: u16 = 8;
+
+/// The rules of EDNS EXPIRE and of the OPT record over the messages of a transfer of the zone at
+/// `apex`, to `request`.
+fn expire_of_stream(
+    request: &Message<'_>,
+    apex: &Name<'_>,
+    messages: &[Result<Vec<u8>, Stop>],
+) -> Result<(), String> {
+    let asked = crate::expire::asked(request);
+    for (place, message) in messages.iter().enumerate() {
+        let Ok(message) = message else {
+            continue;
+        };
+        let read = Message::parse(message)
+            .map_err(|error| format!("a message of a transfer does not read: {error}"))?;
+        if place > 0 {
+            if read.edns.is_some() {
+                return Err(format!(
+                    "message {place} of a transfer carries an OPT record"
+                ));
+            }
+            continue;
+        }
+        let expire = read.edns.as_ref().and_then(dns_proto::Edns::expire);
+        let home = Name::from_text("home.arpa").ok_or("the apex")?;
+        let held = match (asked, expire) {
+            (false, None) => true,
+            (true, Some(dns_proto::Expire::Seconds(seconds))) if apex == &home => {
+                seconds == HOME_EXPIRE
+            }
+            (true, Some(dns_proto::Expire::Seconds(seconds))) => seconds <= DAY,
+            _ => false,
+        };
+        if !held {
+            return Err(format!(
+                "the first message of a transfer of {apex} carries EDNS EXPIRE {expire:?} to a \
+                 query that asked {asked}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// One input of the stream mode, as its control bytes read.
@@ -519,10 +689,6 @@ fn check(
         query,
         outside,
     } = *asked;
-    let apex = Name::from_text("home.arpa").ok_or("the apex")?;
-    let zone = zones.at_apex(&apex).ok_or("the zone of the fixture")?;
-    let order: Vec<_> = zone.transfer_order().cloned().collect();
-    let serial = zone.soa().serial;
     match streamed {
         Streamed::Transfer(transfer) => {
             let request = Message::parse(query)
@@ -534,9 +700,10 @@ fn check(
                 return Err(format!("a transfer over {transport:?}"));
             }
             let qtype = transfer_asked(&request).ok_or("a transfer of a query that asks none")?;
-            if request.questions[0].name != apex {
-                return Err("a transfer of a name that is not the apex".to_owned());
-            }
+            let (zone, apex) = serving(zones, &request.questions[0].name)
+                .ok_or("a transfer of a name that is not the apex of a zone that gives one")?;
+            let order: Vec<_> = zone.transfer_order().cloned().collect();
+            let serial = zone.soa().serial;
             let mode = match qtype {
                 RecordType::AXFR => Mode::Axfr,
                 _ => {
@@ -557,8 +724,10 @@ fn check(
                 octets: 1 << 22,
             };
             let reader = Reader::new(request.id, apex.clone(), mode, limits);
-            let read = read_stream(reader, transfer.messages());
+            let messages: Vec<_> = transfer.messages().collect();
             transfer.end(Ended::Sent);
+            expire_of_stream(&request, &apex, &messages)?;
+            let read = read_stream(reader, messages.into_iter());
             let Transferred::Whole { soa, records } = read? else {
                 return Err("the stream is not a whole zone".to_owned());
             };
@@ -585,10 +754,30 @@ fn check(
                 stranger_learns_nothing(&answer, outside)?;
                 return Ok(Outcome::Once(rcode));
             }
+            let name = &request.questions[0].name;
+            if under_a_stopped(name) && (rcode == Rcode::NOERROR || answer.flags.authoritative()) {
+                return Err(format!(
+                    "a transfer query of {name}, which answers no name, got {rcode:?} with AA {}",
+                    answer.flags.authoritative()
+                ));
+            }
+            if at_a_stopped_apex(name)
+                && transport == Transport::Tcp
+                && well_shaped(&request, qtype)
+                && rcode != Rcode::SERVFAIL
+            {
+                return Err(format!(
+                    "a transfer query of the apex {name}, which answers no name, got {rcode:?}"
+                ));
+            }
             if rcode == Rcode::NOERROR {
                 if qtype == RecordType::AXFR {
                     return Err("an AXFR answered with one message".to_owned());
                 }
+                let (zone, apex) = serving(zones, name)
+                    .ok_or("NOERROR to a transfer of no zone that gives one")?;
+                expire_of_stream(&request, &apex, &[Ok(out.to_vec())])?;
+                let order: Vec<_> = zone.transfer_order().cloned().collect();
                 let client = serial_of(&request).ok_or("NOERROR to an IXFR with no SOA")?;
                 let mode = Mode::Ixfr {
                     serial: Serial::new(client),
@@ -648,6 +837,14 @@ mod tests {
                 }),
             ));
         }
+        message
+    }
+
+    /// `message`, whose OPT record asks for EDNS EXPIRE with no data.
+    fn asking_expire(mut message: Message<'static>) -> Message<'static> {
+        message.edns = message
+            .edns
+            .map(|edns| edns.with_expire(Some(dns_proto::Expire::Asked)));
         message
     }
 
@@ -744,6 +941,81 @@ mod tests {
                 "stream-a",
                 input(TCP, &query("nas.home.arpa", RecordType::A, None)),
                 Outcome::Once(Rcode::NOERROR),
+            ),
+            (
+                "stream-axfr-expire",
+                input(
+                    TCP,
+                    &asking_expire(query("home.arpa", RecordType::AXFR, None)),
+                ),
+                Outcome::Transfer,
+            ),
+            (
+                "stream-axfr-copy",
+                input(TCP, &query("copy.test", RecordType::AXFR, None)),
+                Outcome::Transfer,
+            ),
+            (
+                "stream-axfr-copy-expire",
+                input(
+                    TCP,
+                    &asking_expire(query("copy.test", RecordType::AXFR, None)),
+                ),
+                Outcome::Transfer,
+            ),
+            (
+                "stream-ixfr-copy-behind",
+                input(
+                    TCP,
+                    &asking_expire(query("copy.test", RecordType::IXFR, Some(6))),
+                ),
+                Outcome::Transfer,
+            ),
+            (
+                "stream-ixfr-copy-current",
+                input(TCP, &query("copy.test", RecordType::IXFR, Some(7))),
+                Outcome::Once(Rcode::NOERROR),
+            ),
+            (
+                "stream-ixfr-copy-current-expire",
+                input(
+                    TCP,
+                    &asking_expire(query("copy.test", RecordType::IXFR, Some(7))),
+                ),
+                Outcome::Once(Rcode::NOERROR),
+            ),
+            (
+                "stream-axfr-copy-stranger",
+                input(TCP_STRANGER, &query("copy.test", RecordType::AXFR, None)),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-axfr-corp",
+                input(TCP, &query("corp.test", RecordType::AXFR, None)),
+                Outcome::Once(Rcode::SERVFAIL),
+            ),
+            (
+                "stream-axfr-gone",
+                input(
+                    TCP,
+                    &asking_expire(query("gone.test", RecordType::AXFR, None)),
+                ),
+                Outcome::Once(Rcode::SERVFAIL),
+            ),
+            (
+                "stream-ixfr-gone",
+                input(TCP, &query("gone.test", RecordType::IXFR, Some(1))),
+                Outcome::Once(Rcode::SERVFAIL),
+            ),
+            (
+                "stream-axfr-below-corp",
+                input(TCP, &query("www.corp.test", RecordType::AXFR, None)),
+                Outcome::Once(Rcode::NOTAUTH),
+            ),
+            (
+                "stream-axfr-gone-stranger",
+                input(TCP_STRANGER, &query("gone.test", RecordType::AXFR, None)),
+                Outcome::Once(Rcode::REFUSED),
             ),
         ]
     }

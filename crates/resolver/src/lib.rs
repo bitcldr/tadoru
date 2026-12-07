@@ -122,6 +122,8 @@ pub use step::{Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, Us
 pub use stub::{ProbeReply, StubStart, StubWalk};
 pub use synthesis::{Synthesis, Synthesized, Wildcard, learn, synthesize};
 pub use tls::TlsClients;
+#[cfg(fuzzing)]
+pub use transfer::fuzzing::transfer_in_for_fuzzing;
 pub use transfer::{Received, TransferAsk, TransferFailed};
 pub use upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
 pub use walk::{Bound, Limits, Spent, Walk};
