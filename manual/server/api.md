@@ -2786,12 +2786,13 @@ curl -s -X POST --unix-socket $S -H "$A" \
 
 ### POST /api/zones/{id}/refresh
 
-Refresh a stub zone that learns its servers now: ask its primaries the questions of its timers
-before the timers say, at most once a minute.
+Refresh a stub zone that learns its servers, or a secondary zone, now: ask its primaries the
+questions of its timers before the timers say, at most once a minute.
 
 The minute counts from the start of the last try, whatever started it: the timers, a revision
-or an ask. Inside it, and while a refresh of the zone runs, an ask starts nothing. The answer
-says what the ask did. Read the zone again for the result.
+or an ask. Inside it, and while a refresh of the zone runs, an ask starts nothing. For a
+secondary zone, `{"full": true}` asks for a whole transfer with no check of the serial first.
+The answer says what the ask did. Read the zone again for the result.
 
 Role: `operator` or `admin`, or the server's own uid or root on the socket.
 
@@ -2799,7 +2800,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | --- | --- | --- | --- | --- |
 | path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
-| body | `application/json` | [`RefreshBody`](#schema-refreshbody) | no | Optional: empty, or the JSON object `{}`. Any key is refused |
+| body | `application/json` | [`RefreshBody`](#schema-refreshbody) | no | Optional: empty, the JSON object `{}`, or `{"full": true}`, which asks a secondary zone for a whole transfer. Any other key is refused |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -2809,10 +2810,10 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator and no stub zone with this id |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A primary zone, a catalog zone or a static stub, which has nothing to refresh, or a secondary zone, which this build does not refresh yet (`zone-kind`). Or `zone.toml` turns the stub off, so it has no route and no refresh (`zone-off`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A primary zone, a catalog zone or a static stub, which has nothing to refresh (`zone-kind`). Or a stub zone that learns its servers with `{"full": true}`, which only a secondary zone takes (`zone-kind` with the setting `kind`). Or `zone.toml` turns the zone off, so the task does not refresh it (`zone-off`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | A body without the JSON content type |
-| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body holds a key, such as `full`, which this build does not take, or it is not a JSON object (`unreadable-body`) |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body holds a key other than `full`, `full` is not `true` or `false`, or the body is not a JSON object (`unreadable-body`) |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet. Or no refresh task runs (`refresh-not-running`). Or the queue of asks is full, or the task did not answer within 2 seconds (`refresh-busy`): nothing started, so ask again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
@@ -7380,7 +7381,7 @@ What a refresh of every source did, source by source, in the order of `blocking.
 
 ### RefreshAsked
 
-What an ask to refresh a stub zone did.
+What an ask to refresh a stub zone or a secondary zone did.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -7394,10 +7395,12 @@ What an ask to refresh a stub zone did.
 
 ### RefreshBody
 
-The body of an ask: empty, or the JSON object `{}`. It takes no key yet. The route reads a JSON
-object, so another JSON value, such as `[]`, is refused as a key is.
+The body of an ask: empty, the JSON object `{}`, or `{"full": true}`. The route reads a JSON
+object, so another JSON value, such as `[]`, is refused as a key that it does not know is.
 
-No fields.
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `full` | boolean | no | For a secondary zone: ask for a whole transfer (AXFR), with no check of the serial first. Absent or `false` asks as the timers do. A stub zone refuses `true`. |
 
 <a id="schema-replaceitem"></a>
 

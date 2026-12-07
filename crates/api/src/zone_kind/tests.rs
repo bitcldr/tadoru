@@ -3,6 +3,7 @@
 //! The catalog zones keep their own tests and their words.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -182,26 +183,30 @@ async fn a_key_that_stored_the_422_keeps_it() {
     }
 }
 
-/// A refresh of a secondary is `409 zone-kind` with the words of a secondary, with or without a
-/// copy. Control: the primary `plain-test` keeps its words. Break: the secondary left to the words
-/// of a primary.
+/// A refresh of a secondary reaches the refresh task of the secondaries, with or without a copy.
+/// Control: the primary `plain-test` keeps its words. Break: refuse the secondary as `409
+/// zone-kind`.
 #[tokio::test]
-async fn a_refresh_of_a_secondary_is_409_zone_kind() {
-    let served = operator();
+async fn a_refresh_of_a_secondary_reaches_its_task() {
+    let mut served = operator();
     let router = served.router();
     for loaded in [false, true] {
         if loaded {
             served.load(5, "");
         }
         let path = "/api/zones/copy-test/refresh";
-        let (status, answer) = json_of(&router, ask("POST", path, &[], "")).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{loaded}: {answer}");
-        assert_eq!(answer["type"], "/problems/zone-kind", "{answer}");
-        assert_eq!(
-            answer["detail"],
-            "copy-test is a secondary zone, and this build refreshes no secondary zone yet",
-            "{answer}"
-        );
+        let ask = json_of(&router, ask("POST", path, &[], ""));
+        let answer = async {
+            let asked = tokio::time::timeout(Duration::from_secs(10), served.copy_asks.recv())
+                .await
+                .expect("the ask reached the task within 10 seconds")
+                .unwrap();
+            assert_eq!((asked.zone.as_str(), asked.full), ("copy-test", false));
+            assert!((asked.reply)(zone::RefreshAsked::Waiting));
+        };
+        let ((status, answer), ()) = tokio::join!(ask, answer);
+        assert_eq!(status, StatusCode::ACCEPTED, "{loaded}: {answer}");
+        assert_eq!(answer["queued"], true, "{answer}");
     }
     let path = "/api/zones/plain-test/refresh";
     let (status, answer) = json_of(&router, ask("POST", path, &[], "")).await;

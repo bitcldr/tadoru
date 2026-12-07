@@ -1,10 +1,12 @@
-//! `POST /api/zones/{id}/refresh`: a refresh of a stub zone that learns its servers, now.
+//! `POST /api/zones/{id}/refresh`: a refresh of a stub zone that learns its servers, or of a
+//! secondary zone, now.
 //!
-//! The route checks the zone against the view, then hands an ask to the refresh task of the
-//! binary over a bounded channel and waits for its answer for [`ANSWER_WAIT`] at most. The task
-//! owns the floor of a minute between two tries, so it decides whether the ask starts one. The
-//! route makes no revision and writes nothing. It reads no `If-Match` and no `Idempotency-Key`: a
-//! repeat meets the floor, which answers it.
+//! The route checks the zone against the view, then hands an ask to the refresh task of its kind
+//! over a bounded channel and waits for its answer for [`ANSWER_WAIT`] at most. The task owns the
+//! floor of a minute between two tries, so it decides whether the ask starts one. The route makes
+//! no revision and writes nothing. It reads no `If-Match` and no `Idempotency-Key`: a repeat meets
+//! the floor, which answers it. The body `{"full": true}` asks a secondary zone for a whole
+//! transfer with no check of the serial first, and a stub refuses it.
 //!
 //! The answer comes back through a function that the ask carries, which sends it on a `oneshot`.
 //! At the end of the wait the route closes its end and takes an answer that came before the close.
@@ -55,32 +57,58 @@ impl StubRefresh {
 
     /// Hand the ask for `zone` to the task, and wait [`ANSWER_WAIT`] at most for its answer.
     pub async fn ask(&self, zone: zone::ZoneId) -> Result<zone::RefreshAsked, Problem> {
-        let (answer, mut answered) = tokio::sync::oneshot::channel();
-        let reply = Box::new(move |asked: zone::RefreshAsked| answer.send(asked).is_ok());
-        match self.asks.try_send(zone::RefreshAsk {
-            zone,
-            full: false,
-            reply,
-        }) {
-            Ok(()) => {}
-            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => return Err(busy()),
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return Err(not_running()),
-        }
-        match tokio::time::timeout(ANSWER_WAIT, &mut answered).await {
-            Ok(Ok(asked)) => Ok(asked),
-            // The task dropped the ask with no answer: it ended with the ask in its queue.
-            Ok(Err(_)) => Err(not_running()),
-            Err(_) => {
-                // After the close a send fails, so the task starts nothing for this ask. An answer
-                // that came before it is taken.
-                answered.close();
-                answered.try_recv().map_err(|_| busy())
-            }
-        }
+        asked(&self.asks, zone, false)
+            .await
+            .map_err(|unanswered| Refreshed::Stub.unanswered(unanswered))
     }
 }
 
-/// What an ask to refresh a stub zone did.
+/// Why an ask got no answer of the refresh task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unanswered {
+    /// No task takes asks: there is none, its queue is closed, or it dropped the ask with no
+    /// answer.
+    NotRunning,
+    /// The queue of asks is full, or the task did not answer within [`ANSWER_WAIT`]. The task
+    /// starts nothing for the ask.
+    Busy,
+}
+
+/// Hand the ask for `zone`, with `full`, to the task at the other end of `asks`, and wait
+/// [`ANSWER_WAIT`] at most for its answer.
+pub(crate) async fn asked(
+    asks: &tokio::sync::mpsc::Sender<zone::RefreshAsk>,
+    zone: zone::ZoneId,
+    full: bool,
+) -> Result<zone::RefreshAsked, Unanswered> {
+    let (answer, mut answered) = tokio::sync::oneshot::channel();
+    let reply = Box::new(move |asked: zone::RefreshAsked| answer.send(asked).is_ok());
+    match asks.try_send(zone::RefreshAsk { zone, full, reply }) {
+        Ok(()) => {}
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => return Err(Unanswered::Busy),
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+            return Err(Unanswered::NotRunning);
+        }
+    }
+    match tokio::time::timeout(ANSWER_WAIT, &mut answered).await {
+        Ok(Ok(asked)) => Ok(asked),
+        // The task dropped the ask with no answer: it ended with the ask in its queue.
+        Ok(Err(_)) => Err(Unanswered::NotRunning),
+        Err(_) => late(answered),
+    }
+}
+
+/// The end of a wait that ran out: close `answered`, then take an answer that came before the
+/// close. After the close a send fails, so the reply of the ask gives `false`, and the task starts
+/// nothing for it.
+pub(crate) fn late(
+    mut answered: tokio::sync::oneshot::Receiver<zone::RefreshAsked>,
+) -> Result<zone::RefreshAsked, Unanswered> {
+    answered.close();
+    answered.try_recv().map_err(|_| Unanswered::Busy)
+}
+
+/// What an ask to refresh a stub zone or a secondary zone did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct RefreshAsked {
     /// The id of the zone.
@@ -102,10 +130,15 @@ pub struct RefreshAsked {
     pub next_refresh_at: Option<UnixSeconds>,
 }
 
-/// The body of an ask: empty, or the JSON object `{}`. It takes no key yet. The route reads a JSON
-/// object, so another JSON value, such as `[]`, is refused as a key is.
+/// The body of an ask: empty, the JSON object `{}`, or `{"full": true}`. The route reads a JSON
+/// object, so another JSON value, such as `[]`, is refused as a key that it does not know is.
 #[derive(Debug, Default, utoipa::ToSchema)]
-pub struct RefreshBody {}
+pub struct RefreshBody {
+    /// For a secondary zone: ask for a whole transfer (AXFR), with no check of the serial first.
+    /// Absent or `false` asks as the timers do. A stub zone refuses `true`.
+    #[schema(nullable = false)]
+    pub full: Option<bool>,
+}
 
 /// The time `at` in whole seconds since 1970, rounded up, so it is never before `at`.
 pub(crate) fn seconds_up(at: SystemTime) -> UnixSeconds {
@@ -116,12 +149,13 @@ pub(crate) fn seconds_up(at: SystemTime) -> UnixSeconds {
     UnixSeconds::new(i64::try_from(whole).unwrap_or(i64::MAX))
 }
 
-/// Refresh a stub zone that learns its servers now: ask its primaries the questions of its timers
-/// before the timers say, at most once a minute.
+/// Refresh a stub zone that learns its servers, or a secondary zone, now: ask its primaries the
+/// questions of its timers before the timers say, at most once a minute.
 ///
 /// The minute counts from the start of the last try, whatever started it: the timers, a revision
-/// or an ask. Inside it, and while a refresh of the zone runs, an ask starts nothing. The answer
-/// says what the ask did. Read the zone again for the result.
+/// or an ask. Inside it, and while a refresh of the zone runs, an ask starts nothing. For a
+/// secondary zone, `{"full": true}` asks for a whole transfer with no check of the serial first.
+/// The answer says what the ask did. Read the zone again for the result.
 ///
 /// Role: `operator` or `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
@@ -134,7 +168,7 @@ pub(crate) fn seconds_up(at: SystemTime) -> UnixSeconds {
     ),
     request_body(
         content = Option<RefreshBody>,
-        description = "Optional: empty, or the JSON object `{}`. Any key is refused",
+        description = "Optional: empty, the JSON object `{}`, or `{\"full\": true}`, which asks a secondary zone for a whole transfer. Any other key is refused",
         example = json!({}),
     ),
     responses(
@@ -143,9 +177,9 @@ pub(crate) fn seconds_up(at: SystemTime) -> UnixSeconds {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator and no stub zone with this id"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A primary zone, a catalog zone or a static stub, which has nothing to refresh, or a secondary zone, which this build does not refresh yet (`zone-kind`). Or `zone.toml` turns the stub off, so it has no route and no refresh (`zone-off`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A primary zone, a catalog zone or a static stub, which has nothing to refresh (`zone-kind`). Or a stub zone that learns its servers with `{\"full\": true}`, which only a secondary zone takes (`zone-kind` with the setting `kind`). Or `zone.toml` turns the zone off, so the task does not refresh it (`zone-off`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A body without the JSON content type"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body holds a key, such as `full`, which this build does not take, or it is not a JSON object (`unreadable-body`)"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body holds a key other than `full`, `full` is not `true` or `false`, or the body is not a JSON object (`unreadable-body`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet. Or no refresh task runs (`refresh-not-running`). Or the queue of asks is full, or the task did not answer within 2 seconds (`refresh-busy`): nothing started, so ask again"),
     ),
@@ -176,28 +210,28 @@ async fn refreshed(
 ) -> Result<RefreshAsked, Problem> {
     let caller = auth::writer_or_socket(state, headers, local, client, now_seconds).await?;
     let id = crate::zones::zone_id(path)?;
-    if !body.is_empty() {
-        let keys: serde_json::Map<String, serde_json::Value> =
-            crate::problem::json_of(headers, body)?;
-        if let Some(key) = keys.keys().next() {
-            return Err(Problem::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "unreadable-body",
-                "The body is not one this route can use",
-                format!("the body takes no key, and it holds {key:?}. Send no body, or {{}}"),
-            ));
-        }
-    }
-    learned_stub(state, &id)?;
-    let Some(refresh) = state.stub_refresh.as_ref() else {
-        return Err(not_running());
+    let full = full_of(headers, body)?;
+    let kind = kind_of(state, &id, full)?;
+    let ended = match kind {
+        Refreshed::Stub => state.stub_refresh.is_none(),
+        Refreshed::Secondary => state.secondary_refresh.is_none(),
     };
+    if ended {
+        return Err(kind.no_end(&id));
+    }
     tracing::info!(
         actor = caller.id.as_str(),
         zone = %id,
-        "an operator asked for a refresh of a stub zone now"
+        kind = kind.name(),
+        full,
+        "an operator asked for a refresh of a zone now"
     );
-    let asked = refresh.ask(id.clone()).await?;
+    let asked = match (kind, &state.stub_refresh, &state.secondary_refresh) {
+        (Refreshed::Stub, Some(refresh), _) => asked(&refresh.asks, id.clone(), false).await,
+        (Refreshed::Secondary, _, Some(refresh)) => refresh.ask(id.clone(), full).await,
+        _ => Err(Unanswered::NotRunning),
+    }
+    .map_err(|unanswered| kind.unanswered(unanswered))?;
     let (started, running, next) = match asked {
         zone::RefreshAsked::Started { next_refresh_at } => (true, true, Some(next_refresh_at)),
         zone::RefreshAsked::Running { next_refresh_at } => (false, true, Some(next_refresh_at)),
@@ -211,9 +245,10 @@ async fn refreshed(
                 "zone-pending",
                 "The refresh task does not follow this zone yet",
                 format!(
-                    "the refresh task does not follow the stub zone {id} as the running revision \
-                     holds it yet, as for a moment after a revision, or it waits to forget the \
-                     zone. Nothing started. Ask again"
+                    "the refresh task does not follow the {} {id} as the running revision holds \
+                     it yet, as for a moment after a revision, or it waits to forget the zone. \
+                     Nothing started. Ask again",
+                    kind.zone_words()
                 ),
             ));
         }
@@ -227,9 +262,123 @@ async fn refreshed(
     })
 }
 
-/// Whether the view holds `id` as a stub zone that learns its servers and is on, or the problem
-/// that says what it holds.
-fn learned_stub(state: &ApiState, id: &zone::ZoneId) -> Result<(), Problem> {
+/// The `full` of `body`: `false` for an empty body, `{}` and `{"full": false}`. Any other key, a
+/// `full` that is not a boolean, and a JSON value that is not an object are refused.
+fn full_of(headers: &HeaderMap, body: &[u8]) -> Result<bool, Problem> {
+    if body.is_empty() {
+        return Ok(false);
+    }
+    let keys: serde_json::Map<String, serde_json::Value> = crate::problem::json_of(headers, body)?;
+    let unreadable = |detail: String| {
+        Problem::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unreadable-body",
+            "The body is not one this route can use",
+            detail,
+        )
+    };
+    let mut full = false;
+    for (key, value) in &keys {
+        match (key.as_str(), value) {
+            ("full", serde_json::Value::Bool(value)) => full = *value,
+            ("full", other) => {
+                return Err(unreadable(format!(
+                    "the key \"full\" takes true or false, and it holds {other}"
+                )));
+            }
+            (key, _) => {
+                return Err(unreadable(format!(
+                    "the body takes the key \"full\" alone, and it holds {key:?}. Send no body, \
+                     {{}}, or {{\"full\": true}}"
+                )));
+            }
+        }
+    }
+    Ok(full)
+}
+
+/// The kind of zone that an ask refreshes, which picks its task and the words of its answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refreshed {
+    /// A stub zone that learns its servers.
+    Stub,
+    /// A secondary zone.
+    Secondary,
+}
+
+impl Refreshed {
+    /// The name of the kind in the log.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Stub => "stub",
+            Self::Secondary => "secondary",
+        }
+    }
+
+    /// The words for one zone of the kind.
+    const fn zone_words(self) -> &'static str {
+        match self {
+            Self::Stub => "stub zone",
+            Self::Secondary => "secondary zone",
+        }
+    }
+
+    /// The words for the zones that the task of the kind refreshes.
+    const fn zones_words(self) -> &'static str {
+        match self {
+            Self::Stub => "the stub zones that learn their servers",
+            Self::Secondary => "the secondary zones",
+        }
+    }
+
+    /// The problem of an ask of zone `id` where the API holds no end of the refresh of the kind.
+    /// A stub then has no refresh task. The timers of a secondary and each NOTIFY of its
+    /// primaries still refresh it in this build, which takes no ask for it yet.
+    fn no_end(self, id: &zone::ZoneId) -> Problem {
+        match self {
+            Self::Stub => self.unanswered(Unanswered::NotRunning),
+            Self::Secondary => Problem::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "refresh-not-running",
+                "No refresh task runs",
+                format!(
+                    "this build takes no refresh on demand of the secondary zone {id} yet, so \
+                     nothing can take the ask. Its timers and each NOTIFY of its primaries still \
+                     refresh it, and secondary in GET /api/zones/{id} shows where its copy stands"
+                ),
+            ),
+        }
+    }
+
+    /// The problem of an ask that the task of the kind did not answer.
+    fn unanswered(self, unanswered: Unanswered) -> Problem {
+        match unanswered {
+            Unanswered::NotRunning => Problem::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "refresh-not-running",
+                "No refresh task runs",
+                format!(
+                    "no task refreshes {}, so nothing can take the ask",
+                    self.zones_words()
+                ),
+            ),
+            Unanswered::Busy => Problem::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "refresh-busy",
+                "The refresh task is busy",
+                format!(
+                    "the queue of asks is full, or the task that refreshes {} did not answer \
+                     within 2 seconds. Nothing started. Ask again",
+                    self.zones_words()
+                ),
+            ),
+        }
+    }
+}
+
+/// The kind of `id` in the view where an ask with `full` can refresh it, or the problem that says
+/// what the view holds. The kind is judged first, then whether the zone is on.
+fn kind_of(state: &ApiState, id: &zone::ZoneId, full: bool) -> Result<Refreshed, Problem> {
     let view = state
         .config
         .zones()
@@ -243,35 +392,43 @@ fn learned_stub(state: &ApiState, id: &zone::ZoneId) -> Result<(), Problem> {
             detail,
         )
     };
+    let off =
+        |detail: String| Problem::new(StatusCode::CONFLICT, "zone-off", "The zone is off", detail);
     if let Some(stub) = view.snapshot.stubs.iter().find(|stub| stub.id() == id) {
-        return match (stub.source(), stub.enabled()) {
-            (zone::StubSource::Static(_), _) => Err(kind(format!(
+        return match (stub.source(), full, stub.enabled()) {
+            (zone::StubSource::Static(_), _, _) => Err(kind(format!(
                 "{id} is a static stub, whose servers are in its records.zone, so it has nothing \
                  to refresh. A stub with primaries learns its servers and takes a refresh"
             ))),
-            (zone::StubSource::Learned { .. }, false) => Err(Problem::new(
-                StatusCode::CONFLICT,
-                "zone-off",
-                "The zone is off",
-                format!(
-                    "zone.toml turns the stub {id} off, so it has no route and no refresh. Turn \
-                     it on, and it asks its primaries at once"
-                ),
-            )),
-            (zone::StubSource::Learned { .. }, true) => Ok(()),
+            (zone::StubSource::Learned { .. }, true, _) => Err(Problem {
+                setting: Some(String::from("kind")),
+                ..kind(format!(
+                    "{id} is a stub zone that learns its servers, and only a secondary zone \
+                     takes a whole transfer. Send no body, or {{}}"
+                ))
+            }),
+            (zone::StubSource::Learned { .. }, false, false) => Err(off(format!(
+                "zone.toml turns the stub {id} off, so it has no route and no refresh. Turn it \
+                 on, and it asks its primaries at once"
+            ))),
+            (zone::StubSource::Learned { .. }, false, true) => Ok(Refreshed::Stub),
         };
     }
-    if view.snapshot.secondaries.contains(id) {
-        return Err(kind(format!(
-            "{id} is a secondary zone, and this build refreshes no secondary zone yet"
-        )));
-    }
-    let primary = view
+    let zone = view
         .snapshot
         .zones
         .iter()
-        .any(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id);
-    match primary {
+        .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id);
+    if view.snapshot.secondaries.contains(id) {
+        return match zone.is_some_and(|zone| zone.enabled()) {
+            true => Ok(Refreshed::Secondary),
+            false => Err(off(format!(
+                "zone.toml turns the secondary zone {id} off, so the refresh task does not \
+                 follow it. Turn it on to refresh it"
+            ))),
+        };
+    }
+    match zone.is_some() {
         true if crate::zone_catalog::is_catalog(&view.snapshot, id) => Err(kind(format!(
             "{id} is a catalog zone, whose records the server builds from the zones that name it, \
              so it has nothing to refresh"
@@ -283,26 +440,11 @@ fn learned_stub(state: &ApiState, id: &zone::ZoneId) -> Result<(), Problem> {
     }
 }
 
-/// No refresh task takes asks.
-fn not_running() -> Problem {
-    Problem::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "refresh-not-running",
-        "No refresh task runs",
-        "no task refreshes the stub zones that learn their servers, so nothing can take the ask",
-    )
-}
-
-/// The task did not take the ask in time.
-fn busy() -> Problem {
-    Problem::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "refresh-busy",
-        "The refresh task is busy",
-        "the queue of asks is full, or the refresh task did not answer within 2 seconds. Nothing \
-         started. Ask again",
-    )
-}
-
 #[cfg(test)]
 mod tests;
+
+// The secondary zones of these tests need a manager that takes the kind, through a hook of
+// `config` that a build with debug assertions alone holds.
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod secondary_tests;

@@ -20,11 +20,20 @@ type Tries = Arc<arc_swap::ArcSwap<zone::StubTries>>;
 /// The id of each ask that a refresh task of the test took, with what its reply gave.
 type Asked = Arc<Mutex<Vec<(String, bool)>>>;
 
-/// A server whose caller has `role`, with the primary `home-zone`, the static stub `corp-stub`,
-/// the static stub `quiet-stub` that `zone.toml` turns off, the learned stub `lab-stub`, and the
-/// learned stub `off-stub` that `zone.toml` turns off. `refresh` is the API's end of the refresh,
-/// or none.
+/// The router of [`state_as`].
 fn zones_as(role: Role, refresh: Option<crate::StubRefresh>) -> (tempfile::TempDir, Router) {
+    let (dir, state) = state_as(role, refresh);
+    (dir, crate::router(state, crate::Door::Socket))
+}
+
+/// A server whose caller has `role`, with the primary `home-zone`, the catalog zone `cat-zone`,
+/// the static stub `corp-stub`, the static stub `quiet-stub` that `zone.toml` turns off, the
+/// learned stub `lab-stub`, and the learned stub `off-stub` that `zone.toml` turns off. `refresh`
+/// is the API's end of the refresh, or none.
+fn state_as(
+    role: Role,
+    refresh: Option<crate::StubRefresh>,
+) -> (tempfile::TempDir, crate::ApiState) {
     let (dir, mut state, manager, _token) = crate::testing::served_as(role);
     state.stub_refresh = refresh;
     let file = |id: &str, name: &str, content: &str| config::Payload::CreateFile {
@@ -48,6 +57,11 @@ fn zones_as(role: Role, refresh: Option<crate::StubRefresh>) -> (tempfile::TempD
                         "records.zone",
                         "$TTL 300\n@ IN SOA ns admin ( 7 3600 600 604800 300 )\n@ IN NS ns\n\
                          ns IN A 192.0.2.1\n",
+                    ),
+                    file(
+                        "cat-zone",
+                        "zone.toml",
+                        "name = \"cat.invalid\"\nkind = \"catalog\"\n",
                     ),
                     file(
                         "corp-stub",
@@ -87,7 +101,7 @@ fn zones_as(role: Role, refresh: Option<crate::StubRefresh>) -> (tempfile::TempD
             200,
         )
         .unwrap();
-    (dir, crate::router(state, crate::Door::Socket))
+    (dir, state)
 }
 
 /// An ask to refresh `zone` with the token of the test server and `body`, which is JSON where it
@@ -218,7 +232,10 @@ async fn a_task_that_does_not_answer_is_busy_and_its_reply_is_closed() {
 
     let ask = call(&router, post_refresh("lab-stub", ""));
     let answer = async {
-        let ask = asks.recv().await.unwrap();
+        let ask = tokio::time::timeout(Duration::from_secs(10), asks.recv())
+            .await
+            .expect("the ask reached the task within 10 seconds")
+            .unwrap();
         assert!((ask.reply)(zone::RefreshAsked::Waiting));
     };
     let ((status, _, body), ()) = tokio::join!(ask, answer);
@@ -255,10 +272,11 @@ async fn no_task_is_refresh_not_running() {
     assert_eq!(json(&body)["type"], "/problems/refresh-not-running");
 }
 
-/// A primary, a static stub on or off, a learned stub that is off and an unknown id are refused,
-/// each with its type, and a key of the body or a body that is no object is refused, before any
-/// ask reaches the task. `{}` is an ask as the empty body is. Break: judge off before the kind,
-/// and the static stub that is off answers `zone-off`.
+/// A primary, a catalog zone, a static stub on or off, a learned stub that is off and an unknown id
+/// are refused, each with its type. A key other than `full`, a `full` that is not a boolean, and a
+/// body that is no object are refused, before any ask reaches the task. `{}` is an ask as the
+/// empty body is. Break: judge off before the kind, and the static stub that is off answers
+/// `zone-off`. Break: take any JSON value as `full`, and `{"full": 1}` reaches the task.
 #[tokio::test]
 async fn a_zone_with_nothing_to_refresh_is_refused() {
     let (refresh_end, _, asked) = answering(zone::RefreshAsked::Waiting);
@@ -270,6 +288,13 @@ async fn a_zone_with_nothing_to_refresh_is_refused() {
             StatusCode::CONFLICT,
             "/problems/zone-kind",
             "primary zone",
+        ),
+        (
+            "cat-zone",
+            "",
+            StatusCode::CONFLICT,
+            "/problems/zone-kind",
+            "catalog zone",
         ),
         (
             "corp-stub",
@@ -308,10 +333,31 @@ async fn a_zone_with_nothing_to_refresh_is_refused() {
         ),
         (
             "lab-stub",
-            r#"{"full": true}"#,
+            r#"{"full": 1}"#,
             StatusCode::UNPROCESSABLE_ENTITY,
             "/problems/unreadable-body",
-            "full",
+            "takes true or false, and it holds 1",
+        ),
+        (
+            "lab-stub",
+            r#"{"full": null}"#,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "/problems/unreadable-body",
+            "takes true or false, and it holds null",
+        ),
+        (
+            "lab-stub",
+            r#"{"other": true}"#,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "/problems/unreadable-body",
+            "\"other\"",
+        ),
+        (
+            "lab-stub",
+            r#"{"full": false, "other": true}"#,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "/problems/unreadable-body",
+            "\"other\"",
         ),
         (
             "lab-stub",
@@ -360,6 +406,86 @@ async fn a_zone_with_nothing_to_refresh_is_refused() {
     assert_eq!(asked.lock().unwrap().len(), 2);
 }
 
+/// A learned stub refuses `{"full": true}` as `409 zone-kind` with the setting `kind`, on or off,
+/// and no ask reaches the task. `{"full": false}` is an ordinary ask, with `full` false. Break: let
+/// `full` through for a stub, and the ask reaches the task. Break: refuse `full: false`, and the
+/// ordinary ask is refused.
+#[tokio::test]
+async fn a_learned_stub_refuses_a_whole_transfer() {
+    let (sender, mut asks) = tokio::sync::mpsc::channel::<zone::RefreshAsk>(16);
+    let refresh_end = crate::StubRefresh::new(sender, crate::Published::default());
+    let (_dir, router) = zones_as(Role::Operator, Some(refresh_end));
+    for zone in ["lab-stub", "off-stub"] {
+        let (status, _, body) = call(&router, post_refresh(zone, r#"{"full": true}"#)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{zone}: {body}");
+        let body = json(&body);
+        assert_eq!(body["type"], "/problems/zone-kind", "{zone}: {body}");
+        assert_eq!(body["setting"], "kind", "{zone}: {body}");
+        assert_eq!(
+            body["detail"],
+            format!(
+                "{zone} is a stub zone that learns its servers, and only a secondary zone takes \
+                 a whole transfer. Send no body, or {{}}"
+            ),
+            "{body}"
+        );
+    }
+    assert!(asks.try_recv().is_err(), "a refused ask reached the task");
+    let ask = call(&router, post_refresh("lab-stub", r#"{"full": false}"#));
+    let answer = async {
+        let asked = tokio::time::timeout(Duration::from_secs(10), asks.recv())
+            .await
+            .expect("the ask reached the task within 10 seconds")
+            .unwrap();
+        assert_eq!((asked.zone.as_str(), asked.full), ("lab-stub", false));
+        assert!((asked.reply)(zone::RefreshAsked::Waiting));
+    };
+    let ((status, _, body), ()) = tokio::join!(ask, answer);
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+}
+
+/// A primary, a catalog zone and a static stub with `{"full": true}` are `409 zone-kind` with the
+/// words of their kind and no setting, as with no body. Break: judge `full` before the kind, and
+/// they get the words of a learned stub.
+#[tokio::test]
+async fn a_whole_transfer_keeps_the_refusal_of_each_kind() {
+    let (refresh_end, _, asked) = answering(zone::RefreshAsked::Waiting);
+    let (_dir, router) = zones_as(Role::Operator, Some(refresh_end));
+    for zone in ["home-zone", "cat-zone", "corp-stub", "quiet-stub"] {
+        let (status, _, plain) = call(&router, post_refresh(zone, "")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{zone}: {plain}");
+        let (status, _, full) = call(&router, post_refresh(zone, r#"{"full": true}"#)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{zone}: {full}");
+        let full = json(&full);
+        assert_eq!(full["type"], "/problems/zone-kind", "{zone}: {full}");
+        assert_eq!(full, json(&plain), "{zone}");
+        assert!(full.get("setting").is_none(), "{zone}: {full}");
+    }
+    assert!(
+        asked.lock().unwrap().is_empty(),
+        "a refused ask reached the task"
+    );
+}
+
+/// The end of a wait takes an answer that the task sent before it, and with no answer it is
+/// `refresh-busy`, after which a send of the task fails. Break: drop the `try_recv` after the
+/// close, and the answer that came first is lost.
+#[test]
+fn the_end_of_a_wait_takes_an_answer_that_came_first() {
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    answer.send(zone::RefreshAsked::Waiting).unwrap();
+    assert_eq!(
+        crate::zone_refresh::late(answered),
+        Ok(zone::RefreshAsked::Waiting)
+    );
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    assert_eq!(
+        crate::zone_refresh::late(answered),
+        Err(crate::zone_refresh::Unanswered::Busy)
+    );
+    assert!(answer.send(zone::RefreshAsked::Waiting).is_err());
+}
+
 /// A viewer is refused, and the server's own uid on the socket asks as an operator.
 #[tokio::test]
 async fn a_viewer_is_refused_and_the_socket_proves_an_operator() {
@@ -379,6 +505,40 @@ async fn a_viewer_is_refused_and_the_socket_proves_an_operator() {
     let (status, _, body) = call(&router, local).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(*asked.lock().unwrap(), [(String::from("lab-stub"), true)]);
+}
+
+/// The handler itself refuses a viewer, with no row of the guard in front of it, and takes an
+/// operator. Break: let the role `viewer` in at the handler, and the viewer gets `202`.
+#[tokio::test]
+async fn the_handler_refuses_a_viewer_without_the_guard() {
+    for (role, status) in [
+        (Role::Viewer, StatusCode::FORBIDDEN),
+        (Role::Operator, StatusCode::ACCEPTED),
+    ] {
+        let (refresh_end, _, asked) = answering(zone::RefreshAsked::Waiting);
+        let (_dir, state) = state_as(role, Some(refresh_end));
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {}", crate::testing::TOKEN).parse().unwrap(),
+        );
+        let answer = crate::zone_refresh::refresh(
+            axum::extract::State(state),
+            headers,
+            crate::auth::FromSocket(None),
+            crate::guard::Client(None),
+            Ok(axum::extract::Path(String::from("lab-stub"))),
+            axum::body::Bytes::new(),
+        )
+        .await;
+        assert_eq!(answer.status(), status, "{role:?}");
+        let took = asked.lock().unwrap().len();
+        assert_eq!(
+            took,
+            usize::from(status == StatusCode::ACCEPTED),
+            "{role:?}"
+        );
+    }
 }
 
 /// The read of a learned stub that the report holds gives its last try, whether one runs, and

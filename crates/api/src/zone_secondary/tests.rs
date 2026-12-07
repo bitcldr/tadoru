@@ -53,11 +53,14 @@ pub(crate) struct Served {
     pub(crate) state: crate::ApiState,
     pub(crate) manager: Arc<config::ConfigManager>,
     tries: Arc<arc_swap::ArcSwap<CopyTries>>,
+    /// The other end of the asks of `state.secondary_refresh`, which no task reads.
+    pub(crate) copy_asks: tokio::sync::mpsc::Receiver<zone::RefreshAsk>,
 }
 
 /// A server whose caller is of `role`, whose first revision holds the primary `plain.test` and,
 /// for each `(id, text)` of `secondaries`, the `zone.toml` of a secondary. It starts with its
-/// witness, as the binary starts, and its report of the tries is empty.
+/// witness, as the binary starts, and its report of the tries is empty. Its end of the refresh of
+/// the secondaries queues each ask in `copy_asks`.
 pub(crate) fn served_with(role: Role, secondaries: &[(&str, &str)]) -> Served {
     let (auth, mut state, _manager, _token) = crate::testing::served_as(role);
     let own = tempfile::tempdir().unwrap();
@@ -123,15 +126,18 @@ pub(crate) fn served_with(role: Role, secondaries: &[(&str, &str)]) -> Served {
     let tries = Arc::<arc_swap::ArcSwap<CopyTries>>::default();
     state.config = Arc::clone(&manager);
     state.live = live;
-    state.secondary_refresh = Some(crate::CopyRefresh::new(crate::Published::new(Arc::clone(
-        &tries,
-    ))));
+    let (sender, copy_asks) = tokio::sync::mpsc::channel(16);
+    state.secondary_refresh = Some(crate::CopyRefresh::new(
+        sender,
+        crate::Published::new(Arc::clone(&tries)),
+    ));
     Served {
         _auth: auth,
         own,
         state,
         manager,
         tries,
+        copy_asks,
     }
 }
 

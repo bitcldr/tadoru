@@ -37,22 +37,36 @@ const SETTINGS_LOOK: Duration = Duration::from_secs(2);
 /// The context from which BLAKE3 derives the version of the records of a copy.
 const VERSION_CONTEXT: &str = "tadoru 2026-12-06 secondary zone records version 1";
 
-/// The API's end of the refresh task of the secondary zones: the report of the tries that the task
-/// publishes, which a route reads and never writes.
+/// The API's ends of the refresh task of the secondary zones: the asks of a refresh on demand, and
+/// the report of the tries that the task publishes, which a route reads and never writes.
 #[derive(Debug, Clone)]
 pub struct CopyRefresh {
+    asks: tokio::sync::mpsc::Sender<zone::RefreshAsk>,
     tries: Published<CopyTries>,
 }
 
 impl CopyRefresh {
-    /// The end over `tries`, which the task stores.
-    pub fn new(tries: Published<CopyTries>) -> Self {
-        Self { tries }
+    /// The ends over `asks`, whose receiver the task holds, and `tries`, which it stores.
+    pub fn new(
+        asks: tokio::sync::mpsc::Sender<zone::RefreshAsk>,
+        tries: Published<CopyTries>,
+    ) -> Self {
+        Self { asks, tries }
     }
 
     /// The report of the tries that the task published last.
     pub fn tries(&self) -> arc_swap::Guard<Arc<CopyTries>> {
         self.tries.load()
+    }
+
+    /// Hand the ask for `zone`, with `full`, to the task, and wait
+    /// [`crate::zone_refresh::ANSWER_WAIT`] at most for its answer.
+    pub(crate) async fn ask(
+        &self,
+        zone: zone::ZoneId,
+        full: bool,
+    ) -> Result<zone::RefreshAsked, crate::zone_refresh::Unanswered> {
+        crate::zone_refresh::asked(&self.asks, zone, full).await
     }
 }
 
