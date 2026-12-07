@@ -91,7 +91,7 @@ pub struct ThawAsked {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or the zone is a catalog zone, whose records the server builds (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The zone takes no freeze now, and the problem says why: it is stopped, its last update did not settle, a command waits for the next start"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the freeze failed, or reading the credential failed"),
@@ -187,7 +187,7 @@ async fn froze(
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or the zone is a catalog zone, whose records the server builds (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A body that is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A body with a key this route does not take (`unreadable-body`), files of the zone that do not make a zone that can serve, or a serial that did not pass the serial of the freeze. The zone stays frozen, and the problem names the file and the line. Files of a zone with `record_expiry` that leave no NS record of the apex without an expiry time are `apex-ns-expiry`, with `setting` `zones` and no line"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -470,7 +470,7 @@ fn refused_by_view(
     else {
         return Some(crate::zones::no_zone(snapshot, id));
     };
-    if let Some(problem) = crate::zone_catalog::kind_refused(snapshot, id) {
+    if let Some(problem) = crate::zone_kind::refused(snapshot, id) {
         return Some(problem);
     }
     let unsettled = statuses

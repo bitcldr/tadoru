@@ -428,7 +428,7 @@ async fn read_on_a_place<T: Send + 'static>(
         (status = 200, body = RecordsChanged, description = "The change landed, or every line was in effect already. The ETag is the version of the records after it", headers(("etag" = String, description = "The version of the records after the change, as `GET /api/zones/{id}/records` gives it")), example = json!({"command": "records:5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d:0b1c2d3e4f5061728394a5b6c7d8e9f0", "result": "applied", "version": "9a1b2c3d4e5f60718293a4b5c6d7e8f9", "serial": 2026102001, "outcomes": {"add": ["applied", "in_effect"], "remove": ["applied"], "turn_off": ["applied"], "turn_on": [], "set_ttl": ["applied"]}})),
         (status = 400, body = RecordProblem, content_type = "application/problem+json", description = "The id is not the id of a zone, or the key or `If-Match` does not read (`bad-request`). Or the body is not one this route can use (`unreadable-body`): JSON that does not read, an unknown field, no line, a line that is not one record with every name absolute, or an item of `set_ttl`, `replace` or `notes` of another form, such as a key sent twice, which `list`, `index` and `excerpt` name"),
         (status = 404, body = RecordProblem, content_type = "application/problem+json", description = "This server holds no zone with this id (`not-held`), kept under the key"),
-        (status = 409, body = RecordProblem, content_type = "application/problem+json", description = "The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key. Or the zone is a catalog zone, whose records the server builds (`zone-kind`, with the `rule` `kind`), which no key keeps"),
+        (status = 409, body = RecordProblem, content_type = "application/problem+json", description = "The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries (`zone-kind`, with the `rule` `kind`), which no key keeps"),
         (status = 413, body = RecordProblem, content_type = "application/problem+json", description = "More than 1,000 lines and items of all seven lists (`too-many-lines`)"),
         (status = 415, body = RecordProblem, content_type = "application/problem+json", description = "The body is not sent as `application/json` (`wrong-content-type`)"),
         (status = 422, body = RecordRefusal, content_type = "application/problem+json", description = "A rule refuses the change, which `rule` names, with the line where one caused it: of the request alone (`named-twice`, `two-lifetimes`, `soa`, `aname`, `signer-type`, `replaces-itself`, `comment-form`, `expiry-time`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `absent`, `two-lifetimes`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `last-apex-ns`, `apex-ns-expiry`, `expiry-off`, `expiry-time`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names other lines (`key-reused`), with the first answer in `first`"),
@@ -484,30 +484,10 @@ pub async fn change(
     if let Some(answer) = settled(&state, &submission, charge.clone(), deadline).await {
         return answer::response_of(answer, &id);
     }
-    if let Some(answer) = catalog_refused(&state, &id) {
+    if let Some(answer) = crate::zone_kind::record_refused(&state, &id) {
         return answer;
     }
     submitted(&state, &id, submission, charge, deadline).await
-}
-
-/// The `409 zone-kind` of a change of the records of zone `id` where the view holds it as a
-/// catalog zone, with the `rule` `kind`, after the settled lookup of its key, so a key that landed
-/// before keeps its answer. No key keeps it. A zone that turns into a catalog zone after the view
-/// meets the rule `kind` of the applier, a `422` that its key keeps.
-fn catalog_refused(state: &ApiState, id: &zone::ZoneId) -> Option<Response> {
-    let view = state.config.zones().zone_view()?;
-    crate::zone_catalog::is_catalog(&view.snapshot, id).then(|| {
-        RecordProblem {
-            rule: Some(String::from("kind")),
-            ..RecordProblem::new(
-                StatusCode::CONFLICT,
-                "zone-kind",
-                "The kind of this zone does not take this route",
-                crate::zone_catalog::kind_words(id),
-            )
-        }
-        .into_response()
-    })
 }
 
 /// The steps of a change of records after its reading and its settled lookup, which the merge of a

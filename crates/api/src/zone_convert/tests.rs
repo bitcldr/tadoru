@@ -729,6 +729,20 @@ fn the_identity_of_a_convert_holds_each_key() {
     assert_eq!(texts.len(), distinct.len(), "{texts:?}");
 }
 
+/// Write `damage`, an SQL value, as the record of the revision that runs, so that the record is
+/// not there or does not read.
+#[cfg(debug_assertions)]
+pub(crate) fn damage_the_running_record(manager: &config::ConfigManager, damage: &str) {
+    let ledger = state::ControlStore::open(&manager.roots().state.path).unwrap();
+    ledger
+        .lock_for_tests()
+        .execute(
+            &format!("UPDATE commands SET generation = {damage} WHERE revision = ?1"),
+            [i64::try_from(running(manager)).unwrap()],
+        )
+        .unwrap();
+}
+
 /// Put in place a view of `snapshot` at the revision that runs, as a view that does not hold what
 /// the running files hold, so a request passes the check of the route and meets the applier.
 #[cfg(debug_assertions)]
@@ -807,14 +821,7 @@ async fn a_record_that_does_not_read_is_refused_and_recorded() {
     for (damage, words) in [("NULL", "has none"), ("x'00'", "does not read")] {
         let (_dir, router, manager) = with_stubs();
         let before = running(&manager);
-        let ledger = state::ControlStore::open(&manager.roots().state.path).unwrap();
-        ledger
-            .lock_for_tests()
-            .execute(
-                &format!("UPDATE commands SET generation = {damage} WHERE revision = ?1"),
-                [i64::try_from(before).unwrap()],
-            )
-            .unwrap();
+        damage_the_running_record(&manager, damage);
         // The record is read right after the check of no zone, so a body that names no zone this
         // server can make meets it first.
         let invalid = serde_json::json!({"kind": "primary", "primaries": ["10.0.0.1"]});

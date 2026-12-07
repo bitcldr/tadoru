@@ -27,10 +27,10 @@ const META: &str = "name = \"copy.test\"\nkind = \"secondary\"\n\
                     notify_from = [\"198.51.100.0/24\"]\nmin_refresh = 600\nmax_retry = 1800\n";
 
 /// The `zone.toml` of `copy.test` with one primary and no key beside it.
-const PLAIN_META: &str =
+pub(crate) const PLAIN_META: &str =
     "name = \"copy.test\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n";
 
-fn copy_id() -> zone::ZoneId {
+pub(crate) fn copy_id() -> zone::ZoneId {
     zone::ZoneId::new("copy-test").unwrap()
 }
 
@@ -47,18 +47,18 @@ fn now_seconds() -> u64 {
 
 /// A server over its own roots, which takes the kind secondary, beside the auth store of a server
 /// of the tests.
-struct Served {
+pub(crate) struct Served {
     _auth: tempfile::TempDir,
     own: tempfile::TempDir,
-    state: crate::ApiState,
-    manager: Arc<config::ConfigManager>,
+    pub(crate) state: crate::ApiState,
+    pub(crate) manager: Arc<config::ConfigManager>,
     tries: Arc<arc_swap::ArcSwap<CopyTries>>,
 }
 
 /// A server whose caller is of `role`, whose first revision holds the primary `plain.test` and,
 /// for each `(id, text)` of `secondaries`, the `zone.toml` of a secondary. It starts with its
 /// witness, as the binary starts, and its report of the tries is empty.
-fn served_with(role: Role, secondaries: &[(&str, &str)]) -> Served {
+pub(crate) fn served_with(role: Role, secondaries: &[(&str, &str)]) -> Served {
     let (auth, mut state, _manager, _token) = crate::testing::served_as(role);
     let own = tempfile::tempdir().unwrap();
     let decided = |name: &str| config::Decided {
@@ -159,13 +159,13 @@ fn copy_of(serial: u32, lines: &str) -> zone::copy::Copy {
 }
 
 impl Served {
-    fn router(&self) -> axum::Router {
+    pub(crate) fn router(&self) -> axum::Router {
         crate::testing::router(self.state.clone(), crate::Door::Socket)
     }
 
     /// Load the copy at `serial` with `lines` through the load of the applier, transferred now
     /// with the deadline of a week. The deadline, in seconds since 1970.
-    fn load(&self, serial: u32, lines: &str) -> u64 {
+    pub(crate) fn load(&self, serial: u32, lines: &str) -> u64 {
         let now = now_seconds();
         let expires = now + WEEK;
         let copy = copy_of(serial, lines);

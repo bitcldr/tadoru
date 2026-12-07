@@ -60,6 +60,7 @@ pub mod zone_clock_resume;
 pub mod zone_convert;
 pub mod zone_freeze;
 pub mod zone_import;
+pub mod zone_kind;
 pub mod zone_records;
 pub mod zone_refresh;
 pub mod zone_secondary;

@@ -156,20 +156,6 @@ pub(crate) fn kind_words(id: &zone::ZoneId) -> String {
     )
 }
 
-/// The `409 zone-kind` of a route that changes the records of zone `id`, where `snapshot` holds
-/// it as a catalog zone, with the setting `kind`.
-pub(crate) fn kind_refused(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Option<Problem> {
-    is_catalog(snapshot, id).then(|| Problem {
-        setting: Some(String::from("kind")),
-        ..Problem::new(
-            StatusCode::CONFLICT,
-            "zone-kind",
-            "The kind of this zone does not take this route",
-            kind_words(id),
-        )
-    })
-}
-
 /// The context from which BLAKE3 derives the key of the version of the records of a catalog zone.
 const VERSION_CONTEXT: &str = "tadoru 2026-12-03 catalog zone records version 1";
 

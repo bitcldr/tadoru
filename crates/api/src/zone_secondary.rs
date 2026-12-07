@@ -411,4 +411,4 @@ fn hex16(hasher: &blake3::Hasher) -> String {
 // debug assertions alone holds.
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests;
+pub(crate) mod tests;

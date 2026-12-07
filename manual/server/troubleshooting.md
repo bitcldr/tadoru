@@ -587,6 +587,8 @@ before you apply anything. It reads the zone alone: a bound of a secondary again
 | `the refresh of a secondary is held between`        | Write a `min_refresh` at most the `max_refresh`, here or in `[zones]`   |
 | `the retry of a secondary is held between`          | Write a `min_retry` at most the `max_retry`, here or in `[zones]`       |
 | `whose records come from its primaries alone`       | Delete the zone, or make it again as a primary. Every write of records onto a secondary zone is refused: a change of records, an update, an ACME record, the expiry sweep, a move of the serial, a freeze, a thaw and a checkpoint |
+| `which takes its records from its primaries`        | The `409 zone-kind` of a route that changes records. Change the records on the primary of the zone |
+| `converts no secondary zone yet`, or `converts no zone into a secondary zone yet` | The `409 zone-kind` of a convert. Delete the zone and make it again as the kind you want |
 | `from its primaries and holds`                      | Delete `records.zone` and each other master file of the secondary       |
 | `copies its records from the servers it names`      | Write one to eight primaries in `zone.toml`                             |
 | `a stub zone takes no update`                       | Delete `[update]`, or set `kind = "primary"`                            |
@@ -674,6 +676,7 @@ is refused, and the `type` in the answer says why:
 | 400    | `unreadable-body`     | The body is not JSON                                                                             | Send no body, or `{}`                                                                                                        |
 | 404    | `not-found`           | No zone and no stub has this id                                                                  | Use the id of `GET /api/zones`                                                                                               |
 | 409    | `zone-kind`           | A primary zone or a catalog zone, which needs no refresh, or a static stub                       | A static stub takes a refresh once `zone.toml` gives it `primaries`                                                          |
+| 409    | `zone-kind`           | A secondary zone, which this build does not refresh yet                                          | Nothing to do. `secondary` in `GET /api/zones/{id}` shows where its copy stands                                             |
 | 409    | `zone-off`            | `zone.toml` turns the stub off, so it has no route and no refresh                                | Turn it on. It then asks its primaries at once                                                                               |
 | 409    | `zone-pending`        | The server does not follow the stub yet, as for a moment after a change                          | Ask again. Where it stays, the log line `the stub.zone of a stub zone that changed stays, and the task tries again` says why |
 | 415    | `wrong-content-type`  | A body without `content-type: application/json`                                                  | Send the header with the body, or send no body                                                                               |
@@ -711,6 +714,32 @@ Send the request again, and it gets the `409`. A `DELETE` is written against the
 read. Where a zone comes to name the catalog zone first, the revision moves, so the route reads the
 zones again and answers `409 catalog-in-use`. Where other changes land at each try, it answers `503
 configuration-moving`, and you send it again.
+
+## A secondary zone that a route refuses
+
+A secondary zone takes its records from its primaries by zone transfer. So the routes that change
+the records of a zone refuse a secondary zone, and the routes that read its records answer for the
+copy that it holds. The `type` in the answer says why:
+
+| Status | `type`             | Means                                                                                                   | Do                                                                                |
+| ------ | ------------------ | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| 409    | `zone-kind`        | A change of records, an import, a merge, a freeze, a thaw or a checkpoint of a secondary zone. `setting` is `kind`, or `rule` is `kind` on a change of records and a merge | Change the records on its primary. The next copy brings them                      |
+| 409    | `zone-kind`        | A convert of a secondary zone, or a convert to `kind` `secondary`, with `setting` `kind`. This build converts no secondary zone yet | Delete the zone and make it again as the kind you want, or make the secondary with `POST /api/zones` |
+| 409    | `zone-unloaded`    | The export of a secondary zone that holds no copy yet                                                   | Read it again once a copy from its primaries loads. `GET /api/zones/{id}` shows `serving` `unloaded` |
+| 422    | `invalid-zone`     | `POST /api/zones` of a secondary zone with a key of another kind, such as `name_server` or `servers`, or with no primaries, an empty list or more than 8. `setting` names the key | Send `id`, `name`, `kind` and one to eight `primaries` alone                      |
+| 422    | `invalid-configuration` | `POST /api/zones` of a secondary zone where this build does not serve the kind yet, with `setting` `kind` | Make the zone as a primary, or wait for a build that serves secondary zones       |
+| 503    | `unavailable`      | The records or the export of a secondary zone whose copy expired, or whose copy passed its deadline a moment before the server stopped it | Make a primary answer, or wait for the next check of the primaries. The health report names the zone `expired` once the server publishes the stop, and not in the moment before it |
+| 503    | `unavailable`      | The records or the export of a secondary zone that is stopped for another reason, such as the serial witness. The `detail` names the reason | Read the reason in `detail` and in `GET /api/zones/{id}`                          |
+
+The records of a secondary zone that holds no copy yet are one empty page, with no `next`. The
+version of the records moves with each new copy, so a page asked with the version of the copy
+before is `409 version-moved`: read the first page again.
+
+The route reads the zone before the change, and the configuration checks the change again. A zone
+that became a secondary zone between the two gets the refusal of the configuration: a change of
+records and a merge get `422` with the rule `kind`, and a freeze, a thaw and a checkpoint get `422
+invalid-configuration` with the setting `kind`. A key keeps that `422`. Send the request again
+under a new key, and it gets the `409`.
 
 ## A zone of yours at `localhost`
 
@@ -1190,6 +1219,7 @@ answer that says to send it again stays with nothing, so the same key can still 
 | 409    | `version-moved`                                                                    | The records changed since the version in `If-Match`, or `If-Match` is an empty list                             | Read the records again, and send their `ETag` under a new key                                   |
 | 409    | `zone-off`, `zone-frozen`, `zone-listed`, `journal-lost`                           | The zone is off, frozen, at its files with nothing that marks its updates, or without its journal               | Turn the zone on, thaw it, run `tadoru zone checkpoint <zone-id>`, or remake its journal. A zone at its files with no journal at all takes no checkpoint: run `tadoru zone journal remake <zone-id>` and `tadoru zone journal settle-freeze <zone-id> --not-frozen`, with the server stopped, then start it, as the `detail` says |
 | 409    | `zone-kind`                                                                        | A catalog zone, whose records the server builds. `rule` is `kind`, and no key keeps it                          | Change the members of the catalog in their `zone.toml` |
+| 409    | `zone-kind`                                                                        | A secondary zone, whose records come from its primaries. `rule` is `kind`, and no key keeps it                  | Change the records on its primary |
 | 422    | `kind`, `outside-zone`, `absent`, `lifetime-differs` and the other rules of a zone | The zone takes no change of records, or a line does not fit the zone. `absent` for a note: the request does not leave its record in the zone. `apex-ns-expiry` for a note: no NS record of the apex would stay without an expiry time | Read `detail`, and the line or the item that `list` and `index` name |
 | 429    | `over-quota`                                                                       | A quota of changes in 24 hours is full                                                                          | Wait the seconds of `Retry-After`                                                               |
 | 503    | `unsettled`                                                                        | An earlier change of the zone has not settled, the one that `command` names                                     | Send it again later. Where the health report says the next start decides it, restart the server |
@@ -1215,6 +1245,7 @@ file or of the whole zone, such as a file with no record or `change-too-large`, 
 | 413    | `too-many-records` | The file passes 10,000 records, the skipped ones counted, at `line`                           | Split the file, and merge each part under its own key                             |
 | 413    | `body-too-large`   | The body passes 1 MiB                                                                         | Split the file                                                                    |
 | 409    | `zone-kind`        | A catalog zone, whose records the server builds. `rule` is `kind`, and no key keeps it        | Change the members of the catalog in their `zone.toml`                            |
+| 409    | `zone-kind`        | A secondary zone, whose records come from its primaries. `rule` is `kind`, and no key keeps it | Change the records on its primary                                                 |
 | 422    | `invalid-import`   | An `$INCLUDE` line, a line that does not read, a record with no lifetime and no `$TTL`, or no record | Fix the line that `line` names, write the records of an `$INCLUDE` in its place, or add `$TTL` |
 | 422    | `aname` and the rules of a request | An ANAME, or records of the file that clash, such as one record twice (`named-twice`) | Change an ANAME through a freeze, and fix the line that `line` names              |
 | 422    | `change-too-large` | The merge passes one transaction of the journal: 10,000 records or 1 MiB, notes counted       | Split the file, or merge it with fewer comments                                   |
@@ -1235,6 +1266,8 @@ and the `zones` list of the health route names each zone with the reason.
 | `stopped`   | SERVFAIL                   | For example, the journal is lost, is damaged, does not read, ends short of what the server recorded, holds other updates than the ones that the server wrote, or holds an update that does not apply to the files. Or `the marks of the journal are out of order`: an update after a freeze, two freezes, or a thaw with no freeze before it. Or the updates break a rule with the rest of the configuration, such as a `[[forward]]` under a delegation that an update removed. Or the [serial witness](glossary.md#serial-witness) stops it, as [A zone that the serial witness stops](#a-zone-that-the-serial-witness-stops) says |
 | `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or the journal is missing, the files hold every update that the server knows, and the next update makes the journal again. Or an update could not make the missing journal again. Or `control.sqlite` cannot be read, so nothing says whether the zone had a journal                                                                                          |
 | `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration                                                                                                                                                                                                                                                                           |
+| `unloaded`  | SERVFAIL                   | A secondary zone that holds no copy yet. Its first copy from its primaries serves it. `GET /api/zones/{id}` shows its primaries and its last try in `secondary` |
+| `expired`   | SERVFAIL                   | The copy of a secondary zone passed its deadline with no check of its primaries that worked. A check that works, or a new copy, serves it again. The copy stays on the disk |
 | `frozen`    | As before                  | `tadoru zone freeze` or `POST /api/zones/{id}/freeze` froze it, so you can edit its files. It answers REFUSED to an update until its thaw. After a day, the entry carries a `note`, because a freeze that was forgotten refuses every update of a DHCP server. Run `tadoru zone thaw`                                                                                                                                                                                           |
 
 A zone is `stopped` for its journal, too, where its journal is no regular file: a named pipe, a
