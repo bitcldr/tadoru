@@ -211,6 +211,7 @@ pub fn api_state() -> (tempfile::TempDir, api::ApiState) {
         tsig_control: None,
         stubs_in_force: api::Published::default(),
         stub_refresh: None,
+        secondary_refresh: None,
         anames: api::Published::default(),
         info: None,
         serving: None,

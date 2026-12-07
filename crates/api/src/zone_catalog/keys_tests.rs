@@ -268,7 +268,7 @@ fn the_schema_gives_each_key_as_absent_never_null() {
         .as_str()
         .unwrap();
     assert!(
-        text.contains("A primary or a catalog zone adds `replication`"),
+        text.contains("A primary, a catalog or a secondary zone adds `replication`"),
         "{text}"
     );
 }

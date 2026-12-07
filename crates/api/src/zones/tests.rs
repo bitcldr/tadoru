@@ -1246,11 +1246,15 @@ async fn the_counts_follow_what_the_zone_holds() {
     let stopped = held.with_stopped(Arc::from("its journal is lost"));
     let row = super::row_of(
         &stopped,
-        false,
+        super::ZoneKind::Primary,
         Some((config::ZoneState::Stopped, "its journal is lost")),
     );
     assert_eq!((row.records, row.records_off), (None, None), "{row:?}");
-    let row = super::row_of(&stopped.clone().with_enabled(true), false, None);
+    let row = super::row_of(
+        &stopped.clone().with_enabled(true),
+        super::ZoneKind::Primary,
+        None,
+    );
     assert!(row.records.is_none());
 }
 
@@ -1790,16 +1794,34 @@ fn a_time_of_the_journal_in_a_zone_without_the_key_is_no_expires_at() {
 }
 
 /// A zone with no copy, as a secondary is before its first transfer, shows no serial and no count
-/// of records: its SOA is a stand-in that it never served. Break: the serial read from the SOA of
-/// the zone, which gives the serial of the stand-in.
+/// of records: its SOA is a stand-in that it never served. It is served `unloaded`, with the words
+/// of a secondary in place of the word of its stop. Break: the serial read from the SOA of the
+/// zone, which gives the serial of the stand-in, or the stop named `stopped`.
 #[test]
 fn a_zone_with_no_copy_shows_no_serial() {
     let zone = zone::Zone::unloaded(
         zone::ZoneId::new("copy").unwrap(),
         dns_proto::Name::from_text("copy.test.").unwrap(),
     );
-    let row = super::row_of(&zone, false, None);
+    let row = super::row_of(
+        &zone,
+        super::ZoneKind::Secondary,
+        Some((config::ZoneState::Stopped, zone::Zone::UNLOADED)),
+    );
     assert_eq!(row.serial, None);
     assert_eq!((row.records, row.records_off), (None, None));
     assert_eq!(row.served_serial, None);
+    assert_eq!(row.serving, Some(crate::routes::ZoneState::Unloaded));
+    assert_eq!(
+        row.reason.as_deref(),
+        Some(crate::zone_secondary::UNLOADED_WORDS)
+    );
+    // A primary stopped with the same word keeps the word: only a secondary names the stop.
+    let primary = super::row_of(
+        &zone,
+        super::ZoneKind::Primary,
+        Some((config::ZoneState::Stopped, zone::Zone::UNLOADED)),
+    );
+    assert_eq!(primary.serving, Some(crate::routes::ZoneState::Stopped));
+    assert_eq!(primary.reason.as_deref(), Some(zone::Zone::UNLOADED));
 }

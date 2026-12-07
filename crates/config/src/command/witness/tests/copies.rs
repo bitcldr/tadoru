@@ -1040,3 +1040,31 @@ pub(super) fn load_soon(manager: &ConfigManager, copy: Copy, now: i64) {
     );
     manager.zones().load_copy(load, now).unwrap();
 }
+
+/// The secondary of one id reads its `zone.toml` alone: its primaries and the bounds in force,
+/// here the defaults of `[zones]`. A primary of the same revision, and an id that the revision
+/// does not hold, are `None`. Break: an accessor that gives the first secondary of the revision
+/// whatever the id.
+#[test]
+fn the_secondary_of_one_id_gives_its_primaries_and_bounds() {
+    let (_dir, manager, live) = secondary();
+    primary_zone(&manager, "plain", "", NOW + 200);
+    let snapshot = live.snapshot();
+    let found = manager
+        .zones()
+        .secondary(&snapshot, &copy_id())
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.id(), &copy_id());
+    let primaries: Vec<String> = found.primaries().iter().map(ToString::to_string).collect();
+    assert_eq!(primaries, ["192.0.2.53:53"]);
+    let bounds = found.bounds();
+    assert_eq!(bounds.min_refresh(), Duration::from_secs(300));
+    assert_eq!(bounds.max_refresh(), Duration::from_secs(86_400));
+    assert_eq!(bounds.min_retry(), Duration::from_secs(60));
+    assert_eq!(bounds.max_retry(), Duration::from_secs(3_600));
+    let plain = zone::ZoneId::new("plain-test").unwrap();
+    assert_eq!(manager.zones().secondary(&snapshot, &plain).unwrap(), None);
+    let absent = zone::ZoneId::new("absent").unwrap();
+    assert_eq!(manager.zones().secondary(&snapshot, &absent).unwrap(), None);
+}

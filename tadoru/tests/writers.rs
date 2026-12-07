@@ -177,6 +177,10 @@ const WRITES: &[Write] = &[
                 "crates/config/src/command/witness/tests/copies.rs",
                 "a fixture: the temporary file of a copy that a load takes, as the refresh task stages it",
             ),
+            (
+                "crates/api/src/zone_secondary/tests.rs",
+                "a fixture: the temporary file of a copy that a load takes, as the refresh task stages it",
+            ),
         ],
     ),
     (

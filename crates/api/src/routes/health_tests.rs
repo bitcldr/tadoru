@@ -938,23 +938,27 @@ async fn health_names_a_zone_that_the_start_stopped() {
 /// leaves it out where it is empty.
 #[tokio::test]
 async fn health_names_each_zone_that_takes_no_update() {
-    let listed = zone_health(vec![
-        (
-            "example-test",
-            config::ZoneState::Stopped,
-            std::sync::Arc::from("damaged"),
-        ),
-        (
-            "other-test",
-            config::ZoneState::AtFiles,
-            std::sync::Arc::from("unmarked"),
-        ),
-        (
-            "third-test",
-            config::ZoneState::Unsettled,
-            std::sync::Arc::from("did not finish"),
-        ),
-    ]);
+    let id = |id: &str| zone::ZoneId::new(id).unwrap();
+    let listed = zone_health(
+        vec![
+            (
+                id("example-test"),
+                config::ZoneState::Stopped,
+                std::sync::Arc::from("damaged"),
+            ),
+            (
+                id("other-test"),
+                config::ZoneState::AtFiles,
+                std::sync::Arc::from("unmarked"),
+            ),
+            (
+                id("third-test"),
+                config::ZoneState::Unsettled,
+                std::sync::Arc::from("did not finish"),
+            ),
+        ],
+        &std::collections::HashSet::new(),
+    );
     let json = serde_json::to_value(&listed).unwrap();
     assert_eq!(
         json,
@@ -967,6 +971,40 @@ async fn health_names_each_zone_that_takes_no_update() {
     let (_dir, router, _) = served();
     let (_, body) = call(&router, get("/api/health")).await;
     assert!(!body.contains("\"zones\""), "{body}");
+    // The two stops of a secondary take their words for a secondary of the set alone: a primary
+    // stopped with the same word keeps it. Break: the stop named whatever the kind.
+    let secondary: std::collections::HashSet<zone::ZoneId> = [id("copy-test")].into();
+    let stops = vec![
+        (
+            id("copy-test"),
+            config::ZoneState::Stopped,
+            std::sync::Arc::from(zone::Zone::UNLOADED),
+        ),
+        (
+            id("plain-test"),
+            config::ZoneState::Stopped,
+            std::sync::Arc::from(zone::Zone::UNLOADED),
+        ),
+        (
+            id("copy-test"),
+            config::ZoneState::Stopped,
+            std::sync::Arc::from(config::STOP_EXPIRED),
+        ),
+        (
+            id("copy-test"),
+            config::ZoneState::Stopped,
+            std::sync::Arc::from(config::STOP_WITNESS_BEHIND),
+        ),
+    ];
+    assert_eq!(
+        serde_json::to_value(zone_health(stops, &secondary)).unwrap(),
+        serde_json::json!([
+            {"zone": "copy-test", "state": "unloaded", "reason": crate::zone_secondary::UNLOADED_WORDS},
+            {"zone": "plain-test", "state": "stopped", "reason": zone::Zone::UNLOADED},
+            {"zone": "copy-test", "state": "expired", "reason": crate::zone_secondary::EXPIRED_WORDS},
+            {"zone": "copy-test", "state": "stopped", "reason": config::STOP_WITNESS_BEHIND},
+        ])
+    );
 }
 
 /// On a TCP door, `/api/health` with no credential is `Liveness` alone, a credential that
@@ -1154,11 +1192,26 @@ fn serving_never_says_frozen_and_the_health_entry_does() {
     };
     assert_eq!(
         values("ZoneState"),
-        ["off", "stopped", "at_files", "unsettled"]
+        [
+            "off",
+            "stopped",
+            "at_files",
+            "unsettled",
+            "unloaded",
+            "expired"
+        ]
     );
     assert_eq!(
         values("ZoneHealthState"),
-        ["off", "stopped", "at_files", "unsettled", "frozen"]
+        [
+            "off",
+            "stopped",
+            "at_files",
+            "unsettled",
+            "unloaded",
+            "expired",
+            "frozen"
+        ]
     );
 }
 #[path = "tests/exposure.rs"]

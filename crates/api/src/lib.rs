@@ -62,6 +62,7 @@ pub mod zone_freeze;
 pub mod zone_import;
 pub mod zone_records;
 pub mod zone_refresh;
+pub mod zone_secondary;
 pub mod zones;
 
 #[cfg(all(test, unix))]
@@ -75,6 +76,7 @@ use config::{ConfigManager, Live};
 pub use guard::{Door, FromDoor};
 pub use problem::Problem;
 pub use zone_refresh::StubRefresh;
+pub use zone_secondary::CopyRefresh;
 
 /// Everything a handler needs. Cheap to clone: four pointers.
 #[derive(Clone)]
@@ -230,6 +232,10 @@ pub struct ApiState {
     /// nothing refreshes, as in a state built by hand: the refresh then answers 503, and the read
     /// shows no try.
     pub stub_refresh: Option<StubRefresh>,
+    /// The report of the tries of the refresh task of the secondary zones, for `GET
+    /// /api/zones/{id}`. `None` where nothing refreshes a secondary, as in a state built by hand:
+    /// the read then names the state of each secondary `pending`, and shows no try.
+    pub secondary_refresh: Option<CopyRefresh>,
     /// What the binary knows about itself, for `GET /api/info`.
     /// `None` where the state is built by hand, and then
     /// the route answers 503.
@@ -1221,6 +1227,7 @@ pub(crate) mod testing {
             tsig_control: None,
             stubs_in_force: Published::default(),
             stub_refresh: None,
+            secondary_refresh: None,
             anames: Published::default(),
             info: None,
             serving: None,
@@ -1519,6 +1526,7 @@ pub(crate) mod testing {
             tsig_control: None,
             stubs_in_force: Published::default(),
             stub_refresh: None,
+            secondary_refresh: None,
             anames: Published::default(),
             info: None,
             serving: None,

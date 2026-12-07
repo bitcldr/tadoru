@@ -106,6 +106,7 @@ fn admin_state(dir: &Path, control: TsigControl) -> (api::ApiState, String) {
         tsig_control: Some(control),
         stubs_in_force: api::Published::default(),
         stub_refresh: None,
+        secondary_refresh: None,
         anames: api::Published::default(),
         info: None,
         serving: None,

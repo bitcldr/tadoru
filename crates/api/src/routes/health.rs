@@ -75,9 +75,10 @@ pub struct Health {
     /// Each zone that takes no dynamic update as its journal says, with the reason, and each zone
     /// turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every
     /// name in it, a zone at its files answers from its files, and the answers of an unsettled zone
-    /// can hold an update that did not finish. A frozen zone answers as before until its thaw, and
-    /// carries a note where it has been frozen for more than a day. None of them takes a dynamic
-    /// update. Absent where every zone takes updates.
+    /// can hold an update that did not finish. A secondary zone with no copy yet, or whose copy
+    /// expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen
+    /// zone answers as before until its thaw, and carries a note where it has been frozen for more
+    /// than a day. None of them takes a dynamic update. Absent where every zone takes updates.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneHealth>,
     /// What blocks the removal of records at their expiry times: the zone clock and the clock
@@ -456,6 +457,12 @@ pub enum ZoneState {
     /// update or not, and come from the files once a later change of the configuration served the
     /// files.
     Unsettled,
+    /// SERVFAIL for every name in the zone: a secondary zone that holds no copy yet. Its first copy
+    /// from its primaries serves it.
+    Unloaded,
+    /// SERVFAIL for every name in the zone: the copy of a secondary zone passed its deadline with
+    /// no check of its primaries that worked. A check that works, or a new copy, serves it again.
+    Expired,
 }
 
 /// What a zone of the health report answers, and why it takes no update: the states that
@@ -476,27 +483,50 @@ pub enum ZoneHealthState {
     /// update or not, and come from the files once a later change of the configuration served the
     /// files.
     Unsettled,
+    /// SERVFAIL for every name in the zone: a secondary zone that holds no copy yet. Its first copy
+    /// from its primaries serves it.
+    Unloaded,
+    /// SERVFAIL for every name in the zone: the copy of a secondary zone passed its deadline with
+    /// no check of its primaries that worked. A check that works, or a new copy, serves it again.
+    Expired,
     /// As before: a freeze stands, so the operator can edit its files, and it takes no update
     /// until its thaw.
     Frozen,
 }
 
-/// The `zones` list of the health answer, in the order given.
-fn zone_health<I: ToString>(
-    statuses: Vec<(I, config::ZoneState, std::sync::Arc<str>)>,
+/// The `zones` list of the health answer, in the order given. A zone of `secondaries` stopped with
+/// no copy or with a copy that expired names that stop, with words of its own that name no address
+/// and no serial, because this route needs no credential on the socket.
+fn zone_health(
+    statuses: Vec<(zone::ZoneId, config::ZoneState, std::sync::Arc<str>)>,
+    secondaries: &std::collections::HashSet<zone::ZoneId>,
 ) -> Vec<ZoneHealth> {
     statuses
         .into_iter()
-        .map(|(zone, status, reason)| ZoneHealth {
-            zone: zone.to_string(),
-            state: match status {
-                config::ZoneState::Off => ZoneHealthState::Off,
-                config::ZoneState::Stopped => ZoneHealthState::Stopped,
-                config::ZoneState::AtFiles => ZoneHealthState::AtFiles,
-                config::ZoneState::Unsettled => ZoneHealthState::Unsettled,
-            },
-            reason: reason.to_string(),
-            note: None,
+        .map(|(zone, status, reason)| {
+            let stop = (status == config::ZoneState::Stopped && secondaries.contains(&zone))
+                .then(|| crate::zone_secondary::SecondaryStop::of(&reason))
+                .flatten();
+            ZoneHealth {
+                zone: zone.to_string(),
+                state: match (status, stop) {
+                    (_, Some(crate::zone_secondary::SecondaryStop::Unloaded)) => {
+                        ZoneHealthState::Unloaded
+                    }
+                    (_, Some(crate::zone_secondary::SecondaryStop::Expired)) => {
+                        ZoneHealthState::Expired
+                    }
+                    (config::ZoneState::Off, None) => ZoneHealthState::Off,
+                    (config::ZoneState::Stopped, None) => ZoneHealthState::Stopped,
+                    (config::ZoneState::AtFiles, None) => ZoneHealthState::AtFiles,
+                    (config::ZoneState::Unsettled, None) => ZoneHealthState::Unsettled,
+                },
+                reason: match stop {
+                    Some(stop) => stop.words().to_owned(),
+                    None => reason.to_string(),
+                },
+                note: None,
+            }
         })
         .collect()
 }
@@ -982,7 +1012,7 @@ pub(super) async fn health(
     let config = std::sync::Arc::clone(&state.config);
     let snap = std::sync::Arc::clone(&snapshot);
     let zones = match tokio::task::spawn_blocking(move || config.zones().zone_states(&snap)).await {
-        Ok(states) => zone_health(states),
+        Ok(states) => zone_health(states, &snapshot.secondaries),
         Err(error) => {
             tracing::warn!(target: "api::routes", error = %crate::problem::ended(&error), "the read of the zones for /health did not finish");
             Vec::new()

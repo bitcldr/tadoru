@@ -2173,7 +2173,7 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary or a catalog zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary or a catalog zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. Carries `cache-control`, `etag`. |
+| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the `serial` and `expires` of the copy it holds, the timers of that copy, and its last try with the times of the next check and of the next ask. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. Carries `cache-control`, `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
@@ -2445,12 +2445,13 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | string as `text/dns` | The zone as master file text, with every update applied, or the records that the server builds for a catalog zone. It reads back into the same zone. The entity tag is the version of the records that the pages of the records give, which a change of the records through the API will take as `If-Match`. Carries `etag`. |
+| 200 | string as `text/dns` | The zone as master file text, with every update applied, the records that the server builds for a catalog zone, or the copy that a secondary zone holds. It reads back into the same zone. The entity tag is the version of the records that the pages of the records give, which a change of the records through the API will take as `If-Match`. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | `zone-unloaded`: a secondary zone that holds no copy yet, so there is no record to export |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, a secondary zone is stopped or its copy passed its deadline, or the state of the zones does not read or lacks an input of the version of the zone. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -2569,13 +2570,13 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`RecordsPage`](#schema-recordspage) as `application/json` | One page of the records the zone serves and the records it turns off, with every update applied, the comment and the expiry time of each record that has one, the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The comment, the expiry time and the time of a refresh come from the files and the journal. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. `modified_at` alone is outside the version and the entity tag, and two reads of one version can give different values of it: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps `modified_at` by the version or the entity tag. `refreshed_at`, `comment` and `expires_at` are inside the version. A catalog zone gives the records that the server builds for it, and its version moves with each change of a zone that it lists too. Carries `etag`. |
+| 200 | [`RecordsPage`](#schema-recordspage) as `application/json` | One page of the records the zone serves and the records it turns off, with every update applied, the comment and the expiry time of each record that has one, the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The comment, the expiry time and the time of a refresh come from the files and the journal. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. `modified_at` alone is outside the version and the entity tag, and two reads of one version can give different values of it: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps `modified_at` by the version or the entity tag. `refreshed_at`, `comment` and `expires_at` are inside the version. A catalog zone gives the records that the server builds for it, and its version moves with each change of a zone that it lists too. A secondary zone gives the records of the copy that it holds, and its version moves with each new copy. A secondary zone with no copy yet gives one empty page. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, the page asks for no record, or a page after the first names no version. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The page names a version that moved, so it cannot come from the same records as the page before |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, a secondary zone is stopped or its copy passed its deadline, or the state of the zones does not read or lacks an input of the version of the zone. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -5394,6 +5395,71 @@ What a convert answers.
 | `revision` | integer | yes | The revision that the convert became. |
 | `zone` | string | yes | The id of the zone after the change, so a client opens the right page. |
 
+<a id="schema-copyboundsrow"></a>
+
+### CopyBoundsRow
+
+The bounds of the timers of a secondary zone, in seconds.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `max_refresh` | integer | yes |  |
+| `max_retry` | integer | yes |  |
+| `min_refresh` | integer | yes |  |
+| `min_retry` | integer | yes |  |
+
+<a id="schema-copylasttryrow"></a>
+
+### CopyLastTryRow
+
+The last try of a secondary zone that ended.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `at` | integer | yes | When the try ended, in seconds since 1970. |
+| `detail` | string | yes | The words of the server, at most 512 bytes: the primary and the serial, and the reason of each primary that failed. |
+| `outcome` | [`CopyTryOutcome`](#schema-copytryoutcome) | yes | How it ended. |
+| `transfer` | [`CopyTransfer`](#schema-copytransfer) | yes | The transfer that it asked for last. |
+
+<a id="schema-copyrow"></a>
+
+### CopyRow
+
+The copy that a secondary zone holds.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `expires` | integer | no | The deadline of the copy, in seconds since 1970: a check of its primaries that works before it moves it, and past it the zone answers SERVFAIL. Absent where the zone is stopped, as a copy that expired is: `serving` then says why. |
+| `serial` | integer | yes | The serial of the SOA record of the copy. |
+
+<a id="schema-copytimersrow"></a>
+
+### CopyTimersRow
+
+The timers of the copy of a secondary zone, in seconds.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `expire` | integer | yes | How long the copy answers with no check that works. |
+| `refresh` | integer | yes | How long the copy is fresh before the server checks its primaries again. |
+| `retry` | integer | yes | How long it waits after a try that failed with every primary. |
+
+<a id="schema-copytransfer"></a>
+
+### CopyTransfer
+
+The transfer of a try of a secondary zone.
+
+One of `none`, `ixfr`, `axfr`.
+
+<a id="schema-copytryoutcome"></a>
+
+### CopyTryOutcome
+
+How a try of a secondary zone ended.
+
+One of `loaded`, `current`, `failed`.
+
 <a id="schema-created"></a>
 
 ### Created
@@ -6085,7 +6151,7 @@ Whether the server is answering, and what it is answering with.
 | `telemetry` | [`TelemetryHealth`](#schema-telemetryhealth) | no | Where the query log is asked to run and where it runs, and why it is off, full, unmeasured, started empty or beside an old copy. Absent on the answer that needs no credential, and where this build has no query log. |
 | `tsig_keys` | [`TsigKeysHealth`](#schema-tsigkeyshealth) | no | Why the key file of TSIG, `secrets/tsig/keys.toml` under the state root, does not read. While it does not, the server holds no TSIG key at all, and a change of the keys is refused until a read of the file passes again. Fix the owner, the mode or the text of the file, or remove it. A fix by hand takes effect at the next start, or at the next change of the keys, which reads the file again first. `unsettled` clears the same way: the next start or the next change of the keys reads the disk again. Absent where the file reads or is absent, and on the answer that needs no credential. |
 | `upstreams` | integer | yes | How many upstreams are configured. |
-| `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. Absent where every zone takes updates. |
+| `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A secondary zone with no copy yet, or whose copy expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. Absent where every zone takes updates. |
 
 <a id="schema-holdendword"></a>
 
@@ -7476,6 +7542,33 @@ answer has none.
 | `origin` | string | yes | The words of `block_origin`: `source`, `baseline`, `group`, `regex`, `canary` or `private-relay`. |
 | `rule` | string | no | The rule. Absent for `canary` and `private-relay`. |
 
+<a id="schema-secondaryrow"></a>
+
+### SecondaryRow
+
+Where a secondary zone copies its records from, and where its copy and its tries stand.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `bounds` | [`CopyBoundsRow`](#schema-copyboundsrow) | no | The bounds of the timers of the copy in force: each key of `zone.toml`, else the key of `[zones]`. Absent where the read of the `zone.toml` of the revision failed or did not end within 2 seconds, and where the server already reads as many files at once as it lets itself, so that the read does not start. |
+| `copy` | [`CopyRow`](#schema-copyrow) | no | The copy that the zone holds. Absent before the first copy. A copy that stopped, as one that expired, keeps its `serial`. |
+| `last_try` | [`CopyLastTryRow`](#schema-copylasttryrow) | no | The last try that ended. Absent before the first try of this run of the server. |
+| `next_check_at` | integer | no | When the timers start the next try, in seconds since 1970. A time that passed means that the try waits for a place. Absent while a try runs, and where the task does not follow the zone. |
+| `next_refresh_at` | integer | no | The first time, in seconds since 1970, from which an ask can start a try: a minute after the start of the last try, whatever started it. After the wall clock moved back past that start, it reads the time of this read. Absent before the first try starts, and where the task does not follow the zone. |
+| `notify_from` | array of string or `null` | yes | The `notify_from` of `zone.toml`: the networks that can notify the zone beside its primaries. `null` where the file names none, so the zone takes `zones.notify_from` of `server.toml`. The primaries can always notify it. |
+| `primaries` | array of string | yes | The primaries, in the order of `zone.toml`, each an address with its port, such as `10.0.0.53:53` or `[2001:db8::53]:5300`. Where the `zone.toml` of the revision did not read, each in its canonical form: an IPv4 address in its mapped IPv6 form as the IPv4 address. |
+| `running` | boolean | no | Whether a try of the zone runs. Absent where the task does not follow the zone. |
+| `state` | [`SecondaryState`](#schema-secondarystate) | no | Where the copy stands, from the report of the refresh task. `pending` where the task does not follow the zone yet, as for a moment after a revision, or where no task reports. Absent for a zone that `zone.toml` turns off: the task does not follow it. |
+| `timers` | [`CopyTimersRow`](#schema-copytimersrow) | no | The timers of the SOA of the copy, held to `bounds`. Absent where `copy` or `bounds` is. |
+
+<a id="schema-secondarystate"></a>
+
+### SecondaryState
+
+Where the copy of a secondary zone stands.
+
+One of `unloaded`, `fresh`, `due`, `retrying`, `expired`, `pending`.
+
 <a id="schema-secretchanged"></a>
 
 ### SecretChanged
@@ -8508,7 +8601,7 @@ What a zone of the health report answers, and why it takes no update: the states
 `serving` of a zone row gives, and a freeze. It is a type of its own, because `serving` never
 says `frozen`: a zone row says that in its `state`.
 
-One of `off`, `stopped`, `at_files`, `unsettled`, `frozen`.
+One of `off`, `stopped`, `at_files`, `unsettled`, `unloaded`, `expired`, `frozen`.
 
 <a id="schema-zonekind"></a>
 
@@ -8516,7 +8609,7 @@ One of `off`, `stopped`, `at_files`, `unsettled`, `frozen`.
 
 What kind of zone it is.
 
-One of `primary`, `stub`, `catalog`.
+One of `primary`, `stub`, `catalog`, `secondary`.
 
 <a id="schema-zonerow"></a>
 
@@ -8541,15 +8634,16 @@ One zone of an operator, as the server runs it.
 | `member_of` | string | no | The id of the catalog zone of this server that lists the zone, the `catalog` of its `zone.toml`. Absent for a zone that names none. The catalog zone can be off or stopped, and it still lists the zone. |
 | `name` | string | yes | The apex of the zone, with its final dot. |
 | `ns_ttl` | [`NsTtlRow`](#schema-nsttlrow) | no | The lifetime of a new NS set, one that the zone does not serve, where an add names none, with the key of `zone.toml` that sets it. Present for a primary zone on `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no such key. |
-| `query_from` | array of string | no | The `query_from` that the `zone.toml` of a primary zone or of a catalog zone writes, as networks. Absent where it writes none, and then `[zones]` decides for a primary and loopback alone for a catalog zone. Present on `GET /api/zones/{id}` alone. |
+| `query_from` | array of string | no | The `query_from` that the `zone.toml` of a primary, a catalog or a secondary zone writes, as networks. Absent where it writes none, and then `[zones]` decides for a primary and a secondary, and loopback alone for a catalog zone. Present on `GET /api/zones/{id}` alone. |
 | `reason` | string | no | Why the zone is not served as usual, in plain words. Present with `serving` alone. |
 | `record_expiry` | boolean | no | Whether the records of the zone take an expiry time: `record_expiry` of its `zone.toml`, `false` where the file names none. Only such a zone reads the mark `;expires=` of its files, and in any other zone that text is a comment. Present for a primary zone on `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no such key. |
-| `records` | integer | no | How many records the zone holds: the records that it serves, or for a zone turned off the records that it serves once it is turned on. Absent for a zone stopped for its journal, because the server keeps the name of such a zone alone until a start replays it. |
+| `records` | integer | no | How many records the zone holds: the records that it serves, or for a zone turned off the records that it serves once it is turned on. Absent for a zone stopped for its journal, because the server keeps the name of such a zone alone until a start replays it, and for a secondary zone that holds no copy or that is stopped, as one whose copy expired is. |
 | `records_off` | integer | no | How many records `;off` lines turn off, counted as `records` is, and absent where it is. |
-| `replication` | [`ReplicationRow`](#schema-replicationrow) | no | What `zone.toml` of the zone names for zone transfers and NOTIFY, in place of `[zones]` of `server.toml`. Present for a primary zone on `GET /api/zones/{id}` alone, so the list stays small. A stub zone takes none of these keys, so it has none. Where it is absent, it says nothing of the rules of the zone: it does not mean that the zone takes those of `[zones]`. |
+| `replication` | [`ReplicationRow`](#schema-replicationrow) | no | What `zone.toml` of the zone names for zone transfers and NOTIFY, in place of `[zones]` of `server.toml`. Present for a primary, a catalog and a secondary zone on `GET /api/zones/{id}` alone, so the list stays small. A stub zone takes none of these keys, so it has none. Where it is absent, it says nothing of the rules of the zone: it does not mean that the zone takes those of `[zones]`. |
+| `secondary` | [`SecondaryRow`](#schema-secondaryrow) | no | Where a secondary zone copies its records from, and where its copy and its tries stand. Present for a secondary zone on `GET /api/zones/{id}` alone, so the list stays small. |
 | `serial` | integer | no | The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of its own, and for a secondary zone that holds no copy yet. |
 | `served_serial` | integer | no | The last serial that the apex of the zone served, from its row in the serial witness. A zone of the apex never serves a serial behind it. The value is the last copy of the rows that the witness published, so a write in flight can leave it behind the row on the disk for a moment. It can be ahead of `serial`: the row is written before the zone serves its new serial, and a zone that the witness stops can hold a serial behind its row until its serial moves. Present on `GET /api/zones/{id}` alone, for a zone whose apex has a row, fenced or past the bound too, and absent for a secondary zone that holds no copy yet, whatever row stands at its apex. A row stays after its zone goes, so a zone made again at the apex, under any id, counts from it. |
-| `serving` | [`ZoneState`](#schema-zonestate) | no | What the zone answers where it is not served as usual: turned off, stopped for its journal, at its files, or unsettled. Absent where the zone answers from its records and takes the changes that its state says. |
+| `serving` | [`ZoneState`](#schema-zonestate) | no | What the zone answers where it is not served as usual: turned off, stopped for its journal, at its files, or unsettled, and for a secondary zone with no copy or whose copy expired. Absent where the zone answers from its records and takes the changes that its state says. It follows the stop that the server published: a copy whose deadline passed answers until its stop is published, a moment later. |
 | `state` | [`ZoneEdits`](#schema-zoneedits) | yes | How the records of the zone change. |
 | `stub` | [`StubRow`](#schema-stubrow) | no | Where the servers of a stub zone come from, and where its last refresh stands. Present for a stub zone on `GET /api/zones/{id}` alone, so the list stays small. |
 
@@ -8560,7 +8654,7 @@ One zone of an operator, as the server runs it.
 What a zone that takes no dynamic update as its journal says answers, and why, or a zone that
 `zone.toml` turns off.
 
-One of `off`, `stopped`, `at_files`, `unsettled`.
+One of `off`, `stopped`, `at_files`, `unsettled`, `unloaded`, `expired`.
 
 <a id="schema-zonetransfer"></a>
 

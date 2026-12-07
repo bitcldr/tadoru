@@ -850,4 +850,23 @@ impl ZonesHandle<'_> {
         }
         Ok(found)
     }
+
+    /// The secondary zone `id` of the revision of `published`, as [`ZonesHandle::secondaries`]
+    /// gives it, with the `zone.toml` of that zone alone read. `None` where the revision holds no
+    /// secondary at the id. It takes no lock of the applier.
+    ///
+    /// # Errors
+    ///
+    /// The `zone.toml` of the zone that does not read ([`LoadRefused::Revision`] or
+    /// [`LoadRefused::Files`]).
+    pub fn secondary(
+        self,
+        published: &Snapshot,
+        id: &ZoneId,
+    ) -> Result<Option<crate::zones::SecondaryZone>, LoadRefused> {
+        if !published.secondaries.contains(id) {
+            return Ok(None);
+        }
+        self.manager.secondary_of(published, id)
+    }
 }

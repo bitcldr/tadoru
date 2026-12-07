@@ -1,0 +1,414 @@
+//! The secondary zones in the read of a zone: the object `secondary` of `GET /api/zones/{id}`,
+//! the words of the two stops of a secondary that the read and the health report name, and the
+//! version of the records of a copy.
+//!
+//! Each value comes from what is published, with no lock of the applier: the zone of the set,
+//! which holds the serial of its copy and the cell of its deadline, the report of the tries that
+//! the refresh task publishes, and the `zone.toml` of the revision, read on a blocking thread for
+//! the bounds of the timers.
+
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use dns_proto::Serial;
+use serde::Serialize;
+use tadoru_core::UnixSeconds;
+use zone::copy::{
+    CopyBounds, CopyOutcome, CopyState, CopyTimers, CopyTransferKind, CopyTries, CopyTry,
+};
+
+use crate::{ApiState, Published};
+
+/// The words of a secondary zone that holds no copy, as `reason` of a zone row and of the health
+/// report give them. No address and no serial, because every caller on the socket reads the
+/// health report.
+pub const UNLOADED_WORDS: &str = "the secondary zone holds no copy yet, so it answers SERVFAIL for \
+                                  every name until a copy from its primaries loads";
+
+/// The words of a secondary zone whose copy expired, as `reason` of a zone row and of the health
+/// report give them.
+pub const EXPIRED_WORDS: &str = "the copy of the secondary zone passed its deadline with no check \
+                                 of its primaries that worked, so it answers SERVFAIL for every \
+                                 name until a check works or a new copy loads";
+
+/// How long the read of the `zone.toml` of a secondary may take, for `bounds`.
+const SETTINGS_LOOK: Duration = Duration::from_secs(2);
+
+/// The context from which BLAKE3 derives the version of the records of a copy.
+const VERSION_CONTEXT: &str = "tadoru 2026-12-06 secondary zone records version 1";
+
+/// The API's end of the refresh task of the secondary zones: the report of the tries that the task
+/// publishes, which a route reads and never writes.
+#[derive(Debug, Clone)]
+pub struct CopyRefresh {
+    tries: Published<CopyTries>,
+}
+
+impl CopyRefresh {
+    /// The end over `tries`, which the task stores.
+    pub fn new(tries: Published<CopyTries>) -> Self {
+        Self { tries }
+    }
+
+    /// The report of the tries that the task published last.
+    pub fn tries(&self) -> arc_swap::Guard<Arc<CopyTries>> {
+        self.tries.load()
+    }
+}
+
+/// A stop of a secondary zone that the read names on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SecondaryStop {
+    /// No copy yet.
+    Unloaded,
+    /// The copy passed its deadline.
+    Expired,
+}
+
+impl SecondaryStop {
+    /// The stop of a secondary zone whose stop reason is `reason`, where it is one of the two.
+    /// Every other stop, such as one of the serial witness, keeps its own reason.
+    pub(crate) fn of(reason: &str) -> Option<Self> {
+        match reason {
+            zone::Zone::UNLOADED => Some(Self::Unloaded),
+            config::STOP_EXPIRED => Some(Self::Expired),
+            _ => None,
+        }
+    }
+
+    /// The words of the stop.
+    pub(crate) const fn words(self) -> &'static str {
+        match self {
+            Self::Unloaded => UNLOADED_WORDS,
+            Self::Expired => EXPIRED_WORDS,
+        }
+    }
+}
+
+/// Where a secondary zone copies its records from, and where its copy and its tries stand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct SecondaryRow {
+    /// The primaries, in the order of `zone.toml`, each an address with its port, such as
+    /// `10.0.0.53:53` or `[2001:db8::53]:5300`. Where the `zone.toml` of the revision did not
+    /// read, each in its canonical form: an IPv4 address in its mapped IPv6 form as the IPv4
+    /// address.
+    pub primaries: Vec<String>,
+    /// The `notify_from` of `zone.toml`: the networks that can notify the zone beside its
+    /// primaries. `null` where the file names none, so the zone takes `zones.notify_from` of
+    /// `server.toml`. The primaries can always notify it.
+    #[schema(required = true)]
+    pub notify_from: Option<Vec<String>>,
+    /// The bounds of the timers of the copy in force: each key of `zone.toml`, else the key of
+    /// `[zones]`. Absent where the read of the `zone.toml` of the revision failed or did not end
+    /// within 2 seconds, and where the server already reads as many files at once as it lets
+    /// itself, so that the read does not start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub bounds: Option<CopyBoundsRow>,
+    /// Where the copy stands, from the report of the refresh task. `pending` where the task does
+    /// not follow the zone yet, as for a moment after a revision, or where no task reports.
+    /// Absent for a zone that `zone.toml` turns off: the task does not follow it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub state: Option<SecondaryState>,
+    /// The copy that the zone holds. Absent before the first copy. A copy that stopped, as one
+    /// that expired, keeps its `serial`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub copy: Option<CopyRow>,
+    /// The timers of the SOA of the copy, held to `bounds`. Absent where `copy` or `bounds` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub timers: Option<CopyTimersRow>,
+    /// When the timers start the next try, in seconds since 1970. A time that passed means that
+    /// the try waits for a place. Absent while a try runs, and where the task does not follow the
+    /// zone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<u64>, nullable = false)]
+    pub next_check_at: Option<UnixSeconds>,
+    /// The last try that ended. Absent before the first try of this run of the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub last_try: Option<CopyLastTryRow>,
+    /// Whether a try of the zone runs. Absent where the task does not follow the zone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub running: Option<bool>,
+    /// The first time, in seconds since 1970, from which an ask can start a try: a minute after the
+    /// start of the last try, whatever started it. After the wall clock moved back past that
+    /// start, it reads the time of this read. Absent before the first try starts, and where the
+    /// task does not follow the zone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<u64>, nullable = false)]
+    pub next_refresh_at: Option<UnixSeconds>,
+}
+
+/// The bounds of the timers of a secondary zone, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct CopyBoundsRow {
+    pub min_refresh: u64,
+    pub max_refresh: u64,
+    pub min_retry: u64,
+    pub max_retry: u64,
+}
+
+/// The copy that a secondary zone holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct CopyRow {
+    /// The serial of the SOA record of the copy.
+    #[serde(with = "config::serial_number")]
+    #[schema(value_type = u32)]
+    pub serial: Serial,
+    /// The deadline of the copy, in seconds since 1970: a check of its primaries that works before
+    /// it moves it, and past it the zone answers SERVFAIL. Absent where the zone is stopped, as a
+    /// copy that expired is: `serving` then says why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<u64>, nullable = false)]
+    pub expires: Option<UnixSeconds>,
+}
+
+/// The timers of the copy of a secondary zone, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct CopyTimersRow {
+    /// How long the copy is fresh before the server checks its primaries again.
+    pub refresh: u64,
+    /// How long it waits after a try that failed with every primary.
+    pub retry: u64,
+    /// How long the copy answers with no check that works.
+    pub expire: u64,
+}
+
+/// The last try of a secondary zone that ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct CopyLastTryRow {
+    /// When the try ended, in seconds since 1970.
+    #[schema(value_type = u64)]
+    pub at: UnixSeconds,
+    /// How it ended.
+    pub outcome: CopyTryOutcome,
+    /// The transfer that it asked for last.
+    pub transfer: CopyTransfer,
+    /// The words of the server, at most 512 bytes: the primary and the serial, and the reason of
+    /// each primary that failed.
+    pub detail: String,
+}
+
+/// How a try of a secondary zone ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyTryOutcome {
+    /// A new copy loaded.
+    Loaded,
+    /// A primary holds the serial of the copy, so the copy is current and its deadline moved.
+    Current,
+    /// Every primary failed, or the try ended before one answered.
+    Failed,
+}
+
+/// The transfer of a try of a secondary zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyTransfer {
+    /// The try only checked the serial.
+    None,
+    /// An incremental transfer (RFC 1995).
+    Ixfr,
+    /// A whole transfer (RFC 5936).
+    Axfr,
+}
+
+/// Where the copy of a secondary zone stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SecondaryState {
+    /// No copy: the zone answers SERVFAIL for every name.
+    Unloaded,
+    /// A load or a check worked, inside the refresh of the copy.
+    Fresh,
+    /// The refresh passed, and a try waits for a place or runs.
+    Due,
+    /// The last try failed with every primary, and the next one waits for the retry.
+    Retrying,
+    /// The deadline of the copy passed: the zone answers SERVFAIL for every name. The copy stays
+    /// on the disk and in memory.
+    Expired,
+    /// The refresh task does not follow the zone yet, as for a moment after a revision, or no task
+    /// reports. The zone answers as the zone in force answers.
+    Pending,
+}
+
+impl SecondaryState {
+    fn of(state: CopyState) -> Self {
+        match state {
+            CopyState::Unloaded => Self::Unloaded,
+            CopyState::Fresh => Self::Fresh,
+            CopyState::Due => Self::Due,
+            CopyState::Retrying => Self::Retrying,
+            CopyState::Expired => Self::Expired,
+            CopyState::Pending => Self::Pending,
+        }
+    }
+}
+
+/// The secondary zone `id` of `snapshot` as its `zone.toml` gives it, read on a blocking thread
+/// with a place of [`crate::LOOKING_AT_ONCE`] and in [`SETTINGS_LOOK`]. `None` where no place is
+/// free, the read fails, runs out of time, or its task ends without an answer.
+pub(crate) async fn settings_of(
+    state: &ApiState,
+    snapshot: &Arc<config::Snapshot>,
+    id: &zone::ZoneId,
+) -> Option<config::zones::SecondaryZone> {
+    let place = Arc::clone(&state.looking).try_acquire_owned().ok()?;
+    let config = Arc::clone(&state.config);
+    let snapshot = Arc::clone(snapshot);
+    let id = id.clone();
+    let look = tokio::task::spawn_blocking(move || {
+        let _place = place;
+        config.zones().secondary(&snapshot, &id)
+    });
+    match tokio::time::timeout(SETTINGS_LOOK, look).await {
+        Ok(Ok(Ok(found))) => found,
+        _ => None,
+    }
+}
+
+/// The object `secondary` of `zone`, a secondary zone, with `settings`, its `zone.toml` where that
+/// read, and `tries`, the report of the refresh task where one reports, read at `now`.
+pub(crate) fn row_of(
+    zone: &zone::Zone,
+    settings: Option<&config::zones::SecondaryZone>,
+    tries: Option<&CopyTries>,
+    now: SystemTime,
+) -> SecondaryRow {
+    let notifiers = zone.overrides().notifiers();
+    let primaries = match settings {
+        Some(settings) => settings
+            .primaries()
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        None => notifiers
+            .map(|notifiers| {
+                notifiers
+                    .primaries()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    let notify_from = notifiers
+        .and_then(zone::Notifiers::from)
+        .map(|nets| nets.iter().map(ToString::to_string).collect());
+    let bounds = settings.map(config::zones::SecondaryZone::bounds);
+    let copy = zone.held_soa().map(|soa| CopyRow {
+        serial: soa.serial,
+        expires: zone
+            .copy_deadline()
+            .map(|deadline| UnixSeconds::of(deadline.at())),
+    });
+    let timers = zone
+        .held_soa()
+        .zip(bounds)
+        .map(|(soa, bounds)| timers_row(&CopyTimers::of(soa, bounds)));
+    // A zone that is off is not followed: it has no state and no try.
+    let followed = zone.enabled();
+    let tried = tries
+        .filter(|_| followed)
+        .and_then(|tries| tries.zones.get(zone.id()));
+    let mut row = SecondaryRow {
+        primaries,
+        notify_from,
+        bounds: bounds.map(bounds_row),
+        state: followed.then(|| {
+            SecondaryState::of(tries.map_or(CopyState::Pending, |tries| tries.state_of(zone.id())))
+        }),
+        copy,
+        timers,
+        next_check_at: None,
+        last_try: None,
+        running: None,
+        next_refresh_at: None,
+    };
+    if let Some(tried) = tried {
+        with_tries(&mut row, tried, now);
+    }
+    row
+}
+
+/// The tries of `tried` into `row`, with the time of the next refresh judged at `now`.
+fn with_tries(row: &mut SecondaryRow, tried: &CopyTry, now: SystemTime) {
+    row.next_check_at = tried.next_check_at.map(crate::zone_refresh::seconds_up);
+    row.last_try = tried.last_try.as_ref().map(|last| CopyLastTryRow {
+        at: UnixSeconds::of(last.at()),
+        outcome: match last.outcome() {
+            CopyOutcome::Loaded => CopyTryOutcome::Loaded,
+            CopyOutcome::Current => CopyTryOutcome::Current,
+            CopyOutcome::Failed => CopyTryOutcome::Failed,
+        },
+        transfer: match last.transfer() {
+            CopyTransferKind::None => CopyTransfer::None,
+            CopyTransferKind::Ixfr => CopyTransfer::Ixfr,
+            CopyTransferKind::Axfr => CopyTransfer::Axfr,
+        },
+        detail: last.detail().to_owned(),
+    });
+    row.running = Some(tried.running);
+    row.next_refresh_at = tried
+        .next_refresh_at(now)
+        .map(crate::zone_refresh::seconds_up);
+}
+
+fn bounds_row(bounds: CopyBounds) -> CopyBoundsRow {
+    CopyBoundsRow {
+        min_refresh: bounds.min_refresh().as_secs(),
+        max_refresh: bounds.max_refresh().as_secs(),
+        min_retry: bounds.min_retry().as_secs(),
+        max_retry: bounds.max_retry().as_secs(),
+    }
+}
+
+fn timers_row(timers: &CopyTimers) -> CopyTimersRow {
+    CopyTimersRow {
+        refresh: timers.refresh().as_secs(),
+        retry: timers.retry().as_secs(),
+        expire: timers.expire().as_secs(),
+    }
+}
+
+/// The version of the records of the copy that `zone` serves: `files`, the version of the files of
+/// its directory, with the digest of the zone. A new copy changes the zone and leaves its one
+/// `zone.toml` as it was, so the version covers both. 16 octets in hex, as every version of
+/// records.
+pub(crate) fn records_version(files: &str, zone: &zone::Zone) -> String {
+    let mut hasher = blake3::Hasher::new_derive_key(VERSION_CONTEXT);
+    hasher.update(&[1]);
+    hasher.update(&(files.len() as u64).to_be_bytes());
+    hasher.update(files.as_bytes());
+    hasher.update(&zone.digest().octets());
+    hex16(&hasher)
+}
+
+/// The version of the records of a secondary zone that holds no copy: one value, never the
+/// version of a copy, which the octet of its form keeps apart.
+pub(crate) fn unloaded_version() -> String {
+    let mut hasher = blake3::Hasher::new_derive_key(VERSION_CONTEXT);
+    hasher.update(&[0]);
+    hex16(&hasher)
+}
+
+fn hex16(hasher: &blake3::Hasher) -> String {
+    hasher
+        .finalize()
+        .as_bytes()
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+// The tests make a manager that takes a secondary, through a hook of `config` that a build with
+// debug assertions alone holds.
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

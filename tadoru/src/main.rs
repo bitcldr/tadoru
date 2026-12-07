@@ -3804,6 +3804,7 @@ async fn run(
         stubs_in_force,
         anames,
         stub_refresh: Some(stub_refresh),
+        secondary_refresh: None,
         info: Some(Arc::new(process(
             started,
             update_check.map(release_check::ReleaseCheck::slot),

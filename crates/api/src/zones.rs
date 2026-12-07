@@ -41,8 +41,10 @@ pub struct ZoneRow {
     #[schema(value_type = Option<u64>)]
     pub frozen_since: Option<UnixSeconds>,
     /// What the zone answers where it is not served as usual: turned off, stopped for its
-    /// journal, at its files, or unsettled. Absent where the zone answers from its records and
-    /// takes the changes that its state says.
+    /// journal, at its files, or unsettled, and for a secondary zone with no copy or whose copy
+    /// expired. Absent where the zone answers from its records and takes the changes that its
+    /// state says. It follows the stop that the server published: a copy whose deadline passed
+    /// answers until its stop is published, a moment later.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub serving: Option<ZoneState>,
@@ -59,7 +61,8 @@ pub struct ZoneRow {
     pub serial: Option<Serial>,
     /// How many records the zone holds: the records that it serves, or for a zone turned off the
     /// records that it serves once it is turned on. Absent for a zone stopped for its journal,
-    /// because the server keeps the name of such a zone alone until a start replays it.
+    /// because the server keeps the name of such a zone alone until a start replays it, and for a
+    /// secondary zone that holds no copy or that is stopped, as one whose copy expired is.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub records: Option<usize>,
@@ -72,15 +75,21 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub stub: Option<StubRow>,
+    /// Where a secondary zone copies its records from, and where its copy and its tries stand.
+    /// Present for a secondary zone on `GET /api/zones/{id}` alone, so the list stays small.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub secondary: Option<crate::zone_secondary::SecondaryRow>,
     /// Each ANAME owner of the zone, in the canonical order of its names, with where its set
     /// stands. Present for a zone with ANAME records on `GET /api/zones/{id}` alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub anames: Option<Vec<AnameRow>>,
     /// What `zone.toml` of the zone names for zone transfers and NOTIFY, in place of `[zones]` of
-    /// `server.toml`. Present for a primary zone on `GET /api/zones/{id}` alone, so the list stays
-    /// small. A stub zone takes none of these keys, so it has none. Where it is absent, it says
-    /// nothing of the rules of the zone: it does not mean that the zone takes those of `[zones]`.
+    /// `server.toml`. Present for a primary, a catalog and a secondary zone on `GET
+    /// /api/zones/{id}` alone, so the list stays small. A stub zone takes none of these keys, so it
+    /// has none. Where it is absent, it says nothing of the rules of the zone: it does not mean
+    /// that the zone takes those of `[zones]`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub replication: Option<ReplicationRow>,
@@ -171,9 +180,9 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub catalog_epoch: Option<u16>,
-    /// The `query_from` that the `zone.toml` of a primary zone or of a catalog zone writes, as
-    /// networks. Absent where it writes none, and then `[zones]` decides for a primary and
-    /// loopback alone for a catalog zone. Present on `GET /api/zones/{id}` alone.
+    /// The `query_from` that the `zone.toml` of a primary, a catalog or a secondary zone writes, as
+    /// networks. Absent where it writes none, and then `[zones]` decides for a primary and a
+    /// secondary, and loopback alone for a catalog zone. Present on `GET /api/zones/{id}` alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub query_from: Option<Vec<String>>,
@@ -287,6 +296,9 @@ pub enum ZoneKind {
     /// `catalog` of their `zone.toml`, and other servers transfer it to learn the list. It takes
     /// no update and no change of records, so its `state` is `static`.
     Catalog,
+    /// A secondary zone: the server copies its records from its primaries by zone transfer. It
+    /// takes no update and no change of records, so its `state` is `static`.
+    Secondary,
 }
 
 /// The servers of a stub zone, and where its last refresh stands.
@@ -446,7 +458,8 @@ pub enum ZoneEdits {
     /// files waits for the thaw.
     Frozen,
     /// No update policy: the records change through the files alone. A catalog zone is static
-    /// too: its records change with the zones that name it.
+    /// too: its records change with the zones that name it. A secondary zone is static too: its
+    /// records change with each copy from its primaries.
     Static,
 }
 
@@ -497,7 +510,7 @@ pub async fn list(
         (
             status = 200,
             body = ZoneRow,
-            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary or a catalog zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary or a catalog zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses",
+            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the `serial` and `expires` of the copy it holds, the timers of that copy, and its last try with the times of the next check and of the next ask. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses",
             headers(
                 ("etag" = String, description = "The revision this answer is from, with its record, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision"),
                 ("cache-control" = String, description = "`no-store`, because the states move with no new revision"),
@@ -537,6 +550,12 @@ pub async fn one(
                 // The look of the journal first, so no guard of a published state is held while
                 // it waits on its blocking thread.
                 row.journal = Some(journal_of(&state, &id).await);
+                // The `zone.toml` of a secondary, for its bounds, on a blocking thread too.
+                let secondary = view.snapshot.secondaries.contains(&id);
+                let settings = match secondary {
+                    true => crate::zone_secondary::settings_of(&state, &view.snapshot, &id).await,
+                    false => None,
+                };
                 row.stub = view
                     .snapshot
                     .stubs
@@ -568,6 +587,18 @@ pub async fn one(
                     .map(|zone| aname_rows(zone, &state.anames.load(), revision))
                     .filter(|rows| !rows.is_empty());
                 row.replication = zone.map(|zone| replication_row(zone.overrides()));
+                row.secondary = zone.filter(|_| secondary).map(|zone| {
+                    let tries = state
+                        .secondary_refresh
+                        .as_ref()
+                        .map(crate::CopyRefresh::tries);
+                    crate::zone_secondary::row_of(
+                        zone,
+                        settings.as_ref(),
+                        tries.as_deref().map(|tries| &**tries),
+                        std::time::SystemTime::now(),
+                    )
+                });
                 // A catalog zone lists its members, and takes none of the keys of the records of a
                 // primary below.
                 let catalog =
@@ -590,7 +621,8 @@ pub async fn one(
                 row.query_from = zone
                     .and_then(|zone| zone.overrides().query_from_written())
                     .map(|nets| nets.iter().map(ToString::to_string).collect());
-                let primary = zone.filter(|_| catalog.is_none());
+                // A secondary takes none of the keys of the records of a primary either.
+                let primary = zone.filter(|_| catalog.is_none() && !secondary);
                 row.ns_ttl = primary.map(|zone| NsTtlRow {
                     set: zone.overrides().ns_ttl(),
                     in_force: view
@@ -709,9 +741,17 @@ fn rows_in(
             let serving = statuses
                 .get(zone.id())
                 .and_then(|status| status.serving.as_ref());
+            let kind = match (
+                crate::zone_catalog::is_catalog(&view.snapshot, zone.id()),
+                view.snapshot.secondaries.contains(zone.id()),
+            ) {
+                (true, _) => ZoneKind::Catalog,
+                (false, true) => ZoneKind::Secondary,
+                (false, false) => ZoneKind::Primary,
+            };
             row_of(
                 zone,
-                crate::zone_catalog::is_catalog(&view.snapshot, zone.id()),
+                kind,
                 serving.map(|(state, reason)| (*state, reason.as_ref())),
             )
         })
@@ -745,6 +785,7 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
         records: None,
         records_off: None,
         stub: None,
+        secondary: None,
         anames: None,
         replication: None,
         served_serial: None,
@@ -943,36 +984,47 @@ fn statuses_of(
         .map_err(|why| Problem::unavailable(format!("the state of the zones is not known: {why}")))
 }
 
-/// The row of `zone`, a catalog zone where `catalog` says so, with the state that the journal or
-/// `zone.toml` gives it where it is not served as usual.
-fn row_of(zone: &zone::Zone, catalog: bool, serving: Option<(config::ZoneState, &str)>) -> ZoneRow {
+/// The row of `zone`, of the kind `kind`, with the state that the journal or `zone.toml` gives it
+/// where it is not served as usual. A secondary zone stopped with no copy or with a copy that
+/// expired names that stop, with words of its own in place of the word of the stop.
+fn row_of(
+    zone: &zone::Zone,
+    kind: ZoneKind,
+    serving: Option<(config::ZoneState, &str)>,
+) -> ZoneRow {
     let frozen = zone.frozen();
     let state = match (frozen, zone.policy()) {
         (Some(_), _) => ZoneEdits::Frozen,
         (None, Some(_)) => ZoneEdits::Dynamic,
         (None, None) => ZoneEdits::Static,
     };
+    let stop = serving
+        .filter(|(state, _)| kind == ZoneKind::Secondary && *state == config::ZoneState::Stopped)
+        .and_then(|(_, reason)| crate::zone_secondary::SecondaryStop::of(reason));
     ZoneRow {
         id: zone.id().as_str().to_owned(),
         name: zone.apex().to_string(),
-        kind: match catalog {
-            true => ZoneKind::Catalog,
-            false => ZoneKind::Primary,
-        },
+        kind,
         enabled: zone.enabled(),
         state,
         frozen_since: frozen.map(|frozen| unsigned_seconds(frozen.since)),
-        serving: serving.map(|(state, _)| match state {
-            config::ZoneState::Off => ZoneState::Off,
-            config::ZoneState::Stopped => ZoneState::Stopped,
-            config::ZoneState::AtFiles => ZoneState::AtFiles,
-            config::ZoneState::Unsettled => ZoneState::Unsettled,
+        serving: serving.map(|(state, _)| match (state, stop) {
+            (_, Some(crate::zone_secondary::SecondaryStop::Unloaded)) => ZoneState::Unloaded,
+            (_, Some(crate::zone_secondary::SecondaryStop::Expired)) => ZoneState::Expired,
+            (config::ZoneState::Off, None) => ZoneState::Off,
+            (config::ZoneState::Stopped, None) => ZoneState::Stopped,
+            (config::ZoneState::AtFiles, None) => ZoneState::AtFiles,
+            (config::ZoneState::Unsettled, None) => ZoneState::Unsettled,
         }),
-        reason: serving.map(|(_, reason)| reason.to_owned()),
+        reason: serving.map(|(_, reason)| match stop {
+            Some(stop) => stop.words().to_owned(),
+            None => reason.to_owned(),
+        }),
         serial: zone.held_soa().map(|soa| soa.serial),
         records: zone.stopped().is_none().then(|| zone.records()),
         records_off: zone.stopped().is_none().then(|| zone.turned_off().len()),
         stub: None,
+        secondary: None,
         anames: None,
         replication: None,
         served_serial: None,
@@ -1086,8 +1138,8 @@ pub struct RecordLine {
         (
             status = 200,
             body = RecordsPage,
-            description = "One page of the records the zone serves and the records it turns off, with every update applied, the comment and the expiry time of each record that has one, the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The comment, the expiry time and the time of a refresh come from the files and the journal. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. `modified_at` alone is outside the version and the entity tag, and two reads of one version can give different values of it: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps `modified_at` by the version or the entity tag. `refreshed_at`, `comment` and `expires_at` are inside the version. A catalog zone gives the records that the server builds for it, and its version moves with each change of a zone that it lists too",
-            headers(("etag" = String, description = "The version of the records of this zone, opaque. Only a change of this zone moves it, and for a catalog zone also a change of a zone that it lists. One version names one set of records. The cursor of the pages takes it, and a change of the records through the API will take it as `If-Match`. It names the records, not the times of their changes")),
+            description = "One page of the records the zone serves and the records it turns off, with every update applied, the comment and the expiry time of each record that has one, the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The comment, the expiry time and the time of a refresh come from the files and the journal. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. `modified_at` alone is outside the version and the entity tag, and two reads of one version can give different values of it: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps `modified_at` by the version or the entity tag. `refreshed_at`, `comment` and `expires_at` are inside the version. A catalog zone gives the records that the server builds for it, and its version moves with each change of a zone that it lists too. A secondary zone gives the records of the copy that it holds, and its version moves with each new copy. A secondary zone with no copy yet gives one empty page",
+            headers(("etag" = String, description = "The version of the records of this zone, opaque. Only a change of this zone moves it, for a catalog zone also a change of a zone that it lists, and for a secondary zone a new copy. One version names one set of records. The cursor of the pages takes it, and a change of the records through the API will take it as `If-Match`. It names the records, not the times of their changes")),
             example = json!({"zone": "example-net", "version": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d", "records": [{"record": "example.net. 3600 IN NS ns.example.net.", "off": false}, {"record": "www.example.net. 300 IN A 192.0.2.9", "off": true, "modified_at": 1793534400}, {"record": "pc.example.net. 3600 IN A 192.0.2.30", "off": false, "modified_at": 1793534400, "refreshed_at": 1793620800, "comment": "the laptop of the office", "expires_at": 1796083200}], "next": 2}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the page asks for no record, or a page after the first names no version"),
@@ -1095,7 +1147,7 @@ pub struct RecordLine {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, a secondary zone is stopped or its copy passed its deadline, or the state of the zones does not read or lacks an input of the version of the zone"),
     ),
 )]
 pub async fn records(
@@ -1137,8 +1189,10 @@ pub async fn records(
         Ok(view) => view,
         Err(problem) => return problem.into_response(),
     };
-    let (version, zone) = match at_head(&view, &id) {
-        Ok(read) => read,
+    let (version, zone) = match at_head(&view, &id, std::time::SystemTime::now()) {
+        Ok(Head::Records(version, zone)) => (version, Some(zone)),
+        // A secondary with no copy holds no record: one empty page.
+        Ok(Head::Unloaded) => (crate::zone_secondary::unloaded_version(), None),
         Err(problem) => return problem.into_response(),
     };
     if let Some(asked) = asked.version
@@ -1155,18 +1209,24 @@ pub async fn records(
         )
         .into_response();
     }
-    let lines = lines_of(zone);
-    let next = (from.saturating_add(limit) < lines.len()).then(|| from + limit);
-    // The times of the changes come from the view of the version, so a page never takes a time
-    // from other records. They are outside the version and the entity tag,
-    // unlike the notes and the refresh marks, which the zone of the version holds.
-    let times = view.times_of(&id);
-    let records: Vec<RecordLine> = lines
-        .into_iter()
-        .skip(from)
-        .take(limit)
-        .map(|line| line.timed(zone, times))
-        .collect();
+    let (records, next) = match zone {
+        Some(zone) => {
+            let lines = lines_of(zone);
+            let next = (from.saturating_add(limit) < lines.len()).then(|| from + limit);
+            // The times of the changes come from the view of the version, so a page never takes a
+            // time from other records. They are outside the version and the entity tag, unlike
+            // the notes and the refresh marks, which the zone of the version holds.
+            let times = view.times_of(&id);
+            let records: Vec<RecordLine> = lines
+                .into_iter()
+                .skip(from)
+                .take(limit)
+                .map(|line| line.timed(zone, times))
+                .collect();
+            (records, next)
+        }
+        None => (Vec::new(), None),
+    };
     let page = RecordsPage {
         zone: id.as_str().to_owned(),
         version: version.clone(),
@@ -1194,14 +1254,15 @@ pub async fn records(
             status = 200,
             body = String,
             content_type = "text/dns",
-            description = "The zone as master file text, with every update applied, or the records that the server builds for a catalog zone. It reads back into the same zone. The entity tag is the version of the records that the pages of the records give, which a change of the records through the API will take as `If-Match`",
-            headers(("etag" = String, description = "The version of the records that the text holds, opaque: the version that the pages of the records give. Only a change of this zone moves it, or for a catalog zone a change of a zone that it lists, and a change of the records through the API will take it as `If-Match`")),
+            description = "The zone as master file text, with every update applied, the records that the server builds for a catalog zone, or the copy that a secondary zone holds. It reads back into the same zone. The entity tag is the version of the records that the pages of the records give, which a change of the records through the API will take as `If-Match`",
+            headers(("etag" = String, description = "The version of the records that the text holds, opaque: the version that the pages of the records give. Only a change of this zone moves it, for a catalog zone a change of a zone that it lists, and for a secondary zone a new copy. A change of the records through the API will take it as `If-Match`")),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "`zone-unloaded`: a secondary zone that holds no copy yet, so there is no record to export"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, a secondary zone is stopped or its copy passed its deadline, or the state of the zones does not read or lacks an input of the version of the zone"),
     ),
 )]
 pub async fn export(
@@ -1223,14 +1284,24 @@ pub async fn export(
         Ok(view) => view,
         Err(problem) => return problem.into_response(),
     };
-    match at_head(&view, &id) {
-        Ok((version, zone)) => entity(
+    match at_head(&view, &id, std::time::SystemTime::now()) {
+        Ok(Head::Records(version, zone)) => entity(
             &version,
             (
                 [(axum::http::header::CONTENT_TYPE, "text/dns")],
                 zone.export(),
             ),
         ),
+        Ok(Head::Unloaded) => Problem::new(
+            axum::http::StatusCode::CONFLICT,
+            "zone-unloaded",
+            "The secondary zone holds no copy",
+            format!(
+                "zone {id} is a secondary zone that holds no copy yet, so there is no record to \
+                 export. Read it again once a copy from its primaries loads"
+            ),
+        )
+        .into_response(),
         Err(problem) => problem.into_response(),
     }
 }
@@ -1248,15 +1319,28 @@ pub(crate) fn zone_id(path: Result<Path<String>, PathRejection>) -> Result<zone:
         .map_err(|why| Problem::bad_request(format!("{text:?} is not the id of a zone: {why}")))
 }
 
+/// What the records of a zone are at its head.
+enum Head<'v> {
+    /// The version of the records, and the zone, borrowed from the view.
+    Records(String, &'v zone::Zone),
+    /// A secondary zone that holds no copy, so no record.
+    Unloaded,
+}
+
 /// The version of the records of zone `id` in `view`, and the zone at its head, borrowed from the
 /// view. A zone that the view does not hold as a zone of an operator is a 404. A zone whose records
 /// are not known is a 503: one stopped for its journal holds no record, and one whose last update
 /// did not settle serves records that nothing names. The version of a catalog zone covers its
-/// build too, which the zones that name it change.
+/// build too, which the zones that name it change, and the version of a copy covers its records.
+///
+/// A secondary zone with no copy is [`Head::Unloaded`]. One that is stopped, as for a copy that
+/// expired, is a 503 that says so. So is one whose copy passed its deadline at `now` before the
+/// stop is published, so no read serves records that the zone no longer answers by.
 fn at_head<'v>(
     view: &'v config::command::view::ZoneView,
     id: &zone::ZoneId,
-) -> Result<(String, &'v zone::Zone), Problem> {
+    now: std::time::SystemTime,
+) -> Result<Head<'v>, Problem> {
     statuses_of(view)?;
     let Some(zone) = view
         .snapshot
@@ -1266,6 +1350,34 @@ fn at_head<'v>(
     else {
         return Err(no_zone(&view.snapshot, id));
     };
+    let secondary = view.snapshot.secondaries.contains(id);
+    if secondary {
+        if zone.held_soa().is_none() {
+            return Ok(Head::Unloaded);
+        }
+        let expired = || {
+            Problem::unavailable(format!(
+                "zone {id} is a secondary zone whose copy expired, so it serves no record until a \
+                 check of its primaries works or a new copy loads"
+            ))
+        };
+        match zone.stopped() {
+            Some(config::STOP_EXPIRED) => return Err(expired()),
+            Some(reason) => {
+                return Err(Problem::unavailable(format!(
+                    "zone {id} is a secondary zone that is stopped, so it serves no record: \
+                     {reason}"
+                )));
+            }
+            None => {}
+        }
+        if zone
+            .copy_deadline()
+            .is_some_and(|deadline| deadline.expired(now))
+        {
+            return Err(expired());
+        }
+    }
     if let Some(reason) = zone.stopped() {
         return Err(Problem::unavailable(format!(
             "zone {id} is stopped for its journal, so its records are not known: {reason}"
@@ -1288,11 +1400,15 @@ fn at_head<'v>(
             ),
         })
     })?;
-    let version = match crate::zone_catalog::is_catalog(&view.snapshot, id) {
-        true => crate::zone_catalog::records_version(&version, zone),
-        false => version,
+    let version = match (
+        crate::zone_catalog::is_catalog(&view.snapshot, id),
+        secondary,
+    ) {
+        (true, _) => crate::zone_catalog::records_version(&version, zone),
+        (false, true) => crate::zone_secondary::records_version(&version, zone),
+        (false, false) => version,
     };
-    Ok((version, zone))
+    Ok(Head::Records(version, zone))
 }
 
 /// An answer with `version` as its entity tag.
