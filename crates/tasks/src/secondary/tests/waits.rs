@@ -163,14 +163,17 @@ async fn the_lock_refuses_a_try_of_another_generation() {
     );
 }
 
-/// The read of a revision waits for the lock of the applier at most `BOOK_WAIT`, so the task goes
-/// on with its other work while a load holds the lock. A revision adds `b.test`, and the witness
-/// holds the load of `a.test` under the lock before the task reads the revision. Past `BOOK_WAIT`, the task still starts the try
-/// of `c.test` at its refresh, which panics at once, and takes its end. Let go, the load ends and
-/// the task follows `b.test`. Break: a read of the revision that waits for the lock with no bound.
+/// The read of a revision waits for the lock of the applier with no bound, and no try starts while
+/// it waits: the revision in force is newer than the one that the task follows, so a try could ask
+/// a primary that left. A revision adds `b.test`, and the witness holds the load of `a.test` under
+/// the lock before the task reads the revision. Past `BOOK_WAIT` and past the refresh of `c.test`,
+/// no try of `c.test` starts. Let go, the load ends, the task follows `b.test`, and the try of
+/// `c.test` runs. Each wait has a bound, and the witness goes before any assert, so a failure never
+/// leaves the lock held. Break: a read of the revision that gives up after `BOOK_WAIT`, after which
+/// the try of `c.test` starts while the witness holds the lock.
 #[tokio::test(start_paused = true)]
 #[allow(clippy::await_holding_lock)]
-async fn the_read_of_a_revision_waits_for_the_lock_at_most_book_wait() {
+async fn the_read_of_a_revision_waits_for_the_lock_and_holds_the_tries() {
     let primary = Primary::new(&[
         (
             "a.test",
@@ -229,26 +232,27 @@ async fn the_read_of_a_revision_waits_for_the_lock_at_most_book_wait() {
     })
     .await;
     drop(reading);
-    running
-        .shared
-        .hooks
-        .panic_next
-        .store(true, Ordering::SeqCst);
+    // The clock passes the refresh of c.test and `BOOK_WAIT`, and the runtime runs a while of real
+    // time with the clock stopped. Each look is kept, and the witness goes before any assert.
+    let (ended, queried) = (running.ended(), primary.asked_of("c.test").len());
     let now = running.shared.wall.now();
-    tokio::time::advance(c_due.duration_since(now).unwrap() + Duration::from_secs(1)).await;
-    until_stopped("the end of the try of c.test", || running.ended() == 3).await;
-    // The next turn reads the revision again, which waits for the lock up to its bound before
-    // the report goes out.
-    tokio::time::advance(super::super::BOOK_WAIT + Duration::from_secs(1)).await;
-    until_stopped("the report of the try of c.test", || {
-        running
-            .report("c.test")
-            .and_then(|tried| tried.last_try)
-            .is_some_and(|last| last.detail() == "the try stopped without an answer")
-    })
-    .await;
-    assert!(running.report("b.test").is_none());
+    let past = c_due.duration_since(now).unwrap() + super::super::BOOK_WAIT;
+    tokio::time::advance(past + Duration::from_secs(1)).await;
+    let end = std::time::Instant::now() + Duration::from_millis(300);
+    let mut started = false;
+    while std::time::Instant::now() < end && !started {
+        tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(1));
+        started = running.ended() != ended || primary.asked_of("c.test").len() != queried;
+    }
+    let (followed, running_c) = (
+        running.report("b.test").is_some(),
+        running.report("c.test").is_some_and(|tried| tried.running),
+    );
     drop(witness);
+    assert!(!started, "a try ended or asked while the read waited");
+    assert!(!running_c, "the try of c.test ran while the read waited");
+    assert!(!followed, "the task followed b.test before its read ended");
     running
         .until("the copy of b.test", Duration::from_secs(200), |running| {
             running
@@ -258,6 +262,11 @@ async fn the_read_of_a_revision_waits_for_the_lock_at_most_book_wait() {
         })
         .await;
     assert_eq!(running.last("a.test").0, CopyOutcome::Loaded);
+    running
+        .until("the try of c.test", Duration::from_secs(200), |_| {
+            primary.asked_of("c.test").len() > queried
+        })
+        .await;
 }
 
 /// The read of the book at the start of a try waits for the lock of the applier within the time

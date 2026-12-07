@@ -16,7 +16,9 @@ use zone::ZoneId;
 use zone::copy::CopyTimers;
 use zone_store::secondary_copies::Checked;
 
-use super::{CheckDone, CheckRefused, CopyLoad, CopyLoaded, Ended, HeldCopy, LoadRefused};
+use super::{
+    CheckDone, CheckRefused, Committed, CopyLoad, CopyLoaded, Ended, HeldCopy, LoadRefused,
+};
 use crate::command::{Locked, ZonesHandle};
 use crate::live::Snapshot;
 
@@ -137,12 +139,15 @@ impl ZonesHandle<'_> {
     /// As [`ZonesHandle::load_copy`], and [`LoadRefused::Late`] or [`LoadRefused::Left`] where the
     /// try no longer holds, and [`LoadRefused::Off`] where the zone is turned off in the revision
     /// in force. A header that does not take the deadline is [`LoadRefused::Source`].
+    ///
+    /// The answer holds the copy that the book holds after the load, whose cell is the one that
+    /// the zone answers by.
     pub fn load_copy_asked(
         self,
         load: CopyLoad,
         ask: &CopyAsk,
         now: i64,
-    ) -> Result<CopyLoaded, LoadRefused> {
+    ) -> Result<Committed<CopyLoaded>, LoadRefused> {
         match self.manager.load_copy_ended_with(load, Some(ask), now) {
             Ok(loaded) => Ok(loaded),
             Err(Ended::Refused(refused)) => Err(refused),
@@ -161,12 +166,15 @@ impl ZonesHandle<'_> {
     /// [`LoadRefused::Left`] where the try no longer holds, with [`LoadRefused::Off`] where the
     /// zone is turned off in the revision in force, or with [`LoadRefused::Changed`] where the
     /// `zonemd` of the try is not the one in force.
+    ///
+    /// The answer holds the copy that the book holds after the check, whose cell is the one that
+    /// the zone answers by.
     pub fn checked_asked(
         self,
         id: &ZoneId,
         ask: &CheckAsk,
         now: i64,
-    ) -> Result<CheckDone, CheckRefused> {
+    ) -> Result<Committed<CheckDone>, CheckRefused> {
         let (serial, at, from, expire) = (ask.serial, ask.at, ask.from, ask.ask.expire);
         let asked = Some((&ask.ask, ask.zonemd));
         self.checked_by(id, serial, from, asked, now, |held, secondary| {

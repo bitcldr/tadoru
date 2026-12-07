@@ -16,8 +16,12 @@
 //! - **The places.** At most [`AT_ONCE`] tries run at once over the server, and at most
 //!   [`PER_PRIMARY`] transfers at once from one primary address. A zone whose primary is full
 //!   waits for a free place, within its try.
-//! - **The expiry.** The task wakes at the earliest deadline of a copy, and asks the applier to
-//!   stop the zone with the reason `expired` there. A check that landed first wins.
+//! - **The expiry.** The deadline of a copy is the cell of the zone that is published now, which
+//!   the task reads at the top of each turn. It wakes at the earliest deadline of a secondary that
+//!   is on and serves a copy, and asks the applier to stop the zone with the reason `expired`
+//!   there. A check that landed first wins. A load or a check that brings a deadline earlier with
+//!   no publish wakes the task too. The expiry waits for no read of the applier: the read of a
+//!   revision runs as a job beside the turns, and no try starts while it runs.
 //! - **The files.** A revision that takes a secondary away, or gives its id another apex, hands
 //!   its files to the task, which deletes them, and tries again after [`REMOVAL_RETRY`] where that
 //!   fails. A zone that the task begins to follow where the applier holds no copy has any copy
@@ -73,7 +77,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
 use config::zones::ZonemdPolicy;
-use config::{ConfigManager, CopyExpired, HeldCopy, StartCheck};
+use config::{ConfigManager, CopyExpired, HeldCopy, STOP_EXPIRED, StartCheck};
 use dns_proto::{Name, Serial, Soa};
 use zone::ZoneId;
 use zone::copy::{
@@ -116,12 +120,13 @@ pub const NOTIFY_CHECKS: usize = 20;
 /// forward wakes it within this.
 const LONGEST_SLEEP: Duration = Duration::from_secs(300);
 
-/// The longest wait of a read of the book of the applier, which waits for its lock behind a
-/// load: in a turn of the task, and at the end of a try.
+/// The longest wait of the read of the book of the applier at the end of a try that committed
+/// nothing, which waits for its lock behind a load.
 const BOOK_WAIT: Duration = Duration::from_secs(60);
 
-/// How long the task waits before it tries again to delete the files of a zone, or to read the
-/// secondaries of a revision.
+/// How long the task waits before it tries again to delete the files of a zone, to read the
+/// secondaries of a revision, or to expire a copy whose last answer left it due with no publish
+/// since.
 const REMOVAL_RETRY: Duration = Duration::from_secs(60);
 
 /// The end of the refresh on demand that the task keeps: the asks of the API, and the report of the
@@ -331,6 +336,46 @@ struct Hooks {
     /// read it, which a build without debug assertions leaves out.
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     sources: Mutex<Vec<std::net::IpAddr>>,
+    /// The next try whose load or check the applier took panics right after it, before the try
+    /// reads its end.
+    panic_after_commit: std::sync::atomic::AtomicBool,
+    /// Each read of the book at the end of a try holds this first, so a test can hold it.
+    hold_end_read: std::sync::Mutex<()>,
+    /// Each try holds this at its very end, before it gives its end to the loop.
+    hold_try_end: tokio::sync::Mutex<()>,
+    /// Each call of the applier to expire a copy holds this first, after its count in
+    /// [`Hooks::expiries`].
+    hold_expiry: std::sync::Mutex<()>,
+    /// The calls of the applier to expire a copy that the applier answered.
+    expiry_answers: std::sync::atomic::AtomicUsize,
+    /// Each call of the applier to expire a copy holds this after the applier answered it, after
+    /// its count in [`Hooks::expiry_answers`].
+    hold_expiry_answer: std::sync::Mutex<()>,
+    /// A test step that the loop runs once, right after its next read of the published zones.
+    after_snapshot: AfterSnapshot,
+}
+
+/// A step of a test that the loop of the task runs once after it reads the published zones.
+#[cfg(test)]
+#[derive(Default)]
+struct AfterSnapshot(std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+#[cfg(test)]
+impl std::fmt::Debug for AfterSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("AfterSnapshot")
+    }
+}
+
+#[cfg(test)]
+impl AfterSnapshot {
+    /// Run the step once, where a test set one.
+    fn run(&self) {
+        let step = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(step) = step {
+            step();
+        }
+    }
 }
 
 /// The place of a try in [`Hooks::alive`], held by the future of the try, so a test sees when the
@@ -365,6 +410,14 @@ impl Drop for Alive {
 
 #[cfg(test)]
 impl Hooks {
+    /// Panic where [`Hooks::panic_after_commit`] is set and the applier took the load or the
+    /// check of the try (`committed`).
+    fn after_commit(&self, committed: bool) {
+        if committed && self.panic_after_commit.swap(false, Ordering::SeqCst) {
+            panic!("a try panics after its commit");
+        }
+    }
+
     /// `joined`, with no read of the book at the end of its try where [`Hooks::lose_book`] is set.
     fn lost_book(
         &self,
@@ -414,6 +467,13 @@ impl Default for Hooks {
             alive: Arc::default(),
             slow_drop: Mutex::new(Duration::ZERO),
             sources: Mutex::default(),
+            panic_after_commit: std::sync::atomic::AtomicBool::new(false),
+            hold_end_read: std::sync::Mutex::new(()),
+            hold_try_end: tokio::sync::Mutex::new(()),
+            hold_expiry: std::sync::Mutex::new(()),
+            expiry_answers: std::sync::atomic::AtomicUsize::new(0),
+            hold_expiry_answer: std::sync::Mutex::new(()),
+            after_snapshot: AfterSnapshot::default(),
         }
     }
 }
@@ -717,8 +777,6 @@ struct Followed {
     /// not marked.
     asked: Option<Marked>,
     last_try: Option<CopyLastTry>,
-    /// The deadline at which the task last stopped the copy, so it asks once for each.
-    expired: Option<SystemTime>,
     warned: Warned,
     /// The value of `zonemd` under which the copy that the applier holds took its mark: the value
     /// of the last try that loaded a copy or found it current by a transfer, or of the start where
@@ -784,7 +842,6 @@ impl Followed {
             started: None,
             asked: None,
             last_try: None,
-            expired: None,
             warned: Warned::default(),
             marked,
             verification,
@@ -842,16 +899,16 @@ impl Followed {
         }
     }
 
-    /// The state of the zone at `now`, where `zone` is the zone of the revision in force at its id.
+    /// The state of the zone at `now`, where `zone` is the published zone at its id: `expired`
+    /// where it is stopped for its deadline, or serves a copy whose deadline passed.
     fn state(&self, zone: Option<&zone::Zone>, running: bool, now: SystemTime) -> CopyState {
-        if zone.is_none_or(|zone| zone.held_soa().is_none()) {
+        let Some(zone) = zone.filter(|zone| zone.held_soa().is_some()) else {
             return CopyState::Unloaded;
-        }
-        if self
-            .seen
-            .as_ref()
-            .is_some_and(|seen| seen.deadline.expired(now))
-        {
+        };
+        let passed = zone
+            .copy_deadline()
+            .is_some_and(|deadline| deadline.expired(now));
+        if passed || zone.stopped() == Some(STOP_EXPIRED) {
             return CopyState::Expired;
         }
         if running || self.next_check(now) <= now {
@@ -932,9 +989,11 @@ fn remove_copy_files(
 enum Job {
     /// A try of the zone, for the incarnation that it started for.
     Tried(ZoneId, u64, Box<Tried>),
-    /// The expiry of the zone at a deadline, and where the deadline moved, the copy that the book
-    /// holds now.
-    Expired(ZoneId, SystemTime, Option<Seen>),
+    /// The read of the secondaries of the revision of a snapshot, and the snapshot.
+    Read(Arc<config::Snapshot>, Result<Read, Why>),
+    /// The expiry of the zone, started at the value of `zones_changed` that the turn read before
+    /// its snapshot, and the answer of the applier, or `None` where the work gave none.
+    Expired(ZoneId, u64, Option<CopyExpired>),
     /// The deletion of the files of these zones, and those whose files stay, each with why, or
     /// `None` where the server stops.
     Removed(BTreeSet<ZoneId>, Option<BTreeMap<ZoneId, String>>),
@@ -943,7 +1002,10 @@ enum Job {
 /// What runs for each task of the set of jobs, so a job that panicked is known.
 enum Flight {
     Try(ZoneId, u64),
-    Expiry(ZoneId),
+    /// The read of the revision of this count.
+    Read(u64),
+    /// The expiry of the zone, with the value of `zones_changed` that it started at.
+    Expiry(ZoneId, u64),
     Removal(BTreeSet<ZoneId>),
 }
 
@@ -964,6 +1026,21 @@ struct Task {
     revision: Option<u64>,
     /// The secondaries of the revision in force did not read, so the task tries again.
     unread: bool,
+    /// The revision whose last read failed, and when: the task reads it again after
+    /// [`REMOVAL_RETRY`]. A newer revision reads at once.
+    read_failed: Option<(u64, tokio::time::Instant)>,
+    /// The task followed a revision since the loop last looked, so the loop shares the
+    /// incarnations in force.
+    just_followed: bool,
+    /// The cell of the copy of each secondary of the published set that is on and serves a copy
+    /// with no stop, read at the top of the turn. The expiry follows these cells alone.
+    published: BTreeMap<ZoneId, CopyDeadline>,
+    /// The value of `zones_changed` that the turn read before its snapshot.
+    version: u64,
+    /// The ids whose last expiry left them due: a new expiry of such an id waits until
+    /// `zones_changed` holds another value than the one of the gate, or [`REMOVAL_RETRY`] passed
+    /// since it was set. A gate goes once its id is not due.
+    expiry_gates: BTreeMap<ZoneId, (u64, tokio::time::Instant)>,
     /// The count of the zones that the task began to follow, which gives each its incarnation.
     incarnations: u64,
     /// When the last deletion of the files of each zone failed: the next deletion of that zone
@@ -1086,11 +1163,95 @@ impl Task {
         self.revision = Some(snapshot.revision);
     }
 
+    /// Take the published zones of `snapshot`, which the turn read after it copied the value
+    /// `version` of `zones_changed`. The expiry follows the cell of each secondary that is on and
+    /// serves a copy with no stop. Each zone that the task follows and that serves a copy takes
+    /// that copy for its timers. A zone that serves none keeps the copy that the task saw last,
+    /// from the commit of a try or the read at its end.
+    fn track(&mut self, snapshot: &config::Snapshot, version: u64) {
+        self.version = version;
+        self.published = snapshot
+            .secondaries
+            .iter()
+            .filter_map(|id| {
+                let zone = zone_of(snapshot, id).filter(|zone| {
+                    zone.enabled() && zone.stopped().is_none() && zone.held_soa().is_some()
+                })?;
+                Some((id.clone(), zone.copy_deadline()?.clone()))
+            })
+            .collect();
+        for (id, followed) in &mut self.followed {
+            let (Some(deadline), Some(soa)) = (
+                self.published.get(id),
+                zone_of(snapshot, id).and_then(zone::Zone::held_soa),
+            ) else {
+                continue;
+            };
+            // What the start found of the copy stays with its cell.
+            let start = followed
+                .seen
+                .as_ref()
+                .filter(|seen| seen.deadline == *deadline)
+                .and_then(|seen| seen.start.clone());
+            followed.seen = Some(Seen {
+                soa: soa.clone(),
+                deadline: deadline.clone(),
+                start,
+            });
+        }
+    }
+
+    /// Start the read of the secondaries of the revision of `snapshot` as a job, which holds its
+    /// worker until the read ends. The turns go on meanwhile, with no try.
+    fn start_read(&mut self, shared: &Arc<Shared>, snapshot: Arc<config::Snapshot>) {
+        let revision = snapshot.revision;
+        let shared = Arc::clone(shared);
+        let handle = self.jobs.spawn(async move {
+            let read = read(&shared, Arc::clone(&snapshot)).await;
+            Job::Read(snapshot, read)
+        });
+        self.flights.insert(handle.id(), Flight::Read(revision));
+    }
+
+    /// Whether the read of a revision is due at `now` for `snapshot`: the task has not followed its
+    /// revision, or the last read failed, and no read runs. A revision whose read failed waits for
+    /// [`REMOVAL_RETRY`] from the failure.
+    fn read_due(&self, snapshot: &config::Snapshot, now: tokio::time::Instant) -> bool {
+        (self.revision != Some(snapshot.revision) || self.unread)
+            && !self.reading()
+            && self.read_failed.is_none_or(|(revision, at)| {
+                revision != snapshot.revision || now >= at + REMOVAL_RETRY
+            })
+    }
+
+    /// Take the end of the read of the revision of `snapshot` at `now`: follow the revision, or
+    /// note that the read failed, so the task reads again.
+    fn took_read(&mut self, snapshot: &config::Snapshot, read: Result<Read, Why>, now: SystemTime) {
+        match read {
+            Ok(read) => {
+                self.unread = false;
+                self.read_failed = None;
+                self.follow(snapshot, read, now);
+                self.just_followed = true;
+            }
+            Err(why) => {
+                self.unread = true;
+                self.read_failed = Some((snapshot.revision, tokio::time::Instant::now()));
+                tracing::warn!(
+                    target: TARGET,
+                    revision = snapshot.revision,
+                    %why,
+                    "the secondary zones of a revision did not read, and the task tries again"
+                );
+            }
+        }
+    }
+
     /// What a turn starts at `now`: the deletions, the expiries and the tries that are due, which
     /// take the slots of NOTIFY first.
     fn starts(&mut self, shared: &Arc<Shared>, now: Now) {
         self.start_removal(shared);
-        self.start_expiries(shared, now.wall);
+        self.start_expiries(shared, now);
         self.start_due(shared, now);
     }
 
@@ -1207,45 +1368,82 @@ impl Task {
     fn expiring(&self, id: &ZoneId) -> bool {
         self.flights
             .values()
-            .any(|flight| matches!(flight, Flight::Expiry(expiring) if expiring == id))
+            .any(|flight| matches!(flight, Flight::Expiry(expiring, _) if expiring == id))
     }
 
-    /// Ask the applier to stop each zone whose copy passed its deadline at `now`, once for each
-    /// deadline.
-    fn start_expiries(&mut self, shared: &Arc<Shared>, now: SystemTime) {
-        let passed: Vec<(ZoneId, SystemTime)> = self
-            .followed
+    fn reading(&self) -> bool {
+        self.flights
+            .values()
+            .any(|flight| matches!(flight, Flight::Read(_)))
+    }
+
+    /// Whether the gate of `id` stands at `now`: `zones_changed` holds the value of the gate and
+    /// [`REMOVAL_RETRY`] has not passed since it was set.
+    fn gated(&self, id: &ZoneId, now: tokio::time::Instant) -> bool {
+        self.expiry_gates
+            .get(id)
+            .is_some_and(|&(version, at)| version == self.version && now < at + REMOVAL_RETRY)
+    }
+
+    /// The ids whose copy the task asks the applier to expire at `now`, each with its deadline:
+    /// a published cell that passed, of an id with no expiry in flight and no gate that stands.
+    /// The gate of an id whose cell did not pass goes.
+    fn due_expiries(&mut self, now: Now) -> Vec<(ZoneId, SystemTime)> {
+        let passed: BTreeMap<ZoneId, SystemTime> = self
+            .published
             .iter()
-            .filter_map(|(id, followed)| {
-                let seen = followed.seen.as_ref()?;
-                let at = seen.deadline.at();
-                (seen.deadline.expired(now) && followed.expired != Some(at))
-                    .then(|| (id.clone(), at))
-            })
-            .filter(|(id, _)| !self.expiring(id))
+            .filter(|(_, deadline)| deadline.expired(now.wall))
+            .map(|(id, deadline)| (id.clone(), deadline.at()))
             .collect();
-        for (id, at) in passed {
-            let (shared, expiring) = (Arc::clone(shared), id.clone());
+        self.expiry_gates.retain(|id, _| passed.contains_key(id));
+        passed
+            .into_iter()
+            .filter(|(id, _)| !self.expiring(id) && !self.gated(id, now.instant))
+            .collect()
+    }
+
+    /// Ask the applier to stop each zone whose published copy passed its deadline at `now`. Each
+    /// job holds its worker until the applier answers, with no timeout, and carries the value of
+    /// `zones_changed` that the turn read before its snapshot. The answer moves no cell.
+    fn start_expiries(&mut self, shared: &Arc<Shared>, now: Now) {
+        for (id, at) in self.due_expiries(now) {
+            self.expiry_gates.remove(&id);
+            let (shared, expiring, version) = (Arc::clone(shared), id.clone(), self.version);
             let handle = self.jobs.spawn(async move {
                 let stopping = id.clone();
-                let now_held = on_manager(&shared, move |manager, shared| {
+                let done = on_manager(&shared, move |manager, shared| {
                     #[cfg(test)]
-                    shared.hooks.expiries.fetch_add(1, Ordering::SeqCst);
+                    {
+                        shared.hooks.expiries.fetch_add(1, Ordering::SeqCst);
+                        drop(
+                            shared
+                                .hooks
+                                .hold_expiry
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner),
+                        );
+                    }
                     #[cfg(not(test))]
                     let _ = shared;
                     let done = manager.zones().expire_copy(&stopping, at);
-                    // The deadline moved: the copy that the book holds now, whose cell the task
-                    // follows from here, where a new copy came and the end of its try did not
-                    // read the book.
-                    let now_held = (done == CopyExpired::Moved)
-                        .then(|| manager.zones().held_copy(&stopping).as_ref().map(Seen::of));
-                    now_held.flatten()
+                    #[cfg(test)]
+                    shared.hooks.expiry_answers.fetch_add(1, Ordering::SeqCst);
+                    #[cfg(test)]
+                    drop(
+                        shared
+                            .hooks
+                            .hold_expiry_answer
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner),
+                    );
+                    done
                 })
                 .await
-                .unwrap_or(None);
-                Job::Expired(id, at, now_held)
+                .ok();
+                Job::Expired(id, version, done)
             });
-            self.flights.insert(handle.id(), Flight::Expiry(expiring));
+            self.flights
+                .insert(handle.id(), Flight::Expiry(expiring, version));
         }
     }
 
@@ -1263,7 +1461,9 @@ impl Task {
         if let Some(between) = self.between.take() {
             between();
         }
-        if self.client.is_none() {
+        // A read of a newer revision runs: a try of the revision before can ask a primary that
+        // left.
+        if self.client.is_none() || self.reading() {
             return;
         }
         // The class: 0 for a mark, by its order; 1 for a zone due by its timers or a revision, by
@@ -1448,15 +1648,18 @@ impl Task {
         CopyTries { zones }
     }
 
-    /// How long to sleep: until the next zone is due that [`Task::start_due`] can start, or the
-    /// next deadline of a copy, at most [`LONGEST_SLEEP`], and at most [`REMOVAL_RETRY`] while a
-    /// delete or a read waits. With [`AT_ONCE`] tries under way no zone can start, so the end of
-    /// one of them wakes the task for the zones that are due already. A zone that comes due later
-    /// still wakes it then, so the report shows it `due` while it waits for a place.
+    /// How long to sleep: until the next zone is due that [`Task::start_due`] can start, the next
+    /// published deadline of a copy with no expiry in flight, or the end of a gate, at most
+    /// [`LONGEST_SLEEP`], and at most [`REMOVAL_RETRY`] while a delete or a read waits. With
+    /// [`AT_ONCE`] tries under way no zone can start, so the end of one of them wakes the task for
+    /// the zones that are due already. A zone that comes due later still wakes it then, so the
+    /// report shows it `due` while it waits for a place. While a read of a revision runs, no try
+    /// can start, so no zone due wakes the task: the end of the read does.
     ///
     /// A zone that waits on its NOTIFY alone wakes it when the bucket frees, and its timers still
     /// wake it at their time where that is earlier.
     fn sleep(&self, now: SystemTime) -> Duration {
+        let reading = self.reading();
         let full = self.running_tries() >= AT_ONCE;
         let instant = tokio::time::Instant::now();
         let freed = now
@@ -1467,21 +1670,34 @@ impl Task {
         let due = self
             .followed
             .iter()
-            .filter(|(id, _)| !self.removals.contains(*id) && !self.runs(id))
+            .filter(|(id, _)| !reading && !self.removals.contains(*id) && !self.runs(id))
             .flat_map(|(_, followed)| {
                 let notify = followed.notify_only(now).then_some(freed);
                 std::iter::once(followed.due(now)).chain(notify)
             })
             .filter(|at| !full || *at > now);
         let deadlines = self
-            .followed
-            .values()
-            .filter_map(|followed| followed.seen.as_ref())
-            .map(|seen| seen.deadline.at())
+            .published
+            .iter()
+            .filter(|(id, _)| !self.expiring(id) && !self.gated(id, instant))
+            .map(|(_, deadline)| deadline.at())
             .filter(|at| *at > now);
         let wait = due.chain(deadlines).min().map_or(LONGEST_SLEEP, |at| {
             at.duration_since(now).unwrap_or_default()
         });
+        // A gate that stands opens at the end of its retry. A read that failed reads again at the
+        // end of its own.
+        let gates = self
+            .expiry_gates
+            .values()
+            .map(|&(_, at)| at + REMOVAL_RETRY)
+            .chain(
+                self.read_failed
+                    .filter(|_| self.unread && !reading)
+                    .map(|(_, at)| at + REMOVAL_RETRY),
+            )
+            .map(|end| end.saturating_duration_since(instant));
+        let wait = gates.fold(wait, Duration::min);
         let wait = match self.removals.is_empty() && !self.unread {
             true => wait.min(LONGEST_SLEEP),
             false => wait.min(REMOVAL_RETRY),
@@ -1549,16 +1765,16 @@ impl Task {
                         }
                         false
                     }
-                    Job::Expired(id, at, now_held) => {
-                        // Each answer ends the expiry of this deadline, so it never starts again
-                        // for it. Where the deadline moved, the task follows the copy that the
-                        // book holds now: a check moved the cell that the task follows, or a new
-                        // copy came with a cell of its own.
-                        if let Some(followed) = self.followed.get_mut(&id) {
-                            followed.expired = Some(at);
-                            if let Some(seen) = now_held {
-                                followed.seen = Some(seen);
-                            }
+                    Job::Read(snapshot, read) => {
+                        self.took_read(&snapshot, read, now);
+                        false
+                    }
+                    Job::Expired(id, version, done) => {
+                        // A stop is published before the applier answers, so the zone is no
+                        // longer due. Any other answer can leave the published cell passed for a
+                        // moment, so the id waits behind a gate, which the next publish opens.
+                        if done != Some(CopyExpired::Stopped) {
+                            self.gate(id, version);
                         }
                         false
                     }
@@ -1579,9 +1795,25 @@ impl Task {
                     }
                     false
                 }
-                Some(Flight::Expiry(_)) | None => false,
+                // A read that panicked fails as one that gives an error.
+                Some(Flight::Read(revision)) => {
+                    self.unread = true;
+                    self.read_failed = Some((revision, tokio::time::Instant::now()));
+                    false
+                }
+                Some(Flight::Expiry(id, version)) => {
+                    self.gate(id, version);
+                    false
+                }
+                None => false,
             },
         }
+    }
+
+    /// Set the gate of the expiry of `id` at the value `version` of `zones_changed`, now.
+    fn gate(&mut self, id: ZoneId, version: u64) {
+        self.expiry_gates
+            .insert(id, (version, tokio::time::Instant::now()));
     }
 
     /// Note the end of a try of `id` that started for its zone at `incarnation`: the copy that it
@@ -1598,8 +1830,12 @@ impl Task {
         else {
             return;
         };
-        if let Some(seen) = tried.book.clone() {
-            followed.seen = seen;
+        // The copy that the try committed, else the one that the read at its end saw. The next
+        // turn takes the copy of the published zone where it serves one.
+        match (&tried.committed, &tried.book) {
+            (Some(committed), _) => followed.seen = Some(committed.clone()),
+            (None, Some(seen)) => followed.seen.clone_from(seen),
+            (None, None) => {}
         }
         if let Some(verification) = tried.verification.clone() {
             followed.verification = Some(verification);
@@ -1788,6 +2024,8 @@ fn spawned(
     let ended = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&ended);
     let mut revisions = live.changed();
+    // Before the first read of the snapshot, so no publish after it goes unseen.
+    let mut zones = live.zones_changed();
     let live = Arc::downgrade(live);
     let Asks {
         asks: mut asking,
@@ -1802,6 +2040,7 @@ fn spawned(
             wake,
             ..Task::default()
         };
+        let mut zones_open = true;
         // The loop owns what it reads, and borrows the task alone, whose jobs outlive it.
         let turns = {
             let task = &mut task;
@@ -1828,39 +2067,18 @@ fn spawned(
                         tracing::info!(target: TARGET, "the refresh task of the secondary zones stopped: the revisions are gone");
                         return;
                     };
+                    // The value of the watch before the snapshot, in one statement, so it marks
+                    // nothing as seen and is never newer than the snapshot.
+                    let version = *zones.borrow();
                     let snapshot = owner.snapshot();
                     drop(owner);
-                    if task.revision != Some(snapshot.revision) || task.unread {
+                    #[cfg(test)]
+                    shared.hooks.after_snapshot.run();
+                    task.track(&snapshot, version);
+                    if task.read_due(&snapshot, tokio::time::Instant::now()) {
                         let client = client_of(&snapshot);
                         task.client = Some((snapshot.revision, client));
-                        let read =
-                            tokio::time::timeout(BOOK_WAIT, read(&shared, Arc::clone(&snapshot)))
-                                .await
-                                .unwrap_or_else(|_| {
-                                    Err(Why::Other(String::from(
-                                        "the copies of the applier did not read in time",
-                                    )))
-                                });
-                        match read {
-                            Ok(read) => {
-                                task.unread = false;
-                                task.follow(&snapshot, read, shared.wall.now());
-                                #[cfg(test)]
-                                shared
-                                    .hooks
-                                    .follows
-                                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                                *shared
-                                    .incarnations
-                                    .lock()
-                                    .unwrap_or_else(PoisonError::into_inner) =
-                                    task.incarnations_in_force();
-                            }
-                            Err(why) => {
-                                task.unread = true;
-                                tracing::warn!(target: TARGET, revision = snapshot.revision, %why, "the secondary zones of a revision did not read, and the task tries again");
-                            }
-                        }
+                        task.start_read(&shared, Arc::clone(&snapshot));
                     }
                     let now = Now::read(shared.wall);
                     task.starts(&shared, now);
@@ -1879,6 +2097,18 @@ fn spawned(
                             let joined = shared.hooks.lost_book(joined);
                             if task.joined(joined, shared.wall.now()) {
                                 counted.fetch_add(1, Ordering::SeqCst);
+                            }
+                            if std::mem::take(&mut task.just_followed) {
+                                #[cfg(test)]
+                                shared
+                                    .hooks
+                                    .follows
+                                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                *shared
+                                    .incarnations
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner) =
+                                    task.incarnations_in_force();
                             }
                         }
                         Some(ask) = asking.recv() => {
@@ -1901,6 +2131,12 @@ fn spawned(
                                 task.drain();
                                 task.wake = None;
                                 tracing::debug!(target: TARGET, "the refresh task of the secondary zones takes no more NOTIFY: the pipeline is gone");
+                            }
+                        }
+                        // A publish of the zones, or a deadline that a commit brought earlier.
+                        changed = zones.changed(), if zones_open => {
+                            if changed.is_err() {
+                                zones_open = false;
                             }
                         }
                         changed = revisions.changed() => {

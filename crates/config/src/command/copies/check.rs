@@ -10,8 +10,8 @@ use zone::{Fresh, ZoneId};
 use zone_store::secondary_copies::{Checked, PlaceError};
 
 use super::{
-    LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, answering_at, expire_of, seconds_until,
-    served_zone, serving_under_lock, set_refused, with_served_values,
+    Committed, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, answering_at, expire_of,
+    seconds_until, served_zone, serving_under_lock, set_refused, with_served_values,
 };
 use crate::command::ZonesHandle;
 use crate::command::journal::updates::Writing;
@@ -85,13 +85,14 @@ impl ZonesHandle<'_> {
         self.checked_by(id, checked.serial(), checked.from(), None, now, |_, _| {
             checked.clone()
         })
+        .map(|committed| committed.into_parts().0)
     }
 
     /// The steps of a check of the copy of zone `id` at `serial` from the primary `from`, where
     /// `make` gives the check under the lock, from the copy that the book holds and the secondary
     /// of the revision in force. Where `ask` is some, the lock asks it first whether the try
     /// holds, and the check is refused as [`LoadRefused::Changed`] where the `zonemd` of the try
-    /// is not the one in force.
+    /// is not the one in force. The answer holds the copy that the book holds after the check.
     pub(super) fn checked_by(
         self,
         id: &ZoneId,
@@ -100,7 +101,7 @@ impl ZonesHandle<'_> {
         ask: Option<(&super::CopyAsk, crate::zones::ZonemdPolicy)>,
         now: i64,
         make: impl FnOnce(&super::HeldCopy, &crate::zones::SecondaryZone) -> Checked,
-    ) -> Result<CheckDone, CheckRefused> {
+    ) -> Result<Committed<CheckDone>, CheckRefused> {
         let manager = self.manager;
         // Before the lock, the digest of the zone in force at the serial of the check, which costs
         // a pass over the zone.
@@ -166,13 +167,19 @@ impl ZonesHandle<'_> {
             }
             zone_store::secondary_copies::write_checked(&manager.roots.state.path, id, checked)
                 .map_err(CheckRefused::Write)?;
+            // A check can bring the deadline earlier, where a revision lowered the bounds. No
+            // publish follows the move of the cell, so the count of the zones moves for it.
+            let before = held.deadline.at();
             held.deadline.set(checked.expires());
+            if held.deadline.at() < before {
+                locked.moved_deadline();
+            }
             Ok(())
         };
         match serving_under_lock(&published, early.as_deref(), early_serving, id, serial) {
             Some(served) if served == held.digest => {
                 write(row.as_ref())?;
-                return Ok(CheckDone::Checked);
+                return Ok(Committed::new(CheckDone::Checked, held.clone()));
             }
             // One serial never names two contents, so the copy does not replace them.
             Some(_) => return Err(refused(LoadRefused::SameSerial { serial })),
@@ -185,7 +192,7 @@ impl ZonesHandle<'_> {
         let stop = served_zone(&published, id).and_then(zone::Zone::stopped);
         if stop.is_some_and(|reason| reason != STOP_EXPIRED && !settings_unread(reason)) {
             write(row.as_ref())?;
-            return Ok(CheckDone::Checked);
+            return Ok(Committed::new(CheckDone::Checked, held.clone()));
         }
         // The copy of the book with the values of the revision in force: the same zone where they
         // did not change, and else a new zone that the book takes with the set, so the two hold
@@ -204,18 +211,21 @@ impl ZonesHandle<'_> {
         let (zones, emptied) = locked.listed(zones, fresh);
         write(row.as_ref())?;
         locked.publish_copy_zones(zones);
-        if !Arc::ptr_eq(serving.shared_zone(), held.copy.shared_zone()) {
-            locked
-                .zone_book()
-                .keep_copy(id, held.with_copy(Arc::new(serving)));
-        }
+        let held = match Arc::ptr_eq(serving.shared_zone(), held.copy.shared_zone()) {
+            true => held,
+            false => {
+                let held = held.with_copy(Arc::new(serving));
+                locked.zone_book().keep_copy(id, held.clone());
+                held
+            }
+        };
         emptied.log(locked);
         tracing::info!(
             zone = %id,
             serial = serial.value(),
             "a check of the primary worked, so the copy of a secondary zone serves again"
         );
-        Ok(CheckDone::ServesAgain)
+        Ok(Committed::new(CheckDone::ServesAgain, held))
     }
 
     /// Stop zone `id` with the reason [`STOP_EXPIRED`], where its copy in memory still serves to

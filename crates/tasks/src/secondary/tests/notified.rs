@@ -21,7 +21,7 @@ use super::super::{AT_ONCE, Definition, Failed, Flight, Followed, Job, NOTIFY_CH
 use super::*;
 
 /// The settings of a service over `zones` that answers every client, with no rate limit.
-fn settings_of(zones: Arc<zone::Zones>) -> pipeline::Settings {
+pub(super) fn settings_of(zones: Arc<zone::Zones>) -> pipeline::Settings {
     pipeline::Settings {
         zones,
         zone_query_from: vec![
@@ -35,7 +35,11 @@ fn settings_of(zones: Arc<zone::Zones>) -> pipeline::Settings {
 
 /// A service of the policy of `revision` over `zones`, which commits each NOTIFY into
 /// `notifies`.
-fn service_over(notifies: &Notifies, zones: Arc<zone::Zones>, revision: u64) -> DnsService {
+pub(super) fn service_over(
+    notifies: &Notifies,
+    zones: Arc<zone::Zones>,
+    revision: u64,
+) -> DnsService {
     let service = DnsService::new().with_notifies(notifies.clone());
     service.reload(Revision::new(revision), settings_of(zones));
     service

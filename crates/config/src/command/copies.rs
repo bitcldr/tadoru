@@ -341,6 +341,38 @@ impl HeldCopy {
     }
 }
 
+/// What a load or a check of the refresh task committed, `done`, with the copy that the book holds
+/// after it, `held`, as the commit put it there under the same hold of the lock. So the caller
+/// knows the cell of the deadline that the zone answers by, with no second read of the book.
+/// Only the commit builds one.
+#[derive(Debug, Clone)]
+pub struct Committed<T> {
+    done: T,
+    held: HeldCopy,
+}
+
+impl<T> Committed<T> {
+    /// What the commit did, with the copy that it put in the book.
+    pub(in crate::command) fn new(done: T, held: HeldCopy) -> Self {
+        Self { done, held }
+    }
+
+    /// What the commit did.
+    pub fn done(&self) -> &T {
+        &self.done
+    }
+
+    /// The copy that the book holds after the commit.
+    pub fn held(&self) -> &HeldCopy {
+        &self.held
+    }
+
+    /// What the commit did, and the copy that the book holds after it.
+    pub fn into_parts(self) -> (T, HeldCopy) {
+        (self.done, self.held)
+    }
+}
+
 /// How a load ended inside the lock.
 pub(in crate::command) enum Ended {
     Refused(LoadRefused),
@@ -397,16 +429,17 @@ impl ConfigManager {
         now: i64,
     ) -> Result<CopyLoaded, Ended> {
         self.load_copy_ended_with(load, None, now)
+            .map(|committed| committed.into_parts().0)
     }
 
     /// The steps of a load, with what the refresh task asks under the lock where `ask` is some
-    /// ([`ZonesHandle::load_copy_asked`]).
+    /// ([`ZonesHandle::load_copy_asked`]), and the copy that the book holds after it.
     pub(in crate::command) fn load_copy_ended_with(
         &self,
         mut load: CopyLoad,
         ask: Option<&CopyAsk>,
         now: i64,
-    ) -> Result<CopyLoaded, Ended> {
+    ) -> Result<Committed<CopyLoaded>, Ended> {
         let id = &load.id;
         // Before the lock, the digest of the zone of the copy, which costs a pass over the copy. No
         // value of `zone.toml` is part of it, so the values that the copy takes under the lock,
@@ -496,8 +529,9 @@ impl ConfigManager {
                 installed.map_err(LoadRefused::Source)?;
                 checked.map_err(LoadRefused::Check)?;
                 let kept = served_copy(&published, locked.held_copy(id).as_ref(), id);
-                locked.keep_copy(id, kept.unwrap_or(copy), digest, load.expires, load.from);
-                return Ok(CopyLoaded::Current { serial });
+                let held =
+                    locked.keep_copy(id, kept.unwrap_or(copy), digest, load.expires, load.from);
+                return Ok(Committed::new(CopyLoaded::Current { serial }, held));
             }
             // The zone in force serves the serial with other records than its row names, and one
             // serial never names two contents.
@@ -561,7 +595,7 @@ impl ConfigManager {
         }
         // Step 7: the publish.
         locked.publish_copy_zones(zones);
-        locked.keep_copy(id, copy, digest, load.expires, load.from);
+        let held = locked.keep_copy(id, copy, digest, load.expires, load.from);
         emptied.log(locked);
         tracing::info!(
             zone = %id,
@@ -573,7 +607,10 @@ impl ConfigManager {
         for warning in &warnings {
             tracing::warn!(zone = %id, %warning, "a warning of the copy of a secondary zone");
         }
-        Ok(CopyLoaded::Served { serial, warnings })
+        Ok(Committed::new(
+            CopyLoaded::Served { serial, warnings },
+            held,
+        ))
     }
 
     /// The secondary zone `id` of the revision of `published`, with its primaries and the bounds
@@ -674,9 +711,11 @@ impl Locked<'_> {
     }
 
     /// Hold `copy`, whose zone has the digest `digest`, as the copy of zone `id`, which `from`
-    /// gave, serving to `expires`. The deadline is the cell that the zone of the copy answers by,
-    /// which takes `expires`: a new copy brings a cell of its own, and a load that finds its copy
-    /// served moves the cell of that copy, as a check does.
+    /// gave, serving to `expires`, and give the copy that the book holds now. The deadline is the
+    /// cell that the zone of the copy answers by, which takes `expires`: a new copy brings a cell
+    /// of its own, and a load that finds its copy served moves the cell of that copy, as a check
+    /// does. Where that move brings the deadline earlier, the count of the zones moves, so a
+    /// reader of the published cells, which no publish wakes here, reads it again.
     fn keep_copy(
         &self,
         id: &ZoneId,
@@ -684,8 +723,12 @@ impl Locked<'_> {
         digest: ContentDigest,
         expires: SystemTime,
         from: SocketAddr,
-    ) {
+    ) -> HeldCopy {
+        let before = copy.zone().copy_deadline().map(CopyDeadline::at);
         let deadline = cell_of(&copy, expires);
+        if before.is_some_and(|before| deadline.at() < before) {
+            self.moved_deadline();
+        }
         let held = HeldCopy {
             copy,
             digest,
@@ -693,7 +736,16 @@ impl Locked<'_> {
             from,
             start: None,
         };
-        self.zone_book().keep_copy(id, held);
+        self.zone_book().keep_copy(id, held.clone());
+        held
+    }
+
+    /// Move the count of the zones, where a commit brought the deadline of a copy earlier with no
+    /// publish.
+    pub(in crate::command) fn moved_deadline(&self) {
+        if let Some(live) = &self.live {
+            live.moved_deadline();
+        }
     }
 
     /// Publish `zones`, the set with a copy or with a copy stopped, through the hook of the zones.

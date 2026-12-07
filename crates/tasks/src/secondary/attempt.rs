@@ -160,8 +160,12 @@ pub(super) struct Tried {
     /// The warnings of the copy that loaded.
     pub(super) warnings: usize,
     pub(super) failures: Vec<Failure>,
-    /// The copy that the applier held at the end of the try, where the try could read it.
+    /// The copy that the applier held at the end of the try, where the try could read it. A try
+    /// that committed a load or a check reads no book: [`Tried::committed`] holds the copy.
     pub(super) book: Option<Option<Seen>>,
+    /// The copy that the book held after the load or the check of the try, as the commit gave it
+    /// under the lock of the applier.
+    pub(super) committed: Option<Seen>,
     /// The last ZONEMD verification of a copy in the try.
     pub(super) verification: Option<CopyVerification>,
     /// The mark of the copy that loaded, or that a transfer found current.
@@ -186,6 +190,7 @@ impl Tried {
             warnings: 0,
             failures,
             book: None,
+            committed: None,
             verification: None,
             mark: None,
             marked_under: None,
@@ -234,16 +239,19 @@ impl Tried {
 }
 
 /// How the try with one primary ended where it worked.
+/// Each holds the copy that the book holds after the commit.
 enum Done {
     Loaded {
         serial: Serial,
         warnings: usize,
         mark: CopyMark,
+        held: HeldCopy,
     },
     /// The copy is current: a check, or a transfer of the copy that serves, which wrote `mark`.
     Current {
         serial: Serial,
         mark: Option<CopyMark>,
+        held: HeldCopy,
     },
 }
 
@@ -479,14 +487,18 @@ pub(super) async fn attempt(
             .extend(with.refusals.drain(..).map(|refusal| (primary, refusal)));
         match asked {
             Ok(done) => {
-                let (outcome, serial, warnings, mark) = match done {
+                let (outcome, serial, warnings, mark, held) = match done {
                     Done::Loaded {
                         serial,
                         warnings,
                         mark,
-                    } => (CopyOutcome::Loaded, serial, warnings, Some(mark)),
-                    Done::Current { serial, mark } => (CopyOutcome::Current, serial, 0, mark),
+                        held,
+                    } => (CopyOutcome::Loaded, serial, warnings, Some(mark), held),
+                    Done::Current { serial, mark, held } => {
+                        (CopyOutcome::Current, serial, 0, mark, held)
+                    }
                 };
+                tried.committed = Some(Seen::of(&held));
                 if mark.is_some() {
                     tried.mark = mark;
                     tried.marked_under = Some(definition.zonemd);
@@ -511,16 +523,29 @@ pub(super) async fn attempt(
             }
         }
     }
-    // The read of the book at the end waits no longer than a turn of the task, and the task
-    // keeps the copy that it saw where it does not end.
-    let looked = id.clone();
-    let read = on_manager(&shared, move |manager, _| {
-        manager.zones().held_copy(&looked).as_ref().map(Seen::of)
-    });
-    tried.book = tokio::time::timeout(BOOK_WAIT, read)
-        .await
-        .ok()
-        .and_then(Result::ok);
+    // A try that committed knows the copy of the book from its commit. Any other reads the book
+    // at its end, no longer than a turn of the task, and the task keeps the copy that it saw
+    // where the read does not end. The expiry reads neither: it follows the published zones.
+    if tried.committed.is_none() {
+        let looked = id.clone();
+        let read = on_manager(&shared, move |manager, shared| {
+            #[cfg(test)]
+            let _held = shared
+                .hooks
+                .hold_end_read
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            #[cfg(not(test))]
+            let _ = shared;
+            manager.zones().held_copy(&looked).as_ref().map(Seen::of)
+        });
+        tried.book = tokio::time::timeout(BOOK_WAIT, read)
+            .await
+            .ok()
+            .and_then(Result::ok);
+    }
+    #[cfg(test)]
+    drop(shared.hooks.hold_try_end.lock().await);
     tried
 }
 
@@ -807,6 +832,8 @@ impl With<'_> {
             if let Some(place) = shared.hooks.place_refused(&id) {
                 return Err(CheckRefused::Write(place));
             }
+            #[cfg(test)]
+            shared.hooks.after_commit(done.is_ok());
             done
         })
         .await
@@ -822,7 +849,13 @@ impl With<'_> {
             ) => Ended::Local,
         };
         let stop = match done {
-            Ok(_) => return Ok(Done::Current { serial, mark: None }),
+            Ok(committed) => {
+                return Ok(Done::Current {
+                    serial,
+                    mark: None,
+                    held: committed.into_parts().1,
+                });
+            }
             // The words of a check, not of a load, where the try no longer holds.
             Err(CheckRefused::Refused(LoadRefused::Late)) => Stop::End(Why::Other(String::from(
                 "the check waited for the lock past the deadline of its try, so it is not taken",
@@ -995,20 +1028,25 @@ impl With<'_> {
             };
             let loaded = manager.zones().load_copy_asked(load, &ask, seconds(now));
             #[cfg(test)]
+            shared.hooks.after_commit(loaded.is_ok());
+            #[cfg(test)]
             let _answered = shared.hooks.after_load();
             loaded.map_err(|refused| (load_stop(&id, &refused), load_class(&refused)))
         })
         .await
         .map_err(|why| (Stop::End(why), Ended::Local))??;
+        let (loaded, held) = loaded.into_parts();
         Ok(match loaded {
             CopyLoaded::Served { serial, warnings } => Done::Loaded {
                 serial,
                 warnings: warnings.len(),
                 mark,
+                held,
             },
             CopyLoaded::Current { serial } => Done::Current {
                 serial,
                 mark: Some(mark),
+                held,
             },
         })
     }

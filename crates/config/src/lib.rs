@@ -109,8 +109,8 @@ pub use command::copies::CopyFiles;
 pub use command::copies::{AskHolds, CheckAsk, CopyAsk, SecondaryBook};
 // The load of the copy of a secondary zone, which the task of a secondary calls.
 pub use command::copies::{
-    CheckDone, CheckRefused, CopyExpired, CopyGone, CopyLoad, CopyLoaded, CopyTransfer, HeldCopy,
-    LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND, StartCheck,
+    CheckDone, CheckRefused, Committed, CopyExpired, CopyGone, CopyLoad, CopyLoaded, CopyTransfer,
+    HeldCopy, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND, StartCheck,
 };
 pub use command::{
     DryCopies, FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoredRow, RunningKind,

@@ -1026,6 +1026,7 @@ mod copy_cells;
 mod copy_checks;
 #[cfg(debug_assertions)]
 mod copy_commands;
+mod copy_committed;
 #[cfg(debug_assertions)]
 mod copy_lists;
 mod copy_notifiers;

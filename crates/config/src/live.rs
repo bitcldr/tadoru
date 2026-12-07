@@ -472,10 +472,12 @@ impl Live {
     }
 
     /// A receiver that wakes after each publish of the zones: [`Live::publish_after`], which every
-    /// new revision takes, and [`Live::publish_zones`], which an update takes. The value is a
-    /// count with no other meaning. A reader reads the zones from [`Live::snapshot`] after each
-    /// wake, so the values that a `watch` channel skips lose no change. The task of NOTIFY reads
-    /// the serial of each zone there.
+    /// new revision takes, and [`Live::publish_zones`], which an update takes. It wakes also where
+    /// a load or a check of a secondary brings the deadline of a copy earlier with no publish, so
+    /// a reader of the cells of the published zones reads them again. The value is a count with
+    /// no other meaning, which wraps after 2^64 moves. A reader reads the zones from
+    /// [`Live::snapshot`] after each wake, so the values that a `watch` channel skips lose no
+    /// change. The task of NOTIFY reads the serial of each zone there.
     pub fn zones_changed(&self) -> watch::Receiver<u64> {
         self.zones_changed.subscribe()
     }
@@ -486,6 +488,12 @@ impl Live {
     fn moved_zones(&self) {
         self.zones_changed
             .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    /// Move the count of [`Live::zones_changed`] where a commit of the applier brought the deadline
+    /// of a copy earlier and published no zones.
+    pub(crate) fn moved_deadline(&self) {
+        self.moved_zones();
     }
 
     /// Run this work with the revision held still.
