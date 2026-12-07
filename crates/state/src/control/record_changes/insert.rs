@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 use rusqlite::{OptionalExtension as _, params};
 use tadoru_core::{ChangeOrigin, CommandId, CommandState, Revision, UnixSeconds};
 
-use super::super::{ControlStore, MAX_TEXT, hex, truncated};
+use super::super::{ControlStore, Ending, Length, MAX_TEXT, ended, hex, kept_nothing, truncated};
 use super::audit::{JournalBases, audit_room, current_era, pinned_count};
 use super::kinds::{
     AnswerBody, LinePlace, ProblemStatus, RECORD_CHANGE_WINDOW, RecordChange, RecordKey,
@@ -327,22 +327,22 @@ impl ControlStore {
         const OPERATION: &str = "admitting a record change";
         revision_of(request, bases)?;
         let failed = |error: rusqlite::Error| StoreError::failed(OPERATION, &error);
-        let mut connection = self.lock();
         // IMMEDIATE, as the start, so a start on another connection is waited for and then
         // read: the delete of an expired row of the key and the prune of the audit are written
         // here, and rolled back.
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(failed)?;
-        let era = current_era(&transaction).map_err(failed)?;
-        let admission = match clear_key(&transaction, request, (era, now), OPERATION)? {
-            Some(held) => RecordAdmission::Held(Box::new(held)),
-            None => first_bound(&transaction, request, class, limits, bases, (era, now))
-                .map_err(failed)?
-                .map_or(RecordAdmission::Admitted, RecordAdmission::Bound),
-        };
-        transaction.rollback().map_err(failed)?;
-        Ok(admission)
+        self.queued(Length::Short, |transaction| {
+            kept_nothing(transaction, |transaction| {
+                let era = current_era(transaction).map_err(failed)?;
+                Ok(
+                    match clear_key(transaction, request, (era, now), OPERATION)? {
+                        Some(held) => RecordAdmission::Held(Box::new(held)),
+                        None => first_bound(transaction, request, class, limits, bases, (era, now))
+                            .map_err(failed)?
+                            .map_or(RecordAdmission::Admitted, RecordAdmission::Bound),
+                    },
+                )
+            })
+        })
     }
 
     /// [`ControlStore::start_record_change`] with the random octets of the command id from
@@ -359,134 +359,133 @@ impl ControlStore {
         let revision = revision_of(request, bases)?;
         let failed =
             |error: rusqlite::Error| StoreError::failed("starting a record change", &error);
-        let mut connection = self.lock();
         // `BEGIN IMMEDIATE`, so a second start of the key waits for the first and reads its row.
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(failed)?;
-        let key = request.key.octets();
-        let era = current_era(&transaction).map_err(failed)?;
-        if let Some(held) = clear_key(
-            &transaction,
-            request,
-            (era, now),
-            "starting a record change",
-        )? {
-            return Ok(RecordStarted::Held(Box::new(held)));
-        }
-        let mut free = None;
-        for _ in 0..DRAWS {
-            let id = request
-                .key
-                .command(draw())
-                .ok_or_else(|| kept_not("command id"))?;
-            let taken: Option<i64> = transaction
-                .query_row(
-                    "SELECT 1 FROM commands WHERE id = ?1",
-                    [id.as_str()],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(failed)?;
-            if taken.is_none() {
-                free = Some(id);
-                break;
-            }
-        }
-        let id = free.ok_or(StoreError::IdsTaken { draws: DRAWS })?;
-        let (result, problem) = start(&id).split(now).map_err(kept_not)?;
-        let class = match result {
-            RecordResult::Pending { .. } => RecordClass::Journal,
-            RecordResult::Settled { .. } => RecordClass::Quiet,
-        };
-        if let Some(bound) =
-            first_bound(&transaction, request, class, limits, bases, (era, now)).map_err(failed)?
-        {
-            return Ok(bound.into());
-        }
-        let columns = Columns::of(&result)?;
-        // The effect of the row is of the route of its request, and a line of a file is a line of
-        // a merge, as the checks of migration 23 ask.
-        if columns.kind.is_some_and(|kind| kind != request.kind)
-            || (columns.list == Some("file"))
-                != (request.kind == RecordKind::Import && columns.list.is_some())
-        {
-            return Err(kept_not(
-                "an effect or a line of another route than its request",
-            ));
-        }
-        let state = match (&result, &problem) {
-            (RecordResult::Pending { .. }, _) => CommandState::Received,
-            (RecordResult::Settled { .. }, None) => CommandState::Activated,
-            (RecordResult::Settled { .. }, Some(_)) => CommandState::Failed,
-        };
-        let origin = ChangeOrigin::Api {
-            user: truncated(request.user, MAX_TEXT),
-        };
-        transaction
-            .execute(
-                "INSERT INTO commands
+        // A start that ends with no row of its own writes nothing: the delete of an expired row of
+        // the key and the prune of the audit roll back with it.
+        self.queued(Length::Short, |transaction| {
+            ended(transaction, |transaction| {
+                let key = request.key.octets();
+                let era = current_era(transaction).map_err(failed)?;
+                if let Some(held) =
+                    clear_key(transaction, request, (era, now), "starting a record change")?
+                {
+                    return Ok(Ending::Undo(RecordStarted::Held(Box::new(held))));
+                }
+                let mut free = None;
+                for _ in 0..DRAWS {
+                    let id = request
+                        .key
+                        .command(draw())
+                        .ok_or_else(|| kept_not("command id"))?;
+                    let taken: Option<i64> = transaction
+                        .query_row(
+                            "SELECT 1 FROM commands WHERE id = ?1",
+                            [id.as_str()],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(failed)?;
+                    if taken.is_none() {
+                        free = Some(id);
+                        break;
+                    }
+                }
+                let id = free.ok_or(StoreError::IdsTaken { draws: DRAWS })?;
+                let (result, problem) = start(&id).split(now).map_err(kept_not)?;
+                let class = match result {
+                    RecordResult::Pending { .. } => RecordClass::Journal,
+                    RecordResult::Settled { .. } => RecordClass::Quiet,
+                };
+                if let Some(bound) =
+                    first_bound(transaction, request, class, limits, bases, (era, now))
+                        .map_err(failed)?
+                {
+                    return Ok(Ending::Undo(bound.into()));
+                }
+                let columns = Columns::of(&result)?;
+                // The effect of the row is of the route of its request, and a line of a file is a line of
+                // a merge, as the checks of migration 23 ask.
+                if columns.kind.is_some_and(|kind| kind != request.kind)
+                    || (columns.list == Some("file"))
+                        != (request.kind == RecordKind::Import && columns.list.is_some())
+                {
+                    return Err(kept_not(
+                        "an effect or a line of another route than its request",
+                    ));
+                }
+                let state = match (&result, &problem) {
+                    (RecordResult::Pending { .. }, _) => CommandState::Received,
+                    (RecordResult::Settled { .. }, None) => CommandState::Activated,
+                    (RecordResult::Settled { .. }, Some(_)) => CommandState::Failed,
+                };
+                let origin = ChangeOrigin::Api {
+                    user: truncated(request.user, MAX_TEXT),
+                };
+                transaction
+                    .execute(
+                        "INSERT INTO commands
                    (id, origin, actor, summary, state, problem, received_at, finished_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    id.as_str(),
-                    origin.label(),
-                    origin.actor(),
-                    truncated(request.summary, MAX_TEXT),
-                    state.label(),
-                    problem.map(|problem| truncated(&problem, MAX_TEXT)),
-                    now,
-                    columns.settled_at,
-                ],
-            )
-            .map_err(failed)?;
-        transaction
-            .execute(
-                "INSERT INTO command_zones (command, zone) VALUES (?1, ?2)",
-                params![id.as_str(), request.zone],
-            )
-            .map_err(failed)?;
-        transaction
-            .execute(
-                "INSERT INTO record_changes
+                        params![
+                            id.as_str(),
+                            origin.label(),
+                            origin.actor(),
+                            truncated(request.summary, MAX_TEXT),
+                            state.label(),
+                            problem.map(|problem| truncated(&problem, MAX_TEXT)),
+                            now,
+                            columns.settled_at,
+                        ],
+                    )
+                    .map_err(failed)?;
+                transaction
+                    .execute(
+                        "INSERT INTO command_zones (command, zone) VALUES (?1, ?2)",
+                        params![id.as_str(), request.zone],
+                    )
+                    .map_err(failed)?;
+                transaction
+                    .execute(
+                        "INSERT INTO record_changes
                    (key_id, command, caller, fingerprint, precondition, revision, result,
                     settled_at, journal, sequence, outcomes, serial, version, rule, list, line,
                     excerpt, status, body, counts_shared_quotas, era, kind, added, removed,
                     in_effect, skipped)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
                          ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
-                params![
-                    key.as_slice(),
-                    id.as_str(),
-                    request.caller,
-                    request.fingerprint.as_slice(),
-                    request.precondition,
-                    revision,
-                    columns.result,
-                    columns.settled_at,
-                    columns.journal,
-                    columns.sequence,
-                    columns.outcomes,
-                    columns.serial,
-                    columns.version,
-                    columns.rule,
-                    columns.list,
-                    columns.line,
-                    columns.excerpt,
-                    columns.status,
-                    columns.body,
-                    request.counts_shared_quotas,
-                    era,
-                    request.kind.label(),
-                    columns.added,
-                    columns.removed,
-                    columns.in_effect,
-                    columns.skipped,
-                ],
-            )
-            .map_err(failed)?;
-        transaction.commit().map_err(failed)?;
-        Ok(RecordStarted::New(id))
+                        params![
+                            key.as_slice(),
+                            id.as_str(),
+                            request.caller,
+                            request.fingerprint.as_slice(),
+                            request.precondition,
+                            revision,
+                            columns.result,
+                            columns.settled_at,
+                            columns.journal,
+                            columns.sequence,
+                            columns.outcomes,
+                            columns.serial,
+                            columns.version,
+                            columns.rule,
+                            columns.list,
+                            columns.line,
+                            columns.excerpt,
+                            columns.status,
+                            columns.body,
+                            request.counts_shared_quotas,
+                            era,
+                            request.kind.label(),
+                            columns.added,
+                            columns.removed,
+                            columns.in_effect,
+                            columns.skipped,
+                        ],
+                    )
+                    .map_err(failed)?;
+                Ok(Ending::Keep(RecordStarted::New(id)))
+            })
+        })
     }
 }
 
@@ -847,9 +846,6 @@ impl Columns {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc;
-    use std::time::Duration;
     use tadoru_core::{Revision, UnixSeconds};
 
     use rusqlite::OptionalExtension as _;
@@ -862,6 +858,7 @@ mod tests {
         RecordSettled, RecordsVersion, RefusedLine,
     };
     use super::{RecordRequest, RecordStart, RecordStarted};
+    use crate::control::queue_tests::{Release, one_behind_the_other};
     use crate::error::StoreError;
 
     /// Limits that no test of this module reaches.
@@ -1457,22 +1454,6 @@ mod tests {
         assert_eq!(counts(&store), before);
     }
 
-    /// Whether the busy handler of [`a_second_store_waits_for_the_first_and_holds_the_key`] ran,
-    /// and whether it is to give up. One test sets them, alone.
-    static BUSY_REACHED: AtomicBool = AtomicBool::new(false);
-    static BUSY_GIVE_UP: AtomicBool = AtomicBool::new(false);
-
-    /// A busy handler that says that the second store waits, and waits until it is told to give
-    /// up, or for about ten seconds, so a test that waits for ever fails instead.
-    fn busy(tries: i32) -> bool {
-        BUSY_REACHED.store(true, Ordering::SeqCst);
-        if BUSY_GIVE_UP.load(Ordering::SeqCst) || tries > 10_000 {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-        true
-    }
-
     /// Every row of the three tables of a change, each column quoted, in a fixed order.
     fn rows(store: &ControlStore) -> Vec<String> {
         let connection = store.lock_for_tests();
@@ -1496,75 +1477,85 @@ mod tests {
     }
 
     /// Two stores on one file start one key. While the first holds its transaction, the second
-    /// waits for it in its busy handler; once the first commits, the second finds its row and
-    /// holds the key, and the rows are those of the first. Where the second gives up while the
-    /// first still holds, it fails and writes nothing.
+    /// waits for it in the write queue of the process. Once the first commits, the second begins,
+    /// finds its row and holds the key, and the rows are those of the first.
     #[test]
     fn a_second_store_waits_for_the_first_and_holds_the_key() {
-        for give_up in [false, true] {
-            BUSY_REACHED.store(false, Ordering::SeqCst);
-            BUSY_GIVE_UP.store(false, Ordering::SeqCst);
-            let dir = tempfile::tempdir().unwrap();
-            let first = ControlStore::open(dir.path()).unwrap();
-            let second = ControlStore::open(dir.path()).unwrap();
-            second.lock_for_tests().busy_handler(Some(busy)).unwrap();
-            let before = rows(&second);
-            let (inside, waiting) = mpsc::channel();
-            let (go, released) = mpsc::channel::<()>();
-            let request = request(1);
-            let (first, second) = (&first, &second);
-            let (first_id, held) = std::thread::scope(|scope| {
-                let writer = scope.spawn(move || {
-                    first.start_record_change(
-                        &request,
-                        &WIDE,
-                        &crate::JournalBases::new(Revision::new(4)),
-                        UnixSeconds::new(100),
-                        |id| {
-                            inside.send(()).unwrap();
-                            released.recv().unwrap();
-                            unchanged(id)
-                        },
-                    )
-                });
-                waiting.recv().unwrap();
-                let reader = scope.spawn(move || {
-                    second.start_record_change(
-                        &request,
-                        &WIDE,
-                        &crate::JournalBases::new(Revision::new(4)),
-                        UnixSeconds::new(100),
-                        |_| pending(),
-                    )
-                });
-                while !BUSY_REACHED.load(Ordering::SeqCst) && !reader.is_finished() {
-                    std::thread::yield_now();
-                }
-                let held = if give_up {
-                    BUSY_GIVE_UP.store(true, Ordering::SeqCst);
-                    let held = reader.join().unwrap();
-                    go.send(()).unwrap();
-                    held
-                } else {
-                    go.send(()).unwrap();
-                    reader.join().unwrap()
-                };
-                (new_id(writer.join().unwrap().unwrap()), held)
-            });
-            let after = rows(second);
-            assert!(before.is_empty());
-            assert_eq!(after.len(), 3, "{after:?}");
-            assert!(
-                after.iter().all(|row| row.contains(first_id.as_str())),
-                "{after:?}"
-            );
-            if give_up {
-                assert!(matches!(held, Err(StoreError::Failed { .. })), "{held:?}");
-            } else {
-                let held_first =
-                    matches!(&held, Ok(RecordStarted::Held(row)) if row.command() == &first_id);
-                assert!(held_first, "{held:?}");
+        two_stores_start_one_key(false);
+    }
+
+    /// [`a_second_store_waits_for_the_first_and_holds_the_key`], where the first holds past the
+    /// deadline of the second: the second fails in the write queue and writes nothing. It runs
+    /// alone, as it holds the write queue of the process for seconds.
+    #[test]
+    fn a_second_store_behind_the_first_past_its_deadline_writes_nothing() {
+        if !crate::control::queue_tests::alone(
+            "control::record_changes::insert::tests::a_second_store_behind_the_first_past_its_deadline_writes_nothing",
+        ) {
+            return;
+        }
+        two_stores_start_one_key(true);
+    }
+
+    /// The body of the two tests of two stores that start one key, where the second gives up
+    /// while the first holds where `give_up` says so.
+    fn two_stores_start_one_key(give_up: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let first = ControlStore::open(dir.path()).unwrap();
+        let second = ControlStore::open(dir.path()).unwrap();
+        let before = rows(&second);
+        let request = request(1);
+        let (first, second) = (&first, &second);
+        let release = match give_up {
+            true => Release::OnceTheSecondEnds,
+            false => Release::OnceTheSecondWaits,
+        };
+        let pair = one_behind_the_other(
+            release,
+            move |hold| {
+                first.start_record_change(
+                    &request,
+                    &WIDE,
+                    &crate::JournalBases::new(Revision::new(4)),
+                    UnixSeconds::new(100),
+                    |id| {
+                        hold();
+                        unchanged(id)
+                    },
+                )
+            },
+            move || {
+                second.start_record_change(
+                    &request,
+                    &WIDE,
+                    &crate::JournalBases::new(Revision::new(4)),
+                    UnixSeconds::new(100),
+                    |_| pending(),
+                )
+            },
+        );
+        let (first_id, held) = match give_up {
+            true => {
+                assert_eq!(pair.began, None, "the second never began");
+                (pair.first, pair.second)
             }
+            false => pair.in_order(),
+        };
+        let first_id = new_id(first_id.unwrap());
+        let after = rows(second);
+        assert!(before.is_empty());
+        assert_eq!(after.len(), 3, "{after:?}");
+        assert!(
+            after.iter().all(|row| row.contains(first_id.as_str())),
+            "{after:?}"
+        );
+        if give_up {
+            let refused = held.unwrap_err().to_string();
+            assert!(refused.contains("in the write queue"), "{refused}");
+        } else {
+            let held_first =
+                matches!(&held, Ok(RecordStarted::Held(row)) if row.command() == &first_id);
+            assert!(held_first, "{held:?}");
         }
     }
 

@@ -41,13 +41,11 @@ fn a_closed_ledger_holds_in_its_file_what_its_log_held() {
         .execute_batch("BEGIN; SELECT COUNT(*) FROM commands;")
         .unwrap();
     let held = ControlStore::open(dir.path()).unwrap();
-    held.lock()
-        .busy_timeout(std::time::Duration::from_millis(10))
-        .unwrap();
     drop(store);
     let refused = held.close().unwrap_err().to_string();
     assert!(
-        refused.contains("folding the log of the ledger"),
+        refused.contains("folding the log of the ledger")
+            && refused.contains("another connection kept frames in the log"),
         "{refused}"
     );
     drop(reader);

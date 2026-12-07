@@ -16,7 +16,7 @@ use dns_proto::Serial;
 use rusqlite::params;
 use tadoru_core::{ChangeOrigin, CommandId, CommandState, UnixSeconds};
 
-use super::{ControlStore, MAX_TEXT, Outcome, not_a_record_change, read_one, truncated};
+use super::{ControlStore, Length, MAX_TEXT, Outcome, not_a_record_change, read_one, truncated};
 use crate::error::StoreError;
 
 /// Migration 21 of `control.sqlite`.
@@ -180,11 +180,8 @@ impl ControlStore {
             ),
         };
         let finished = (state == CommandState::Activated).then_some(statement.now.value());
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(failed)?;
-        if let Some(existing) = read_one(&transaction, statement.command)? {
+        self.queued(Length::Short, |transaction| {
+        if let Some(existing) = read_one(transaction, statement.command)? {
             return Ok(Outcome::AlreadyRecorded(existing));
         }
         transaction
@@ -237,8 +234,8 @@ impl ControlStore {
                 )
                 .map_err(failed)?;
         }
-        transaction.commit().map_err(failed)?;
         Ok(Outcome::Recorded(()))
+        })
     }
 
     /// Whether the ledger holds any statement of zone `zone`, read from its own table alone: a

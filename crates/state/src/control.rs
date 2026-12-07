@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use sqlite_base::part::Part;
+use sqlite_base::write::WriteQueue;
 use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState, Revision, UnixSeconds};
 
 use crate::error::StoreError;
@@ -26,6 +27,9 @@ mod journal_history;
 mod ledger_prune;
 mod record_changes;
 mod witness_commands;
+mod write;
+
+use write::{Ending, Length, ended, kept_nothing};
 
 pub use freeze_statements::{FreezeStatement, FreezeStating, Stated, StatedOn};
 pub use journal_history::UnmatchedJournal;
@@ -494,11 +498,16 @@ impl ControlStore {
         let path = state_root.join(FILE);
         // FAST: the ledger holds no secret, so a delete zeroes its cells and adds no
         // write. The pages that the prune frees keep their bytes.
-        let (connection, before) =
+        let (mut connection, before) =
             open_versioned(&path, Durability::Flush, Freed::ZeroedInPlace, MIGRATIONS)?;
+        // Each write waits by the handler of its own deadline in the write queue, and a busy
+        // timeout of SQLite would clear that handler: so the connection holds none.
+        connection
+            .busy_timeout(std::time::Duration::ZERO)
+            .map_err(|error| StoreError::unopenable(&path, &error))?;
         // The rebuild of migration 23 leaves the space of the old table in the file and its log.
         if (1..23).contains(&before) {
-            record_changes::give_back(&connection, &path);
+            record_changes::give_back(&mut connection, &path);
         }
         Ok(Self {
             connection: PartLock::new(Part::Control, connection),
@@ -533,20 +542,18 @@ impl ControlStore {
         if FAIL_NEXT_CLOSE.with(|fail| fail.replace(false)) {
             return Err(failed(String::from("a test failed the checkpoint")));
         }
-        // TRUNCATE: every frame folded in, and the log cut to nothing. The first column is 1
-        // where another connection kept a frame in it.
-        let folded: (i64, i64, i64) = connection
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
+        // TRUNCATE, in the write queue of the process: every frame folded in, and the log cut to
+        // nothing, or busy where another connection kept a frame in it.
+        let folded = WriteQueue::of_the_process()
+            .ask()
+            .checkpoint(&connection)
             .map_err(|error| failed(error.to_string()))?;
         connection
             .close()
             .map_err(|(_, error)| failed(error.to_string()))?;
-        if folded.0 != 0 {
-            return Err(failed(format!(
-                "another connection kept {} of its frames in the log",
-                folded.1.saturating_sub(folded.2)
+        if folded == sqlite_base::write::Checkpoint::Busy {
+            return Err(failed(String::from(
+                "another connection kept frames in the log",
             )));
         }
         let wal = side_file(&path, "-wal");
@@ -663,6 +670,7 @@ impl ControlStore {
     #[allow(dead_code)]
     fn stage_again_for_tests(&self) {}
 
+    /// The connection, for a read. A write goes through [`ControlStore::queued`].
     fn lock(&self) -> Taken<'_> {
         self.connection.take()
     }
@@ -737,61 +745,54 @@ impl ControlStore {
                 "command {id} holds `#`, which is kept for the names of attempts"
             )));
         }
-        let mut connection = self.lock();
         // `BEGIN IMMEDIATE`, because this reads the highest revision and then writes a
         // row against it. A deferred transaction takes the write lock at the insert, and
         // SQLite refuses that at once when another connection committed since the read.
-        // The wait a busy timeout buys does not apply to that refusal, so a backup
+        // The wait of a busy handler does not apply to that refusal, so a backup
         // opening the databases beside this made a change fail with `database is locked`.
         // Taking the write lock first is the same rule the account writes follow.
         // Found by a test that ran a change and a backup together.
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        self.queued(Length::Short, |transaction| {
+            if let Some(existing) = answer_of(transaction, id, again)? {
+                return Ok(Outcome::AlreadyRecorded(existing));
+            }
 
-        if let Some(existing) = answer_of(&transaction, id, again)? {
-            return Ok(Outcome::AlreadyRecorded(existing));
-        }
+            // The next number, from the table itself rather than a counter that
+            // could disagree with it. A number is skipped when a command is
+            // discarded, which costs nothing: revisions are identifiers, not a
+            // count of anything.
+            let revision = next_of(transaction)?;
+            let name = match newest_of(transaction, id)? {
+                None => id.clone(),
+                Some(_) => id.attempt(Revision::new(revision)).ok_or_else(|| {
+                    StoreError::refused(&format!(
+                        "command {id} has a name too long to take another attempt"
+                    ))
+                })?,
+            };
 
-        // The next number, from the table itself rather than a counter that
-        // could disagree with it. A number is skipped when a command is
-        // discarded, which costs nothing: revisions are identifiers, not a
-        // count of anything.
-        let revision = next_of(&transaction)?;
-        let name = match newest_of(&transaction, id)? {
-            None => id.clone(),
-            Some(_) => id.attempt(Revision::new(revision)).ok_or_else(|| {
-                StoreError::refused(&format!(
-                    "command {id} has a name too long to take another attempt"
-                ))
-            })?,
-        };
-
-        transaction
-            .execute(
-                "INSERT INTO commands
+            transaction
+                .execute(
+                    "INSERT INTO commands
                    (id, revision, origin, actor, summary, state, received_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    name.as_str(),
-                    revision,
-                    origin.label(),
-                    origin.actor().map(|actor| truncated(actor, MAX_TEXT)),
-                    truncated(summary, MAX_TEXT),
-                    CommandState::Received.label(),
-                    now.value(),
-                ],
-            )
-            .map_err(|error| StoreError::failed("recording a command", &error))?;
+                    params![
+                        name.as_str(),
+                        revision,
+                        origin.label(),
+                        origin.actor().map(|actor| truncated(actor, MAX_TEXT)),
+                        truncated(summary, MAX_TEXT),
+                        CommandState::Received.label(),
+                        now.value(),
+                    ],
+                )
+                .map_err(|error| StoreError::failed("recording a command", &error))?;
 
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("committing a command", &error))?;
-
-        Ok(Outcome::Recorded(Attempt {
-            id: name,
-            revision: Revision::new(revision),
-        }))
+            Ok(Outcome::Recorded(Attempt {
+                id: name,
+                revision: Revision::new(revision),
+            }))
+        })
     }
 
     /// The newest attempt of `id`: the row of `id`, or of an attempt of it
@@ -962,64 +963,61 @@ impl ControlStore {
             ));
         }
         not_a_record_change(id)?;
-        let mut connection = self.lock();
         // `BEGIN IMMEDIATE` for the reason `record` gives: a read, then a write against it.
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
-        if let Some(existing) = read_one(&transaction, id)? {
-            return Ok(Outcome::AlreadyRecorded(existing));
-        }
-        transaction
-            .execute(
-                "INSERT INTO commands (id, origin, actor, summary, state, received_at)
+        self.queued(Length::Short, |transaction| {
+            if let Some(existing) = read_one(transaction, id)? {
+                return Ok(Outcome::AlreadyRecorded(existing));
+            }
+            transaction
+                .execute(
+                    "INSERT INTO commands (id, origin, actor, summary, state, received_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    id.as_str(),
-                    origin.label(),
-                    origin.actor().map(|actor| truncated(actor, MAX_TEXT)),
-                    truncated(summary, MAX_TEXT),
-                    CommandState::Received.label(),
-                    now.value(),
-                ],
-            )
-            .map_err(|error| StoreError::failed("recording a command", &error))?;
-        for zone in zones {
-            transaction
-                .execute(
-                    "INSERT INTO command_zones (command, zone) VALUES (?1, ?2)
-                     ON CONFLICT (command, zone) DO NOTHING",
-                    params![id.as_str(), zone],
-                )
-                .map_err(|error| StoreError::failed("recording the zones of a command", &error))?;
-        }
-        if let Some((entry, record)) = entry {
-            let (action, removes) = match &entry.action {
-                AcmeAction::Add => ("add", None),
-                AcmeAction::Remove { add } => ("remove", Some(add.as_str())),
-            };
-            transaction
-                .execute(
-                    "INSERT INTO acme_records
-                       (command, action, digest, removes, held, zone, owner, value)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         id.as_str(),
-                        action,
-                        entry.digest.as_slice(),
-                        removes,
-                        removes.is_none(),
-                        truncated(&record.zone, MAX_TEXT),
-                        truncated(&record.owner, MAX_TEXT),
-                        truncated(&record.value, MAX_TEXT),
+                        origin.label(),
+                        origin.actor().map(|actor| truncated(actor, MAX_TEXT)),
+                        truncated(summary, MAX_TEXT),
+                        CommandState::Received.label(),
+                        now.value(),
                     ],
                 )
-                .map_err(|error| StoreError::failed("recording an ACME record", &error))?;
-        }
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("committing a command", &error))?;
-        Ok(Outcome::Recorded(()))
+                .map_err(|error| StoreError::failed("recording a command", &error))?;
+            for zone in zones {
+                transaction
+                    .execute(
+                        "INSERT INTO command_zones (command, zone) VALUES (?1, ?2)
+                     ON CONFLICT (command, zone) DO NOTHING",
+                        params![id.as_str(), zone],
+                    )
+                    .map_err(|error| {
+                        StoreError::failed("recording the zones of a command", &error)
+                    })?;
+            }
+            if let Some((entry, record)) = entry {
+                let (action, removes) = match &entry.action {
+                    AcmeAction::Add => ("add", None),
+                    AcmeAction::Remove { add } => ("remove", Some(add.as_str())),
+                };
+                transaction
+                    .execute(
+                        "INSERT INTO acme_records
+                       (command, action, digest, removes, held, zone, owner, value)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![
+                            id.as_str(),
+                            action,
+                            entry.digest.as_slice(),
+                            removes,
+                            removes.is_none(),
+                            truncated(&record.zone, MAX_TEXT),
+                            truncated(&record.owner, MAX_TEXT),
+                            truncated(&record.value, MAX_TEXT),
+                        ],
+                    )
+                    .map_err(|error| StoreError::failed("recording an ACME record", &error))?;
+            }
+            Ok(Outcome::Recorded(()))
+        })
     }
 
     /// The entry of the ACME record of command `id`, and whether it is held, or `None` where the
@@ -1123,36 +1121,34 @@ impl ControlStore {
         now: UnixSeconds,
         release: &str,
     ) -> Result<(), StoreError> {
-        let mut connection = self.lock();
         let failed = |error: rusqlite::Error| StoreError::failed("failing a removal", &error);
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(failed)?;
-        let changed = transaction
-            .execute(
-                // The stamp of the prune goes with every write of a state, so a terminal state
-                // written again is stamped again after its commit.
-                "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4, \
+        self.queued(Length::Short, |transaction| {
+            let changed = transaction
+                .execute(
+                    // The stamp of the prune goes with every write of a state, so a terminal state
+                    // written again is stamped again after its commit.
+                    "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4, \
                  kept_from = NULL WHERE id = ?1",
-                params![
+                    params![
+                        id.as_str(),
+                        CommandState::Failed.label(),
+                        truncated(problem, MAX_TEXT),
+                        now.value()
+                    ],
+                )
+                .map_err(failed)?;
+            if changed == 0 {
+                return Err(StoreError::unreadable(
+                    "commands",
                     id.as_str(),
-                    CommandState::Failed.label(),
-                    truncated(problem, MAX_TEXT),
-                    now.value()
-                ],
-            )
-            .map_err(failed)?;
-        if changed == 0 {
-            return Err(StoreError::unreadable(
-                "commands",
-                id.as_str(),
-                "no such command, so its state cannot be moved",
-            ));
-        }
-        transaction
-            .execute(release, params![id.as_str()])
-            .map_err(failed)?;
-        transaction.commit().map_err(failed)
+                    "no such command, so its state cannot be moved",
+                ));
+            }
+            transaction
+                .execute(release, params![id.as_str()])
+                .map_err(failed)?;
+            Ok(())
+        })
     }
 
     /// Mark a command staged, with what was staged.
@@ -1177,19 +1173,20 @@ impl ControlStore {
                 ),
             });
         }
-        let changed = self
-            .lock()
-            .execute(
-                "UPDATE commands SET state = ?2, generation = ?3 \
-                 WHERE id = ?1 AND state = ?4 AND generation IS NULL",
-                params![
-                    id.as_str(),
-                    CommandState::Staged.label(),
-                    generation,
-                    CommandState::Received.label()
-                ],
-            )
-            .map_err(|error| StoreError::failed("staging a command", &error))?;
+        let changed = self.queued(Length::Short, |transaction| {
+            transaction
+                .execute(
+                    "UPDATE commands SET state = ?2, generation = ?3 \
+                     WHERE id = ?1 AND state = ?4 AND generation IS NULL",
+                    params![
+                        id.as_str(),
+                        CommandState::Staged.label(),
+                        generation,
+                        CommandState::Received.label()
+                    ],
+                )
+                .map_err(|error| StoreError::failed("staging a command", &error))
+        })?;
         match changed {
             1 => Ok(()),
             _ => Err(StoreError::unreadable(
@@ -1219,14 +1216,15 @@ impl ControlStore {
                 ),
             });
         }
-        let changed = self
-            .lock()
-            .execute(
-                "UPDATE commands SET changes = ?2 \
-                 WHERE id = ?1 AND state = ?3 AND changes IS NULL",
-                params![id.as_str(), text, CommandState::Received.label()],
-            )
-            .map_err(|error| StoreError::failed("writing down what a command changed", &error))?;
+        let changed = self.queued(Length::Short, |transaction| {
+            transaction
+                .execute(
+                    "UPDATE commands SET changes = ?2 \
+                     WHERE id = ?1 AND state = ?3 AND changes IS NULL",
+                    params![id.as_str(), text, CommandState::Received.label()],
+                )
+                .map_err(|error| StoreError::failed("writing down what a command changed", &error))
+        })?;
         match changed {
             1 => Ok(()),
             _ => Err(StoreError::unreadable(
@@ -1279,10 +1277,11 @@ impl ControlStore {
         sql: &str,
         parameters: impl rusqlite::Params,
     ) -> Result<(), StoreError> {
-        let changed = self
-            .lock()
-            .execute(sql, parameters)
-            .map_err(|error| StoreError::failed("updating a command", &error))?;
+        let changed = self.queued(Length::Short, |transaction| {
+            transaction
+                .execute(sql, parameters)
+                .map_err(|error| StoreError::failed("updating a command", &error))
+        })?;
         if changed == 0 {
             return Err(StoreError::unreadable(
                 "commands",
@@ -1318,13 +1317,10 @@ impl ControlStore {
             .map(|place| place.row())
             .collect::<Result<_, _>>()?;
         let problem = problem.map(|text| truncated(text, MAX_TEXT));
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("finishing a command in its journals", &error))?;
         let failed = |error: rusqlite::Error| {
             StoreError::failed("finishing a command in its journals", &error)
         };
+        self.queued(Length::Short, |transaction| {
         // Finished once, judged by the state as the rest of the ledger judges it: a second finish
         // could give a command another outcome, or places that its journal never held. Review
         // found it.
@@ -1396,7 +1392,8 @@ impl ControlStore {
                 )
                 .map_err(failed)?;
         }
-        transaction.commit().map_err(failed)
+        Ok(())
+        })
     }
 
     /// Raise the highest sequence of the journal of `place` to its sequence, alone, in a
@@ -1406,16 +1403,18 @@ impl ControlStore {
     /// than as a torn append to cut.
     pub fn record_highest(&self, place: JournalPlace) -> Result<(), StoreError> {
         let (journal, sequence) = place.row()?;
-        self.lock()
-            .execute(
-                "INSERT INTO journal_highest (journal, sequence) VALUES (?1, ?2)
-                 ON CONFLICT (journal) DO UPDATE SET sequence = MAX(sequence, excluded.sequence)",
-                params![journal.as_slice(), sequence],
-            )
-            .map(|_| ())
-            .map_err(|error| {
-                StoreError::failed("recording the highest sequence of a journal", &error)
-            })
+        self.queued(Length::Short, |transaction| {
+            transaction
+                .execute(
+                    "INSERT INTO journal_highest (journal, sequence) VALUES (?1, ?2)
+                     ON CONFLICT (journal) DO UPDATE SET sequence = MAX(sequence, excluded.sequence)",
+                    params![journal.as_slice(), sequence],
+                )
+                .map(|_| ())
+                .map_err(|error| {
+                    StoreError::failed("recording the highest sequence of a journal", &error)
+                })
+        })
     }
 
     /// The places that a command recorded in journals, by journal and sequence.
@@ -1538,21 +1537,16 @@ impl ControlStore {
         first_revision: Revision,
     ) -> Result<(), StoreError> {
         let revision = first_revision_row(first_revision.value())?;
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
-        insert_journal(
-            &transaction,
-            journal,
-            (zone, base, base_checksum),
-            false,
-            None,
-        )?;
-        insert_first_revision(&transaction, journal, revision)?;
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("recording a journal", &error))
+        self.queued(Length::Short, |transaction| {
+            insert_journal(
+                transaction,
+                journal,
+                (zone, base, base_checksum),
+                false,
+                None,
+            )?;
+            insert_first_revision(transaction, journal, revision)
+        })
     }
 
     /// Record a journal that a cut or a remake makes, with its first revision and its link, in
@@ -1688,41 +1682,40 @@ impl ControlStore {
             )
             | None => {}
         }
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
-        if let Some(command) = command
-            && read_one(&transaction, command.id)?.is_some()
-        {
-            return Err(StoreError::refused(&format!(
-                "command {} is recorded already",
-                command.id.as_str()
-            )));
-        }
-        insert_journal(
-            &transaction,
-            journal,
-            (zone, base, base_checksum),
-            remake,
-            Some(freeze_read),
-        )?;
-        insert_first_revision(&transaction, journal, revision)?;
-        if let Some((from, point)) = link {
-            let taken: bool = transaction
-                .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM journal_links WHERE replaces = ?1)",
-                    params![from.as_slice()],
-                    |row| row.get(0),
-                )
-                .map_err(|error| StoreError::failed("reading the links of a journal", &error))?;
-            if taken {
+        self.queued(Length::Short, |transaction| {
+            if let Some(command) = command
+                && read_one(transaction, command.id)?.is_some()
+            {
                 return Err(StoreError::refused(&format!(
-                    "journal {} is replaced already",
-                    hex(&from)
+                    "command {} is recorded already",
+                    command.id.as_str()
                 )));
             }
-            let replaced: Option<(Option<String>, i64, Vec<u8>, bool)> = transaction
+            insert_journal(
+                transaction,
+                journal,
+                (zone, base, base_checksum),
+                remake,
+                Some(freeze_read),
+            )?;
+            insert_first_revision(transaction, journal, revision)?;
+            if let Some((from, point)) = link {
+                let taken: bool = transaction
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM journal_links WHERE replaces = ?1)",
+                        params![from.as_slice()],
+                        |row| row.get(0),
+                    )
+                    .map_err(|error| {
+                        StoreError::failed("reading the links of a journal", &error)
+                    })?;
+                if taken {
+                    return Err(StoreError::refused(&format!(
+                        "journal {} is replaced already",
+                        hex(&from)
+                    )));
+                }
+                let replaced: Option<(Option<String>, i64, Vec<u8>, bool)> = transaction
                 .query_row(
                     "SELECT zone, base, base_checksum, in_place FROM journals WHERE journal = ?1",
                     params![from.as_slice()],
@@ -1730,91 +1723,92 @@ impl ControlStore {
                 )
                 .optional()
                 .map_err(|error| StoreError::failed("reading a journal", &error))?;
-            if let Some((_, from_base, from_checksum, from_in_place)) = &replaced
-                && !remake
-            {
-                match raised(*from_base, from_checksum, base, base_checksum) {
-                    Raised::Same => {}
-                    // A prune raises the base of a journal in place alone, so a higher base of
-                    // one that never was in place is no file a prune wrote. Found by review.
-                    Raised::Up(_) if !from_in_place => {
-                        return Err(StoreError::refused(&format!(
-                            "a cut keeps the header base of journal {}, and a prune raised no \
+                if let Some((_, from_base, from_checksum, from_in_place)) = &replaced
+                    && !remake
+                {
+                    match raised(*from_base, from_checksum, base, base_checksum) {
+                        Raised::Same => {}
+                        // A prune raises the base of a journal in place alone, so a higher base of
+                        // one that never was in place is no file a prune wrote. Found by review.
+                        Raised::Up(_) if !from_in_place => {
+                            return Err(StoreError::refused(&format!(
+                                "a cut keeps the header base of journal {}, and a prune raised no \
                              base of it, because it was never in place",
-                            hex(&from)
+                                hex(&from)
+                            )));
+                        }
+                        Raised::Up(base) => {
+                            transaction
+                                .execute(
+                                    "UPDATE journals SET base = ?2, base_checksum = ?3
+                                 WHERE journal = ?1",
+                                    params![from.as_slice(), base, base_checksum.as_slice()],
+                                )
+                                .map_err(|error| StoreError::failed("raising a base", &error))?;
+                        }
+                        Raised::Refused => {
+                            return Err(StoreError::refused(&format!(
+                                "a cut keeps the header base of journal {}, at or above the base \
+                             that the ledger records for it",
+                                hex(&from)
+                            )));
+                        }
+                    }
+                }
+                match replaced.map(|(zone, _, _, _)| zone) {
+                    Some(Some(other)) if other != zone => {
+                        return Err(StoreError::refused(&format!(
+                            "a journal of zone {zone} cannot replace a journal of zone {other}"
                         )));
                     }
-                    Raised::Up(base) => {
+                    Some(None) => {
                         transaction
                             .execute(
-                                "UPDATE journals SET base = ?2, base_checksum = ?3
-                                 WHERE journal = ?1",
-                                params![from.as_slice(), base, base_checksum.as_slice()],
+                                "UPDATE journals SET zone = ?2 WHERE journal = ?1",
+                                params![from.as_slice(), zone],
                             )
-                            .map_err(|error| StoreError::failed("raising a base", &error))?;
+                            .map_err(|error| StoreError::failed("recording a zone", &error))?;
                     }
-                    Raised::Refused => {
-                        return Err(StoreError::refused(&format!(
-                            "a cut keeps the header base of journal {}, at or above the base \
-                             that the ledger records for it",
-                            hex(&from)
-                        )));
-                    }
+                    _ => {}
                 }
-            }
-            match replaced.map(|(zone, _, _, _)| zone) {
-                Some(Some(other)) if other != zone => {
-                    return Err(StoreError::refused(&format!(
-                        "a journal of zone {zone} cannot replace a journal of zone {other}"
-                    )));
-                }
-                Some(None) => {
-                    transaction
-                        .execute(
-                            "UPDATE journals SET zone = ?2 WHERE journal = ?1",
-                            params![from.as_slice(), zone],
-                        )
-                        .map_err(|error| StoreError::failed("recording a zone", &error))?;
-                }
-                _ => {}
-            }
-            transaction
-                .execute(
-                    "INSERT INTO journal_links (journal, remake, replaces, point)
+                transaction
+                    .execute(
+                        "INSERT INTO journal_links (journal, remake, replaces, point)
                      VALUES (?1, ?2, ?3, ?4)",
-                    params![journal.as_slice(), remake, from.as_slice(), point],
-                )
-                .map_err(|error| StoreError::failed("recording a link", &error))?;
-        }
-        if let Some(command) = command {
-            transaction
-                .execute(
-                    "INSERT INTO commands
+                        params![journal.as_slice(), remake, from.as_slice(), point],
+                    )
+                    .map_err(|error| StoreError::failed("recording a link", &error))?;
+            }
+            if let Some(command) = command {
+                transaction
+                    .execute(
+                        "INSERT INTO commands
                        (id, origin, actor, summary, state, received_at, finished_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-                    params![
-                        command.id.as_str(),
-                        command.origin.label(),
-                        command
-                            .origin
-                            .actor()
-                            .map(|actor| truncated(actor, MAX_TEXT)),
-                        truncated(command.summary, MAX_TEXT),
-                        CommandState::Activated.label(),
-                        command.now.value(),
-                    ],
-                )
-                .map_err(|error| StoreError::failed("recording a command", &error))?;
-            transaction
-                .execute(
-                    "INSERT INTO command_zones (command, zone) VALUES (?1, ?2)",
-                    params![command.id.as_str(), zone],
-                )
-                .map_err(|error| StoreError::failed("recording the zones of a command", &error))?;
-        }
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("recording a journal", &error))
+                        params![
+                            command.id.as_str(),
+                            command.origin.label(),
+                            command
+                                .origin
+                                .actor()
+                                .map(|actor| truncated(actor, MAX_TEXT)),
+                            truncated(command.summary, MAX_TEXT),
+                            CommandState::Activated.label(),
+                            command.now.value(),
+                        ],
+                    )
+                    .map_err(|error| StoreError::failed("recording a command", &error))?;
+                transaction
+                    .execute(
+                        "INSERT INTO command_zones (command, zone) VALUES (?1, ?2)",
+                        params![command.id.as_str(), zone],
+                    )
+                    .map_err(|error| {
+                        StoreError::failed("recording the zones of a command", &error)
+                    })?;
+            }
+            Ok(())
+        })
     }
 
     /// How `journal` replaced another, or `None` where it is no cut and no remake, or the ledger
@@ -1889,10 +1883,7 @@ impl ControlStore {
         base: u64,
         base_checksum: [u8; 32],
     ) -> Result<(), StoreError> {
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        self.queued(Length::Short, |transaction| {
         let recorded: Option<(i64, Vec<u8>, bool)> = transaction
             .query_row(
                 "SELECT base, base_checksum, in_place FROM journals WHERE journal = ?1",
@@ -1940,23 +1931,23 @@ impl ControlStore {
                         params![journal.as_slice(), base, base_checksum.as_slice()],
                     )
                     .map_err(|error| StoreError::failed("recording a pruned base", &error))?;
-                transaction
-                    .commit()
-                    .map_err(|error| StoreError::failed("recording a pruned base", &error))
+                Ok(())
             }
         }
+        })
     }
 
     /// Record that the file of `journal` was put in place: the applier syncs it, then records it.
     /// A journal the ledger does not hold is refused, and a second call changes nothing.
     pub fn record_in_place(&self, journal: [u8; 16]) -> Result<(), StoreError> {
-        let changed = self
-            .lock()
-            .execute(
-                "UPDATE journals SET in_place = 1 WHERE journal = ?1",
-                params![journal.as_slice()],
-            )
-            .map_err(|error| StoreError::failed("recording a journal in place", &error))?;
+        let changed = self.queued(Length::Short, |transaction| {
+            transaction
+                .execute(
+                    "UPDATE journals SET in_place = 1 WHERE journal = ?1",
+                    params![journal.as_slice()],
+                )
+                .map_err(|error| StoreError::failed("recording a journal in place", &error))
+        })?;
         if changed == 0 {
             return Err(StoreError::refused(&format!(
                 "journal {} is not recorded",
@@ -2952,3 +2943,6 @@ mod testing {}
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod queue_tests;

@@ -1,11 +1,14 @@
 //! The tests of migration 23: the rebuild of `record_changes`, on a ledger that migration 22 left.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
+use super::super::super::queue_tests::{GiveBack, alone, before, given_back, held_for};
 use super::super::super::{ControlStore, Durability, FILE, MIGRATIONS, hex};
 use super::super::audit::{AUDIT_WALK, PINNED_DAMAGED, PINNED_PENDING, PINNED_PLACES};
 use super::super::era::loosen_at;
@@ -1192,6 +1195,64 @@ fn the_rebuild_gives_its_space_back() {
     assert_eq!(version(&path), 24);
     drop(reader);
     drop(store);
+}
+
+/// The give-back after migration 23 runs in the write queue of the process. Each chunk is a long
+/// write: behind a long write that holds the slot, the first chunk waits for its end and then for
+/// its gap. Each checkpoint takes a place in the queue: behind a writer that holds its place, the
+/// first one waits for its end. A checkpoint follows each chunk, and one more cuts the log at the
+/// end, so the free list ends at 0 and the log holds nothing. It runs alone, as it holds the queue
+/// of the process for seconds. Breaks: a chunk on `ask()` in place of `ask_long()`, a direct
+/// `PRAGMA incremental_vacuum` on the connection, a direct `PRAGMA wal_checkpoint(PASSIVE)` after a
+/// chunk, and a direct `PRAGMA wal_checkpoint(TRUNCATE)` at the end.
+#[test]
+fn the_give_back_runs_in_the_write_queue() {
+    if !alone("control::record_changes::rebuild::tests::the_give_back_runs_in_the_write_queue") {
+        return;
+    }
+    let hold = Duration::from_secs(2);
+    let dir = tempfile::tempdir().unwrap();
+    full_window(dir.path(), 3_000, 16_384, "INCREMENTAL");
+    let long = Rc::new(Cell::new(None));
+    let short = Rc::new(Cell::new(None));
+    let noted = Rc::clone(&long);
+    before(GiveBack::Chunk, move || {
+        noted.set(Some(held_for(hold, true)))
+    });
+    let noted = Rc::clone(&short);
+    before(GiveBack::Checkpoint, move || {
+        noted.set(Some(held_for(hold, false)))
+    });
+    let store = ControlStore::open(dir.path()).unwrap();
+    let steps = given_back();
+    let kinds: Vec<GiveBack> = steps.iter().map(|(kind, _)| *kind).collect();
+    let chunks = kinds
+        .iter()
+        .filter(|kind| **kind == GiveBack::Chunk)
+        .count();
+    assert!(chunks >= 3, "{kinds:?}");
+    let mut expected = [GiveBack::Chunk, GiveBack::Checkpoint].repeat(chunks);
+    expected.push(GiveBack::Checkpoint);
+    assert_eq!(kinds, expected);
+    let ended = |kind: GiveBack| steps.iter().find(|(step, _)| *step == kind).unwrap().1;
+    let long = long.get().unwrap();
+    assert!(
+        ended(GiveBack::Chunk) >= long + hold + hold / 2,
+        "the first chunk waits for the slot and its gap: {:?}",
+        ended(GiveBack::Chunk).duration_since(long)
+    );
+    let short = short.get().unwrap();
+    assert!(
+        ended(GiveBack::Checkpoint) >= short + hold,
+        "the first checkpoint waits for its place: {:?}",
+        ended(GiveBack::Checkpoint).duration_since(short)
+    );
+    let free: i64 = store
+        .lock_for_tests()
+        .query_row("PRAGMA freelist_count", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(free, 0);
+    assert_eq!(size(dir.path(), &format!("{FILE}-wal")), 0);
 }
 
 /// The time and the size of the rebuild of a full window: `TADORU_REBUILD_ROWS` rows, 20,000 by

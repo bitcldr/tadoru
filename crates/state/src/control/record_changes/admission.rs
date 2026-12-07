@@ -5,9 +5,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::atomic::Ordering;
 use tadoru_core::{Revision, UnixSeconds};
 
 use dns_proto::Serial;
@@ -688,52 +686,32 @@ fn the_pinned_counts_seek_their_rows() {
     }
 }
 
-/// A busy handler that says that its store waits, through a signal of its own for each test.
-macro_rules! busy_handler {
-    ($signal:ident, $handler:ident) => {
-        static $signal: AtomicBool = AtomicBool::new(false);
-        fn $handler(tries: i32) -> bool {
-            $signal.store(true, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(1));
-            tries < 10_000
-        }
-    };
-}
-busy_handler!(WAITED_AT_THE_ZONE, busy_at_the_zone);
-busy_handler!(WAITED_AT_THE_SERVER, busy_at_the_server);
-
-/// Two stores at a pinned bound: the second start waits for the first, counts its pending row,
-/// and is refused.
+/// Two stores at a pinned bound: the second start waits for the first in the write queue of the
+/// process, begins after it, counts its pending row, and is refused.
 fn two_stores_at(
     limits: RecordLimits,
     zones: (&'static str, &'static str),
-    handler: fn(i32) -> bool,
-    waited: &'static AtomicBool,
 ) -> Result<RecordStarted, StoreError> {
     let dir = tempfile::tempdir().unwrap();
     let first = ControlStore::open(dir.path()).unwrap();
     let second = ControlStore::open(dir.path()).unwrap();
-    second.lock_for_tests().busy_handler(Some(handler)).unwrap();
     let named = bases(&[(1, 0), (2, 0)]);
-    let (inside, waiting) = mpsc::channel();
-    let (go, released) = mpsc::channel::<()>();
     let (first, second, named) = (&first, &second, &named);
-    let (started, after) = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || {
+    let (started, after) = crate::control::queue_tests::one_behind_the_other(
+        crate::control::queue_tests::Release::OnceTheSecondWaits,
+        move |hold| {
             first.start_record_change(
                 &request(1, zones.0),
                 &limits,
                 named,
                 UnixSeconds::new(100),
                 |_| {
-                    inside.send(()).unwrap();
-                    released.recv().unwrap();
+                    hold();
                     pending(1, 1)
                 },
             )
-        });
-        waiting.recv().unwrap();
-        let reader = scope.spawn(move || {
+        },
+        move || {
             second.start_record_change(
                 &request(2, zones.1),
                 &limits,
@@ -741,13 +719,9 @@ fn two_stores_at(
                 UnixSeconds::new(100),
                 |_| pending(2, 1),
             )
-        });
-        while !waited.load(Ordering::SeqCst) && !reader.is_finished() {
-            std::thread::yield_now();
-        }
-        go.send(()).unwrap();
-        (writer.join().unwrap(), reader.join().unwrap())
-    });
+        },
+    )
+    .in_order();
     assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
     after
 }
@@ -762,8 +736,6 @@ fn two_stores_hold_the_pinned_bounds_together() {
             ..WIDE
         },
         ("a-test", "a-test"),
-        busy_at_the_zone,
-        &WAITED_AT_THE_ZONE,
     );
     assert_eq!(zone.unwrap(), RecordStarted::PinnedZone);
     let server = two_stores_at(
@@ -772,8 +744,6 @@ fn two_stores_hold_the_pinned_bounds_together() {
             ..WIDE
         },
         ("a-test", "b-test"),
-        busy_at_the_server,
-        &WAITED_AT_THE_SERVER,
     );
     assert_eq!(server.unwrap(), RecordStarted::PinnedServer);
 }
@@ -1252,10 +1222,8 @@ fn the_admission_holds_a_held_key_and_refuses_an_owed_one() {
     );
 }
 
-busy_handler!(WAITED_AT_THE_ADMISSION, busy_at_the_admission);
-
-/// An admission on a second store waits for a start that holds the write lock on the first, and
-/// then reads what that start wrote: the pending row of the start makes the third pinned command of
+/// An admission on a second store waits for a start that holds its place in the write queue of
+/// the process on the first, begins after it, and then reads what that start wrote: the pending row of the start makes the third pinned command of
 /// the zone, so the admission of key 10 finds `PinnedZone`, where it would have admitted before. It
 /// writes nothing, the delete of the expired row of key 10 included. Review found that a deferred
 /// transaction passed every test: it reads before the start commits, and then cannot write.
@@ -1263,10 +1231,6 @@ busy_handler!(WAITED_AT_THE_ADMISSION, busy_at_the_admission);
 fn an_admission_waits_for_a_start_and_reads_what_it_wrote() {
     let (dir, first) = admission_ledger();
     let second = ControlStore::open(dir.path()).unwrap();
-    second
-        .lock_for_tests()
-        .busy_handler(Some(busy_at_the_admission))
-        .unwrap();
     let limits = RecordLimits {
         zone_pinned: bound(3),
         ..WIDE
@@ -1284,25 +1248,22 @@ fn an_admission_waits_for_a_start_and_reads_what_it_wrote() {
             .unwrap(),
         RecordAdmission::Admitted
     );
-    let (inside, waiting) = mpsc::channel();
-    let (go, released) = mpsc::channel::<()>();
     let (first, second, named, limits) = (&first, &second, &named, &limits);
-    let (started, admitted) = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || {
+    let (started, admitted) = crate::control::queue_tests::one_behind_the_other(
+        crate::control::queue_tests::Release::OnceTheSecondWaits,
+        move |hold| {
             first.start_record_change(
                 &request(20, "a-test"),
                 limits,
                 named,
                 UnixSeconds::new(NOW),
                 |_| {
-                    inside.send(()).unwrap();
-                    released.recv().unwrap();
+                    hold();
                     pending(1, 20)
                 },
             )
-        });
-        waiting.recv().unwrap();
-        let admission = scope.spawn(move || {
+        },
+        move || {
             second.admit_record_change(
                 &request(10, "a-test"),
                 RecordClass::Journal,
@@ -1310,15 +1271,10 @@ fn an_admission_waits_for_a_start_and_reads_what_it_wrote() {
                 named,
                 UnixSeconds::new(NOW),
             )
-        });
-        while !WAITED_AT_THE_ADMISSION.load(Ordering::SeqCst) && !admission.is_finished() {
-            std::thread::yield_now();
-        }
-        go.send(()).unwrap();
-        (writer.join().unwrap(), admission.join().unwrap())
-    });
+        },
+    )
+    .in_order();
     assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
-    assert!(WAITED_AT_THE_ADMISSION.load(Ordering::SeqCst), "no wait");
     assert_eq!(
         admitted.unwrap(),
         RecordAdmission::Bound(super::insert::RecordBound::PinnedZone)

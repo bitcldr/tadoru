@@ -12,7 +12,7 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::ControlStore;
+use super::{ControlStore, Length};
 use crate::error::StoreError;
 
 /// The last places of an unmatched journal whose commands can tie it to a zone.
@@ -188,24 +188,25 @@ impl ControlStore {
     ) -> Result<bool, StoreError> {
         let base = i64::try_from(base)
             .map_err(|_| StoreError::refused(&"a base past the range of the ledger"))?;
-        let written = self
-            .lock()
-            .execute(
-                "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 1)
-                 ON CONFLICT (journal) DO UPDATE SET zone = excluded.zone
-                   WHERE journals.zone IS NULL",
-                params![
-                    journal.as_slice(),
-                    zone,
-                    base,
-                    base_checksum.as_slice(),
-                    i64::from(remake)
-                ],
-            )
-            .map_err(|error| {
-                StoreError::failed("recording a journal that a write found", &error)
-            })?;
+        let written = self.queued(Length::Short, |transaction| {
+            transaction
+                .execute(
+                    "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 1)
+                     ON CONFLICT (journal) DO UPDATE SET zone = excluded.zone
+                       WHERE journals.zone IS NULL",
+                    params![
+                        journal.as_slice(),
+                        zone,
+                        base,
+                        base_checksum.as_slice(),
+                        i64::from(remake)
+                    ],
+                )
+                .map_err(|error| {
+                    StoreError::failed("recording a journal that a write found", &error)
+                })
+        })?;
         Ok(written > 0)
     }
 }

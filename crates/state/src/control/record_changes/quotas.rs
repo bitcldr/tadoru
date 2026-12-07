@@ -3,9 +3,6 @@
 #![allow(clippy::unwrap_used)]
 
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::time::Duration;
 use tadoru_core::{Revision, UnixSeconds};
 
 use dns_proto::Serial;
@@ -935,50 +932,37 @@ fn the_indexes_of_migration_11_stand() {
     );
 }
 
-static BUSY_REACHED: AtomicBool = AtomicBool::new(false);
-
-fn busy(tries: i32) -> bool {
-    BUSY_REACHED.store(true, Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(1));
-    tries < 10_000
-}
-
-/// Two stores on one file at a quota limit: the second start waits for the first, then counts its
-/// row and is over the quota.
+/// Two stores on one file at a quota limit: the second start waits for the first in the write
+/// queue of the process, then counts its row and is over the quota.
 #[test]
 fn two_stores_hold_a_quota_together() {
-    BUSY_REACHED.store(false, Ordering::SeqCst);
     let dir = tempfile::tempdir().unwrap();
     let first = ControlStore::open(dir.path()).unwrap();
     let second = ControlStore::open(dir.path()).unwrap();
-    second.lock_for_tests().busy_handler(Some(busy)).unwrap();
     let limits = RecordLimits {
         caller_quiet: limit(1),
         ..WIDE
     };
-    let (inside, waiting) = mpsc::channel();
-    let (go, released) = mpsc::channel::<()>();
     let (one, two) = (
         request(1, "alice", "a-test", true),
         request(2, "alice", "a-test", true),
     );
     let (first, second) = (&first, &second);
-    let (started, after) = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || {
+    let (started, after) = crate::control::queue_tests::one_behind_the_other(
+        crate::control::queue_tests::Release::OnceTheSecondWaits,
+        move |hold| {
             first.start_record_change(
                 &one,
                 &limits,
                 &crate::JournalBases::new(Revision::new(4)),
                 UnixSeconds::new(100),
                 |_| {
-                    inside.send(()).unwrap();
-                    released.recv().unwrap();
+                    hold();
                     unchanged()
                 },
             )
-        });
-        waiting.recv().unwrap();
-        let reader = scope.spawn(move || {
+        },
+        move || {
             second.start_record_change(
                 &two,
                 &limits,
@@ -986,13 +970,9 @@ fn two_stores_hold_a_quota_together() {
                 UnixSeconds::new(100),
                 |_| unchanged(),
             )
-        });
-        while !BUSY_REACHED.load(Ordering::SeqCst) && !reader.is_finished() {
-            std::thread::yield_now();
-        }
-        go.send(()).unwrap();
-        (writer.join().unwrap(), reader.join().unwrap())
-    });
+        },
+    )
+    .in_order();
     assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
     assert_eq!(
         over(&after).map(|(quota, _)| quota),

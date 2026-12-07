@@ -1,8 +1,5 @@
 #![allow(clippy::unwrap_used)]
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::time::Duration;
 use tadoru_core::{Revision, UnixSeconds};
 
 use tadoru_core::CommandId;
@@ -490,46 +487,28 @@ fn an_abort_at_each_statement_writes_nothing() {
     assert!(matches!(how, Ok(SettledRecordChange::Now(_))), "{how:?}");
 }
 
-static BUSY_REACHED: AtomicBool = AtomicBool::new(false);
-
-/// A busy handler that says that the second store waits, for about ten seconds at most.
-fn busy(tries: i32) -> bool {
-    BUSY_REACHED.store(true, Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(1));
-    tries < 10_000
-}
-
-/// Two stores on one file settle one key: the second waits for the first in its busy
-/// handler, then finds the settlement and gets `Already`.
+/// Two stores on one file settle one key: the second waits for the first in the write queue of
+/// the process, begins after it, then finds the settlement and gets `Already`.
 #[test]
 fn a_second_store_waits_and_finds_the_settlement() {
-    BUSY_REACHED.store(false, Ordering::SeqCst);
     let dir = tempfile::tempdir().unwrap();
     let first = ControlStore::open(dir.path()).unwrap();
     let second = ControlStore::open(dir.path()).unwrap();
-    second.lock_for_tests().busy_handler(Some(busy)).unwrap();
     let (key, command) = pending(&first, 1);
-    let (inside, waiting) = mpsc::channel();
-    let (go, released) = mpsc::channel::<()>();
     let (first, second, command) = (&first, &second, &command);
-    let (settled, again) = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || {
+    let (settled, again) = crate::control::queue_tests::one_behind_the_other(
+        crate::control::queue_tests::Release::OnceTheSecondWaits,
+        move |hold| {
             first.settle_record_change(&key, command, UnixSeconds::new(200), |_| {
-                inside.send(()).unwrap();
-                released.recv().unwrap();
+                hold();
                 applied(None)
             })
-        });
-        waiting.recv().unwrap();
-        let reader = scope.spawn(move || {
+        },
+        move || {
             second.settle_record_change(&key, command, UnixSeconds::new(200), |_| applied(None))
-        });
-        while !BUSY_REACHED.load(Ordering::SeqCst) && !reader.is_finished() {
-            std::thread::yield_now();
-        }
-        go.send(()).unwrap();
-        (writer.join().unwrap(), reader.join().unwrap())
-    });
+        },
+    )
+    .in_order();
     assert!(
         matches!(settled, Ok(SettledRecordChange::Now(_))),
         "{settled:?}"
@@ -540,62 +519,40 @@ fn a_second_store_waits_and_finds_the_settlement() {
     );
 }
 
-static RACE_BUSY: AtomicBool = AtomicBool::new(false);
-
-fn race_busy(tries: i32) -> bool {
-    RACE_BUSY.store(true, Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(1));
-    tries < 10_000
-}
-
 /// A late settlement of a first command races a start of its key past the window on another
 /// store: the settlement waits for the start, then finds the pending row of the second command
 /// and is `Gone`, so that row stays pending with no witness.
 #[test]
 fn a_late_settlement_beside_a_start_of_its_key_is_gone() {
-    RACE_BUSY.store(false, Ordering::SeqCst);
     let dir = tempfile::tempdir().unwrap();
     let first = ControlStore::open(dir.path()).unwrap();
     let second = ControlStore::open(dir.path()).unwrap();
-    second
-        .lock_for_tests()
-        .busy_handler(Some(race_busy))
-        .unwrap();
     let (key, old) = pending(&first, 1);
     first
         .settle_record_change(&key, &old, UnixSeconds::new(200), |_| applied(None))
         .unwrap();
-    let (inside, waiting) = mpsc::channel();
-    let (go, released) = mpsc::channel::<()>();
     let (first, second, old) = (&first, &second, &old);
     let later = 200 + RECORD_CHANGE_WINDOW;
-    let (started, late) = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || {
+    let (started, late) = crate::control::queue_tests::one_behind_the_other(
+        crate::control::queue_tests::Release::OnceTheSecondWaits,
+        move |hold| {
             first.start_record_change(
                 &request(1),
                 &WIDE,
                 &crate::JournalBases::new(Revision::new(4)),
                 UnixSeconds::new(later),
                 |_| {
-                    inside.send(()).unwrap();
-                    released.recv().unwrap();
+                    hold();
                     RecordStart::Pending {
                         place: place(2),
                         outcomes: outcomes(),
                     }
                 },
             )
-        });
-        waiting.recv().unwrap();
-        let settler = scope.spawn(move || {
-            second.settle_record_change(&key, old, UnixSeconds::new(later), |_| applied(None))
-        });
-        while !RACE_BUSY.load(Ordering::SeqCst) && !settler.is_finished() {
-            std::thread::yield_now();
-        }
-        go.send(()).unwrap();
-        (writer.join().unwrap(), settler.join().unwrap())
-    });
+        },
+        move || second.settle_record_change(&key, old, UnixSeconds::new(later), |_| applied(None)),
+    )
+    .in_order();
     let Ok(RecordStarted::New(new)) = started else {
         panic!("{started:?}")
     };

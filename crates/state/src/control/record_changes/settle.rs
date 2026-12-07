@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use rusqlite::{OptionalExtension as _, params};
 use tadoru_core::{CommandId, CommandState, UnixSeconds};
 
-use super::super::{ControlStore, MAX_TEXT, hex, truncated};
+use super::super::{ControlStore, Length, MAX_TEXT, hex, truncated};
 use super::kinds::{
     AnswerBody, ProblemStatus, RecordChange, RecordKey, RecordResult, RecordSettled, RecordsVersion,
 };
@@ -149,12 +149,9 @@ impl ControlStore {
         let refused = |problem: &str| StoreError::Refused {
             problem: problem.to_string(),
         };
-        let mut connection = self.lock();
         // `BEGIN IMMEDIATE`, so a second settlement of the key waits for the first and compares.
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(failed)?;
-        let row = match raw_record_change(&transaction, key)? {
+        self.queued(Length::Short, |transaction| {
+        let row = match raw_record_change(transaction, key)? {
             Some(row) if row.command() == command => row,
             _ => return Ok(SettledRecordChange::Gone),
         };
@@ -263,10 +260,10 @@ impl ControlStore {
                 params![command, canonical.state.label(), canonical.problem, now],
             )
             .map_err(failed)?;
-        let settled = raw_record_change(&transaction, key)?
+        let settled = raw_record_change(transaction, key)?
             .ok_or_else(|| refused("no record change has the key"))?;
-        transaction.commit().map_err(failed)?;
         Ok(SettledRecordChange::Now(settled))
+        })
     }
 }
 
@@ -382,40 +379,38 @@ impl ControlStore {
         let refused = |problem: &str| StoreError::Refused {
             problem: problem.to_string(),
         };
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(failed)?;
-        let row = match raw_record_change(&transaction, key)? {
-            Some(row) if row.command() == command => row,
-            _ => return Err(refused("the key holds no record change of the command")),
-        };
-        let (state, problem) = match row.result() {
-            RecordResult::Settled {
-                settled: RecordSettled::Applied { .. },
-                ..
-            } => (CommandState::Activated, None),
-            RecordResult::Settled {
-                settled: RecordSettled::Failed { .. },
-                ..
-            } => (CommandState::Failed, Some(REPAIRED.to_string())),
-            RecordResult::Settled {
-                settled: RecordSettled::Unknown { .. },
-                ..
-            } => (CommandState::Failed, Some(format!("{NOT_KNOWN}{REPAIRED}"))),
-            _ => return Err(refused("a record change that no repair moves")),
-        };
-        let changed = transaction
-            .execute(
-                "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4
+        self.queued(Length::Short, |transaction| {
+            let row = match raw_record_change(transaction, key)? {
+                Some(row) if row.command() == command => row,
+                _ => return Err(refused("the key holds no record change of the command")),
+            };
+            let (state, problem) = match row.result() {
+                RecordResult::Settled {
+                    settled: RecordSettled::Applied { .. },
+                    ..
+                } => (CommandState::Activated, None),
+                RecordResult::Settled {
+                    settled: RecordSettled::Failed { .. },
+                    ..
+                } => (CommandState::Failed, Some(REPAIRED.to_string())),
+                RecordResult::Settled {
+                    settled: RecordSettled::Unknown { .. },
+                    ..
+                } => (CommandState::Failed, Some(format!("{NOT_KNOWN}{REPAIRED}"))),
+                _ => return Err(refused("a record change that no repair moves")),
+            };
+            let changed = transaction
+                .execute(
+                    "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4
                  WHERE id = ?1 AND state = 'received'",
-                params![command.as_str(), state.label(), problem, now],
-            )
-            .map_err(failed)?;
-        if changed != 1 {
-            return Err(refused("a record change whose command is not at received"));
-        }
-        transaction.commit().map_err(failed)
+                    params![command.as_str(), state.label(), problem, now],
+                )
+                .map_err(failed)?;
+            if changed != 1 {
+                return Err(refused("a record change whose command is not at received"));
+            }
+            Ok(())
+        })
     }
 }
 

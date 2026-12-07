@@ -1,8 +1,5 @@
 //! The tests of the prune of the record changes.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::time::Duration;
 use tadoru_core::{Revision, UnixSeconds};
 
 use tadoru_core::CommandId;
@@ -721,60 +718,41 @@ fn an_abort_in_the_prune_writes_nothing() {
     assert_eq!(rows(&store), before);
 }
 
-/// A busy handler that says that its store waits, for about ten seconds at most, through a
-/// signal of its own, so the tests of two stores that run at once never read each other's.
-macro_rules! busy_handler {
-    ($signal:ident, $handler:ident) => {
-        static $signal: AtomicBool = AtomicBool::new(false);
-        fn $handler(tries: i32) -> bool {
-            $signal.store(true, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(1));
-            tries < 10_000
-        }
-    };
-}
-busy_handler!(WAITED_FOR_A_START, busy_for_a_start);
-busy_handler!(WAITED_FOR_A_SETTLEMENT, busy_for_a_settlement);
-busy_handler!(WAITED_FOR_A_PRUNE, busy_for_a_prune);
-
-/// A prune on one store beside a start of a key past its window on another: the prune waits
-/// for the start, then leaves the pending row of the start and takes the other expired row.
+/// A prune on one store beside a start of a key past its window on another: the prune waits for the
+/// start in the write queue of the process, then leaves the pending row of the start and takes the
+/// other expired row. A long write waits for the long slot before its place in the queue, and a
+/// long write of another test can hold the slot while it waits behind the first write, so this runs
+/// alone, in a child process.
 #[test]
 fn a_prune_beside_a_start_of_one_key() {
+    if !crate::control::queue_tests::alone(
+        "control::record_changes::prune::tests::a_prune_beside_a_start_of_one_key",
+    ) {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let first = ControlStore::open(dir.path()).unwrap();
     let second = ControlStore::open(dir.path()).unwrap();
-    second
-        .lock_for_tests()
-        .busy_handler(Some(busy_for_a_start))
-        .unwrap();
     start(&first, 1, 100, unchanged());
     start(&first, 2, 100, unchanged());
-    let (inside, waiting) = mpsc::channel();
-    let (go, released) = mpsc::channel::<()>();
     let (first, second) = (&first, &second);
-    let (started, pruned) = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || {
+    let (started, pruned) = crate::control::queue_tests::one_behind_the_other(
+        crate::control::queue_tests::Release::OnceTheSecondWaits,
+        move |hold| {
             first.start_record_change(
                 &request(1),
                 &WIDE,
                 &crate::JournalBases::new(Revision::new(4)),
                 UnixSeconds::new(NOW),
                 |_| {
-                    inside.send(()).unwrap();
-                    released.recv().unwrap();
+                    hold();
                     pending(1)
                 },
             )
-        });
-        waiting.recv().unwrap();
-        let pruner = scope.spawn(move || second.prune_record_changes(UnixSeconds::new(NOW), 10));
-        while !WAITED_FOR_A_START.load(Ordering::SeqCst) && !pruner.is_finished() {
-            std::thread::yield_now();
-        }
-        go.send(()).unwrap();
-        (writer.join().unwrap(), pruner.join().unwrap())
-    });
+        },
+        move || second.prune_record_changes(UnixSeconds::new(NOW), 10),
+    )
+    .in_order();
     assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
     assert_eq!(pruned.unwrap(), 1);
     assert_eq!(keys(first), [1]);
@@ -787,43 +765,39 @@ fn a_prune_beside_a_start_of_one_key() {
 }
 
 /// A prune on one store beside a settlement of one key on another: the prune waits for the
-/// settlement, then keeps the row that settled now and takes the other expired row. A start
-/// after a prune of the expired row of its key finds no row, and goes.
+/// settlement, then keeps the row that settled now and takes the other expired row. A start after a
+/// prune of the expired row of its key finds no row, and goes. A long write waits for the long slot
+/// before its place in the queue, and a long write of another test can hold the slot while it waits
+/// behind the first write, so this runs alone, in a child process.
 #[test]
 fn a_prune_beside_a_settlement_and_before_a_start() {
+    if !crate::control::queue_tests::alone(
+        "control::record_changes::prune::tests::a_prune_beside_a_settlement_and_before_a_start",
+    ) {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let first = ControlStore::open(dir.path()).unwrap();
     let second = ControlStore::open(dir.path()).unwrap();
-    second
-        .lock_for_tests()
-        .busy_handler(Some(busy_for_a_settlement))
-        .unwrap();
     let command = start(&first, 1, NOW - 10, pending(1));
     start(&first, 2, 100, unchanged());
-    let (inside, waiting) = mpsc::channel();
-    let (go, released) = mpsc::channel::<()>();
     let (first, second, command) = (&first, &second, &command);
-    let (settled, pruned) = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || {
+    let (settled, pruned) = crate::control::queue_tests::one_behind_the_other(
+        crate::control::queue_tests::Release::OnceTheSecondWaits,
+        move |hold| {
             first.settle_record_change(
                 &RecordKey::new([1; 16]),
                 command,
                 UnixSeconds::new(NOW),
                 |_| {
-                    inside.send(()).unwrap();
-                    released.recv().unwrap();
+                    hold();
                     applied()
                 },
             )
-        });
-        waiting.recv().unwrap();
-        let pruner = scope.spawn(move || second.prune_record_changes(UnixSeconds::new(NOW), 10));
-        while !WAITED_FOR_A_SETTLEMENT.load(Ordering::SeqCst) && !pruner.is_finished() {
-            std::thread::yield_now();
-        }
-        go.send(()).unwrap();
-        (writer.join().unwrap(), pruner.join().unwrap())
-    });
+        },
+        move || second.prune_record_changes(UnixSeconds::new(NOW), 10),
+    )
+    .in_order();
     assert!(settled.is_ok(), "{settled:?}");
     assert_eq!(pruned.unwrap(), 1);
     assert_eq!(keys(first), [1]);
@@ -852,23 +826,16 @@ fn a_start_waits_behind_a_prune_of_its_key() {
     let dir = tempfile::tempdir().unwrap();
     let first = ControlStore::open(dir.path()).unwrap();
     let second = ControlStore::open(dir.path()).unwrap();
-    second
-        .lock_for_tests()
-        .busy_handler(Some(busy_for_a_prune))
-        .unwrap();
     start(&first, 1, 100, unchanged());
-    let (inside, waiting) = mpsc::channel();
-    let (go, released) = mpsc::channel::<()>();
     let (first, second) = (&first, &second);
-    let (pruned, started) = std::thread::scope(|scope| {
-        let pruner = scope.spawn(move || {
+    let (pruned, started) = crate::control::queue_tests::one_behind_the_other(
+        crate::control::queue_tests::Release::OnceTheSecondWaits,
+        move |hold| {
             first.prune_record_changes_between(NOW, 10, &mut || {
-                inside.send(()).unwrap();
-                released.recv().unwrap();
+                hold();
             })
-        });
-        waiting.recv().unwrap();
-        let writer = scope.spawn(move || {
+        },
+        move || {
             second.start_record_change(
                 &request(1),
                 &WIDE,
@@ -876,13 +843,9 @@ fn a_start_waits_behind_a_prune_of_its_key() {
                 UnixSeconds::new(NOW),
                 |_| unchanged(),
             )
-        });
-        while !WAITED_FOR_A_PRUNE.load(Ordering::SeqCst) && !writer.is_finished() {
-            std::thread::yield_now();
-        }
-        go.send(()).unwrap();
-        (pruner.join().unwrap(), writer.join().unwrap())
-    });
+        },
+    )
+    .in_order();
     assert_eq!(pruned.unwrap(), 1);
     let Ok(RecordStarted::New(command)) = started else {
         panic!("{started:?}")

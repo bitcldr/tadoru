@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use rusqlite::Connection;
 use tadoru_core::{Revision, UnixSeconds};
 
-use super::super::{ControlStore, JournalPlace};
+use super::super::{ControlStore, JournalPlace, Length};
 use super::insert::{RecordBound, RecordLimits, release};
 use super::prune::{MAX_PRUNE_READ, MAX_PRUNE_ROWS};
 use crate::error::StoreError;
@@ -359,33 +359,30 @@ impl ControlStore {
         let failed = |error: rusqlite::Error| {
             StoreError::failed("pruning the audit of record changes", &error)
         };
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(failed)?;
-        let count: i64 = transaction
-            .query_row(AUDIT_COUNT, [], |row| row.get(0))
-            .map_err(failed)?;
-        let era = current_era(&transaction).map_err(failed)?;
-        let beyond = u64::try_from(count)
-            .unwrap_or(0)
-            .saturating_sub(limits.audit_rows.get());
-        let walk = walk_audit(
-            &transaction,
-            limits,
-            bases,
-            (era, now),
-            beyond,
-            limit.min(MAX_PRUNE_ROWS),
-        )
-        .map_err(failed)?;
-        for id in &walk.taken {
-            transaction
-                .execute("DELETE FROM commands WHERE id = ?1", [id])
+        self.queued(Length::Long, |transaction| {
+            let count: i64 = transaction
+                .query_row(AUDIT_COUNT, [], |row| row.get(0))
                 .map_err(failed)?;
-        }
-        transaction.commit().map_err(failed)?;
-        Ok(walk.taken.len())
+            let era = current_era(transaction).map_err(failed)?;
+            let beyond = u64::try_from(count)
+                .unwrap_or(0)
+                .saturating_sub(limits.audit_rows.get());
+            let walk = walk_audit(
+                transaction,
+                limits,
+                bases,
+                (era, now),
+                beyond,
+                limit.min(MAX_PRUNE_ROWS),
+            )
+            .map_err(failed)?;
+            for id in &walk.taken {
+                transaction
+                    .execute("DELETE FROM commands WHERE id = ?1", [id])
+                    .map_err(failed)?;
+            }
+            Ok(walk.taken.len())
+        })
     }
 }
 
@@ -393,9 +390,7 @@ impl ControlStore {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use std::num::NonZeroU64;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc;
-    use std::time::Duration;
+    use std::sync::atomic::Ordering;
     use tadoru_core::Revision;
     use tadoru_core::UnixSeconds;
 
@@ -764,24 +759,21 @@ mod tests {
         assert_eq!(count(&store, "SELECT count(*) FROM journal_places"), 1);
     }
 
-    static BUSY_REACHED: AtomicBool = AtomicBool::new(false);
-
-    fn busy(tries: i32) -> bool {
-        BUSY_REACHED.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(1));
-        tries < 10_000
-    }
-
-    /// A prune of the audit on one store beside a settlement of one key on another: the prune
-    /// waits, keeps the command of the row that settles, which has its row, and takes the old
-    /// command beside it.
+    /// A prune of the audit on one store beside a settlement of one key on another: the prune waits
+    /// for the settlement in the write queue of the process, begins after it, keeps the command of
+    /// the row that settles, which has its row, and takes the old command beside it. A long write
+    /// waits for the long slot before its place in the queue, and a long write of another test can
+    /// hold the slot while it waits behind the first write, so this runs alone, in a child process.
     #[test]
     fn a_prune_of_the_audit_beside_a_settlement() {
-        BUSY_REACHED.store(false, Ordering::SeqCst);
+        if !crate::control::queue_tests::alone(
+            "control::record_changes::audit::tests::a_prune_of_the_audit_beside_a_settlement",
+        ) {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let first = ControlStore::open(dir.path()).unwrap();
         let second = ControlStore::open(dir.path()).unwrap();
-        second.lock_for_tests().busy_handler(Some(busy)).unwrap();
         audit(&first, &id_of(1, 0), 1, None);
         let request = RecordRequest {
             key: RecordKey::new([2; 16]),
@@ -820,35 +812,28 @@ mod tests {
         let Ok(RecordStarted::New(command)) = started else {
             panic!("{started:?}")
         };
-        let (inside, waiting) = mpsc::channel();
-        let (go, released) = mpsc::channel::<()>();
         let (first, second, command) = (&first, &second, &command);
-        let (settled, pruned) = std::thread::scope(|scope| {
-            let writer = scope.spawn(move || {
+        let (settled, pruned) = crate::control::queue_tests::one_behind_the_other(
+            crate::control::queue_tests::Release::OnceTheSecondWaits,
+            move |hold| {
                 first.settle_record_change(&request.key, command, UnixSeconds::new(NOW), |_| {
-                    inside.send(()).unwrap();
-                    released.recv().unwrap();
+                    hold();
                     RecordSettlement::Unknown {
                         problem: "a test".into(),
                         body: super::super::kinds::AnswerBody::new(b"{}".to_vec()).unwrap(),
                     }
                 })
-            });
-            waiting.recv().unwrap();
-            let pruner = scope.spawn(move || {
+            },
+            move || {
                 second.prune_record_audit(
                     UnixSeconds::new(NOW),
                     &limits(u64::MAX),
                     &JournalBases::default(),
                     10,
                 )
-            });
-            while !BUSY_REACHED.load(Ordering::SeqCst) && !pruner.is_finished() {
-                std::thread::yield_now();
-            }
-            go.send(()).unwrap();
-            (writer.join().unwrap(), pruner.join().unwrap())
-        });
+            },
+        )
+        .in_order();
         assert!(settled.is_ok(), "{settled:?}");
         assert_eq!(pruned.unwrap(), 1);
         assert_eq!(ids(first), [command.as_str().to_string()]);

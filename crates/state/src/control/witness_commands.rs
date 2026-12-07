@@ -12,7 +12,7 @@ use dns_proto::Serial;
 use rusqlite::{OptionalExtension as _, Transaction, params};
 use tadoru_core::UnixSeconds;
 
-use super::ControlStore;
+use super::{ControlStore, Length};
 use crate::error::StoreError;
 use crate::witness::{
     AuditState, IntendedQuarantine, IntendedRow, IntentVersion, MAX_WITNESS_ROWS, OldSerials,
@@ -217,59 +217,54 @@ impl ControlStore {
             received_at: now,
             settled_at: None,
         };
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
-        let taken: bool = transaction
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM witness_commands WHERE command = ?1)",
-                params![command.as_slice()],
-                |row| row.get(0),
-            )
-            .map_err(|error| StoreError::failed("reading a witness command", &error))?;
-        if taken {
-            return Err(StoreError::WitnessCommandTaken {
-                command: hex(&command),
-            });
-        }
-        let open: Option<Vec<u8>> = transaction
-            .query_row(
-                "SELECT command FROM witness_commands WHERE state = 'received' LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| StoreError::failed("reading a witness command", &error))?;
-        if let Some(open) = open {
-            return Err(StoreError::WitnessCommandOpen {
-                command: hex(&open),
-            });
-        }
-        transaction
-            .execute(
-                &format!(
-                    "INSERT INTO witness_commands ({COLUMNS})
+        self.queued(Length::Short, |transaction| {
+            let taken: bool = transaction
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM witness_commands WHERE command = ?1)",
+                    params![command.as_slice()],
+                    |row| row.get(0),
+                )
+                .map_err(|error| StoreError::failed("reading a witness command", &error))?;
+            if taken {
+                return Err(StoreError::WitnessCommandTaken {
+                    command: hex(&command),
+                });
+            }
+            let open: Option<Vec<u8>> = transaction
+                .query_row(
+                    "SELECT command FROM witness_commands WHERE state = 'received' LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| StoreError::failed("reading a witness command", &error))?;
+            if let Some(open) = open {
+                return Err(StoreError::WitnessCommandOpen {
+                    command: hex(&open),
+                });
+            }
+            transaction
+                .execute(
+                    &format!(
+                        "INSERT INTO witness_commands ({COLUMNS})
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'received', ?9, NULL)"
-                ),
-                params![
-                    command.as_slice(),
-                    intent.kind.label(),
-                    audit.actor,
-                    audit.lineage.as_slice(),
-                    audit.history_lost.map(UnixSeconds::value),
-                    intent.version.number(),
-                    intent.fingerprint().as_slice(),
-                    audit.summary,
-                    now.value(),
-                ],
-            )
-            .map_err(|error| StoreError::failed("recording a witness command", &error))?;
-        insert_rows(&transaction, command, intent)?;
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("recording a witness command", &error))?;
-        Ok(audit)
+                    ),
+                    params![
+                        command.as_slice(),
+                        intent.kind.label(),
+                        audit.actor,
+                        audit.lineage.as_slice(),
+                        audit.history_lost.map(UnixSeconds::value),
+                        intent.version.number(),
+                        intent.fingerprint().as_slice(),
+                        audit.summary,
+                        now.value(),
+                    ],
+                )
+                .map_err(|error| StoreError::failed("recording a witness command", &error))?;
+            insert_rows(transaction, command, intent)?;
+            Ok(audit)
+        })
     }
 
     /// The audit row of `command` with its intent, or `None`.
@@ -344,43 +339,41 @@ impl ControlStore {
                 &"a settle names a state other than received",
             ));
         }
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
-        let found: Option<String> = transaction
-            .query_row(
-                "SELECT state FROM witness_commands WHERE command = ?1",
-                params![command.as_slice()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| StoreError::failed("reading a witness command", &error))?;
-        match found.as_deref().and_then(AuditState::from_label) {
-            None => {
-                return Err(StoreError::refused(
-                    &"the ledger holds no witness command of the id",
-                ));
-            }
-            Some(AuditState::Received) => {
-                transaction
-                    .execute(
-                        "UPDATE witness_commands SET state = ?1, settled_at = ?2
+        self.queued(Length::Short, |transaction| {
+            let found: Option<String> = transaction
+                .query_row(
+                    "SELECT state FROM witness_commands WHERE command = ?1",
+                    params![command.as_slice()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| StoreError::failed("reading a witness command", &error))?;
+            match found.as_deref().and_then(AuditState::from_label) {
+                None => {
+                    return Err(StoreError::refused(
+                        &"the ledger holds no witness command of the id",
+                    ));
+                }
+                Some(AuditState::Received) => {
+                    transaction
+                        .execute(
+                            "UPDATE witness_commands SET state = ?1, settled_at = ?2
                          WHERE command = ?3",
-                        params![state.label(), now.value(), command.as_slice()],
-                    )
-                    .map_err(|error| StoreError::failed("settling a witness command", &error))?;
+                            params![state.label(), now.value(), command.as_slice()],
+                        )
+                        .map_err(|error| {
+                            StoreError::failed("settling a witness command", &error)
+                        })?;
+                }
+                Some(same) if same == state => {}
+                Some(_) => {
+                    return Err(StoreError::refused(
+                        &"the witness command settled already, with another state",
+                    ));
+                }
             }
-            Some(same) if same == state => {}
-            Some(_) => {
-                return Err(StoreError::refused(
-                    &"the witness command settled already, with another state",
-                ));
-            }
-        }
-        transaction
-            .commit()
-            .map_err(|error| StoreError::failed("settling a witness command", &error))
+            Ok(())
+        })
     }
 
     /// The mark `witness_since`: when the serial witness was made, or `None` where no start of
@@ -414,18 +407,19 @@ impl ControlStore {
     /// }
     /// ```
     pub fn mark_witness_since(&self, now: UnixSeconds) -> Result<UnixSeconds, StoreError> {
-        let connection = self.lock();
-        connection
-            .execute(
-                "INSERT INTO witness_since (one, at) VALUES (1, ?1) ON CONFLICT (one) DO NOTHING",
-                params![now.value()],
-            )
-            .map_err(|error| StoreError::failed("writing the mark of the witness", &error))?;
-        connection
-            .query_row("SELECT at FROM witness_since WHERE one = 1", [], |row| {
-                row.get(0).map(UnixSeconds::new)
-            })
-            .map_err(|error| StoreError::failed("reading the mark of the witness", &error))
+        self.queued(Length::Short, |transaction| {
+            transaction
+                .execute(
+                    "INSERT INTO witness_since (one, at) VALUES (1, ?1) ON CONFLICT (one) DO NOTHING",
+                    params![now.value()],
+                )
+                .map_err(|error| StoreError::failed("writing the mark of the witness", &error))?;
+            transaction
+                .query_row("SELECT at FROM witness_since WHERE one = 1", [], |row| {
+                    row.get(0).map(UnixSeconds::new)
+                })
+                .map_err(|error| StoreError::failed("reading the mark of the witness", &error))
+        })
     }
 }
 

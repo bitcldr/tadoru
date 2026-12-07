@@ -2,7 +2,7 @@
 
 use tadoru_core::UnixSeconds;
 
-use super::super::ControlStore;
+use super::super::{ControlStore, Length};
 use super::kinds::RECORD_CHANGE_WINDOW;
 use crate::error::StoreError;
 
@@ -114,51 +114,48 @@ impl ControlStore {
         let first = now
             .checked_sub(RECORD_CHANGE_WINDOW - 1)
             .unwrap_or(i64::MIN);
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(failed)?;
-        let era: i64 = transaction
-            .query_row(
-                "SELECT era FROM record_change_era WHERE id = 1",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(failed)?;
-        let mut prunable: Vec<(i64, Option<String>)> = Vec::new();
-        let walks: [(&str, &[&dyn rusqlite::ToSql]); 2] = [
-            (EARLIER, &[&era, &MAX_PRUNE_READ]),
-            (PAST, &[&era, &first, &MAX_PRUNE_READ]),
-        ];
-        for (walk, parameters) in walks {
-            if room == 0 {
-                break;
-            }
-            let mut statement = transaction.prepare(walk).map_err(failed)?;
-            let mut rows = statement.query(parameters).map_err(failed)?;
-            while room > 0 {
-                let Some(row) = rows.next().map_err(failed)? else {
+        self.queued(Length::Long, |transaction| {
+            let era: i64 = transaction
+                .query_row(
+                    "SELECT era FROM record_change_era WHERE id = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(failed)?;
+            let mut prunable: Vec<(i64, Option<String>)> = Vec::new();
+            let walks: [(&str, &[&dyn rusqlite::ToSql]); 2] = [
+                (EARLIER, &[&era, &MAX_PRUNE_READ]),
+                (PAST, &[&era, &first, &MAX_PRUNE_READ]),
+            ];
+            for (walk, parameters) in walks {
+                if room == 0 {
                     break;
-                };
-                if row.get::<_, bool>(2).map_err(failed)? {
-                    prunable.push((row.get(0).map_err(failed)?, row.get(1).map_err(failed)?));
-                    room -= 1;
+                }
+                let mut statement = transaction.prepare(walk).map_err(failed)?;
+                let mut rows = statement.query(parameters).map_err(failed)?;
+                while room > 0 {
+                    let Some(row) = rows.next().map_err(failed)? else {
+                        break;
+                    };
+                    if row.get::<_, bool>(2).map_err(failed)? {
+                        prunable.push((row.get(0).map_err(failed)?, row.get(1).map_err(failed)?));
+                        room -= 1;
+                    }
                 }
             }
-        }
-        between();
-        for (rowid, command) in &prunable {
-            transaction
-                .execute("DELETE FROM record_changes WHERE rowid = ?1", [rowid])
-                .map_err(failed)?;
-            if let Some(command) = command {
+            between();
+            for (rowid, command) in &prunable {
                 transaction
-                    .execute("DELETE FROM commands WHERE id = ?1", [command])
+                    .execute("DELETE FROM record_changes WHERE rowid = ?1", [rowid])
                     .map_err(failed)?;
+                if let Some(command) = command {
+                    transaction
+                        .execute("DELETE FROM commands WHERE id = ?1", [command])
+                        .map_err(failed)?;
+                }
             }
-        }
-        transaction.commit().map_err(failed)?;
-        Ok(prunable.len())
+            Ok(prunable.len())
+        })
     }
 }
 

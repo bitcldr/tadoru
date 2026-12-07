@@ -5,9 +5,13 @@
 //! row into it, drops the old table and renames the new one, in the one transaction of the step.
 //! After the step commits, [`give_back`] gives the space of the old table back to the file system.
 
+use std::num::NonZeroU32;
 use std::path::Path;
 
 use rusqlite::Connection;
+use sqlite_base::write::{Checkpoint, WriteQueue};
+
+use crate::error::StoreError;
 
 /// Migration 23.
 ///
@@ -336,18 +340,23 @@ pub(in crate::control) const MIGRATION_23: &str = "
 /// The pages that one chunk of [`give_back`] frees: 16 MiB at the page of 4 KiB, so the
 /// write-ahead log holds one chunk at a time, as the give-back of the query log does
 /// (`room.rs` of `query-log`).
-const GIVE_BACK_PAGES: u64 = 4096;
+const GIVE_BACK_PAGES: NonZeroU32 = NonZeroU32::new(4096).unwrap();
 
 /// After migration 23 commits, outside its transaction: give the pages of the old table back to
 /// the file system, in chunks, and cut the write-ahead log to nothing. The
 /// rebuild leaves the pages of the old table on the free list, as many as the table, and a log of
 /// its size, so the file and the log stay about twice the table where nothing gives them back.
 ///
+/// Each chunk is a long write of the write queue of the process, which takes the long slot, so
+/// every short write of the server passes in the gap after it. Each checkpoint, after a chunk and
+/// at the end, runs in the queue too, with no busy handler, so it waits for no reader. The
+/// connection holds no busy timeout, which the checkpoint of the queue refuses.
+///
 /// Best effort. A failure, or a reader that holds the log, logs one warning, with no value of the
 /// ledger, and the start goes on: the space stays until later writes take the pages again or
 /// `tadoru rewrite` runs. A ledger made before the open set `auto_vacuum = INCREMENTAL` cannot
 /// give its free pages back by the pragma, so only its log is cut.
-pub(in crate::control) fn give_back(connection: &Connection, path: &Path) {
+pub(in crate::control) fn give_back(connection: &mut Connection, path: &Path) {
     if let Err(error) = give_back_pages(connection) {
         tracing::warn!(
             database = %path.display(),
@@ -358,40 +367,54 @@ pub(in crate::control) fn give_back(connection: &Connection, path: &Path) {
 }
 
 /// [`give_back`], with its first error.
-fn give_back_pages(connection: &Connection) -> rusqlite::Result<()> {
-    let number = |pragma: &str| -> rusqlite::Result<u64> {
-        connection.query_row(&format!("PRAGMA {pragma}"), [], |row| row.get(0))
+fn give_back_pages(connection: &mut Connection) -> Result<(), StoreError> {
+    let number = |connection: &Connection, pragma: &str| -> Result<u64, StoreError> {
+        connection
+            .query_row(&format!("PRAGMA {pragma}"), [], |row| row.get(0))
+            .map_err(|error| StoreError::failed("giving back free pages", &error))
     };
-    if number("auto_vacuum")? == 2 {
+    if number(connection, "auto_vacuum")? == 2 {
         // Each chunk frees its pages, or the loop ends: a bound of the chunks of the free list
         // that the step left, and one more.
-        let chunks = number("freelist_count")?.div_ceil(GIVE_BACK_PAGES) + 1;
+        let chunks =
+            number(connection, "freelist_count")?.div_ceil(u64::from(GIVE_BACK_PAGES.get())) + 1;
         for _ in 0..chunks {
-            let free = number("freelist_count")?;
+            let free = number(connection, "freelist_count")?;
             if free == 0 {
                 break;
             }
-            // The pragma frees a page each time it is stepped, so every row is read.
-            let mut statement =
-                connection.prepare(&format!("PRAGMA incremental_vacuum({GIVE_BACK_PAGES})"))?;
-            let mut rows = statement.query([])?;
-            while rows.next()?.is_some() {}
-            drop(rows);
-            connection.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))?;
-            if number("freelist_count")? >= free {
+            #[cfg(test)]
+            super::super::queue_tests::asking(super::super::queue_tests::GiveBack::Chunk);
+            WriteQueue::of_the_process()
+                .ask_long()
+                .give_back(connection, GIVE_BACK_PAGES)?;
+            #[cfg(test)]
+            super::super::queue_tests::gave(super::super::queue_tests::GiveBack::Chunk);
+            // The log of a chunk folds in before the next, so it holds one chunk at a time. A
+            // reader that holds it leaves it for the next checkpoint.
+            checkpoint(connection)?;
+            if number(connection, "freelist_count")? >= free {
                 break;
             }
         }
     }
-    let busy: i64 =
-        connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
-    match busy {
-        0 => Ok(()),
-        _ => Err(rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
-            Some(String::from("a reader holds the write-ahead log")),
-        )),
+    match checkpoint(connection)? {
+        Checkpoint::Cut => Ok(()),
+        Checkpoint::Busy => Err(StoreError::Failed {
+            operation: "cutting the write-ahead log",
+            problem: String::from("a reader holds the write-ahead log"),
+        }),
     }
+}
+
+/// A checkpoint that cuts the log of `connection`, in the write queue of the process.
+fn checkpoint(connection: &Connection) -> Result<Checkpoint, StoreError> {
+    #[cfg(test)]
+    super::super::queue_tests::asking(super::super::queue_tests::GiveBack::Checkpoint);
+    let cut = WriteQueue::of_the_process().ask().checkpoint(connection)?;
+    #[cfg(test)]
+    super::super::queue_tests::gave(super::super::queue_tests::GiveBack::Checkpoint);
+    Ok(cut)
 }
 
 #[cfg(test)]

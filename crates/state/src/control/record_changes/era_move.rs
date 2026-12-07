@@ -8,7 +8,7 @@
 
 use rusqlite::{Connection, ErrorCode, Transaction};
 
-use super::super::ControlStore;
+use super::super::{ControlStore, Length, kept_nothing};
 use crate::error::StoreError;
 
 /// The refusal of a ledger whose era is at its maximum.
@@ -119,15 +119,13 @@ impl ControlStore {
     /// none, and [`ControlStore::advance_record_change_era`] holds the
     /// ledger to the same rule.
     pub fn check_record_change_era(&self) -> Result<u64, StoreError> {
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("reading the era of record changes", &error))?;
-        let era = closable(&transaction)?;
-        move_up(&transaction, era)?;
-        transaction
-            .rollback()
-            .map_err(|error| StoreError::failed("reading the era of record changes", &error))?;
+        let era = self.queued(Length::Short, |transaction| {
+            kept_nothing(transaction, |transaction| {
+                let era = closable(transaction)?;
+                move_up(transaction, era)?;
+                Ok(era)
+            })
+        })?;
         Ok(u64::try_from(era).unwrap_or(0))
     }
 
@@ -138,14 +136,9 @@ impl ControlStore {
     /// the same way, with nothing written, also where the move does not take. A restore calls it
     /// right after the files of the archive are in place, and before its mark clears.
     pub fn advance_record_change_era(&self) -> Result<u64, StoreError> {
-        let failed =
-            |error: rusqlite::Error| StoreError::failed("moving the era of record changes", &error);
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(failed)?;
-        let era = move_up(&transaction, closable(&transaction)?)?;
-        transaction.commit().map_err(failed)?;
+        let era = self.queued(Length::Short, |transaction| {
+            move_up(transaction, closable(transaction)?)
+        })?;
         Ok(u64::try_from(era).unwrap_or(0))
     }
 }
@@ -154,13 +147,14 @@ impl ControlStore {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use std::num::NonZeroU64;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
-    use std::time::Duration;
     use tadoru_core::{Revision, UnixSeconds};
 
     use tadoru_core::CommandId;
 
+    use super::super::super::queue_tests::{
+        BOUND, alone, last_began, let_go, tell_when_asked, waits,
+    };
     use super::super::super::{ControlStore, JournalPlace};
     use super::super::audit::JournalBases;
     use super::super::insert::{RecordLimits, RecordRequest, RecordStart, RecordStarted};
@@ -480,50 +474,70 @@ mod tests {
         assert_eq!(store.advance_record_change_era().unwrap(), 2);
     }
 
-    static WAITED_FOR_A_MOVE: AtomicBool = AtomicBool::new(false);
-
-    fn busy_for_a_move(tries: i32) -> bool {
-        WAITED_FOR_A_MOVE.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(1));
-        tries < 10_000
-    }
-
-    /// Two stores on one file move the era one after the other: the second waits for the first,
-    /// and the era is up by two. The restore holds the lock of the state root, so this is the
-    /// rule of SQLite alone; no two restores run at once.
+    /// Two stores on one file move the era one after the other: the first holds the lock of
+    /// SQLite outside the write queue, as another process does, and the second waits for it in the
+    /// busy handler of its write, begins only after the first commits, and the era is up by two.
+    /// The restore holds the lock of the state root, so this is the rule of SQLite alone; no two
+    /// restores run at once. It runs alone, in a child process, so the second meets no write of
+    /// another test in the queue and sleeps in the busy handler alone.
     #[test]
     fn two_stores_move_the_era_one_after_the_other() {
+        if !alone(
+            "control::record_changes::era_move::tests::two_stores_move_the_era_one_after_the_other",
+        ) {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let first = ControlStore::open(dir.path()).unwrap();
         let second = ControlStore::open(dir.path()).unwrap();
-        second
-            .lock_for_tests()
-            .busy_handler(Some(busy_for_a_move))
-            .unwrap();
         let (inside, waiting) = mpsc::channel();
         let (go, released) = mpsc::channel::<()>();
+        let (asked, has_asked) = mpsc::channel();
         let (first, second) = (&first, &second);
-        let (one, two) = std::thread::scope(|scope| {
+        let ((two, began), committing, waited) = std::thread::scope(|scope| {
             let holder = scope.spawn(move || {
                 let connection = first.lock_for_tests();
                 connection.execute_batch("BEGIN IMMEDIATE").unwrap();
                 connection
                     .execute("UPDATE record_change_era SET era = era + 1", [])
                     .unwrap();
-                inside.send(()).unwrap();
-                released.recv().unwrap();
+                let _ = inside.send(());
+                let let_go = let_go(&released, BOUND);
+                let committing = std::time::Instant::now();
                 connection.execute_batch("COMMIT").unwrap();
+                (committing, let_go)
             });
-            waiting.recv().unwrap();
-            let mover = scope.spawn(move || second.advance_record_change_era());
-            while !WAITED_FOR_A_MOVE.load(Ordering::SeqCst) && !mover.is_finished() {
-                std::thread::yield_now();
-            }
-            go.send(()).unwrap();
-            (holder.join(), mover.join().unwrap())
+            let held = waiting.recv_timeout(BOUND).is_ok();
+            let mover = scope.spawn(move || {
+                tell_when_asked(asked);
+                let moved = held.then(|| second.advance_record_change_era());
+                (moved, last_began())
+            });
+            // The second meets the lock of the first in its busy handler, and sleeps there. Every
+            // failure lets the first go before a join.
+            let waited = match held {
+                true => waits(&has_asked, BOUND),
+                false => Err("the first never held the lock"),
+            };
+            drop(go);
+            let committing = holder.join().unwrap();
+            (mover.join().unwrap(), committing, waited)
         });
-        assert!(one.is_ok());
+        if let Err(problem) = waited {
+            panic!("{problem}");
+        }
+        let Some(two) = two else {
+            panic!("the second moved");
+        };
+        let (committing, let_go) = committing;
+        if let Err(problem) = let_go {
+            panic!("{problem}");
+        }
         assert_eq!(two.unwrap(), 3);
+        assert!(
+            began.unwrap() >= committing,
+            "the second began after the commit of the first"
+        );
     }
 
     /// A ledger from before migrations 11 and 12, as an old archive holds one: its rows take era

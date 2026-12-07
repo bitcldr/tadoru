@@ -11,7 +11,7 @@
 use rusqlite::params;
 use tadoru_core::UnixSeconds;
 
-use super::ControlStore;
+use super::{ControlStore, Length};
 use crate::error::StoreError;
 
 /// The time a finished command of the prune stays at least, in seconds.
@@ -221,68 +221,65 @@ impl ControlStore {
         now: &dyn Fn() -> std::time::Instant,
     ) -> Result<LedgerCounts, StoreError> {
         let failed = |error: rusqlite::Error| StoreError::failed("a batch of the ledger", &error);
-        let mut connection = self.lock();
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(failed)?;
-        let at = now();
-        let time = frame.time_at(at).value();
-        let held = frame.holds_at(at);
-        let ids =
-            |sql: &str, parameters: &[&dyn rusqlite::ToSql]| -> rusqlite::Result<Vec<String>> {
-                let mut statement = transaction.prepare(sql)?;
-                let rows = statement.query_map(parameters, |row| row.get(0))?;
-                rows.collect()
+        self.queued(Length::Long, |transaction| {
+            let at = now();
+            let time = frame.time_at(at).value();
+            let held = frame.holds_at(at);
+            let ids =
+                |sql: &str, parameters: &[&dyn rusqlite::ToSql]| -> rusqlite::Result<Vec<String>> {
+                    let mut statement = transaction.prepare(sql)?;
+                    let rows = statement.query_map(parameters, |row| row.get(0))?;
+                    rows.collect()
+                };
+            let room = |used: usize| i64::try_from(LEDGER_BATCH - used).unwrap_or(0);
+            let capped = ids(LEDGER_CAP_IDS, &[&time, &room(0)]).map_err(failed)?;
+            for id in &capped {
+                transaction
+                    .execute(
+                        "UPDATE commands SET kept_from = ?2 WHERE id = ?1",
+                        params![id, time],
+                    )
+                    .map_err(failed)?;
+            }
+            let stamped = ids(LEDGER_UNSTAMPED_IDS, &[&room(capped.len())]).map_err(failed)?;
+            for id in &stamped {
+                transaction
+                    .execute(
+                        "UPDATE commands SET kept_from = ?2 WHERE id = ?1",
+                        params![id, time],
+                    )
+                    .map_err(failed)?;
+            }
+            // None comes only inside the hold: past it, F is at least i64::MIN plus the hold.
+            let cutoff = time.checked_sub(LEDGER_KEEP_SECONDS + LEDGER_MARGIN_SECONDS);
+            let deleted = match (held, cutoff) {
+                (false, Some(cutoff)) => ids(
+                    LEDGER_KEPT_IDS,
+                    &[
+                        &cutoff,
+                        &room(capped.len() + stamped.len())
+                            .min(i64::try_from(LEDGER_DELETES).unwrap_or(0)),
+                    ],
+                )
+                .map_err(failed)?,
+                _ => Vec::new(),
             };
-        let room = |used: usize| i64::try_from(LEDGER_BATCH - used).unwrap_or(0);
-        let capped = ids(LEDGER_CAP_IDS, &[&time, &room(0)]).map_err(failed)?;
-        for id in &capped {
-            transaction
-                .execute(
-                    "UPDATE commands SET kept_from = ?2 WHERE id = ?1",
-                    params![id, time],
-                )
-                .map_err(failed)?;
-        }
-        let stamped = ids(LEDGER_UNSTAMPED_IDS, &[&room(capped.len())]).map_err(failed)?;
-        for id in &stamped {
-            transaction
-                .execute(
-                    "UPDATE commands SET kept_from = ?2 WHERE id = ?1",
-                    params![id, time],
-                )
-                .map_err(failed)?;
-        }
-        // None comes only inside the hold: past it, F is at least i64::MIN plus the hold.
-        let cutoff = time.checked_sub(LEDGER_KEEP_SECONDS + LEDGER_MARGIN_SECONDS);
-        let deleted = match (held, cutoff) {
-            (false, Some(cutoff)) => ids(
-                LEDGER_KEPT_IDS,
-                &[
-                    &cutoff,
-                    &room(capped.len() + stamped.len())
-                        .min(i64::try_from(LEDGER_DELETES).unwrap_or(0)),
-                ],
-            )
-            .map_err(failed)?,
-            _ => Vec::new(),
-        };
-        for id in &deleted {
-            transaction
-                .execute("DELETE FROM acme_records WHERE command = ?1", [id])
-                .map_err(failed)?;
-            transaction
-                .execute("DELETE FROM commands WHERE id = ?1", [id])
-                .map_err(failed)?;
-        }
-        transaction.commit().map_err(failed)?;
-        let (capped, stamped, deleted) = (capped.len(), stamped.len(), deleted.len());
-        Ok(LedgerCounts {
-            capped,
-            stamped,
-            deleted,
-            full: capped + stamped + deleted == LEDGER_BATCH || deleted == LEDGER_DELETES,
-            held,
+            for id in &deleted {
+                transaction
+                    .execute("DELETE FROM acme_records WHERE command = ?1", [id])
+                    .map_err(failed)?;
+                transaction
+                    .execute("DELETE FROM commands WHERE id = ?1", [id])
+                    .map_err(failed)?;
+            }
+            let (capped, stamped, deleted) = (capped.len(), stamped.len(), deleted.len());
+            Ok(LedgerCounts {
+                capped,
+                stamped,
+                deleted,
+                full: capped + stamped + deleted == LEDGER_BATCH || deleted == LEDGER_DELETES,
+                held,
+            })
         })
     }
 }
