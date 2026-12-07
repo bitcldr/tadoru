@@ -279,19 +279,24 @@ async fn the_tc_answer_of_the_whole_zone_time_carries_expire() {
 }
 
 /// A secondary that holds no copy and one whose copy expired answer every transfer SERVFAIL, with
-/// no record and no EXPIRE: AXFR and IXFR over TCP, and IXFR over UDP. The control: the copy that
-/// serves gives the zone. Break: a stopped copy served as it is gives the expired one the zone.
+/// no record and no EXPIRE: AXFR and IXFR over TCP, and IXFR over UDP. A copy past its cell with no
+/// stop published answers the same. The control: the copy that serves gives the zone. Breaks: a
+/// stopped copy served as it is gives the expired one the zone; the read of `zone.stopped()` alone
+/// in the decision of a transfer streams the copy past its cell.
 #[tokio::test]
 async fn an_unloaded_and_an_expired_secondary_answer_a_transfer_servfail() {
     let unloaded = zone::Zone::unloaded(id(), apex()).with_overrides(of_a_secondary());
     let (copy, _) = at_two();
     let expired = fresh(&copy, Fresh::Start).with_stopped(&[(id(), Arc::from("expired"))]);
+    let passed = CopyDeadline::new(SystemTime::now() - Duration::from_secs(60));
+    let past = fresh(&whole(&sent(2, 103)).with_deadline(&passed), Fresh::Start);
     let sets = [
         (
             "unloaded",
             zone::Zones::new(vec![unloaded], zone::Served::Upstream).expect("a set"),
         ),
         ("expired", expired),
+        ("past its cell", past),
     ];
     for (name, set) in sets {
         let service = gated(set);

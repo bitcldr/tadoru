@@ -614,17 +614,25 @@ async fn a_zone_turned_off_or_built_in_is_no_zone() {
 
 /// A stopped zone answers SERVFAIL with no code to a client that it allows, and a zone with an
 /// ANAME REFUSED with its text. A stranger gets the refusal of a stranger for both, because the
-/// client comes first. A frozen zone transfers.
+/// client comes first. The zone as a copy past its deadline, with no stop published, answers as the
+/// stopped zone. A frozen zone transfers. Break: the read of `zone.stopped()` alone in the decision
+/// of a transfer streams the copy past its deadline.
 #[tokio::test]
 async fn the_state_of_a_zone_answers_an_allowed_client_alone() {
     let id = || zone::ZoneId::new("example-test").expect("an id");
-    let stopped = set(vec![zone_of("example.test.", EXAMPLE, None, None)])
-        .with_stopped(&[(id(), Arc::from("a test"))]);
-    let stopped = example().with_zones(Arc::new(stopped));
+    let stopped = |how| {
+        let served = set(vec![zone_of("example.test.", EXAMPLE, None, None)]);
+        let (stopped, _cells) =
+            crate::tests::expired::stopped_as(&served, &[(id(), Arc::from("a test"))], how);
+        example().with_zones(Arc::new(stopped))
+    };
+    let published = stopped(crate::tests::expired::Stop::Published);
+    let expired = stopped(crate::tests::expired::Stop::Expired);
     let aname = format!("{EXAMPLE}flat IN ANAME www.example.test.\n");
     let aname = example().with_zones(set(vec![zone_of("example.test.", &aname, None, None)]));
     for (service, allowed) in [
-        (&stopped, (Rcode::SERVFAIL, vec![])),
+        (&published, (Rcode::SERVFAIL, vec![])),
+        (&expired, (Rcode::SERVFAIL, vec![])),
         (
             &aname,
             (Rcode::REFUSED, vec![(18, super::ANAME.to_owned())]),

@@ -2,6 +2,7 @@
 //! stopped zone.
 
 use super::*;
+use crate::tests::expired::{Stop, stopped_as};
 
 #[tokio::test]
 async fn answers_the_test_zone() {
@@ -107,9 +108,17 @@ async fn an_ns_answer_carries_the_addresses_of_its_server() {
 }
 
 /// A zone that the start stopped answers SERVFAIL for every name in it, and so does an alias
-/// from another zone into it. The zone beside it still answers.
+/// from another zone into it. The zone beside it still answers. The same holds for the zone as a
+/// copy past its deadline, with no stop published. Break: the read of `zone.stopped()` alone in the
+/// answer of a zone answers the copy past its deadline.
 #[tokio::test]
 async fn a_stopped_zone_answers_servfail() {
+    for how in Stop::BOTH {
+        stopped_answers_servfail(how).await;
+    }
+}
+
+async fn stopped_answers_servfail(how: Stop) {
     let example = "$TTL 300\n\
                    @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
                    @   IN NS  ns.example.test.\n\
@@ -127,8 +136,8 @@ async fn a_stopped_zone_answers_servfail() {
         ("other-test", "other.test.", other),
     ]);
     let other_id = zone::ZoneId::new("other-test").expect("an id this test wrote");
-    let stopped = Arc::new(zones.with_stopped(&[(other_id, Arc::from("damaged"))]));
-    let service = serving(stopped, Vec::new());
+    let (stopped, _cells) = stopped_as(&zones, &[(other_id, Arc::from("damaged"))], how);
+    let service = serving(Arc::new(stopped), Vec::new());
 
     // Data, no data, no name and a referral alike.
     for (name, qtype) in [
@@ -139,7 +148,7 @@ async fn a_stopped_zone_answers_servfail() {
     ] {
         let query = query_for(&wire_of(name), qtype);
         let message = answer_from(&service, &query).await;
-        assert_eq!(message.rcode(), Rcode::SERVFAIL, "{name} {qtype}");
+        assert_eq!(message.rcode(), Rcode::SERVFAIL, "{name} {qtype} {how:?}");
         assert!(message.answers.is_empty(), "{name} {qtype}");
     }
     // The alias that led into the zone stays in the answer.

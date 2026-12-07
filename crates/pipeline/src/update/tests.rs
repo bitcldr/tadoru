@@ -1001,6 +1001,130 @@ async fn a_stopped_zone_answers_after_the_policy() {
     }
 }
 
+/// The zone of [`deleting`] as a copy past its deadline, with no stop published. The copy keeps the
+/// values of the zone, its policy among them, and names no primary. A real copy never reaches the
+/// read of the stop of an update: a secondary refuses each update first, with code 18. So this zone
+/// is made for the test.
+fn past_its_deadline(udp: bool) -> Zones {
+    let stops = [(ZoneId::new("example-test").unwrap(), Arc::from("expired"))];
+    let (set, _cells) = crate::tests::expired::stopped_as(
+        &deleting(udp, false),
+        &stops,
+        crate::tests::expired::Stop::Expired,
+    );
+    set
+}
+
+/// The expired form of [`a_stopped_zone_answers_after_the_policy`]: an update that the policy lets
+/// in gets SERVFAIL from a copy past its deadline, after the refusals, as from the published stop.
+/// The update adds an A record, which the policy lets in on the records that the copy still holds.
+/// Nothing reaches the channel. Break: the read of `zone.stopped()` alone in `judge` sends the
+/// update of the copy to the channel.
+#[tokio::test(start_paused = true)]
+async fn a_copy_past_its_deadline_answers_after_the_policy() {
+    use Transport::{Http3, Https, Tcp, Udp};
+    let named = "192.0.2.1";
+    let cases = [
+        (past_its_deadline(true), named, Udp, Rcode::SERVFAIL, vec![]),
+        (past_its_deadline(true), named, Tcp, Rcode::SERVFAIL, vec![]),
+        (
+            past_its_deadline(true),
+            "198.51.100.7",
+            Tcp,
+            Rcode::REFUSED,
+            vec![],
+        ),
+        (
+            past_its_deadline(true),
+            named,
+            Https,
+            Rcode::REFUSED,
+            vec![18],
+        ),
+        (
+            past_its_deadline(true),
+            named,
+            Http3,
+            Rcode::REFUSED,
+            vec![18],
+        ),
+        (past_its_deadline(false), named, Udp, Rcode::REFUSED, vec![]),
+        (
+            past_its_deadline(false),
+            named,
+            Tcp,
+            Rcode::SERVFAIL,
+            vec![],
+        ),
+    ];
+    let addition = || {
+        let record = add("laptop.example.test", address());
+        update("example.test", RecordType::SOA, &[record], true)
+    };
+    for (zones, client, transport, rcode, codes) in cases {
+        let (channel, mut requests) = mpsc::unbounded_channel();
+        let service = DnsService::new()
+            .open_to_every_address()
+            .with_zones(Arc::new(zones))
+            .with_updates(channel);
+        let mut out = Vec::new();
+        service
+            .handle(&addition(), context(client, transport), &mut out)
+            .await;
+        let message = Message::parse(&out).unwrap();
+        let found: Vec<u16> = message.edns.as_ref().map_or_else(Vec::new, |edns| {
+            edns.extended_errors()
+                .map(|error| error.unwrap().code().value())
+                .collect()
+        });
+        assert_eq!(
+            (message.rcode(), found),
+            (rcode, codes),
+            "{client} over {transport:?}"
+        );
+        assert!(
+            requests.try_recv().is_err(),
+            "nothing reached the channel, {client} over {transport:?}"
+        );
+    }
+    // The control: the same copy with its cell ahead sends the update to the channel.
+    let (channel, mut requests) = mpsc::unbounded_channel();
+    let stops = [(ZoneId::new("example-test").unwrap(), Arc::from("expired"))];
+    let (zones, cells) = crate::tests::expired::stopped_as(
+        &deleting(true, false),
+        &stops,
+        crate::tests::expired::Stop::Expired,
+    );
+    cells[0].set(std::time::SystemTime::now() + std::time::Duration::from_secs(1_000));
+    let service = DnsService::new()
+        .open_to_every_address()
+        .with_zones(Arc::new(zones))
+        .with_updates(channel);
+    let asked = {
+        let service = service.clone();
+        tokio::spawn(async move {
+            let mut out = Vec::new();
+            service
+                .handle(&addition(), context(named, Tcp), &mut out)
+                .await;
+            Message::parse(&out).unwrap().rcode()
+        })
+    };
+    // Bounded, so a regression that refuses the update fails here rather than waiting forever: the
+    // service keeps the sender alive. The clock of the test is paused, so the bound passes at once
+    // where nothing else can run.
+    let bound = std::time::Duration::from_secs(5);
+    let request = tokio::time::timeout(bound, requests.recv())
+        .await
+        .expect("the update reaches the channel within the bound")
+        .expect("the channel is open");
+    request.reply.send(reply_of(Rcode::NOERROR));
+    let rcode = tokio::time::timeout(bound, asked)
+        .await
+        .expect("the answer comes within the bound");
+    assert_eq!(rcode.unwrap(), Rcode::NOERROR);
+}
+
 /// [`zones`] with `example.test` frozen at serial 1, and checked to be.
 fn frozen() -> Arc<Zones> {
     let freeze = zone::journal::Frozen {
@@ -1362,6 +1486,7 @@ fn a_freeze_changes_only_an_allowed_update() {
     ];
     let mut seen = std::collections::HashSet::new();
     let apex = Name::from_text("example.test").unwrap();
+    let clock = crate::stop::Clock::new();
     for query in &queries {
         let read = Update::parse(query).unwrap();
         // The zone that the freeze holds, for an update of its apex or below it.
@@ -1370,8 +1495,8 @@ fn a_freeze_changes_only_an_allowed_update() {
             for sender in ["192.0.2.1", "198.51.100.7"] {
                 let sender: IpAddr = sender.parse().unwrap();
                 for transport in [Udp, Tcp, Tls, Https, Quic, Http3] {
-                    let before = judge(&served, list, &read, sender, transport);
-                    let after = judge(&frozen, list, &read, sender, transport);
+                    let before = judge(&served, list, &read, sender, transport, &clock);
+                    let after = judge(&frozen, list, &read, sender, transport, &clock);
                     let expected = match before {
                         Verdict::Allowed if held => Verdict::Frozen,
                         other => other,
@@ -1406,6 +1531,7 @@ fn an_update_over_either_version_of_doh_is_prohibited() {
     let query = inside("example.test");
     let read = Update::parse(&query).unwrap();
     let sender: IpAddr = "192.0.2.1".parse().unwrap();
+    let clock = crate::stop::Clock::new();
     for (transport, verdict) in [
         (Transport::Tcp, Verdict::Allowed),
         (Transport::Tls, Verdict::Allowed),
@@ -1414,7 +1540,7 @@ fn an_update_over_either_version_of_doh_is_prohibited() {
         (Transport::Http3, Verdict::Prohibited),
     ] {
         assert_eq!(
-            judge(&served, &list, &read, sender, transport),
+            judge(&served, &list, &read, sender, transport, &clock),
             verdict,
             "{transport:?}"
         );

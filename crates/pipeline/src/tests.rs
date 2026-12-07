@@ -2138,6 +2138,7 @@ pub(crate) async fn answer_logged(
         origin: Origin::Server,
         subnet: Subnet::Absent,
         held: &held,
+        clock: &crate::stop::Clock::new(),
     };
     let answer = service
         .resolve_or_answer_locally(&request, &policy, deciding, true)
@@ -2722,6 +2723,9 @@ mod zones;
 
 /// The answers of a secondary zone: its SERVFAIL with no copy or an expired one, and EDNS EXPIRE.
 mod secondary;
+
+/// A copy past its deadline on the query path, and the two forms of a stop that other tests share.
+pub(crate) mod expired;
 
 /// The address sets of ANAME owners, and the lookups of the flattening task.
 mod flattening;

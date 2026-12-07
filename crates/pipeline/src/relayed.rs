@@ -60,17 +60,19 @@ impl QueryContext {
 }
 
 /// The verdict on an update that read: REFUSED for a datagram that came through a relay, ahead of
-/// every rule, and else [`update::judge`] on the client of `ctx`.
+/// every rule, and else [`update::judge`] on the client of `ctx`, at `clock`.
 pub(crate) fn judged(
     zones: &Zones,
     query_from: &[IpNet],
     read: &Update<'_>,
     ctx: &QueryContext,
+    clock: &crate::stop::Clock,
 ) -> update::Verdict {
     if refused(ctx) {
         return update::Verdict::Refused;
     }
-    update::judge(zones, query_from, read, ctx.client_ip(), ctx.transport())
+    let (sender, transport) = (ctx.client_ip(), ctx.transport());
+    update::judge(zones, query_from, read, sender, transport, clock)
 }
 
 /// The verdict on an update that did not read: REFUSED for a datagram that came through a relay,

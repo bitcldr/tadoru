@@ -9438,6 +9438,7 @@ async fn chained(qtype: RecordType, segment: Answer<'static>) -> (String, Option
         origin: Origin::Server,
         subnet: Subnet::Absent,
         held: &held,
+        clock: &crate::stop::Clock::new(),
     };
     let from = name("www.corp.example");
     // The answer that the check returns where the chain has nothing to do, and whether it does.

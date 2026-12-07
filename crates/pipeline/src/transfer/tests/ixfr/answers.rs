@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::tests::browsing::Tally;
+use crate::tests::expired::{Stop, stopped_as};
 use crate::transfer::{CutReason, Ended};
 
 /// The series of `dns_ixfr_answers_total` with `transport`, `kind` and `reason`.
@@ -35,7 +36,8 @@ const fn half_away(serial: u32) -> u32 {
 }
 
 /// No refusal and no failure counts in `dns_ixfr_answers_total`: a stranger over TCP and over UDP,
-/// a stopped zone, and a client behind that finds every place taken. The control: the same client
+/// a stopped zone, the zone as a copy past its deadline with no stop, and a client behind that
+/// finds every place taken. The control: the same client
 /// at the serial of the full server gets the SOA, which takes no place, and counts once. Break:
 /// count before the check of the client, of the state or of the places.
 #[tokio::test]
@@ -49,13 +51,20 @@ async fn a_refusal_or_a_failure_counts_no_ixfr_answer() {
     let refused = udp_from(&service, "198.51.100.7", 2).await;
     assert_eq!(refused.rcode(), Rcode::REFUSED);
     let id = served(&set).id().clone();
-    let stopped = Arc::new(set.with_stopped(&[(id, Arc::from("a test"))]));
-    let stopped = gated(&stopped, crate::Ixfr::Incremental);
-    assert_eq!(
-        coded(&ask_from(&stopped, CLIENT, 2).await).0,
-        Rcode::SERVFAIL
-    );
-    assert_eq!(udp_from(&stopped, CLIENT, 2).await.rcode(), Rcode::SERVFAIL);
+    for how in Stop::BOTH {
+        let (stopped, _cells) = stopped_as(&set, &[(id.clone(), Arc::from("a test"))], how);
+        let stopped = gated(&Arc::new(stopped), crate::Ixfr::Incremental);
+        assert_eq!(
+            coded(&ask_from(&stopped, CLIENT, 2).await).0,
+            Rcode::SERVFAIL,
+            "{how:?}"
+        );
+        assert_eq!(
+            udp_from(&stopped, CLIENT, 2).await.rcode(),
+            Rcode::SERVFAIL,
+            "{how:?}"
+        );
+    }
     let full = crate::transfer::TransferLimits {
         transfers: 0,
         ..roomy()

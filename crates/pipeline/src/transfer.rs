@@ -354,8 +354,7 @@ impl Transfer {
         kind: (TransferKind, Option<WholeReason>),
         held: Held,
     ) -> Self {
-        let expire = expire_of(request, zone);
-        Self::new(Body::Whole(Arc::clone(zone)), request, ctx, kind, held).with_expire(expire)
+        Self::new(Body::Whole(Arc::clone(zone)), request, ctx, kind, held)
     }
 
     /// The differences `run` of `zone` from the serial of the client, which end at `soa`, the SOA
@@ -381,7 +380,6 @@ impl Transfer {
             (TransferKind::IxfrIncremental, None),
             held,
         )
-        .with_expire(expire_of(request, zone))
     }
 
     /// The same transfer, whose first message carries `expire` as its EDNS EXPIRE.
@@ -627,13 +625,14 @@ impl DnsService {
 
     /// The decision on a transfer query, in order: the transport, the shape of the query, then the
     /// zone and the client. A client learns that a zone exists only where the zone allows it, by
-    /// the rule of the update path.
+    /// the rule of the update path. The stop of the zone is read at `clock`.
     pub(crate) fn decide_transfer<'a>(
         &self,
         request: &Message<'a>,
         ctx: &QueryContext,
         policy: &Policy,
         entry: Entry,
+        clock: &crate::stop::Clock,
     ) -> Decision<'a> {
         if let Some(refusal) = crate::edns_refusal(request) {
             return Decision::answer(refusal);
@@ -717,15 +716,21 @@ impl DnsService {
             return refused("stranger", None);
         }
         // 4. The state, for a client that the zone allows. A stopped zone answers SERVFAIL for
-        // every name, a transfer included, for each reason that the witness stops one. A zone
-        // with an ANAME stays refused: a secondary cannot read the ANAME, and the set
-        // flattened from it changes with no new serial.
-        if zone.stopped().is_some() {
+        // every name, a transfer included, for each reason that the witness stops one, and so does
+        // a copy past its deadline. A zone with an ANAME stays refused: a secondary cannot read the
+        // ANAME, and the set flattened from it changes with no new serial.
+        //
+        // EDNS EXPIRE comes from the same load of the cell. It is read here, after the checks of
+        // the client, so a client that the zone does not allow never makes the server read the
+        // deadline of a copy.
+        let served = crate::stop::served(zone, clock);
+        if let crate::stop::Served::Stopped(_) = served {
             if !datagram {
                 outcome(kind_of(question.qtype), "failed");
             }
             return Decision::answer(Answer::code(Rcode::SERVFAIL));
         }
+        let expire = expire_of(request, zone, served);
         if !zone.anames().is_empty() {
             return refused("aname", Some(ANAME));
         }
@@ -750,15 +755,14 @@ impl DnsService {
                 true => {
                     // No SOA goes, so no line says that one did.
                     IxfrAnswer::OverTcp(Some(WholeReason::WholeZoneTime)).count(ctx);
-                    over_tcp().with_expire(expire_of(request, zone))
+                    over_tcp().with_expire(expire)
                 }
                 false => {
                     let answer = match behind {
                         true => IxfrAnswer::OverTcp(None),
                         false => IxfrAnswer::Current,
                     };
-                    with_the_soa(zone, ctx, client_serial, answer)
-                        .with_expire(expire_of(request, zone))
+                    with_the_soa(zone, ctx, client_serial, answer).with_expire(expire)
                 }
             });
         }
@@ -795,7 +799,7 @@ impl DnsService {
                     outcome(TransferKind::IxfrWhole.family(), "sent");
                     return Decision::answer(
                         with_the_soa(zone, ctx, client_serial, IxfrAnswer::Current)
-                            .with_expire(expire_of(request, zone)),
+                            .with_expire(expire),
                     );
                 }
                 TransferKind::IxfrWhole
@@ -832,9 +836,10 @@ impl DnsService {
                         match place.with_run(footprint) {
                             Ok(held) => {
                                 IxfrAnswer::Incremental.count(ctx);
-                                return Decision::Transfer(Transfer::incremental(
-                                    zone, run, request, ctx, held,
-                                ));
+                                return Decision::Transfer(
+                                    Transfer::incremental(zone, run, request, ctx, held)
+                                        .with_expire(expire),
+                                );
                             }
                             // The whole zone then takes the place, through the admission of its
                             // version, which can refuse it in turn.
@@ -852,7 +857,9 @@ impl DnsService {
                 if kind == TransferKind::IxfrWhole {
                     IxfrAnswer::Whole(reason).count(ctx);
                 }
-                Decision::Transfer(Transfer::whole(zone, request, ctx, (kind, reason), held))
+                Decision::Transfer(
+                    Transfer::whole(zone, request, ctx, (kind, reason), held).with_expire(expire),
+                )
             }
             Err(limit) => busy(limit),
         }
@@ -1031,11 +1038,14 @@ fn current<'a>(zone: &zone::Zone) -> Answer<'a> {
 }
 
 /// The seconds of EDNS EXPIRE of `zone` that an answer to `request` carries, where the query asked
-/// for the option, read now: after every check of the transfer, so a client that the zone does not
-/// allow never makes the server read the deadline of a copy.
-fn expire_of(request: &Message<'_>, zone: &zone::Zone) -> Option<u32> {
+/// for the option, by `served`, what the zone answers at the clock of the query.
+fn expire_of(
+    request: &Message<'_>,
+    zone: &zone::Zone,
+    served: crate::stop::Served<'_>,
+) -> Option<u32> {
     match crate::expire::asked(request) {
-        true => crate::expire::seconds_of(zone, std::time::SystemTime::now()),
+        true => crate::expire::seconds_of(zone, served),
         false => None,
     }
 }

@@ -38,8 +38,8 @@
 //! The rest are helpers of those stages: `rate` (the window of each client), `gate` (the
 //! admission of the queries of one connection), `relayed` (the claims of a relay), `scoped` (answers true for part of the
 //! internet), `flattened` (the address sets of ANAME owners), `designation` (the SVCB records of
-//! the resolver name), `identity` (the configuration a cached answer depends on), `meters`,
-//! `telemetry` and `path_text`.
+//! the resolver name), `identity` (the configuration a cached answer depends on), `stop` (the stop
+//! of a zone at the clock of a query), `meters`, `telemetry` and `path_text`.
 
 mod answer;
 mod cached;
@@ -68,6 +68,7 @@ pub mod scoped;
 mod search;
 mod settings;
 mod steps;
+mod stop;
 mod stranger;
 /// The stranger mode of the fuzz target `pipeline`.
 #[cfg(any(test, fuzzing))]
@@ -1431,6 +1432,7 @@ impl DnsService {
             origin: Origin::Server,
             subnet: Subnet::Absent,
             held: &held,
+            clock: &stop::Clock::new(),
         };
         let deadline = tokio::time::Instant::now() + policy.settings.deadline;
         let answer = tokio::time::timeout_at(
@@ -2031,16 +2033,9 @@ impl DnsService {
     /// calls [`DnsService::handle_stream`]. An IXFR over UDP, behind the gate
     /// [`Settings::ixfr`], gets the SOA of its zone here, which is one answer and no transfer.
     pub async fn handle(&self, query: &[u8], ctx: QueryContext, out: &mut Vec<u8>) -> Response {
-        match self.answer(query, ctx, out, Entry::Single).await {
-            Streamed::Once(response) => response,
-            // Never reached: the transport check of a transfer refuses every one that comes through
-            // this entry point. Dropping it gives its places back.
-            Streamed::Transfer(transfer) => {
-                drop(transfer);
-                out.clear();
-                Response::Drop
-            }
-        }
+        let clock = stop::Clock::new();
+        let streamed = self.answer(query, ctx, out, Entry::Single, &clock).await;
+        stop::single(streamed, out)
     }
 
     /// Answer one query of a stream transport: one message, as [`DnsService::handle`] answers it,
@@ -2052,7 +2047,8 @@ impl DnsService {
         ctx: QueryContext,
         out: &mut Vec<u8>,
     ) -> Streamed {
-        self.answer(query, ctx, out, Entry::Stream).await
+        let clock = stop::Clock::new();
+        self.answer(query, ctx, out, Entry::Stream, &clock).await
     }
 
     /// The body of both entry points.
@@ -2065,6 +2061,7 @@ impl DnsService {
         mut ctx: QueryContext,
         out: &mut Vec<u8>,
         entry: Entry,
+        clock: &stop::Clock,
     ) -> Streamed {
         // The rate limit, before the bytes are parsed, so a flood of malformed packets costs a
         // client its budget exactly as a flood of queries does. The address comes from the socket,
@@ -2121,7 +2118,7 @@ impl DnsService {
 
         // An update goes its own way before the parse, which refuses the records of a deletion.
         if update::is_update(query) {
-            let (read, mut verdict, asking) = self.update_judged(query, &ctx, &policy);
+            let (read, mut verdict, asking) = self.update_judged(query, &ctx, &policy, clock);
             // Whether the command applier counts the update, which it does where the deadline
             // passed while it held the request (`update::Pending`).
             let mut counted_later = false;
@@ -2176,12 +2173,13 @@ impl DnsService {
             },
             subnet,
             held: &held,
+            clock,
         };
         // A zone transfer is decided apart from every question about a name, in the place of the
         // checks of `decide` that it shares.
         let transferring = transfer::asks_transfer(&request);
         let decided = match transferring {
-            true => match self.decide_transfer(&request, &ctx, &policy, entry) {
+            true => match self.decide_transfer(&request, &ctx, &policy, entry, clock) {
                 transfer::Decision::Answer(answer) => {
                     (Some(*answer), query_log::PolicyState::Applied, None)
                 }
@@ -3017,6 +3015,8 @@ struct Deciding<'a> {
     /// The compiled sets this query is answered against, held for the whole query so a refresh
     /// cannot change them halfway.
     held: &'a blocklist::Sources,
+    /// The clock that every read of the stop of a zone in this query takes.
+    clock: &'a stop::Clock,
 }
 
 /// The answer to a query whose OPT record this server cannot read, or `None` where it can. The

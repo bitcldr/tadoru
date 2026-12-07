@@ -769,8 +769,8 @@ pub(crate) fn unread(
 /// The zone section decides first ([`zone_verdict`]). At a held zone, a sender that a rule names
 /// is held to the policy. An update over DNS over HTTPS is refused, because the address of its
 /// sender can come from a header of a proxy, which is a claim rather than a handshake.
-/// An update that the policy lets in gets SERVFAIL where the zone is stopped, and REFUSED where it
-/// is frozen, in the order of the command applier. A stopped zone is never frozen
+/// An update that the policy lets in gets SERVFAIL where the zone is stopped at `clock`, and
+/// REFUSED where it is frozen, in the order of the command applier. A stopped zone is never frozen
 /// (`Zone::with_frozen`), so the order of the two only follows the applier.
 ///
 /// The stop comes after the refusals and before the channel. A stopped zone holds no record, and a
@@ -786,6 +786,7 @@ pub(crate) fn judge(
     update: &Update<'_>,
     sender: IpAddr,
     transport: Transport,
+    clock: &crate::stop::Clock,
 ) -> Verdict {
     match zone_verdict(zones, query_from, update.zone(), sender) {
         Err(verdict) => verdict,
@@ -802,8 +803,8 @@ pub(crate) fn judge(
             if transport.is_http() || !zone.allows(update, sender, over_wire) {
                 return Verdict::Prohibited;
             }
-            match zone.stopped() {
-                Some(reason) => {
+            match crate::stop::served(zone, clock) {
+                crate::stop::Served::Stopped(reason) => {
                     tracing::debug!(
                         zone = %zone.id(),
                         reason,
@@ -811,7 +812,7 @@ pub(crate) fn judge(
                     );
                     Verdict::Stopped
                 }
-                None => match zone.frozen() {
+                crate::stop::Served::Serves { .. } => match zone.frozen() {
                     Some(freeze) => {
                         tracing::debug!(
                             zone = %zone.id(),

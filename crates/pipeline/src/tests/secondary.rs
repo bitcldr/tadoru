@@ -10,6 +10,7 @@ use zone::copy::{Copy, CopyDeadline};
 use zone::{Notifiers, Overrides, Zone, ZoneId, Zones};
 
 use super::*;
+use crate::tests::expired::Stop;
 
 /// The primary of every secondary of these tests.
 const PRIMARY: &str = "192.0.2.53";
@@ -67,8 +68,14 @@ fn copy_of(apex: &str, tail: &str, deadline: Option<&CopyDeadline>) -> Zone {
 /// - `home.test`, a primary of this server, with an alias into `copy.test`.
 /// - `shut.test`, a primary that only `10.0.0.0/8` may ask.
 fn standard(now: SystemTime) -> (Arc<Zones>, CopyDeadline) {
+    standard_as(now, Stop::Published)
+}
+
+/// [`standard`], with the copy of `gone.test` expired as `how` says: its stop published, or its
+/// cell 60 seconds in the past with no stop.
+fn standard_as(now: SystemTime, how: Stop) -> (Arc<Zones>, CopyDeadline) {
     let cell = CopyDeadline::new(now + Duration::from_secs(LEFT));
-    let gone = CopyDeadline::new(now + Duration::from_secs(LEFT));
+    let gone = CopyDeadline::new(now - Duration::from_secs(60));
     let zones = vec![
         copy_of(
             "copy.test",
@@ -103,6 +110,9 @@ fn standard(now: SystemTime) -> (Arc<Zones>, CopyDeadline) {
         )),
     ];
     let set = Zones::new(zones, zone::Served::Upstream).unwrap();
+    if how == Stop::Expired {
+        return (Arc::new(set), cell);
+    }
     let expired = [(id_of("gone.test"), Arc::from("expired"))];
     (Arc::new(set.with_stopped(&expired)), cell)
 }
@@ -151,12 +161,20 @@ fn left_of_the_cell(seconds: u32) -> bool {
 }
 
 /// A secondary with no copy and one whose copy expired answer SERVFAIL for every name, the apex
-/// included, with AA clear and no EXPIRE where the query asked. The control: the copy of a
-/// secondary that serves answers its names. Break: an answer of a stopped zone as served gives
-/// the expired copy its address.
+/// included, with AA clear and no EXPIRE where the query asked: the expired one with its stop
+/// published, and with its cell passed before the stop is published. The control: the copy of a
+/// secondary that serves answers its names. Breaks: an answer of a stopped zone as served gives
+/// the expired copy its address; the read of `zone.stopped()` alone gives the copy past its cell
+/// its address.
 #[tokio::test]
 async fn an_unloaded_and_an_expired_secondary_answer_servfail() {
-    let (zones, _) = standard(SystemTime::now());
+    for how in Stop::BOTH {
+        unloaded_and_expired_answer_servfail(how).await;
+    }
+}
+
+async fn unloaded_and_expired_answer_servfail(how: Stop) {
+    let (zones, _) = standard_as(SystemTime::now(), how);
     let service = service_of(zones);
     for zone in ["corp.test", "gone.test"] {
         for (name, qtype) in [
@@ -167,7 +185,12 @@ async fn an_unloaded_and_an_expired_secondary_answer_servfail() {
             for transport in [Transport::Udp, Transport::Tcp] {
                 let query = asking(&name, qtype, Some(Some(Expire::Asked)));
                 let message = answered(&service, &query, transport).await;
-                assert_eq!(message.rcode(), Rcode::SERVFAIL, "{name} {transport:?}");
+                assert_eq!(
+                    message.rcode(),
+                    Rcode::SERVFAIL,
+                    "{name} {transport:?} {how:?}"
+                );
+                assert!(!message.flags.authoritative(), "{name} {how:?}");
                 assert!(message.answers.is_empty(), "{name}");
                 assert_eq!(expire_in(&message), None, "{name}");
             }

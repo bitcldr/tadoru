@@ -33,6 +33,7 @@ impl DnsService {
         query: &'q [u8],
         ctx: &QueryContext,
         policy: &'p Policy,
+        clock: &crate::stop::Clock,
     ) -> (
         Option<dns_proto::Update<'q>>,
         update::Verdict,
@@ -47,7 +48,7 @@ impl DnsService {
                     .meters
                     .now()
                     .count_query(ctx.transport(), Opcode::UPDATE);
-                let verdict = relayed::judged(zones, query_from, &read, ctx);
+                let verdict = relayed::judged(zones, query_from, &read, ctx, clock);
                 // An OPT record of a version this server does not speak is BADVERS, which
                 // `update::write` answers. It never reaches the command applier. Review found
                 // it queued.

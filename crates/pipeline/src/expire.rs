@@ -7,9 +7,9 @@
 //! an IXFR. A referral, an answer of a zone that this build serves itself, and every answer with
 //! AA clear carry none (section 3.3).
 
-use std::time::SystemTime;
-
 use dns_proto::{Expire, Message};
+
+use crate::stop::Served;
 
 /// Whether `request` asks for EDNS EXPIRE: its OPT record carries the option with no data
 /// (section 2). An option of 4 octets, or of a length that the RFC does not define, is no ask.
@@ -20,18 +20,22 @@ pub(crate) fn asked(request: &Message<'_>) -> bool {
         .is_some_and(|edns| edns.expire() == Some(Expire::Asked))
 }
 
-/// The seconds that an answer of `zone` gives in its option at `now`, or `None` where it gives
-/// none. A zone of this build and a stopped zone give none. The zone of a copy gives what is left
-/// until the deadline of its copy, read from the cell that it answers by (section 3.2), held to the
-/// 32 bits of the option. A secondary whose zone carries no cell gives none, never the field of its
-/// SOA. Any other zone of the operator, a primary, gives the EXPIRE field of its SOA (section 3.1).
-pub(crate) fn seconds_of(zone: &zone::Zone, now: SystemTime) -> Option<u32> {
-    if zone.origin() != zone::Origin::Operator || zone.stopped().is_some() {
+/// The seconds that an answer of `zone` gives in its option, or `None` where it gives none, by
+/// `served`, what the zone answers at the clock of the query ([`crate::stop::served`]). A zone of
+/// this build and a stopped zone give none, a copy past its deadline included. The zone of a copy
+/// gives what is left until the deadline of its copy, from the same load of the cell that decided
+/// it serves (section 3.2), held to the 32 bits of the option. A secondary whose zone carries no
+/// cell gives none, never the field of its SOA. Any other zone of the operator, a primary, gives the
+/// EXPIRE field of its SOA (section 3.1).
+pub(crate) fn seconds_of(zone: &zone::Zone, served: Served<'_>) -> Option<u32> {
+    let Served::Serves { left } = served else {
+        return None;
+    };
+    if zone.origin() != zone::Origin::Operator {
         return None;
     }
-    if let Some(deadline) = zone.copy_deadline() {
-        let left = deadline.left(now).as_secs();
-        return Some(u32::try_from(left).unwrap_or(u32::MAX));
+    if let Some(left) = left {
+        return Some(u32::try_from(left.as_secs()).unwrap_or(u32::MAX));
     }
     if zone.overrides().notifiers().is_some() {
         return None;

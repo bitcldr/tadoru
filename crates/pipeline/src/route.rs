@@ -2146,6 +2146,9 @@ impl DnsService {
         // that a chase starts at the target of an alias answers no question name, so it gives none.
         let asks_expire = crate::expire::asked(request) && answer.is_empty();
         let mut expire: Option<Option<u32>> = None;
+        // What the last zone of the chain answers, from its one load of the cell: an alias inside a
+        // zone reads the zone again, and a second load could give the next hop another verdict.
+        let mut last: Option<(&zone::Zone, crate::stop::Served<'_>)> = None;
         // One turn per link of the longest chain a revision can hold, plus the turn that finds
         // the data at the end of it. `config` refuses a longer chain and a loop while it checks
         // the revision, so the loop below cannot run out inside a published snapshot. It is
@@ -2215,15 +2218,22 @@ impl DnsService {
                     None => return Answer::refused_in_zone(answer, transport),
                 }
             }
+            // One load of the cell of a copy decides both the stop and EXPIRE, for each hop in it.
+            let served = match last {
+                Some((zone, served)) if std::ptr::eq(zone, holder) => served,
+                _ => crate::stop::served(holder, deciding.clock),
+            };
+            last = Some((holder, served));
             let expire = *expire.get_or_insert_with(|| match asks_expire {
-                true => crate::expire::seconds_of(holder, std::time::SystemTime::now()),
+                true => crate::expire::seconds_of(holder, served),
                 false => None,
             });
             // A zone that the start stopped answers nothing: its files can lack an update that was
-            // answered, or hold a record that an update took away.
+            // answered, or hold a record that an update took away. A copy past its deadline answers
+            // the same, before the refresh task publishes its stop.
             // An alias into it ends the same way.
             // The aliases that led here are true, as the arm of an ANAME owner keeps them.
-            if holder.stopped().is_some() {
+            if let crate::stop::Served::Stopped(_) = served {
                 return match answer.is_empty() {
                     true => Answer::code(Rcode::SERVFAIL),
                     false => Answer {
