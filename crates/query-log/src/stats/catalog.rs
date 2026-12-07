@@ -274,7 +274,7 @@ pub(crate) struct Summary {
     /// that the scan did not pass, or a frame of a later version.
     pub(crate) len: u64,
     /// The place of the last valid frame and its first bytes.
-    last: Option<(u64, [u8; FIXED_BYTES])>,
+    pub(crate) last: Option<(u64, [u8; FIXED_BYTES])>,
     pub(crate) faults: Faults,
     /// The floor of the stats of the scan.
     floor: i64,

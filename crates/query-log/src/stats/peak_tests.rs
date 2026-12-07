@@ -1,0 +1,152 @@
+//! The most memory that one read takes: 744 hours, each with a seal and a correction that waits
+//! in the view, every one with full counters. A read holds one sum of each hour, and no copy of
+//! the corrections beside it.
+//!
+//! A counting allocator replaces the global one of the test binary of the crate. It counts only
+//! on a thread that turned it on, so every other test allocates as before. To read the counts,
+//! run `cargo test -p query-log --lib -- stats::peak_tests --nocapture`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+use super::catalog_tests::{seal, sealed, store, write};
+use super::hourly_tests::{DAY, tree as tree_of, view_of};
+use super::{HOURLY_HOURS, Stats};
+use crate::frame::{Body, Correction, Counters, MAX_RCODES, MAX_TYPES, Sampling};
+use crate::rollup::{HOUR_MS, SealKey, month_of};
+
+/// The global allocator: [`System`], with the bytes that the thread holds, and the most it held,
+/// counted while the thread has it on.
+struct Counting;
+
+thread_local! {
+    static ON: Cell<bool> = const { Cell::new(false) };
+    static HELD: Cell<i64> = const { Cell::new(0) };
+    static MOST: Cell<i64> = const { Cell::new(0) };
+}
+
+/// Count `bytes` more held on this thread, where it has the count on.
+fn count(bytes: i64) {
+    if ON.with(Cell::get) {
+        let held = HELD.with(|held| {
+            held.set(held.get() + bytes);
+            held.get()
+        });
+        MOST.with(|most| most.set(most.get().max(held)));
+    }
+}
+
+/// The size of `layout` as a count.
+fn size(layout: Layout) -> i64 {
+    i64::try_from(layout.size()).unwrap_or(i64::MAX)
+}
+
+// SAFETY: every call goes to `System` unchanged; the count only reads and writes cells of the
+// thread, which allocate nothing.
+#[allow(unsafe_code)]
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count(size(layout));
+        // SAFETY: the caller holds the contract of `GlobalAlloc::alloc`.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        count(-size(layout));
+        // SAFETY: the caller holds the contract of `GlobalAlloc::dealloc`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        count(i64::try_from(new_size).unwrap_or(i64::MAX) - size(layout));
+        // SAFETY: the caller holds the contract of `GlobalAlloc::realloc`.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// The most bytes that this thread held above what it held before, while `run` ran.
+fn most_of<T>(run: impl FnOnce() -> T) -> (T, i64) {
+    HELD.with(|held| held.set(0));
+    MOST.with(|most| most.set(0));
+    ON.with(|on| on.set(true));
+    let out = run();
+    ON.with(|on| on.set(false));
+    (out, MOST.with(Cell::get))
+}
+
+/// Counters of `queries` questions with every type and every code that they can hold.
+fn full(queries: u64) -> Counters {
+    let mut counters = Counters {
+        queries,
+        ..Counters::default()
+    };
+    counters.types = (1..=MAX_TYPES as u16).map(|code| (code, 1)).collect();
+    counters.rcodes = (0..MAX_RCODES as u16).map(|code| (code, 1)).collect();
+    counters.bands[3] = queries;
+    counters.band_sums[3] = queries * 1_000;
+    counters
+}
+
+/// 744 hours, each with a seal and a correction that waits in the view, all with full counters:
+/// `hourly` holds at most 1.5 times the bytes of 744 sums, and `latency` at most 16 sums. Break:
+/// keep a copy of the corrections that wait beside the sums.
+#[test]
+fn a_read_holds_one_sum_of_each_hour() {
+    let (root, tree) = store();
+    let hours = usize::try_from(HOURLY_HOURS).unwrap();
+    let first = DAY - HOURLY_HOURS * HOUR_MS;
+    let mut by_month: Vec<((i32, u8), Vec<Body<'static>>)> = Vec::new();
+    let mut last = None;
+    for at in 0..HOURLY_HOURS {
+        let hour = first + at * HOUR_MS;
+        let mut one = seal(hour, u32::try_from(at).unwrap());
+        one.counters = full(MAX_TYPES as u64);
+        last = Some(SealKey::of(&one));
+        let month = month_of(hour);
+        match by_month.last_mut() {
+            Some((last, bodies)) if *last == month => bodies.push(sealed(one)),
+            _ => by_month.push((month, vec![sealed(one)])),
+        }
+    }
+    for (month, bodies) in &by_month {
+        write(&tree, *month, bodies);
+    }
+    let stats = Stats::new(tree_of(root.path()), 400);
+    let mut view = view_of(DAY, 3, last, 0);
+    view.corrections = (0..HOURLY_HOURS)
+        .map(|at| Correction {
+            hour: first + at * HOUR_MS,
+            counters: full(MAX_TYPES as u64),
+            sampling: Sampling::default(),
+        })
+        .collect();
+    stats.publish(view);
+    let (from, to, now) = (first, DAY - HOUR_MS, DAY + 10 * 60_000);
+    // A first read builds the catalog, which charges its own bytes.
+    assert_eq!(stats.hourly(from, to, now).unwrap().len(), hours);
+    // A sum with its counters inline, as an hour of the read holds it.
+    let (sum, one) = most_of(|| Box::new(full(MAX_TYPES as u64)));
+    drop(sum);
+    let (answer, hourly) = most_of(|| stats.hourly(from, to, now).unwrap());
+    assert_eq!(answer.len(), hours);
+    assert!(
+        answer
+            .iter()
+            .all(|hour| hour.hourly.queries == 2 * MAX_TYPES as u64)
+    );
+    drop(answer);
+    let (latency, timed) = most_of(|| stats.latency(from, to, now).unwrap());
+    assert_eq!(latency.queries, 2 * MAX_TYPES as u64 * HOURLY_HOURS as u64);
+    let sums = one * HOURLY_HOURS;
+    eprintln!("a sum {one} bytes, hourly {hourly}, latency {timed}");
+    assert!(
+        hourly < sums + sums / 2,
+        "hourly held {hourly} bytes, a sum {one}"
+    );
+    assert!(timed < 16 * one, "latency held {timed} bytes, a sum {one}");
+}

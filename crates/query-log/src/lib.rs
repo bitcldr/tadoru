@@ -210,6 +210,7 @@ mod start_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod state_root_binding_tests;
 pub mod stats;
+pub use stats::{HourStats, Stats, StatsError, View};
 #[cfg(test)]
 mod tallies_tests;
 #[cfg(test)]

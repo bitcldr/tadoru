@@ -31,7 +31,7 @@ const DECEMBER: (i32, u8) = (2026, 12);
 const NOVEMBER: (i32, u8) = (2026, 11);
 const OCTOBER: (i32, u8) = (2026, 10);
 
-fn store() -> (tempfile::TempDir, Tree) {
+pub(super) fn store() -> (tempfile::TempDir, Tree) {
     let root = tempfile::tempdir().unwrap();
     let tree = Tree::make(
         root.path(),
@@ -42,14 +42,14 @@ fn store() -> (tempfile::TempDir, Tree) {
     (root, tree)
 }
 
-fn path_of(root: &Path, month: (i32, u8)) -> PathBuf {
+pub(super) fn path_of(root: &Path, month: (i32, u8)) -> PathBuf {
     let path = root.join("telemetry").join(month_path(month.0, month.1));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     path
 }
 
 /// The seal of the hour that starts at `hour`, covering frame `frame` of segment 1.
-fn seal(hour: i64, frame: u32) -> Seal {
+pub(super) fn seal(hour: i64, frame: u32) -> Seal {
     Seal {
         hour,
         hours: 1,
@@ -72,7 +72,7 @@ fn seal(hour: i64, frame: u32) -> Seal {
     }
 }
 
-fn sealed(seal: Seal) -> Body<'static> {
+pub(super) fn sealed(seal: Seal) -> Body<'static> {
     Body::Seal(Box::new(seal))
 }
 
@@ -86,7 +86,7 @@ fn of_len(number: u32, hour: i64, len: usize, from: u32) -> Vec<u8> {
 }
 
 /// Append `bodies` to the month file of `month`, as the writer does, and sync them.
-fn write(tree: &Tree, month: (i32, u8), bodies: &[Body<'_>]) {
+pub(super) fn write(tree: &Tree, month: (i32, u8), bodies: &[Body<'_>]) {
     let found = read_month(tree, month.0, month.1).unwrap();
     let mut file = MonthFile::open(tree, month.0, month.1, found.as_ref()).unwrap();
     for body in bodies {
@@ -1079,6 +1079,74 @@ fn a_scan_of_the_largest_window_keeps_a_small_index() {
     assert_eq!(files[0].refused, vec![DAY]);
     assert_eq!(catalog.index_bytes, 3_653 * (size_of::<u32>() + 1));
     assert_eq!(files[0].charge.bytes(), files[0].bytes());
+}
+
+/// A seal written again behind other seals of its day is kept once: the scan walks every seal of
+/// the day, not only the last one. Break: compare a seal with the last of its day alone.
+#[test]
+fn a_seal_written_again_behind_its_day_is_kept_once() {
+    let (_root, tree) = store();
+    let day = DAY - 5 * DAY_MS;
+    let mut bodies = day_of_seals(day, 6, 0);
+    bodies.push(sealed(seal(day, 0)));
+    write(&tree, DECEMBER, &bodies);
+    let file = only(&tree);
+    assert_eq!(file.seals.len(), 6);
+    assert!(file.refused.is_empty());
+}
+
+/// The list before each seal of the index is charged during the scan: 4,096 seals settle at the
+/// same bytes as their peak without it, and a limit between those bytes and the peak with it is
+/// busy. Break: push onto that list with no charge.
+#[test]
+fn the_index_of_a_scan_is_charged_while_it_scans() {
+    let (_root, tree) = store();
+    let first = DAY - 180 * DAY_MS;
+    let bodies: Vec<Body<'static>> = (0..4_096)
+        .map(|at| sealed(seal(first + i64::from(at) * HOUR_MS, at)))
+        .collect();
+    write(&tree, DECEMBER, &bodies);
+    let mut catalog = Catalog::new(400);
+    let files = catalog.refresh(&tree, FLOOR).unwrap();
+    let settled = files[0].bytes();
+    assert_eq!(files[0].seals.len(), 4_096);
+    drop(files);
+    let mut catalog = Catalog::new(400);
+    catalog.limit = settled + (8 << 10);
+    assert!(matches!(
+        catalog.refresh(&tree, FLOOR),
+        Err(StatsError::Busy)
+    ));
+    let mut catalog = Catalog::new(400);
+    catalog.limit = settled + 4_096 * size_of::<u32>();
+    assert_eq!(catalog.refresh(&tree, FLOOR).unwrap()[0].seals.len(), 4_096);
+}
+
+/// A frame past its bounds whose CRC holds moves the numbers on only where its number is later:
+/// after frame 5, an oversize frame 2 leaves a seal 4 refused in place, and after frame 1, an
+/// oversize frame 2 is the last frame of the summary. Break: move the number always, or never.
+#[test]
+fn a_frame_passed_over_moves_the_numbers_only_on() {
+    let (root, tree) = store();
+    let path = path_of(root.path(), DECEMBER);
+    let oversize = |number| {
+        stating(
+            frame::write(number, &sealed(seal(DAY, 9))).unwrap(),
+            SEAL_UNPACKED_BYTES + 1,
+        )
+    };
+    let five = frame::write(5, &sealed(seal(DAY - HOUR_MS, 1))).unwrap();
+    let four = frame::write(4, &sealed(seal(DAY + HOUR_MS, 3))).unwrap();
+    std::fs::write(&path, [five, oversize(2), four].concat()).unwrap();
+    let file = only(&tree);
+    assert_eq!(hours(&[Arc::clone(&file)]), vec![vec![DAY - HOUR_MS]]);
+    assert!(file.faults.damaged);
+    let one = frame::write(1, &sealed(seal(DAY - HOUR_MS, 1))).unwrap();
+    let at = one.len() as u64;
+    std::fs::write(&path, [one, oversize(2)].concat()).unwrap();
+    let file = only(&tree);
+    assert_eq!(file.last.map(|(place, _)| place), Some(at));
+    assert!(file.faults.damaged && !file.faults.torn);
 }
 
 /// A foreign file of a thousand seals of one day keeps 33 as it scans, so its charge stays small
