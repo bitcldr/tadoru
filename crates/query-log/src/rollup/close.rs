@@ -245,6 +245,26 @@ impl Rollups {
         }
     }
 
+    /// Forget the segment `number`, which retention deleted: the hourly lists that it holds leave
+    /// memory too, so the daily lists of their days miss those hours, the same as after a restart.
+    pub fn forget_segment(&mut self, number: u64) {
+        self.segments.retain(|segment| segment.number != number);
+        let held = |at: &Option<Position>| at.is_some_and(|at| at.segment == number);
+        if self.lists.as_ref().is_some_and(|(_, at, _)| held(at)) {
+            self.lists = None;
+        }
+        let hours: Vec<i64> = self
+            .owed
+            .values()
+            .flat_map(|owed| owed.seals.iter())
+            .filter(|seal| held(&seal.lists))
+            .map(|seal| seal.hour)
+            .collect();
+        for hour in hours {
+            self.hourly.remove(&hour);
+        }
+    }
+
     /// Whether a close is due at `now`: the open hour is before the hour of the clock, or a seal
     /// waits.
     #[must_use]

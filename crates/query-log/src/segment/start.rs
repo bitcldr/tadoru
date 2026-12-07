@@ -90,6 +90,34 @@ pub struct Known {
     /// Each valid gap frame that it holds, with its number: so a start writes no gap of a lost seal
     /// twice, though the segment that holds it is no longer the newest.
     pub(crate) gaps: Vec<(u32, Gap)>,
+    /// Every frame of the file has a place in the order of its numbers that this build knows: its
+    /// trailer reads, or its scan reached the end of its data with no torn tail of rows. Where it
+    /// does not, a scan cannot prove that no input is past where it ended, and retention never
+    /// deletes the segment.
+    pub input_known: bool,
+    /// The largest number of a frame of rows or counts that reads, or of any frame that reads where
+    /// the segment holds damaged bytes, which can be input.
+    pub last_input: Option<u32>,
+}
+
+impl Known {
+    /// Whether the seals cover each frame of input of the segment, where `floor` is the last
+    /// position that they cover for a start: a delete takes no frame that no seal counted.
+    #[must_use]
+    pub fn covered(&self, floor: Option<Position>) -> bool {
+        if !self.input_known {
+            return false;
+        }
+        let (Some(number), Some(frame)) = (self.number, self.last_input) else {
+            return self.last_input.is_none();
+        };
+        floor.is_some_and(|floor| {
+            Position {
+                segment: number,
+                frame,
+            } <= floor
+        })
+    }
 }
 
 /// What the start did to the files of the log.
@@ -210,6 +238,15 @@ pub(super) fn known(place: Place, first: First, shape: Shape, entries: &[IndexEn
             .map(|entry| entry.number.saturating_add(1))
             .max(),
         gaps: Vec::new(),
+        input_known: !matches!(
+            shape,
+            Shape::Kept(Kept::Later | Kept::Unknown | Kept::NoHead)
+        ),
+        last_input: entries
+            .iter()
+            .filter(|entry| matches!(entry.kind, Kind::Rows | Kind::Counts))
+            .map(|entry| entry.number)
+            .max(),
     };
     for entry in entries.iter().filter(|entry| entry.kind == Kind::Rows) {
         known.first_id = least(known.first_id, entry.first_id);
@@ -423,6 +460,8 @@ pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
         if let Some(scan) = torn_scan(&read) {
             let mut summary = known(one.place, one.first, Shape::Unsealed, &scan.entries);
             summary.gaps.clone_from(&scan.gaps);
+            // The gap of its torn tail is not on the disk yet.
+            summary.input_known = false;
             torn.push((segments.len(), one));
             segments.push(summary);
             continue;
@@ -482,6 +521,116 @@ pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
     })
 }
 
+/// What a start finds of each segment of the log, read with no write: no delete, no seal and no
+/// gap. The newest one, which a start takes up again, is in it too, and so is each file with no
+/// number, after the others. Each descriptor closes before this returns, so a prune after it holds
+/// none.
+///
+/// # Errors
+///
+/// A folder or a file that the layer does not trust, or a read that failed.
+pub fn survey(tree: &Tree) -> Result<Vec<Known>, SegmentError> {
+    let mut report = Report::default();
+    let (places, _) = list(tree, &mut report)?;
+    let mut surveyed = Vec::new();
+    for place in places {
+        let Some(reading) = Reading::open(tree, &place.path())? else {
+            continue;
+        };
+        let first = read::first(&reading)?;
+        let found = Found {
+            place,
+            reading,
+            first,
+        };
+        let read = read_one(&found)?;
+        let torn = torn_scan(&read).is_some();
+        let facts = scan_facts(&read);
+        let (shape, entries, damaged) = match read {
+            Read::Empty => (Shape::Kept(Kept::NoHead), Vec::new(), Vec::new()),
+            Read::Sealed(entries) => (Shape::Sealed, entries, Vec::new()),
+            Read::Kept(kept, scan) => {
+                let (entries, damaged) =
+                    scan.map_or_else(Default::default, |scan| (scan.entries, scan.damaged));
+                (Shape::Kept(kept), entries, damaged)
+            }
+            Read::Scanned(scan, _) | Read::Broken(scan, _) => {
+                (Shape::Unsealed, scan.entries, scan.damaged)
+            }
+        };
+        let mut known = known(place, first, shape, &entries);
+        if !damaged.is_empty() {
+            known.last_input = entries.iter().map(|entry| entry.number).max();
+        }
+        with_scan(&mut known, facts);
+        known.input_known &= !torn;
+        known.damaged = damaged;
+        surveyed.push(known);
+    }
+    surveyed.sort_by_key(|known| (known.number.is_none(), known.number, known.place));
+    Ok(surveyed)
+}
+
+/// What the scan of a read says past the index that it keeps.
+#[derive(Debug, Clone, Copy, Default)]
+struct ScanFacts {
+    /// Whether the read has a scan: a trailer that reads says nothing more.
+    scanned: bool,
+    /// The number of its last valid frame of rows or counts.
+    last_input: Option<u32>,
+    /// The number of its last valid frame of any kind.
+    last_frame: Option<u32>,
+    /// The latest time of its valid frames of rows.
+    max_at: Option<i64>,
+    /// It read the whole file, with no torn tail, no frame of a later version, no end of its budget
+    /// and no damage.
+    whole: bool,
+    /// It ends at a torn tail of rows, whose loss no gap records yet.
+    torn: bool,
+    /// It found damaged bytes, whose frames can be input of any number up to its last frame.
+    damaged: bool,
+}
+
+/// What the scan of `read` says past the index that it keeps.
+fn scan_facts(read: &Read) -> ScanFacts {
+    match read {
+        Read::Kept(_, Some(scan)) | Read::Scanned(scan, _) | Read::Broken(scan, _) => ScanFacts {
+            scanned: true,
+            last_input: scan.last_input,
+            last_frame: scan.next_frame.checked_sub(1),
+            max_at: scan.max_at,
+            whole: matches!(scan.end, End::File) && scan.damaged.is_empty(),
+            torn: scan.torn_rows().is_some(),
+            damaged: !scan.damaged.is_empty(),
+        },
+        _ => ScanFacts::default(),
+    }
+}
+
+/// The input of `known` by the facts of its scan, apart from the index that it keeps: its last
+/// frame of input, which is its last frame of any kind where the scan found damage, and its latest
+/// time of rows. A kept segment whose scan ends at a torn tail of rows does not know its input,
+/// since no gap records that loss. A file with no head whose whole scan read and holds no input
+/// counts as one whose input is known. A head that does not read leaves no number, so such a file
+/// has no place in the order.
+fn with_scan(known: &mut Known, facts: ScanFacts) {
+    if !facts.scanned {
+        return;
+    }
+    known.last_input = known.last_input.max(facts.last_input);
+    if facts.damaged {
+        known.last_input = known.last_input.max(facts.last_frame);
+    }
+    known.max_at = known.max_at.max(facts.max_at);
+    match known.shape {
+        Shape::Kept(Kept::NoHead) => {
+            known.input_known = facts.whole && known.last_input.is_none();
+        }
+        Shape::Kept(_) => known.input_known &= !facts.torn,
+        _ => {}
+    }
+}
+
 /// The scan of `read` where it ends at a torn tail of rows.
 fn torn_scan(read: &Read) -> Option<&Scan> {
     match read {
@@ -521,6 +670,7 @@ pub(super) fn settle(
     report: &mut Report,
 ) -> Result<Option<Known>, SegmentError> {
     let path = found.place.path();
+    let facts = scan_facts(&read);
     let (shape, entries, damaged, gaps) = match read {
         Read::Empty => {
             if let Some(out) = tree.backups_out()? {
@@ -567,6 +717,10 @@ pub(super) fn settle(
         .damaged
         .extend(damaged.iter().map(|(from, to)| (path.clone(), *from, *to)));
     let mut known = known(found.place, found.first, shape, &entries);
+    if !damaged.is_empty() {
+        known.last_input = entries.iter().map(|entry| entry.number).max();
+    }
+    with_scan(&mut known, facts);
     known.damaged = damaged;
     known.gaps = gaps;
     report.last_id = report.last_id.max(known.last_id);

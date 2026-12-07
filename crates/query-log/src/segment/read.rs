@@ -10,7 +10,7 @@
 
 use std::fs::File;
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 
@@ -24,6 +24,7 @@ use crate::frame::{
     self, After, Before, Body, Budget, Envelope, FIXED_BYTES, FOOTER_BYTES, Footer, Gap, GapCause,
     Head, IndexEntry, Kind, MAX_ENTRIES, MAX_FRAME, Magic, Read, Refusal, State, Trailer,
 };
+use crate::retention::{self, Hold};
 
 /// A file of the log, open to read.
 #[derive(Debug)]
@@ -31,13 +32,50 @@ pub(crate) struct Reading {
     file: File,
     path: PathBuf,
     size: u64,
+    /// The hold of its entry in the account of the tree, where one is bound: the blocks of the
+    /// file stay charged while the read holds it, also after a delete. It drops after the file.
+    hold: Option<Hold>,
+}
+
+impl AsFd for Reading {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.file.as_fd()
+    }
 }
 
 impl Reading {
     /// Open the regular file at `path` below the root of `tree`, never through a symbolic link,
     /// and with no wait, so a FIFO cannot hold it. `None` where it or a folder above it is
-    /// missing.
+    /// missing. Where the tree has an account, the read holds the entry of the file, and a file
+    /// that the account does not hold at `path`, as after a delete or a replace, is missing too.
     pub(crate) fn open(tree: &Tree, path: &str) -> Result<Option<Self>, DurableError> {
+        let Some(account) = tree.account().filter(|_| retention::in_log(path)) else {
+            return Self::open_bare(tree, path);
+        };
+        let mut refused = None;
+        let held = account.open(path, || {
+            Self::open_bare(tree, path).map_err(|error| {
+                refused = Some(error);
+                io::Error::other("the open of a file of the log failed")
+            })
+        });
+        match (held, refused) {
+            (_, Some(error)) => Err(error),
+            (Ok(held), None) => Ok(held.map(|held| {
+                let (mut reading, hold) = held.into_parts();
+                reading.hold = Some(hold);
+                reading
+            })),
+            (Err(source), None) => Err(DurableError::Failed {
+                path: tree.path().join(path),
+                step: Step::Stat,
+                source,
+            }),
+        }
+    }
+
+    /// [`Self::open`], with no account.
+    fn open_bare(tree: &Tree, path: &str) -> Result<Option<Self>, DurableError> {
         let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
         let Some(at) = files::walk(tree, above)? else {
             return Ok(None);
@@ -60,6 +98,7 @@ impl Reading {
             file: File::from(opened),
             path: here,
             size: u64::try_from(stat.st_size).unwrap_or(0),
+            hold: None,
         }))
     }
 
@@ -320,6 +359,11 @@ pub(crate) struct Scan {
     /// Whether the frames passed a bound of the index or of the dictionary, so no trailer of this
     /// build can hold them.
     pub(crate) past_bounds: bool,
+    /// The number of the last valid frame of rows or of counts, also past the bounds of the index,
+    /// where `entries` keep no more.
+    pub(crate) last_input: Option<u32>,
+    /// The latest time of a valid frame of rows, also past the bounds of the index.
+    pub(crate) max_at: Option<i64>,
     pub(crate) end: End,
 }
 
@@ -339,6 +383,8 @@ pub(crate) fn scan(file: &[u8]) -> Scan {
         intact: false,
         damaged: Vec::new(),
         past_bounds: false,
+        last_input: None,
+        max_at: None,
         end: End::File,
     };
     let mut before = Before::default();
@@ -473,6 +519,12 @@ impl Scan {
     /// Count a valid frame into the scan, within the bounds of a trailer. Past them, the scan
     /// still reads the frames, and keeps no more.
     fn add(&mut self, entry: IndexEntry, body: &Body<'_>) {
+        if matches!(entry.kind, Kind::Rows | Kind::Counts) {
+            self.last_input = self.last_input.max(Some(entry.number));
+        }
+        if entry.kind == Kind::Rows {
+            self.max_at = self.max_at.max(Some(entry.max_at));
+        }
         if self.entries.len() >= MAX_ENTRIES {
             self.past_bounds = true;
             return;

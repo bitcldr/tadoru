@@ -49,7 +49,7 @@ pub use open::{AppendError, OpenSegment, SegmentError};
 pub(crate) use read::after_panic;
 pub(crate) use read::{First, Footing, Reading, first, footing};
 pub use seal::Sealed;
-pub use start::{Kept, Known, Log, Report, Shape, Start, open_next, start};
+pub use start::{Kept, Known, Log, Report, Shape, Start, open_next, start, survey};
 
 use crate::frame::NAME_BLOOM_BYTES;
 

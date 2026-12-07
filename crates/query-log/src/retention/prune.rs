@@ -1,0 +1,164 @@
+//! The prune: the delete of the oldest segments by age, by size and by count.
+//!
+//! The prune walks the numbered segments by number, the open one and the newest left out, and
+//! deletes from the oldest. It stops at the first that is not covered, or that no bound takes, so
+//! no delete is in the middle of the log: a start reads a delete in the middle as a loss. A segment
+//! is covered where its input is known in full and the seals cover each frame of input in it. A
+//! file with no number has no place in the order. Where its whole scan read and it holds no input,
+//! it goes before any numbered segment by size, and by age once the end of the day of its folder
+//! is past the days of retention.
+
+use crate::durable::{BackupsOut, DurableError, Tree};
+use crate::frame::Position;
+use crate::segment::{Known, Place, remove_segment};
+
+use super::Account;
+
+/// The target of the events here. It is fixed, so that a move of the module keeps it, and the
+/// tests of the targets hold it to the path of this file.
+const TARGET: &str = "state::telemetry::retention::prune";
+
+const DAY_MS: i64 = 24 * 3_600_000;
+
+/// The bound by which a segment went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bound {
+    Days,
+    Size,
+    Count,
+}
+
+/// What one prune asks.
+#[derive(Debug, Clone, Copy)]
+pub struct Ask {
+    /// The wall clock, in milliseconds since the Unix epoch.
+    pub now: i64,
+    /// The days of retention.
+    pub days: u32,
+    /// The floor of coverage: the last position that the durable seals cover for a start.
+    pub floor: Option<Position>,
+    /// The open segment, which never goes.
+    pub open: Option<Place>,
+    /// Keep the newest numbered segment, as before a start, which takes it up again.
+    pub keep_newest: bool,
+    /// Free one slot of the count: the oldest covered segment goes also at exactly the most
+    /// segment files, so the next one can open.
+    pub slot: bool,
+}
+
+/// What one prune did.
+#[derive(Debug, Default)]
+pub struct Pruned {
+    /// Each segment that went, with its number where it has one, and the bound that took it.
+    pub deleted: Vec<(Place, Option<u64>, Bound)>,
+    /// The delete that failed, which the next prune tries again.
+    pub failed: Option<DurableError>,
+}
+
+/// Why the segment `known` goes at `ask`, if it does, before its coverage is checked.
+fn due(account: &Account, known: &Known, ask: &Ask, unnumbered: bool) -> Option<Bound> {
+    let usage = account.usage();
+    let policy = account.policy();
+    let before = ask
+        .now
+        .saturating_sub(i64::from(ask.days).saturating_mul(DAY_MS));
+    let newest = match (unnumbered, known.max_at) {
+        (false, Some(at)) => at,
+        _ => known.place.day_start().saturating_add(DAY_MS - 1),
+    };
+    if newest < before {
+        return Some(Bound::Days);
+    }
+    if usage.bytes > policy.target {
+        return Some(Bound::Size);
+    }
+    let most = policy.max_segments;
+    let count = usage.segments > most || (ask.slot && usage.segments >= most);
+    (count && !unnumbered).then_some(Bound::Count)
+}
+
+/// Delete from `segments`, the segments of the log in its order, those that a bound takes at
+/// `ask`, oldest first, through the account of `tree`, and take each one out of `segments`.
+pub fn prune(
+    tree: &Tree,
+    out: &BackupsOut<'_>,
+    account: &Account,
+    segments: &mut Vec<Known>,
+    ask: &Ask,
+) -> Pruned {
+    let mut pruned = Pruned::default();
+    let newest = segments.iter().filter_map(|known| known.number).max();
+    let mut index = 0;
+    // The files with no number first, by size and by age, where they hold no input.
+    while index < segments.len() {
+        let known = &segments[index];
+        let take =
+            known.number.is_none() && known.covered(ask.floor) && Some(known.place) != ask.open;
+        match take.then(|| due(account, known, ask, true)).flatten() {
+            Some(bound) => {
+                if !delete(tree, out, account, segments, index, bound, ask, &mut pruned) {
+                    return pruned;
+                }
+            }
+            None => index += 1,
+        }
+    }
+    loop {
+        let Some(index) = segments.iter().position(|known| known.number.is_some()) else {
+            return pruned;
+        };
+        let known = &segments[index];
+        if Some(known.place) == ask.open || (ask.keep_newest && known.number == newest) {
+            return pruned;
+        }
+        let Some(bound) = due(account, known, ask, false) else {
+            return pruned;
+        };
+        if !known.covered(ask.floor) {
+            tracing::debug!(target: TARGET, segment = %known.place.path(), ?bound, "the oldest segment of the query log waits for the seals to cover it");
+            return pruned;
+        }
+        if !delete(tree, out, account, segments, index, bound, ask, &mut pruned) {
+            return pruned;
+        }
+    }
+}
+
+/// Delete the segment at `index` of `segments` by form 5. Whether the prune goes on.
+#[allow(clippy::too_many_arguments)]
+fn delete(
+    tree: &Tree,
+    out: &BackupsOut<'_>,
+    account: &Account,
+    segments: &mut Vec<Known>,
+    index: usize,
+    bound: Bound,
+    ask: &Ask,
+    pruned: &mut Pruned,
+) -> bool {
+    let known = &segments[index];
+    let (place, number) = (known.place, known.number);
+    let path = place.path();
+    let generation = account.generation(&path);
+    match remove_segment(tree, out, place, ask.open) {
+        Ok(()) => {
+            tracing::info!(target: TARGET, segment = %place.path(), ?bound, "a segment of the query log went by retention");
+            segments.remove(index);
+            pruned.deleted.push((place, number, bound));
+            true
+        }
+        Err(error) => {
+            // Where the unlink took place and a later step failed, the account took the file out
+            // at the unlink, so the path holds it no more. A path that the account did not hold
+            // stays in the list, and goes again at the next prune.
+            let gone = generation.is_some() && account.generation(&path) != generation;
+            tracing::warn!(target: TARGET, segment = %place.path(), %error, gone, "a delete of a segment of the query log failed, and goes again at the next prune");
+            if gone {
+                segments.remove(index);
+                pruned.deleted.push((place, number, bound));
+            }
+            pruned.failed = Some(error);
+            false
+        }
+    }
+}

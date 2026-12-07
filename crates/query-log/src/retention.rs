@@ -1,5 +1,5 @@
-//! Retention and room of the segment log: the account of the blocks of the files under `log/`, and
-//! the holds of the reads.
+//! Retention and room of the segment log: the account of the blocks of the files under `log/`, the
+//! holds of the reads, and the prune of the oldest segments.
 //!
 //! The account lives in the durable layer. Each step that can grow a file of the log asks it first,
 //! and a step that does not fit is refused before its first syscall. No write of the log allocates
@@ -15,6 +15,7 @@
 
 mod account;
 mod charge;
+mod prune;
 
 #[cfg(test)]
 mod account_tests;
@@ -22,11 +23,14 @@ mod account_tests;
 mod charge_tests;
 #[cfg(test)]
 mod holds_tests;
+#[cfg(test)]
+mod prune_tests;
 
 use std::sync::Arc;
 
 pub use account::{Account, Held, Hold, NoRoom, Policy, Usage};
 pub use charge::{allocation_blocks, depth, entries_of, split_blocks};
+pub use prune::{Ask, Bound, Pruned, prune};
 
 use crate::durable::{DurableError, Tree};
 

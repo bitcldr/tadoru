@@ -331,3 +331,60 @@ fn a_newer_read_that_starts_again_with_its_bound_spent_is_busy_and_gives_no_empt
     assert_eq!(page.rows.len(), 10);
     assert!(ids(&page).iter().all(|id| *id <= 10));
 }
+
+/// The bytes of the blocks of each file under `log/` of the tree of `log`.
+fn on_disk(log: &TestLog) -> u64 {
+    crate::segment::stat_files(&log.tree, "log")
+        .unwrap()
+        .iter()
+        .map(|(_, stat)| crate::retention::blocks(stat))
+        .sum()
+}
+
+/// A walk that holds a segment while the prune deletes it keeps its blocks in the account until
+/// the walk lets the file go.
+#[test]
+fn a_walk_that_holds_a_segment_through_its_delete_keeps_its_blocks_in_the_account() {
+    const OLDEST: Order = Order {
+        sort: Sort::Time,
+        direction: crate::page::Direction::Ascending,
+    };
+    let mut log = TestLog::new(INDEX_CACHE);
+    let policy = crate::retention::Policy::of(64 << 20, 1 << 20);
+    let account = crate::retention::bind(&log.tree, policy).unwrap();
+    let mut at = DAY;
+    for _ in 0..3 {
+        segment(&mut log, at);
+        at += 60_000;
+    }
+    log.open_at(at);
+    log.wait(&[at], &[1]);
+    let (_, oldest) = log.sealed[0];
+    let (_, stat) = crate::segment::stat_files(&log.tree, "log")
+        .unwrap()
+        .into_iter()
+        .find(|(path, _)| *path == oldest.path())
+        .unwrap();
+    let blocks = crate::retention::blocks(&stat);
+    // The walk of the oldest rows first holds the oldest segment at its first row.
+    let (arrived, go) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+    let asked = Asked {
+        keep: pausing(&arrived, &go),
+        ..Asked::every(OLDEST, Cursor::Newest, 1000)
+    };
+    let answer = start(&log.reads, &log.snapshots, asked).unwrap();
+    arrived.wait();
+    log.delete_oldest().unwrap();
+    let usage = account.usage();
+    assert_eq!(usage.held, 1, "{usage:?}");
+    assert!(
+        usage.bytes >= on_disk(&log) + blocks,
+        "the held file keeps its {blocks} bytes: {usage:?}"
+    );
+    go.wait();
+    answer.recv().unwrap().unwrap();
+    let usage = account.usage();
+    assert_eq!(usage.held, 0, "{usage:?}");
+    assert!(usage.bytes >= on_disk(&log), "{usage:?}");
+    assert!(usage.bytes < on_disk(&log) + blocks, "{usage:?}");
+}

@@ -74,6 +74,26 @@ impl Found {
         Ok(Self { months, covered })
     }
 
+    /// Each seal of the month files in the order of the log: the hour after its hours, and the
+    /// position that it covers.
+    #[must_use]
+    pub fn seal_ends(&self) -> Vec<(i64, Option<Position>)> {
+        self.months
+            .seals()
+            .iter()
+            .map(|seal| (after_open(seal), seal.covers))
+            .collect()
+    }
+
+    /// The floor of coverage of the seals `ends` with the open hour `open`, by the rule of the
+    /// start of the rollups. The writer keeps its floor in a run by it.
+    pub fn floor_rule(
+        ends: impl IntoIterator<Item = (i64, Option<Position>)>,
+        open: i64,
+    ) -> Option<Position> {
+        floor_of(ends, open)
+    }
+
     /// Why a month file takes no write, where one does not: it holds a frame of a later version,
     /// or a scan of it ran out of its budget. The rollups then write nothing in the run, as a seal
     /// can then never be written.
@@ -102,6 +122,20 @@ pub enum StartError {
     /// The writes of the log stop, for this reason.
     #[error("{0}")]
     Stop(String),
+}
+
+/// The floor of coverage of the seals `ends`, each the hour after its hours and the position that
+/// it covers, where `open` is the open hour: the last position that a seal covers whose hours end
+/// before the hour before the open hour. A start counts again from there, so each frame at or
+/// before it is in a durable seal.
+fn floor_of(
+    ends: impl IntoIterator<Item = (i64, Option<Position>)>,
+    open: i64,
+) -> Option<Position> {
+    ends.into_iter()
+        .filter(|(end, _)| *end < open.saturating_sub(HOUR_MS))
+        .filter_map(|(_, covers)| covers)
+        .max()
 }
 
 /// The hour after the hours of `seal`.
@@ -212,11 +246,10 @@ impl Rollups {
         };
         // The writer counted each frame up to here while an hour before the hour before the open
         // one was open.
-        let skip = seals
-            .iter()
-            .filter(|seal| after_open(seal) < open - HOUR_MS)
-            .filter_map(|seal| seal.covers)
-            .max();
+        let skip = floor_of(
+            seals.iter().map(|seal| (after_open(seal), seal.covers)),
+            open,
+        );
         // Every frame of every month file, before the seals that a crash wrote twice come once:
         // two seals of one key can hold two origins.
         let origins: BTreeSet<i64> = months
