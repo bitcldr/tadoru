@@ -493,6 +493,8 @@ impl SerialWitness {
     /// row lost it, and is refused.
     pub(crate) fn open(state_root: &Path) -> Result<Self, StoreError> {
         let path = crate::state_file::file_in(state_root);
+        #[cfg(test)]
+        crate::state_file::count_a_writer_open();
         let connection = sqlite_base::part::open_part(
             state_root,
             Part::Serials,

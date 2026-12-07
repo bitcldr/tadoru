@@ -1254,3 +1254,79 @@ fn two_plans_are_the_same_act_with_no_regard_to_the_words_of_a_problem() {
     assert!(Emptying::NoFile.same_act(&Emptying::NoFile));
     assert!(!Emptying::NoFile.same_act(&in_place("/state/state.sqlite")));
 }
+
+/// Each open of the state file with a writer in the code of this crate, through `open_administrator`
+/// or `open_part` of `sqlite_base::part`, with or without its path, counts itself first. A test that
+/// holds a refusal to come before any such open then sees each. The tests open the file as they
+/// need, so a file whose path below `src` names a test is not scanned. Breaks: drop the count
+/// before one of them; scan for `open_administrator` alone; filter on the whole path, which fails
+/// in a checkout below a directory that names a test.
+#[test]
+fn each_writer_open_of_this_crate_counts_itself() {
+    fn files(directory: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    /// Whether `line` calls one of the two opens, with or without a path before the name.
+    fn opens(line: &str) -> bool {
+        ["open_administrator(", "open_part("].iter().any(|name| {
+            line.match_indices(name).any(|(at, _)| {
+                !line[..at].ends_with("fn ")
+                    && !line[..at]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|before| before.is_alphanumeric() || before == '_')
+            })
+        })
+    }
+    assert!(opens("    let c = part::open_administrator(root)?;"));
+    assert!(opens(
+        "    let c = sqlite_base::part::open_part(root, Part::Auth,"
+    ));
+    assert!(opens("    let c = open_part(root, Part::Auth,"));
+    assert!(!opens(
+        "    match part::open_part_read_only(root, part, steps) {"
+    ));
+    assert!(!opens("pub fn open_part(root: &Path) -> Connection {"));
+
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = Vec::new();
+    files(&src, &mut found);
+    let mut counted_opens = 0_usize;
+    for path in found {
+        let below = path.strip_prefix(&src).unwrap();
+        if below.to_string_lossy().contains("test") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        for (at, line) in lines.iter().enumerate() {
+            if line.trim_start().starts_with("//") || !opens(line) {
+                continue;
+            }
+            counted_opens = counted_opens.saturating_add(1);
+            let counted = lines[at.saturating_sub(2)..at].iter().any(|before| {
+                matches!(
+                    before.trim(),
+                    "super::count_a_writer_open();" | "crate::state_file::count_a_writer_open();"
+                )
+            });
+            assert!(
+                counted,
+                "src/{}:{}: an open with a writer that does not count itself",
+                below.display(),
+                at + 1
+            );
+        }
+    }
+    assert!(
+        counted_opens >= 6,
+        "the scan found {counted_opens} opens with a writer"
+    );
+}

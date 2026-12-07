@@ -4256,11 +4256,11 @@ this archive carries no control.sqlite, so the restore keeps the one here, and t
 
 In both cases, restore an archive that carries `control.sqlite`.
 
-For every archive, `control.sqlite`, `control.sqlite-wal` and `control.sqlite-shm` of the state
-root must each be a regular file with one name, or not be there. Where a journal of the state
-root ends in a freeze, the restore opens the ledger to check the frozen zones. An archive with no
-`control.sqlite` keeps the ledger here and moves its era. The restore refuses before its mark in
-three cases, each for its own reason:
+For every archive, `control.sqlite`, `control.sqlite-wal`, `control.sqlite-shm` and
+`control.sqlite-journal` of the state root must each be a regular file with one name, or not be
+there. Where a journal of the state root ends in a freeze, the restore opens the ledger to check
+the frozen zones. An archive with no `control.sqlite` keeps the ledger here and moves its era.
+The restore refuses before its mark in three cases, each for its own reason:
 
 - A link sends those opens and writes to the file that it names, outside the state root.
 - A file of another kind, such as a directory, is no ledger, so the restore can neither keep it
@@ -4276,10 +4276,10 @@ tadoru: /var/lib/tadoru/control.sqlite is not a regular file, so it is no part o
 tadoru: /var/lib/tadoru/control.sqlite has 2 names, and a restore would change the file under each of them. Nothing was replaced. Give the state root a copy of its own, and run the restore again
 ```
 
-Each message names the file that it found, which can be the `-wal` or the `-shm` file. Do what
-the message says, and run the restore again. The preview ends with code 0, and prints the same
-message after `with --yes, `, before its last line, `nothing was replaced. Run it again with
---yes to do it`.
+Each message names the file that it found, which can be the `-wal`, the `-shm` or the `-journal`
+file. Do what the message says, and run the restore again. The preview ends with code 0, and
+prints the same message after `with --yes, `, before its last line, `nothing was replaced. Run it
+again with --yes to do it`.
 
 A restore can stop after it put the files in place, with one of these messages:
 

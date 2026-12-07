@@ -94,6 +94,8 @@ pub(super) fn parts(
 ) -> Result<Checked, StateFileError> {
     let path = state_root.join(part::FILE);
     later_refused(state_root)?;
+    #[cfg(test)]
+    super::count_a_writer_open();
     let connection = part::open_administrator(state_root)?;
     // The bound of the copy of a part holds for every check of this connection: a damaged cell that
     // claims a longer value fails at once, in the check of the structure and in the read of the

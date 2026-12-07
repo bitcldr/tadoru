@@ -285,6 +285,33 @@ fn an_account_command_waits_for_a_whole_write_of_the_times() {
     assert!(store.account_named("carol").unwrap().is_some());
 }
 
+/// An account command while this process holds the gate and the lock of the accounts, as a
+/// restore does, refuses at once, well before the 2 seconds that a test build waits for a holder
+/// in another process, and changes nothing. Break: try the gate again whoever holds it, and the
+/// refusal comes after 2 seconds.
+#[test]
+fn an_account_command_beside_a_holder_in_this_process_refuses_at_once() {
+    let (_dir, roots, _passphrase) = two_accounts();
+    let held = state::auth_lock::AuthLock::take_waiting(&roots.state.path, || {}).unwrap();
+    let began = std::time::Instant::now();
+    let refused = with_store(promote_bob(), &roots, 200).expect_err("the gate is held");
+    let took = began.elapsed();
+    assert!(
+        took < std::time::Duration::from_millis(500),
+        "the refusal took {took:?}"
+    );
+    assert!(
+        refused.contains(
+            "a restore, a rewrite or a start of the server that opens the state file holds"
+        ) && refused.contains("neither read nor changed an account"),
+        "{refused}"
+    );
+    drop(held);
+    assert_eq!(role_of_bob(&roots), tadoru_core::Role::Operator);
+    with_store(promote_bob(), &roots, 300).unwrap();
+    assert_eq!(role_of_bob(&roots), tadoru_core::Role::Admin);
+}
+
 /// An account command during a salvage refuses at once, as beside a restore, and changes nothing:
 /// the salvage holds the locks of the accounts while it copies them, here while it waits for a
 /// backup. After the salvage, the same command takes. Break: let the salvage take no lock of the

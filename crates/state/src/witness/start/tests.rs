@@ -397,9 +397,62 @@ fn a_salvage_for_damaged_times_keeps_the_witness() {
     kept.store.check_schema().unwrap();
 }
 
+/// The refusal of the step on the state root of `dir`, and that it came before any counted open of
+/// the file with a writer: as an administrator, the open of the checks, or of a part.
+fn refused_with_no_writer(dir: &std::path::Path) -> crate::state_file::StateFileError {
+    let counted = crate::state_file::writer_opens_counted();
+    let refused = crate::state_file::open_at_start(dir, &mut |_| {})
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(
+        crate::state_file::writer_opens_counted(),
+        counted,
+        "the step refused before any open of the file as an administrator or of a part: {refused}"
+    );
+    refused
+}
+
+/// A part past the build, beside healthy times, refuses the start before any writer opens the file:
+/// no open as an administrator or of a part, and no byte of the file changes. Breaks, each of which
+/// fails it: skip `later_refused`, so the open of the checks as an administrator comes first; take a
+/// part past the build as damage; open the file as an administrator before `later_refused`; open
+/// the part `serials` with `open_part` before `later_refused`.
+#[test]
+fn a_part_past_the_build_beside_healthy_times_refuses_with_no_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_row(&dir);
+    crate::record_times::tests::written(dir.path());
+    by_hand(&dir)
+        .execute_batch(&format!(
+            "UPDATE {SCHEMA_PARTS} SET version = 99 WHERE part = 'serials'"
+        ))
+        .unwrap();
+    let before = bytes_of(&dir);
+    let refused = refused_with_no_writer(dir.path());
+    later_build_refused(&refused);
+    assert_eq!(
+        unchanged_of(bytes_of(&dir)),
+        unchanged_of(before),
+        "no byte of the state root changed"
+    );
+}
+
+/// The names and bytes of `names` that a read with no write keeps: every name but a `-shm`, which a
+/// reader can build, and an empty `-wal`, which a reader can make.
+fn unchanged_of(names: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    names
+        .into_iter()
+        .filter(|(name, bytes)| {
+            !(name.ends_with("-shm") || (name.ends_with("-wal") && bytes.is_empty()))
+        })
+        .collect()
+}
+
 /// A part past the build, beside damaged times, refuses the start before any writer opens the file:
-/// no byte of the file changes, and the times are not salvaged. Breaks: take a part past the build
-/// as damage. Read the versions through a writer first.
+/// no open as an administrator or of a part, no byte of the file changes, and the times are not
+/// salvaged.
+/// Breaks, each of which fails it: skip `later_refused`; take a part past the build as damage; open
+/// the file as an administrator before `later_refused`.
 #[test]
 fn a_part_past_the_build_beside_damaged_times_refuses_the_start() {
     let dir = tempfile::tempdir().unwrap();
@@ -412,21 +465,13 @@ fn a_part_past_the_build_beside_damaged_times_refuses_the_start() {
         ))
         .unwrap();
     let before = bytes_of(&dir);
-    let refused = crate::state_file::open_at_start(dir.path(), &mut |_| {})
-        .map(drop)
-        .unwrap_err();
-    assert!(refused.to_string().contains("serials"), "{refused}");
-    let after: Vec<(String, Vec<u8>)> = bytes_of(&dir)
-        .into_iter()
-        .filter(|(name, bytes)| {
-            !(name.ends_with("-shm") || (name.ends_with("-wal") && bytes.is_empty()))
-        })
-        .collect();
-    let before: Vec<(String, Vec<u8>)> = before
-        .into_iter()
-        .filter(|(name, _)| !name.ends_with("-shm"))
-        .collect();
-    assert_eq!(after, before, "no byte of the state root changed");
+    let refused = refused_with_no_writer(dir.path());
+    later_build_refused(&refused);
+    assert_eq!(
+        unchanged_of(bytes_of(&dir)),
+        unchanged_of(before),
+        "no byte of the state root changed"
+    );
 }
 
 /// Each row of each table of the state file under `root`, by the name of its table, read by a
@@ -518,9 +563,7 @@ fn a_part_past_the_build_in_a_held_log_or_a_crash_image_refuses_the_start() {
             .collect()
     };
     let before = without_shm(bytes_of(&dir));
-    let refused = crate::state_file::open_at_start(dir.path(), &mut |_| {})
-        .map(drop)
-        .unwrap_err();
+    let refused = refused_with_no_writer(dir.path());
     later_build_refused(&refused);
     assert_eq!(
         without_shm(bytes_of(&dir)),
@@ -529,9 +572,7 @@ fn a_part_past_the_build_in_a_held_log_or_a_crash_image_refuses_the_start() {
     );
     drop(held);
 
-    let refused = crate::state_file::open_at_start(image.path(), &mut |_| {})
-        .map(drop)
-        .unwrap_err();
+    let refused = refused_with_no_writer(image.path());
     later_build_refused(&refused);
     assert_eq!(
         rows_of(image.path()),

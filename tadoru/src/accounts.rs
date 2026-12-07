@@ -133,9 +133,7 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
     // (its gate). A read refuses too: its open makes the files of the write-ahead log, and can
     // migrate. Nothing in this function starts another process, which would keep the
     // lock past this one ([`state::auth_lock`]).
-    let _held = match state::auth_lock::AuthLock::share_now(&roots.state.path)
-        .map_err(|error| error.to_string())?
-    {
+    let _held = match shared_now(&roots.state.path).map_err(|error| error.to_string())? {
         state::auth_lock::Shared::Held(held) => held,
         state::auth_lock::Shared::Busy => return Err(restore_running(roots)),
     };
@@ -168,6 +166,52 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
     }
     held_for_tests();
     outcome
+}
+
+/// The gate and the lock of the accounts, shared with no wait.
+///
+/// A test build tries again for a moment while another process holds the gate, because a child
+/// that another test forks holds a copy of every descriptor of the process until it runs its
+/// program: the gate that a start of a test held a moment before stays held by that copy. Where
+/// this process itself holds the gate or the lock, as a restore or a salvage of a test does, it
+/// refuses at once, as a build for use does.
+fn shared_now(state_root: &Path) -> Result<state::auth_lock::Shared, state::StoreError> {
+    #[cfg(test)]
+    {
+        let began = std::time::Instant::now();
+        loop {
+            match state::auth_lock::AuthLock::share_now(state_root)? {
+                state::auth_lock::Shared::Busy
+                    if began.elapsed() < GATE_AGAIN_FOR && !held_here(state_root) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                shared => return Ok(shared),
+            }
+        }
+    }
+    #[cfg(not(test))]
+    state::auth_lock::AuthLock::share_now(state_root)
+}
+
+/// How long a test build tries the gate again ([`shared_now`]).
+#[cfg(test)]
+const GATE_AGAIN_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether an open descriptor of this process names the gate or the lock of the accounts in
+/// `state_root`. A descriptor that does not read counts as held, so a test build never waits on
+/// a holder that it cannot see.
+#[cfg(test)]
+fn held_here(state_root: &Path) -> bool {
+    let named = [state::auth_lock::GATE, state::auth_lock::FILE]
+        .map(|name| std::fs::canonicalize(state_root.join(name)).ok());
+    let Ok(entries) = std::fs::read_dir("/proc/self/fd") else {
+        return true;
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+        .any(|open| named.iter().flatten().any(|name| *name == open))
 }
 
 /// Refuse a state root, or a state file, that no start of the server made, before anything is made

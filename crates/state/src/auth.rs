@@ -591,6 +591,8 @@ impl AuthStore {
         // frees hold zeros, so no verifier of a removed account or an old password stays in them.
         // It sets the limit of the log and `foreign_keys` too, which the reference in `tokens`
         // needs.
+        #[cfg(test)]
+        crate::state_file::count_a_writer_open();
         let connection = sqlite_base::part::open_part(state_root, Part::Auth, MIGRATIONS, busy)?;
         // The file that the open resolved, which the cut and the messages name. Only an
         // administrator names the state file.

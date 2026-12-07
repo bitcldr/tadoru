@@ -340,32 +340,32 @@ passphrase the restore was given, is such an archive. The state file of the node
 `state.sqlite.damaged`, mode 0600, with its side files. Where the serial witness of the node stays,
 the restore copies it into the new file first. Else it reads no page of the old file. The preview
 names the file and says which serial witness the new file holds: the one of the node, one with the
-mark of a lost history, or none. The file that goes aside still holds the accounts, the password hashes and the sessions of the node,
-and the run names it. Delete it once the restore checks out.
+mark of a lost history, or none. The file that goes aside still holds the accounts, the password
+hashes and the sessions of the node, and the run names it. Delete it once the restore checks out.
 
-Where the accounts of the node stay, because the archive keeps its accounts sealed and no
-passphrase opens them, the file stays in place. The preview says `it empties the times of records
-in` and the path of the file. Where the part does not read, or a page that the parts of the file
-share does not, the restore makes a new state file with the part empty and the accounts of the
-node copied into it, and moves the damaged one aside as `state.sqlite.damaged`. The preview then
-says `so a new state file with no time in it takes its place`. Where the accounts of the node do
-not copy, the restore refuses before it replaces anything, and says to give the passphrase of the
-archive, so that its accounts take their place. Where there is no state file, the restore makes
-one where the archive carries accounts that it opens. It also makes one where the serial witness
-comes back with the mark of a lost history. Else it makes none, and the next start makes it. Where a name of the file or of its side files is no regular file, such as a
-directory or a link, the restore refuses before it replaces anything, and the preview names it.
-The restore also refuses before it replaces anything where the file is not the state file of this
-build: a file of another program, a file that is no database, or a file that a later build wrote.
-It refuses too where a new state file of a start waits to be put in place and cannot be, and where
-the marker of another restore stands, where the user of the restore cannot write the file, by its
-owner and its mode, and where the file has a second name, a hard link, whose times the empty would
-change too. To find all of this, the preview and the run with `--yes` check a copy of
-the file and of its side files, in a folder of the state root that only the user of the restore can
-enter: `.state-check-` and a random part, mode 0700. So the file of the node stays as it was. The
-folder goes when the check ends, and the next restore deletes one that a crash left. Where a restore stopped, a run of the same
-archive empties the part again. A restore refuses an archive that holds a name that starts with
-`state.sqlite` in any case, in its manifest or not. That includes its side files and every name of
-a publication or a copy aside.
+Where the accounts of the node stay, because the archive keeps its accounts sealed and no passphrase
+opens them, the file stays in place. The preview says `it empties the times of records in` and the
+path of the file. Where the part does not read, or a page that the parts of the file share does not,
+the restore makes a new state file with the part empty and the accounts of the node copied into it,
+and moves the damaged one aside as `state.sqlite.damaged`. The preview then says `so a new state
+file with no time in it takes its place`. Where the accounts of the node do not copy, the restore
+refuses before it replaces anything, and says to give the passphrase of the archive, so that its
+accounts take their place. Where there is no state file, the restore makes one where the archive
+carries accounts that it opens. It also makes one where the serial witness comes back with the mark
+of a lost history. Else it makes none, and the next start makes it. Where a name of the file or of
+its side files is no regular file, such as a directory or a link, the restore refuses before it
+replaces anything, and the preview names it. The restore also refuses before it replaces anything
+where the file is not the state file of this build: a file of another program, a file that is no
+database, or a file that a later build wrote. It refuses too where a new state file of a start waits
+to be put in place and cannot be, and where the marker of another restore stands, where the user of
+the restore cannot write the file, by its owner and its mode, and where the file has a second name,
+a hard link, whose times the empty would change too. To find all of this, the preview and the run
+with `--yes` check a copy of the file and of its side files, in a folder of the state root that only
+the user of the restore can enter: `.state-check-` and a random part, mode 0700. So the file of the
+node stays as it was. The folder goes when the check ends, and the next restore deletes one that a
+crash left. Where a restore stopped, a run of the same archive empties the part again. A restore
+refuses an archive that holds a name that starts with `state.sqlite` in any case, in its manifest or
+not. That includes its side files and every name of a publication or a copy aside.
 
 The root keys file, `trust-anchors.toml`, is never in the archive either, and a restore leaves
 the file of the machine as it is. The root can withdraw a key because somebody else holds it. A
@@ -637,8 +637,9 @@ restore follows no link that is in the state root, and no link put in place of a
 it opened. It does not guard against another writer in the state root or its parent while it
 runs. A restore as the user of the server, with the server stopped, has no such writer.
 
-Before its mark, a restore holds `control.sqlite`, `control.sqlite-wal` and `control.sqlite-shm`
-of the state root each to a regular file with one name, or to no file. There are three reasons:
+Before its mark, a restore holds `control.sqlite`, `control.sqlite-wal`, `control.sqlite-shm` and
+`control.sqlite-journal` of the state root each to a regular file with one name, or to no file.
+There are three reasons:
 
 - A link sends each open and each write of the ledger to the file it names, outside the state
   root.

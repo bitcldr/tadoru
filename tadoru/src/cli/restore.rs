@@ -1554,9 +1554,9 @@ fn blocked_restore(blockers: &[PathBuf]) -> Option<String> {
 /// a `-journal` with no `O_NONBLOCK` where it looks for a hot journal, so a FIFO there would block
 /// that open. The check of the frozen zones opens that ledger, and a restore of an archive with no
 /// ledger keeps it and moves its era, so a link, a file of another kind, or a second name would
-/// take those opens and writes to a file that is not the state root's alone. Review found a link to a file elsewhere opened, migrated and moved, the same
-/// open of the frozen zones for an archive that carries a ledger, links at the side files, and hard
-/// links.
+/// take those opens and writes to a file that is not the state root's alone. Review found a link
+/// to a file elsewhere opened, migrated and moved, the same open of the frozen zones for an archive
+/// that carries a ledger, links at the side files, and hard links.
 fn ledger_here(state_root: &Path) -> Result<bool, String> {
     use std::os::unix::fs::MetadataExt;
 

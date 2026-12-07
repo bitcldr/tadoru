@@ -360,6 +360,8 @@ pub fn witness_snapshot(
         .map_err(|error| StoreError::failed("making a place for the serial witness", &error))?;
     let copy = directory.join(WITNESS_ENTRY_NAME);
     drop(part::make(&copy)?);
+    #[cfg(test)]
+    super::count_a_writer_open();
     let connection = part::open_administrator(state_root)?;
     connection
         .execute(

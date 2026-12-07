@@ -44,6 +44,8 @@ pub fn accounts_snapshot(
         .map_err(|error| StoreError::failed("making a place for the accounts", &error))?;
     let copy = directory.join(ACCOUNTS_ENTRY_NAME);
     drop(part::make(&copy)?);
+    #[cfg(test)]
+    super::count_a_writer_open();
     let connection = part::open_administrator(state_root)?;
     connection
         .execute(

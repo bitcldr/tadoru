@@ -89,6 +89,28 @@ pub(crate) fn file_in(state_root: &Path) -> std::path::PathBuf {
     state_root.join(part::FILE)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many opens of the state file with a writer this thread began through `open_administrator`
+    /// or `open_part` of `sqlite_base::part`, for the tests that hold a refusal to come before them.
+    static WRITER_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count one open of the state file on this thread, before the open runs: an open as an
+/// administrator, or an open of a part with a writer. Each call of this crate to `open_administrator`
+/// or to `open_part` counts itself, so a test that reads [`writer_opens_counted`] sees each. An open
+/// inside `sqlite_base` itself is not counted here.
+#[cfg(test)]
+pub(crate) fn count_a_writer_open() {
+    WRITER_OPENS.with(|opens| opens.set(opens.get().saturating_add(1)));
+}
+
+/// How many opens of the state file through `open_administrator` or `open_part` this thread began.
+#[cfg(test)]
+pub(crate) fn writer_opens_counted() -> usize {
+    WRITER_OPENS.with(std::cell::Cell::get)
+}
+
 /// How often the step says that it still waits for a backup that holds the lock of the prune.
 pub const BACKUP_WAIT_EVERY: Duration = Duration::from_secs(10);
 

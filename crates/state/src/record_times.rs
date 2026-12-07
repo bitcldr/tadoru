@@ -206,6 +206,8 @@ impl RecordTimes {
     /// Open the part in the state file of `state_root`, which stands. For `OpenedState` and the
     /// empty of a restore alone: a start opens the part only after its check.
     pub(crate) fn open(state_root: &Path) -> Result<Self, StoreError> {
+        #[cfg(test)]
+        crate::state_file::count_a_writer_open();
         let connection =
             sqlite_base::part::open_part(state_root, Part::RecordTimes, MIGRATIONS, Busy::Handled)?;
         Ok(Self {
