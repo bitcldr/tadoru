@@ -17,7 +17,9 @@
 use std::collections::BTreeSet;
 
 use crate::durable::{Appending, BackupsOut, DurableError, Tree};
-use crate::frame::{self, After, Before, Body, Budget, Kind, Magic, Mark, Seal, State, Unwritable};
+use crate::frame::{
+    self, After, Before, Body, Budget, Kind, Magic, Mark, Position, Seal, State, Unwritable,
+};
 use crate::segment::{FileEntry, Reading, SegmentError, list_files};
 
 use super::DAY_MS;
@@ -120,6 +122,32 @@ pub struct DailyRead {
     /// The first hour of the store that the frame holds: the start reads it.
     pub origin: Option<i64>,
     pub lists: OwnedLists,
+}
+
+/// The key of a seal in the order of the log: the position that it covers, a seal that covers none
+/// first, then the end of its hours, an early seal of an hour before its close, then its first
+/// hour. A seal that a crash made the writer write twice has the key of the first: the same hours
+/// at the same position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SealKey {
+    pub covers: Option<Position>,
+    pub end: i64,
+    pub ordinary: bool,
+    pub hour: i64,
+}
+
+impl SealKey {
+    #[must_use]
+    pub fn of(seal: &Seal) -> Self {
+        Self {
+            covers: seal.covers,
+            end: seal
+                .hour
+                .saturating_add(i64::from(seal.hours).saturating_mul(super::HOUR_MS)),
+            ordinary: !seal.early,
+            hour: seal.hour,
+        }
+    }
 }
 
 /// What the read of a month file found.
@@ -648,14 +676,8 @@ impl Months {
             .iter()
             .flat_map(|file| file.seals.iter().map(|(_, seal)| seal))
             .collect();
-        let key = |seal: &Seal| {
-            let end = seal
-                .hour
-                .saturating_add(i64::from(seal.hours).saturating_mul(super::HOUR_MS));
-            (seal.covers, end, !seal.early, seal.hour)
-        };
-        seals.sort_by_key(|seal| key(seal));
-        seals.dedup_by_key(|seal| key(seal));
+        seals.sort_by_key(|seal| SealKey::of(seal));
+        seals.dedup_by_key(|seal| SealKey::of(seal));
         seals
     }
 

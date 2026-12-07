@@ -60,8 +60,8 @@ pub use lists::{
     fit_hourly,
 };
 pub use month::{
-    DailyRead, FOLDER as MONTH_FOLDER, MonthError, MonthFile, MonthRead, Months, corrections_len,
-    month_days, month_of, month_path, months, parse_month, read_month, repair,
+    DailyRead, FOLDER as MONTH_FOLDER, MonthError, MonthFile, MonthRead, Months, SealKey,
+    corrections_len, month_days, month_of, month_path, months, parse_month, read_month, repair,
 };
 pub use runs::Runs;
 pub use start::{Found, StartError};

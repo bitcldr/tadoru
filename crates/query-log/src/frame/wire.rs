@@ -17,6 +17,7 @@ const WINDOW_LOG: u32 = 22;
 const VARINT_BYTES: usize = 10;
 
 /// CRC-32 of IEEE 802.3, the reflected form, as zlib and gzip compute it.
+#[derive(Clone, Copy)]
 pub(super) struct Crc(u32);
 
 impl Crc {

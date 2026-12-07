@@ -36,7 +36,7 @@ use crate::frame::{
 use super::count::{Counting, Plan};
 use super::frames::{Segment, hourly_lists};
 use super::lists::{DayHours, OwnedLists, daily, daily_body, fit_daily, fit_hourly};
-use super::month::{MonthError, MonthFile, month_of, read_month, repair};
+use super::month::{MonthError, MonthFile, SealKey, month_of, read_month, repair};
 use super::runs::Runs;
 use super::start::{Replay, StartError};
 use super::{DAY_CORRECTION_BYTES, DAY_MS, HOUR_MS, day_of, hour_of};
@@ -154,6 +154,8 @@ pub struct Rollups {
     /// The early seals of the open hour that this run committed, or [`UNKNOWN_PARTS`] where the
     /// start found one on the disk.
     pub(super) early_parts: u8,
+    /// The key of the last seal on the disk, in the order of the log.
+    pub(super) last_sealed: Option<SealKey>,
 }
 
 /// A seal whose commit was tried and waits. It goes again as it is, into the same month file,
@@ -220,6 +222,18 @@ impl Rollups {
     #[must_use]
     pub const fn origin(&self) -> Origin {
         self.origin
+    }
+
+    /// The early seals of the open hour that this run committed, or [`UNKNOWN_PARTS`].
+    #[must_use]
+    pub const fn early_parts(&self) -> u8 {
+        self.early_parts
+    }
+
+    /// The key of the last seal on the disk, in the order of the log.
+    #[must_use]
+    pub const fn last_sealed(&self) -> Option<SealKey> {
+        self.last_sealed
     }
 
     /// The `origin` of the next seal, whose first hour is `hour`.
@@ -325,6 +339,7 @@ impl Rollups {
             self.origin = Origin::At(origin);
         }
         self.early_parts = parts_after(seal.early, self.early_parts);
+        self.last_sealed = Some(SealKey::of(&seal));
         let day = day_of(seal.hour);
         self.share = match self.share.0 == day {
             true => (day, self.share.1 + bytes),

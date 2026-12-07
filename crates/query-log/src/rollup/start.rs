@@ -49,7 +49,7 @@ use super::close::{Closed, Log, Origin, Rollups, target_before};
 use super::count::Counting;
 use super::frames::{Scan, Segment, frames_checked, load};
 use super::hour::Bounds;
-use super::month::{MonthError, Months};
+use super::month::{MonthError, Months, SealKey};
 use super::runs::Runs;
 use super::{DAY_MS, HOUR_MS, day_of, hour_of};
 
@@ -244,6 +244,8 @@ impl Rollups {
         if seals.last().is_some_and(|seal| seal.early) {
             rollups.early_parts = UNKNOWN_PARTS;
         }
+        // So the first view after the start holds every seal on the disk.
+        rollups.last_sealed = seals.last().map(|seal| SealKey::of(seal));
         rollups.owe_found(&months, &seals);
         rollups.replay = Some(Replay {
             known,
@@ -397,6 +399,7 @@ impl Rollups {
             runs: None,
             origin: Origin::Unknown,
             early_parts: 0,
+            last_sealed: None,
         }
     }
 

@@ -52,7 +52,7 @@ mod trailer_tests;
 pub use codes::Dnssec;
 pub use counts::{
     Correction, CountGroup, Counters, MAX_EARLY_PARTS, MAX_GROUPS, MAX_KEYS, MAX_RCODES, MAX_TYPES,
-    Position, Sampling, Seal, UNKNOWN_PARTS,
+    Position, SEAL_UNPACKED_BYTES, Sampling, Seal, SealPart, UNKNOWN_PARTS,
 };
 pub use header::{BLOOM_BYTES, CRC_AT, Envelope, Header, crc_for};
 pub use lists::{DailyLists, Entry, HourlyLists, List, TopLists};
@@ -375,7 +375,7 @@ pub fn read<'u>(
 /// [`read`], with the bytes that it checks charged to `budget`: the frame for its CRC, and its
 /// unpacked length for its unpack. A frame that the budget cannot pay for is refused as
 /// [`Refusal::Budget`] before its check.
-fn read_within<'u>(
+pub fn read_within<'u>(
     file: &[u8],
     at: usize,
     before: Before,
@@ -402,6 +402,75 @@ pub fn read_where<'u>(
         Checked::Unsupported(envelope) => Ok(Some(Read::Unsupported(envelope))),
         Checked::Valid(header) if !wanted(&header, unpacked) => Ok(None),
         Checked::Valid(header) => decoded(header, unpacked, before).map(Some),
+    }
+}
+
+/// The seal frame at `at` of `file`, valid by every rule against `before`, given to `each` a part
+/// at a time: its base with no correction, then each correction. The budget of the read is the
+/// frame and [`SEAL_UNPACKED_BYTES`], so a header that states a larger body is refused before
+/// the unpack allocates. A first pass checks every stream to its end, so a frame that fails gives
+/// `each` nothing.
+pub fn read_seal(
+    file: &[u8],
+    at: usize,
+    before: Before,
+    unpacked: &mut Vec<u8>,
+    each: &mut dyn FnMut(SealPart<'_>),
+) -> Result<Header, Refusal> {
+    let envelope = Envelope::parse(file.get(at..).ok_or(Refusal::PastEnd)?)?;
+    let mut budget = Budget::of_bytes(envelope.frame_len().saturating_add(SEAL_UNPACKED_BYTES));
+    let header = match unpack_checked(file, at, before, unpacked, &mut budget)? {
+        Checked::Valid(header) if header.kind == Kind::Seal => header,
+        Checked::Valid(header) => return Err(Refusal::Kind(header.kind.code())),
+        Checked::Unsupported(envelope) => return Err(Refusal::Version(envelope.version)),
+    };
+    body_checked(&header, unpacked)?;
+    counts::visit_seal(unpacked, each)?;
+    Ok(header)
+}
+
+/// The CRC of a frame given in parts from its start, for a frame too large to read whole: it
+/// leaves out the CRC field, as the CRC of a frame does.
+pub struct PartsCrc {
+    crc: wire::Crc,
+    seen: usize,
+}
+
+impl std::fmt::Debug for PartsCrc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PartsCrc")
+            .field("seen", &self.seen)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartsCrc {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            crc: wire::Crc::new(),
+            seen: 0,
+        }
+    }
+
+    /// Add the next `bytes` of the frame.
+    pub fn add(&mut self, bytes: &[u8]) {
+        let (start, end) = (self.seen, self.seen + bytes.len());
+        let skip = CRC_AT.clamp(start, end) - start..(CRC_AT + 4).clamp(start, end) - start;
+        self.crc = self.crc.add(&bytes[..skip.start]).add(&bytes[skip.end..]);
+        self.seen = end;
+    }
+
+    /// The CRC of the bytes given so far.
+    #[must_use]
+    pub const fn value(&self) -> u32 {
+        self.crc.value()
+    }
+}
+
+impl Default for PartsCrc {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -482,6 +551,32 @@ fn decoded<'u>(header: Header, unpacked: &'u [u8], before: Before) -> Result<Rea
 /// The body of `header` from its unpacked bytes, with no CRC and no zstd: every rule of the body
 /// of its kind, and of the body against the header.
 pub fn decode_body<'u>(header: &Header, unpacked: &'u [u8]) -> Result<Body<'u>, Refusal> {
+    body_checked(header, unpacked)?;
+    let kind = header.kind;
+    let mut streams = wire::split(unpacked, kind.streams())?;
+    Ok(match kind {
+        Kind::Rows => Body::Rows(rows::decode(header, streams)?),
+        Kind::Counts => Body::Counts(counts::decode_groups(streams)?),
+        Kind::Seal => Body::Seal(Box::new(counts::decode_seal(streams)?)),
+        Kind::HourlyLists => Body::HourlyLists(Box::new(lists::decode_hourly(streams)?)),
+        Kind::DailyLists => Body::DailyLists(Box::new(lists::decode_daily(streams)?)),
+        Kind::TrailerPart => Body::TrailerPart(trailer::decode_part(streams)?),
+        Kind::Head | Kind::Gap | Kind::Run | Kind::Mark | Kind::Start => {
+            let stream = streams.pop().ok_or(Refusal::Table)?;
+            match kind {
+                Kind::Head => Body::Head(small::decode_head(stream)?),
+                Kind::Gap => Body::Gap(small::decode_gap(stream)?),
+                Kind::Run => Body::Run(small::decode_run(stream)?),
+                Kind::Start => Body::Start(small::decode_begin(stream)?),
+                _ => Body::Mark(small::decode_mark(stream)?),
+            }
+        }
+    })
+}
+
+/// The rules of an unpacked body of `header` against the header: its length, and the rows and the
+/// fields of the rows that its kind holds or leaves at zero.
+fn body_checked(header: &Header, unpacked: &[u8]) -> Result<(), Refusal> {
     if header.unpacked_len as usize > MAX_UNPACKED {
         return Err(Refusal::UnpackedLength(header.unpacked_len));
     }
@@ -507,25 +602,7 @@ pub fn decode_body<'u>(header: &Header, unpacked: &'u [u8]) -> Result<Body<'u>, 
         }
         (_, _) => return Err(Refusal::Rows(header.rows)),
     }
-    let mut streams = wire::split(unpacked, kind.streams())?;
-    Ok(match kind {
-        Kind::Rows => Body::Rows(rows::decode(header, streams)?),
-        Kind::Counts => Body::Counts(counts::decode_groups(streams)?),
-        Kind::Seal => Body::Seal(Box::new(counts::decode_seal(streams)?)),
-        Kind::HourlyLists => Body::HourlyLists(Box::new(lists::decode_hourly(streams)?)),
-        Kind::DailyLists => Body::DailyLists(Box::new(lists::decode_daily(streams)?)),
-        Kind::TrailerPart => Body::TrailerPart(trailer::decode_part(streams)?),
-        Kind::Head | Kind::Gap | Kind::Run | Kind::Mark | Kind::Start => {
-            let stream = streams.pop().ok_or(Refusal::Table)?;
-            match kind {
-                Kind::Head => Body::Head(small::decode_head(stream)?),
-                Kind::Gap => Body::Gap(small::decode_gap(stream)?),
-                Kind::Run => Body::Run(small::decode_run(stream)?),
-                Kind::Start => Body::Start(small::decode_begin(stream)?),
-                _ => Body::Mark(small::decode_mark(stream)?),
-            }
-        }
-    })
+    Ok(())
 }
 
 /// Why a body cannot be written as a frame.
@@ -633,6 +710,14 @@ impl Budget {
     pub const fn of_file(file: &[u8]) -> Self {
         Self {
             left: file.len().saturating_mul(4).saturating_add(MAX_FRAME),
+            spent: 0,
+        }
+    }
+
+    /// A budget of `bytes`, for the read of one frame within a bound of its own.
+    pub const fn of_bytes(bytes: usize) -> Self {
+        Self {
+            left: bytes,
             spent: 0,
         }
     }

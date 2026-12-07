@@ -250,50 +250,58 @@ fn decode_counters(
 ) -> Result<Vec<Counters>, Refusal> {
     let mut sets = Vec::with_capacity(count);
     for _ in 0..count {
-        let mut totals = [0; 6];
-        for total in &mut totals {
-            *total = streams[0].varint()?;
-        }
-        let [queries, blocked, cached, failed, failures, authoritative] = totals;
-        let mut set = Counters {
-            queries,
-            blocked,
-            cached,
-            failed,
-            failures,
-            authoritative,
-            ..Counters::default()
-        };
-        for count in &mut set.sources {
-            *count = streams[1].varint()?;
-        }
-        for count in &mut set.transports {
-            *count = streams[2].varint()?;
-        }
-        set.types = codes_of(&mut streams[3], MAX_TYPES, keys)?;
-        set.other_types = streams[4].varint()?;
-        set.rcodes = codes_of(&mut streams[5], MAX_RCODES, keys)?;
-        set.other_rcodes = streams[6].varint()?;
-        for count in &mut set.bands {
-            *count = streams[7].varint()?;
-        }
-        for sum in &mut set.band_sums {
-            *sum = streams[8].varint()?;
-        }
+        let mut set = Counters::default();
+        decode_set(streams, keys, &mut set)?;
         sets.push(set);
     }
     Ok(sets)
 }
 
-/// A list of codes and their counts: at most `most`, the codes rising, each count 1 or more.
-fn codes_of(
+/// The next set of counters of the nine streams into `set`, whose lists it reuses.
+fn decode_set(streams: &mut [In<'_>], keys: &mut usize, set: &mut Counters) -> Result<(), Refusal> {
+    let mut totals = [0; 6];
+    for total in &mut totals {
+        *total = streams[0].varint()?;
+    }
+    [
+        set.queries,
+        set.blocked,
+        set.cached,
+        set.failed,
+        set.failures,
+        set.authoritative,
+    ] = totals;
+    for count in &mut set.sources {
+        *count = streams[1].varint()?;
+    }
+    for count in &mut set.transports {
+        *count = streams[2].varint()?;
+    }
+    codes_into(&mut streams[3], MAX_TYPES, keys, &mut set.types)?;
+    set.other_types = streams[4].varint()?;
+    codes_into(&mut streams[5], MAX_RCODES, keys, &mut set.rcodes)?;
+    set.other_rcodes = streams[6].varint()?;
+    for count in &mut set.bands {
+        *count = streams[7].varint()?;
+    }
+    for sum in &mut set.band_sums {
+        *sum = streams[8].varint()?;
+    }
+    Ok(())
+}
+
+/// A list of codes and their counts into `list`, which it clears first: at most `most`, the codes
+/// rising, each count 1 or more.
+fn codes_into(
     stream: &mut In<'_>,
     most: usize,
     keys: &mut usize,
-) -> Result<Vec<(u16, u64)>, Refusal> {
+    list: &mut Vec<(u16, u64)>,
+) -> Result<(), Refusal> {
     let count = stream.count(most.min(*keys))?;
     *keys -= count;
-    let mut list: Vec<(u16, u64)> = Vec::with_capacity(count);
+    list.clear();
+    list.reserve_exact(count);
     for _ in 0..count {
         let code = stream.bounded(u16::MAX.into())? as u16;
         let tally = stream.varint()?;
@@ -302,7 +310,7 @@ fn codes_of(
         }
         list.push((code, tally));
     }
-    Ok(list)
+    Ok(())
 }
 
 /// The start of an hour, with each hour after the one before it.
@@ -470,7 +478,58 @@ pub(super) fn encode_seal(seal: &Seal) -> Vec<Out> {
     out
 }
 
-pub(super) fn decode_seal(mut streams: Vec<In<'_>>) -> Result<Seal, Refusal> {
+pub(super) fn decode_seal(streams: Vec<In<'_>>) -> Result<Seal, Refusal> {
+    let mut found: Option<Seal> = None;
+    let mut corrections = Vec::new();
+    walk_seal(streams, &mut |part| match part {
+        SealPart::Base(base) => found = Some(base.clone()),
+        SealPart::Correction(correction) => corrections.push(correction.clone()),
+    })?;
+    let mut seal = found.ok_or(Refusal::Table)?;
+    seal.corrections = corrections;
+    Ok(seal)
+}
+
+/// A part of a seal, as [`super::read_seal`] gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SealPart<'s> {
+    /// The seal with no correction.
+    Base(&'s Seal),
+    /// Its next correction, in their order.
+    Correction(&'s Correction),
+}
+
+/// The most bytes of the unpacked body of a seal that decodes, by the bounds of the decoder: a
+/// varint takes 10 bytes at most, a code and its count 13, and a sampling 21 with room to spare.
+pub const SEAL_UNPACKED_BYTES: usize = 2 << 20;
+
+/// The bytes of one set of counters at most: 107 varints.
+const SET_BYTES: usize = (6 + SOURCES + TRANSPORTS + 4 + 2 * crate::bands::BANDS) * 10;
+/// The bytes of the fields of a seal and of the table of its streams, at most.
+const FIELDS_BYTES: usize = 300;
+const _: () = assert!(
+    (1 + MAX_CORRECTIONS) * SET_BYTES
+        + MAX_KEYS * 13
+        + (MAX_CORRECTIONS * 10 + 2)
+        + MAX_CORRECTIONS * 21
+        + FIELDS_BYTES
+        <= SEAL_UNPACKED_BYTES
+);
+const _: () = assert!(2 + 8 * SEAL_STREAMS as usize + 120 <= FIELDS_BYTES);
+
+/// Check the unpacked body of a seal whole, then give it to `each`: its base, then each
+/// correction in its turn, decoded into one scratch set. So no list of its corrections is built,
+/// and a body that fails gives nothing.
+pub(super) fn visit_seal(
+    unpacked: &[u8],
+    each: &mut dyn FnMut(SealPart<'_>),
+) -> Result<(), Refusal> {
+    walk_seal(super::wire::split(unpacked, SEAL_STREAMS)?, &mut |_| {})?;
+    walk_seal(super::wire::split(unpacked, SEAL_STREAMS)?, each)
+}
+
+/// Decode the streams of a seal to the end of each, and give each part to `each` as it decodes.
+fn walk_seal(mut streams: Vec<In<'_>>, each: &mut dyn FnMut(SealPart<'_>)) -> Result<(), Refusal> {
     let mut keys = MAX_KEYS;
     let fields = &mut streams[0];
     let hour = fields.signed()?;
@@ -511,19 +570,16 @@ pub(super) fn decode_seal(mut streams: Vec<In<'_>>) -> Result<Seal, Refusal> {
     {
         return Err(fields.fault(Fault::Bound));
     }
-    let counters = decode_counters(&mut streams[1..1 + COUNTER_STREAMS], 1, &mut keys)?;
-    let corrections_at = 1 + COUNTER_STREAMS;
-    let count = streams[corrections_at].count(MAX_CORRECTIONS)?;
-    let targets = hours_of(&mut streams[corrections_at], count)?;
-    let samplings = (0..count)
-        .map(|_| sampling_of(&mut streams[corrections_at]))
-        .collect::<Result<Vec<_>, _>>()?;
-    let sets = decode_counters(&mut streams[corrections_at + 1..], count, &mut keys)?;
-    end_all(streams)?;
-    Ok(Seal {
+    let mut counters = Counters::default();
+    decode_set(
+        &mut streams[1..1 + COUNTER_STREAMS],
+        &mut keys,
+        &mut counters,
+    )?;
+    each(SealPart::Base(&Seal {
         hour,
         hours: hours as u32,
-        counters: counters.into_iter().next().unwrap_or_default(),
+        counters,
         devices,
         percentiles,
         devices_estimated: flags & flag::DEVICES != 0,
@@ -532,18 +588,31 @@ pub(super) fn decode_seal(mut streams: Vec<In<'_>>) -> Result<Seal, Refusal> {
         purged: flags & flag::PURGED != 0,
         lists,
         covers,
-        corrections: targets
-            .into_iter()
-            .zip(sets)
-            .zip(samplings)
-            .map(|((hour, counters), sampling)| Correction {
-                hour,
-                counters,
-                sampling,
-            })
-            .collect(),
+        corrections: Vec::new(),
         sampling,
         origin,
         early_parts,
-    })
+    }));
+    let corrections_at = 1 + COUNTER_STREAMS;
+    let count = streams[corrections_at].count(MAX_CORRECTIONS)?;
+    let targets = hours_of(&mut streams[corrections_at], count)?;
+    let samplings = (0..count)
+        .map(|_| sampling_of(&mut streams[corrections_at]))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut scratch = Correction {
+        hour: 0,
+        counters: Counters::default(),
+        sampling: Sampling::default(),
+    };
+    for (hour, sampling) in targets.into_iter().zip(samplings) {
+        decode_set(
+            &mut streams[corrections_at + 1..],
+            &mut keys,
+            &mut scratch.counters,
+        )?;
+        scratch.hour = hour;
+        scratch.sampling = sampling;
+        each(SealPart::Correction(&scratch));
+    }
+    end_all(streams)
 }

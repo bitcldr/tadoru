@@ -123,6 +123,10 @@ impl Counting {
         &self.next
     }
 
+    pub const fn next_mut(&mut self) -> &mut Hour {
+        &mut self.next
+    }
+
     /// The corrections that the next seal holds, their hours rising.
     #[must_use]
     pub const fn corrections(&self) -> &BTreeMap<i64, Counters> {

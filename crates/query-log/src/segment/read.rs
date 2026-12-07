@@ -68,6 +68,18 @@ impl Reading {
         self.size
     }
 
+    /// The device, the inode and the size of the file now, from its descriptor: a read that must
+    /// know that the file did not change while it read takes it before and after.
+    pub(crate) fn stat(&self) -> Result<(u64, u64, u64), SegmentError> {
+        let stat = rustix::fs::fstat(&self.file).map_err(|errno| SegmentError::Read {
+            path: self.path.clone(),
+            source: io::Error::from(errno),
+        })?;
+        let size = u64::try_from(stat.st_size).unwrap_or(0);
+        #[allow(clippy::useless_conversion, reason = "the types differ by platform")]
+        Ok((u64::from(stat.st_dev), u64::from(stat.st_ino), size))
+    }
+
     /// The bytes from `at` for `len`, which must be inside the size of the file.
     pub(crate) fn read(&self, at: u64, len: usize) -> Result<Vec<u8>, SegmentError> {
         let mut bytes = vec![0; len];

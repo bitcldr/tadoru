@@ -9,6 +9,7 @@ use tadoru_core::Transport;
 
 use super::tests::{round_trip, text_of};
 use super::*;
+use crate::rollup::HOUR_MS;
 use crate::{MAX_NAME_TEXT, MAX_ROW_TEXT, Source};
 
 pub(super) fn counters(rng: &mut StdRng) -> Counters {
@@ -614,4 +615,189 @@ pub(super) fn seed_bodies(rng: &mut StdRng) -> Vec<(&'static str, Body<'static>)
             })),
         ),
     ]
+}
+
+/// A seal with no correction, of the hour that starts at `hour`.
+fn plain_seal(hour: i64) -> Seal {
+    Seal {
+        hour,
+        hours: 1,
+        counters: Counters {
+            queries: 3,
+            ..Counters::default()
+        },
+        devices: 1,
+        percentiles: Some([1, 2, 3]),
+        devices_estimated: false,
+        times_estimated: false,
+        early: false,
+        purged: false,
+        lists: None,
+        covers: None,
+        corrections: Vec::new(),
+        sampling: Sampling::default(),
+        origin: None,
+        early_parts: 0,
+    }
+}
+
+/// The bases and the corrections, as hours and questions, that a visit gave.
+type Visited = (Vec<Seal>, Vec<(i64, u64)>);
+
+/// The parts that `read_seal` gives of `frame`: the base, and the hours and the questions of the
+/// corrections.
+fn visited(frame: &[u8], unpacked: &mut Vec<u8>) -> Result<Visited, Refusal> {
+    let (mut bases, mut corrections) = (Vec::new(), Vec::new());
+    read_seal(
+        frame,
+        0,
+        Before::default(),
+        unpacked,
+        &mut |part| match part {
+            SealPart::Base(seal) => bases.push(seal.clone()),
+            SealPart::Correction(correction) => {
+                corrections.push((correction.hour, correction.counters.queries))
+            }
+        },
+    )?;
+    Ok((bases, corrections))
+}
+
+/// A seal of 1,024 corrections, whose counters repeat and hold `MAX_KEYS` codes in all, packs
+/// within the bound of a seal frame of a read. The visitor gives its base once, with no
+/// correction in it, then each correction once, in its order, and its unpacked body stays within
+/// `SEAL_UNPACKED_BYTES`. Break: give the corrections in the first pass too.
+#[test]
+fn the_visitor_gives_each_correction_of_a_full_seal_once() {
+    let hour = 1_796_256_000_000;
+    let codes = MAX_KEYS / counts::MAX_CORRECTIONS;
+    let counters = Counters {
+        queries: 1,
+        types: (1..codes as u16).map(|code| (code, 1)).collect(),
+        rcodes: vec![(0, 1)],
+        ..Counters::default()
+    };
+    let mut seal = plain_seal(hour);
+    seal.corrections = (0..counts::MAX_CORRECTIONS as i64)
+        .map(|at| Correction {
+            hour: hour - (counts::MAX_CORRECTIONS as i64 - at) * HOUR_MS,
+            counters: counters.clone(),
+            sampling: Sampling::default(),
+        })
+        .collect();
+    let frame = write(7, &Body::Seal(Box::new(seal.clone()))).unwrap();
+    assert!(
+        frame.len() <= crate::stats::SEAL_READ_BYTES,
+        "{} bytes",
+        frame.len()
+    );
+    let mut unpacked = Vec::new();
+    let (bases, corrections) = visited(&frame, &mut unpacked).unwrap();
+    let mut base = seal.clone();
+    base.corrections.clear();
+    assert_eq!(bases, vec![base]);
+    let want: Vec<(i64, u64)> = seal
+        .corrections
+        .iter()
+        .map(|correction| (correction.hour, 1))
+        .collect();
+    assert_eq!(corrections, want);
+    assert!(
+        unpacked.capacity() <= SEAL_UNPACKED_BYTES,
+        "{}",
+        unpacked.capacity()
+    );
+    // The scratch of the read: the unpacked body, the context of zstd, the base, the largest
+    // correction given, and the hours and the samplings of the corrections.
+    let header = Header::parse(&frame).unwrap();
+    let mut context = zstd::zstd_safe::DCtx::create();
+    context
+        .set_parameter(zstd::zstd_safe::DParameter::WindowLogMax(22))
+        .unwrap();
+    let mut into = vec![0; header.unpacked_len as usize];
+    context
+        .decompress(
+            into.as_mut_slice(),
+            &frame[frame.len() - header.body_len as usize..],
+        )
+        .unwrap();
+    let codes = |counters: &Counters| 16 * (counters.types.capacity() + counters.rcodes.capacity());
+    let mut largest = 0;
+    read_seal(
+        &frame,
+        0,
+        Before::default(),
+        &mut unpacked,
+        &mut |part| match part {
+            SealPart::Base(seal) => {
+                largest = largest.max(size_of::<Seal>() + codes(&seal.counters))
+            }
+            SealPart::Correction(correction) => {
+                largest = largest.max(size_of::<Correction>() + codes(&correction.counters));
+            }
+        },
+    )
+    .unwrap();
+    let scratch = unpacked.capacity()
+        + context.sizeof()
+        + 2 * largest
+        + counts::MAX_CORRECTIONS * (8 + size_of::<Sampling>());
+    assert!(
+        scratch <= 2_411_724,
+        "{scratch} bytes: {} of zstd",
+        context.sizeof()
+    );
+}
+
+/// A header that states a body past `SEAL_UNPACKED_BYTES` is refused by the budget before the
+/// unpack allocates, and gives nothing. Break: take the budget of the file.
+#[test]
+fn a_seal_that_states_too_large_a_body_is_refused_before_its_unpack() {
+    let frame = write(7, &Body::Seal(Box::new(plain_seal(1_796_256_000_000)))).unwrap();
+    let mut header = Header::parse(&frame).unwrap();
+    let body = frame[frame.len() - header.body_len as usize..].to_vec();
+    header.unpacked_len = (SEAL_UNPACKED_BYTES + 1) as u32;
+    let large = header.frame(&body);
+    let mut unpacked = Vec::new();
+    assert_eq!(visited(&large, &mut unpacked), Err(Refusal::Budget));
+    assert_eq!(unpacked.capacity(), 0);
+    assert!(visited(&frame, &mut unpacked).is_ok());
+}
+
+/// A seal frame whose CRC holds, but whose last stream does not decode to its end, gives `each`
+/// nothing: neither its base nor a correction. Break: give the parts in the first pass.
+#[test]
+fn a_seal_that_fails_in_its_last_stream_gives_nothing() {
+    let mut seal = plain_seal(1_796_256_000_000);
+    seal.corrections = vec![Correction {
+        hour: seal.hour - HOUR_MS,
+        counters: Counters {
+            queries: 2,
+            ..Counters::default()
+        },
+        sampling: Sampling::default(),
+    }];
+    let good = write(7, &Body::Seal(Box::new(seal.clone()))).unwrap();
+    let header = Header::parse(&good).unwrap();
+    let mut streams = counts::encode_seal(&seal);
+    streams.last_mut().unwrap().byte(0);
+    let bad = super::body_tests::frame_of(header, &streams);
+    let (mut bases, mut parts) = (0, 0);
+    let mut unpacked = Vec::new();
+    let read = read_seal(
+        &bad,
+        0,
+        Before::default(),
+        &mut unpacked,
+        &mut |part| match part {
+            SealPart::Base(_) => bases += 1,
+            SealPart::Correction(_) => parts += 1,
+        },
+    );
+    assert!(read.is_err(), "{read:?}");
+    assert_eq!((bases, parts), (0, 0));
+    assert_eq!(
+        visited(&good, &mut unpacked).unwrap().1,
+        vec![(seal.hour - HOUR_MS, 2)]
+    );
 }
