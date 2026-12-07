@@ -1002,6 +1002,63 @@ Alert on it, and on a rise of `dns_zone_witness_failures_total`: a write that fa
 change of a zone. A sync that takes long makes every change of a zone slow, because each change
 writes the witness first. Look at the disk of the state root then.
 
+### Secondary zones
+
+A secondary zone takes its records from its primaries. Its refresh task checks the serial of each
+primary, and transfers the zone in where the serial moved ahead.
+
+| Metric                                | Type    | Labels            | What it counts                                       |
+| ------------------------------------- | ------- | ----------------- | ---------------------------------------------------- |
+| `dns_secondary_tries_total`           | counter | `outcome`         | Each try of the refresh task that ended: `loaded` where a new copy loaded, `current` where a primary holds the serial of the copy, and `failed` where every primary failed |
+| `dns_secondary_transfers_total`       | counter | `kind`, `outcome` | Each transfer in, by `ixfr` or `axfr`, and by how it ended. The outcomes are below |
+| `dns_secondary_transfer_octets_total` | counter |                   | The octets of the messages of each transfer in, without the length of two octets before each message |
+| `dns_secondary_zones`                 | gauge   | `state`           | The secondary zones of the revision in force, by state. The states are below |
+
+A try counts once when it ends, also a try of a zone that a revision took away while it ran. A try
+that ended in a panic counts `failed`. A stop of the server cancels the tries that run, and counts
+none of them.
+
+Each transfer counts once. A try that asks for IXFR and then for AXFR, because the primary refused
+IXFR or its changes did not apply, counts two transfers. A try that ends at its check of the serial
+counts no transfer. The outcomes of `dns_secondary_transfers_total`:
+
+- `ok`: the copy loaded, or the transfer found the copy current.
+- `refused`: the primary answered with an error code, such as REFUSED or NOTAUTH.
+- `timeout`: a wait ran out. This is a pause of 30 seconds before a message, the end of the time
+  of the transfer, a connect that did not end in time, or a build of the copy past the time of
+  its try. A copy that could not be saved before the end of the time of its try counts here too.
+- `stream`: the primary sent a stream that this server refused, such as a record outside the
+  zone, a stream past a bound, or a stream that ended early. A connection that the primary
+  refused or reset counts here too.
+- `build`: the copy did not build, the changes of an IXFR did not apply to the copy, or the
+  ZONEMD check refused the copy.
+- `witness`: the primary serves a serial behind the copy, or it changed the zone and kept its
+  serial. [The serial](zones.md#the-serial) says why this server refuses both.
+- `local`: a fault or a change of this server. The zone left, the zone is off, or the server
+  stops. While the copy came, a revision took the zone away, changed it, or changed its
+  `zonemd`. The revision in force or a held zone did not read, or the set of zones with the copy
+  broke a rule across the files of the configuration. A write of the copy failed. The source
+  addresses of `outbound_addresses` name no address of the family of the primary, every socket
+  of the client is in use, or the source names an address that this machine does not hold, or a
+  port in use. A query that did not write counts here too.
+
+`dns_secondary_transfer_octets_total` counts each message that came in, also the messages of a
+stream that this server refused.
+
+The states of `dns_secondary_zones`:
+
+- `unloaded`: the zone holds no copy, and answers SERVFAIL.
+- `fresh`: a load or a check worked, inside the refresh time of the copy.
+- `due`: the refresh time passed, and a try waits for a place or runs.
+- `retrying`: the last try failed, and the next one waits for the retry time.
+- `expired`: the copy passed its expiry, and the zone answers SERVFAIL.
+- `pending`: the refresh task does not follow the zone yet, as for a moment after a revision.
+- `off`: `zone.toml` turns the zone off.
+
+Each state is on the page, at 0 where no zone is in it, so the states add up to the secondary
+zones of the revision. A state changes at the next turn of the task, which wakes at each time that
+a zone comes due. The gauge reads 0 once the task ends.
+
 ### ZONEMD
 
 A secondary zone checks each copy that a transfer brings against the ZONEMD record of its apex,

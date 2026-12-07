@@ -43,7 +43,7 @@ use config::{
 };
 use dns_proto::transfer::{Limits, TransferError, Transferred};
 use dns_proto::{RData, Rcode, Record, Serial};
-use resolver::{TransferAsk, TransferFailed};
+use resolver::{TransferAsk, TransferFailed, UpstreamError};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 use zone::ZoneId;
@@ -51,6 +51,7 @@ use zone::copy::{Copy, CopyMark, CopyOutcome, CopyTimers, CopyTransferKind, Copy
 use zone::zonemd::ZonemdOutcome;
 use zone_store::secondary_copies::PlaceError;
 
+use super::meters::{self, Ended};
 use super::zonemd::{self, Judged, Refusal, Verification};
 use super::{BOOK_WAIT, Definition, PER_PRIMARY, Seen, Shared, TRY_LIMIT, on_manager, seconds};
 
@@ -339,6 +340,77 @@ fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
     }
 }
 
+/// How a transfer ended whose load or check the applier refused as `refused`. A refusal for a
+/// reason of this server is `local`, one of the serial witness is `witness`, and one of a try past
+/// its time at the lock is `timeout`.
+fn load_class(refused: &LoadRefused) -> Ended {
+    match refused {
+        LoadRefused::Late => Ended::Timeout,
+        LoadRefused::SameSerial { .. }
+        | LoadRefused::Behind { .. }
+        | LoadRefused::Witness { .. } => Ended::Witness,
+        LoadRefused::Set(_) => Ended::Build,
+        LoadRefused::Stopping
+        | LoadRefused::Left
+        | LoadRefused::Off
+        | LoadRefused::Gone(_)
+        | LoadRefused::Changed { .. }
+        | LoadRefused::Source(_)
+        | LoadRefused::Check(_)
+        | LoadRefused::Row(_)
+        | LoadRefused::Files(_)
+        | LoadRefused::Revision(_)
+        | LoadRefused::Held(_) => Ended::Local,
+    }
+}
+
+/// How a transfer ended that gave no answer, as `failed`. An error code of the primary is
+/// `refused`. A socket of this side, the budget of the sockets, a source of no address of the
+/// family of the primary, a bind of the source that failed and a query that did not write are
+/// `local`. A connect that the primary refused or reset, and every other fault of the connection
+/// or of the stream, are `stream`.
+fn failure_class(failed: &TransferFailed) -> Ended {
+    match failed {
+        TransferFailed::Stream {
+            source: TransferError::Rcode(_),
+            ..
+        } => Ended::Refused,
+        TransferFailed::Stream { .. } => Ended::Stream,
+        TransferFailed::Paused { .. } | TransferFailed::Overran { .. } => Ended::Timeout,
+        TransferFailed::Socket(error) => match error {
+            UpstreamError::TimedOut { .. } => Ended::Timeout,
+            UpstreamError::NoSource { .. }
+            | UpstreamError::NoSocketsLeft { .. }
+            | UpstreamError::Unparsable { .. } => Ended::Local,
+            UpstreamError::Socket { source, .. }
+                if matches!(
+                    source.kind(),
+                    std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::AddrInUse
+                ) =>
+            {
+                Ended::Local
+            }
+            _ => Ended::Stream,
+        },
+    }
+}
+
+/// What a transfer leaves the try with: its end with this primary, or AXFR from the same primary.
+enum Turn {
+    Done(Result<Done, Stop>),
+    Whole,
+}
+
+impl Turn {
+    /// The turn of a transfer whose copy went to the load, which gave `loaded`.
+    fn loaded(loaded: Result<Done, (Stop, Ended)>) -> (Self, Ended) {
+        match loaded {
+            Ok(done) => (Self::Done(Ok(done)), Ended::Ok),
+            Err((stop, ended)) => (Self::Done(Err(stop)), ended),
+        }
+    }
+}
+
 /// One try of the zone `id` of `definition`, with `client`, which asks each primary in the `way`
 /// of the try.
 pub(super) async fn attempt(
@@ -533,14 +605,14 @@ impl With<'_> {
 
     /// IXFR from `start`, or AXFR where it is `None`, and AXFR once more where the answer to IXFR
     /// cannot apply to the copy. `held` is the copy that the applier holds: a whole answer behind
-    /// it fails this primary before its build.
+    /// it fails this primary before its build. Each transfer counts once in the metrics, with how
+    /// it ended.
     async fn transfer(
         &mut self,
         start: Option<&HeldCopy>,
         held: Option<&HeldCopy>,
         edns: bool,
     ) -> Result<Done, Stop> {
-        let failed = |failed: &dyn fmt::Display| Stop::Next(Why::Other(failed.to_string()));
         let copy = held.map(|held| held.copy().zone().soa().serial);
         let mut incremental = start;
         loop {
@@ -549,11 +621,18 @@ impl With<'_> {
                 None => TransferAsk::axfr(),
             }
             .with_edns(edns);
-            self.transfer = match incremental {
-                Some(_) => CopyTransferKind::Ixfr,
-                None => CopyTransferKind::Axfr,
+            let kind = match incremental {
+                Some(_) => {
+                    self.transfer = CopyTransferKind::Ixfr;
+                    "ixfr"
+                }
+                None => {
+                    self.transfer = CopyTransferKind::Axfr;
+                    "axfr"
+                }
             };
             let transferred = {
+                // A try with no place sends nothing, so it counts no transfer.
                 let _place = self
                     .shared
                     .places
@@ -574,85 +653,122 @@ impl With<'_> {
                     )
                     .await
             };
-            let received = match transferred {
-                Ok(received) => received,
-                // A primary that answers IXFR with a code of refusal can still give the whole
-                // zone, so the try asks it for AXFR once.
-                Err(TransferFailed::Stream {
-                    source:
-                        TransferError::Rcode(rcode @ (Rcode::FORMERR | Rcode::NOTIMP | Rcode::REFUSED)),
-                    ..
-                }) if incremental.is_some() => {
-                    tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %rcode, "the primary refused IXFR, so the try asks for AXFR");
-                    incremental = None;
-                    continue;
+            let (turn, ended) = self.turn(transferred, incremental, start, copy).await;
+            meters::transferred(kind, ended);
+            match turn {
+                Turn::Done(done) => return done,
+                Turn::Whole => incremental = None,
+            }
+        }
+    }
+
+    /// What one transfer gave, `transferred`, asked as IXFR from `incremental` or as AXFR, and how
+    /// it ended. `start` is the copy that the try asked IXFR from first, and `copy` the serial of
+    /// the copy that the applier holds.
+    async fn turn(
+        &mut self,
+        transferred: Result<resolver::Received, TransferFailed>,
+        incremental: Option<&HeldCopy>,
+        start: Option<&HeldCopy>,
+        copy: Option<Serial>,
+    ) -> (Turn, Ended) {
+        let failed = |failed: &dyn fmt::Display| Stop::Next(Why::Other(failed.to_string()));
+        let received = match transferred {
+            Ok(received) => received,
+            // A primary that answers IXFR with a code of refusal can still give the whole
+            // zone, so the try asks it for AXFR once.
+            Err(TransferFailed::Stream {
+                source:
+                    TransferError::Rcode(rcode @ (Rcode::FORMERR | Rcode::NOTIMP | Rcode::REFUSED)),
+                ..
+            }) if incremental.is_some() => {
+                tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %rcode, "the primary refused IXFR, so the try asks for AXFR");
+                return (Turn::Whole, Ended::Refused);
+            }
+            Err(error) => return (Turn::Done(Err(failed(&error))), failure_class(&error)),
+        };
+        let expire = received.expire();
+        let started = start.map(|start| start.copy().zone().soa().serial);
+        match received.into_transferred() {
+            // The reader gives the SOA alone at the serial of the copy or behind it. Ahead of
+            // the copy, it reads on, and a stream that ends there fails as unfinished.
+            Transferred::Current { soa } => match (start, started, serial_of(&soa)) {
+                (Some(held), Some(copy), Some(serial)) if serial == copy => {
+                    let checked = self.checked_classed(held, expire).await;
+                    let ended = checked
+                        .as_ref()
+                        .map_or_else(|(_, ended)| *ended, |_| Ended::Ok);
+                    (Turn::Done(checked.map_err(|(stop, _)| stop)), ended)
                 }
-                Err(error) => return Err(failed(&error)),
-            };
-            let expire = received.expire();
-            let started = start.map(|start| start.copy().zone().soa().serial);
-            match received.into_transferred() {
-                // The reader gives the SOA alone at the serial of the copy or behind it. Ahead of
-                // the copy, it reads on, and a stream that ends there fails as unfinished.
-                Transferred::Current { soa } => {
-                    return match (start, started, serial_of(&soa)) {
-                        (Some(held), Some(copy), Some(serial)) if serial == copy => {
-                            self.checked(held, expire).await
-                        }
-                        (Some(_), Some(copy), Some(serial)) => {
-                            Err(Stop::Next(Why::Behind { serial, copy }))
-                        }
-                        _ => Err(failed(&"the primary answered AXFR with its SOA alone")),
-                    };
+                (Some(_), Some(copy), Some(serial)) => (
+                    Turn::Done(Err(Stop::Next(Why::Behind { serial, copy }))),
+                    Ended::Witness,
+                ),
+                _ => (
+                    Turn::Done(Err(failed(&"the primary answered AXFR with its SOA alone"))),
+                    Ended::Stream,
+                ),
+            },
+            Transferred::Whole { soa, mut records } => {
+                // A whole zone behind the copy fails this primary before its build. The
+                // witness under the lock would refuse it too, with the same words.
+                if let (Some(copy), Some(serial)) = (copy, serial_of(&soa))
+                    && serial != copy
+                    && !serial.is_ahead_of(copy)
+                {
+                    return (
+                        Turn::Done(Err(Stop::Next(Why::Behind { serial, copy }))),
+                        Ended::Witness,
+                    );
                 }
-                Transferred::Whole { soa, mut records } => {
-                    // A whole zone behind the copy fails this primary before its build. The
-                    // witness under the lock would refuse it too, with the same words.
-                    if let (Some(copy), Some(serial)) = (copy, serial_of(&soa))
-                        && serial != copy
-                        && !serial.is_ahead_of(copy)
-                    {
-                        return Err(Stop::Next(Why::Behind { serial, copy }));
+                records.push(soa);
+                let (id, apex) = (self.id.clone(), self.definition.apex.clone());
+                let (copy, judged) = match self.built(move || Copy::whole(id, apex, records)).await
+                {
+                    Ok(Ok(built)) => built,
+                    Ok(Err(refused)) => {
+                        let stop = failed(&format_args!("the copy is refused: {refused}"));
+                        return (Turn::Done(Err(stop)), Ended::Build);
                     }
-                    records.push(soa);
-                    let (id, apex) = (self.id.clone(), self.definition.apex.clone());
-                    let (copy, judged) = self
-                        .built(move || Copy::whole(id, apex, records))
-                        .await?
-                        .map_err(|refused| {
-                            failed(&format_args!("the copy is refused: {refused}"))
-                        })?;
-                    let mark = self
-                        .judged(judged)
-                        .map_err(|refusal| Stop::Next(Why::Zonemd(refusal)))?;
-                    return self.load(copy, CopyTransfer::Whole, expire, mark).await;
-                }
-                Transferred::Incremental { differences, .. } => {
-                    let Some(from) = incremental else {
-                        return Err(failed(&"the primary answered AXFR with differences"));
-                    };
-                    let transfer = CopyTransfer::incremental(&differences);
-                    let base = Arc::clone(from.copy());
-                    match self.built(move || base.apply(&differences)).await? {
-                        Ok((copy, judged)) => match self.judged(judged) {
-                            Ok(mark) => return self.load(copy, transfer, expire, mark).await,
-                            // A primary whose differences were wrong can still hold the true
-                            // zone, so the try asks it for AXFR once.
-                            Err(refusal) => {
-                                tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %refusal, "the copy of an IXFR fails its ZONEMD verification, so the try asks for AXFR");
-                                incremental = None;
-                            }
-                        },
-                        Err(fault) => {
-                            tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %fault, "the differences of an IXFR do not apply to the copy, so the try asks for AXFR");
-                            incremental = None;
-                        }
+                    Err((stop, ended)) => return (Turn::Done(Err(stop)), ended),
+                };
+                let mark = match self.judged(judged) {
+                    Ok(mark) => mark,
+                    Err(refusal) => {
+                        let stop = Stop::Next(Why::Zonemd(refusal));
+                        return (Turn::Done(Err(stop)), Ended::Build);
                     }
-                }
-                Transferred::OverTcp { .. } => {
-                    return Err(failed(&"the primary sent an answer of UDP over TCP"));
+                };
+                Turn::loaded(self.load(copy, CopyTransfer::Whole, expire, mark).await)
+            }
+            Transferred::Incremental { differences, .. } => {
+                let Some(from) = incremental else {
+                    let stop = failed(&"the primary answered AXFR with differences");
+                    return (Turn::Done(Err(stop)), Ended::Stream);
+                };
+                let transfer = CopyTransfer::incremental(&differences);
+                let base = Arc::clone(from.copy());
+                match self.built(move || base.apply(&differences)).await {
+                    Ok(Ok((copy, judged))) => match self.judged(judged) {
+                        Ok(mark) => Turn::loaded(self.load(copy, transfer, expire, mark).await),
+                        // A primary whose differences were wrong can still hold the true
+                        // zone, so the try asks it for AXFR once.
+                        Err(refusal) => {
+                            tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %refusal, "the copy of an IXFR fails its ZONEMD verification, so the try asks for AXFR");
+                            (Turn::Whole, Ended::Build)
+                        }
+                    },
+                    Ok(Err(fault)) => {
+                        tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %fault, "the differences of an IXFR do not apply to the copy, so the try asks for AXFR");
+                        (Turn::Whole, Ended::Build)
+                    }
+                    Err((stop, ended)) => (Turn::Done(Err(stop)), ended),
                 }
             }
+            Transferred::OverTcp { .. } => (
+                Turn::Done(Err(failed(&"the primary sent an answer of UDP over TCP"))),
+                Ended::Stream,
+            ),
         }
     }
 
@@ -660,6 +776,17 @@ impl With<'_> {
     /// `expire`: the applier writes it and moves the deadline, unless a revision changed `zonemd`
     /// since the start of the try.
     async fn checked(&self, held: &HeldCopy, expire: Option<u32>) -> Result<Done, Stop> {
+        self.checked_classed(held, expire)
+            .await
+            .map_err(|(stop, _)| stop)
+    }
+
+    /// [`Self::checked`], with how a transfer that it ends ended where it fails.
+    async fn checked_classed(
+        &self,
+        held: &HeldCopy,
+        expire: Option<u32>,
+    ) -> Result<Done, (Stop, Ended)> {
         let (id, primary, zonemd) = (self.id.clone(), self.primary, self.definition.zonemd);
         let serial = held.copy().zone().soa().serial;
         let ask = self.copy_ask(expire);
@@ -683,45 +810,50 @@ impl With<'_> {
             done
         })
         .await
-        .map_err(Stop::End)?;
-        match done {
-            Ok(_) => Ok(Done::Current { serial, mark: None }),
+        .map_err(|why| (Stop::End(why), Ended::Local))?;
+        let ended = match &done {
+            Ok(_) => Ended::Ok,
+            Err(CheckRefused::Refused(refused)) => load_class(refused),
+            Err(
+                CheckRefused::Stopping
+                | CheckRefused::NotHeld { .. }
+                | CheckRefused::Write(_)
+                | CheckRefused::Row(_),
+            ) => Ended::Local,
+        };
+        let stop = match done {
+            Ok(_) => return Ok(Done::Current { serial, mark: None }),
             // The words of a check, not of a load, where the try no longer holds.
-            Err(CheckRefused::Refused(LoadRefused::Late)) => {
-                Err(Stop::End(Why::Other(String::from(
-                    "the check waited for the lock past the deadline of its try, so it is not taken",
-                ))))
-            }
-            Err(CheckRefused::Refused(LoadRefused::Left)) => {
-                Err(Stop::End(Why::Other(String::from(
-                    "the zone left and came back while the check came, so it is not taken",
-                ))))
-            }
-            Err(CheckRefused::Refused(LoadRefused::Off)) => Err(Stop::End(Why::Other(
-                String::from("the zone is turned off, so the check is not taken"),
+            Err(CheckRefused::Refused(LoadRefused::Late)) => Stop::End(Why::Other(String::from(
+                "the check waited for the lock past the deadline of its try, so it is not taken",
+            ))),
+            Err(CheckRefused::Refused(LoadRefused::Left)) => Stop::End(Why::Other(String::from(
+                "the zone left and came back while the check came, so it is not taken",
+            ))),
+            Err(CheckRefused::Refused(LoadRefused::Off)) => Stop::End(Why::Other(String::from(
+                "the zone is turned off, so the check is not taken",
             ))),
             Err(CheckRefused::Refused(LoadRefused::Changed { verified, in_force })) => {
-                Err(Stop::End(Why::Other(format!(
+                Stop::End(Why::Other(format!(
                     "a revision changed zonemd from {} to {} while the check came, so the check \
                      is not taken",
                     verified.as_str(),
                     in_force.as_str()
-                ))))
+                )))
             }
-            Err(CheckRefused::Refused(refused)) => Err(load_stop(self.id, &refused)),
-            Err(refused @ CheckRefused::Stopping) => {
-                Err(Stop::End(Why::Other(refused.to_string())))
-            }
+            Err(CheckRefused::Refused(refused)) => load_stop(self.id, &refused),
+            Err(refused @ CheckRefused::Stopping) => Stop::End(Why::Other(refused.to_string())),
             Err(refused @ CheckRefused::NotHeld { .. }) => {
-                Err(Stop::Next(Why::Other(refused.to_string())))
+                Stop::Next(Why::Other(refused.to_string()))
             }
-            Err(ref refused @ CheckRefused::Write(ref place)) => Err(Stop::Next(Why::Other(
-                spoken_place(self.id, refused, place),
-            ))),
+            Err(ref refused @ CheckRefused::Write(ref place)) => {
+                Stop::Next(Why::Other(spoken_place(self.id, refused, place)))
+            }
             Err(refused @ CheckRefused::Row(_)) => {
-                Err(Stop::Next(Why::Other(spoken(self.id, &refused, true))))
+                Stop::Next(Why::Other(spoken(self.id, &refused, true)))
             }
-        }
+        };
+        Err((stop, ended))
     }
 
     /// The build of a copy by `build`, and its ZONEMD verification where the value of the try is
@@ -732,7 +864,7 @@ impl With<'_> {
     async fn built<E: Send + 'static>(
         &self,
         build: impl FnOnce() -> Result<Copy, E> + Send + 'static,
-    ) -> Result<Result<(Copy, Option<Judged>), E>, Stop> {
+    ) -> Result<Result<(Copy, Option<Judged>), E>, (Stop, Ended)> {
         #[cfg(test)]
         self.shared
             .hooks
@@ -755,12 +887,18 @@ impl With<'_> {
         });
         match tokio::time::timeout_at(self.until, work).await {
             Ok(Ok(built)) => Ok(built),
-            Ok(Err(_)) => Err(Stop::Next(Why::Other(String::from(
-                "the build of the copy stopped without an answer",
-            )))),
-            Err(_) => Err(Stop::End(Why::Other(String::from(
-                "the build and the ZONEMD verification of the copy ran past the time of the try",
-            )))),
+            Ok(Err(_)) => Err((
+                Stop::Next(Why::Other(String::from(
+                    "the build of the copy stopped without an answer",
+                ))),
+                Ended::Build,
+            )),
+            Err(_) => Err((
+                Stop::End(Why::Other(String::from(
+                    "the build and the ZONEMD verification of the copy ran past the time of the try",
+                ))),
+                Ended::Timeout,
+            )),
         }
     }
 
@@ -811,7 +949,7 @@ impl With<'_> {
         transfer: CopyTransfer,
         expire: Option<u32>,
         mark: CopyMark,
-    ) -> Result<Done, Stop> {
+    ) -> Result<Done, (Stop, Ended)> {
         let (id, primary, bounds) = (self.id.clone(), self.primary, self.definition.bounds);
         let zonemd = self.definition.zonemd;
 
@@ -838,7 +976,10 @@ impl With<'_> {
                     mark,
                 ),
             }
-            .map_err(|error| Stop::End(Why::Other(spoken_place(&id, &error, &error))))?;
+            .map_err(|error| {
+                let why = Why::Other(spoken_place(&id, &error, &error));
+                (Stop::End(why), Ended::Local)
+            })?;
             #[cfg(test)]
             let _held = shared.hooks.before_load();
             let load = CopyLoad {
@@ -855,10 +996,10 @@ impl With<'_> {
             let loaded = manager.zones().load_copy_asked(load, &ask, seconds(now));
             #[cfg(test)]
             let _answered = shared.hooks.after_load();
-            loaded.map_err(|refused| load_stop(&id, &refused))
+            loaded.map_err(|refused| (load_stop(&id, &refused), load_class(&refused)))
         })
         .await
-        .map_err(Stop::End)??;
+        .map_err(|why| (Stop::End(why), Ended::Local))??;
         Ok(match loaded {
             CopyLoaded::Served { serial, warnings } => Done::Loaded {
                 serial,

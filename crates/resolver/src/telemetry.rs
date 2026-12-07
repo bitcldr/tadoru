@@ -227,6 +227,11 @@ pub const DNSSEC_PROOFS: &str = "dns_dnssec_proofs_total";
 /// queries is a zone asking for work.
 pub const DNSSEC_NSEC3_CALLS: &str = "dns_dnssec_nsec3_calls_total";
 
+/// The octets of the messages of each transfer into a secondary zone, without the length of two
+/// octets before each. A message of a stream that the reader refused counts too, because it came
+/// in.
+pub const SECONDARY_TRANSFER_OCTETS: &str = "dns_secondary_transfer_octets_total";
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -253,6 +258,7 @@ mod tests {
         DNSSEC_CRYPTO_LIMITS,
         DNSSEC_PROOFS,
         DNSSEC_NSEC3_CALLS,
+        SECONDARY_TRANSFER_OCTETS,
     ];
     const ALL: &[&str] = &[
         UPSTREAM_QUERIES,
@@ -277,6 +283,7 @@ mod tests {
         DNSSEC_CRYPTO_LIMITS,
         DNSSEC_PROOFS,
         DNSSEC_NSEC3_CALLS,
+        SECONDARY_TRANSFER_OCTETS,
     ];
 
     #[test]

@@ -58,6 +58,9 @@
 //!   during a try leads to one more try after it, however many come. The tries that a NOTIFY alone
 //!   makes due start at most [`NOTIFY_CHECKS`] in any one second over the server.
 //!
+//! - **The metrics** ([`meters`]). Each try that ended, each transfer in by how it ended, and
+//!   the secondaries of the revision in force by their state, which read 0 once the task ends.
+//!
 //! A zone that is off is not followed: it runs no try and gets no expiry, and its deadline runs
 //! on. Turned on again, it is followed as a new zone: a copy past its deadline expires, and a try
 //! starts at once.
@@ -79,6 +82,7 @@ use zone::copy::{
 };
 
 mod attempt;
+mod meters;
 mod notified;
 // The tests make a manager that takes a secondary, through a hook of `config` that a build with
 // debug assertions alone holds.
@@ -293,6 +297,8 @@ struct Hooks {
     fail_reads_from: std::sync::atomic::AtomicUsize,
     /// The turns of the loop of the task.
     turns: std::sync::atomic::AtomicUsize,
+    /// The loop of the task panics at the start of this turn, counted from 1: 0 for none.
+    panic_turn: std::sync::atomic::AtomicUsize,
     /// The revisions that the task followed.
     follows: std::sync::atomic::AtomicUsize,
     /// The ZONEMD verifications that a try ran.
@@ -321,6 +327,10 @@ struct Hooks {
     alive: Arc<std::sync::atomic::AtomicUsize>,
     /// The [`Alive`] of each try waits this long in its drop, as a slow release would.
     slow_drop: Mutex<Duration>,
+    /// The source addresses of the clients of the task, where a test names some. Only the tests
+    /// read it, which a build without debug assertions leaves out.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    sources: Mutex<Vec<std::net::IpAddr>>,
 }
 
 /// The place of a try in [`Hooks::alive`], held by the future of the try, so a test sees when the
@@ -389,6 +399,7 @@ impl Default for Hooks {
             panic_remove: std::sync::atomic::AtomicBool::new(false),
             fail_reads_from: std::sync::atomic::AtomicUsize::new(0),
             turns: std::sync::atomic::AtomicUsize::new(0),
+            panic_turn: std::sync::atomic::AtomicUsize::new(0),
             follows: std::sync::atomic::AtomicUsize::new(0),
             verifications: std::sync::atomic::AtomicUsize::new(0),
             builds: std::sync::atomic::AtomicUsize::new(0),
@@ -402,6 +413,7 @@ impl Default for Hooks {
             expiries: std::sync::atomic::AtomicUsize::new(0),
             alive: Arc::default(),
             slow_drop: Mutex::new(Duration::ZERO),
+            sources: Mutex::default(),
         }
     }
 }
@@ -1574,8 +1586,11 @@ impl Task {
 
     /// Note the end of a try of `id` that started for its zone at `incarnation`: the copy that it
     /// left, the next timer, the log, and the last try of the report. A try of a zone that left
-    /// since, and came back or not, leaves the zone of the revision in force as it is.
+    /// since, and came back or not, leaves the zone of the revision in force as it is, and still
+    /// counts in the metrics.
     fn ended(&mut self, id: &ZoneId, incarnation: u64, tried: Tried, now: SystemTime) {
+        // Each try that ended counts, also one of a zone that left while it ran.
+        meters::tried(tried.outcome);
         let Some(followed) = self
             .followed
             .get_mut(id)
@@ -1780,6 +1795,8 @@ fn spawned(
         notifies: wake,
     } = asks;
     let task = tokio::spawn(async move {
+        // The gauge of the states reads 0 once the task ends, however it ends.
+        let _zeroed = meters::Zeroed;
         let closing = Arc::clone(&shared);
         let mut task = Task {
             wake,
@@ -1791,10 +1808,21 @@ fn spawned(
             async move {
                 loop {
                     #[cfg(test)]
-                    shared
-                        .hooks
-                        .turns
-                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    {
+                        let turn = shared
+                            .hooks
+                            .turns
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                            + 1;
+                        if shared
+                            .hooks
+                            .panic_turn
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                            == turn
+                        {
+                            panic!("the loop of the task panics at turn {turn}, as a test asks");
+                        }
+                    }
                     // Held for this read alone, so the task never keeps `Live`.
                     let Some(owner) = live.upgrade() else {
                         tracing::info!(target: TARGET, "the refresh task of the secondary zones stopped: the revisions are gone");
@@ -1838,6 +1866,7 @@ fn spawned(
                     task.starts(&shared, now);
                     let now = now.wall;
                     let report = task.report(&snapshot, now);
+                    meters::states(&snapshot, &report);
                     if **tries.load() != report {
                         tries.store(Arc::new(report));
                     }

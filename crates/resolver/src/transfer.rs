@@ -260,6 +260,9 @@ impl UpstreamClient {
                 Err(_) => return Err(ended(wait.passed(primary))),
             };
             messages += 1;
+            // Each message that came in counts, also one that the reader refuses below.
+            metrics::counter!(crate::telemetry::SECONDARY_TRANSFER_OCTETS)
+                .increment(message.len() as u64);
             let step = reader.read(&message).map_err(|source| Ended {
                 failed: TransferFailed::Stream { primary, source },
                 messages,

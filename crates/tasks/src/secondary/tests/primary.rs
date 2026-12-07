@@ -70,6 +70,8 @@ pub(super) struct Served {
     /// The serial whose address `www` takes in a whole zone, where it is not the serial of the
     /// zone: other records at the same serial.
     pub(super) www: Option<u32>,
+    /// A whole zone carries an address outside the zone too, which the reader refuses.
+    pub(super) outside: bool,
 }
 
 impl Served {
@@ -85,6 +87,7 @@ impl Served {
             ixfr_code: None,
             zonemd: Digest::None,
             www: None,
+            outside: false,
         }
     }
 }
@@ -192,6 +195,9 @@ pub(super) struct Primary {
     pub(super) most: Arc<AtomicUsize>,
     /// Each transfer waits for a place of this before it answers.
     pub(super) gate: Arc<Semaphore>,
+    /// The octets of the messages of the transfers that went out, without the length of two
+    /// octets before each.
+    pub(super) sent: Arc<AtomicUsize>,
 }
 
 impl Primary {
@@ -221,6 +227,7 @@ impl Primary {
             open: Arc::default(),
             most: Arc::default(),
             gate: Arc::new(Semaphore::new(GATE as usize)),
+            sent: Arc::default(),
         };
         let answering = primary.clone();
         tokio::spawn(async move {
@@ -356,6 +363,9 @@ impl Primary {
                         served.timers,
                         served.zonemd,
                     ));
+                    if served.outside {
+                        reply.answers.push(www(&name("other.test"), served.serial));
+                    }
                     reply.answers.push(soa(&apex, served.serial, served.timers));
                 };
                 let asked = query
@@ -401,7 +411,9 @@ impl Primary {
         reply.write(&mut out).unwrap();
         let mut framed = u16::try_from(out.len()).unwrap().to_be_bytes().to_vec();
         framed.extend(out);
-        let _ = stream.write_all(&framed).await;
+        if stream.write_all(&framed).await.is_ok() {
+            self.sent.fetch_add(framed.len() - 2, Ordering::SeqCst);
+        }
         let _ = stream.shutdown().await;
         self.open.fetch_sub(1, Ordering::SeqCst);
     }

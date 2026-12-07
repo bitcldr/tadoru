@@ -4,6 +4,7 @@
 //! RFC 6891, not to the writer.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::{Arc, Mutex};
 
 use dns_proto::transfer::{Bound, Difference};
 use dns_proto::{Opcode, Serial};
@@ -1238,4 +1239,71 @@ fn each_reason_has_its_words() {
     for (failed, words) in cases {
         assert_eq!(failed.to_string(), words);
     }
+}
+
+/// The value of the octet counter in `text`, the render of a recorder, or 0 where it holds none.
+fn octets_in(text: &str) -> u64 {
+    text.lines()
+        .find_map(|line| line.strip_prefix("dns_secondary_transfer_octets_total "))
+        .map_or(0, |value| value.trim().parse().unwrap())
+}
+
+/// A whole transfer counts the octets of each of its messages, without the length of two octets
+/// before each. Break: count the length too, and the count is 6 more.
+#[tokio::test]
+async fn a_whole_transfer_counts_the_octets_of_each_message() {
+    let sent = Arc::new(Mutex::new(0usize));
+    let counted = Arc::clone(&sent);
+    let primary = Primary::new(move |_, query| {
+        let acts = whole(query);
+        for act in &acts {
+            if let Act::Message(bytes) = act {
+                *counted.lock().unwrap() += bytes.len();
+            }
+        }
+        acts
+    })
+    .await;
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let _metrics = metrics::set_default_local_recorder(&recorder);
+    let received = axfr(&UpstreamClient::new(), primary.address).await.unwrap();
+    assert_eq!(received.transferred(), &whole_zone());
+    let sent = *sent.lock().unwrap();
+    assert!(sent > 0);
+    assert_eq!(octets_in(&handle.render()), u64::try_from(sent).unwrap());
+}
+
+/// A stream that the reader refuses at its second message counts the octets of both messages,
+/// because both came in. Break: count only the messages of a whole transfer, and the count is 0.
+#[tokio::test]
+async fn a_refused_stream_counts_each_message_that_came_in() {
+    let sent = Arc::new(Mutex::new(0usize));
+    let counted = Arc::clone(&sent);
+    let primary = Primary::new(move |_, query| {
+        let first = message(query, vec![soa(7), zone()[0].clone()]);
+        // A record outside the zone, which the reader refuses.
+        let second = message(query, vec![address("www.other.test.", 9)]);
+        *counted.lock().unwrap() += first.len() + second.len();
+        vec![Act::Message(first), Act::Message(second)]
+    })
+    .await;
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let _metrics = metrics::set_default_local_recorder(&recorder);
+    let failed = axfr(&UpstreamClient::new(), primary.address)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            failed,
+            TransferFailed::Stream {
+                source: TransferError::OutOfZone(_),
+                ..
+            }
+        ),
+        "{failed:?}"
+    );
+    let sent = u64::try_from(*sent.lock().unwrap()).unwrap();
+    assert_eq!(octets_in(&handle.render()), sent);
 }

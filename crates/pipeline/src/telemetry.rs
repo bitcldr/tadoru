@@ -124,6 +124,23 @@ pub const NOTIFY_MESSAGES: &str = "dns_notify_messages_total";
 /// The NOTIFY rounds that wait or run now. A gauge, which reads 0 once the task ends.
 pub const NOTIFY_WAITING: &str = "dns_notify_waiting";
 
+/// The tries of the refresh task of the secondary zones that ended, by `outcome`: `loaded`,
+/// `current` or `failed`. A try that panicked counts `failed`, and a try that the stop of the task
+/// cancels counts nothing. The binary records it, in the refresh task of the secondary zones.
+pub const SECONDARY_TRIES: &str = "dns_secondary_tries_total";
+
+/// The transfers into a secondary zone, by `kind` (`ixfr` or `axfr`) and `outcome`: `ok`,
+/// `refused` where the primary answered with an error code, `timeout`, `stream` for a fault of
+/// the stream or of the connection with the primary, `build` where the copy did not build or its
+/// ZONEMD refused it, `witness` where the serial witness refused it, and `local` for a fault of
+/// this server. An IXFR that asks for AXFR after it is a transfer of its own.
+pub const SECONDARY_TRANSFERS: &str = "dns_secondary_transfers_total";
+
+/// The secondary zones of the revision in force, by `state`: `unloaded`, `fresh`, `due`,
+/// `retrying`, `expired`, `pending` where the refresh task does not follow the zone yet, and `off`
+/// where its `zone.toml` turns it off. A gauge, which reads 0 once the task ends.
+pub const SECONDARY_ZONES: &str = "dns_secondary_zones";
+
 /// The reason label of [`REFUSED`] for an answer that leads a client into this network.
 ///
 /// Two shapes of the same protection, under one label. An answer that points at a private address,
@@ -467,6 +484,9 @@ mod tests {
         NOTIFY_ROUNDS,
         NOTIFY_MESSAGES,
         NOTIFY_WAITING,
+        SECONDARY_TRIES,
+        SECONDARY_TRANSFERS,
+        SECONDARY_ZONES,
         FORWARD_FAILURES,
         FORWARD_RACES,
         RUNNING_REVISION,
@@ -528,6 +548,8 @@ mod tests {
         IXFR_ANSWERS,
         NOTIFY_ROUNDS,
         NOTIFY_MESSAGES,
+        SECONDARY_TRIES,
+        SECONDARY_TRANSFERS,
         FORWARD_FAILURES,
         FORWARD_RACES,
         LOG_DROPPED,
@@ -579,6 +601,7 @@ mod tests {
         assert!(!LEDGER_PRUNE_START_HOLD.ends_with("_total"));
         assert!(!TRANSFERS_IN_FLIGHT.ends_with("_total"));
         assert!(!NOTIFY_WAITING.ends_with("_total"));
+        assert!(!SECONDARY_ZONES.ends_with("_total"));
         // A histogram carries its unit instead.
         assert!(QUERY_DURATION.ends_with("_seconds"));
     }

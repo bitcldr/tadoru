@@ -20,6 +20,7 @@ mod asked;
 mod asks;
 mod downstream;
 mod flows;
+mod metrics;
 mod moved;
 mod notified;
 mod primary;
@@ -165,11 +166,18 @@ fn boot(
     let tries = Arc::<arc_swap::ArcSwap<CopyTries>>::default();
     let (asks, asking) = tokio::sync::mpsc::channel(crate::learned::ASKS);
     let (notifies, wake) = pipeline::Notifies::new();
+    let sourced = Arc::clone(&shared);
     let ended = run(
         &live,
         Arc::clone(&shared),
         Asks::new(asking, Arc::clone(&tries)).with_notifies(wake),
-        |_| resolver::UpstreamClient::new(),
+        move |_| {
+            let sources = sourced.hooks.sources.lock().unwrap().clone();
+            match sources.is_empty() {
+                true => resolver::UpstreamClient::new(),
+                false => resolver::UpstreamClient::new().with_sources(&sources),
+            }
+        },
     );
     Running {
         _dir: dir,
