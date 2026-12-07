@@ -140,8 +140,9 @@ fn a_failed_sync_of_a_head_at_a_roll_is_repaired_and_a_restart_names_each_segmen
     send(&run, 5, 5, NOW + 14 * HOUR);
     taken(&run);
     shown(&run, 5);
-    run.step(FLUSH_EVERY);
-    run.until("the rows of the next day", |_| {
+    // The roll can close hours in turns, each after a tick of the clock, so the clock steps until
+    // the rows are on the disk.
+    run.flush_until("the rows of the next day", |_| {
         run.ids_on_disk().len() == 10
     });
     let lines = run.recorder.lines(from);

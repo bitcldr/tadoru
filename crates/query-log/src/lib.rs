@@ -193,6 +193,7 @@ pub(crate) mod reset;
 mod reset_found_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod reset_tests;
+pub mod retention;
 pub mod rollup;
 mod room;
 #[cfg(all(test, target_os = "linux"))]

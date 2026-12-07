@@ -43,14 +43,15 @@ use std::fmt;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, RenameFlags};
 use rustix::io::Errno;
 
 use crate::StoreError;
 use crate::keep_out::{Hold, KeepBackupsOut};
+use crate::retention::{self, Account, NoRoom};
 
 #[cfg(test)]
 pub(crate) mod hooks;
@@ -160,6 +161,18 @@ pub enum DurableError {
     /// A [`BackupsOut`] of another tree.
     #[error("the hold that keeps a backup out of {} was taken for another tree", path.display())]
     OtherTree { path: PathBuf },
+    /// The account of the log refused a step of growth of the file before its first syscall.
+    /// Nothing changed.
+    #[error("no room in the query log for {}: {why}", path.display())]
+    NoRoom { path: PathBuf, why: NoRoom },
+}
+
+impl DurableError {
+    /// Whether the account of the log refused the step, so nothing changed.
+    #[must_use]
+    pub const fn is_no_room(&self) -> bool {
+        matches!(self, Self::NoRoom { .. })
+    }
 }
 
 /// The proof that no backup copies the tree now: `prune.lock` held exclusive, until it drops. Only
@@ -517,6 +530,8 @@ struct Shared {
     root: Arc<OwnedFd>,
     hooks: hooks::Hooks,
     stopped: AtomicBool,
+    /// The account of the files under `log/`, once a writer bound one.
+    account: OnceLock<Arc<Account>>,
 }
 
 impl Shared {
@@ -626,6 +641,7 @@ impl Tree {
             root: Arc::new(root),
             hooks,
             stopped: AtomicBool::new(false),
+            account: OnceLock::new(),
         };
         if let Err(error) = shared.hooks.run(Op::Sync(holder.as_fd())) {
             shared.stop();
@@ -713,6 +729,75 @@ impl Tree {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.shared.path
+    }
+
+    /// Bind `account` to the files under `log/` of this tree and of each file that it opens from
+    /// now on. A tree takes one account: the one that it holds.
+    pub fn bind_room(&self, account: Arc<Account>) -> Arc<Account> {
+        Arc::clone(self.shared.account.get_or_init(|| account))
+    }
+
+    /// The account of the log, where one is bound.
+    #[must_use]
+    pub fn account(&self) -> Option<&Arc<Account>> {
+        self.shared.account.get()
+    }
+
+    /// The account, where one is bound and `path` is under `log/`.
+    fn account_of(&self, path: &str) -> Option<&Arc<Account>> {
+        self.account().filter(|_| retention::in_log(path))
+    }
+
+    /// The fundamental block of the file system of the root, `f_frsize`.
+    ///
+    /// # Errors
+    ///
+    /// The `fstatvfs` that failed.
+    pub fn block_size(&self) -> Result<u64, DurableError> {
+        let stat = rustix::fs::fstatvfs(&*self.shared.root).map_err(io::Error::from);
+        let stat = stat.map_err(self.failed(&[], Step::Stat))?;
+        Ok(stat.f_frsize)
+    }
+
+    /// Whether a new file at `file` with `len` bytes fits the account: the count of the segment
+    /// files and the charge of its writes. Nothing is charged.
+    ///
+    /// # Errors
+    ///
+    /// [`DurableError::NoRoom`], with why.
+    pub fn fits_new(&self, file: &str, len: u64) -> Result<(), DurableError> {
+        let Some(account) = self.account_of(file) else {
+            return Ok(());
+        };
+        let no_room = |why| DurableError::NoRoom {
+            path: self.shared.path.join(file),
+            why,
+        };
+        account.may_create(file).map_err(no_room)?;
+        account
+            .fits(account.write_charge(0, 0, len))
+            .map_err(no_room)
+    }
+
+    /// The charge of the file at `at` that `file` opened, where an account holds the files of
+    /// that path. `fresh` for a file that the op made.
+    fn charged(&self, at: &[&str], stat: &rustix::fs::Stat, fresh: bool) -> Option<Charged> {
+        let path = at.join("/");
+        let account = self.account_of(&path)?;
+        let identity = retention::identity(stat);
+        let generation = match account.generation(&path) {
+            Some(generation) if !fresh && account.identity(generation) == Some(identity) => {
+                generation
+            }
+            _ => account.add(&path, identity, retention::blocks(stat)),
+        };
+        Some(Charged {
+            account: Arc::clone(account),
+            generation,
+            _hold: account.hold_entry(generation),
+            end: AtomicU64::new(u64::try_from(stat.st_size).unwrap_or(0)),
+            unsupported: AtomicBool::new(false),
+        })
     }
 
     /// Take the hold that keeps a backup out of this tree, with no wait. `Ok(None)` where a backup
@@ -877,6 +962,14 @@ impl Tree {
                 source,
             ));
         }
+        if let Some(account) = self.account_of(file) {
+            account
+                .may_create(file)
+                .map_err(|why| DurableError::NoRoom {
+                    path: self.shared.path.join(file),
+                    why,
+                })?;
+        }
         self.opened(&above, name, Walk::Make)
     }
 
@@ -906,23 +999,29 @@ impl Tree {
             Walk::Open | Walk::Sync => Op::Open(At(folder.as_fd(), name)),
         };
         let at = [above, &[name]].concat();
-        let opened = self.file_of(&at, op)?;
+        let (opened, stat) = self.file_of(&at, op)?;
+        let charged = self.charged(&at, &stat, matches!(how, Walk::Make));
         self.sync(above, &folder)?;
         Ok(Appending {
             file: opened,
             path: self.under(&at),
             shared: Arc::clone(&self.shared),
+            charged,
         })
     }
 
-    /// Run an op that gives a file, and check that it is a regular file.
-    fn file_of(&self, at: &[&str], op: Op<'_>) -> Result<OwnedFd, DurableError> {
+    /// Run an op that gives a file, and check that it is a regular file. The file and its stat.
+    fn file_of(
+        &self,
+        at: &[&str],
+        op: Op<'_>,
+    ) -> Result<(OwnedFd, rustix::fs::Stat), DurableError> {
         let step = op.step();
         let file = self.run(at, op)?.file().map_err(self.failed(at, step))?;
         let stat = rustix::fs::fstat(&file).map_err(io::Error::from);
         let stat = stat.map_err(self.failed(at, Step::Stat))?;
         match FileType::from_raw_mode(stat.st_mode) {
-            FileType::RegularFile => Ok(file),
+            FileType::RegularFile => Ok((file, stat)),
             _ => Err(DurableError::Untrusted {
                 path: self.under(at),
                 why: Untrusted::NotAFile,
@@ -946,13 +1045,21 @@ impl Tree {
         let stands = matches!(self.check_file(&above, &new_name)?, Found::File);
         let folder = self.walk(&above, Walk::Sync)?;
         let at = [&above[..], &[new_name.as_str()]].concat();
-        let made = match stands {
+        let (made, charged) = match stands {
             true => {
-                let opened = self.file_of(&at, Op::Open(At(folder.as_fd(), &new_name)))?;
+                let (opened, stat) = self.file_of(&at, Op::Open(At(folder.as_fd(), &new_name)))?;
+                let charged = self.charged(&at, &stat, false);
+                if let Some(charged) = &charged {
+                    charged.end.store(0, Ordering::Release);
+                }
                 self.run(&at, Op::Cut(opened.as_fd(), 0))?;
-                opened
+                (opened, charged)
             }
-            false => self.file_of(&at, Op::Create(At(folder.as_fd(), &new_name)))?,
+            false => {
+                let (made, stat) = self.file_of(&at, Op::Create(At(folder.as_fd(), &new_name)))?;
+                let charged = self.charged(&at, &stat, true);
+                (made, charged)
+            }
         };
         Ok(Rewrite {
             tree: self,
@@ -964,6 +1071,7 @@ impl Tree {
                 file: made,
                 path: self.under(&at),
                 shared: Arc::clone(&self.shared),
+                charged,
             },
             at: 0,
         })
@@ -1002,7 +1110,20 @@ impl Tree {
         let folder = self.walk(&above, Walk::Open)?;
         let at = [&above[..], &[name]].concat();
         let unlink = Op::Unlink(At(folder.as_fd(), name));
-        self.run_but(&at, unlink, |error| error.kind() == io::ErrorKind::NotFound)?;
+        let account = self.account_of(file);
+        // The gate holds from the retire to the end of the charge, so no read checks its file
+        // between them.
+        let unlinked = {
+            let _gate = account.map(|account| account.closing());
+            let retired = account.and_then(|account| account.retire(file));
+            let unlinked =
+                self.run_but(&at, unlink, |error| error.kind() == io::ErrorKind::NotFound);
+            if let (Some(account), Some(generation)) = (account, retired) {
+                account.retired(generation, unlinked.is_ok());
+            }
+            unlinked
+        };
+        unlinked?;
         self.sync(&above, &folder)
     }
 
@@ -1019,6 +1140,88 @@ impl Tree {
     /// not trust, a stopped tree, or the syscall that failed. After an error, the file can have
     /// both names.
     pub fn set_aside(
+        &self,
+        out: &BackupsOut<'_>,
+        from: &str,
+        to: &str,
+    ) -> Result<SetAside, DurableError> {
+        let (out_of, into) = (self.account_of(from), self.account_of(to));
+        let Some(account) = out_of.or(into) else {
+            return self.move_aside(out, from, to);
+        };
+        let _gate = account.closing();
+        let no_room = |why| DurableError::NoRoom {
+            path: self.shared.path.join(to),
+            why,
+        };
+        // A file of the log that takes the name of a segment takes a slot of the count.
+        let tracked = out_of.and_then(|account| account.generation(from));
+        let to_segment = crate::segment::Place::parse(to).is_some();
+        if tracked.is_some()
+            && into.is_some()
+            && to_segment
+            && crate::segment::Place::parse(from).is_none()
+        {
+            account.may_create(to).map_err(no_room)?;
+        }
+        let retired = out_of.and_then(|account| account.retire(from));
+        // A file that comes into the log from outside it, or that the account does not hold, is
+        // charged its blocks and takes its slot before the move. Where the account holds that
+        // file at `to` already, as after a move that stopped after its link, the name is taken.
+        let admitted = match (retired, into) {
+            (None, Some(account)) => {
+                let stat = self.stat_file(from)?;
+                let identity = retention::identity(&stat);
+                let at_to = account.generation(to).and_then(|at| account.identity(at));
+                if at_to == Some(identity) {
+                    return Ok(SetAside::Taken);
+                }
+                let admitted = account.admit(to, identity, retention::blocks(&stat));
+                Some(admitted.map_err(no_room)?)
+            }
+            _ => None,
+        };
+        let moved = self.move_aside(out, from, to);
+        let Some(generation) = retired.or(admitted) else {
+            return moved;
+        };
+        // The account follows each change of the names that took place, also where the move
+        // stopped between its link and its unlink. A name whose stat fails keeps its charge.
+        let identity = account.identity(generation);
+        let stands = |path: &str| match self.stat_file(path) {
+            Ok(stat) => Some(retention::identity(&stat)) == identity,
+            Err(DurableError::Failed { source, .. }) => source.kind() != io::ErrorKind::NotFound,
+            Err(_) => true,
+        };
+        let at_to = into.is_some() && stands(to);
+        match retired {
+            Some(generation) => match (stands(from), at_to) {
+                (true, true) => {
+                    account.retired(generation, false);
+                    account.linked(generation, to);
+                }
+                (false, true) => {
+                    account.retired(generation, false);
+                    account.renamed(generation, to);
+                }
+                (at_from, false) => account.retired(generation, !at_from),
+            },
+            None => account.retired(generation, !at_to),
+        }
+        moved
+    }
+
+    /// The stat of the file `path`, never through a link.
+    fn stat_file(&self, path: &str) -> Result<rustix::fs::Stat, DurableError> {
+        let (above, name) = split(path)?;
+        let folder = self.walk(&above, Walk::Open)?;
+        let at = [&above[..], &[name]].concat();
+        rustix::fs::statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|errno| self.failed(&at, Step::Stat)(io::Error::from(errno)))
+    }
+
+    /// [`Self::set_aside`], with no account.
+    fn move_aside(
         &self,
         out: &BackupsOut<'_>,
         from: &str,
@@ -1145,6 +1348,22 @@ pub struct Appending {
     file: OwnedFd,
     path: PathBuf,
     shared: Arc<Shared>,
+    /// The charge of the file in the account of the log, where it has one.
+    charged: Option<Charged>,
+}
+
+/// A file of the log in the account: its entry, and the blocks that it holds from its start.
+struct Charged {
+    account: Arc<Account>,
+    generation: u64,
+    /// The hold of the entry, which keeps its charge while this descriptor lives. The descriptor of
+    /// the file drops first, as the field before this one.
+    _hold: Option<retention::Hold>,
+    /// The end of the blocks that the file holds from its start, as this descriptor knows it: its
+    /// size at the open, and the end of each `fallocate` since then.
+    end: AtomicU64,
+    /// The file system gave no `fallocate`, so each write allocates its own blocks.
+    unsupported: AtomicBool,
 }
 
 impl fmt::Debug for Appending {
@@ -1172,6 +1391,86 @@ impl Appending {
         self.shared.run(op)?.map(drop).map_err(self.failed(step))
     }
 
+    fn no_room(&self, why: NoRoom) -> DurableError {
+        DurableError::NoRoom {
+            path: self.path.clone(),
+            why,
+        }
+    }
+
+    /// The account and the entry of the file, where it has a charge.
+    #[must_use]
+    pub fn charge(&self) -> Option<(&Arc<Account>, u64)> {
+        self.charged
+            .as_ref()
+            .map(|charged| (&charged.account, charged.generation))
+    }
+
+    /// Whether a write from `at` for `len` bytes fits the account. Nothing is charged.
+    ///
+    /// # Errors
+    ///
+    /// [`DurableError::NoRoom`], with why.
+    pub fn fits(&self, at: u64, len: u64) -> Result<(), DurableError> {
+        let Some(charged) = &self.charged else {
+            return Ok(());
+        };
+        let end = charged.end.load(Ordering::Acquire);
+        let bytes = charged.account.write_charge(end, at, len);
+        charged.account.fits(bytes).map_err(|why| self.no_room(why))
+    }
+
+    /// Charge a write from `at` for `len` bytes, and allocate the blocks of the range past the
+    /// blocks that the file holds with `fallocate`, so the write allocates no block itself.
+    fn before_write(&self, at: u64, len: u64) -> Result<(), DurableError> {
+        let Some(charged) = &self.charged else {
+            return Ok(());
+        };
+        let end = charged.end.load(Ordering::Acquire);
+        let to = at.saturating_add(len);
+        let bytes = charged.account.write_charge(end, at, len);
+        charged
+            .account
+            .take(charged.generation, bytes)
+            .map_err(|why| self.no_room(why))?;
+        if to > end {
+            if !charged.unsupported.load(Ordering::Acquire) {
+                match self
+                    .shared
+                    .run(Op::Allocate(self.file.as_fd(), end, to - end))?
+                {
+                    Ok(_) => {}
+                    Err(error) if unsupported(&error) => {
+                        charged.unsupported.store(true, Ordering::Release);
+                    }
+                    Err(error) => return Err(self.failed(Step::Allocate)(error)),
+                }
+            }
+            charged.end.store(to, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// Charge one more write of the same range, past a short write.
+    fn again(&self, at: u64, len: u64) -> Result<(), DurableError> {
+        let Some(charged) = &self.charged else {
+            return Ok(());
+        };
+        let end = charged.end.load(Ordering::Acquire);
+        let bytes = charged.account.write_charge(end, at, len);
+        charged
+            .account
+            .take(charged.generation, bytes)
+            .map_err(|why| self.failed(Step::Write)(io::Error::other(why)))
+    }
+
+    /// Settle the charge of the file after a sync of it that worked: its blocks, measured.
+    fn settle(&self) {
+        if let Some(charged) = &self.charged {
+            charged.account.settle_file(charged.generation, &self.file);
+        }
+    }
+
     /// The size of the file.
     ///
     /// # Errors
@@ -1192,9 +1491,14 @@ impl Appending {
     /// A stopped tree, or the write that failed.
     pub fn write_at(&self, at: u64, bytes: &[u8]) -> Result<(), DurableError> {
         self.shared.live()?;
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        self.before_write(at, len)?;
         let mut done = 0;
         while done < bytes.len() {
             let offset = at.saturating_add(u64::try_from(done).unwrap_or(u64::MAX));
+            if done > 0 {
+                self.again(offset, len.saturating_sub(u64::try_from(done).unwrap_or(0)))?;
+            }
             let error =
                 match self
                     .shared
@@ -1220,7 +1524,9 @@ impl Appending {
     ///
     /// A stopped tree, or the sync that failed.
     pub fn sync_data(&self) -> Result<(), DurableError> {
-        self.run(Op::SyncData(self.file.as_fd()))
+        self.run(Op::SyncData(self.file.as_fd()))?;
+        self.settle();
+        Ok(())
     }
 
     /// Cut the file at `len`, with `ftruncate`.
@@ -1229,7 +1535,30 @@ impl Appending {
     ///
     /// A stopped tree, or the cut that failed.
     pub fn cut(&self, len: u64) -> Result<(), DurableError> {
+        if let Some(charged) = &self.charged {
+            charged.end.fetch_min(len, Ordering::AcqRel);
+        }
         self.run(Op::Cut(self.file.as_fd(), len))
+    }
+
+    /// Whether the room up to `to` and then a write from `at` for `len` bytes fit the account
+    /// together, where an account holds the file. A room that fits alone can leave no room for the
+    /// write of the frame that asked for it: the frame then allocates its own range alone.
+    #[must_use]
+    pub fn fits_room(&self, to: u64, at: u64, len: u64) -> bool {
+        let Some(charged) = &self.charged else {
+            return true;
+        };
+        if charged.unsupported.load(Ordering::Acquire) {
+            return true;
+        }
+        let end = charged.end.load(Ordering::Acquire);
+        let room = match to > end {
+            true => charged.account.allocation_charge(end, to),
+            false => 0,
+        };
+        let write = charged.account.write_charge(end.max(to), at, len);
+        charged.account.fits(room.saturating_add(write)).is_ok()
     }
 
     /// Give the file room from `at` for `len` bytes, with `fallocate` and `FALLOC_FL_KEEP_SIZE`:
@@ -1240,7 +1569,40 @@ impl Appending {
     /// A stopped tree, or the call that failed, such as for want of room. A file system with no
     /// such call is no error: it gives [`Room::Unsupported`].
     pub fn allocate(&self, at: u64, len: u64) -> Result<Room, DurableError> {
-        match self.shared.run(Op::Allocate(self.file.as_fd(), at, len))? {
+        let (at, len) = match &self.charged {
+            Some(charged) => {
+                let end = charged.end.load(Ordering::Acquire);
+                let to = at.saturating_add(len);
+                let unsupported = charged.unsupported.load(Ordering::Acquire);
+                match (to <= end, unsupported) {
+                    (_, true) => return Ok(Room::Unsupported),
+                    (true, false) => return Ok(Room::Given),
+                    (false, false) => {}
+                }
+                let bytes = charged.account.allocation_charge(end, to);
+                charged
+                    .account
+                    .take(charged.generation, bytes)
+                    .map_err(|why| self.no_room(why))?;
+                // From the end of the blocks that the file holds, so they stay one run from its
+                // start.
+                (end, to - end)
+            }
+            None => (at, len),
+        };
+        let allocated = self.shared.run(Op::Allocate(self.file.as_fd(), at, len))?;
+        if let Some(charged) = &self.charged {
+            match &allocated {
+                Ok(_) => charged.end.store(at.saturating_add(len), Ordering::Release),
+                // No block was given: the end stays, so each later write is charged its own data
+                // blocks, and the measure after its sync settles the charge of this call.
+                Err(error) if unsupported(error) => {
+                    charged.unsupported.store(true, Ordering::Release);
+                }
+                Err(_) => {}
+            }
+        }
+        match allocated {
             Ok(_) => Ok(Room::Given),
             Err(error) if unsupported(&error) => Ok(Room::Unsupported),
             Err(error) => Err(self.failed(Step::Allocate)(error)),
@@ -1291,13 +1653,30 @@ impl Rewrite<'_> {
     pub fn finish(self, out: &BackupsOut<'_>) -> Result<(), DurableError> {
         self.tree.ours(out)?;
         self.written.run(Op::Sync(self.written.file.as_fd()))?;
+        self.written.settle();
         let above: Vec<&str> = self.above.iter().map(String::as_str).collect();
         let at = [&above[..], &[self.name.as_str()]].concat();
         let (old, new) = (
             At(self.folder.as_fd(), &self.new_name),
             At(self.folder.as_fd(), &self.name),
         );
-        self.tree.run(&at, Op::Rename(old, new, true))?;
+        let path = at.join("/");
+        let account = self.tree.account_of(&path);
+        let renamed = {
+            let _gate = account.map(|account| account.closing());
+            let replaced = account.and_then(|account| account.retire(&path));
+            let renamed = self.tree.run(&at, Op::Rename(old, new, true));
+            if let Some(account) = account {
+                if let (Ok(_), Some((_, generation))) = (&renamed, self.written.charge()) {
+                    account.renamed(generation, &path);
+                }
+                if let Some(replaced) = replaced {
+                    account.retired(replaced, renamed.is_ok());
+                }
+            }
+            renamed
+        };
+        renamed?;
         self.tree.sync(&above, &self.folder)
     }
 }

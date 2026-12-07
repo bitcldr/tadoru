@@ -51,7 +51,7 @@ fn untrusted(stat: &rustix::fs::Stat) -> Option<Untrusted> {
 /// `None` where it is missing.
 fn folder(
     parent: Option<BorrowedFd<'_>>,
-    name: &str,
+    name: impl rustix::path::Arg,
     path: PathBuf,
 ) -> Result<Option<OwnedFd>, DurableError> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -125,4 +125,81 @@ pub(crate) fn list(tree: &Tree, path: &str) -> Result<Vec<(String, Entry)>, Dura
         entries.push((name.to_owned(), kind));
     }
     Ok(entries)
+}
+
+/// Each regular file under the folder `path` of `tree`, at any depth, with its path below the root
+/// and its stat, never through a symbolic link. A name that is no UTF-8 takes a path that no op can
+/// name: a NUL, then its bytes in hex. Empty where the folder is missing.
+///
+/// # Errors
+///
+/// A folder that the read does not trust, or a list or a stat that failed.
+pub(crate) fn stat_files(
+    tree: &Tree,
+    path: &str,
+) -> Result<Vec<(String, rustix::fs::Stat)>, DurableError> {
+    let mut found = Vec::new();
+    if let Some(at) = walk(tree, path)? {
+        stat_below(tree, &at, path, &mut found)?;
+    }
+    Ok(found)
+}
+
+/// The name of an entry of a folder as a part of a path: the name where it is UTF-8, else a NUL and
+/// its bytes in hex, which no path of an op holds.
+fn part_of(raw: &std::ffi::CStr) -> String {
+    match raw.to_str() {
+        Ok(name) => name.to_owned(),
+        Err(_) => {
+            let hex: String = raw
+                .to_bytes()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            format!("\0{hex}")
+        }
+    }
+}
+
+/// The files of the folder `at`, at `path`, and of every folder below it. Each folder is listed and
+/// closed before the folders below it open, so the walk holds one descriptor for each level.
+fn stat_below(
+    tree: &Tree,
+    at: &OwnedFd,
+    path: &str,
+    found: &mut Vec<(String, rustix::fs::Stat)>,
+) -> Result<(), DurableError> {
+    let here = tree.path().join(path);
+    let copy = at.try_clone().map_err(|error| DurableError::Failed {
+        path: here.clone(),
+        step: Step::Open,
+        source: error,
+    })?;
+    let listed = rustix::fs::Dir::new(copy).map_err(failed(here.clone(), Step::Open))?;
+    let mut folders = Vec::new();
+    for entry in listed {
+        let entry = entry.map_err(failed(here.clone(), Step::Open))?;
+        let raw = entry.file_name();
+        if matches!(raw.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        let part = part_of(raw);
+        let stat = match rustix::fs::statat(at, raw, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => continue,
+            Err(errno) => return Err(failed(here.join(&part), Step::Stat)(errno)),
+        };
+        let below = format!("{path}/{part}");
+        match FileType::from_raw_mode(stat.st_mode) {
+            FileType::RegularFile => found.push((below, stat)),
+            FileType::Directory => folders.push((raw.to_owned(), part, below)),
+            _ => {}
+        }
+    }
+    for (raw, part, below) in folders {
+        if let Some(folder) = folder(Some(at.as_fd()), raw.as_c_str(), here.join(&part))? {
+            stat_below(tree, &folder, &below, found)?;
+        }
+    }
+    Ok(())
 }

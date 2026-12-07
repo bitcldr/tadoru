@@ -1,0 +1,83 @@
+//! Retention and room of the segment log: the account of the blocks of the files under `log/`, and
+//! the holds of the reads.
+//!
+//! The account lives in the durable layer. Each step that can grow a file of the log asks it first,
+//! and a step that does not fit is refused before its first syscall. No write of the log allocates
+//! by itself: before a write past the blocks that the file holds, the layer allocates the range of
+//! the write with `fallocate`. Each operation takes a charge that bounds the blocks that it can add,
+//! data and the blocks of the map of extents, and the charge stays until a sync of the file that
+//! worked measures its blocks. A measure past the charge, which only a file system outside the
+//! proved configurations gives, refuses every growth until the data is back within its target.
+//!
+//! A read takes a hold on a file before it opens it, under a gate that keeps every rename and
+//! delete of the log out until the read checked its descriptor. The charge of a deleted file then
+//! stays until its last descriptor closes.
+
+mod account;
+mod charge;
+
+#[cfg(test)]
+mod account_tests;
+#[cfg(test)]
+mod charge_tests;
+#[cfg(test)]
+mod holds_tests;
+
+use std::sync::Arc;
+
+pub use account::{Account, Held, Hold, NoRoom, Policy, Usage};
+pub use charge::{allocation_blocks, depth, entries_of, split_blocks};
+
+use crate::durable::{DurableError, Tree};
+
+/// The folder of the tree whose files the account holds.
+pub const LOG: &str = "log";
+
+/// The most segment files of the log, the open one included.
+pub const MAX_SEGMENTS: u64 = 32_768;
+
+/// Bind an account of `policy` to `tree`: measure each regular file under `log/` by its blocks,
+/// never through a link, then charge each later step of growth against it. A tree takes one
+/// account, and a second bind gives the first.
+///
+/// # Errors
+///
+/// A folder that the layer does not trust, or a list, a stat or an `fstatvfs` that failed.
+pub fn bind(tree: &Tree, policy: Policy) -> Result<Arc<Account>, DurableError> {
+    if let Some(bound) = tree.account() {
+        return Ok(Arc::clone(bound));
+    }
+    let account = Arc::new(Account::new(policy, tree.block_size()?));
+    for (path, stat) in crate::segment::stat_files(tree, LOG)? {
+        account.add(&path, identity(&stat), blocks(&stat));
+    }
+    Ok(tree.bind_room(account))
+}
+
+/// The bytes of the blocks of a file, from its stat.
+#[must_use]
+pub fn blocks(stat: &rustix::fs::Stat) -> u64 {
+    u64::try_from(stat.st_blocks)
+        .unwrap_or(0)
+        .saturating_mul(512)
+}
+
+/// The identity of a file: its device and its inode.
+#[must_use]
+#[allow(
+    clippy::useless_conversion,
+    clippy::unnecessary_fallible_conversions,
+    reason = "the types of the fields differ by platform"
+)]
+pub fn identity(stat: &rustix::fs::Stat) -> (u64, u64) {
+    (
+        u64::try_from(stat.st_dev).unwrap_or(0),
+        u64::try_from(stat.st_ino).unwrap_or(0),
+    )
+}
+
+/// Whether `path` names a file that the account holds.
+#[must_use]
+pub fn in_log(path: &str) -> bool {
+    path.split('/').next() == Some(LOG) && path.len() > LOG.len()
+}
