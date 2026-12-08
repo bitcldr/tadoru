@@ -759,6 +759,18 @@ impl Tree {
         Ok(stat.f_frsize)
     }
 
+    /// The bytes of the file system of the tree that an unprivileged writer can still take, from
+    /// `fstatvfs`.
+    ///
+    /// # Errors
+    ///
+    /// An `fstatvfs` that failed.
+    pub fn free_bytes(&self) -> Result<u64, DurableError> {
+        let stat = rustix::fs::fstatvfs(&*self.shared.root).map_err(io::Error::from);
+        let stat = stat.map_err(self.failed(&[], Step::Stat))?;
+        Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+    }
+
     /// Whether a new file at `file` with `len` bytes fits the account: the count of the segment
     /// files and the charge of its writes. Nothing is charged.
     ///

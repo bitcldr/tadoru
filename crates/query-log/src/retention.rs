@@ -34,6 +34,10 @@ pub use prune::{Ask, Bound, Pruned, prune};
 
 use crate::durable::{DurableError, Tree};
 
+/// The target of the events here. It is fixed, so that a move of the module keeps it, and the
+/// tests of the targets hold it to the path of this file.
+const TARGET: &str = "state::telemetry::retention";
+
 /// What retention did in a run, for the health.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retained {
@@ -65,6 +69,32 @@ pub fn bind(tree: &Tree, policy: Policy) -> Result<Arc<Account>, DurableError> {
         account.add(&path, identity(&stat), blocks(&stat));
     }
     Ok(tree.bind_room(account))
+}
+
+/// Warn where the free room of the file system of `tree`, with what the log and the month files
+/// hold, is less than the bound of the log and the bound of the rollups of `stats_days` days. The
+/// store then can fill the disk before it reaches its own bounds. Whether it warned.
+pub fn warn_room(tree: &Tree, account: &Account, stats_days: u32) -> bool {
+    let free = match tree.free_bytes() {
+        Ok(free) => free,
+        Err(error) => {
+            tracing::warn!(target: TARGET, %error, "the free room of the disk of the store is not known");
+            return false;
+        }
+    };
+    let months: u64 = crate::segment::stat_files(tree, crate::rollup::MONTH_FOLDER)
+        .map(|files| files.iter().map(|(_, stat)| blocks(stat)).sum())
+        .unwrap_or(0);
+    let held = free
+        .saturating_add(account.usage().bytes)
+        .saturating_add(months);
+    let rollups = u64::from(stats_days).saturating_mul(crate::rollup::DAY_ROLLUP_BYTES as u64);
+    let needed = account.policy().limit.saturating_add(rollups);
+    if held >= needed {
+        return false;
+    }
+    tracing::warn!(target: TARGET, free, held, needed, "the disk of the store has less room than the bounds of the query log and the rollups");
+    true
 }
 
 /// The bytes of the blocks of a file, from its stat.

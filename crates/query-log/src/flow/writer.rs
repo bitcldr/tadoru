@@ -43,6 +43,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+#[cfg(test)]
+mod months_tests;
 mod retain;
 #[cfg(test)]
 mod room_tests;
@@ -158,6 +160,9 @@ pub(crate) struct Writer {
     short: bool,
     /// This flush wrote a frame of input.
     wrote_input: bool,
+    /// A close of the rollups ended `Done`, or they started: the next turn of the prune looks at
+    /// the month files too.
+    months_due: bool,
     /// A close or the start of the rollups holds them, apart from the writer.
     closing: bool,
     /// The segments that a prune deleted while a close held the rollups: they forget them at
@@ -186,6 +191,7 @@ pub(crate) fn run(shared: Arc<Shared>, tree: Tree, settings: &Settings) {
         Err(error) => return stop(&shared, format!("the month files of the rollups: {error}")),
     };
     let covered = found.covered;
+    shared.on_disk(|| crate::retention::warn_room(&tree, &account, stats_days));
     let retain = Retain::new(account, settings.retention_days, &found);
     let mut tree = Some(tree);
     let mut writer = None;
@@ -327,6 +333,7 @@ impl Writer {
             retain,
             short: false,
             wrote_input: false,
+            months_due: false,
             closing: false,
             forgotten: Vec::new(),
         }
@@ -407,6 +414,7 @@ impl Writer {
         let waits = match closed {
             Closed::Done => {
                 self.seal_waits = None;
+                self.months_due = true;
                 None
             }
             Closed::Waits(why) => {
@@ -750,6 +758,9 @@ impl Writer {
     /// health then says what retention did, with the rows of the open segment.
     fn prune(&mut self, slot: bool) {
         let now = self.shared.clock.wall_ms();
+        if self.months_due && !slot {
+            self.prune_months(now);
+        }
         let open = self.open.as_ref().map(OpenSegment::place);
         let deleted = self.retain.turn(&self.tree, now, open, slot);
         match self.rollups.as_mut() {
@@ -769,6 +780,24 @@ impl Writer {
             .retained
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = health;
+    }
+
+    /// The turn of the month files, where no backup holds the lock. A turn that a backup or a
+    /// failed delete stops goes again at the next turn of the prune.
+    fn prune_months(&mut self, now: i64) {
+        let Some(rollups) = self.rollups.as_mut() else {
+            return;
+        };
+        let out = match self.tree.backups_out() {
+            Ok(Some(out)) => out,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(target: TARGET, %error, "the hold of the backups for the prune of the month files failed");
+                return;
+            }
+        };
+        let (_, failed) = rollups.prune_months(&self.tree, &out, now);
+        self.months_due = failed.is_some();
     }
 
     /// Drop each row of `chunks` past the last one written, as the log has no room for it: it

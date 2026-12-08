@@ -27,7 +27,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::durable::Tree;
+use crate::durable::{BackupsOut, DurableError, Tree};
 use crate::frame::{
     self, Body, Correction, HourlyLists, MAX_EARLY_PARTS, Mark, Position, Sampling, Seal,
     UNKNOWN_PARTS,
@@ -36,7 +36,9 @@ use crate::frame::{
 use super::count::{Counting, Plan};
 use super::frames::{Segment, hourly_lists};
 use super::lists::{DayHours, OwnedLists, daily, daily_body, fit_daily, fit_hourly};
-use super::month::{MonthError, MonthFile, SealKey, month_of, read_month, repair};
+use super::month::{
+    MonthError, MonthFile, SealKey, month_days, month_of, month_path, months, read_month, repair,
+};
 use super::runs::Runs;
 use super::start::{Replay, StartError};
 use super::{DAY_CORRECTION_BYTES, DAY_MS, HOUR_MS, day_of, hour_of};
@@ -252,6 +254,54 @@ impl Rollups {
             Origin::At(origin) => Some(origin),
             Origin::Unknown => None,
         }
+    }
+
+    /// Delete each month file whose last day is before the first day of the stats, by the form of
+    /// a delete under `out`. Never the file of the UTC month of `now`, nor of a seal that waits.
+    /// Each one leaves memory first: its file, its frame in doubt and its settled frame. An unlink
+    /// whose sync of the folder failed counts as a delete. The months that went, and the error
+    /// that stopped the turn, where one did; the next turn tries again.
+    pub fn prune_months(
+        &mut self,
+        tree: &Tree,
+        out: &BackupsOut<'_>,
+        now: i64,
+    ) -> (Vec<(i32, u8)>, Option<DurableError>) {
+        let first = self.first_day();
+        let waits = self.pending.as_ref().map(|pending| pending.month);
+        let found = match months(tree) {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::warn!(target: TARGET, %error, "the list of the month files for the prune failed");
+                return (Vec::new(), None);
+            }
+        };
+        let mut gone = Vec::new();
+        for month in found {
+            let (_, end) = month_days(month.0, month.1);
+            if end > first || month == month_of(now) || Some(month) == waits {
+                continue;
+            }
+            self.months.remove(&month);
+            self.doubt.remove(&month);
+            self.settled.remove(&month);
+            let path = month_path(month.0, month.1);
+            match tree.remove(out, &path) {
+                Ok(()) => {
+                    tracing::info!(target: TARGET, path, "a month file of the rollups went past the days of the stats");
+                    gone.push(month);
+                }
+                Err(error) => {
+                    let unlinked = !tree.path().join(&path).exists();
+                    tracing::warn!(target: TARGET, path, %error, unlinked, "a delete of a month file failed, and goes again at the next prune");
+                    if unlinked {
+                        gone.push(month);
+                    }
+                    return (gone, Some(error));
+                }
+            }
+        }
+        (gone, None)
     }
 
     /// Forget the segment `number`, which retention deleted: the hourly lists that it holds leave
