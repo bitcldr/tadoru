@@ -175,6 +175,7 @@ impl DnsService {
                     self.inner.suppressed.hold(
                         ctx.client_ip(),
                         &request.questions[0],
+                        policy.cache_generation,
                         Instant::now(),
                     );
                 }
@@ -506,14 +507,14 @@ pub(crate) fn message_refusal<'a>(request: &Message<'_>) -> Option<Answer<'a>> {
 pub(crate) fn stranger_decision<'a, 'p>(
     question: &Question<'_>,
     request: &Message<'_>,
-    ctx: &QueryContext,
+    (ctx, clock): (&QueryContext, &crate::stop::Clock),
     policy: &'p Policy,
 ) -> (
     Option<Answer<'a>>,
     query_log::PolicyState,
     Option<Route<'p>>,
 ) {
-    let route = policy.route(question, dnssec_ok(request));
+    let route = policy.route(question, dnssec_ok(request), clock);
     if route.asks_elsewhere() {
         counter!(
             telemetry::REFUSED,
@@ -623,7 +624,7 @@ pub(crate) fn response_of<'a>(
     answer: Answer<'a>,
     request: &Message<'a>,
     ctx: &QueryContext,
-    policy: &Policy,
+    (policy, clock): (&Policy, &crate::stop::Clock),
     subnet: Subnet,
     recursion: bool,
     transferring: bool,
@@ -634,6 +635,7 @@ pub(crate) fn response_of<'a>(
         request.questions.first(),
         Asked::of(request),
         policy,
+        clock,
     );
     // ANY over plain UDP keeps one set of the name, from every source, and the transports that
     // prove the address keep every set. After `written`, so the trim reads what this client may

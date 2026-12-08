@@ -2,6 +2,7 @@
 //! forwards and the stubs, in every order that the route reads them.
 
 use super::*;
+use crate::tests::expired::{Stop, stopped_as};
 
 fn name(text: &str) -> Name<'static> {
     Name::from_text(text).unwrap_or_else(|| panic!("{text} is a name"))
@@ -124,7 +125,7 @@ fn route_of(service: &DnsService, name: &Name<'_>, qtype: RecordType, dnssec_ok:
         qtype,
         qclass: Class::IN,
     };
-    way(policy.route(&question, dnssec_ok))
+    way(policy.route(&question, dnssec_ok, &crate::stop::Clock::new()))
 }
 
 /// Each row: the name, the type, the DO bit, and the route written by hand.
@@ -268,31 +269,34 @@ fn a_ds_question_takes_the_route_of_the_parent_side() {
     );
 }
 
-/// A DS question at the apex of a child is the parent's, which answers it stopped as well.
+/// A DS question at the apex of a child is the parent's, which answers it stopped as well, and a
+/// copy past its deadline as well.
 #[test]
 fn a_stopped_parent_still_takes_the_ds_question_of_its_child() {
-    let service = many();
-    let mut settings = settings_of(&service);
-    let id = zone::ZoneId::new("corp-example").expect("an id");
-    settings.zones = Arc::new(settings.zones.with_stopped(&[(id, Arc::from("a test"))]));
-    let service = service.built_with(settings);
-    check(
-        &service,
-        &[
-            (
-                name("child.corp.example"),
-                RecordType::DS,
-                false,
-                "zone corp.example. Operator",
-            ),
-            (
-                name("x.corp.example"),
-                RecordType::A,
-                false,
-                "zone corp.example. Operator",
-            ),
-        ],
-    );
+    for how in Stop::BOTH {
+        let service = many();
+        let mut settings = settings_of(&service);
+        let id = zone::ZoneId::new("corp-example").expect("an id");
+        settings.zones = Arc::new(stopped_as(&settings.zones, &[(id, Arc::from("a test"))], how).0);
+        let service = service.built_with(settings);
+        check(
+            &service,
+            &[
+                (
+                    name("child.corp.example"),
+                    RecordType::DS,
+                    false,
+                    "zone corp.example. Operator",
+                ),
+                (
+                    name("x.corp.example"),
+                    RecordType::A,
+                    false,
+                    "zone corp.example. Operator",
+                ),
+            ],
+        );
+    }
 }
 
 /// `resolver.arpa` stays with the zone of this build, whatever an operator wrote at `arpa`. The

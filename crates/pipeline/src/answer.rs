@@ -146,6 +146,11 @@ pub(crate) struct Answer<'a> {
     /// gives no address. False for every other
     /// answer, a failure read back from the failure cache included.
     pub(crate) timed_out: bool,
+    /// Whether the work behind this answer read the deadline of a secondary copy, or sent through
+    /// a route that a copy gave. Such an answer holds at the clock of that work alone, because the
+    /// deadline can move with no publish. So it goes into no store that another query reads, and a
+    /// query that joined the work resolves again at its own clock. False for every other answer.
+    pub(crate) touched: bool,
 }
 
 /// The text of code 0 on a SERVFAIL where every server's answer had an alias chain that cannot be
@@ -261,6 +266,7 @@ impl<'a> Answer<'a> {
             skipped: false,
             chain_judged: false,
             timed_out: false,
+            touched: false,
             expire: None,
         }
     }
@@ -468,6 +474,7 @@ impl<'a> Answer<'a> {
             skipped: false,
             chain_judged: false,
             timed_out: false,
+            touched: false,
             expire: None,
             costly: None,
             scope: 0,
@@ -667,6 +674,7 @@ impl<'a> Answer<'a> {
             skipped: false,
             chain_judged: false,
             timed_out: false,
+            touched: false,
             expire: None,
             costly: None,
             scope: 0,

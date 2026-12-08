@@ -326,9 +326,12 @@ impl Policy {
                 .recurse()
                 .map(|walk| Arc::as_ptr(walk.delegations()))
         };
+        // A change of the stop of a secondary moves it too: the routes past the cuts of a copy
+        // change with it, and nothing judged under one state may answer under the other.
         if after.answers_as(&before)
             && store(&running.settings) == store(settings)
             && !after.protection_arrived_after(&before)
+            && !crate::stop::stops_moved(&running.settings.zones, &settings.zones)
         {
             return running.cache_generation;
         }
@@ -397,16 +400,18 @@ impl Policy {
         &self,
         name: &Name<'_>,
         qtype: RecordType,
-        flattened: Option<&flattened::Flattened>,
+        (flattened, clock): (Option<&flattened::Flattened>, &crate::stop::Clock),
     ) -> bool {
         let mut at = name.clone().into_owned();
         for _ in 0..zone::MAX_CHAIN {
-            match self.local_answer(&at, qtype, flattened) {
+            match self.local_answer(&at, qtype, flattened, clock) {
                 LeadsTo::Inside => return true,
                 LeadsTo::Outside => return false,
                 LeadsTo::Alias(target) => at = target,
                 // An address record never names an endpoint, so this goes one level deep.
-                LeadsTo::Endpoints(hosts) => return self.hosts_lead_inside(&hosts, flattened),
+                LeadsTo::Endpoints(hosts) => {
+                    return self.hosts_lead_inside(&hosts, (flattened, clock));
+                }
             }
         }
         true
@@ -418,18 +423,23 @@ impl Policy {
     /// Each name of the walk is tested against the allow list as well. The task asks for each name
     /// a local alias leads it to, and an answer for a name in the allow list can carry an address
     /// of this network into the set. So a name in the list on the way leads inside here.
-    fn target_leads_inside(&self, target: &Name<'_>, family: RecordType) -> bool {
+    fn target_leads_inside(
+        &self,
+        target: &Name<'_>,
+        family: RecordType,
+        clock: &crate::stop::Clock,
+    ) -> bool {
         let mut at = target.clone().into_owned();
         for _ in 0..zone::MAX_CHAIN {
             if self.settings.rebinding.allows(&at) {
                 return true;
             }
-            match self.local_answer(&at, family, None) {
+            match self.local_answer(&at, family, None, clock) {
                 LeadsTo::Inside => return true,
                 LeadsTo::Outside => return false,
                 LeadsTo::Alias(next) => at = next,
                 // An address question never meets an endpoint, which only SVCB and HTTPS give.
-                LeadsTo::Endpoints(hosts) => return self.hosts_lead_inside(&hosts, None),
+                LeadsTo::Endpoints(hosts) => return self.hosts_lead_inside(&hosts, (None, clock)),
             }
         }
         true
@@ -440,12 +450,12 @@ impl Policy {
     pub(crate) fn hosts_lead_inside(
         &self,
         hosts: &[Name<'_>],
-        flattened: Option<&flattened::Flattened>,
+        (flattened, clock): (Option<&flattened::Flattened>, &crate::stop::Clock),
     ) -> bool {
         hosts.iter().any(|host| {
             [RecordType::A, RecordType::AAAA]
                 .into_iter()
-                .any(|rtype| self.leads_into_this_network(host, rtype, flattened))
+                .any(|rtype| self.leads_into_this_network(host, rtype, (flattened, clock)))
         })
     }
 
@@ -463,6 +473,7 @@ impl Policy {
         name: &Name<'_>,
         qtype: RecordType,
         flattened: Option<&flattened::Flattened>,
+        clock: &crate::stop::Clock,
     ) -> LeadsTo {
         // What one zone answers, with an ANAME owner read through its targets and its set. Each
         // class of zone reads it the same way, so neither rests on the other holding no ANAME.
@@ -488,7 +499,7 @@ impl Policy {
                     aname.targets().iter().any(|target| {
                         families
                             .iter()
-                            .any(|family| self.target_leads_inside(target, *family))
+                            .any(|family| self.target_leads_inside(target, *family, clock))
                     })
                 });
                 if targets_inside {
@@ -516,8 +527,9 @@ impl Policy {
             .covering_in(name, zone::Origin::Operator)
         {
             // A stopped zone answers SERVFAIL, and its files can lack a record an update added.
-            // What it holds is not known, and refusing is the safe answer.
-            if zone.stopped().is_some() {
+            // What it holds is not known, and refusing is the safe answer. A copy past its deadline
+            // reads the same, at the clock of the work.
+            if crate::stop::stopped(zone, clock) {
                 return LeadsTo::Inside;
             }
             return match zone.look_up(name, qtype) {

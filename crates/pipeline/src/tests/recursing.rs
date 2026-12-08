@@ -793,6 +793,105 @@ async fn a_costly_failure_holds_the_prefix_off_for_a_second() {
     );
 }
 
+/// How the test of an old writer of a hold lifts the stop of its copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lift {
+    /// A check publishes the copy again through `reload_zones`.
+    Zones,
+    /// A reload of the settings whose zones hold the copy again.
+    Settings,
+    /// The control: a publish of the same zones, with no change of a stop.
+    Nothing,
+}
+
+/// An old writer of a prefix hold that resumes after a recovery holds nothing. A walk of
+/// `www.example.com` with a budget of one query fails at a cost, and the zones hold the secondary `copy.test` with the published
+/// stop `expired`. A hook of the test runs at the start of the first write of a hold, after the
+/// walk failed: there the stop lifts, and the cache generation moves. The write carries the old
+/// generation, so the shard drops it, and the same client walks again. The same with `reload` in
+/// place of `reload_zones`. The control publishes the same zones: the generation stays, the write
+/// lands, and the same client is held, as the test of a costly failure asserts. Break: let `hold`
+/// write whatever the generation, and the question after the recovery is held, with nothing asked.
+#[tokio::test]
+async fn an_old_write_of_a_hold_holds_nothing_after_a_recovery() {
+    use crate::tests::expired::{Stop, expired, recovered, secondaries, stopped_as};
+    let text = "$TTL 300\n@ IN SOA ns.copy.test. admin.copy.test. ( 7 3600 600 604800 300 )\n\
+                @ IN NS ns.copy.test.\nns IN A 192.0.2.7\nwww IN A 192.0.2.80\n";
+    let before_stop = secondaries(
+        &zones_from(&[("copy-test", "copy.test.", text)]),
+        &["copy.test"],
+    );
+    for lift in [Lift::Zones, Lift::Settings, Lift::Nothing] {
+        let (root, asked) = fake_root().await;
+        let walk = resolver::Iteration::new(
+            resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+            Arc::new(resolver::Delegations::default()),
+            resolver::Limits {
+                queries: 1,
+                ..resolver::Limits::default()
+            },
+        )
+        .with_hints(vec![std::net::IpAddr::V4(ROOT)])
+        .with_route(std::net::IpAddr::V4(ROOT), root);
+        let (stopped, _) = stopped_as(&before_stop, &[expired("copy.test")], Stop::Published);
+        let stopped = Arc::new(stopped);
+        let service = DnsService::new();
+        service.reload(
+            Revision::new(1),
+            Settings {
+                walk: Some(WalkBase::Root(walk)),
+                zones: Arc::clone(&stopped),
+                ..settings()
+            },
+        );
+        let (lifted, _cell) = recovered(&before_stop, "copy.test");
+        let generation = service.cache_generation();
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (publisher, mark) = (service.clone(), Arc::clone(&ran));
+        service.inner.suppressed.before_write(move |_| {
+            match lift {
+                Lift::Zones => publisher.reload_zones(lifted, None),
+                Lift::Settings => publisher.reload(
+                    Revision::new(2),
+                    Settings {
+                        zones: lifted,
+                        ..settings_of(&publisher)
+                    },
+                ),
+                Lift::Nothing => publisher.reload_zones(stopped, None),
+            }
+            mark.store(true, Ordering::SeqCst);
+        });
+
+        let first = answer_as(&service, &query("www.example.com"), "192.0.2.10").await;
+        assert_eq!(
+            first.rcode(),
+            Rcode::SERVFAIL,
+            "{lift:?}: the budget is spent"
+        );
+        assert!(ran.load(Ordering::SeqCst), "{lift:?}: the hook ran");
+        let moved = lift != Lift::Nothing;
+        assert_eq!(
+            service.cache_generation() != generation,
+            moved,
+            "{lift:?}: the generation"
+        );
+        assert_eq!(
+            service.inner.suppressed.len(),
+            usize::from(!moved),
+            "{lift:?}: the old write"
+        );
+        let before = asked.load(Ordering::SeqCst);
+        let second = answer_as(&service, &query("www.example.com"), "192.0.2.10").await;
+        assert_eq!(second.rcode(), Rcode::SERVFAIL, "{lift:?}");
+        assert_eq!(
+            asked.load(Ordering::SeqCst) > before,
+            moved,
+            "{lift:?}: the same client walks again only after a recovery"
+        );
+    }
+}
+
 /// A query that a load balancer at `203.0.113.1` relays over TCP, with `claimed` as the
 /// client its PROXY header named.
 async fn answer_behind(service: &DnsService, query: &[u8], claimed: &str) -> Message<'static> {
@@ -895,6 +994,7 @@ async fn the_deadline_hold_holds_the_claimed_prefix_alone() {
         service.inner.suppressed.holds(
             client.parse().expect("an address"),
             question,
+            service.inner.policy.load().cache_generation,
             Instant::now(),
         )
     };

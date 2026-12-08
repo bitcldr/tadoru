@@ -1,5 +1,6 @@
 use super::extended_errors::codes;
 use super::*;
+use crate::tests::expired::{Stop, stopped_as};
 
 /// A zone with data at `nas`, nothing of type TXT there, no name `none`, and a cut at
 /// `sub`.
@@ -258,36 +259,43 @@ async fn a_lookup_into_a_narrower_zone_fails_for_a_wider_owner() {
 }
 
 /// A target in a stopped zone answers SERVFAIL, as the query path answers every name of
-/// such a zone, and no rule refuses it: nothing of the narrower zone was read.
+/// such a zone, and no rule refuses it: nothing of the narrower zone was read. A copy past its
+/// deadline, which keeps its narrower `query_from`, fails the same way.
 #[tokio::test]
 async fn a_target_in_a_stopped_zone_fails_as_servfail() {
-    let zones = zone::Zones::new(
-        vec![
-            listed(
-                "open-test",
-                "open.test.",
-                OPEN,
-                Some(&["0.0.0.0/0", "::/0"]),
-            ),
-            listed("home-test", "home.test.", HOME, Some(&["192.168.1.0/24"])),
-        ],
-        zone::Served::Upstream,
-    )
-    .expect("the zones this test wrote")
-    .with_stopped(&[(
-        zone::ZoneId::new("home-test").expect("an id"),
-        Arc::from("damaged"),
-    )]);
-    let service = DnsService::new().built_with(Settings {
-        zones: Arc::new(zones),
-        recursion: tadoru_core::Recursion::default(),
-        ..settings()
-    });
-    let open = zone::ZoneId::new("open-test").expect("an id");
-    for target in ["nas.home.test", "www.open.test"] {
-        let target = Name::from_text(target).expect("a name");
-        let lookup = service.flatten_lookup_of(&open, &target, RecordType::A);
-        assert_eq!(verdict(lookup.await), Ok(Rcode::SERVFAIL), "{target}");
+    for how in Stop::BOTH {
+        let zones = zone::Zones::new(
+            vec![
+                listed(
+                    "open-test",
+                    "open.test.",
+                    OPEN,
+                    Some(&["0.0.0.0/0", "::/0"]),
+                ),
+                listed("home-test", "home.test.", HOME, Some(&["192.168.1.0/24"])),
+            ],
+            zone::Served::Upstream,
+        )
+        .expect("the zones this test wrote");
+        let (zones, _) = stopped_as(
+            &zones,
+            &[(
+                zone::ZoneId::new("home-test").expect("an id"),
+                Arc::from("damaged"),
+            )],
+            how,
+        );
+        let service = DnsService::new().built_with(Settings {
+            zones: Arc::new(zones),
+            recursion: tadoru_core::Recursion::default(),
+            ..settings()
+        });
+        let open = zone::ZoneId::new("open-test").expect("an id");
+        for target in ["nas.home.test", "www.open.test"] {
+            let target = Name::from_text(target).expect("a name");
+            let lookup = service.flatten_lookup_of(&open, &target, RecordType::A);
+            assert_eq!(verdict(lookup.await), Ok(Rcode::SERVFAIL), "{target}");
+        }
     }
 }
 

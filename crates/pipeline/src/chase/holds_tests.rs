@@ -143,3 +143,25 @@ fn a_full_table_of_holds_drops_its_older_half_in_one_scan() {
         "the first of the newer half stands"
     );
 }
+
+/// A joined chain keeps `touched` from either half: a half that read the cell of a copy makes the
+/// whole chain an answer of one clock. Three cases: the prefix alone touched, the chased half
+/// alone, and neither. Break: take `touched` from one half alone, and one case fails.
+#[test]
+fn a_joined_chain_keeps_the_touch_of_either_half() {
+    let half = |touched: bool| Answer {
+        touched,
+        ..Answer::code(Rcode::NOERROR)
+    };
+    for (prefix, chased, touched) in [
+        (true, false, true),
+        (false, true, true),
+        (false, false, false),
+    ] {
+        assert_eq!(
+            joined_chain(half(prefix), half(chased)).touched,
+            touched,
+            "prefix {prefix}, chased {chased}"
+        );
+    }
+}

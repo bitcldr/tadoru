@@ -8,6 +8,7 @@ use crate::chase::{
 };
 use crate::policy::Policy;
 use crate::route::{RouteKind, RouteWalk};
+use crate::stop::Clock;
 use crate::{
     DnsService, QueryContext, Settings, Unjudged, aged, bogus, on_budget, scoped, spent,
     spent_late, telemetry,
@@ -169,6 +170,7 @@ pub(crate) fn forwarder_on(
         health,
         epoch: 0,
         concurrency: forwarding.concurrency,
+        rests_on_copy: false,
     }
 }
 
@@ -220,6 +222,10 @@ pub(crate) struct Forwarder {
     pub(crate) epoch: u64,
     /// Whether a question that a client waits for races two upstreams of this route.
     pub(crate) concurrency: Concurrency,
+    /// Whether the walk of this route can reach a server through the route that a secondary copy
+    /// gave it, which serves only until the deadline of the copy. Work that sends through such a
+    /// route marks its clock, so its answer goes into no store that another query reads.
+    pub(crate) rests_on_copy: bool,
 }
 
 /// What one probe of a negative trust anchor found.
@@ -357,15 +363,22 @@ impl Forwarder {
     /// its reply on any route. Each walks as with `recursion_parallel` 1, whatever the setting
     /// says, so it sends no group, and it keeps the hedge and the race of two families of a walk
     /// at 1.
+    ///
+    /// `clock` is the clock of the work. A route that a copy gave marks it here, before anything
+    /// goes out through it.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn forward_for(
         &self,
         request: &Request<'_>,
         policy: &Arc<Policy>,
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         spend: Option<&Spend>,
-        traced: bool,
-        waited: bool,
+        (traced, waited): (bool, bool),
+        clock: &Clock,
     ) -> Answer<'static> {
+        if self.rests_on_copy {
+            clock.touch();
+        }
         let path = || match traced {
             true => resolver::Path::new(),
             false => resolver::Path::off(),
@@ -384,7 +397,7 @@ impl Forwarder {
                     policy,
                     seen,
                     (spend, until),
-                    waited,
+                    (waited, clock),
                     &mut path,
                 )
                 .await;
@@ -402,7 +415,7 @@ impl Forwarder {
         // answer is, a failure included.
         let mut path = path();
         let answer = self
-            .forward_traced(request, policy, seen, spend, waited, &mut path)
+            .forward_traced(request, policy, seen, spend, (waited, clock), &mut path)
             .await;
         // The upstream whose reply the client got: the last attempt that a server replied to, a
         // failure code included. A later attempt that timed out does not hide it, and a chain
@@ -425,7 +438,7 @@ impl Forwarder {
         policy: &Arc<Policy>,
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         spend: Option<&Spend>,
-        waited: bool,
+        (waited, clock): (bool, &Clock),
         path: &mut resolver::Path,
     ) -> Answer<'static> {
         let judging = self.judging(spend, waited);
@@ -445,7 +458,15 @@ impl Forwarder {
                 let arrived = Instant::now();
                 let alone = judging.inherited;
                 self.judge(
-                    reply, arrived, &judging, alone, request, policy, seen, spend, path,
+                    reply,
+                    arrived,
+                    &judging,
+                    alone,
+                    request,
+                    (policy, clock),
+                    seen,
+                    spend,
+                    path,
                 )
                 .await
                 .answer
@@ -525,7 +546,7 @@ impl Forwarder {
         judging: &Judging,
         alone: bool,
         request: &Request<'_>,
-        policy: &Arc<Policy>,
+        (policy, clock): (&Arc<Policy>, &Clock),
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         spend: Option<&Spend>,
         path: &mut resolver::Path,
@@ -546,7 +567,7 @@ impl Forwarder {
                     reply.rcode(),
                     &request.question,
                     request.dnssec_ok,
-                    &self.kind(),
+                    (&self.kind(), clock),
                 )
             });
         // A failure code carries nothing to judge.
@@ -570,7 +591,7 @@ impl Forwarder {
                         seen,
                         judging.deadline,
                         spend,
-                        &judging.offer,
+                        (&judging.offer, clock),
                         path,
                     )
                     .await
@@ -662,6 +683,7 @@ impl Forwarder {
             skipped: false,
             chain_judged: false,
             timed_out: false,
+            touched: false,
             costly: None,
             scope: 0,
             verdict,
@@ -948,8 +970,9 @@ impl Forwarder {
                     Some(seen),
                     deadline,
                     None,
-                    // The probe is work of the server, so its chain questions send no group.
-                    &resolver::Offer::default().unwaited(),
+                    // The probe is work of the server, so its chain questions send no group. Its
+                    // verdict goes into no store that a query reads, so it takes a clock of its own.
+                    (&resolver::Offer::default().unwaited(), &Clock::new()),
                     &mut resolver::Path::off(),
                 )
                 .await
@@ -977,6 +1000,12 @@ impl DnsService {
     /// cache. The alias check reads the
     /// zones, which can change while the cache holds the answer, so it runs again as each answer
     /// leaves (`DnsService::guarded`).
+    ///
+    /// `clock` is the clock of the work. Where the work read the deadline of a secondary copy, or
+    /// sent through a route that a copy gave, the clock is touched: the answer carries `touched`,
+    /// and none of it goes into a store that another query reads. Such a decision holds only at
+    /// the clock that made it, and the deadline can move with no publish.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn fetch(
         &self,
         forwarder: &Forwarder,
@@ -985,6 +1014,7 @@ impl DnsService {
         policy: Arc<Policy>,
         trigger: Trigger,
         spend: Option<&Spend>,
+        clock: &Clock,
     ) -> Answer<'static> {
         // Read before the resolution starts, so a flush while it runs drops what it stores below.
         // The walk reads the same count at its own start.
@@ -997,9 +1027,9 @@ impl DnsService {
         let racing = forwarder.concurrency == Concurrency::Two
             && forwarder.walk.is_none()
             && trigger.waited_on();
-        let (answer, rebound) = match racing {
+        let (mut answer, rebound) = match racing {
             true => {
-                self.race_forward(forwarder, request, &policy, (seen, spend), traced)
+                self.race_forward(forwarder, request, &policy, (seen, spend), (traced, clock))
                     .await
             }
             false => {
@@ -1011,17 +1041,19 @@ impl DnsService {
                         &policy,
                         Some((seen, &self.inner.flushes)),
                         spend,
-                        traced,
-                        trigger.waited_on(),
+                        (traced, trigger.waited_on()),
+                        clock,
                     )
                     .await;
-                let rebound = self.rebound(request, &answer, &policy, forwarder);
+                let rebound = self.rebound(request, &answer, &policy, (forwarder, clock));
                 if let Rebound::Refused(refusal) = &rebound {
                     refusal.log(self.names_at(&policy), &request.question);
                 }
                 (answer, rebound)
             }
         };
+        // Every read of the work is done, the rebinding check included.
+        answer.touched = clock.touched();
         // The rebinding check reads the answer as it arrived, because a volunteered record with a
         // private address in it is what says this upstream is hostile. A refusal for the whole
         // answer beats a quiet drop of the record that earned it. So the scrub below runs after
@@ -1038,6 +1070,7 @@ impl DnsService {
                     upstream: answer.upstream,
                     path: answer.path,
                     verdict: answer.verdict,
+                    touched: answer.touched,
                     ..Answer::code(Rcode::SERVFAIL)
                 };
             }
@@ -1080,7 +1113,9 @@ impl DnsService {
         // cut or a server the flush removed, and storing it would undo the flush. The clients that
         // asked still get it, and the SCOPE they are told is the same either way.
         // Asked again before each write, so the time between two writes is not a window as well.
-        let unflushed = || !self.inner.flushes.since(seen);
+        // Touched work writes nothing either: its decisions hold at its own clock alone.
+        let touched = answer.touched;
+        let unflushed = || !touched && !self.inner.flushes.since(seen);
         // The part of the cache of the route that answered: the route of a stub or a forward keeps
         // its answers apart, so a lookup of another route never reads them, and a new trust epoch
         // of the route leaves them unread.
@@ -1331,7 +1366,7 @@ impl DnsService {
         request: &Request<'_>,
         policy: &Arc<Policy>,
         (seen, spend): (tadoru_core::Seen, Option<&Spend>),
-        traced: bool,
+        (traced, clock): (bool, &Clock),
     ) -> (Answer<'static>, Rebound) {
         let seen = Some((seen, &self.inner.flushes));
         let own;
@@ -1349,7 +1384,7 @@ impl DnsService {
         // The verdict of rebinding protection on one reply, with its refusal logged. A refusal of a
         // candidate that does not go out is logged and not counted.
         let verdict = |answer: &Answer<'_>| {
-            let rebound = self.rebound(request, answer, policy, forwarder);
+            let rebound = self.rebound(request, answer, policy, (forwarder, clock));
             if let Rebound::Refused(refusal) = &rebound {
                 refusal.log(self.names_at(policy), &request.question);
             }
@@ -1395,7 +1430,7 @@ impl DnsService {
                             judging,
                             alone,
                             request,
-                            policy,
+                            (policy, clock),
                             seen,
                             Some(spend),
                             &mut own_path,
@@ -1504,7 +1539,7 @@ impl DnsService {
                         &judging,
                         judging.inherited,
                         request,
-                        policy,
+                        (policy, clock),
                         seen,
                         Some(spend),
                         &mut resolver::Path::off(),
@@ -1536,7 +1571,7 @@ impl DnsService {
         request: &Request<'_>,
         answer: &Answer<'_>,
         policy: &Policy,
-        forwarder: &Forwarder,
+        (forwarder, clock): (&Forwarder, &Clock),
     ) -> Rebound {
         let rebinding = &policy.settings.rebinding;
         if !rebinding.is_on() {
@@ -1581,7 +1616,7 @@ impl DnsService {
             &answer.records,
             policy,
             forwarder,
-            &self.inner.flattened,
+            (&self.inner.flattened, clock),
         ) {
             if rebinding.allows(&request.question.name) {
                 return Rebound::Allowed;

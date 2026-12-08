@@ -291,7 +291,11 @@ impl Scratch {
     /// ordinary route's for `.`.
     fn link_copy(&self, apex: &str) -> Option<CopyGeneration> {
         let policy = self.service.inner.policy.load_full();
-        let store = policy.chain_store(&name(apex), &self.validator.chain);
+        let store = policy.chain_store(
+            &name(apex),
+            &self.validator.chain,
+            &crate::stop::Clock::new(),
+        );
         store
             .get(&name(apex), std::time::Instant::now())
             .expect("a link")
@@ -498,7 +502,11 @@ fn bogus_com(store: &resolver::Chain) {
 /// proved stays.
 async fn a_client_walk_flushes_the_store_of_the_forward(scratch: &Scratch) {
     let policy = scratch.service.inner.policy.load_full();
-    let store = policy.chain_store(&name("com"), &scratch.validator.chain);
+    let store = policy.chain_store(
+        &name("com"),
+        &scratch.validator.chain,
+        &crate::stop::Clock::new(),
+    );
     bogus_com(store);
 
     let denied = crate::tests::answer_inside(&scratch.service, &query_of("edu")).await;
@@ -508,7 +516,11 @@ async fn a_client_walk_flushes_the_store_of_the_forward(scratch: &Scratch) {
     assert!(store.get(&name("com"), std::time::Instant::now()).is_none());
     // The flush came at the withdraw, so the link of `.` that the question asked again proved
     // from the root server stays.
-    let ordinary = policy.chain_store(&Name::root(), &scratch.validator.chain);
+    let ordinary = policy.chain_store(
+        &Name::root(),
+        &scratch.validator.chain,
+        &crate::stop::Clock::new(),
+    );
     let root = ordinary.get(&Name::root(), std::time::Instant::now());
     assert_eq!(root.expect("the link of the root").copy(), None);
 
@@ -562,7 +574,11 @@ async fn the_flush_of_a_withdraw_takes_the_store_of_the_walk() {
     let bound = ChainFlush::default();
     bound.bind(&scratch.service.inner.policy);
     let policy = scratch.service.inner.policy.load_full();
-    let forward = policy.chain_store(&name("com"), &scratch.validator.chain);
+    let forward = policy.chain_store(
+        &name("com"),
+        &scratch.validator.chain,
+        &crate::stop::Clock::new(),
+    );
     bogus_com(&own);
     bogus_com(forward);
     bound.flush_beside(&own);

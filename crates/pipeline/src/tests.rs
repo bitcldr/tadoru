@@ -78,8 +78,15 @@ impl Forwarder {
         spend: Option<&Spend>,
         traced: bool,
     ) -> Answer<'static> {
-        self.forward_for(request, policy, seen, spend, traced, true)
-            .await
+        self.forward_for(
+            request,
+            policy,
+            seen,
+            spend,
+            (traced, true),
+            &crate::stop::Clock::new(),
+        )
+        .await
     }
 }
 
@@ -1833,9 +1840,28 @@ impl Drop for StepsHeld {
     }
 }
 
-/// Called by the blocking step of a chase that validates with `chain`.
-pub(super) fn in_step(chain: &resolver::Chain) {
+/// The moment of the clock of each blocking step of a chase, by the chain store that the chase
+/// validates with, as [`crate::stop::Clock::moment_of`] names it. A step runs on the blocking pool,
+/// so this is a static of the process, keyed by the store, which is the test's own.
+static STEP_CLOCKS: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+
+/// The moments of the clocks that the blocking steps of the chases that validate with `chain` took
+/// so far.
+pub(crate) fn step_clocks(chain: &resolver::Chain) -> Vec<usize> {
     let key = std::ptr::from_ref(chain) as usize;
+    STEP_CLOCKS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(held, _)| *held == key)
+        .map(|(_, moment)| *moment)
+        .collect()
+}
+
+/// Called by the blocking step of a chase that validates with `chain`, with the clock of the step.
+pub(super) fn in_step(chain: &resolver::Chain, clock: &crate::stop::Clock) {
+    let key = std::ptr::from_ref(chain) as usize;
+    STEP_CLOCKS.lock().unwrap().push((key, clock.moment_of()));
     let hold = STEPS
         .lock()
         .unwrap()
@@ -1887,6 +1913,48 @@ pub(super) fn waiting(question: &Question<'_>) {
             }
         }
     });
+}
+
+/// A retry of a query that a test holds before its admission ([`hold_retry`]).
+struct RetryHold {
+    question: Question<'static>,
+    arrived: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+thread_local! {
+    static RETRIES: std::cell::RefCell<Vec<RetryHold>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Hold the next retry of `question` on this thread, after the flight that it read left and
+/// before its admission. The first notify says that it got there, and it waits there until the
+/// second is notified.
+pub(crate) fn hold_retry(
+    question: Question<'static>,
+) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+    let (arrived, release) = (Arc::default(), Arc::default());
+    RETRIES.with(|retries| {
+        retries.borrow_mut().push(RetryHold {
+            question,
+            arrived: Arc::clone(&arrived),
+            release: Arc::clone(&release),
+        });
+    });
+    (arrived, release)
+}
+
+/// Called by the retry of a query of `question`, before its admission.
+pub(super) async fn before_retry(question: &Question<'_>) {
+    let hold = RETRIES.with(|retries| {
+        let mut retries = retries.borrow_mut();
+        let at = retries.iter().position(|hold| hold.question == *question)?;
+        Some(retries.remove(at))
+    });
+    if let Some(hold) = hold {
+        hold.arrived.notify_one();
+        hold.release.notified().await;
+    }
 }
 
 /// The table of a scripted upstream, which a test can change while it serves.

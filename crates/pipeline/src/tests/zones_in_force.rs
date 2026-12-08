@@ -1,6 +1,19 @@
 //! `reload_zones`, and the aliases and chains that meet a zone in force or a stopped zone.
 
 use super::*;
+use crate::tests::expired::{Stop, stopped_as};
+
+thread_local! {
+    /// The form of the stop that [`stopping`] gives the tests of this thread.
+    static FORM: std::cell::Cell<Stop> = const { std::cell::Cell::new(Stop::Published) };
+}
+
+/// Make [`stopping`] give its zones stopped as `how` says, for the rest of the test of this
+/// thread. Each test of a stop that a read of the deadline of a copy covers runs once for each
+/// form, with the same asserts.
+fn form(how: Stop) {
+    FORM.with(|form| form.set(how));
+}
 
 /// `example.test` with `host` at `address`, `printer` at a private address where it is given,
 /// and `www` and `svc`, local aliases to the names of the same label in `example.com`.
@@ -454,25 +467,28 @@ async fn a_joined_flight_meets_the_zones_in_force() {
 /// answers SERVFAIL, whether or not the files of the parent hold the cut: its journal can.
 #[tokio::test]
 async fn a_ds_question_under_a_stopped_parent_answers_servfail() {
-    let parent = "$TTL 300\n\
-                  @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
-                  @  IN NS  ns.example.test.\n\
-                  ns IN A   192.168.1.1\n";
-    let child = "$TTL 300\n\
-                 @  IN SOA ns admin ( 1 3600 600 604800 300 )\n\
-                 @  IN NS  ns.lab.example.test.\n\
-                 ns IN A   192.168.1.5\n";
-    let zones = zones_from(&[
-        ("example-test", "example.test.", parent),
-        ("lab-example-test", "lab.example.test.", child),
-    ]);
-    let ds = query_for(&wire_of("lab.example.test"), RecordType::DS);
-    let answering = serving(Arc::clone(&zones), Vec::new());
-    assert_eq!(answer_from(&answering, &ds).await.rcode(), Rcode::NOERROR);
-    let parent_id = zone::ZoneId::new("example-test").expect("an id this test wrote");
-    let stopped = Arc::new(zones.with_stopped(&[(parent_id, Arc::from("damaged"))]));
-    let service = serving(stopped, Vec::new());
-    assert_eq!(answer_from(&service, &ds).await.rcode(), Rcode::SERVFAIL);
+    for how in Stop::BOTH {
+        form(how);
+        let parent = "$TTL 300\n\
+                      @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                      @  IN NS  ns.example.test.\n\
+                      ns IN A   192.168.1.1\n";
+        let child = "$TTL 300\n\
+                     @  IN SOA ns admin ( 1 3600 600 604800 300 )\n\
+                     @  IN NS  ns.lab.example.test.\n\
+                     ns IN A   192.168.1.5\n";
+        let zones = zones_from(&[
+            ("example-test", "example.test.", parent),
+            ("lab-example-test", "lab.example.test.", child),
+        ]);
+        let ds = query_for(&wire_of("lab.example.test"), RecordType::DS);
+        let answering = serving(Arc::clone(&zones), Vec::new());
+        assert_eq!(answer_from(&answering, &ds).await.rcode(), Rcode::NOERROR);
+        let parent_id = zone::ZoneId::new("example-test").expect("an id this test wrote");
+        let stopped = Arc::new(stopped_as(&zones, &[(parent_id, Arc::from("damaged"))], how).0);
+        let service = serving(stopped, Vec::new());
+        assert_eq!(answer_from(&service, &ds).await.rcode(), Rcode::SERVFAIL);
+    }
 }
 
 /// An upstream alias into a stopped zone is refused where the check of rebinding is on: the
@@ -480,41 +496,45 @@ async fn a_ds_question_under_a_stopped_parent_answers_servfail() {
 /// known.
 #[tokio::test]
 async fn an_alias_into_a_stopped_zone_is_refused() {
-    let text = "$TTL 300\n\
-                @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
-                @  IN NS  ns.example.test.\n\
-                ns IN A   192.0.2.53\n";
-    let zones = zones_from(&[("example-test", "example.test.", text)]);
-    let id = zone::ZoneId::new("example-test").expect("an id this test wrote");
-    for (stopped, rcode) in [(false, Rcode::NOERROR), (true, Rcode::SERVFAIL)] {
-        let zones = match stopped {
-            true => Arc::new(zones.with_stopped(&[(id.clone(), Arc::from("damaged"))])),
-            false => Arc::clone(&zones),
-        };
-        let (upstream, _) =
-            answering_upstream(vec![alias("www.example.com", "new.example.test")]).await;
-        let service = service();
-        service.reload(
-            Revision::new(1),
-            Settings {
-                forwarding: Forwarding::to(vec![upstream]),
-                zones,
-                rebinding: tadoru_core::Rebinding::default(),
-                ..settings()
-            },
-        );
-        let message = answer_from(
-            &service,
-            &query_for(&wire_of("www.example.com"), RecordType::A),
-        )
-        .await;
-        assert_eq!(message.rcode(), rcode, "stopped: {stopped}");
+    for how in Stop::BOTH {
+        form(how);
+        let text = "$TTL 300\n\
+                    @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @  IN NS  ns.example.test.\n\
+                    ns IN A   192.0.2.53\n";
+        let zones = zones_from(&[("example-test", "example.test.", text)]);
+        let id = zone::ZoneId::new("example-test").expect("an id this test wrote");
+        for (stopped, rcode) in [(false, Rcode::NOERROR), (true, Rcode::SERVFAIL)] {
+            let zones = match stopped {
+                true => Arc::new(stopped_as(&zones, &[(id.clone(), Arc::from("damaged"))], how).0),
+                false => Arc::clone(&zones),
+            };
+            let (upstream, _) =
+                answering_upstream(vec![alias("www.example.com", "new.example.test")]).await;
+            let service = service();
+            service.reload(
+                Revision::new(1),
+                Settings {
+                    forwarding: Forwarding::to(vec![upstream]),
+                    zones,
+                    rebinding: tadoru_core::Rebinding::default(),
+                    ..settings()
+                },
+            );
+            let message = answer_from(
+                &service,
+                &query_for(&wire_of("www.example.com"), RecordType::A),
+            )
+            .await;
+            assert_eq!(message.rcode(), rcode, "stopped: {stopped}");
+        }
     }
 }
 
 /// The zones of the tests of an answer from outside into a stopped zone: `example.test` and
 /// `arpa`, and `home.test` with an alias out of it, which is never stopped. The first two are
-/// stopped where `stopped` says so, and checked to be.
+/// stopped where `stopped` says so, in the form that [`form`] set, and checked to be: with the
+/// published stop, or as copies past their deadline.
 fn stopping(stopped: bool) -> Arc<zone::Zones> {
     let zones = zones_from(&[
         (
@@ -551,12 +571,12 @@ fn stopping(stopped: bool) -> Arc<zone::Zones> {
             Arc::from("damaged"),
         )
     });
-    let stopped = zones.with_stopped(&ids);
+    let (stopped, _) = stopped_as(&zones, &ids, FORM.with(std::cell::Cell::get));
     for apex in ["example.test", "arpa"] {
         assert!(
             stopped
                 .covering_in(&name_of(apex), zone::Origin::Operator)
-                .is_some_and(|zone| zone.stopped().is_some()),
+                .is_some_and(|zone| crate::stop::stopped(zone, &crate::stop::Clock::new())),
             "the stop of {apex} took"
         );
     }
@@ -697,111 +717,114 @@ fn past_the_bound_answers() -> Vec<(Vec<Record<'static>>, &'static str)> {
 /// and refuses it on its own.
 #[tokio::test]
 async fn a_fresh_answer_into_a_stopped_zone_answers_servfail() {
-    let passing = [
-        (
-            vec![alias("discovery.example.com", "foo.resolver.arpa")],
-            "discovery.example.com",
-            RecordType::A,
-        ),
-        // A question for the alias itself, whose target the built-in zone answers.
-        (
-            vec![alias("www.example.com", "foo.resolver.arpa")],
-            "www.example.com",
-            RecordType::CNAME,
-        ),
-        // And one whose target is in `home.test`, which stays served.
-        (
-            vec![alias("www.example.com", "x.home.test")],
-            "www.example.com",
-            RecordType::CNAME,
-        ),
-    ];
-    for check in [false, true] {
-        for stopped in [false, true] {
-            for (records, name, qtype, served) in into_stopped_answers() {
-                let (service, _) = forwarding_into(records, stopped, check).await;
-                let message = answer_from(&service, &query_for(&wire_of(name), qtype)).await;
+    for how in Stop::BOTH {
+        form(how);
+        let passing = [
+            (
+                vec![alias("discovery.example.com", "foo.resolver.arpa")],
+                "discovery.example.com",
+                RecordType::A,
+            ),
+            // A question for the alias itself, whose target the built-in zone answers.
+            (
+                vec![alias("www.example.com", "foo.resolver.arpa")],
+                "www.example.com",
+                RecordType::CNAME,
+            ),
+            // And one whose target is in `home.test`, which stays served.
+            (
+                vec![alias("www.example.com", "x.home.test")],
+                "www.example.com",
+                RecordType::CNAME,
+            ),
+        ];
+        for check in [false, true] {
+            for stopped in [false, true] {
+                for (records, name, qtype, served) in into_stopped_answers() {
+                    let (service, _) = forwarding_into(records, stopped, check).await;
+                    let message = answer_from(&service, &query_for(&wire_of(name), qtype)).await;
+                    let expected = match stopped {
+                        true => (Rcode::SERVFAIL, 0),
+                        false => (Rcode::NOERROR, served),
+                    };
+                    assert_eq!(
+                        sized(&message),
+                        expected,
+                        "{name} {qtype} {check} {stopped}"
+                    );
+                }
+                for (records, name) in past_the_bound_answers() {
+                    let (service, _) = forwarding_into(records, stopped, check).await;
+                    let query = query_for(&wire_of(name), RecordType::A);
+                    let message = answer_from(&service, &query).await;
+                    assert_eq!(
+                        sized(&message),
+                        (Rcode::SERVFAIL, 0),
+                        "{name} {check} {stopped}"
+                    );
+                }
+                for (records, name, qtype) in passing.clone() {
+                    let (service, _) = forwarding_into(records, stopped, check).await;
+                    let message = answer_from(&service, &query_for(&wire_of(name), qtype)).await;
+                    let expected = (Rcode::NOERROR, 1);
+                    assert_eq!(
+                        sized(&message),
+                        expected,
+                        "{name} {qtype} {check} {stopped}"
+                    );
+                }
+                // A question for every type reads the target of an HTTPS record, as one for HTTPS
+                // does.
+                let https = vec![binding(
+                    "svc.example.com",
+                    true,
+                    1,
+                    "host.example.test",
+                    None,
+                )];
+                let (service, _) = forwarding_into(https, stopped, check).await;
+                let query = query_for(&wire_of("svc.example.com"), RecordType::ANY);
                 let expected = match stopped {
                     true => (Rcode::SERVFAIL, 0),
-                    false => (Rcode::NOERROR, served),
+                    false => (Rcode::NOERROR, 1),
                 };
-                assert_eq!(
-                    sized(&message),
-                    expected,
-                    "{name} {qtype} {check} {stopped}"
-                );
-            }
-            for (records, name) in past_the_bound_answers() {
-                let (service, _) = forwarding_into(records, stopped, check).await;
-                let query = query_for(&wire_of(name), RecordType::A);
                 let message = answer_from(&service, &query).await;
-                assert_eq!(
-                    sized(&message),
-                    (Rcode::SERVFAIL, 0),
-                    "{name} {check} {stopped}"
+                assert_eq!(sized(&message), expected, "ANY HTTPS {check} {stopped}");
+                // One DNAME, the CNAME made from it, and `MAX_CHAIN` HTTPS records in
+                // ServiceMode at its target, each to a host of its own: the targets are no steps
+                // of the walk, so the answer passes beside a stopped zone.
+                let mut fan_out = vec![
+                    dname("old.example.com", "n.o"),
+                    alias("svc.old.example.com", "svc.n.o"),
+                ];
+                fan_out.extend(
+                    (1..=MAX_CHAIN).map(|n| binding("svc.n.o", true, 1, &format!("t{n}.o"), None)),
                 );
-            }
-            for (records, name, qtype) in passing.clone() {
-                let (service, _) = forwarding_into(records, stopped, check).await;
-                let message = answer_from(&service, &query_for(&wire_of(name), qtype)).await;
+                let (service, _) = forwarding_into(fan_out, stopped, check).await;
+                let query = query_for(&wire_of("svc.old.example.com"), RecordType::HTTPS);
+                let message = answer_from(&service, &query).await;
+                let expected = (Rcode::NOERROR, MAX_CHAIN + 2);
+                assert_eq!(sized(&message), expected, "fan-out {check} {stopped}");
+                // The DNAME that rewrites the name asked for is a step of the walk, so the scrub
+                // reads the answer and keeps that DNAME alone: the rest rewrite no name of it. While
+                // a DNAME with no CNAME stopped the walk, the scrub left all of them in.
+                let (service, _) = forwarding_into(unrelated_dnames(), stopped, check).await;
+                let query = query_for(&wire_of("host.old.example.com"), RecordType::A);
+                let message = answer_from(&service, &query).await;
                 let expected = (Rcode::NOERROR, 1);
-                assert_eq!(
-                    sized(&message),
-                    expected,
-                    "{name} {qtype} {check} {stopped}"
-                );
+                assert_eq!(sized(&message), expected, "unrelated {check} {stopped}");
+                // The check of rebinding reads ANY as a question for an address, and refuses the
+                // alias into the stopped zone on its own.
+                let any = vec![alias("www.example.com", "h.example.test")];
+                let (service, _) = forwarding_into(any, stopped, check).await;
+                let query = query_for(&wire_of("www.example.com"), RecordType::ANY);
+                let expected = match check && stopped {
+                    true => (Rcode::SERVFAIL, 0),
+                    false => (Rcode::NOERROR, 1),
+                };
+                let message = answer_from(&service, &query).await;
+                assert_eq!(sized(&message), expected, "ANY {check} {stopped}");
             }
-            // A question for every type reads the target of an HTTPS record, as one for HTTPS
-            // does.
-            let https = vec![binding(
-                "svc.example.com",
-                true,
-                1,
-                "host.example.test",
-                None,
-            )];
-            let (service, _) = forwarding_into(https, stopped, check).await;
-            let query = query_for(&wire_of("svc.example.com"), RecordType::ANY);
-            let expected = match stopped {
-                true => (Rcode::SERVFAIL, 0),
-                false => (Rcode::NOERROR, 1),
-            };
-            let message = answer_from(&service, &query).await;
-            assert_eq!(sized(&message), expected, "ANY HTTPS {check} {stopped}");
-            // One DNAME, the CNAME made from it, and `MAX_CHAIN` HTTPS records in
-            // ServiceMode at its target, each to a host of its own: the targets are no steps
-            // of the walk, so the answer passes beside a stopped zone.
-            let mut fan_out = vec![
-                dname("old.example.com", "n.o"),
-                alias("svc.old.example.com", "svc.n.o"),
-            ];
-            fan_out.extend(
-                (1..=MAX_CHAIN).map(|n| binding("svc.n.o", true, 1, &format!("t{n}.o"), None)),
-            );
-            let (service, _) = forwarding_into(fan_out, stopped, check).await;
-            let query = query_for(&wire_of("svc.old.example.com"), RecordType::HTTPS);
-            let message = answer_from(&service, &query).await;
-            let expected = (Rcode::NOERROR, MAX_CHAIN + 2);
-            assert_eq!(sized(&message), expected, "fan-out {check} {stopped}");
-            // The DNAME that rewrites the name asked for is a step of the walk, so the scrub
-            // reads the answer and keeps that DNAME alone: the rest rewrite no name of it. While
-            // a DNAME with no CNAME stopped the walk, the scrub left all of them in.
-            let (service, _) = forwarding_into(unrelated_dnames(), stopped, check).await;
-            let query = query_for(&wire_of("host.old.example.com"), RecordType::A);
-            let message = answer_from(&service, &query).await;
-            let expected = (Rcode::NOERROR, 1);
-            assert_eq!(sized(&message), expected, "unrelated {check} {stopped}");
-            // The check of rebinding reads ANY as a question for an address, and refuses the
-            // alias into the stopped zone on its own.
-            let any = vec![alias("www.example.com", "h.example.test")];
-            let (service, _) = forwarding_into(any, stopped, check).await;
-            let query = query_for(&wire_of("www.example.com"), RecordType::ANY);
-            let expected = match check && stopped {
-                true => (Rcode::SERVFAIL, 0),
-                false => (Rcode::NOERROR, 1),
-            };
-            let message = answer_from(&service, &query).await;
-            assert_eq!(sized(&message), expected, "ANY {check} {stopped}");
         }
     }
 }
@@ -857,71 +880,74 @@ async fn answering_wire(
 /// read, so the forwarder takes it from no upstream and it answers SERVFAIL in both.
 #[tokio::test]
 async fn an_answer_that_names_a_stopped_zone_without_an_alias_answers_servfail() {
-    let soa = Record::new(
-        name_of("example.test"),
-        Class::IN,
-        Ttl::new(300).expect("a lifetime"),
-        RData::Soa(dns_proto::Soa {
-            mname: name_of("ns.example.test"),
-            rname: name_of("admin.example.test"),
-            serial: dns_proto::Serial::new(1),
-            refresh: 3600,
-            retry: 600,
-            expire: 604_800,
-            minimum: 300,
-        }),
-    );
-    let made = alias("host.old.example.com", "host.example.test");
-    let mut opaque = wire_of("old.example.com");
-    opaque.extend_from_slice(&[0x00, 0x27, 0x00, 0x01, 0x00, 0x00, 0x01, 0x2c]);
-    let mut payload = wire_of("example.test");
-    payload.push(0x01);
-    opaque.extend_from_slice(&u16::try_from(payload.len()).unwrap().to_be_bytes());
-    opaque.extend_from_slice(&payload);
-    for check in [false, true] {
-        for stopped in [false, true] {
-            for (answers, authorities, raw, qtype, served) in [
-                (
-                    vec![dname("old.example.com", "example.test"), made.clone()],
-                    vec![soa.clone()],
-                    Vec::new(),
-                    RecordType::CNAME,
-                    1,
-                ),
-                (
-                    vec![dname("old.example.com", "example.test"), made.clone()],
-                    Vec::new(),
-                    Vec::new(),
-                    RecordType::CNAME,
-                    1,
-                ),
-                // A DNAME whose payload is no name is a link that cannot be read, so no route
-                // takes the answer, whatever the zone.
-                (Vec::new(), Vec::new(), opaque.clone(), RecordType::A, 0),
-            ] {
-                let upstream = answering_wire(answers, authorities, raw).await;
-                let service = service();
-                service.reload(
-                    Revision::new(1),
-                    Settings {
-                        forwarding: Forwarding::to(vec![upstream]),
-                        zones: stopping(stopped),
-                        rebinding: tadoru_core::Rebinding::new(
-                            check,
-                            Vec::new(),
-                            Vec::new(),
-                            Vec::new(),
-                        ),
-                        ..settings()
-                    },
-                );
-                let query = query_for(&wire_of("host.old.example.com"), qtype);
-                let message = answer_from(&service, &query).await;
-                let expected = match (stopped, served) {
-                    (true, _) | (_, 0) => (Rcode::SERVFAIL, 0),
-                    (false, served) => (Rcode::NOERROR, served),
-                };
-                assert_eq!(sized(&message), expected, "{qtype} {check} {stopped}");
+    for how in Stop::BOTH {
+        form(how);
+        let soa = Record::new(
+            name_of("example.test"),
+            Class::IN,
+            Ttl::new(300).expect("a lifetime"),
+            RData::Soa(dns_proto::Soa {
+                mname: name_of("ns.example.test"),
+                rname: name_of("admin.example.test"),
+                serial: dns_proto::Serial::new(1),
+                refresh: 3600,
+                retry: 600,
+                expire: 604_800,
+                minimum: 300,
+            }),
+        );
+        let made = alias("host.old.example.com", "host.example.test");
+        let mut opaque = wire_of("old.example.com");
+        opaque.extend_from_slice(&[0x00, 0x27, 0x00, 0x01, 0x00, 0x00, 0x01, 0x2c]);
+        let mut payload = wire_of("example.test");
+        payload.push(0x01);
+        opaque.extend_from_slice(&u16::try_from(payload.len()).unwrap().to_be_bytes());
+        opaque.extend_from_slice(&payload);
+        for check in [false, true] {
+            for stopped in [false, true] {
+                for (answers, authorities, raw, qtype, served) in [
+                    (
+                        vec![dname("old.example.com", "example.test"), made.clone()],
+                        vec![soa.clone()],
+                        Vec::new(),
+                        RecordType::CNAME,
+                        1,
+                    ),
+                    (
+                        vec![dname("old.example.com", "example.test"), made.clone()],
+                        Vec::new(),
+                        Vec::new(),
+                        RecordType::CNAME,
+                        1,
+                    ),
+                    // A DNAME whose payload is no name is a link that cannot be read, so no route
+                    // takes the answer, whatever the zone.
+                    (Vec::new(), Vec::new(), opaque.clone(), RecordType::A, 0),
+                ] {
+                    let upstream = answering_wire(answers, authorities, raw).await;
+                    let service = service();
+                    service.reload(
+                        Revision::new(1),
+                        Settings {
+                            forwarding: Forwarding::to(vec![upstream]),
+                            zones: stopping(stopped),
+                            rebinding: tadoru_core::Rebinding::new(
+                                check,
+                                Vec::new(),
+                                Vec::new(),
+                                Vec::new(),
+                            ),
+                            ..settings()
+                        },
+                    );
+                    let query = query_for(&wire_of("host.old.example.com"), qtype);
+                    let message = answer_from(&service, &query).await;
+                    let expected = match (stopped, served) {
+                        (true, _) | (_, 0) => (Rcode::SERVFAIL, 0),
+                        (false, served) => (Rcode::NOERROR, served),
+                    };
+                    assert_eq!(sized(&message), expected, "{qtype} {check} {stopped}");
+                }
             }
         }
     }
@@ -1167,28 +1193,36 @@ fn the_walk_of_the_dnames_keeps_its_cost() {
 /// zone served is the control.
 #[test]
 fn a_cached_synthesized_cname_into_a_stopped_zone_answers_servfail() {
-    let question = Question {
-        name: name_of("host.old.example.com"),
-        qtype: RecordType::A,
-        qclass: Class::IN,
-    };
-    let plain = Asked {
-        dnssec_ok: false,
-        checking_disabled: false,
-        authentic_data: false,
-    };
-    for (stopped, rcode) in [(false, Rcode::NOERROR), (true, Rcode::SERVFAIL)] {
-        let service = DnsService::new().built_with(Settings {
-            zones: stopping(stopped),
-            ..settings()
-        });
-        let policy = service.inner.policy.load_full();
-        let answer = Answer {
-            source: Source::Cache,
-            ..Answer::authoritative(vec![alias("host.old.example.com", "host.example.test")])
+    for how in Stop::BOTH {
+        form(how);
+        let question = Question {
+            name: name_of("host.old.example.com"),
+            qtype: RecordType::A,
+            qclass: Class::IN,
         };
-        let guarded = held_to_stops(&policy, &question, plain, answer);
-        assert_eq!(guarded.rcode, rcode, "stopped {stopped}");
+        let plain = Asked {
+            dnssec_ok: false,
+            checking_disabled: false,
+            authentic_data: false,
+        };
+        for (stopped, rcode) in [(false, Rcode::NOERROR), (true, Rcode::SERVFAIL)] {
+            let service = DnsService::new().built_with(Settings {
+                zones: stopping(stopped),
+                ..settings()
+            });
+            let policy = service.inner.policy.load_full();
+            let answer = Answer {
+                source: Source::Cache,
+                ..Answer::authoritative(vec![alias("host.old.example.com", "host.example.test")])
+            };
+            let guarded = held_to_stops(
+                &policy,
+                &question,
+                (plain, &crate::stop::Clock::new()),
+                answer,
+            );
+            assert_eq!(guarded.rcode, rcode, "stopped {stopped}");
+        }
     }
 }
 
@@ -1198,31 +1232,39 @@ fn a_cached_synthesized_cname_into_a_stopped_zone_answers_servfail() {
 /// so this calls the guard itself.
 #[test]
 fn a_record_of_a_stopped_zone_beside_a_cname_in_class_any_answers_servfail() {
-    let question = Question {
-        name: name_of("host.old.example.com"),
-        qtype: RecordType::CNAME,
-        qclass: Class::ANY,
-    };
-    let plain = Asked {
-        dnssec_ok: false,
-        checking_disabled: false,
-        authentic_data: false,
-    };
-    for (stopped, rcode) in [(false, Rcode::NOERROR), (true, Rcode::SERVFAIL)] {
-        let service = DnsService::new().built_with(Settings {
-            zones: stopping(stopped),
-            ..settings()
-        });
-        let policy = service.inner.policy.load_full();
-        let answer = Answer {
-            source: Source::Forwarded,
-            ..Answer::authoritative(vec![
-                alias("host.old.example.com", "x.example.org"),
-                address_of("h.example.test", [203, 0, 113, 9]),
-            ])
+    for how in Stop::BOTH {
+        form(how);
+        let question = Question {
+            name: name_of("host.old.example.com"),
+            qtype: RecordType::CNAME,
+            qclass: Class::ANY,
         };
-        let guarded = held_to_stops(&policy, &question, plain, answer);
-        assert_eq!(guarded.rcode, rcode, "stopped {stopped}");
+        let plain = Asked {
+            dnssec_ok: false,
+            checking_disabled: false,
+            authentic_data: false,
+        };
+        for (stopped, rcode) in [(false, Rcode::NOERROR), (true, Rcode::SERVFAIL)] {
+            let service = DnsService::new().built_with(Settings {
+                zones: stopping(stopped),
+                ..settings()
+            });
+            let policy = service.inner.policy.load_full();
+            let answer = Answer {
+                source: Source::Forwarded,
+                ..Answer::authoritative(vec![
+                    alias("host.old.example.com", "x.example.org"),
+                    address_of("h.example.test", [203, 0, 113, 9]),
+                ])
+            };
+            let guarded = held_to_stops(
+                &policy,
+                &question,
+                (plain, &crate::stop::Clock::new()),
+                answer,
+            );
+            assert_eq!(guarded.rcode, rcode, "stopped {stopped}");
+        }
     }
 }
 
@@ -1232,60 +1274,68 @@ fn a_record_of_a_stopped_zone_beside_a_cname_in_class_any_answers_servfail() {
 /// and the held chain stays for the client.
 #[test]
 fn a_held_soa_of_a_stopped_zone_answers_servfail() {
-    let soa = Record::new(
-        name_of("example.test"),
-        Class::IN,
-        Ttl::new(300).expect("a lifetime"),
-        RData::Soa(dns_proto::Soa {
-            mname: name_of("ns.example.test"),
-            rname: name_of("admin.example.test"),
-            serial: dns_proto::Serial::new(1),
-            refresh: 3600,
-            retry: 600,
-            expire: 604_800,
-            minimum: 300,
-        }),
-    );
-    let question = Question {
-        name: name_of("host.old.example.com"),
-        qtype: RecordType::CNAME,
-        qclass: Class::IN,
-    };
-    let checking_disabled = Asked {
-        dnssec_ok: false,
-        checking_disabled: true,
-        authentic_data: false,
-    };
-    // The SOA of the stopped zone beside a CNAME out of it, and a CNAME into it with no SOA.
-    let held = [
-        (
-            alias("host.old.example.com", "host.other.example"),
-            vec![soa.clone()],
-        ),
-        (
-            alias("host.old.example.com", "host.example.test"),
-            Vec::new(),
-        ),
-    ];
-    for (cname, authorities) in held {
-        for (stopped, rcode) in [(false, Rcode::NOERROR), (true, Rcode::SERVFAIL)] {
-            let service = DnsService::new().built_with(Settings {
-                zones: stopping(stopped),
-                ..settings()
-            });
-            let policy = service.inner.policy.load_full();
-            let answer = Answer {
-                held: Some(Box::new(tadoru_core::BadAnswer {
-                    rcode: Rcode::NOERROR,
-                    answers: vec![cname.clone()],
-                    authorities: authorities.clone(),
-                })),
-                source: Source::Cache,
-                ..Answer::code(Rcode::SERVFAIL)
-            };
-            let guarded = held_to_stops(&policy, &question, checking_disabled, answer);
-            let read = with_held(guarded, checking_disabled);
-            assert_eq!(read.rcode, rcode, "{cname:?} stopped {stopped}");
+    for how in Stop::BOTH {
+        form(how);
+        let soa = Record::new(
+            name_of("example.test"),
+            Class::IN,
+            Ttl::new(300).expect("a lifetime"),
+            RData::Soa(dns_proto::Soa {
+                mname: name_of("ns.example.test"),
+                rname: name_of("admin.example.test"),
+                serial: dns_proto::Serial::new(1),
+                refresh: 3600,
+                retry: 600,
+                expire: 604_800,
+                minimum: 300,
+            }),
+        );
+        let question = Question {
+            name: name_of("host.old.example.com"),
+            qtype: RecordType::CNAME,
+            qclass: Class::IN,
+        };
+        let checking_disabled = Asked {
+            dnssec_ok: false,
+            checking_disabled: true,
+            authentic_data: false,
+        };
+        // The SOA of the stopped zone beside a CNAME out of it, and a CNAME into it with no SOA.
+        let held = [
+            (
+                alias("host.old.example.com", "host.other.example"),
+                vec![soa.clone()],
+            ),
+            (
+                alias("host.old.example.com", "host.example.test"),
+                Vec::new(),
+            ),
+        ];
+        for (cname, authorities) in held {
+            for (stopped, rcode) in [(false, Rcode::NOERROR), (true, Rcode::SERVFAIL)] {
+                let service = DnsService::new().built_with(Settings {
+                    zones: stopping(stopped),
+                    ..settings()
+                });
+                let policy = service.inner.policy.load_full();
+                let answer = Answer {
+                    held: Some(Box::new(tadoru_core::BadAnswer {
+                        rcode: Rcode::NOERROR,
+                        answers: vec![cname.clone()],
+                        authorities: authorities.clone(),
+                    })),
+                    source: Source::Cache,
+                    ..Answer::code(Rcode::SERVFAIL)
+                };
+                let guarded = held_to_stops(
+                    &policy,
+                    &question,
+                    (checking_disabled, &crate::stop::Clock::new()),
+                    answer,
+                );
+                let read = with_held(guarded, checking_disabled);
+                assert_eq!(read.rcode, rcode, "{cname:?} stopped {stopped}");
+            }
         }
     }
 }
@@ -1298,49 +1348,52 @@ fn a_held_soa_of_a_stopped_zone_answers_servfail() {
 /// the CNAME back without the DNAME, and its target is still read.
 #[tokio::test]
 async fn a_cached_answer_into_a_stopped_zone_answers_servfail() {
-    use query_log::Source::{Cache, Forwarded};
-    for check in [false, true] {
-        let mut answers = into_stopped_answers();
-        answers.retain(|(records, ..)| {
-            records
-                .iter()
-                .all(|record| record.record_type() != RecordType::DNAME)
-                || records
+    for how in Stop::BOTH {
+        form(how);
+        use query_log::Source::{Cache, Forwarded};
+        for check in [false, true] {
+            let mut answers = into_stopped_answers();
+            answers.retain(|(records, ..)| {
+                records
                     .iter()
-                    .any(|record| matches!(record.rdata, RData::Cname(_)))
-        });
-        for (records, name, qtype, served) in answers {
-            let dnames = records
-                .iter()
-                .filter(|record| record.record_type() == RecordType::DNAME)
-                .count();
-            let loud = query_for(&wire_of(name), qtype);
-            let mut quiet = loud.clone();
-            quiet[2] &= !0x01;
-            let dir = tempfile::tempdir().expect("a directory");
-            let telemetry = query_log(dir.path());
-            let (service, asked) = forwarding_into(records, false, check).await;
-            let service = service.with_query_log(telemetry.log.clone());
-            // The first answer is the upstream's, and each one after it the cache's.
-            let cached = served - dnames;
-            for (revision, stopped, first, after) in [
-                (1, false, (Rcode::NOERROR, served), (Rcode::NOERROR, cached)),
-                (2, true, (Rcode::SERVFAIL, 0), (Rcode::SERVFAIL, 0)),
-                (3, false, (Rcode::NOERROR, cached), (Rcode::NOERROR, cached)),
-            ] {
-                let zones = stopping(stopped);
-                let settings = service.settings();
-                service.reload(Revision::new(revision), Settings { zones, ..settings });
-                for (query, expected) in [(&loud, first), (&quiet, after)] {
-                    let message = answer_from(&service, query).await;
-                    let case = format!("{name} {qtype} {check} {stopped} {}", query == &loud);
-                    assert_eq!(sized(&message), expected, "{case}");
+                    .all(|record| record.record_type() != RecordType::DNAME)
+                    || records
+                        .iter()
+                        .any(|record| matches!(record.rdata, RData::Cname(_)))
+            });
+            for (records, name, qtype, served) in answers {
+                let dnames = records
+                    .iter()
+                    .filter(|record| record.record_type() == RecordType::DNAME)
+                    .count();
+                let loud = query_for(&wire_of(name), qtype);
+                let mut quiet = loud.clone();
+                quiet[2] &= !0x01;
+                let dir = tempfile::tempdir().expect("a directory");
+                let telemetry = query_log(dir.path());
+                let (service, asked) = forwarding_into(records, false, check).await;
+                let service = service.with_query_log(telemetry.log.clone());
+                // The first answer is the upstream's, and each one after it the cache's.
+                let cached = served - dnames;
+                for (revision, stopped, first, after) in [
+                    (1, false, (Rcode::NOERROR, served), (Rcode::NOERROR, cached)),
+                    (2, true, (Rcode::SERVFAIL, 0), (Rcode::SERVFAIL, 0)),
+                    (3, false, (Rcode::NOERROR, cached), (Rcode::NOERROR, cached)),
+                ] {
+                    let zones = stopping(stopped);
+                    let settings = service.settings();
+                    service.reload(Revision::new(revision), Settings { zones, ..settings });
+                    for (query, expected) in [(&loud, first), (&quiet, after)] {
+                        let message = answer_from(&service, query).await;
+                        let case = format!("{name} {qtype} {check} {stopped} {}", query == &loud);
+                        assert_eq!(sized(&message), expected, "{case}");
+                    }
                 }
+                assert_eq!(asked.load(Ordering::Relaxed), 1, "{name} {qtype} {check}");
+                let rows = wait_for_rows(&telemetry.store, 6);
+                let sources: Vec<_> = rows.iter().map(|row| row.source).collect();
+                assert_eq!(sources, [Cache, Cache, Cache, Cache, Cache, Forwarded]);
             }
-            assert_eq!(asked.load(Ordering::Relaxed), 1, "{name} {qtype} {check}");
-            let rows = wait_for_rows(&telemetry.store, 6);
-            let sources: Vec<_> = rows.iter().map(|row| row.source).collect();
-            assert_eq!(sources, [Cache, Cache, Cache, Cache, Cache, Forwarded]);
         }
     }
 }
@@ -1350,21 +1403,24 @@ async fn a_cached_answer_into_a_stopped_zone_answers_servfail() {
 /// zone served is the control.
 #[tokio::test]
 async fn a_chase_into_a_stopped_zone_answers_servfail() {
-    for (stopped, expected) in [(false, (Rcode::NOERROR, 3)), (true, (Rcode::SERVFAIL, 1))] {
-        let records = into_stopped_answers().swap_remove(0).0;
-        let (service, _) = forwarding_into(records, stopped, false).await;
-        let query = query_for(&wire_of("out.home.test"), RecordType::A);
-        let message = answer_from(&service, &query).await;
-        assert_eq!(sized(&message), expected, "stopped {stopped}");
-        let first = &message.answers[0];
-        assert_eq!(
-            (&first.name, &first.rdata),
-            (
-                &name_of("out.home.test"),
-                &RData::Cname(name_of("www.example.com"))
-            ),
-            "stopped {stopped}"
-        );
+    for how in Stop::BOTH {
+        form(how);
+        for (stopped, expected) in [(false, (Rcode::NOERROR, 3)), (true, (Rcode::SERVFAIL, 1))] {
+            let records = into_stopped_answers().swap_remove(0).0;
+            let (service, _) = forwarding_into(records, stopped, false).await;
+            let query = query_for(&wire_of("out.home.test"), RecordType::A);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(sized(&message), expected, "stopped {stopped}");
+            let first = &message.answers[0];
+            assert_eq!(
+                (&first.name, &first.rdata),
+                (
+                    &name_of("out.home.test"),
+                    &RData::Cname(name_of("www.example.com"))
+                ),
+                "stopped {stopped}"
+            );
+        }
     }
 }
 
@@ -1376,75 +1432,78 @@ async fn a_chase_into_a_stopped_zone_answers_servfail() {
 /// gets the failure as it is, with code 6, served or stopped.
 #[test]
 fn a_held_chain_into_a_stopped_zone_answers_servfail() {
-    for (stopped, expected) in [(false, (Rcode::NOERROR, 1)), (true, (Rcode::SERVFAIL, 0))] {
-        let tally = browsing::Tally::default();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("a runtime");
-        let dir = tempfile::tempdir().expect("a directory");
-        let telemetry = query_log(dir.path());
-        let rows = metrics::with_local_recorder(&tally, || {
-            runtime.block_on(async {
-                let (service, asked) = signed_forwarding(|example| {
-                    let mut signed = example.sign(vec![alias("www.example", "x.example.test")]);
-                    signed[0].rdata = RData::Cname(name_of("h.example.test"));
-                    signed
-                })
-                .await;
-                let service = service.with_query_log(telemetry.log.clone());
-                // The check of rebinding off, because it refuses such an answer before the
-                // cache.
-                let rebinding =
-                    tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new());
-                let zones = stopping(stopped);
-                let settings = service.settings();
-                service.reload(
-                    Revision::new(2),
-                    Settings {
-                        zones,
-                        rebinding,
-                        ..settings
-                    },
-                );
-                let plain = query_with_edns(&wire_of("www.example"), RecordType::A, 1232);
-                let mut checking_disabled = plain.clone();
-                checking_disabled[3] |= 0x10;
-                let mut quiet = checking_disabled.clone();
-                quiet[2] &= !0x01;
-                for (query, expected) in [
-                    (&checking_disabled, expected),
-                    (&checking_disabled, expected),
-                    (&quiet, expected),
-                    (&plain, (Rcode::SERVFAIL, 0)),
-                ] {
-                    let message = answer_from(&service, query).await;
-                    let codes: Vec<u16> = message.edns.as_ref().map_or_else(Vec::new, |edns| {
-                        edns.extended_errors()
-                            .map(|error| error.expect("a code").code().value())
-                            .collect()
-                    });
-                    assert_eq!(
-                        (sized(&message), codes),
-                        (expected, vec![6]),
-                        "stopped {stopped}"
+    for how in Stop::BOTH {
+        form(how);
+        for (stopped, expected) in [(false, (Rcode::NOERROR, 1)), (true, (Rcode::SERVFAIL, 0))] {
+            let tally = browsing::Tally::default();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            let dir = tempfile::tempdir().expect("a directory");
+            let telemetry = query_log(dir.path());
+            let rows = metrics::with_local_recorder(&tally, || {
+                runtime.block_on(async {
+                    let (service, asked) = signed_forwarding(|example| {
+                        let mut signed = example.sign(vec![alias("www.example", "x.example.test")]);
+                        signed[0].rdata = RData::Cname(name_of("h.example.test"));
+                        signed
+                    })
+                    .await;
+                    let service = service.with_query_log(telemetry.log.clone());
+                    // The check of rebinding off, because it refuses such an answer before the
+                    // cache.
+                    let rebinding =
+                        tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new());
+                    let zones = stopping(stopped);
+                    let settings = service.settings();
+                    service.reload(
+                        Revision::new(2),
+                        Settings {
+                            zones,
+                            rebinding,
+                            ..settings
+                        },
                     );
-                }
-                let www = ("www.example.".to_string(), RecordType::A);
-                let times = asked
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|key| **key == www)
-                    .count();
-                assert_eq!(times, 1, "stopped {stopped}");
-                wait_for_rows(&telemetry.store, 4)
-            })
-        });
-        let states: Vec<_> = rows.iter().map(|row| row.dnssec.as_deref()).collect();
-        assert_eq!(states, [Some("bogus"); 4], "stopped {stopped}");
-        let bogus = tally.of(telemetry::DNSSEC_BOGUS, Some(("fault", "signature")));
-        assert_eq!(bogus, 4, "stopped {stopped}");
+                    let plain = query_with_edns(&wire_of("www.example"), RecordType::A, 1232);
+                    let mut checking_disabled = plain.clone();
+                    checking_disabled[3] |= 0x10;
+                    let mut quiet = checking_disabled.clone();
+                    quiet[2] &= !0x01;
+                    for (query, expected) in [
+                        (&checking_disabled, expected),
+                        (&checking_disabled, expected),
+                        (&quiet, expected),
+                        (&plain, (Rcode::SERVFAIL, 0)),
+                    ] {
+                        let message = answer_from(&service, query).await;
+                        let codes: Vec<u16> = message.edns.as_ref().map_or_else(Vec::new, |edns| {
+                            edns.extended_errors()
+                                .map(|error| error.expect("a code").code().value())
+                                .collect()
+                        });
+                        assert_eq!(
+                            (sized(&message), codes),
+                            (expected, vec![6]),
+                            "stopped {stopped}"
+                        );
+                    }
+                    let www = ("www.example.".to_string(), RecordType::A);
+                    let times = asked
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|key| **key == www)
+                        .count();
+                    assert_eq!(times, 1, "stopped {stopped}");
+                    wait_for_rows(&telemetry.store, 4)
+                })
+            });
+            let states: Vec<_> = rows.iter().map(|row| row.dnssec.as_deref()).collect();
+            assert_eq!(states, [Some("bogus"); 4], "stopped {stopped}");
+            let bogus = tally.of(telemetry::DNSSEC_BOGUS, Some(("fault", "signature")));
+            assert_eq!(bogus, 4, "stopped {stopped}");
+        }
     }
 }
 
@@ -1452,37 +1511,40 @@ fn a_held_chain_into_a_stopped_zone_answers_servfail() {
 /// the state of the answer. The zone served is the control: there the chain answers with AD.
 #[tokio::test]
 async fn a_secure_chain_into_a_stopped_zone_has_no_ad() {
-    let text = "$TTL 300\n\
-                @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
-                @  IN NS  ns.example.test.\n";
-    let zones = zones_from(&[("host-example", "host.example.", text)]);
-    let id = zone::ZoneId::new("host-example").expect("an id this test wrote");
-    let stopped = Arc::new(zones.with_stopped(&[(id, Arc::from("damaged"))]));
-    for (zones, rcode, authentic) in [
-        (zones, Rcode::NOERROR, true),
-        (stopped, Rcode::SERVFAIL, false),
-    ] {
-        let (service, _) = signed_forwarding(|example| {
-            let mut chain = example.sign(vec![alias("www.example", "host.example")]);
-            chain.extend(example.sign(vec![a_record("host.example")]));
-            chain
-        })
-        .await;
-        let rebinding = tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new());
-        let settings = service.settings();
-        service.reload(
-            Revision::new(2),
-            Settings {
-                zones,
-                rebinding,
-                ..settings
-            },
-        );
-        let query = query_with_dnssec(&wire_of("www.example"), RecordType::A);
-        let message = answer_from(&service, &query).await;
-        assert_eq!(
-            (message.rcode(), message.flags.authentic_data()),
-            (rcode, authentic)
-        );
+    for how in Stop::BOTH {
+        form(how);
+        let text = "$TTL 300\n\
+                    @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @  IN NS  ns.example.test.\n";
+        let zones = zones_from(&[("host-example", "host.example.", text)]);
+        let id = zone::ZoneId::new("host-example").expect("an id this test wrote");
+        let stopped = Arc::new(stopped_as(&zones, &[(id.clone(), Arc::from("damaged"))], how).0);
+        for (zones, rcode, authentic) in [
+            (zones, Rcode::NOERROR, true),
+            (stopped, Rcode::SERVFAIL, false),
+        ] {
+            let (service, _) = signed_forwarding(|example| {
+                let mut chain = example.sign(vec![alias("www.example", "host.example")]);
+                chain.extend(example.sign(vec![a_record("host.example")]));
+                chain
+            })
+            .await;
+            let rebinding = tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new());
+            let settings = service.settings();
+            service.reload(
+                Revision::new(2),
+                Settings {
+                    zones,
+                    rebinding,
+                    ..settings
+                },
+            );
+            let query = query_with_dnssec(&wire_of("www.example"), RecordType::A);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(
+                (message.rcode(), message.flags.authentic_data()),
+                (rcode, authentic)
+            );
+        }
     }
 }

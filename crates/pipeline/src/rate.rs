@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use dns_proto::{Name, Question, RecordType};
-use tadoru_core::{RateLimits, Transport};
+use tadoru_core::{Generation, RateLimits, Transport};
 
 /// How many minutes one window of a key lasts, from 1 to 60 (`rate_window_minutes`). Each limit of
 /// a minute counts that many times over the window, so a client can spend the whole of it at once.
@@ -853,7 +853,8 @@ impl RateTable {
     ///    plus it is past, at the next charge of that key. No entry is touched for it.
     /// 2. Where the grouping changes, the regroup of [`RateTable::rebuild`], with the limits of
     ///    the new policy, and the next epoch.
-    /// 3. The grouping of `suppressed`. The lock order is this shape, then the suppression.
+    /// 3. The grouping of `suppressed`, and `generation`, the cache generation of the policy. The
+    ///    lock order is this shape, then the suppression.
     /// 4. `publish`. The reload stores its policy here, so a query that loads the new policy reads
     ///    the new window, the new grouping and the new suppression. A query that loaded the old
     ///    policy before and reaches the table after counts the limits of a minute of that policy
@@ -867,7 +868,7 @@ impl RateTable {
         window: Window,
         grouping: Grouping,
         limits: &RateLimits,
-        suppressed: &Suppressed,
+        (suppressed, generation): (&Suppressed, Generation),
         publish: impl FnOnce() -> T,
     ) -> T {
         let (published, regrouped) = {
@@ -875,7 +876,7 @@ impl RateTable {
             let _holding = tripwire::Holding::of(self.address());
             shape.window = window;
             let regrouped = self.rebuild(&mut shape, grouping, limits, Instant::now());
-            suppressed.regroup(grouping);
+            suppressed.regroup(grouping, generation);
             (publish(), regrouped)
         };
         if let Some(regrouped) = regrouped {
@@ -1861,6 +1862,12 @@ type HeldKey<'a> = (Prefix, Name<'a>, RecordType);
 /// loaded. [`RateTable::set_shape_and`] sets it in each shard in turn, under the write side of the
 /// shape, so the lock order is the shape, then one shard. No call here takes the shape, and none
 /// holds a shard across an await.
+///
+/// Each shard keeps the cache generation in force beside its grouping too, and a write or a read
+/// of another generation does nothing. A hold rests on the zones and the routes of the policy that
+/// its query loaded, and a change of the stop of a secondary moves the generation. So a writer of
+/// the old policy that resumes after the move writes nothing, and a reader of the old policy reads
+/// nothing.
 #[derive(Debug)]
 pub struct Suppressed {
     shards: Box<[Mutex<Holds>]>,
@@ -1875,6 +1882,9 @@ pub struct Suppressed {
     /// What a test runs once a cut of a full table has kept its place, with no shard held.
     #[cfg(test)]
     after_room: RoomHook,
+    /// What a test runs once at the start of the next write of a hold, with no shard held.
+    #[cfg(test)]
+    before_write: RoomHook,
     /// What a test runs in a cut of the older half, after it read the times and before it drops,
     /// with no shard held.
     #[cfg(test)]
@@ -1924,10 +1934,12 @@ fn drop_ended(map: &mut HashMap<HeldKey<'static>, Hold>, now: Instant) -> usize 
     before - map.len()
 }
 
-/// The held failures of one shard, and the grouping their prefixes are of.
+/// The held failures of one shard, the grouping their prefixes are of, and the cache generation
+/// they were written under.
 #[derive(Debug)]
 struct Holds {
     grouping: Grouping,
+    generation: Generation,
     map: HashMap<HeldKey<'static>, Hold>,
 }
 
@@ -1947,9 +1959,18 @@ impl Default for Suppressed {
 }
 
 impl Suppressed {
-    /// An empty table of holds whose prefixes are of `grouping`, for a service a builder makes.
+    /// An empty table of holds whose prefixes are of `grouping`, at the first cache generation of
+    /// a service.
     pub(crate) fn grouped(grouping: Grouping) -> Self {
         Self::sharded(grouping, shard_count(), MOST_SUPPRESSED)
+    }
+
+    /// An empty table of holds for the policy that a builder makes: its grouping and its cache
+    /// generation.
+    pub(crate) fn of(policy: &crate::policy::Policy) -> Self {
+        let table = Self::grouped(policy.settings.rate_prefix);
+        table.regroup(policy.settings.rate_prefix, policy.cache_generation);
+        table
     }
 
     /// The same, over `shards` shards (a power of two at the least one) that hold `most` together.
@@ -1960,6 +1981,7 @@ impl Suppressed {
                 .map(|_| {
                     Mutex::new(Holds {
                         grouping,
+                        generation: crate::policy::Policy::FIRST_CACHE_GENERATION,
                         map: HashMap::new(),
                     })
                 })
@@ -1969,6 +1991,8 @@ impl Suppressed {
             most: most.max(1),
             #[cfg(test)]
             after_room: RoomHook::default(),
+            #[cfg(test)]
+            before_write: RoomHook::default(),
             #[cfg(test)]
             after_read: RoomHook::default(),
             #[cfg(test)]
@@ -1989,7 +2013,21 @@ impl Suppressed {
     /// hold goes only where no ended hold is left to take its place, and never before a hold met
     /// less recently in any shard. The caller keeps one of the places that went for itself, so no
     /// other hold can take it before it goes in.
-    pub fn hold(&self, client: IpAddr, question: &Question<'_>, now: Instant) {
+    ///
+    /// `generation` is the cache generation of the policy that the writer loaded. A shard of
+    /// another generation drops the write, under its lock, and gives back a place that the write
+    /// kept for itself.
+    pub fn hold(
+        &self,
+        client: IpAddr,
+        question: &Question<'_>,
+        generation: Generation,
+        now: Instant,
+    ) {
+        #[cfg(test)]
+        if let Some(hook) = lock_held(&self.before_write.0).take() {
+            hook(self);
+        }
         // The one copy of the name, before the lock: the table keeps it.
         let name = question.name.clone().into_owned();
         let qtype = question.qtype;
@@ -1999,6 +2037,9 @@ impl Suppressed {
             used: Cell::new(now),
         };
         let mut held = lock_held(&self.shards[at]);
+        if held.generation != generation {
+            return;
+        }
         let key = (prefix_within(client, held.grouping), name, qtype);
         if let Some(old) = held.map.get_mut(&key) {
             *old = fresh;
@@ -2013,6 +2054,12 @@ impl Suppressed {
                     drop(held);
                     let placed = self.make_room(at, now);
                     held = lock_held(&self.shards[at]);
+                    // The generation can have moved while the shard was let go, and the place
+                    // that this write kept goes back with it.
+                    if held.generation != generation {
+                        self.give_back(usize::from(placed));
+                        return;
+                    }
                     // The grouping can have moved while the shard was let go.
                     let key = (prefix_within(client, held.grouping), key.1, qtype);
                     if let Some(old) = held.map.get_mut(&key) {
@@ -2152,10 +2199,20 @@ impl Suppressed {
             .fetch_sub(gone, std::sync::atomic::Ordering::AcqRel);
     }
 
-    /// Whether `client`'s prefix is held off `question` at `now`. The key borrows the name of the
-    /// question, so a lookup that finds nothing allocates nothing.
-    pub fn holds(&self, client: IpAddr, question: &Question<'_>, now: Instant) -> bool {
+    /// Whether `client`'s prefix is held off `question` at `now`, for a reader of the policy of
+    /// `generation`. A shard of another generation holds nothing for it. The key borrows the name
+    /// of the question, so a lookup that finds nothing allocates nothing.
+    pub fn holds(
+        &self,
+        client: IpAddr,
+        question: &Question<'_>,
+        generation: Generation,
+        now: Instant,
+    ) -> bool {
         let held = lock_held(&self.shards[self.index(&question.name)]);
+        if held.generation != generation {
+            return false;
+        }
         let key = (
             prefix_within(client, held.grouping),
             question.name.borrowed(),
@@ -2168,19 +2225,28 @@ impl Suppressed {
         hold.until > now
     }
 
-    /// Group the holds by `grouping`. A change clears them: a hold lasts one second, so the cost
-    /// is one more walk of a failing name for each prefix at most, just after the change. Each
-    /// shard in turn: a hold that lands in a shard not yet reached is cleared when it is.
-    pub(crate) fn regroup(&self, grouping: Grouping) {
+    /// Group the holds by `grouping`, under the cache generation `generation`. A change of either
+    /// clears them: a hold lasts one second, so the cost is one more walk of a failing name for
+    /// each prefix at most, just after the change. Each shard in turn: a hold that lands in a
+    /// shard not yet reached is cleared when it is.
+    pub(crate) fn regroup(&self, grouping: Grouping, generation: Generation) {
         for shard in &self.shards {
             let mut held = lock_held(shard);
-            if held.grouping != grouping {
+            if held.grouping != grouping || held.generation != generation {
                 held.grouping = grouping;
+                held.generation = generation;
                 let gone = held.map.len();
                 held.map.clear();
                 self.give_back(gone);
             }
         }
+    }
+
+    /// Run `hook` once, at the start of the next write of a hold, with no shard held, for a test.
+    /// Its one caller is a test of a build with debug assertions.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn before_write(&self, hook: impl FnOnce(&Self) + Send + 'static) {
+        *lock_held(&self.before_write.0) = Some(Box::new(hook));
     }
 
     /// The grouping in force, for a test: that of the first shard, which a regroup sets with the

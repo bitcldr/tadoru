@@ -8,6 +8,7 @@ use crate::chase::{
 };
 use crate::forward::{Concurrency, Forwarder, Forwarding, forwarder_on};
 use crate::policy::Policy;
+use crate::stop::{self, Clock};
 use crate::{
     Deciding, DnsService, Forbidden, LearnedStubs, Origin, RecursionList, Settings, dnssec_ok,
     flattened, identity, joined_verdict, outbound_subnet, update,
@@ -496,6 +497,7 @@ pub(crate) fn build_stub_routes(
                     epoch,
                     // A stub walks, and a walk never races.
                     concurrency: Concurrency::One,
+                    rests_on_copy: false,
                 })
             });
             StubRoute {
@@ -544,7 +546,9 @@ pub(crate) fn renew_chains(policy: &mut Policy, running: &Policy, epochs: &Epoch
             qtype: RecordType::DS,
             qclass: Class::IN,
         };
-        match policy.chain_route(&question) {
+        // The clock of the build: a copy past its deadline reads as stopped, as a query reads it
+        // at this moment.
+        match policy.chain_route(&question, &Clock::new()) {
             ChainRoute::Ask(forwarder) => Above::Ask(
                 forwarder
                     .validator
@@ -639,6 +643,8 @@ pub(crate) fn renew_chains(policy: &mut Policy, running: &Policy, epochs: &Epoch
 /// Review found both.
 pub(crate) fn route_stub_servers(policy: &mut Policy) {
     use resolver::stub::PrivateRoute;
+    // The clock of the build. The route of a server of a stub reads no stop.
+    let clock = Clock::new();
     // The walks as they are, without routes of their own, for a server named under another stub.
     let walks: Vec<(Name<'static>, resolver::StubWalk)> = policy
         .stubs
@@ -661,7 +667,7 @@ pub(crate) fn route_stub_servers(policy: &mut Policy) {
             .start()
             .outside_servers()
             .filter_map(|server| {
-                let route = match policy.server_route(server) {
+                let route = match policy.server_route(server, &clock) {
                     Route::Zone(zone) => PrivateRoute::Zone(addresses_in(zone, server)),
                     Route::Forwarded(forward) => {
                         PrivateRoute::Forward(Box::new(resolver::stub::Forwarders::new(
@@ -687,13 +693,13 @@ pub(crate) fn route_stub_servers(policy: &mut Policy) {
 impl Policy {
     /// The route of `server`, a server of a stub named outside it, as [`route_stub_servers`] gives
     /// it to the walk of the stub.
-    fn server_route(&self, server: &Name<'_>) -> Route<'_> {
+    fn server_route(&self, server: &Name<'_>, clock: &Clock) -> Route<'_> {
         let question = Question {
             name: server.clone(),
             qtype: RecordType::A,
             qclass: Class::IN,
         };
-        match self.route(&question, false) {
+        match self.route(&question, false, clock) {
             Route::Zone(zone) => match zone.look_up(server, RecordType::A) {
                 // The cut hands the name on: to a stub or a forward that covers it, then to a zone
                 // of this build at or below the cut, such as a delegated `home.arpa`, and to the
@@ -712,6 +718,13 @@ impl Policy {
             route => route,
         }
     }
+}
+
+/// Whether `name` is at or below a cut of `zone` for a question of `qtype`, at `clock`: a zone
+/// stopped at the clock holds no cut. The stop is read only where the zone gives a referral, so a
+/// read that meets no cut marks no clock.
+fn past_a_cut(zone: &zone::Zone, name: &Name<'_>, qtype: RecordType, clock: &Clock) -> bool {
+    matches!(zone.look_up(name, qtype), zone::Found::Referral(_)) && !stop::stopped(zone, clock)
 }
 
 /// The addresses that `zone` holds for `server`: its address sets, or the glue at a cut above it.
@@ -1038,8 +1051,15 @@ impl Policy {
     }
 
     /// The kind of route that answers `name` for a question of `qtype`, as the chase of an alias
-    /// reads it: a name below a cut of a zone takes the route of a name that no zone holds.
-    fn route_kind(&self, name: &Name<'_>, qtype: RecordType, dnssec_ok: bool) -> RouteKind {
+    /// reads it: a name below a cut of a zone takes the route of a name that no zone holds. A zone
+    /// stopped at `clock` holds no cut, so the name stays with the zone.
+    pub(crate) fn route_kind(
+        &self,
+        name: &Name<'_>,
+        qtype: RecordType,
+        dnssec_ok: bool,
+        clock: &Clock,
+    ) -> RouteKind {
         let question = Question {
             name: name.clone(),
             qtype,
@@ -1053,10 +1073,8 @@ impl Policy {
             Route::Stub(stub) => RouteKind::Stub(stub.apex.clone()),
             Route::Upstream => RouteKind::Ordinary,
         };
-        match self.route(&question, dnssec_ok) {
-            Route::Zone(zone) if matches!(zone.look_up(name, qtype), zone::Found::Referral(_)) => {
-                kind(self.elsewhere(name))
-            }
+        match self.route(&question, dnssec_ok, clock) {
+            Route::Zone(zone) if past_a_cut(zone, name, qtype, clock) => kind(self.elsewhere(name)),
             route => kind(route),
         }
     }
@@ -1083,9 +1101,9 @@ impl Policy {
         name: &Name<'_>,
         qtype: RecordType,
         dnssec_ok: bool,
-        answering: &RouteKind,
+        (answering, clock): (&RouteKind, &Clock),
     ) -> bool {
-        let kind = self.route_kind(name, qtype, dnssec_ok);
+        let kind = self.route_kind(name, qtype, dnssec_ok, clock);
         kind != *answering && (kind != RouteKind::Zone || matches!(answering, RouteKind::Stub(_)))
     }
 
@@ -1111,7 +1129,7 @@ impl Policy {
         rcode: Rcode,
         question: &Question<'_>,
         dnssec_ok: bool,
-        answering: &RouteKind,
+        (answering, clock): (&RouteKind, &Clock),
     ) -> Option<AliasExit> {
         let denies = rcode == Rcode::NXDOMAIN
             || authorities
@@ -1138,7 +1156,7 @@ impl Policy {
         for _ in 0..=zone::MAX_CHAIN * 2 {
             let (next, at) = alias_step(records, &name, question.qclass)?;
             used.extend(at);
-            if self.crosses(&next, question.qtype, dnssec_ok, answering) {
+            if self.crosses(&next, question.qtype, dnssec_ok, (answering, clock)) {
                 return Some(AliasExit { target: next, used });
             }
             name = next;
@@ -1149,16 +1167,19 @@ impl Policy {
     /// The stub whose part of the cache a query of `qtype` for `name` reads, as the query path
     /// routes it: a name at or below a cut of a zone of this server goes on past the cut, as
     /// `route_kind` reads it. `None` for every other route.
-    pub(crate) fn stub_of(&self, name: &Name<'_>, qtype: RecordType) -> Option<&StubRoute> {
+    pub(crate) fn stub_of(
+        &self,
+        name: &Name<'_>,
+        qtype: RecordType,
+        clock: &Clock,
+    ) -> Option<&StubRoute> {
         let question = Question {
             name: name.clone().into_owned(),
             qtype,
             qclass: Class::IN,
         };
-        let route = match self.route(&question, false) {
-            Route::Zone(zone) if matches!(zone.look_up(name, qtype), zone::Found::Referral(_)) => {
-                self.elsewhere(name)
-            }
+        let route = match self.route(&question, false, clock) {
+            Route::Zone(zone) if past_a_cut(zone, name, qtype, clock) => self.elsewhere(name),
             route => route,
         };
         match route {
@@ -1171,17 +1192,20 @@ impl Policy {
     /// the part of its stub, or of its `[[forward]]`, at the trust epoch of the route,
     /// and the shared part for every other route. A name at or below a cut of a zone of this server
     /// goes on past the cut, as [`Policy::stub_of`] reads it.
-    pub(crate) fn part_of(&self, name: &Name<'_>, qtype: RecordType) -> tadoru_core::Partition<'_> {
+    pub(crate) fn part_of(
+        &self,
+        name: &Name<'_>,
+        qtype: RecordType,
+        clock: &Clock,
+    ) -> tadoru_core::Partition<'_> {
         let generation = self.cache_generation;
         let question = Question {
             name: name.clone().into_owned(),
             qtype,
             qclass: Class::IN,
         };
-        let route = match self.route(&question, false) {
-            Route::Zone(zone) if matches!(zone.look_up(name, qtype), zone::Found::Referral(_)) => {
-                self.elsewhere(name)
-            }
+        let route = match self.route(&question, false, clock) {
+            Route::Zone(zone) if past_a_cut(zone, name, qtype, clock) => self.elsewhere(name),
             route => route,
         };
         match route {
@@ -1222,7 +1246,7 @@ impl Policy {
         owner: &zone::ZoneId,
         names: &[Name<'static>],
         qtype: RecordType,
-        dnssec_ok: bool,
+        (dnssec_ok, clock): (bool, &Clock),
     ) -> Result<(), Forbidden> {
         let list_of = |zone: &zone::Zone| {
             zone.overrides()
@@ -1272,11 +1296,12 @@ impl Policy {
                 qtype,
                 qclass: Class::IN,
             };
-            match self.route(&step, dnssec_ok) {
+            match self.route(&step, dnssec_ok, clock) {
                 // A stopped zone answers SERVFAIL for every name in it, as the query path answers
                 // it, so the chain ends there with nothing read, and the lookup fails as SERVFAIL
-                // rather than as a refusal. Review found it refused.
-                Route::Zone(zone) if zone.stopped().is_some() => break,
+                // rather than as a refusal. Review found it refused. A copy past its deadline is
+                // stopped too.
+                Route::Zone(zone) if stop::stopped(zone, clock) => break,
                 Route::Zone(zone) => {
                     if zone.origin() == zone::Origin::Operator && !covers(&list_of(zone), &open) {
                         return Err(Forbidden::Narrower {
@@ -1306,9 +1331,12 @@ impl Policy {
     /// Review found a list of inputs that missed the shape
     /// of a zone. A lookup asks with DO clear, so the chain is judged so too.
     pub(crate) fn keeps_set(&self, owner: &flattened::OwnerKey, set: &flattened::FlatSet) -> bool {
-        set.chains()
-            .iter()
-            .all(|(qtype, names)| self.may_flatten(owner.zone(), names, *qtype, false).is_ok())
+        // A set keeps to the rule of a published stop: the expired copy reads as its stop here too.
+        let clock = Clock::new();
+        set.chains().iter().all(|(qtype, names)| {
+            self.may_flatten(owner.zone(), names, *qtype, (false, &clock))
+                .is_ok()
+        })
     }
 
     /// Whether `client` may ask `holder` about `name` of type `qtype`, by `query_from`:
@@ -1353,7 +1381,15 @@ impl Policy {
     /// ([`Policy::covering`]). The rules below read what the walk found, in their order. A DS
     /// question at the apex of a zone or of a stub walks the suffixes above that apex once more,
     /// with no new fold.
-    pub(crate) fn route(&self, question: &Question<'_>, dnssec_ok: bool) -> Route<'_> {
+    ///
+    /// `clock` is the clock of the query, which the stop of the zone above a child reads for a DS
+    /// question.
+    pub(crate) fn route(
+        &self,
+        question: &Question<'_>,
+        dnssec_ok: bool,
+        clock: &Clock,
+    ) -> Route<'_> {
         #[cfg(test)]
         hooks::count_route();
         let name = &question.name;
@@ -1390,8 +1426,8 @@ impl Policy {
                     .filter(|holder| holder.origin() == zone::Origin::Operator);
                 for holder in holders {
                     // A stopped zone answers the question itself, with SERVFAIL: its files can lack
-                    // the cut that its journal holds.
-                    if holder.stopped().is_some() || holder.cut_at(name).is_some() {
+                    // the cut that its journal holds. So does a copy past its deadline.
+                    if holder.cut_at(name).is_some() || stop::stopped(holder, clock) {
                         return Route::Zone(holder);
                     }
                 }
@@ -1467,6 +1503,7 @@ impl Policy {
         held: &[Record<'_>],
         authorities: [&[Record<'_>]; 2],
         dnssec_ok: bool,
+        clock: &Clock,
     ) -> bool {
         let cname = question.qtype == RecordType::CNAME;
         let any = question.qtype == RecordType::ANY;
@@ -1499,13 +1536,7 @@ impl Policy {
             true => soas().next().is_some() || all().next().is_some(),
             false => all().any(aliases),
         };
-        if !reads
-            || self
-                .settings
-                .zones
-                .iter()
-                .all(|zone| zone.stopped().is_none())
-        {
+        if !reads || self.settings.zones.iter().all(|zone| !stop::may_stop(zone)) {
             return false;
         }
         let stopped = |name: &Name<'_>| {
@@ -1514,8 +1545,8 @@ impl Policy {
                 qtype: question.qtype,
                 qclass: Class::IN,
             };
-            match self.route(&question, dnssec_ok) {
-                Route::Zone(zone) => zone.stopped().is_some(),
+            match self.route(&question, dnssec_ok, clock) {
+                Route::Zone(zone) => stop::stopped(zone, clock),
                 Route::Forwarded(_) | Route::Stub(_) | Route::Upstream => false,
             }
         };
@@ -1552,8 +1583,9 @@ impl Policy {
     pub(crate) fn probed_route(
         &self,
         question: &Question<'_>,
+        clock: &Clock,
     ) -> Option<(&Arc<Forwarder>, &Arc<resolver::Validator>, ProbeTrust)> {
-        let forwarder = match self.route(question, true) {
+        let forwarder = match self.route(question, true, clock) {
             // An entry over a zone this server holds changes no answer.
             Route::Zone(_) => return None,
             Route::Forwarded(forwarder) => forwarder,
@@ -1570,7 +1602,7 @@ impl Policy {
             judge: Arc::clone(&validator.chain),
             anchors: Arc::clone(&validator.anchors),
             changes: validator.anchors.changes(),
-            chain: self.chain_marks(&question.name),
+            chain: self.chain_marks(&question.name, clock),
         };
         Some((forwarder, validator, trust))
     }
@@ -1618,7 +1650,7 @@ impl Policy {
     /// that [`route_stub_servers`] gives the walk. The addresses of a zone are in order, so a zone
     /// that holds the same addresses in another order gives the same mark.
     fn server_mark(&self, server: &Name<'_>) -> ServerMark {
-        match self.server_route(server) {
+        match self.server_route(server, &Clock::new()) {
             Route::Zone(zone) => {
                 let mut addresses = addresses_in(zone, server);
                 addresses.sort_unstable();
@@ -1638,7 +1670,7 @@ impl Policy {
     /// reply that holds an alias makes the probe Failed before any of it is judged
     /// ([`Forwarder::probe`]), so the chain of a target is never read. Review found the arm of the
     /// upstreams judging the target of an alias, whose routes these marks do not hold.
-    fn chain_marks(&self, name: &Name<'_>) -> Vec<ChainMark> {
+    fn chain_marks(&self, name: &Name<'_>, clock: &Clock) -> Vec<ChainMark> {
         let mut marks = Vec::new();
         let mut at = Some(name.clone().into_owned());
         while let Some(name) = at {
@@ -1648,7 +1680,7 @@ impl Policy {
                     qtype,
                     qclass: Class::IN,
                 };
-                marks.push(match self.chain_route(&question) {
+                marks.push(match self.chain_route(&question, clock) {
                     ChainRoute::Ask(forwarder) => ChainMark::Ask(self.route_mark(forwarder)),
                     ChainRoute::Local => ChainMark::Local,
                     ChainRoute::Unreachable => ChainMark::Unreachable,
@@ -1717,7 +1749,9 @@ impl Policy {
     /// the zone that holds the cut answers, as `Local`. Review found every name of a zone read as
     /// `Local`, so a route above a forward below a cut that changed went unseen, and then the
     /// route with nobody to ask answering SERVFAIL.
-    pub(crate) fn chain_route(&self, question: &Question<'_>) -> ChainRoute<'_> {
+    ///
+    /// A zone stopped at `clock` holds no cut, so the zone answers the question, as `Local`.
+    pub(crate) fn chain_route(&self, question: &Question<'_>, clock: &Clock) -> ChainRoute<'_> {
         let routed = match question.qtype == RecordType::DS {
             true => Question {
                 name: question
@@ -1729,13 +1763,8 @@ impl Policy {
             },
             false => question.clone().into_owned(),
         };
-        let route = match self.route(&routed, true) {
-            Route::Zone(zone)
-                if matches!(
-                    zone.look_up(&routed.name, routed.qtype),
-                    zone::Found::Referral(_)
-                ) =>
-            {
+        let route = match self.route(&routed, true, clock) {
+            Route::Zone(zone) if past_a_cut(zone, &routed.name, routed.qtype, clock) => {
                 // The unsigned zone that holds the cut is the boundary where the route of the child
                 // has nobody to ask, so the chain reads Insecure there rather than unbuilt, as a
                 // stub below a cut reads. Review found it SERVFAIL.
@@ -1770,6 +1799,9 @@ impl Policy {
     /// the same value.
     pub(crate) fn routes_above(&self) -> Vec<(String, String)> {
         let mut above = Vec::new();
+        // The clock of this read: a copy past its deadline reads as stopped, as a query reads it
+        // now. The stops that `config` publishes go into the identity on their own.
+        let clock = Clock::new();
         for (forward, forwarder) in &self.by_suffix {
             if forwarder.validator.is_none() {
                 continue;
@@ -1781,7 +1813,7 @@ impl Policy {
                     qtype: RecordType::DS,
                     qclass: Class::IN,
                 };
-                let (kind, next) = match self.chain_route(&question) {
+                let (kind, next) = match self.chain_route(&question, &clock) {
                     ChainRoute::Local => ("local".to_owned(), None),
                     ChainRoute::Unreachable => ("unreachable".to_owned(), None),
                     ChainRoute::Ask(route) => match (&route.walk, &route.suffix) {
@@ -1823,18 +1855,19 @@ impl Policy {
     }
 
     /// The chain store of the route that holds the zone at `apex`, which is the route of its
-    /// DNSKEY question. `fallback` where that route does not validate.
+    /// DNSKEY question at `clock`. `fallback` where that route does not validate.
     pub(crate) fn chain_store<'p>(
         &'p self,
         apex: &Name<'_>,
         fallback: &'p resolver::Chain,
+        clock: &Clock,
     ) -> &'p resolver::Chain {
         let question = Question {
             name: apex.clone().into_owned(),
             qtype: RecordType::DNSKEY,
             qclass: Class::IN,
         };
-        match self.chain_route(&question) {
+        match self.chain_route(&question, clock) {
             ChainRoute::Ask(forwarder) => forwarder
                 .validator
                 .as_deref()
@@ -1895,7 +1928,7 @@ impl DnsService {
         deciding: Deciding<'_>,
         recursion: bool,
     ) -> Answer<'a> {
-        let route = policy.route(&request.questions[0], dnssec_ok(request));
+        let route = policy.route(&request.questions[0], dnssec_ok(request), deciding.clock);
         self.answer_on_route(request, policy, route, deciding, recursion)
             .await
     }
@@ -1990,7 +2023,14 @@ impl DnsService {
             }
         };
         if holds && !walked_failed {
-            self.hold_failed_chase(forwarder, &question, policy, &chased, seen, subnet);
+            self.hold_failed_chase(
+                forwarder,
+                &question,
+                policy,
+                (&chased, deciding.clock),
+                seen,
+                subnet,
+            );
         }
         chased
     }
@@ -2015,8 +2055,10 @@ impl DnsService {
         deciding: Deciding<'_>,
     ) -> Answer<'a> {
         let question = &request.questions[0];
-        let crosses =
-            |next: &Name<'_>| policy.crosses(next, question.qtype, dnssec_ok(request), &answering);
+        let crosses = |next: &Name<'_>| {
+            let at = (&answering, deciding.clock);
+            policy.crosses(next, question.qtype, dnssec_ok(request), at)
+        };
         let follows = !matches!(question.qtype, RecordType::CNAME | RecordType::ANY);
         // The answer that a client with CD set reads is held to the same rules: its chain stops at
         // the first name of another route, and it is dropped where its chain loops or passes the
@@ -2041,7 +2083,13 @@ impl DnsService {
             matches!(segment.rcode, Rcode::NOERROR | Rcode::NXDOMAIN) && !segment.failed && follows;
         while ends && let Some((next, at)) = alias_step(&segment.records, &name, question.qclass) {
             if !state.step(&next) {
-                return chain_failure();
+                // The routes so far keep their touch, so a loop of a clock holds nothing.
+                let touched =
+                    segment.touched || prefix.as_ref().is_some_and(|prefix| prefix.touched);
+                return Answer {
+                    touched,
+                    ..chain_failure()
+                };
             }
             used.extend(at);
             if crosses(&next) {
@@ -2058,6 +2106,8 @@ impl DnsService {
                         records: prefix.records.into_iter().chain(kept).collect(),
                         source,
                         held: None,
+                        // A route so far that read a cell makes the chain an answer of its clock.
+                        touched: prefix.touched || segment.touched,
                         ..prefix
                     },
                     None => Answer {
@@ -2444,7 +2494,7 @@ impl DnsService {
                 qtype: question.qtype,
                 qclass: question.qclass,
             };
-            match policy.route(&chased, dnssec_ok(request)) {
+            match policy.route(&chased, dnssec_ok(request), deciding.clock) {
                 Route::Zone(next) => {
                     holder = next;
                     name = target;

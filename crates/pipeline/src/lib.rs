@@ -1316,7 +1316,9 @@ impl DnsService {
             qtype: RecordType::SOA,
             qclass: Class::IN,
         };
-        let Some((forwarder, validator, trusted)) = policy.probed_route(&question) else {
+        let Some((forwarder, validator, trusted)) =
+            policy.probed_route(&question, &stop::Clock::new())
+        else {
             return Probed::Skipped;
         };
         let below = tadoru_core::cached::Flush::Below(suffix.clone());
@@ -1334,7 +1336,7 @@ impl DnsService {
         };
         let in_force = self.inner.policy.load();
         let moved = in_force
-            .probed_route(&question)
+            .probed_route(&question, &stop::Clock::new())
             .is_none_or(|(_, _, now)| !trusted.stands_in(&now));
         match moved {
             true => Probed::Failed,
@@ -1416,7 +1418,7 @@ impl DnsService {
         };
         let mut request = Message::query(0, Opcode::QUERY, question);
         request.flags = request.flags.with_recursion_desired(true);
-        let held = self.inner.sources.load_full();
+        let (held, clock) = (self.inner.sources.load_full(), stop::Clock::new());
         // A group that tests nothing, so no list blocks what the operator wrote as a target.
         let group = Group {
             blocking: false,
@@ -1432,7 +1434,7 @@ impl DnsService {
             origin: Origin::Server,
             subnet: Subnet::Absent,
             held: &held,
-            clock: &stop::Clock::new(),
+            clock: &clock,
         };
         let deadline = tokio::time::Instant::now() + policy.settings.deadline;
         let answer = tokio::time::timeout_at(
@@ -1471,9 +1473,9 @@ impl DnsService {
                 qtype,
                 qclass: Class::IN,
             };
-            match policy.route(&step, dnssec) {
+            match policy.route(&step, dnssec, &clock) {
                 Route::Zone(zone) => {
-                    zone.stopped().is_some()
+                    stop::stopped(zone, &clock)
                         || matches!(zone.look_up(name, qtype), zone::Found::Flattened { .. })
                 }
                 Route::Forwarded(_) | Route::Stub(_) | Route::Upstream => false,
@@ -1481,7 +1483,7 @@ impl DnsService {
         });
         // The two rules of the ANAME of `owner` on every name of the chain, the target included.
         if let Some(owner) = owner {
-            policy.may_flatten(owner, &names, qtype, dnssec)?;
+            policy.may_flatten(owner, &names, qtype, (dnssec, &clock))?;
         }
         // An answer that failed validation is SERVFAIL to a client, and it fails the lookup the
         // same way, before anything reads its records. Stale data never gets here: `resolve` serves
@@ -1538,7 +1540,7 @@ impl DnsService {
         };
         // The same route as the chain of trust takes. A root zone this server holds answers the
         // root, and its keys are the operator's.
-        let ChainRoute::Ask(forwarder) = policy.chain_route(&question) else {
+        let ChainRoute::Ask(forwarder) = policy.chain_route(&question, &stop::Clock::new()) else {
             return RootKeys::Skipped;
         };
         let Some(reply) = forwarder.ask_with_dnssec(&question).await else {
@@ -1715,7 +1717,7 @@ impl DnsService {
             policy.settings.rate_prefix,
         ));
         inner.stranger_budget = Arc::default();
-        inner.suppressed = Arc::new(rate::Suppressed::grouped(policy.settings.rate_prefix));
+        inner.suppressed = Arc::new(rate::Suppressed::of(&policy));
         inner.policy = Arc::new(ArcSwap::from_pointee(policy));
         flush.bind(&inner.policy);
         self
@@ -1852,14 +1854,18 @@ impl DnsService {
         // policy reads this window and this grouping. The table of strangers takes the same shape
         // inside that guard, so a query that loads this policy reads this shape in both tables. The
         // order of the two guards is always `rates`, then `strangers`.
-        self.inner
-            .rates
-            .set_shape_and(window, grouping, &limits, &self.inner.suppressed, || {
+        self.inner.rates.set_shape_and(
+            window,
+            grouping,
+            &limits,
+            (&self.inner.suppressed, cache_generation),
+            || {
                 self.inner
                     .strangers
                     .set_shape_beside(window, grouping, &stranger::bar_of(&limits));
                 self.put_in_force(policy)
-            });
+            },
+        );
         // Spans answer names they are not stored under, so no lookup under the new generation
         // reaches the old zones, and the store drops them now rather than at eviction. A proof in
         // flight under the old generation can still write one zone after this. It is never read,
@@ -1922,10 +1928,10 @@ impl DnsService {
         // the next trust epoch, as a reload gives it, and the rest of the cache stays.
         let epochs = Epochs::of(&self.inner.cache, false);
         let renewed = renew_chains(&mut policy, &running, &epochs);
-        if epochs.short() {
-            // The cache gave its last epoch: a reload of the same settings builds the routes under
-            // a generation that the cache gives anew, and takes the lock of the names as a reload
-            // does, once in the life of a cache.
+        if epochs.short() || stop::stops_moved(&running.settings.zones, &policy.settings.zones) {
+            // The cache gave its last epoch, or the stop of a secondary moved: a reload of the same
+            // settings builds the routes under a generation that the cache gives anew, and takes
+            // the lock of the names as a reload does.
             let (revision, settings) = (running.revision, policy.settings.clone());
             drop(running);
             return self.reload_as(revision, settings, true);
@@ -2189,7 +2195,7 @@ impl DnsService {
                     );
                 }
             },
-            false => self.decide(&request, &ctx, &policy, asker, &held, recursion),
+            false => self.decide(&request, &ctx, &policy, deciding, recursion),
         };
         let (answer, applied) = match decided {
             (Some(answer), applied, _) => (answer, applied),
@@ -2197,8 +2203,9 @@ impl DnsService {
             // or else read here. `decide` answers a message without exactly one question, so the
             // one is there.
             (None, applied, route) => {
-                let route = route
-                    .unwrap_or_else(|| policy.route(&request.questions[0], dnssec_ok(&request)));
+                let route = route.unwrap_or_else(|| {
+                    policy.route(&request.questions[0], dnssec_ok(&request), clock)
+                });
                 let timed = tokio::time::timeout_at(
                     deadline,
                     self.answer_on_route(&request, &policy, route, deciding, recursion),
@@ -2266,7 +2273,7 @@ impl DnsService {
             answer,
             &request,
             &ctx,
-            &policy,
+            (&policy, clock),
             subnet,
             recursion,
             transferring,
@@ -2337,14 +2344,14 @@ impl DnsService {
         request: &Message<'a>,
         ctx: &QueryContext,
         policy: &'p Arc<Policy>,
-        asker: Asker<'_>,
-        held: &blocklist::Sources,
+        deciding: Deciding<'_>,
         recursion: bool,
     ) -> (
         Option<Answer<'a>>,
         query_log::PolicyState,
         Option<Route<'p>>,
     ) {
+        let (asker, held) = (deciding.asker, deciding.held);
         let answered = |answer| (Some(answer), query_log::PolicyState::Applied, None);
         if let Some(refusal) = message_refusal(request) {
             return answered(refusal);
@@ -2386,7 +2393,7 @@ impl DnsService {
         // asking a router on a stranger's behalf is work done for them.
         // `Policy::route` is the one place that order is written.
         if !recursion {
-            return stranger_decision(question, request, ctx, policy);
+            return stranger_decision(question, request, (ctx, deciding.clock), policy);
         }
 
         // Every name under `resolver.arpa` takes one branch, and it always answers: the encrypted
@@ -2448,7 +2455,7 @@ impl Forwarder {
         policy: &Arc<Policy>,
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         (spend, until): (Option<&Spend>, Option<tokio::time::Instant>),
-        waited: bool,
+        (waited, clock): (bool, &stop::Clock),
         path: &mut resolver::Path,
     ) -> Answer<'static> {
         let own = tokio::time::Instant::now() + self.resolution.deadline();
@@ -2458,6 +2465,7 @@ impl Forwarder {
         // One offer for the walk and the chase of its reply, the offer of the question
         // where it crosses routes, which says whether a client waits on it.
         let offer = offer_of(spend, waited);
+        let offered = (&offer, clock);
         let walked = match (walk, spend) {
             // The walk from the root judges its answer itself, so it takes the share of the
             // question for its own chases and gives back the rest. Review found it
@@ -2526,7 +2534,7 @@ impl Forwarder {
                         };
                         match self
                             .chase(
-                                validator, chase, request, policy, seen, deadline, spend, &offer,
+                                validator, chase, request, policy, seen, deadline, spend, offered,
                                 path,
                             )
                             .await
@@ -2598,6 +2606,7 @@ impl Forwarder {
                     skipped: false,
                     chain_judged: false,
                     timed_out: false,
+                    touched: false,
                     costly: None,
                 }
             }

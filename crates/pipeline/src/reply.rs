@@ -16,6 +16,7 @@ use crate::chase::chain_of;
 use crate::context::QueryContext;
 use crate::policy::Policy;
 use crate::route::Route;
+use crate::stop::Clock;
 use crate::{Response, dnssec_ok, telemetry};
 
 /// The client's own DNSSEC bits, read from its query. The bits of an outgoing query are this
@@ -239,6 +240,7 @@ pub(crate) fn written<'a>(
     question: Option<&Question<'_>>,
     asked: Asked,
     policy: &Policy,
+    clock: &Clock,
 ) -> (Answer<'a>, bool) {
     let qtype = question.map(|question| question.qtype);
     // The clock gate first: a name it cannot judge is the data or a SERVFAIL, by the name asked.
@@ -257,7 +259,7 @@ pub(crate) fn written<'a>(
     let failed =
         matches!(validation, tadoru_core::Validation::Bogus(_)) && !asked.checking_disabled;
     if !failed {
-        let negative = negative_codes(&answer, question, asked, policy);
+        let negative = negative_codes(&answer, question, asked, (policy, clock));
         answer.extended.extend(negative);
     }
     in_wire_order(&mut answer.extended);
@@ -430,7 +432,7 @@ fn negative_codes(
     answer: &Answer<'_>,
     question: Option<&Question<'_>>,
     asked: Asked,
-    policy: &Policy,
+    (policy, clock): (&Policy, &Clock),
 ) -> Vec<ExtendedError<'static>> {
     let (Some(verdict), Some(validator), Some(question)) = (
         answer.verdict.as_ref(),
@@ -457,7 +459,12 @@ fn negative_codes(
                 name: name.clone(),
                 ..question.clone()
             };
-            if !matches!(policy.route(&asked_here, asked.dnssec_ok), Route::Zone(_)) {
+            // The clock of the query: a DS question at the apex of a child reads the stop of the
+            // zone above it.
+            if !matches!(
+                policy.route(&asked_here, asked.dnssec_ok, clock),
+                Route::Zone(_)
+            ) {
                 entries.push(entry);
             }
         }

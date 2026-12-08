@@ -654,6 +654,7 @@ async fn a_prefetch_never_races() {
                 Arc::clone(&policy),
                 trigger,
                 None,
+                &crate::stop::Clock::new(),
             )
             .await;
         assert_eq!(answer.rcode, Rcode::NOERROR);
@@ -873,6 +874,7 @@ async fn a_candidate_after_another_gets_what_the_first_left_of_the_budget() {
                 Arc::clone(&policy),
                 Trigger::Query { client },
                 spend.as_ref(),
+                &crate::stop::Clock::new(),
             )
             .await;
         assert_eq!(answer.rcode, Rcode::SERVFAIL, "{how}");
@@ -1008,7 +1010,7 @@ async fn a_queued_candidate_ages_from_its_arrival_while_another_is_judged() {
         tokio::time::sleep(Duration::from_millis(200)).await;
         release.notify_one();
     };
-    let request = www_request();
+    let (request, clock) = (www_request(), crate::stop::Clock::new());
     let (answer, ()) = tokio::join!(
         service.fetch(
             &forwarder,
@@ -1019,6 +1021,7 @@ async fn a_queued_candidate_ages_from_its_arrival_while_another_is_judged() {
                 client: std::net::IpAddr::from([192, 0, 2, 1]),
             },
             None,
+            &clock
         ),
         releasing
     );
@@ -1141,6 +1144,7 @@ async fn rebinding_protection_reads_each_candidate() {
                 client: std::net::IpAddr::from([192, 0, 2, 1]),
             },
             None,
+            &crate::stop::Clock::new(),
         )
         .await;
     assert_eq!(answer.rcode, Rcode::SERVFAIL);
@@ -1225,6 +1229,7 @@ async fn a_race_where_nothing_passes_names_what_it_can() {
                 Arc::clone(&policy),
                 Trigger::Query { client },
                 spend.as_ref(),
+                &crate::stop::Clock::new(),
             )
             .await
     };
@@ -1554,7 +1559,7 @@ async fn a_spent_race_writes_no_recheck_entry_behind_stale_data() {
     let policy = service.inner.policy.load_full();
     let forwarder = policy.forwarder.clone().unwrap();
     let client = std::net::IpAddr::from([192, 0, 2, 1]);
-    let request = www_request();
+    let (request, clock) = (www_request(), crate::stop::Clock::new());
     let fetch = || {
         service.fetch(
             &forwarder,
@@ -1563,6 +1568,7 @@ async fn a_spent_race_writes_no_recheck_entry_behind_stale_data() {
             Arc::clone(&policy),
             Trigger::Query { client },
             None,
+            &clock,
         )
     };
     assert_eq!(fetch().await.rcode, Rcode::NOERROR, "the seed");
@@ -1659,6 +1665,7 @@ async fn a_race_on_a_route_that_does_not_validate_keeps_the_cache_rules() {
                     policy,
                     Trigger::Query { client },
                     spend.as_ref(),
+                    &crate::stop::Clock::new(),
                 )
                 .await
         }
@@ -1685,6 +1692,7 @@ async fn a_race_on_a_route_that_does_not_validate_keeps_the_cache_rules() {
             Arc::clone(&policy),
             Trigger::Query { client },
             None,
+            &crate::stop::Clock::new(),
         )
         .await;
     assert_eq!(
@@ -1705,6 +1713,7 @@ async fn a_race_on_a_route_that_does_not_validate_keeps_the_cache_rules() {
             Arc::clone(&policy),
             Trigger::Query { client },
             Some(&late),
+            &crate::stop::Clock::new(),
         )
         .await;
     assert_eq!((spent.spent, spent.costly), (true, Some(Cost::Machine)));
@@ -1770,7 +1779,7 @@ async fn a_judged_reply_says_why_it_fails() {
                     &judging,
                     alone,
                     request,
-                    policy,
+                    (policy, &crate::stop::Clock::new()),
                     None,
                     spend.as_deref(),
                     &mut resolver::Path::off(),
@@ -1882,7 +1891,7 @@ async fn a_judged_reply_says_why_it_fails() {
             &forwarder.judging(None, true),
             false,
             &request,
-            &policy,
+            (&policy, &crate::stop::Clock::new()),
             None,
             None,
             &mut resolver::Path::off(),

@@ -196,6 +196,7 @@ async fn the_fetch_of_the_root_keys_asks_one_server() {
             policy,
             Trigger::Query { client },
             None,
+            &crate::stop::Clock::new(),
         ),
     )
     .await
@@ -225,7 +226,15 @@ async fn a_prefetch_of_the_walk_asks_one_server() {
         });
         let answer = tokio::time::timeout(
             Duration::from_secs(20),
-            service.fetch(&walk, &request, false, policy, trigger, None),
+            service.fetch(
+                &walk,
+                &request,
+                false,
+                policy,
+                trigger,
+                None,
+                &crate::stop::Clock::new(),
+            ),
         )
         .await
         .expect("the question ends within 20 s");

@@ -147,3 +147,37 @@ fn a_clock_reads_the_wall_once() {
     assert_eq!(clock.now(), first);
     assert_eq!(wall_reads() - before, 1);
 }
+
+/// A clone made before the first read shares the moment and the mark of its clock. The clock
+/// counts its reads of the wall on any thread. A clone of the clock of a query is made before
+/// anything reads it, and then a clone of the clock of its flight. Each reads the moment, and the wall
+/// is read once, with one moment for all. A touch of the clone of the flight marks the flight and
+/// not the query, and a touch of the clone of the query marks the query. Break: a `Clone` derived
+/// in place of the one written by hand gives each clone a reading and a mark of its own, so the
+/// wall is read twice and the touch of a clone is lost.
+#[test]
+fn a_clone_before_the_first_read_shares_the_moment_and_the_mark() {
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let query = Clock::of_wall(Wall::Counted {
+        reads: Arc::clone(&reads),
+        ahead: Duration::ZERO,
+    });
+    let query_step = query.clone();
+    let flight = query.for_flight();
+    let flight_step = flight.clone();
+    let at = flight_step.now();
+    assert_eq!(query_step.now(), at);
+    assert_eq!(query.now(), at);
+    assert_eq!(flight.now(), at);
+    assert_eq!(
+        reads.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "one read of the wall"
+    );
+    assert_eq!(flight_step.moment_of(), query.moment_of(), "one moment");
+    flight_step.touch();
+    assert!(flight.touched(), "the touch of a clone of the flight");
+    assert!(!query.touched(), "the flight has a mark of its own");
+    query_step.touch();
+    assert!(query.touched(), "the touch of a clone of the query");
+}

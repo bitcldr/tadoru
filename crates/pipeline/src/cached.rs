@@ -14,9 +14,17 @@ use crate::chase::Spend;
 use crate::forward::Forwarder;
 use crate::policy::Policy;
 use crate::route::RouteWalk;
+use crate::stop::Clock;
 use crate::{DnsService, Origin, background_places, meters, note_limited, rate, scoped, telemetry};
 
 impl DnsService {
+    /// The answer of `request` on the route of `forwarder`: the cache, stale data, the hold of a
+    /// prefix, or a resolution, started or joined.
+    ///
+    /// `clock` is the clock of the query. A flight that it leads takes its moment, and a flight
+    /// that it joins answers at the clock of its leader, which the query takes only where the
+    /// answer read no copy of a secondary.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn resolve(
         &self,
         forwarder: &Arc<Forwarder>,
@@ -25,6 +33,7 @@ impl DnsService {
         origin: Origin,
         asker: Option<scoped::Asker>,
         spend: Option<&Arc<Spend>>,
+        clock: &Clock,
     ) -> Answer<'static> {
         let bypass = bypassed(request, forwarder);
         // The server's own lookup claims no prefetch, marks no name asked, is held off nothing, and
@@ -104,10 +113,12 @@ impl DnsService {
         // again at once, rather than walking again for a failure nobody caches.
         let suppressible = client.filter(|client| !policy.settings.rates.bypasses(*client));
         if let Some(client) = suppressible
-            && self
-                .inner
-                .suppressed
-                .holds(client, &request.question, Instant::now())
+            && self.inner.suppressed.holds(
+                client,
+                &request.question,
+                policy.cache_generation,
+                Instant::now(),
+            )
         {
             counter!(
                 telemetry::RATE_LIMITED,
@@ -130,27 +141,39 @@ impl DnsService {
         }
         if let (Some(old), Some(client)) = (stale, client) {
             return self
-                .race(forwarder, request, policy, client, asker, old, spend)
+                .race(forwarder, request, policy, client, asker, old, spend, clock)
                 .await;
         }
         let answer = self
-            .resolve_new(forwarder, request, policy, origin, asker, bypass, spend)
+            .resolve_new(
+                forwarder, request, policy, origin, asker, bypass, spend, clock,
+            )
             .await;
         // A later half that ran out of its own question's budget holds no prefix off: the failure
-        // is that question's, not this client's.
+        // is that question's, not this client's. Nor does work that read the deadline of a copy,
+        // the resolution or this query: the deadline moves with no publish.
         if let Some(client) = suppressible
             && answer.costly.is_some()
             && !answer.spent
+            && !answer.touched
+            && !clock.touched()
         {
-            self.inner
-                .suppressed
-                .hold(client, &request.question, Instant::now());
+            self.inner.suppressed.hold(
+                client,
+                &request.question,
+                policy.cache_generation,
+                Instant::now(),
+            );
         }
         answer
     }
 
     /// The part of [`Self::resolve`] after the cache and the suppression: the single flight, and
     /// the resolution itself.
+    ///
+    /// A waiter whose flight answered what it cannot take asks once more ([`Self::retry`]): a
+    /// leader that ran out of the budget of its own question, or an answer that read the deadline
+    /// of a copy at the clock of its leader, which holds at that clock alone.
     #[allow(clippy::too_many_arguments)]
     async fn resolve_new(
         &self,
@@ -161,77 +184,155 @@ impl DnsService {
         asker: Option<scoped::Asker>,
         bypass: bool,
         spend: Option<&Arc<Spend>>,
+        clock: &Clock,
     ) -> Answer<'static> {
         let request = request.clone().into_owned();
-        let mut asked_again = false;
-        loop {
-            match self.refresh(
-                forwarder,
-                &request,
-                policy,
-                bypass,
-                match origin {
-                    Origin::Client { address, .. } => Trigger::Query { client: address },
-                    Origin::Server => Trigger::Background,
-                },
-                spend.cloned(),
-            ) {
-                Refresh::Leader(mut answer) => return received(heard(&mut answer, origin).await),
-                Refresh::Waiter(mut answer) => {
-                    // The cache again, after joining and before waiting. The leader writes the cache
-                    // before it sends, so a waiter that joined late reads the answer here at once. A
-                    // waiter that finds nothing reads the answer off the flight, which keeps it until
-                    // the last waiter has read it, so one that joined after the send still gets it. The
-                    // flight saves a query that reads no cache, and an answer the leader did not store.
-                    // The network-aware store as well, which the leader can have written instead of
-                    // the plain cache. Found by review.
-                    if !bypass
-                        && let Some((answer, _)) =
-                            self.tailored(forwarder, &request, policy, asker, None)
-                    {
-                        return answer;
-                    }
-                    // A failure found here reads stale data the way `resolve` does, or a waiter that
-                    // subscribed a moment late got SERVFAIL where every other client got the stale
-                    // answer.
-                    if !bypass && let Some(found) = self.look(&request, policy, forwarder, None) {
-                        if found.negative() != Some("failed") {
-                            return read_answer(found, &self.inner.meters);
-                        }
-                        if let Some(old) = self.stale(&request, policy, forwarder) {
-                            counter!(cache::telemetry::STALE_SERVED, "reason" => "held")
-                                .increment(1);
-                            return from_cache(old, Source::Stale);
-                        }
-                        return read_answer(found, &self.inner.meters);
-                    }
-                    let waited = received(heard(&mut answer, origin).await);
-                    // The leader ran out of what was left of the budget of its own question: a
-                    // later half of a chase of another question, or a candidate of a race after one
-                    // that reduced the share. That failure is not this question's: it asks again,
-                    // once, on its own, and runs the race again where its route races. Review found
-                    // a client able to hand its spent budget to every client that waited. It waits
-                    // for that leader to leave first, or it joins the same flight again and reads
-                    // the same answer. Review found it.
-                    if waited.spent && !asked_again {
-                        asked_again = true;
-                        answer.ended().await;
-                        continue;
-                    }
-                    return waited;
-                }
-                // The server's own lookup asked nothing, because the cap or the table of questions in
-                // flight was full, and no client waits on it: no refusal is counted, and the task tries
-                // again a moment later.
-                Refresh::Refused(Refusal::Capacity | Refusal::Full) if origin == Origin::Server => {
-                    return Answer {
-                        skipped: true,
-                        ..Answer::code(Rcode::SERVFAIL)
-                    };
-                }
-                Refresh::Refused(refusal) => return refused(refusal),
-            }
+        let trigger = match origin {
+            Origin::Client { address, .. } => Trigger::Query { client: address },
+            Origin::Server => Trigger::Background,
+        };
+        let refreshed = self.refresh(
+            forwarder,
+            &request,
+            policy,
+            (bypass, trigger),
+            spend.cloned(),
+            Some(clock),
+        );
+        let mut answer = match refreshed {
+            Refresh::Leader(mut answer) => return received(heard(&mut answer, origin).await),
+            Refresh::Waiter(answer) => answer,
+            Refresh::Refused(refusal) => return refused_by(refusal, origin),
+        };
+        // The cache again, after joining and before waiting. The leader writes the cache
+        // before it sends, so a waiter that joined late reads the answer here at once. A
+        // waiter that finds nothing reads the answer off the flight, which keeps it until
+        // the last waiter has read it, so one that joined after the send still gets it. The
+        // flight saves a query that reads no cache, and an answer the leader did not store.
+        // The network-aware store as well, which the leader can have written instead of
+        // the plain cache. Found by review.
+        if !bypass
+            && let Some((answer, _)) = self.tailored(forwarder, &request, policy, asker, None)
+        {
+            return answer;
         }
+        // A failure found here reads stale data the way `resolve` does, or a waiter that
+        // subscribed a moment late got SERVFAIL where every other client got the stale
+        // answer.
+        if !bypass && let Some(found) = self.look(&request, policy, forwarder, None) {
+            if found.negative() != Some("failed") {
+                return read_answer(found, &self.inner.meters);
+            }
+            if let Some(old) = self.stale(&request, policy, forwarder) {
+                counter!(cache::telemetry::STALE_SERVED, "reason" => "held").increment(1);
+                return from_cache(old, Source::Stale);
+            }
+            return read_answer(found, &self.inner.meters);
+        }
+        let waited = received(heard(&mut answer, origin).await);
+        // The leader ran out of what was left of the budget of its own question: a later half of
+        // a chase of another question, or a candidate of a race after one that reduced the share.
+        // That failure is not this question's. Review found a client able to hand its spent budget
+        // to every client that waited. An answer that read the deadline of a copy holds at the
+        // clock of its leader alone, so this query reads none of it. Either way it asks again,
+        // once, and runs the race again where its route races.
+        if !waited.spent && !waited.touched {
+            return waited;
+        }
+        // Boxed: a retry is a cold arm, so its state stays out of the future of a plain query.
+        let retried = Box::pin(self.retry(
+            forwarder,
+            &request,
+            policy,
+            (bypass, trigger),
+            spend.cloned(),
+            clock,
+            answer,
+        ))
+        .await;
+        match retried {
+            Ok(answer) => received(answer),
+            Err(refusal) => refused_by(refusal, origin),
+        }
+    }
+
+    /// The one retry of a query whose flight answered what the query cannot take. It waits for
+    /// that flight to leave, or it joins the same flight again and reads the same answer. Review
+    /// found it. Then it leads a new flight where no flight of the question is open, and resolves
+    /// alone where one is ([`Self::alone`]): it never waits on a flight of another query, whose
+    /// answer can rest on another clock too. So a query resolves twice at most, and the answer of
+    /// the retry stands. The guard of the answers reads it as it leaves.
+    #[allow(clippy::too_many_arguments)]
+    async fn retry(
+        &self,
+        forwarder: &Arc<Forwarder>,
+        request: &Request<'static>,
+        policy: &Arc<Policy>,
+        (bypass, trigger): (bool, Trigger),
+        spend: Option<Arc<Spend>>,
+        clock: &Clock,
+        mut read: resolver::Waiting<Arc<Answer<'static>>>,
+    ) -> Result<Option<Arc<Answer<'static>>>, Refusal> {
+        read.ended().await;
+        drop(read);
+        #[cfg(test)]
+        crate::tests::before_retry(&request.question).await;
+        let refreshed = self.refresh(
+            forwarder,
+            request,
+            policy,
+            (bypass, trigger),
+            spend.clone(),
+            Some(clock),
+        );
+        let mut answer = match refreshed {
+            Refresh::Leader(answer) => answer,
+            Refresh::Waiter(_) => {
+                let task =
+                    self.alone(forwarder, request, policy, (bypass, trigger), spend, clock)?;
+                return Ok(task.await.ok().map(Arc::new));
+            }
+            Refresh::Refused(refusal) => return Err(refusal),
+        };
+        Ok(match trigger {
+            Trigger::Background => answer.recv().await,
+            _ => answer.recv_for_client().await,
+        })
+    }
+
+    /// Resolve `request` alone, outside the table of flights, for the retry of a query that found
+    /// a flight of the question open. It takes the two permits of `trigger` as a leader takes them,
+    /// the capacity of resolutions and the place of its client, so the caps hold for it. It runs in
+    /// a task of its own, which goes on where its caller stops waiting, as a flight does, at
+    /// `clock.for_flight()`: the moment of the query, and a mark of its own.
+    fn alone(
+        &self,
+        forwarder: &Arc<Forwarder>,
+        request: &Request<'static>,
+        policy: &Arc<Policy>,
+        (bypass, trigger): (bool, Trigger),
+        spend: Option<Arc<Spend>>,
+        clock: &Clock,
+    ) -> Result<tokio::task::JoinHandle<Answer<'static>>, Refusal> {
+        let admitted = self.admit(policy, trigger)?;
+        let (service, forwarder) = (self.clone(), Arc::clone(forwarder));
+        let (request, policy, clock) = (request.clone(), Arc::clone(policy), clock.for_flight());
+        Ok(tokio::spawn(async move {
+            let fetched = service
+                .fetch(
+                    &forwarder,
+                    &request,
+                    bypass,
+                    policy,
+                    trigger,
+                    spend.as_deref(),
+                    &clock,
+                )
+                .await;
+            count_refresh(trigger, &fetched);
+            drop(admitted);
+            fetched
+        }))
     }
 
     /// Refresh `request` behind the answer a hit found due, paid for by `client`, and wait for
@@ -249,14 +350,15 @@ impl DnsService {
         client: std::net::IpAddr,
     ) {
         let request = request.clone().into_owned();
-        let skipped = match self.refresh(
+        let refreshed = self.refresh(
             forwarder,
             &request,
             policy,
-            false,
-            Trigger::Prefetch { client },
+            (false, Trigger::Prefetch { client }),
             None,
-        ) {
+            None,
+        );
+        let skipped = match refreshed {
             Refresh::Leader(_) => return,
             Refresh::Waiter(_) => "joined",
             Refresh::Refused(Refusal::Spent | Refusal::Limited(_)) => "limited",
@@ -286,6 +388,11 @@ impl DnsService {
     ///
     /// `spend` is the budget of a chase across routes that this refresh is a half of, which it
     /// spends from as `resolve_new` does.
+    ///
+    /// A waiter whose flight read the deadline of a copy at the clock of its leader reads nothing
+    /// of that answer: not whether it refreshes, not the stale data, not the hold of a prefix. It
+    /// takes its one retry inside what is left of the wait, and the outcomes above read the
+    /// answer of the retry. Where the wait ends first, the retry runs on in its own task.
     #[allow(clippy::too_many_arguments)]
     async fn race(
         &self,
@@ -296,6 +403,7 @@ impl DnsService {
         asker: Option<scoped::Asker>,
         old: resolver::CachedAnswer,
         spend: Option<&Arc<Spend>>,
+        clock: &Clock,
     ) -> Answer<'static> {
         let until = tokio::time::Instant::now() + policy.settings.stale_wait;
         let request = request.clone().into_owned();
@@ -303,57 +411,60 @@ impl DnsService {
             counter!(cache::telemetry::STALE_SERVED, "reason" => reason).increment(1);
             from_cache(old.clone(), Source::Stale)
         };
-        let mut answer = match self.refresh(
+        let trigger = Trigger::Stale { client };
+        let refreshed = self.refresh(
             forwarder,
             &request,
             policy,
-            false,
-            Trigger::Stale { client },
+            (false, trigger),
             spend.cloned(),
-        ) {
-            Refresh::Leader(answer) | Refresh::Waiter(answer) => answer,
+            Some(clock),
+        );
+        let (mut answer, led) = match refreshed {
+            Refresh::Leader(answer) => (answer, true),
+            Refresh::Waiter(answer) => (answer, false),
             Refresh::Refused(refusal) => {
-                // The side effects a refusal has on a query with no stale data: the limit noted,
-                // the capacity counted, and a prefix that found the server full held off for a
-                // second. Only the answer differs. Found by review.
-                match refusal {
-                    Refusal::Limited(over) => note_limited(over),
-                    Refusal::Capacity | Refusal::Full | Refusal::Spent => {
-                        if matches!(refusal, Refusal::Capacity) {
-                            counter!(telemetry::CAPACITY_REFUSED).increment(1);
-                        }
-                        if !policy.settings.rates.bypasses(client) {
-                            self.inner
-                                .suppressed
-                                .hold(client, &request.question, Instant::now());
-                        }
-                    }
-                }
-                counter!(
-                    cache::telemetry::REFRESHES,
-                    "trigger" => "stale",
-                    "outcome" => "refused",
-                )
-                .increment(1);
+                self.refused_stale(refusal, client, &request, policy, clock);
                 return served("refused");
             }
         };
-        match tokio::time::timeout_at(until, answer.recv_for_client()).await {
-            Ok(Some(fetched)) if refreshes(&fetched) => {
+        let mut heard = tokio::time::timeout_at(until, answer.recv_for_client())
+            .await
+            .map(Ok);
+        if !led && matches!(&heard, Ok(Ok(Some(fetched))) if fetched.touched) {
+            // Boxed, as the retry of a query with no stale data is.
+            let retry = Box::pin(self.retry(
+                forwarder,
+                &request,
+                policy,
+                (false, trigger),
+                spend.cloned(),
+                clock,
+                answer,
+            ));
+            heard = tokio::time::timeout_at(until, retry).await;
+        }
+        match heard {
+            Ok(Ok(Some(fetched))) if refreshes(&fetched) => {
                 counter!(cache::telemetry::MISSES).increment(1);
                 (*fetched).clone()
             }
             // A costly failure holds this client's prefix off, as it holds a waiter's that asked
             // with no stale data. A prefetch leader holds none, because no client asked. Found by
-            // review.
-            Ok(Some(fetched)) => {
+            // review. Work that read the deadline of a copy holds none either.
+            Ok(Ok(Some(fetched))) => {
                 if fetched.costly.is_some()
                     && !fetched.spent
+                    && !fetched.touched
+                    && !clock.touched()
                     && !policy.settings.rates.bypasses(client)
                 {
-                    self.inner
-                        .suppressed
-                        .hold(client, &request.question, Instant::now());
+                    self.inner.suppressed.hold(
+                        client,
+                        &request.question,
+                        policy.cache_generation,
+                        Instant::now(),
+                    );
                 }
                 // The resolution of this query failed, so its row shows why.
                 Answer {
@@ -361,7 +472,11 @@ impl DnsService {
                     ..served("failed")
                 }
             }
-            Ok(None) => served("failed"),
+            Ok(Err(refusal)) => {
+                self.refused_stale(refusal, client, &request, policy, clock);
+                served("refused")
+            }
+            Ok(Ok(None)) => served("failed"),
             Err(_) => {
                 if let Some((answer, _)) = self.tailored(forwarder, &request, policy, asker, None) {
                     return answer;
@@ -374,6 +489,42 @@ impl DnsService {
                 }
             }
         }
+    }
+
+    /// The side effects that a refusal of the refresh of a stale query has, as on a query with no
+    /// stale data: the limit noted, the capacity counted, and a prefix that found the server full
+    /// held off for a second. Only the answer differs, the stale one. Found by review. A query
+    /// whose reads met the deadline of a copy holds no prefix, as no such work does.
+    fn refused_stale(
+        &self,
+        refusal: Refusal,
+        client: std::net::IpAddr,
+        request: &Request<'_>,
+        policy: &Policy,
+        clock: &Clock,
+    ) {
+        match refusal {
+            Refusal::Limited(over) => note_limited(over),
+            Refusal::Capacity | Refusal::Full | Refusal::Spent => {
+                if matches!(refusal, Refusal::Capacity) {
+                    counter!(telemetry::CAPACITY_REFUSED).increment(1);
+                }
+                if !policy.settings.rates.bypasses(client) && !clock.touched() {
+                    self.inner.suppressed.hold(
+                        client,
+                        &request.question,
+                        policy.cache_generation,
+                        Instant::now(),
+                    );
+                }
+            }
+        }
+        counter!(
+            cache::telemetry::REFRESHES,
+            "trigger" => "stale",
+            "outcome" => "refused",
+        )
+        .increment(1);
     }
 
     /// Count a miss auto prefetch would have prevented, where prefetch is on.
@@ -439,16 +590,97 @@ impl DnsService {
     /// The server's own cap is asked first, so a
     /// client the cap refuses spends none of its own budget. Both permits come back together to the
     /// leader, and neither leaves a slot open where the other refused.
+    ///
+    /// `clock` is the clock of the query that asks, and `None` for a prefetch, which no query
+    /// leads. A leader runs its flight at `clock.for_flight()`, the moment of its query with a mark
+    /// of its own, and a prefetch at [`Clock::for_work`].
     fn refresh(
         &self,
         forwarder: &Arc<Forwarder>,
         request: &Request<'static>,
         policy: &Arc<Policy>,
-        bypass: bool,
-        trigger: Trigger,
+        (bypass, trigger): (bool, Trigger),
         spend: Option<Arc<Spend>>,
+        clock: Option<&Clock>,
     ) -> Refresh {
-        let joined = policy.asking.join_admitted(request, || match trigger {
+        let joined = policy
+            .asking
+            .join_admitted(request, || self.admit(policy, trigger));
+        match joined {
+            Err(refusal) => Refresh::Refused(refusal),
+            Ok(Admitted::Refused) => Refresh::Refused(Refusal::Full),
+            Ok(Admitted::Waiter(answer)) => Refresh::Waiter(answer),
+            Ok(Admitted::Leader(leader, resolving)) => {
+                // In a task of its own, so no client's disconnection ends a
+                // query that others are waiting for. The caller then waits on
+                // the same channel as everybody else, or does not wait at all.
+                let answer = leader.subscribe();
+                let service = self.clone();
+                let forwarder = Arc::clone(forwarder);
+                let request = request.clone();
+                // The task outlives this call, so it owns the policy it was
+                // started under rather than borrowing it. That is also what
+                // makes the coalesced answer consistent: every waiter gets the
+                // answer the leader fetched under one generation.
+                let policy = Arc::clone(policy);
+                let suppressible = trigger.client().filter(|client| {
+                    trigger.waited_on() && !policy.settings.rates.bypasses(*client)
+                });
+                let flight = clock.map_or_else(Clock::for_work, Clock::for_flight);
+                tokio::spawn(async move {
+                    let fetched = service
+                        .fetch(
+                            &forwarder,
+                            &request,
+                            bypass,
+                            Arc::clone(&policy),
+                            trigger,
+                            spend.as_deref(),
+                            &flight,
+                        )
+                        .await;
+                    count_refresh(trigger, &fetched);
+                    // The leader's own prefix is held off before the flight closes, the way the
+                    // cache is written before it. A query from that prefix arriving between the
+                    // two otherwise walked again. Found by review. Each waiter holds its own
+                    // prefix when its answer comes back.
+                    // A spent later half holds no prefix off: its failure is its question's alone.
+                    // Nor does work that read the deadline of a copy.
+                    if let Some(client) = suppressible
+                        && fetched.costly.is_some()
+                        && !fetched.spent
+                        && !fetched.touched
+                    {
+                        service.inner.suppressed.hold(
+                            client,
+                            &request.question,
+                            policy.cache_generation,
+                            Instant::now(),
+                        );
+                    }
+                    // The cache is written before the answer is sent, so a query that arrives after
+                    // the question is forgotten finds the answer there rather than asking again. A
+                    // waiter that joined before then reads it off the flight. A prefetch reads
+                    // nothing, so its answer counts for the clients that joined it alone.
+                    leader.finish(Arc::new(fetched));
+                    // The client's place among its resolutions in flight comes back when the
+                    // resolution ends, whether or not that client is still waiting.
+                    drop(resolving);
+                });
+                Refresh::Leader(answer)
+            }
+        }
+    }
+
+    /// The two permits of a resolution for `trigger`: the capacity of resolutions and the budget of
+    /// its client. The server's own cap is asked first, so a client the cap refuses spends none of
+    /// its own budget.
+    fn admit(
+        &self,
+        policy: &Policy,
+        trigger: Trigger,
+    ) -> Result<(rate::Running, rate::Permit), Refusal> {
+        match trigger {
             Trigger::Query { client } | Trigger::Stale { client } => {
                 let running = self
                     .inner
@@ -485,77 +717,6 @@ impl DnsService {
                     .start(background_places(&policy.settings))
                     .ok_or(Refusal::Capacity)?;
                 Ok((running, rate::Permit::uncounted_resolution()))
-            }
-        });
-        match joined {
-            Err(refusal) => Refresh::Refused(refusal),
-            Ok(Admitted::Refused) => Refresh::Refused(Refusal::Full),
-            Ok(Admitted::Waiter(answer)) => Refresh::Waiter(answer),
-            Ok(Admitted::Leader(leader, resolving)) => {
-                // In a task of its own, so no client's disconnection ends a
-                // query that others are waiting for. The caller then waits on
-                // the same channel as everybody else, or does not wait at all.
-                let answer = leader.subscribe();
-                let service = self.clone();
-                let forwarder = Arc::clone(forwarder);
-                let request = request.clone();
-                // The task outlives this call, so it owns the policy it was
-                // started under rather than borrowing it. That is also what
-                // makes the coalesced answer consistent: every waiter gets the
-                // answer the leader fetched under one generation.
-                let policy = Arc::clone(policy);
-                let suppressible = trigger.client().filter(|client| {
-                    trigger.waited_on() && !policy.settings.rates.bypasses(*client)
-                });
-                tokio::spawn(async move {
-                    let fetched = service
-                        .fetch(
-                            &forwarder,
-                            &request,
-                            bypass,
-                            policy,
-                            trigger,
-                            spend.as_deref(),
-                        )
-                        .await;
-                    // A plain miss is counted by the miss counter, so only a refresh is counted
-                    // here, by what triggered it.
-                    if let Some(label) = trigger.refresh_label() {
-                        let outcome = match refreshes(&fetched) {
-                            true => "refreshed",
-                            false => "failed",
-                        };
-                        counter!(
-                            cache::telemetry::REFRESHES,
-                            "trigger" => label,
-                            "outcome" => outcome,
-                        )
-                        .increment(1);
-                    }
-                    // The leader's own prefix is held off before the flight closes, the way the
-                    // cache is written before it. A query from that prefix arriving between the
-                    // two otherwise walked again. Found by review. Each waiter holds its own
-                    // prefix when its answer comes back.
-                    // A spent later half holds no prefix off: its failure is its question's alone.
-                    if let Some(client) = suppressible
-                        && fetched.costly.is_some()
-                        && !fetched.spent
-                    {
-                        service
-                            .inner
-                            .suppressed
-                            .hold(client, &request.question, Instant::now());
-                    }
-                    // The cache is written before the answer is sent, so a query that arrives after
-                    // the question is forgotten finds the answer there rather than asking again. A
-                    // waiter that joined before then reads it off the flight. A prefetch reads
-                    // nothing, so its answer counts for the clients that joined it alone.
-                    leader.finish(Arc::new(fetched));
-                    // The client's place among its resolutions in flight comes back when the
-                    // resolution ends, whether or not that client is still waiting.
-                    drop(resolving);
-                });
-                Refresh::Leader(answer)
             }
         }
     }
@@ -826,6 +987,36 @@ impl Trigger {
     }
 }
 
+/// Count a refresh by what triggered it, and by whether it refreshed. A plain miss is counted by the
+/// miss counter, so it is not counted here.
+fn count_refresh(trigger: Trigger, fetched: &Answer<'_>) {
+    if let Some(label) = trigger.refresh_label() {
+        let outcome = match refreshes(fetched) {
+            true => "refreshed",
+            false => "failed",
+        };
+        counter!(
+            cache::telemetry::REFRESHES,
+            "trigger" => label,
+            "outcome" => outcome,
+        )
+        .increment(1);
+    }
+}
+
+/// What a query whose resolution was refused is told, by who asked. The server's own lookup asked
+/// nothing where the cap or the table of questions in flight was full, and no client waits on it: no
+/// refusal is counted, and the task tries again a moment later.
+fn refused_by(refusal: Refusal, origin: Origin) -> Answer<'static> {
+    match (refusal, origin) {
+        (Refusal::Capacity | Refusal::Full, Origin::Server) => Answer {
+            skipped: true,
+            ..Answer::code(Rcode::SERVFAIL)
+        },
+        (refusal, _) => refused(refusal),
+    }
+}
+
 /// A read of the cache as an answer. One that the spans made is not a hit of the answer cache, so
 /// it moves no hit counter. It counts in `dns_cache_synthesized_total` instead, and the query log
 /// names it apart.
@@ -934,6 +1125,7 @@ pub(crate) fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answe
         skipped: false,
         chain_judged: false,
         timed_out: false,
+        touched: false,
         expire: None,
         costly: None,
         scope: 0,

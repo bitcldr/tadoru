@@ -1913,7 +1913,12 @@ async fn the_rebinding_check_reads_every_record_of_a_chain_it_cannot_walk() {
             records,
             ..Answer::code(Rcode::NOERROR)
         };
-        let rebound = service.rebound(&request, &answer, &policy, forwarder);
+        let rebound = service.rebound(
+            &request,
+            &answer,
+            &policy,
+            (forwarder, &crate::stop::Clock::new()),
+        );
         assert_eq!(
             matches!(rebound, Rebound::Refused(_)),
             refused,

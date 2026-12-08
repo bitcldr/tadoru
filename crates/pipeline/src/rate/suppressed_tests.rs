@@ -6,6 +6,9 @@
 
 use super::*;
 
+/// The cache generation of a table that no policy regrouped.
+const FIRST: Generation = crate::policy::Policy::FIRST_CACHE_GENERATION;
+
 fn ip(text: &str) -> IpAddr {
     text.parse().unwrap()
 }
@@ -49,7 +52,7 @@ fn a_flood_of_random_names_over_two_shards_keeps_the_bound_of_the_table() {
     let client = ip("192.0.2.1");
     for (at, asked) in random_names(2_000).iter().enumerate() {
         let then = now + Duration::from_micros(u64::try_from(at).unwrap());
-        held.hold(client, asked, then);
+        held.hold(client, asked, FIRST, then);
         let total: usize = sizes(&held).iter().sum();
         assert!(
             total <= 64,
@@ -75,13 +78,13 @@ fn one_name_from_every_prefix_keeps_every_hold() {
     let asked = question("slow.example.com");
     let client = |at: u32| IpAddr::V4(Ipv4Addr::from(at << 8));
     for at in 0..u32::try_from(MOST_SUPPRESSED).unwrap() {
-        held.hold(client(at), &asked, now);
+        held.hold(client(at), &asked, FIRST, now);
     }
     assert_eq!(held.len(), MOST_SUPPRESSED);
     let late = now + SUPPRESSION - Duration::from_millis(1);
     for at in 0..u32::try_from(MOST_SUPPRESSED).unwrap() {
         assert!(
-            held.holds(client(at), &asked, late),
+            held.holds(client(at), &asked, FIRST, late),
             "prefix {at} walks again"
         );
     }
@@ -96,7 +99,7 @@ fn a_full_shard_makes_room_for_a_name_of_another() {
     let now = Instant::now();
     let asked = question("slow.example.com");
     for at in 0..64u32 {
-        held.hold(IpAddr::V4(Ipv4Addr::from(at << 8)), &asked, now);
+        held.hold(IpAddr::V4(Ipv4Addr::from(at << 8)), &asked, FIRST, now);
     }
     let other = random_names(64)
         .into_iter()
@@ -104,8 +107,11 @@ fn a_full_shard_makes_room_for_a_name_of_another() {
         .unwrap();
     let client = ip("198.51.100.1");
     let later = now + Duration::from_millis(1);
-    held.hold(client, &other, later);
-    assert!(held.holds(client, &other, later), "the new name is held");
+    held.hold(client, &other, FIRST, later);
+    assert!(
+        held.holds(client, &other, FIRST, later),
+        "the new name is held"
+    );
     assert_eq!(
         held.len(),
         64 / 2 + 1,
@@ -136,21 +142,21 @@ fn the_hold_that_makes_room_keeps_its_place() {
     let now = Instant::now();
     let asked = question("slow.example.com");
     for at in 0..64 {
-        held.hold(prefix(at), &asked, now);
+        held.hold(prefix(at), &asked, FIRST, now);
     }
     let other = elsewhere(&held, &asked.name);
     let filling = other.clone();
     *lock_held(&held.after_room.0) = Some(Box::new(move |table: &Suppressed| {
         let mut at = 1_000;
         while table.len() < table.most {
-            table.hold(prefix(at), &filling, now);
+            table.hold(prefix(at), &filling, FIRST, now);
             at += 1;
         }
     }));
     let later = now + Duration::from_millis(1);
-    held.hold(prefix(64), &asked, later);
+    held.hold(prefix(64), &asked, FIRST, later);
     assert!(
-        held.holds(prefix(64), &asked, later),
+        held.holds(prefix(64), &asked, FIRST, later),
         "the new hold is kept"
     );
     let mine = held.index(&asked.name);
@@ -171,18 +177,18 @@ fn ended_holds_go_before_live_ones() {
     let live = elsewhere(&held, &old.name);
     let half = u32::try_from(MOST_SUPPRESSED / 2).unwrap();
     for at in 0..half {
-        held.hold(prefix(at), &old, start);
+        held.hold(prefix(at), &old, FIRST, start);
     }
     let soon = start + Duration::from_millis(900);
     for at in 0..half {
-        held.hold(prefix(at), &live, soon);
+        held.hold(prefix(at), &live, FIRST, soon);
     }
     assert_eq!(held.len(), MOST_SUPPRESSED);
     let late = start + Duration::from_millis(1_200);
-    held.hold(prefix(half), &live, late);
+    held.hold(prefix(half), &live, FIRST, late);
     for at in 0..=half {
         assert!(
-            held.holds(prefix(at), &live, late),
+            held.holds(prefix(at), &live, FIRST, late),
             "the live hold of prefix {at} went"
         );
     }
@@ -206,12 +212,12 @@ fn a_cut_drops_the_holds_of_the_table_met_least_recently() {
     // Eight holds of the name and 56 of the other. The name keeps fewer than half of the table
     // through every round, so a half cut of the table never needs one of its holds.
     for _ in 0..8 {
-        held.hold(prefix(next), &asked, start);
+        held.hold(prefix(next), &asked, FIRST, start);
         met.push(next);
         next += 1;
     }
     while held.len() < held.most {
-        held.hold(prefix(next), &old, start);
+        held.hold(prefix(next), &old, FIRST, start);
         next += 1;
     }
     for round in 1..=8u64 {
@@ -219,17 +225,17 @@ fn a_cut_drops_the_holds_of_the_table_met_least_recently() {
         // Every hold of the name is met again, so each is newer than every hold of the other.
         for at in &met {
             assert!(
-                held.holds(prefix(*at), &asked, then),
+                held.holds(prefix(*at), &asked, FIRST, then),
                 "round {round}: the hold of prefix {at}, met a moment ago, went; shards {:?}",
                 sizes(&held)
             );
         }
-        held.hold(prefix(next), &asked, then);
+        held.hold(prefix(next), &asked, FIRST, then);
         met.push(next);
         next += 1;
         // The table fills again with holds of the other name, met long ago.
         while held.len() < held.most {
-            held.hold(prefix(next), &old, start);
+            held.hold(prefix(next), &old, FIRST, start);
             next += 1;
         }
         assert!(
@@ -252,8 +258,8 @@ fn a_cut_drops_nothing_where_another_freed_places() {
     let asked = question("slow.example.com");
     let other = elsewhere(&held, &asked.name);
     for at in 0..32 {
-        held.hold(prefix(at), &asked, now);
-        held.hold(prefix(at), &other, now);
+        held.hold(prefix(at), &asked, FIRST, now);
+        held.hold(prefix(at), &other, FIRST, now);
     }
     let theirs = held.index(&other.name);
     // Another caller's cut, in the moment between the read and the drop: the shard of the other
@@ -265,7 +271,7 @@ fn a_cut_drops_nothing_where_another_freed_places() {
         table.give_back(gone);
     }));
     let later = now + Duration::from_millis(1);
-    held.hold(prefix(32), &asked, later);
+    held.hold(prefix(32), &asked, FIRST, later);
     let mine = held.index(&asked.name);
     assert_eq!(
         sizes(&held)[mine],
@@ -275,7 +281,7 @@ fn a_cut_drops_nothing_where_another_freed_places() {
     );
     assert_eq!(held.len(), 33);
     assert!(
-        held.holds(prefix(32), &asked, later),
+        held.holds(prefix(32), &asked, FIRST, later),
         "the new hold is kept"
     );
 }
@@ -291,17 +297,17 @@ fn a_hold_met_during_a_cut_stays() {
     let old = elsewhere(&held, &asked.name);
     let recent = start + Duration::from_millis(10);
     for at in 0..32 {
-        held.hold(prefix(at), &old, start);
-        held.hold(prefix(at), &asked, recent);
+        held.hold(prefix(at), &old, FIRST, start);
+        held.hold(prefix(at), &asked, FIRST, recent);
     }
     let later = start + Duration::from_millis(20);
     let touched = old.clone();
     *lock_held(&held.after_read.0) = Some(Box::new(move |table: &Suppressed| {
-        assert!(table.holds(prefix(0), &touched, later));
+        assert!(table.holds(prefix(0), &touched, FIRST, later));
     }));
-    held.hold(prefix(32), &asked, later);
+    held.hold(prefix(32), &asked, FIRST, later);
     assert!(
-        held.holds(prefix(0), &old, later),
+        held.holds(prefix(0), &old, FIRST, later),
         "the hold met during the cut went"
     );
     let theirs = held.index(&old.name);
@@ -326,27 +332,27 @@ fn every_older_hold_goes_before_the_ties_at_the_cut() {
         start + Duration::from_millis(20),
     );
     for at in 0..20 {
-        held.hold(prefix(at), &other, first);
-        held.hold(prefix(100 + at), &other, last);
+        held.hold(prefix(at), &other, FIRST, first);
+        held.hold(prefix(100 + at), &other, FIRST, last);
     }
     for at in 0..24 {
-        held.hold(prefix(at), &asked, middle);
+        held.hold(prefix(at), &asked, FIRST, middle);
     }
     assert_eq!(held.len(), 64);
     let later = start + Duration::from_millis(30);
-    held.hold(prefix(24), &asked, later);
+    held.hold(prefix(24), &asked, FIRST, later);
     for at in 0..20 {
         assert!(
-            !held.holds(prefix(at), &other, later),
+            !held.holds(prefix(at), &other, FIRST, later),
             "an older hold stayed"
         );
         assert!(
-            held.holds(prefix(100 + at), &other, later),
+            held.holds(prefix(100 + at), &other, FIRST, later),
             "a newer hold went"
         );
     }
     let kept = (0..24)
-        .filter(|at| held.holds(prefix(*at), &asked, later))
+        .filter(|at| held.holds(prefix(*at), &asked, FIRST, later))
         .count();
     assert_eq!(kept, 12, "twelve of the ties at the cut stay");
 }
@@ -363,8 +369,8 @@ fn a_cut_asks_for_a_place_before_each_shard() {
     let old = elsewhere(&held, &asked.name);
     let recent = start + Duration::from_millis(10);
     for at in 0..32 {
-        held.hold(prefix(at), &old, start);
-        held.hold(prefix(at), &asked, recent);
+        held.hold(prefix(at), &old, FIRST, start);
+        held.hold(prefix(at), &asked, FIRST, recent);
     }
     let mine = held.index(&asked.name);
     // Before the second shard of the drop: another caller frees one place of the shard of the
@@ -378,12 +384,12 @@ fn a_cut_asks_for_a_place_before_each_shard() {
         }
     }));
     let later = start + Duration::from_millis(20);
-    held.hold(prefix(32), &asked, later);
+    held.hold(prefix(32), &asked, FIRST, later);
     let sizes = sizes(&held);
     assert_eq!(sizes[1 - mine], 32, "the second shard was cut: {sizes:?}");
     assert_eq!(sizes[mine], 32, "{sizes:?}");
     assert!(
-        held.holds(prefix(32), &asked, later),
+        held.holds(prefix(32), &asked, FIRST, later),
         "the new hold is kept"
     );
 }
@@ -399,19 +405,19 @@ fn a_cut_that_finds_every_old_hold_met_keeps_no_new_hold() {
     let old = elsewhere(&held, &asked.name);
     let recent = start + Duration::from_millis(10);
     for at in 0..32 {
-        held.hold(prefix(at), &old, start);
-        held.hold(prefix(at), &asked, recent);
+        held.hold(prefix(at), &old, FIRST, start);
+        held.hold(prefix(at), &asked, FIRST, recent);
     }
     let later = start + Duration::from_millis(20);
     let touched = old.clone();
     *lock_held(&held.after_read.0) = Some(Box::new(move |table: &Suppressed| {
         for at in 0..32 {
-            assert!(table.holds(prefix(at), &touched, later));
+            assert!(table.holds(prefix(at), &touched, FIRST, later));
         }
     }));
-    held.hold(prefix(32), &asked, later);
+    held.hold(prefix(32), &asked, FIRST, later);
     assert!(
-        !held.holds(prefix(32), &asked, later),
+        !held.holds(prefix(32), &asked, FIRST, later),
         "a hold went in with no place"
     );
     assert_eq!(held.len(), 64);
@@ -455,7 +461,7 @@ fn a_held_failure_still_holds_the_same_name() {
     };
     let packets: Vec<Vec<u8>> = (0..16).map(|at| failing_wire(at, false)).collect();
     for at in 0..16 {
-        held.hold(client, &ask(&failing_wire(at, true)), now);
+        held.hold(client, &ask(&failing_wire(at, true)), FIRST, now);
     }
     let asked: Vec<Question<'_>> = packets
         .iter()
@@ -467,21 +473,21 @@ fn a_held_failure_still_holds_the_same_name() {
         .collect();
     for (at, other) in random_names(2_000).iter().enumerate() {
         let then = now + Duration::from_micros(u64::try_from(at).unwrap());
-        held.hold(client, other, then);
+        held.hold(client, other, FIRST, then);
         for (name, question) in asked.iter().enumerate() {
             assert!(
-                held.holds(client, question, then),
+                held.holds(client, question, FIRST, then),
                 "the hold of name {name} was lost after {at} other names"
             );
         }
     }
     assert!(held.len() <= 256);
     assert!(
-        !held.holds(ip("198.51.100.1"), &asked[0], now),
+        !held.holds(ip("198.51.100.1"), &asked[0], FIRST, now),
         "control: another prefix is not held"
     );
     assert!(
-        !held.holds(client, &question("other.example.com"), now),
+        !held.holds(client, &question("other.example.com"), FIRST, now),
         "control: another name is not held"
     );
 }
@@ -494,14 +500,14 @@ fn a_regroup_clears_every_shard() {
     let now = Instant::now();
     // A hundred names, so a shard is left empty about once in 10^12 runs.
     for asked in random_names(100) {
-        held.hold(ip("192.0.2.1"), &asked, now);
+        held.hold(ip("192.0.2.1"), &asked, FIRST, now);
     }
     assert!(
         sizes(&held).iter().all(|size| *size > 0),
         "every shard holds"
     );
     let other = Grouping::of_lengths(32, 128);
-    held.regroup(other);
+    held.regroup(other, FIRST);
     assert!(held.is_empty(), "every shard was cleared");
     assert_eq!(sizes(&held), vec![0; 4], "every map was cleared");
     for shard in &held.shards {
@@ -544,4 +550,69 @@ fn the_older_half_goes_at_once() {
     let mut none: HashMap<u32, Instant> = HashMap::new();
     drop_older_half(&mut none, |time| *time);
     assert!(none.is_empty());
+}
+
+/// The fence of a shard: a table at the generation G1 regroups to G2. A hold written with G1 after
+/// the regroup is dropped, and the count stays 0. A hold written with G2 lands, and `holds` with G2
+/// finds it, while `holds` with G1 finds nothing in a shard at G2. A regroup with the same grouping
+/// and a new generation clears the shard. Breaks: compare the grouping alone in `regroup`, and the
+/// last regroup keeps the hold; drop the check in `holds`, and the reader of G1 finds a hold; drop
+/// the check in `hold`, and the write of G1 lands.
+#[test]
+fn a_shard_drops_the_holds_of_another_generation() {
+    let second = Generation::new(FIRST.value() + 1);
+    let held = Suppressed::sharded(Grouping::DEFAULT, 2, 64);
+    let now = Instant::now();
+    let asked = question("slow.example.com");
+    let client = ip("192.0.2.10");
+    held.regroup(Grouping::DEFAULT, second);
+    held.hold(client, &asked, FIRST, now);
+    assert_eq!(held.len(), 0, "a write of the old generation is dropped");
+    assert_eq!(sizes(&held), vec![0, 0]);
+    held.hold(client, &asked, second, now);
+    assert_eq!(held.len(), 1, "a write of the generation in force lands");
+    assert!(held.holds(client, &asked, second, now));
+    assert!(
+        !held.holds(client, &asked, FIRST, now),
+        "a reader of the old generation finds nothing"
+    );
+    let third = Generation::new(second.value() + 1);
+    held.regroup(Grouping::DEFAULT, third);
+    assert_eq!(held.len(), 0, "a new generation clears the shard");
+    assert_eq!(sizes(&held), vec![0, 0]);
+    assert!(!held.holds(client, &asked, third, now));
+}
+
+/// The fence across the cut of a full table: the write of G1 lets its shard go while it makes room,
+/// and a regroup to G2 runs in that moment, from a hook after the cut of the older half. The write
+/// then finds its shard at G2 under the lock, drops itself and gives back the place that it kept.
+/// With no other writer, the table is then empty: every map is empty and `Suppressed::len` is 0.
+/// Breaks: skip the second check of the generation in `hold`, and the write lands in a shard of
+/// G2; keep the reserved place, and the count is 1 over an empty table.
+#[test]
+fn a_write_of_a_full_table_drops_itself_across_a_regroup() {
+    let second = Generation::new(FIRST.value() + 1);
+    let held = Suppressed::sharded(Grouping::DEFAULT, 1, 64);
+    let now = Instant::now();
+    let asked = question("slow.example.com");
+    for at in 0..64 {
+        held.hold(prefix(at), &asked, FIRST, now);
+    }
+    assert_eq!(held.len(), 64, "the table is full");
+    *lock_held(&held.after_room.0) = Some(Box::new(move |table: &Suppressed| {
+        table.regroup(Grouping::DEFAULT, second);
+    }));
+    let later = now + Duration::from_millis(1);
+    held.hold(prefix(64), &asked, FIRST, later);
+    assert!(
+        lock_held(&held.after_room.0).is_none(),
+        "the hook ran after the cut"
+    );
+    assert_eq!(
+        sizes(&held),
+        vec![0],
+        "the regroup cleared the shard and the write stayed out"
+    );
+    assert_eq!(held.len(), 0, "the place that the write kept came back");
+    assert!(!held.holds(prefix(64), &asked, second, later));
 }

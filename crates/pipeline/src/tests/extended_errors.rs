@@ -1,4 +1,5 @@
 use super::*;
+use crate::stop::Clock;
 
 /// The info codes of a response, in the order they arrived.
 pub(super) fn codes(response: &Message<'_>) -> Vec<u16> {
@@ -709,7 +710,7 @@ fn a_stale_answer_carries_its_validation_code_first() {
         tadoru_core::Unsigned::Algorithm,
     ));
     let question = question_of(&answer);
-    let (answer, _) = written(answer, Some(&question), PLAIN, &policy);
+    let (answer, _) = written(answer, Some(&question), PLAIN, &policy, &Clock::new());
     let codes: Vec<u16> = answer.extended.iter().map(|e| e.code().value()).collect();
     assert_eq!(codes, [1, 3]);
 }
@@ -727,7 +728,7 @@ fn a_stale_secure_answer_sets_ad() {
         authentic_data: true,
         ..PLAIN
     };
-    let (answer, authentic) = written(answer, Some(&question), asked, &policy);
+    let (answer, authentic) = written(answer, Some(&question), asked, &policy, &Clock::new());
     assert!(authentic, "a stale Secure answer cleared AD");
     let codes: Vec<u16> = answer.extended.iter().map(|e| e.code().value()).collect();
     assert_eq!(codes, [3]);
@@ -763,7 +764,7 @@ fn a_secure_yxdomain_sets_ad_and_a_servfail_does_not() {
             rcode,
             ..judged_answer(records, tadoru_core::Validation::Secure, Vec::new())
         };
-        let (_, authentic) = written(answer, Some(&question), dnssec, &policy);
+        let (_, authentic) = written(answer, Some(&question), dnssec, &policy, &Clock::new());
         assert_eq!(authentic, set, "{rcode}");
     }
 }
@@ -826,7 +827,13 @@ fn a_judged_answer_keeps_the_proof_the_chase_used() {
             .map(|record| (record.name.to_string(), record.record_type()))
             .collect()
     };
-    let (answer, authentic) = written(fresh.clone(), Some(&question), dnssec, &policy);
+    let (answer, authentic) = written(
+        fresh.clone(),
+        Some(&question),
+        dnssec,
+        &policy,
+        &Clock::new(),
+    );
     assert!(authentic, "the proof is judged");
     assert_eq!(
         names(&answer),
@@ -838,7 +845,7 @@ fn a_judged_answer_keeps_the_proof_the_chase_used() {
 
     let mut stale = stale_read(secure);
     stale.authorities = authorities;
-    let (answer, authentic) = written(stale, Some(&question), dnssec, &policy);
+    let (answer, authentic) = written(stale, Some(&question), dnssec, &policy, &Clock::new());
     assert!(authentic, "a stale Secure wildcard answer");
     assert_eq!(
         names(&answer).len(),
@@ -854,7 +861,7 @@ fn a_judged_answer_keeps_the_proof_the_chase_used() {
         vec![proved_set(opt_out)],
     );
     insecure.authorities = fresh.authorities;
-    let (answer, authentic) = written(insecure, Some(&question), dnssec, &policy);
+    let (answer, authentic) = written(insecure, Some(&question), dnssec, &policy, &Clock::new());
     assert!(!authentic);
     assert_eq!(names(&answer).len(), 2, "the proof of the opt-out");
 }
@@ -895,7 +902,13 @@ async fn a_verdict_the_gate_did_not_act_on_says_nothing_of_the_clock() {
             ..PLAIN
         },
     ] {
-        let (answer, _) = written(answer.clone(), Some(&question), asked, &policy);
+        let (answer, _) = written(
+            answer.clone(),
+            Some(&question),
+            asked,
+            &policy,
+            &Clock::new(),
+        );
         assert_eq!(answer.rcode, Rcode::NOERROR, "{asked:?}");
         let codes: Vec<(u16, &str)> = answer
             .extended
@@ -994,12 +1007,12 @@ fn a_cached_answer_names_the_anchor_over_its_chain_and_not_a_local_name() {
         ] {
             let mut answer = judged_answer(records.clone(), operator, Vec::new());
             answer.rcode = rcode;
-            let (answer, _) = written(answer, Some(&question), asked, &policy);
+            let (answer, _) = written(answer, Some(&question), asked, &policy, &Clock::new());
             assert_eq!(anchor_codes(&answer), expected, "{rcode:?} {asked:?}");
         }
     }
     let secure = judged_answer(records, tadoru_core::Validation::Secure, Vec::new());
-    let (answer, _) = written(secure, Some(&question), PLAIN, &policy);
+    let (answer, _) = written(secure, Some(&question), PLAIN, &policy, &Clock::new());
     assert!(anchor_codes(&answer).is_empty(), "a Secure answer");
 }
 
@@ -1035,7 +1048,13 @@ fn a_resolution_names_the_anchor_it_passed_once() {
         ],
     );
     let question = question_of(&passed);
-    let (answer, _) = written(passed.clone(), Some(&question), PLAIN, &policy);
+    let (answer, _) = written(
+        passed.clone(),
+        Some(&question),
+        PLAIN,
+        &policy,
+        &Clock::new(),
+    );
     assert_eq!(
         anchor_codes(&answer),
         [(
@@ -1052,23 +1071,29 @@ fn a_resolution_names_the_anchor_it_passed_once() {
         bogus,
         vec![set(operator, Some(entry.clone())), set(bogus, None)],
     );
-    let (answer, _) = written(failed.clone(), Some(&question), PLAIN, &policy);
+    let (answer, _) = written(
+        failed.clone(),
+        Some(&question),
+        PLAIN,
+        &policy,
+        &Clock::new(),
+    );
     assert_eq!(answer.rcode, Rcode::SERVFAIL);
     assert!(anchor_codes(&answer).is_empty());
     let cd = Asked {
         checking_disabled: true,
         ..PLAIN
     };
-    let (answer, _) = written(failed, Some(&question), cd, &policy);
+    let (answer, _) = written(failed, Some(&question), cd, &policy, &Clock::new());
     assert_eq!(anchor_codes(&answer).len(), 1);
 
     let mut refused = passed.clone();
     refused.rcode = Rcode::REFUSED;
-    let (answer, _) = written(refused, Some(&question), PLAIN, &policy);
+    let (answer, _) = written(refused, Some(&question), PLAIN, &policy, &Clock::new());
     assert!(anchor_codes(&answer).is_empty(), "a refusal");
     let mut plain = passed;
     plain.verdict = None;
-    let (answer, _) = written(plain, Some(&question), PLAIN, &policy);
+    let (answer, _) = written(plain, Some(&question), PLAIN, &policy, &Clock::new());
     assert!(anchor_codes(&answer).is_empty(), "no validation");
 }
 
@@ -1248,4 +1273,74 @@ async fn an_upstream_code_never_reaches_the_client() {
         codes(&with).is_empty(),
         "the root's code reached the client"
     );
+}
+
+/// The codes of a negative trust anchor read the routes at the clock of the query. A cached
+/// answer to a DS question holds an alias into `kid.copy.test`, a zone of this server below the
+/// copy `copy.test`, and an entry covers the child. The route of the DS question at the apex of the
+/// child reads the stop of the copy above it. The clock of the query reads the wall once for it,
+/// and no other clock reads the wall. Break: a clock of its own for each name of the chain, and
+/// the wall is read on the thread, and the clock of the query is not.
+#[test]
+fn the_codes_of_an_anchor_read_the_routes_at_the_clock_of_the_query() {
+    use crate::tests::expired::{Stop, expired, stopped_as};
+    let zone = |apex: &str| {
+        format!(
+            "$TTL 300\n@ IN SOA ns.{apex}. admin.{apex}. ( 1 3600 600 604800 300 )\n\
+             @ IN NS ns.{apex}.\nns IN A 192.0.2.9\n"
+        )
+    };
+    let set = zones_from(&[
+        ("copy-test", "copy.test.", &zone("copy.test")),
+        ("kid-copy-test", "kid.copy.test.", &zone("kid.copy.test")),
+    ]);
+    let (set, cells) = stopped_as(&set, &[expired("copy.test")], Stop::Expired);
+    cells[0].set(std::time::SystemTime::now() + Duration::from_secs(1_000));
+    let validator = validating(resolver::TrustAnchors::built_in(
+        std::time::SystemTime::now(),
+    ));
+    validator
+        .negative
+        .store(Arc::new(tadoru_core::NegativeAnchors::new(vec![standing(
+            "kid.copy.test",
+            None,
+        )])));
+    let service = DnsService::new().built_with(Settings {
+        dnssec: Some(validator),
+        zones: Arc::new(set),
+        ..settings()
+    });
+    let policy = service.inner.policy.load_full();
+    let question = Question {
+        name: Name::from_text("away.example.com").unwrap(),
+        qtype: RecordType::DS,
+        qclass: Class::IN,
+    };
+    let records = vec![Record {
+        name: Name::from_text("away.example.com").unwrap(),
+        class: Class::IN,
+        ttl: Ttl::new(300).unwrap(),
+        rdata: RData::Cname(Name::from_text("kid.copy.test").unwrap()),
+    }];
+    let operator = tadoru_core::Validation::Insecure(tadoru_core::Unsigned::Operator);
+    let answer = judged_answer(records, operator, Vec::new());
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let clock = Clock::of_wall(crate::stop::Wall::Counted {
+        reads: Arc::clone(&reads),
+        ahead: Duration::ZERO,
+    });
+    let before = crate::stop::tests::wall_reads();
+    let (answer, _) = written(answer, Some(&question), PLAIN, &policy, &clock);
+    assert!(anchor_codes(&answer).is_empty(), "a zone of this server");
+    assert_eq!(
+        crate::stop::tests::wall_reads(),
+        before,
+        "no clock of its own"
+    );
+    assert_eq!(
+        reads.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the clock of the query read the copy"
+    );
+    assert!(clock.touched(), "the read of the copy marks the query");
 }

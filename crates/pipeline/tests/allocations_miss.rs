@@ -23,6 +23,10 @@ use std::time::Instant;
 use dns_proto::{Class, Name, Question, RecordType};
 use pipeline::rate::Suppressed;
 use resolver::{InFlight, Joined, Request};
+use tadoru_core::Generation;
+
+/// The cache generation of a table that no policy regrouped: the first of a service.
+const FIRST: Generation = Generation::new(1);
 
 #[global_allocator]
 static ALLOCATOR: dhat::Alloc = dhat::Alloc;
@@ -51,13 +55,13 @@ fn a_lookup_that_finds_nothing_allocates_nothing() {
     let missed = b"\x06missed\x07example\x00";
 
     let suppressed = Suppressed::default();
-    suppressed.hold(client, &question(held), now);
+    suppressed.hold(client, &question(held), FIRST, now);
     let flight: Arc<InFlight<u32>> = Arc::new(InFlight::new(1));
     let Joined::Leader(_leader) = flight.join(&Request::new(question(held))) else {
         panic!("the first question leads");
     };
     // Once each before the count, so a table that grows on its first use shows here and not in it.
-    assert!(!suppressed.holds(client, &question(missed), now));
+    assert!(!suppressed.holds(client, &question(missed), FIRST, now));
     assert!(matches!(
         flight.join(&Request::new(question(missed))),
         Joined::Refused
@@ -66,11 +70,11 @@ fn a_lookup_that_finds_nothing_allocates_nothing() {
     let _profiler = dhat::Profiler::builder().testing().build();
     let asked = question(missed);
     let request = Request::new(question(missed));
-    let suppression = blocks(|| assert!(!suppressed.holds(client, &asked, now)));
+    let suppression = blocks(|| assert!(!suppressed.holds(client, &asked, FIRST, now)));
     let single_flight = blocks(|| {
         assert!(matches!(flight.join(&request), Joined::Refused));
     });
-    let hold = blocks(|| suppressed.hold(client, &asked, now));
+    let hold = blocks(|| suppressed.hold(client, &asked, FIRST, now));
     println!(
         "blocks of a miss: suppression {suppression}, single flight {single_flight}; of a hold: {hold}"
     );

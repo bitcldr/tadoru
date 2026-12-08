@@ -537,7 +537,14 @@ async fn a_hold_of_a_failure_reads_the_declared_network() {
     let held = key("192.168.1.5", None);
     assert_eq!(held, Some(option("93.184.216.0", 24)));
     let seen = service.inner.flushes.seen();
-    service.hold_failed_chase(&forwarder, &question, &policy, &chain_failure(), seen, held);
+    service.hold_failed_chase(
+        &forwarder,
+        &question,
+        &policy,
+        (&chain_failure(), &crate::stop::Clock::new()),
+        seen,
+        held,
+    );
     for client in ["10.0.0.7", "9.9.9.9"] {
         assert!(
             service

@@ -729,6 +729,187 @@ async fn the_publish_of_a_zone_reads_the_address_of_a_server_again() {
     assert_eq!(forwarded.load(Ordering::SeqCst), 0);
 }
 
+/// The secondary `copy.test`, which holds `ns.copy.test` at [`DC1`], before any stop, and the same
+/// set with the published stop `expired`. A service of the stub starts with the copy serving, as a
+/// server of a stub needs an address when the stub is built, and the stop comes with a publish.
+fn copy_of_a_server() -> (Arc<zone::Zones>, Arc<zone::Zones>) {
+    use crate::tests::expired::{Stop, expired, secondaries, stopped_as};
+    let text = format!(
+        "$TTL 300\n\
+         @  IN SOA ns.copy.test. admin.copy.test. ( 7 3600 600 604800 300 )\n\
+         @  IN NS  ns.copy.test.\n\
+         ns IN A   {DC1}\n"
+    );
+    let before = secondaries(
+        &zones_from(&[("copy-test", "copy.test.", &text)]),
+        &["copy.test"],
+    );
+    let (stopped, _) = stopped_as(&before, &[expired("copy.test")], Stop::Published);
+    (before, Arc::new(stopped))
+}
+
+/// What a published stop left behind goes with its recovery. The stub `corp.test` has one server,
+/// `ns.copy.test`, whose address is in the secondary `copy.test`, and a publish gives the copy the
+/// stop `expired`. A query of `www.corp.test` then fails. A check publishes the copy again
+/// through `reload_zones`, which moves the cache generation, and the same query gets NOERROR from
+/// the server, which hears one question. A publish of a serving copy again, and a stop of a primary,
+/// keep the generation. A snapshot taken under the stop is refused by a restore after the recovery.
+/// Breaks: drop the check of `stops_moved` in `reload_zones`, and the second query reads what the
+/// first left; drop the list of stopped secondaries from the identity, and the snapshot loads.
+#[tokio::test]
+async fn the_recovery_of_a_copy_drops_what_its_stop_left() {
+    use crate::tests::expired::recovered;
+    let (server, asked) = dc1().await;
+    let (before, stopped) = copy_of_a_server();
+    // An ordinary route, which a stub whose servers are all named outside it needs. It is never
+    // asked.
+    let (ordinary, forwarded) = answering_with(DC1).await;
+    let service = DnsService::new().built_with(Settings {
+        forwarding: Forwarding::to(vec![Upstream::udp([ordinary])]),
+        ..with_stubs(
+            server,
+            vec![stub_served_by("corp.test", "ns.copy.test", true)],
+            Arc::clone(&before),
+        )
+    });
+    service.reload_zones(stopped, None);
+    let www = query_for(b"\x03www\x04corp\x04test\x00", RecordType::A);
+    let failed = answer_from(&service, &www).await;
+    assert_eq!(
+        failed.rcode(),
+        Rcode::SERVFAIL,
+        "the server is in a stopped copy"
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+
+    let set = RecordSet::new(vec![record(
+        "www.example.",
+        RData::A([192, 0, 2, 70].into()),
+    )])
+    .unwrap();
+    service.cache().insert(
+        service.cache_generation(),
+        set,
+        tadoru_core::Kept::UNCHECKED,
+        std::time::Instant::now(),
+    );
+    let snapshot = service.cache_snapshot().expect("store_names is on");
+
+    let generation = service.cache_generation();
+    let (lifted, _cell) = recovered(&before, "copy.test");
+    service.reload_zones(lifted, None);
+    assert_ne!(
+        service.cache_generation(),
+        generation,
+        "the recovery moves the generation"
+    );
+    let answered = answer_from(&service, &www).await;
+    assert_eq!(answered.rcode(), Rcode::NOERROR, "{answered:?}");
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        1,
+        "the server heard the question"
+    );
+    assert_eq!(
+        forwarded.load(Ordering::SeqCst),
+        0,
+        "the ordinary route heard nothing"
+    );
+    assert!(
+        matches!(
+            service.restore_cache(snapshot, || true),
+            Err(crate::restore::RestoreProblem::OtherConfiguration)
+        ),
+        "a snapshot under the stop does not load after the recovery"
+    );
+
+    // The controls of the cost: the copy published again while it serves, and a stop of a primary.
+    let generation = service.cache_generation();
+    let (again, _cell) = recovered(&before, "copy.test");
+    service.reload_zones(again, None);
+    assert_eq!(
+        service.cache_generation(),
+        generation,
+        "a serving copy again"
+    );
+    let primary = zones_from(&[(
+        "home-test",
+        "home.test.",
+        "$TTL 300\n@ IN SOA ns.home.test. admin.home.test. ( 1 3600 600 604800 300 )\n\
+         @ IN NS ns.home.test.\nns IN A 192.0.2.9\n",
+    )]);
+    let service =
+        DnsService::new().built_with(with_stubs(server, Vec::new(), Arc::clone(&primary)));
+    let generation = service.cache_generation();
+    let home = (zone::ZoneId::new("home-test").unwrap(), Arc::from("off"));
+    service.reload_zones(Arc::new(primary.with_stopped(&[home])), None);
+    assert_eq!(
+        service.cache_generation(),
+        generation,
+        "a stop of a primary"
+    );
+}
+
+/// A flight that a published stop failed is not joined after the recovery. The hook of the flights
+/// keeps the failed flight of `www.corp.test` in the table after its send, and there the copy
+/// recovers through `reload_zones`. The same question, asked while the flight is held, leads a new
+/// flight under the new policy and gets NOERROR from the server. Break: drop the check of
+/// `stops_moved` in `reload_zones`, and the question joins the held flight and gets its SERVFAIL.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_flight_of_a_stop_is_not_joined_after_the_recovery() {
+    use crate::tests::expired::recovered;
+    let (server, asked) = dc1().await;
+    let (before, stopped) = copy_of_a_server();
+    // An ordinary route, which a stub whose servers are all named outside it needs. It is never
+    // asked.
+    let (ordinary, forwarded) = answering_with(DC1).await;
+    let service = DnsService::new().built_with(Settings {
+        forwarding: Forwarding::to(vec![Upstream::udp([ordinary])]),
+        ..with_stubs(
+            server,
+            vec![stub_served_by("corp.test", "ns.copy.test", true)],
+            Arc::clone(&before),
+        )
+    });
+    service.reload_zones(stopped, None);
+    let www = query_for(b"\x03www\x04corp\x04test\x00", RecordType::A);
+    let (lifted, cell) = recovered(&before, "copy.test");
+    let (recovered_tx, recovered_rx) = tokio::sync::oneshot::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let flights = Arc::clone(&service.inner.policy.load().asking);
+    let publisher = service.clone();
+    flights.after_send(move || {
+        tokio::task::block_in_place(|| {
+            publisher.reload_zones(lifted, None);
+            let _ = recovered_tx.send(());
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        });
+    });
+    let first = {
+        let (service, www) = (service.clone(), www.clone());
+        tokio::spawn(async move { answer_from(&service, &www).await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), recovered_rx)
+        .await
+        .expect("the flight of the stop finished within 5 s")
+        .expect("the hook ran");
+    let second = tokio::time::timeout(Duration::from_secs(5), answer_from(&service, &www))
+        .await
+        .expect("the second query answered within 5 s");
+    let _ = done_tx.send(());
+    let first = first.await.expect("the first query");
+    drop(cell);
+    assert_eq!(first.rcode(), Rcode::SERVFAIL, "the flight of the stop");
+    assert_eq!(second.rcode(), Rcode::NOERROR, "a new flight: {second:?}");
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        forwarded.load(Ordering::SeqCst),
+        0,
+        "the ordinary route heard nothing"
+    );
+}
+
 /// The zone `lab.example.net` of the operator, which holds `ns.lab.example.net` at
 /// [`DC1`], on where `enabled`.
 fn lab_net(enabled: bool) -> Arc<zone::Zones> {
@@ -2030,7 +2211,15 @@ mod dnssec {
             let asking = service.clone();
             let fetch = async move {
                 asking
-                    .fetch(&stub, &checked("www.corp"), false, policy, trigger, None)
+                    .fetch(
+                        &stub,
+                        &checked("www.corp"),
+                        false,
+                        policy,
+                        trigger,
+                        None,
+                        &crate::stop::Clock::new(),
+                    )
                     .await
             };
             let heard = heard_while_held(&dcs, "corp", RecordType::DNSKEY, members, fetch).await;
@@ -2097,6 +2286,7 @@ mod dnssec {
                         policy,
                         trigger,
                         None,
+                        &crate::stop::Clock::new(),
                     )
                     .await
             };
@@ -2782,7 +2972,7 @@ mod dnssec {
                     &forwarder.judging(None, true),
                     alone,
                     &request,
-                    &policy,
+                    (&policy, &crate::stop::Clock::new()),
                     None,
                     None,
                     &mut resolver::Path::off(),
@@ -3478,7 +3668,15 @@ mod dnssec {
             })
         };
         let fetched = service
-            .fetch(&forwarder, &request, false, old, Trigger::Background, None)
+            .fetch(
+                &forwarder,
+                &request,
+                false,
+                old,
+                Trigger::Background,
+                None,
+                &crate::stop::Clock::new(),
+            )
             .await;
         assert!(!fetched.failed, "the old route answered");
         let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
@@ -4655,6 +4853,7 @@ mod dnssec {
                 Arc::clone(&policy),
                 Trigger::Background,
                 None,
+                &crate::stop::Clock::new(),
             )
             .await;
         assert!(!fetched.failed, "the stub answered");
@@ -4674,6 +4873,7 @@ mod dnssec {
                 Arc::clone(&policy),
                 Trigger::Background,
                 None,
+                &crate::stop::Clock::new(),
             )
             .await;
         assert!(
@@ -5368,7 +5568,9 @@ mod dnssec {
         };
         let trust = |service: &DnsService| {
             let policy = service.inner.policy.load_full();
-            let (_, _, trust) = policy.probed_route(&question).expect("a route to probe");
+            let (_, _, trust) = policy
+                .probed_route(&question, &crate::stop::Clock::new())
+                .expect("a route to probe");
             trust
         };
         let before = trust(&service);
@@ -6062,7 +6264,7 @@ mod dnssec {
                         Rcode::NOERROR,
                         &question,
                         true,
-                        &RouteKind::Ordinary,
+                        (&RouteKind::Ordinary, &crate::stop::Clock::new()),
                     )
                     .map(|exit| (exit.target.to_string(), exit.used))
             };
@@ -6428,6 +6630,53 @@ mod dnssec {
             assert_eq!((all_heard(&public), all_heard(&dc)), heard);
         }
 
+        /// A chain whose middle half, a stub, read a cell holds nothing where it ends in a
+        /// zone of this server. U answers `alias.example.` with a CNAME to `www.corp.test.`,
+        /// the stub `corp.test` answers that name with a CNAME to `www.end.test.`, and the zone
+        /// `end.test` of this server answers it with a CNAME back to `alias.example.`, so the
+        /// chain loops. The stub is marked as a route that a copy gave, so its work is touched
+        /// and the clock of the query is not. The query gets SERVFAIL, and the chase holds
+        /// nothing. The control, with no mark, holds the failure. Breaks: drop the touch of the
+        /// aliases before a zone at the end of a chase, and the failure is held. Take the touch
+        /// of the routes before alone where the chain crosses into the zone, and it is held too.
+        #[tokio::test]
+        async fn a_loop_into_a_zone_after_a_touched_stub_holds_nothing() {
+            for marked in [false, true] {
+                let (root, public, dc, corp, example) = two_zones();
+                public.put(alias_into_corp(&example));
+                dc.put(corp.sign(vec![record(
+                    "www.corp.test",
+                    RData::Cname(name("www.end.test")),
+                )]));
+                let zones = zones_from(&[(
+                    "end-test",
+                    "end.test.",
+                    "$TTL 300\n@ IN SOA ns.end.test. admin.end.test. ( 1 3600 600 604800 300 )\n\
+                     @ IN NS ns.end.test.\nns IN A 192.0.2.9\nwww IN CNAME alias.example.\n",
+                )]);
+                let stubs: [(&str, &[&Served]); 1] = [("corp.test", &[&dc])];
+                let settings = signed_settings(&root, &public, &stubs, Vec::new(), zones).await;
+                let service = DnsService::new().built_with(settings);
+                if marked {
+                    crate::tests::expired::chains::mark(&service, &[], &["corp.test"]);
+                }
+                let message = answer_from(&service, &alias_query()).await;
+                assert_eq!(message.rcode(), Rcode::SERVFAIL, "{marked}: {message:?}");
+                assert_eq!(dc.heard("www.corp.test", RecordType::A), 1, "{marked}");
+                let policy = service.inner.policy.load_full();
+                let forwarder = Arc::clone(policy.forwarder.as_ref().expect("forwarders"));
+                let question = Question {
+                    name: name("alias.example"),
+                    qtype: RecordType::A,
+                    qclass: Class::IN,
+                };
+                let held = service
+                    .held_chase(&forwarder, &question, &policy, None)
+                    .is_some();
+                assert_eq!(held, !marked, "{marked}: the hold of the chase");
+            }
+        }
+
         /// A target that the check of rebinding refuses is not held: the check decides
         /// again on each answer that leaves, so the second question asks both routes again.
         #[tokio::test]
@@ -6545,7 +6794,14 @@ mod dnssec {
             let (near, far) = (network("93.184.216.0"), network("94.1.1.0"));
             let failed = chain_failure();
             let seen = service.inner.flushes.seen();
-            service.hold_failed_chase(&forwarder, &question, &policy, &failed, seen, Some(near));
+            service.hold_failed_chase(
+                &forwarder,
+                &question,
+                &policy,
+                (&failed, &crate::stop::Clock::new()),
+                seen,
+                Some(near),
+            );
             assert!(
                 service
                     .held_chase(&forwarder, &question, &policy, Some(near))
@@ -6686,6 +6942,7 @@ mod dnssec {
                     Arc::clone(&policy),
                     Trigger::Background,
                     Some(&spend),
+                    &crate::stop::Clock::new(),
                 )
                 .await;
             assert!(fetched.failed, "a failure of the name");
@@ -6839,6 +7096,7 @@ mod dnssec {
                             policy,
                             Trigger::Background,
                             Some(spend),
+                            &crate::stop::Clock::new(),
                         )
                         .await
                 }
@@ -6976,10 +7234,12 @@ mod dnssec {
             for client in ["192.0.2.10", "198.51.100.10"] {
                 let client = client.parse().expect("an address");
                 assert!(
-                    !service
-                        .inner
-                        .suppressed
-                        .holds(client, &target, Instant::now()),
+                    !service.inner.suppressed.holds(
+                        client,
+                        &target,
+                        service.inner.policy.load().cache_generation,
+                        Instant::now()
+                    ),
                     "{client} held off"
                 );
             }
@@ -7192,7 +7452,7 @@ mod dnssec {
                             rcode,
                             &question,
                             true,
-                            &RouteKind::Ordinary,
+                            (&RouteKind::Ordinary, &crate::stop::Clock::new()),
                         );
                         let first = chain.iter().position(|at| pool[*at].1);
                         let applies = end != "answered" && qtype == RecordType::A;
@@ -7233,7 +7493,7 @@ mod dnssec {
                 Rcode::NOERROR,
                 &question,
                 true,
-                &RouteKind::Ordinary,
+                (&RouteKind::Ordinary, &crate::stop::Clock::new()),
             );
             assert_eq!(found, None);
             // Out of the forward, the ordinary route is the other route, and the forward's
@@ -7246,11 +7506,23 @@ mod dnssec {
             let forward = RouteKind::Forward(name("corp.test"));
             for (target, want) in [("o1.example", true), ("f1.corp.test", false)] {
                 let records = [record("q.corp.test", RData::Cname(name(target)))];
-                let found =
-                    policy.exit_of(&records, &[], Rcode::NOERROR, &question, true, &forward);
+                let found = policy.exit_of(
+                    &records,
+                    &[],
+                    Rcode::NOERROR,
+                    &question,
+                    true,
+                    (&forward, &crate::stop::Clock::new()),
+                );
                 assert_eq!(found.is_some(), want, "{target}");
-                let found =
-                    policy.exit_of(&records, &[], Rcode::NXDOMAIN, &question, true, &forward);
+                let found = policy.exit_of(
+                    &records,
+                    &[],
+                    Rcode::NXDOMAIN,
+                    &question,
+                    true,
+                    (&forward, &crate::stop::Clock::new()),
+                );
                 assert_eq!(found, None, "{target} denied");
             }
         }

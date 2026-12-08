@@ -1,6 +1,7 @@
 //! The address sets of ANAME owners, and the lookups of the flattening task.
 
 use super::*;
+use crate::tests::expired::{Stop, stopped_as};
 
 /// The zone of the ANAME tests: an owner at the apex beside the SOA, the NS set and an MX, a
 /// wildcard owner beside a TXT record, and an alias that leads to the apex.
@@ -301,29 +302,32 @@ async fn a_lookup_of_the_flattening_task_never_reads_a_set() {
 /// rebinding check is off, because its own reading of a stopped zone fails the lookup as well.
 #[tokio::test]
 async fn a_lookup_into_a_stopped_zone_fails() {
-    let (upstream, _) = answering_upstream(vec![
-        alias("lb.example.net", "x.example.test"),
-        address_of("x.example.test", [203, 0, 113, 9]),
-    ])
-    .await;
-    let service = flattening(upstream);
-    let id = zone::ZoneId::new("example-test").expect("an id");
-    let zones = service
-        .settings()
-        .zones
-        .with_stopped(&[(id, Arc::from("damaged"))]);
-    service.reload(
-        Revision::new(2),
-        Settings {
-            zones: Arc::new(zones),
-            rebinding: tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
-            ..service.settings()
-        },
-    );
-    assert_eq!(
-        looked_up(&service, "lb.example.net", RecordType::A).await,
-        (Rcode::SERVFAIL, 0)
-    );
+    for how in Stop::BOTH {
+        let (upstream, _) = answering_upstream(vec![
+            alias("lb.example.net", "x.example.test"),
+            address_of("x.example.test", [203, 0, 113, 9]),
+        ])
+        .await;
+        let service = flattening(upstream);
+        let id = zone::ZoneId::new("example-test").expect("an id");
+        let (zones, _) = stopped_as(
+            &service.settings().zones,
+            &[(id, Arc::from("damaged"))],
+            how,
+        );
+        service.reload(
+            Revision::new(2),
+            Settings {
+                zones: Arc::new(zones),
+                rebinding: tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
+                ..service.settings()
+            },
+        );
+        assert_eq!(
+            looked_up(&service, "lb.example.net", RecordType::A).await,
+            (Rcode::SERVFAIL, 0)
+        );
+    }
 }
 
 /// A lookup of the flattening task reads each name of its chain in the zone that answers it on
@@ -331,60 +335,62 @@ async fn a_lookup_into_a_stopped_zone_fails() {
 /// which the built-in zone answers, and a chain into the stopped zone itself still fails.
 #[tokio::test]
 async fn a_lookup_reads_resolver_arpa_beside_a_stopped_arpa() {
-    let (upstream, asked) = answering_upstream(Vec::new()).await;
-    let service = flattening(upstream);
-    let zones = zones_from(&[
-        (
-            "arpa",
-            "arpa.",
-            "$TTL 300\n\
-             @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 60 )\n\
-             @   IN NS  ns.example.test.\n\
-             foo IN A   192.0.2.9\n",
-        ),
-        (
-            "example-test",
-            "example.test.",
-            "$TTL 300\n\
-             @          IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 60 )\n\
-             @          IN NS  ns.example.test.\n\
-             ns         IN A   192.0.2.53\n\
-             discovery  IN CNAME foo.resolver.arpa.\n\
-             reverse    IN CNAME foo.arpa.\n",
-        ),
-    ]);
-    let id = zone::ZoneId::new("arpa").expect("an id");
-    let stopped = zones.with_stopped(&[(id, Arc::from("damaged"))]);
-    let arpa = name_of("arpa");
-    assert!(
-        stopped
-            .covering_in(&arpa, zone::Origin::Operator)
-            .is_some_and(|zone| zone.stopped().is_some()),
-        "the stop took"
-    );
-    // The served zone at `arpa` is the control: the chain into it reads its address.
-    for (zones, reverse) in [
-        (Arc::clone(&zones), (Rcode::NOERROR, 2)),
-        (Arc::new(stopped), (Rcode::SERVFAIL, 0)),
-    ] {
-        service.reload(
-            Revision::new(2),
-            Settings {
-                zones,
-                ..service.settings()
-            },
+    for how in Stop::BOTH {
+        let (upstream, asked) = answering_upstream(Vec::new()).await;
+        let service = flattening(upstream);
+        let zones = zones_from(&[
+            (
+                "arpa",
+                "arpa.",
+                "$TTL 300\n\
+                 @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 60 )\n\
+                 @   IN NS  ns.example.test.\n\
+                 foo IN A   192.0.2.9\n",
+            ),
+            (
+                "example-test",
+                "example.test.",
+                "$TTL 300\n\
+                 @          IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 60 )\n\
+                 @          IN NS  ns.example.test.\n\
+                 ns         IN A   192.0.2.53\n\
+                 discovery  IN CNAME foo.resolver.arpa.\n\
+                 reverse    IN CNAME foo.arpa.\n",
+            ),
+        ]);
+        let id = zone::ZoneId::new("arpa").expect("an id");
+        let (stopped, _) = stopped_as(&zones, &[(id, Arc::from("damaged"))], how);
+        let arpa = name_of("arpa");
+        assert!(
+            stopped
+                .covering_in(&arpa, zone::Origin::Operator)
+                .is_some_and(|zone| crate::stop::stopped(zone, &crate::stop::Clock::new())),
+            "the stop took"
         );
-        // The CNAME, and the NODATA of the built-in zone behind it (RFC 9462 section 6.4).
-        assert_eq!(
-            looked_up(&service, "discovery.example.test", RecordType::A).await,
-            (Rcode::NOERROR, 1)
-        );
-        assert_eq!(
-            looked_up(&service, "reverse.example.test", RecordType::A).await,
-            reverse
-        );
+        // The served zone at `arpa` is the control: the chain into it reads its address.
+        for (zones, reverse) in [
+            (Arc::clone(&zones), (Rcode::NOERROR, 2)),
+            (Arc::new(stopped), (Rcode::SERVFAIL, 0)),
+        ] {
+            service.reload(
+                Revision::new(2),
+                Settings {
+                    zones,
+                    ..service.settings()
+                },
+            );
+            // The CNAME, and the NODATA of the built-in zone behind it (RFC 9462 section 6.4).
+            assert_eq!(
+                looked_up(&service, "discovery.example.test", RecordType::A).await,
+                (Rcode::NOERROR, 1)
+            );
+            assert_eq!(
+                looked_up(&service, "reverse.example.test", RecordType::A).await,
+                reverse
+            );
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 0, "every name is local");
     }
-    assert_eq!(asked.load(Ordering::Relaxed), 0, "every name is local");
 }
 
 /// The flattening task is background work. Where fewer than half the places are free, a lookup

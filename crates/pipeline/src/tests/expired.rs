@@ -13,6 +13,7 @@ use zone::copy::{Copy, CopyDeadline};
 use zone::{ZoneId, Zones};
 
 use super::*;
+use crate::chase::chain_failure;
 use crate::stop::Clock;
 
 /// The two forms of a stop.
@@ -74,6 +75,38 @@ pub(crate) fn expired(apex: &str) -> (ZoneId, Arc<str>) {
         ZoneId::new(&id_of(apex)).unwrap(),
         Arc::from(crate::stop::EXPIRED),
     )
+}
+
+/// `set` with each zone of `apexes` a secondary: a zone that names a primary that may notify it,
+/// which is how the publish of a stop and the identity of a snapshot know a secondary.
+pub(crate) fn secondaries(set: &Zones, apexes: &[&str]) -> Arc<Zones> {
+    let primary = std::net::SocketAddr::from(([192, 0, 2, 53], 53));
+    let made = apexes
+        .iter()
+        .map(|apex| {
+            let id = ZoneId::new(&id_of(apex)).unwrap();
+            let zone = set
+                .iter()
+                .find(|zone| zone.origin() == zone::Origin::Operator && *zone.id() == id)
+                .expect("a zone of the set");
+            let notifiers = zone::Notifiers::new(vec![primary], None).expect("a primary");
+            let overrides = zone.overrides().clone().with_notifiers(Some(notifiers));
+            zone.clone().with_overrides(overrides)
+        })
+        .collect();
+    Arc::new(
+        set.with_zones(made)
+            .expect("the secondaries take their places"),
+    )
+}
+
+/// `set`, a set before any stop, with the copy of `apex` loaded again by a check: a copy of its
+/// own records, with its values, and a cell [`LEFT`] seconds ahead, so it serves.
+pub(crate) fn recovered(set: &Zones, apex: &str) -> (Arc<Zones>, CopyDeadline) {
+    let (set, cells) = stopped_as(set, &[expired(apex)], Stop::Expired);
+    let cell = cells.into_iter().next().expect("the cell of the copy");
+    cell.set(SystemTime::now() + Duration::from_secs(LEFT));
+    (Arc::new(set), cell)
 }
 
 fn id_of(apex: &str) -> String {
@@ -397,3 +430,114 @@ async fn one_load_of_the_cell_serves_an_alias_inside_the_copy() {
         "the alias and its target: {message:?}"
     );
 }
+
+/// The rule of the hold of a failed chase: a chase that read the cell of a copy holds nothing,
+/// whether its answer or the clock of the query says so. Three cases: a touched answer on a clock
+/// that is not touched, an answer that is not touched on a touched clock, and neither, which
+/// holds, and `held_chase` gives the hold back. Breaks: read the clock alone, and the first case
+/// writes a hold; read the answer alone, and the second case writes one.
+#[tokio::test]
+async fn a_chase_that_read_a_cell_holds_nothing() {
+    let service = serving(zones(), vec![fake_upstream([192, 0, 2, 1]).await]);
+    let policy = service.inner.policy.load_full();
+    let forwarder = Arc::clone(policy.forwarder.as_ref().expect("the ordinary route"));
+    let touched = Clock::new();
+    touched.touch();
+    for (at, answer, clock, held) in [
+        ("one.example.", true, Clock::new(), false),
+        ("two.example.", false, touched, false),
+        ("three.example.", false, Clock::new(), true),
+    ] {
+        let question = Question {
+            name: Name::from_text(at).unwrap(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        };
+        let failed = Answer {
+            touched: answer,
+            ..chain_failure()
+        };
+        let seen = service.inner.flushes.seen();
+        service.hold_failed_chase(
+            &forwarder,
+            &question,
+            &policy,
+            (&failed, &clock),
+            seen,
+            None,
+        );
+        assert_eq!(
+            service
+                .held_chase(&forwarder, &question, &policy, None)
+                .is_some(),
+            held,
+            "{at}"
+        );
+    }
+}
+
+/// A publish of the settings that changes the stop state of a secondary moves the cache generation,
+/// where nothing else that answers depend on changed. The identity of the answers lists the
+/// secondaries with a published stop, and these changes keep that list:
+///
+/// - a serving secondary comes, and goes again
+/// - a secondary with no copy, stopped `unloaded`, gets a copy that is stopped too
+///
+/// A publish of the same zones again keeps the generation. Break: drop the check of the stops in
+/// the rule of the generation of a build, and the first three keep it.
+#[test]
+fn a_publish_that_moves_the_stop_of_a_secondary_moves_the_generation() {
+    let without = zones_from(&[(
+        "home-test",
+        "home.test.",
+        "$TTL 300\n@ IN SOA ns.home.test. admin.home.test. ( 1 3600 600 604800 300 )\n\
+         @ IN NS ns.home.test.\nns IN A 192.0.2.9\n",
+    )]);
+    let all = secondaries(&zones(), &["copy.test"]);
+    let (serving, _cell) = recovered(&all, "copy.test");
+    let unloaded = {
+        let copy = all
+            .iter()
+            .find(|zone| zone.apex() == &Name::from_text("copy.test").unwrap())
+            .expect("the secondary");
+        let empty = zone::Zone::unloaded(copy.id().clone(), copy.apex().clone())
+            .with_overrides(copy.overrides().clone());
+        Arc::new(
+            all.with_zones(vec![empty])
+                .expect("the zone takes its place"),
+        )
+    };
+    let stopped = Arc::new(all.with_stopped(&[expired("copy.test")]));
+    let built = |zones: &Arc<Zones>| Settings {
+        zones: Arc::clone(zones),
+        ..settings()
+    };
+    for (case, before, after, moves) in [
+        ("a serving secondary comes", &without, &serving, true),
+        ("a serving secondary goes", &serving, &without, true),
+        (
+            "an unloaded copy is loaded, stopped",
+            &unloaded,
+            &stopped,
+            true,
+        ),
+        ("the same zones again", &stopped, &stopped, false),
+    ] {
+        let service = DnsService::new().built_with(built(before));
+        let generation = service.cache_generation();
+        service.reload(Revision::new(2), built(after));
+        assert_eq!(service.cache_generation() != generation, moves, "{case}");
+    }
+}
+
+/// The reads of a route past a cut of a copy.
+mod routes;
+
+/// The flights of a question whose work read a cell.
+mod flights;
+
+/// The flights of an alias past a cut of a copy.
+mod cut;
+
+/// A chain across routes whose middle half read a cell.
+pub(super) mod chains;

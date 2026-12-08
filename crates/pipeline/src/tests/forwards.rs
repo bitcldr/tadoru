@@ -70,7 +70,9 @@ async fn a_chain_question_follows_the_route_of_its_answer() {
     };
     let ordinary = policy.forwarder.clone().unwrap();
     let forward = Arc::clone(&policy.by_suffix[0].1);
-    let route = |name: &str, qtype| match policy.chain_route(&question(name, qtype)) {
+    let route = |name: &str, qtype| match policy
+        .chain_route(&question(name, qtype), &crate::stop::Clock::new())
+    {
         ChainRoute::Ask(forwarder) => Arc::clone(forwarder),
         other => panic!("{other:?}"),
     };

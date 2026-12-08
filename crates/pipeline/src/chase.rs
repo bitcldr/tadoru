@@ -5,6 +5,7 @@ use crate::forward::Forwarder;
 use crate::policy::Policy;
 use crate::route::{ChainRoute, Route, RouteKind, RouteWalk};
 use crate::row::chain_json;
+use crate::stop::Clock;
 #[cfg(all(test, debug_assertions))]
 #[path = "chase/tests/copy.rs"]
 mod copy_tests;
@@ -492,6 +493,8 @@ pub(crate) fn joined_chain<'a>(prefix: Answer<'a>, chased: Answer<'a>) -> Answer
         // SERVFAIL of this server naming the server of a referral.
         upstream,
         path,
+        // A half that read a cell makes the whole chain an answer of its clock alone.
+        touched: prefix.touched || chased.touched,
         ..chased
     }
 }
@@ -587,7 +590,12 @@ pub(crate) fn joined_path(
 /// copy proved in its own stores and, through its [`ChainFlush`], in the chain stores of the other
 /// routes, this forward's among them. The forwarded answer keeps its verdict: nothing is asked
 /// again here, and the next question meets no copy.
-fn withdraw_copy(policy: &Policy, chase: &resolver::Chase, verdict: &resolver::Verdict) {
+fn withdraw_copy(
+    policy: &Policy,
+    chase: &resolver::Chase,
+    verdict: &resolver::Verdict,
+    clock: &Clock,
+) {
     let Some(failure) = chase.copy_failure() else {
         return;
     };
@@ -596,7 +604,7 @@ fn withdraw_copy(policy: &Policy, chase: &resolver::Chase, verdict: &resolver::V
         qtype: failure.rtype,
         qclass: Class::IN,
     };
-    if let ChainRoute::Ask(route) = policy.chain_route(&question)
+    if let ChainRoute::Ask(route) = policy.chain_route(&question, clock)
         && let Some(RouteWalk::Root(walk)) = &route.walk
     {
         walk.withdraw_copy(failure, verdict.validation);
@@ -648,6 +656,7 @@ impl Forwarder {
             health: Arc::clone(&self.health),
             epoch: self.epoch,
             concurrency: self.concurrency,
+            rests_on_copy: self.rests_on_copy,
         }
     }
 
@@ -669,6 +678,7 @@ impl Forwarder {
             health: Arc::clone(&self.health),
             epoch,
             concurrency: self.concurrency,
+            rests_on_copy: self.rests_on_copy,
         }
     }
 
@@ -694,13 +704,20 @@ impl Forwarder {
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         deadline: tokio::time::Instant,
         spend: Option<&Spend>,
-        offer: &resolver::Offer,
+        (offer, clock): (&resolver::Offer, &Clock),
         path: &mut resolver::Path,
     ) -> Result<resolver::Verdict, Unjudged> {
         let Some(spend) = spend else {
             let judged = self
                 .chase_spending(
-                    validator, chase, request, policy, seen, deadline, offer, path,
+                    validator,
+                    chase,
+                    request,
+                    policy,
+                    seen,
+                    deadline,
+                    (offer, clock),
+                    path,
                 )
                 .await
                 .0;
@@ -710,7 +727,14 @@ impl Forwarder {
         let chase = chase.with_asked(share.asked).with_budget(share.budget);
         let (judged, chase) = self
             .chase_spending(
-                validator, chase, request, policy, seen, deadline, offer, path,
+                validator,
+                chase,
+                request,
+                policy,
+                seen,
+                deadline,
+                (offer, clock),
+                path,
             )
             .await;
         spend.give_back(chase);
@@ -729,7 +753,7 @@ impl Forwarder {
         policy: &Arc<Policy>,
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         deadline: tokio::time::Instant,
-        offer: &resolver::Offer,
+        (offer, clock): (&resolver::Offer, &Clock),
         path: &mut resolver::Path,
     ) -> (Result<resolver::Verdict, Unjudged>, Option<resolver::Chase>) {
         use resolver::{Chased, Joined};
@@ -748,18 +772,21 @@ impl Forwarder {
         let negative = validator.negative.load_full();
         // Each step runs on the blocking pool, so it owns what it reads
         // (`resolver::Chase::next_blocking`).
+        // A clone of the clock shares its one reading and its flag, so a step reads the wall only
+        // where nothing read it first, and a read in a step marks the work.
         let step = |chase: resolver::Chase| {
-            let (validator, anchors, negative, policy) = (
+            let (validator, anchors, negative, policy, clock) = (
                 Arc::clone(validator),
                 Arc::clone(&anchors),
                 Arc::clone(&negative),
                 Arc::clone(policy),
+                clock.clone(),
             );
             let seen = seen.map(|(seen, flushes)| (seen, Arc::clone(flushes)));
             chase.next_blocking(deadline, move |chase| {
                 #[cfg(test)]
-                tests::in_step(&validator.chain);
-                let chains = |zone: &Name<'_>| policy.chain_store(zone, &validator.chain);
+                tests::in_step(&validator.chain, &clock);
+                let chains = |zone: &Name<'_>| policy.chain_store(zone, &validator.chain, &clock);
                 let trust = resolver::Trust {
                     anchors: &anchors,
                     chains: &chains,
@@ -784,7 +811,7 @@ impl Forwarder {
         let stored = |question: &Question<'_>| {
             matches!(question.qtype, RecordType::DS | RecordType::DNSKEY)
                 && policy
-                    .chain_store(&question.name, &validator.chain)
+                    .chain_store(&question.name, &validator.chain, clock)
                     .get(&question.name, Instant::now())
                     .is_some()
         };
@@ -819,7 +846,7 @@ impl Forwarder {
             let question = match next {
                 Chased::Ask(question) => question,
                 Chased::Done(verdict) => {
-                    withdraw_copy(policy, &chase, &verdict);
+                    withdraw_copy(policy, &chase, &verdict, clock);
                     return (Ok(verdict), Some(chase));
                 }
                 Chased::Unresolvable => {
@@ -834,8 +861,15 @@ impl Forwarder {
             // A zone this server holds answers no chain question. It is unsigned, and it takes the
             // place of a signed parent, so the zone the question is about reads Insecure rather
             // than unresolvable. A route with nobody to ask leaves the chain unbuilt.
-            let route = match policy.chain_route(&question) {
-                ChainRoute::Ask(route) => route,
+            let route = match policy.chain_route(&question, clock) {
+                // A route that a copy gave marks the work, whoever asks on it: the leader of the
+                // question, a waiter, or a read of its store.
+                ChainRoute::Ask(route) => {
+                    if route.rests_on_copy {
+                        clock.touch();
+                    }
+                    route
+                }
                 ChainRoute::Local => {
                     chase.hear_local(&question);
                     continue;
@@ -1227,7 +1261,7 @@ pub(crate) fn alias_inside<'a>(
     records: &'a [Record<'a>],
     policy: &Policy,
     forwarder: &Forwarder,
-    flattened: &flattened::Flattened,
+    (flattened, clock): (&flattened::Flattened, &Clock),
 ) -> Option<(&'a Record<'a>, Name<'a>)> {
     if !connects(question.qtype) {
         return None;
@@ -1256,14 +1290,15 @@ pub(crate) fn alias_inside<'a>(
                     0 => policy.leads_into_this_network(
                         target,
                         record.record_type(),
-                        Some(flattened),
+                        (Some(flattened), clock),
                     ),
-                    _ => policy.hosts_lead_inside(std::slice::from_ref(target), Some(flattened)),
+                    _ => policy
+                        .hosts_lead_inside(std::slice::from_ref(target), (Some(flattened), clock)),
                 };
                 leads.then(|| (record, target.clone()))
             }
             RData::Cname(target) => policy
-                .leads_into_this_network(target, question.qtype, Some(flattened))
+                .leads_into_this_network(target, question.qtype, (Some(flattened), clock))
                 .then(|| (record, target.clone())),
             // A DNAME rewrites the question rather than naming one name, so the name a client ends
             // up asking for is worked out and then read by the same rule. A first version tested the
@@ -1273,7 +1308,7 @@ pub(crate) fn alias_inside<'a>(
                 let target = dname_target(&record.rdata)?;
                 let asked = rewritten_by(&question.name, &record.name, &target)?;
                 policy
-                    .leads_into_this_network(&asked, question.qtype, Some(flattened))
+                    .leads_into_this_network(&asked, question.qtype, (Some(flattened), clock))
                     .then_some((record, asked))
             }
             _ => None,
@@ -1773,7 +1808,7 @@ fn refused_alias(store_names: bool, question: &Question<'_>, owner: &Name<'_>, t
 pub(crate) fn held_to_stops(
     policy: &Policy,
     question: &Question<'_>,
-    asked: Asked,
+    (asked, clock): (Asked, &Clock),
     answer: Answer<'static>,
 ) -> Answer<'static> {
     let (held, held_authorities) = match (&answer.held, asked.checking_disabled) {
@@ -1786,6 +1821,7 @@ pub(crate) fn held_to_stops(
         held,
         [&answer.authorities, held_authorities],
         asked.dnssec_ok,
+        clock,
     ) {
         return answer;
     }
@@ -2093,7 +2129,7 @@ impl DnsService {
             qtype: question.qtype,
             qclass: question.qclass,
         };
-        let route = match policy.route(&chased, dnssec_ok(request)) {
+        let route = match policy.route(&chased, dnssec_ok(request), deciding.clock) {
             // A target below a cut of a local zone takes the route of a name no zone holds: a
             // stub or a `[[forward]]` that covers it, and the ordinary list otherwise.
             Route::Zone(_) => policy.elsewhere(&target),
@@ -2208,6 +2244,7 @@ impl DnsService {
                 authoritative,
                 chain_judged: true,
                 timed_out: false,
+                touched: aliased.touched,
                 ..blocked
             };
         }
@@ -2234,6 +2271,7 @@ impl DnsService {
             deciding.origin,
             deciding.asker(),
             state.spend.as_ref(),
+            deciding.clock,
         );
         let chased = match &state.spend {
             Some(spend) => tokio::time::timeout_at(spend.deadline, resolved)
@@ -2248,7 +2286,7 @@ impl DnsService {
             policy,
             &forwarder,
             &outside.question,
-            Asked::of(request),
+            (Asked::of(request), deciding.clock),
             chased,
         );
         self.continue_chain(
@@ -2292,7 +2330,7 @@ impl DnsService {
                 qtype: question.qtype,
                 qclass: question.qclass,
             };
-            match policy.route(&chased, dnssec_ok(request)) {
+            match policy.route(&chased, dnssec_ok(request), deciding.clock) {
                 Route::Zone(zone) => {
                     let authoritative = aliased.authoritative;
                     let source = aliased.source;
@@ -2300,6 +2338,9 @@ impl DnsService {
                     // hold.
                     let before = aliased.path.clone();
                     let upstream = aliased.upstream.clone();
+                    // A route before the zone that read a cell makes the chain an answer of its
+                    // clock, whatever the zone answers.
+                    let touched = aliased.touched;
                     // The zone chase keeps the AA state of the answer it started from, so a chain of a
                     // stub with nobody to ask past the zone is still no answer. Review found it
                     // reading as the aliases of the zone.
@@ -2324,7 +2365,12 @@ impl DnsService {
                         Source::Local if !answer.records.is_empty() => source,
                         other => other,
                     };
-                    ended_in_zone(answer, before.as_deref(), upstream, authoritative, source)
+                    let ended =
+                        ended_in_zone(answer, before.as_deref(), upstream, authoritative, source);
+                    Answer {
+                        touched: ended.touched || touched,
+                        ..ended
+                    }
                 }
                 _ => {
                     self.chase_outside(request, aliased, target, state, policy, deciding, true)
@@ -2361,10 +2407,10 @@ impl DnsService {
         policy: &Policy,
         forwarder: &Forwarder,
         question: &Question<'_>,
-        asked: Asked,
+        (asked, clock): (Asked, &Clock),
         answer: Answer<'static>,
     ) -> Answer<'static> {
-        let answer = held_to_stops(policy, question, asked, answer);
+        let answer = held_to_stops(policy, question, (asked, clock), answer);
         let rebinding = &policy.settings.rebinding;
         // As `rebound` reads it: a question for the alias itself follows no chain, and a failure
         // carries no answer to read.
@@ -2389,8 +2435,14 @@ impl DnsService {
             return answer;
         }
         let inside = [records, held].into_iter().find_map(|records| {
-            alias_inside(question, records, policy, forwarder, &self.inner.flattened)
-                .map(|(record, target)| (record.name.clone().into_owned(), target.into_owned()))
+            alias_inside(
+                question,
+                records,
+                policy,
+                forwarder,
+                (&self.inner.flattened, clock),
+            )
+            .map(|(record, target)| (record.name.clone().into_owned(), target.into_owned()))
         });
         let Some((owner, target)) = inside else {
             return answer;
@@ -2470,7 +2522,7 @@ impl DnsService {
                             policy,
                             &forwarder,
                             &forward.question,
-                            Asked::of(request),
+                            (Asked::of(request), deciding.clock),
                             answer,
                         )
                     }),
@@ -2507,13 +2559,14 @@ impl DnsService {
                 deciding.origin,
                 deciding.asker(),
                 spend.as_ref(),
+                deciding.clock,
             )
             .await;
         let answer = self.guarded(
             policy,
             &forwarder,
             &forward.question,
-            Asked::of(request),
+            (Asked::of(request), deciding.clock),
             answer,
         );
         // An answer that holds an alias and not its target, whose chain reaches a name of another
@@ -2556,7 +2609,14 @@ impl DnsService {
         if chased.exit.is_some() {
             return unvalidated();
         }
-        self.hold_failed_chase(&forwarder, &forward.question, policy, &chased, seen, subnet);
+        self.hold_failed_chase(
+            &forwarder,
+            &forward.question,
+            policy,
+            (&chased, deciding.clock),
+            seen,
+            subnet,
+        );
         chased
     }
 
@@ -2592,16 +2652,21 @@ impl DnsService {
     /// A failure that this server caused is not held, a spent deadline or budget among them, and
     /// neither is a refusal, which is decided again on each answer that leaves. A flush since
     /// `seen` holds nothing. `subnet` is the option that a walk from the root sends for this
-    /// client, which is part of the key ([`HoldKey`]).
+    /// client, which is part of the key ([`HoldKey`]). A chase that read the cell of a copy, in
+    /// its answer or on `clock`, holds nothing either: its failure is of one clock, and a hold
+    /// would answer it to every other.
     pub(crate) fn hold_failed_chase(
         &self,
         forwarder: &Forwarder,
         question: &Question<'_>,
         policy: &Policy,
-        chased: &Answer<'_>,
+        (chased, clock): (&Answer<'_>, &Clock),
         seen: tadoru_core::Seen,
         subnet: Option<dns_proto::ClientSubnet>,
     ) {
+        if chased.touched || clock.touched() {
+            return;
+        }
         let fault = match chased.validation() {
             tadoru_core::Validation::Bogus(fault) => Some(fault),
             _ => None,

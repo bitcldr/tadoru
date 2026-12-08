@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The cache generation of a table that no policy regrouped.
+const FIRST: Generation = crate::policy::Policy::FIRST_CACHE_GENERATION;
+
 /// The window of before the setting, and the default.
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -374,20 +377,20 @@ fn a_suppression_is_for_one_prefix_and_one_second() {
     let held = Suppressed::default();
     let now = Instant::now();
     let asked = question("slow.example.com");
-    held.hold(ip("192.0.2.1"), &asked, now);
+    held.hold(ip("192.0.2.1"), &asked, FIRST, now);
     assert!(
-        held.holds(ip("192.0.2.200"), &asked, now),
+        held.holds(ip("192.0.2.200"), &asked, FIRST, now),
         "the whole prefix"
     );
     assert!(
-        !held.holds(ip("198.51.100.1"), &asked, now),
+        !held.holds(ip("198.51.100.1"), &asked, FIRST, now),
         "another prefix"
     );
-    assert!(!held.holds(ip("192.0.2.1"), &question("other.example.com"), now));
+    assert!(!held.holds(ip("192.0.2.1"), &question("other.example.com"), FIRST, now));
     let mut other_type = asked.clone();
     other_type.qtype = RecordType::AAAA;
-    assert!(!held.holds(ip("192.0.2.1"), &other_type, now));
-    assert!(!held.holds(ip("192.0.2.1"), &asked, now + SUPPRESSION));
+    assert!(!held.holds(ip("192.0.2.1"), &other_type, FIRST, now));
+    assert!(!held.holds(ip("192.0.2.1"), &asked, FIRST, now + SUPPRESSION));
 }
 
 #[test]
@@ -396,7 +399,7 @@ fn the_suppression_table_is_bounded() {
     let now = Instant::now();
     for index in 0..(MOST_SUPPRESSED as u32 * 3) {
         let client = IpAddr::V4(Ipv4Addr::from(index << 8));
-        held.hold(client, &question("slow.example.com"), now);
+        held.hold(client, &question("slow.example.com"), FIRST, now);
         assert!(held.len() <= MOST_SUPPRESSED);
     }
 }
@@ -409,16 +412,19 @@ fn a_full_suppression_table_keeps_the_hold_in_use() {
     let now = Instant::now();
     let asked = question("slow.example.com");
     let busy = ip("203.0.113.1");
-    held.hold(busy, &asked, now);
+    held.hold(busy, &asked, FIRST, now);
     for index in 1..MOST_SUPPRESSED as u32 {
         let client = IpAddr::V4(Ipv4Addr::from(index << 8));
-        held.hold(client, &asked, now);
+        held.hold(client, &asked, FIRST, now);
     }
     let later = now + Duration::from_millis(100);
-    assert!(held.holds(busy, &asked, later));
-    held.hold(ip("198.51.100.1"), &asked, later);
+    assert!(held.holds(busy, &asked, FIRST, later));
+    held.hold(ip("198.51.100.1"), &asked, FIRST, later);
     assert!(held.len() <= MOST_SUPPRESSED / 2 + 1, "half went at once");
-    assert!(held.holds(busy, &asked, later), "the hold in use stayed");
+    assert!(
+        held.holds(busy, &asked, FIRST, later),
+        "the hold in use stayed"
+    );
 }
 
 fn connecting(open: u16) -> RateLimits {
@@ -1609,21 +1615,33 @@ fn with_32_128_two_addresses_are_suppressed_apart() {
     let now = Instant::now();
     let asked = question("slow.example.com");
     let apart = Suppressed::grouped(grouped(32, 128));
-    apart.hold(ip("192.0.2.1"), &asked, now);
-    assert!(apart.holds(ip("192.0.2.1"), &asked, now));
-    assert!(!apart.holds(ip("192.0.2.2"), &asked, now), "its neighbour");
+    apart.hold(ip("192.0.2.1"), &asked, FIRST, now);
+    assert!(apart.holds(ip("192.0.2.1"), &asked, FIRST, now));
+    assert!(
+        !apart.holds(ip("192.0.2.2"), &asked, FIRST, now),
+        "its neighbour"
+    );
 
     let together = Suppressed::default();
-    together.hold(ip("192.0.2.1"), &asked, now);
-    assert!(together.holds(ip("192.0.2.2"), &asked, now), "the control");
-    together.regroup(Grouping::DEFAULT);
-    assert!(together.holds(ip("192.0.2.2"), &asked, now), "no change");
-    together.regroup(grouped(32, 128));
-    assert!(!together.holds(ip("192.0.2.1"), &asked, now), "cleared");
-    together.hold(ip("192.0.2.1"), &asked, now);
-    assert!(together.holds(ip("192.0.2.1"), &asked, now));
+    together.hold(ip("192.0.2.1"), &asked, FIRST, now);
     assert!(
-        !together.holds(ip("192.0.2.2"), &asked, now),
+        together.holds(ip("192.0.2.2"), &asked, FIRST, now),
+        "the control"
+    );
+    together.regroup(Grouping::DEFAULT, FIRST);
+    assert!(
+        together.holds(ip("192.0.2.2"), &asked, FIRST, now),
+        "no change"
+    );
+    together.regroup(grouped(32, 128), FIRST);
+    assert!(
+        !together.holds(ip("192.0.2.1"), &asked, FIRST, now),
+        "cleared"
+    );
+    together.hold(ip("192.0.2.1"), &asked, FIRST, now);
+    assert!(together.holds(ip("192.0.2.1"), &asked, FIRST, now));
+    assert!(
+        !together.holds(ip("192.0.2.2"), &asked, FIRST, now),
         "a late hold reads the grouping in force"
     );
 }
@@ -2210,7 +2228,7 @@ fn a_permit_dropped_in_a_publication_panics() {
                     Window::ONE_MINUTE,
                     Grouping::DEFAULT,
                     &limits,
-                    &suppressed,
+                    (&suppressed, FIRST),
                     || {
                         drop(inside);
                     },
@@ -2263,7 +2281,7 @@ fn two_permits_dropped_in_a_publication_panic_once_and_end() {
                     Window::ONE_MINUTE,
                     Grouping::DEFAULT,
                     &limits,
-                    &suppressed,
+                    (&suppressed, FIRST),
                     || {
                         drop(both);
                     },
@@ -2378,15 +2396,16 @@ fn the_publication_comes_after_the_regroup_and_the_suppression() {
     let suppressed = Suppressed::default();
     let apart = grouped(32, 128);
     let wide = prefix_key("192.0.2.1", apart);
-    let (built, grouping) = table.set_shape_and(five(), apart, &limits, &suppressed, || {
-        (live(&table, wide), suppressed.grouping())
-    });
+    let (built, grouping) =
+        table.set_shape_and(five(), apart, &limits, (&suppressed, FIRST), || {
+            (live(&table, wide), suppressed.grouping())
+        });
     assert_eq!(built, Some((1, 0)), "the prefixes were built before");
     assert_eq!(grouping, apart, "the suppression was regrouped before");
     assert_eq!(table.grouping(), (apart, 1));
     assert_eq!(table.window(), five());
     // The same shape again: no regroup, and the epoch stays.
-    table.set_shape_and(five(), apart, &limits, &suppressed, || ());
+    table.set_shape_and(five(), apart, &limits, (&suppressed, FIRST), || ());
     assert_eq!(table.grouping(), (apart, 1));
     drop(permit);
     assert_eq!(live(&table, wide), Some((0, 0)));

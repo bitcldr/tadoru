@@ -60,6 +60,10 @@ pub(crate) struct AnswerIdentity {
     /// the routes built show it (`Policy::routes_above`). Review found a snapshot of the old route
     /// accepted.
     above: Vec<(String, String)>,
+    /// The apexes of the secondaries with a published stop, a copy that is not loaded included.
+    /// The zones of a stopped secondary hold no cut, so an answer judged under the stop rests on
+    /// routes that its recovery changes. A snapshot taken under other stops does not load.
+    stopped: Vec<String>,
 }
 
 /// A destination of a `[[forward]]` in the identity: its text as the file writes it, and the route
@@ -91,7 +95,8 @@ impl AnswerIdentity {
     /// against the snapshot and the live rule drifting apart. The fields left out, and why:
     /// deadlines, lifetimes and limits change when an answer is fetched, not what it is; blocking,
     /// client groups and clients run on each answer as a query arrives, because the cache is
-    /// policy-neutral; local zones answer before the cache is read, and so do
+    /// policy-neutral; local zones answer before the cache is read, apart from the stops of the
+    /// secondaries, which change the routes past their cuts (`stopped`), and so do
     /// `zone_query_from` and `built_in_zones`, which say who may ask them; and nothing stored
     /// depends on the log settings, on `recursion`, which says who may ask, or on
     /// `proxy_protocol_from`, which says who names the client. The designation is built into each
@@ -134,7 +139,7 @@ impl AnswerIdentity {
             rebinding,
             clients: _,
             groups: _,
-            zones: _,
+            zones,
             stubs,
             stub_rules,
             zone_query_from: _,
@@ -251,6 +256,7 @@ impl AnswerIdentity {
             inside: rebinding.inside().to_vec(),
             nat64: rebinding.nat64().to_vec(),
             above: Vec::new(),
+            stopped: crate::stop::stopped_secondaries(zones),
         }
     }
 
@@ -272,6 +278,7 @@ impl AnswerIdentity {
             && self.inside == other.inside
             && self.nat64 == other.nat64
             && self.above == other.above
+            && self.stopped == other.stopped
     }
 
     /// Whether `self` turns the rebinding check on where `before` had it off.
@@ -368,6 +375,14 @@ impl AnswerIdentity {
         for (suffix, route) in &self.above {
             text(&mut out, suffix);
             text(&mut out, route);
+        }
+        // The stopped secondaries, last, and only where there is one, so a server with none writes
+        // the bytes of before.
+        if !self.stopped.is_empty() {
+            count(&mut out, self.stopped.len());
+            for apex in &self.stopped {
+                text(&mut out, apex);
+            }
         }
         out
     }
