@@ -15,6 +15,9 @@ The same page holds the two targets that a run is held against.
 | ---------------- | ----------------------------------------------------------------------- |
 | `queries.py`     | The four query files and the fixture zone, from a fixed seed           |
 | `run.sh`         | `serve` starts both instances, `upstream` the fixture upstream alone, `load` measures and prints a record |
+| `side.sh`        | The readings of the server machine for a comparison: `facts`, `idle`, `sample`, `throttle-check` and `check-adapter` |
+| `side-test.sh`   | A test of `side.sh` on fake /proc and /sys files, which `bench.rs` runs |
+| `reference.example.sh` | The template of the adapter of the other server, with six empty functions |
 | `profile.sh`     | A flame graph with the load beside it                                   |
 | `scrape-test.sh` | A test of how a record reads the dropped-rows counter                   |
 | `config/`        | Two templates: the server under test, and the upstream with the answers |

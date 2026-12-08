@@ -539,6 +539,77 @@ fn the_fixture_thins_the_upstream_log_and_leaves_the_cache_size_alone() {
     );
 }
 
+/// `bench/side-test.sh` passes: the readings of `bench/side.sh` on fake files.
+///
+/// The script fakes /proc and /sys under a temporary directory and needs no root and no server. It
+/// is bash, so the test skips only where `bash` is not there, which no machine of this repository
+/// is.
+#[test]
+fn the_readings_of_the_server_side_pass_their_own_test() {
+    let output = Command::new("bash")
+        .arg(root().join("bench/side-test.sh"))
+        .output()
+        .expect("bash runs");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && said.contains(" 0 failed"),
+        "bench/side-test.sh failed:\n{said}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // A test that ran nothing passes too. The count says it ran.
+    let passed: u32 = said
+        .lines()
+        .find_map(|line| line.strip_suffix(" failed")?.split_once(" passed, "))
+        .and_then(|(count, _)| count.trim().parse().ok())
+        .expect("the test prints its count");
+    assert!(passed >= 50, "bench/side-test.sh ran only {passed} checks");
+}
+
+/// The adapter template defines each function that `bench/side.sh` calls, and no other.
+///
+/// The two lists are written apart, and a function that one has and the other lacks makes
+/// `check-adapter` refuse the file that the template teaches an operator to write.
+#[test]
+fn the_adapter_template_defines_each_function_that_side_calls() {
+    let side = bench("side.sh");
+    let start = side
+        .find("ADAPTER_FUNCTIONS=(")
+        .expect("side.sh lists the functions of an adapter");
+    let list = &side[start..];
+    let list = &list[..list.find(')').expect("the list ends")];
+    let mut called: Vec<String> = list
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|word| word.starts_with("reference_"))
+        .map(str::to_string)
+        .collect();
+    called.sort();
+    called.dedup();
+
+    let template = bench("reference.example.sh");
+    let mut defined: Vec<String> = template
+        .lines()
+        .filter_map(|line| line.strip_suffix("() {"))
+        .filter(|name| name.starts_with("reference_"))
+        .map(str::to_string)
+        .collect();
+    defined.sort();
+
+    assert_eq!(
+        called.len(),
+        6,
+        "side.sh calls {called:?}, and an adapter has six"
+    );
+    assert_eq!(
+        defined, called,
+        "the template defines {defined:?} and side.sh calls {called:?}"
+    );
+    // The query log is the fourth argument of the start.
+    assert!(
+        template.contains("local listen=\"$1\" upstream=\"$2\" lists=\"$3\" query_log=\"$4\""),
+        "reference_start of the template does not take the query log as its fourth argument"
+    );
+}
+
 /// The python3 on this machine, or `None`.
 fn python() -> Option<PathBuf> {
     let found = Command::new("python3").arg("--version").output().ok()?;
