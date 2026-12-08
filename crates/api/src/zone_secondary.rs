@@ -37,6 +37,10 @@ const SETTINGS_LOOK: Duration = Duration::from_secs(2);
 /// The context from which BLAKE3 derives the version of the records of a copy.
 const VERSION_CONTEXT: &str = "tadoru 2026-12-06 secondary zone records version 1";
 
+/// The report of no task: empty, so each secondary reads `pending`.
+static NO_REPORT: std::sync::LazyLock<arc_swap::ArcSwap<CopyTries>> =
+    std::sync::LazyLock::new(arc_swap::ArcSwap::default);
+
 /// The API's ends of the refresh task of the secondary zones: the asks of a refresh on demand, and
 /// the report of the tries that the task publishes, which a route reads and never writes.
 #[derive(Debug, Clone)]
@@ -54,9 +58,14 @@ impl CopyRefresh {
         Self { asks, tries }
     }
 
-    /// The report of the tries that the task published last.
+    /// The report of the tries that the task published last. Once the task no longer reads its
+    /// queue of asks, its loop ended, and its last report no longer says where a copy stands. So
+    /// a closed queue reads as an empty report, and each secondary reads `pending`.
     pub fn tries(&self) -> arc_swap::Guard<Arc<CopyTries>> {
-        self.tries.load()
+        match self.asks.is_closed() {
+            true => NO_REPORT.load(),
+            false => self.tries.load(),
+        }
     }
 
     /// Hand the ask for `zone`, with `full`, to the task, and wait

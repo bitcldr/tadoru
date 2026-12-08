@@ -546,6 +546,26 @@ async fn a_secondary_with_no_report_is_pending() {
     }
 }
 
+/// A report stays in its pointer after the loop of the task ends, and then says nothing of where
+/// a copy stands. Once the task's end of the asks is gone, the zone reads `pending`, with no try.
+/// The control: the same report reads `fresh` while the task's end stands. Break: read the
+/// pointer whatever the queue of asks.
+#[tokio::test]
+async fn a_secondary_whose_task_ended_is_pending() {
+    let mut served = served();
+    served.report(report_of(&copy_id(), fresh_try(now_seconds())));
+    assert_eq!(served.one().await["secondary"]["state"], "fresh");
+    drop(std::mem::replace(
+        &mut served.copy_asks,
+        tokio::sync::mpsc::channel(1).1,
+    ));
+    let row = served.one().await;
+    assert_eq!(row["secondary"]["state"], "pending", "{row}");
+    for key in ["last_try", "running", "next_check_at", "next_refresh_at"] {
+        assert!(row["secondary"].get(key).is_none(), "{key}: {row}");
+    }
+}
+
 /// A secondary that `zone.toml` turns off has no state and no try, though the report holds it.
 /// The same report gives a secondary that is on its state and its try. Break: the filter of a zone
 /// that is off dropped.

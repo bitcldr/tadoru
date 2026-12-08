@@ -4,30 +4,34 @@
 use std::sync::Arc;
 
 use pipeline::DnsService;
-use tasks::learned;
+use tasks::{learned, secondary};
 
 /// The handles of the zone routes of the API: the stub routes that the query path has in force,
-/// where each ANAME owner stands, and the refresh on demand of the stubs that learn.
+/// where each ANAME owner stands, the refresh on demand of the stubs that learn, and the one of the
+/// secondaries.
 pub(crate) type ZoneHandles = (
     api::Published<zone::StubsInForce>,
     api::Published<tadoru_core::AnameReport>,
     api::StubRefresh,
+    api::CopyRefresh,
 );
 
 /// The handles of the zone routes of the API over what `service` publishes with each policy that
-/// it puts in force, `anames`, the reading end of [`aname_handles`], and `refresh`, the API's end of
-/// [`refresh_handles`].
+/// it puts in force, `anames`, the reading end of [`aname_handles`], `refresh`, the API's end of
+/// [`refresh_handles`], and a clone of `copies`, the API's end of [`copy_handles`].
 /// Built in one place, so a test holds the wiring.
 /// Review found that nothing held it.
 pub(crate) fn zone_handles(
     service: &DnsService,
     anames: api::Published<tadoru_core::AnameReport>,
     refresh: api::StubRefresh,
+    copies: &api::CopyRefresh,
 ) -> ZoneHandles {
     (
         api::Published::new(service.stubs_in_force()),
         anames,
         refresh,
+        copies.clone(),
     )
 }
 
@@ -55,6 +59,20 @@ pub(crate) fn refresh_handles() -> (api::StubRefresh, learned::Asks) {
     )
 }
 
+/// The two ends of the refresh on demand of the secondaries, made together from one channel and
+/// one pointer: the API's, which asks and reads the report, and the task's, which answers and
+/// stores it. So the route cannot read a report that no task stores, or send to a channel that no
+/// task reads.
+pub(crate) fn copy_handles() -> (api::CopyRefresh, secondary::Asks) {
+    let (sender, receiver) = tokio::sync::mpsc::channel(learned::ASKS);
+    let tries: Arc<arc_swap::ArcSwap<zone::copy::CopyTries>> = Arc::default();
+    let read = api::Published::new(Arc::clone(&tries));
+    (
+        api::CopyRefresh::new(sender, read),
+        secondary::Asks::new(receiver, tries),
+    )
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -68,7 +86,8 @@ mod tests {
         let (anames, read) = aname_handles();
         let service = DnsService::new();
         let (refresh, _asks) = refresh_handles();
-        let (stubs, read, _) = zone_handles(&service, read, refresh);
+        let (copies, _copy_asks) = copy_handles();
+        let (stubs, read, _, _) = zone_handles(&service, read, refresh, &copies);
         service.reload(tadoru_core::Revision::new(5), service.settings());
         assert_eq!(stubs.load().revision, 5);
         anames.store(Arc::new(tadoru_core::AnameReport {

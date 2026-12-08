@@ -1715,8 +1715,8 @@ fn serve_and_stop(
     // sockets of the run. The lock of the walk can wait for a reconcile of the watcher, so it is
     // taken here, before the last look for a stop, and `begin` waits on nothing.
     let notify_client = notify_client_of(&reloading.reload);
-    // The refresh of secondaries, from the same lock. The sender of its asks stays to the stop.
-    let (copy_asks, refresh) = secondary_refresh::Refresh::of(&reloading.reload, path.notify_wake);
+    // The refresh of secondaries, from the same lock. A clone of the API's end stays to the stop.
+    let (copies, refresh) = secondary_refresh::Refresh::of(&reloading.reload, path.notify_wake);
     let mut refreshing = None;
     // Out of `path` first, so the closure below holds it apart from `path` and drops it after
     // `notify_client`, in the order of its first mention.
@@ -1788,7 +1788,7 @@ fn serve_and_stop(
                 node_secrets: secret_tasks.secret_control,
                 tsig_control: secret_tasks.tsig_control,
                 listeners: &reloading.listeners,
-                zones: zone_handles(&path.service, reloading.aname_read, stub_refresh),
+                zones: zone_handles(&path.service, reloading.aname_read, stub_refresh, &copies),
                 started,
                 update_check: reloading.reload.release_check.as_ref(),
                 serving: Arc::clone(&reloading.reload.serving),
@@ -1812,7 +1812,7 @@ fn serve_and_stop(
         refreshing,
         &opened.runtime,
     );
-    drop(copy_asks);
+    drop(copies);
 
     // The order here is what makes a stop clean, and it is the reverse of the order
     // things were started in.
@@ -3698,7 +3698,7 @@ async fn run(
         node_secrets,
         tsig_control,
         listeners,
-        zones: (stubs_in_force, anames, stub_refresh),
+        zones: (stubs_in_force, anames, stub_refresh, copy_refresh),
         started,
         update_check,
         serving,
@@ -3804,7 +3804,7 @@ async fn run(
         stubs_in_force,
         anames,
         stub_refresh: Some(stub_refresh),
-        secondary_refresh: None,
+        secondary_refresh: Some(copy_refresh),
         info: Some(Arc::new(process(
             started,
             update_check.map(release_check::ReleaseCheck::slot),

@@ -1,7 +1,7 @@
 //! A secondary zone through the built binary. A manager of the test, which takes the kind, writes
-//! a generation that holds one, as a later build writes it, and the binary starts on it. The
-//! refresh on demand of the secondary is not wired into the API yet, so the route answers that no
-//! task takes the ask, and the read says that no task reports on the zone.
+//! a generation that holds one, as a later build writes it, and the binary starts on it. The route
+//! of the refresh on demand hands its ask to the refresh task of the binary, and the read of the
+//! zone shows the report of that task.
 //!
 //! A build with debug assertions alone holds the hook of `config` that makes the manager take the
 //! kind.
@@ -60,13 +60,37 @@ fn json(body: &str) -> serde_json::Value {
     serde_json::from_str(body).expect("a JSON body")
 }
 
-/// The interim before the binary gives the API its end of the refresh of the secondaries. A
-/// generation that holds the secondary `copy-test`, whose primary is a silent socket on loopback,
-/// starts. `POST /api/zones/copy-test/refresh` is `503 refresh-not-running`, with or without
-/// `full`, and the read of the zone says `pending`. Break: give the API an end of the refresh of
-/// the secondaries over a live channel, and the answer is `202`.
+/// The read of `copy-test` once the refresh task reports on it, within 20 seconds.
+fn reported(runtime: &Path) -> serde_json::Value {
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let (status, read) = on_socket(runtime, "GET", "/api/zones/copy-test", "");
+        assert!(status.contains(" 200 "), "{status} {read}");
+        let read = json(&read);
+        assert_eq!(read["kind"], "secondary", "{read}");
+        if read["secondary"]["state"] != "pending" {
+            return read;
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "no report of the task: {read}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The binary gives the API its end of the refresh of the secondaries. A generation that holds the
+/// secondary `copy-test`, whose primary is a silent socket on loopback, starts, and the read of the
+/// zone leaves `pending` once the task reports. `POST /api/zones/copy-test/refresh`, with or
+/// without `full`, is `202`, and its body is the answer of the task to an ask during its first
+/// try: the try runs, or it ended inside the floor, so the ask starts none. On a slow host whose
+/// floor passed, the ask starts a try, with a floor ahead. The read then names
+/// the try that runs, or a last try against the silent primary. Break: keep `secondary_refresh:
+/// None`, and the answer is `503 refresh-not-running`. Break: give the API the end of another
+/// channel, and it is `503 refresh-not-running` too. Break: give the task a report of its own,
+/// and the read stays `pending`.
 #[test]
-fn a_refresh_of_a_secondary_waits_for_its_end_in_the_api() {
+fn a_refresh_of_a_secondary_reaches_the_task_of_the_binary() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let decided = |name: &str| config::Decided {
         path: dir.path().join(name),
@@ -112,27 +136,44 @@ fn a_refresh_of_a_secondary_waits_for_its_end_in_the_api() {
 
     let (server, _) = started_on(dir.path(), 0, Some(&listen));
     let runtime = &roots.runtime.path;
+    let first = reported(runtime);
+    assert_ne!(first["secondary"]["state"], "fresh", "{first}");
     for body in ["", r#"{"full": true}"#] {
         let (status, answer) = on_socket(runtime, "POST", "/api/zones/copy-test/refresh", body);
         assert!(
-            status.contains(" 503 "),
+            status.contains(" 202 "),
             "{body}: {status} {answer}\n{}",
             logged(dir.path(), 0)
         );
         let answer = json(&answer);
-        assert_eq!(answer["type"], "/problems/refresh-not-running", "{answer}");
-        assert_eq!(
-            answer["detail"],
-            "this build takes no refresh on demand of the secondary zone copy-test yet, so \
-             nothing can take the ask. Its timers and each NOTIFY of its primaries still refresh \
-             it, and secondary in GET /api/zones/copy-test shows where its copy stands",
-            "{answer}"
-        );
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("a clock after 1970")
+            .as_secs();
+        assert_eq!(answer["zone"], "copy-test", "{answer}");
+        assert_eq!(answer["queued"], false, "{answer}");
+        let next = answer["next_refresh_at"].as_u64().expect("a next refresh");
+        // `Running`, or `InsideFloor` after a first try that ended within the minute, or on a
+        // slow host whose floor passed, `Started`: a try that runs, a minute of floor ahead.
+        match answer["started"] == true {
+            true => assert!(
+                answer["running"] == true && next > now,
+                "{body}: a start with no try or no floor: {answer}"
+            ),
+            false => assert!(
+                answer["running"] == true || next > now,
+                "{body}: neither running nor inside the floor: {answer}"
+            ),
+        }
     }
-    let (status, read) = on_socket(runtime, "GET", "/api/zones/copy-test", "");
-    assert!(status.contains(" 200 "), "{status} {read}");
-    let read = json(&read);
-    assert_eq!(read["kind"], "secondary", "{read}");
-    assert_eq!(read["secondary"]["state"], "pending", "{read}");
+    let read = reported(runtime);
+    let secondary = &read["secondary"];
+    let named = secondary["last_try"]["detail"]
+        .as_str()
+        .is_some_and(|detail| detail.contains(&primary.ip().to_string()));
+    assert!(
+        secondary["running"] == true || named,
+        "neither a try that runs nor one against the silent primary: {read}"
+    );
     stop(server);
 }

@@ -255,28 +255,60 @@ fn served(live: &config::Live) -> (Option<u32>, Option<String>) {
 }
 
 /// The task as the binary starts it, for the secondary of `primary`, and the service whose NOTIFY
-/// it takes, with the sender of its asks, which the binary keeps until the stop.
+/// it takes, with the API's end of its asks and of its report, which the binary keeps until the
+/// stop.
 fn refreshing(
     live: &Arc<config::Live>,
     manager: &Arc<config::ConfigManager>,
     dir: &tempfile::TempDir,
-) -> (
-    secondary::Watching,
-    DnsService,
-    tokio::sync::mpsc::Sender<zone::RefreshAsk>,
-) {
+) -> (secondary::Watching, DnsService, api::CopyRefresh) {
     let (notifies, wake) = pipeline::Notifies::new();
     let service = DnsService::new().with_notifies(notifies);
-    let (asks, asking) = tokio::sync::mpsc::channel(learned::ASKS);
+    let (copies, asks) = crate::zone_handles::copy_handles();
     let watching = start_refresh(
         live,
         manager,
         dir.path().join("state"),
-        asking,
+        asks,
         wake,
         clients(resolver::SocketBudget::default(), Arc::default()),
     );
-    (watching, service, asks)
+    (watching, service, copies)
+}
+
+/// The two ends of the refresh of the secondaries, as the binary makes them, share one report: the
+/// report that the task stores after its first try reads through the API's end, with the state of
+/// the copy and the try that loaded it. The ask path of the same ends goes through the binary, in
+/// its test of the route. Break: give the task a report of its own (`Arc::default()`), and the API's end stays empty.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_report_of_the_task_reads_through_the_end_of_the_api() {
+    let primary = Primary::new(Serves::Zone).await;
+    let (dir, manager, live) = started(primary.address);
+    let id = zone::ZoneId::new("copy-test").unwrap();
+    let (watching, _service, copies) = refreshing(&live, &manager, &dir);
+    assert!(
+        within(Duration::from_secs(20), || {
+            watching.ended().load(Ordering::SeqCst) >= 1
+        })
+        .await,
+        "the first try"
+    );
+    assert!(
+        within(Duration::from_secs(5), || {
+            copies.tries().state_of(&id) == zone::copy::CopyState::Fresh
+        })
+        .await,
+        "the report through the end of the API: {:?}",
+        copies.tries()
+    );
+    let tries = copies.tries();
+    let tried = tries.zones.get(&id).expect("the zone in the report");
+    assert!(tried.last_try.is_some(), "the try that loaded: {tried:?}");
+    assert_eq!(served(&live), (Some(10), None));
+    // The API's end keeps the queue of asks open, so only the stop ends the task.
+    tokio::time::timeout(Duration::from_secs(20), watching.stop())
+        .await
+        .expect("the stop of the task returns within 20 seconds");
 }
 
 /// In each state of a secondary whose next try is an hour away, a NOTIFY from its primary gets

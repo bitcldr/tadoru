@@ -5,40 +5,32 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use resolver::UpstreamClient;
-use tasks::{learned, secondary};
-use tokio::sync::mpsc;
+use tasks::secondary;
 
 use super::{Reload, WRITERS_STOPPING, clients, wait_for};
+use crate::zone_handles::copy_handles;
 
 /// What the start of the refresh task takes, made before the start can no longer fail: the client
-/// of the walk, the end of its asks, and the wake of the slots of NOTIFY that the service fills.
+/// of the walk, the task's end of the asks and of the report, and the wake of the slots of NOTIFY
+/// that the service fills.
 pub(super) struct Refresh {
     /// The client for each revision, which sends from the addresses of `node.toml`.
     client: Box<dyn Fn(&config::Snapshot) -> UpstreamClient + Send>,
-    /// The end of the asks that the task reads.
-    asking: mpsc::Receiver<zone::RefreshAsk>,
+    /// The end of the asks that the task reads, and the report that it stores.
+    asks: secondary::Asks,
     /// The wake of the slots of NOTIFY.
     wake: pipeline::NotifyWake,
 }
 
 impl Refresh {
     /// The start of the task, with its client from the lock of the walk, as for NOTIFY, and the
-    /// sender of its asks. No route sends one yet. The caller keeps the sender until the stop, so
-    /// the task reads its channel as open for the whole run.
-    pub(super) fn of(
-        reload: &Arc<Reload>,
-        wake: pipeline::NotifyWake,
-    ) -> (mpsc::Sender<zone::RefreshAsk>, Self) {
-        let (asks, asking) = mpsc::channel(learned::ASKS);
+    /// API's end of its asks and of its report, from [`copy_handles`]. The caller keeps a clone of
+    /// the API's end until the stop, so the task reads its channel as open for the whole run, also
+    /// after the API is gone.
+    pub(super) fn of(reload: &Arc<Reload>, wake: pipeline::NotifyWake) -> (api::CopyRefresh, Self) {
+        let (copies, asks) = copy_handles();
         let client = Box::new(copy_client_of(reload));
-        (
-            asks,
-            Self {
-                client,
-                asking,
-                wake,
-            },
-        )
+        (copies, Self { client, asks, wake })
     }
 
     /// The task, for the secondaries of `live`, through the applier of `manager`, with its copies
@@ -52,30 +44,23 @@ impl Refresh {
         manager: &Arc<config::ConfigManager>,
         state_root: PathBuf,
     ) -> secondary::Watching {
-        start_refresh(
-            live,
-            manager,
-            state_root,
-            self.asking,
-            self.wake,
-            self.client,
-        )
+        start_refresh(live, manager, state_root, self.asks, self.wake, self.client)
     }
 }
 
 /// The refresh task of the secondary zones of `live`, through the applier of `manager`, with its
-/// copies under `state_root`. It takes the asks of `asking`, follows `wake`, the wake of the slots
-/// of NOTIFY that the service of the queries fills, and asks the primaries through the client that
-/// `client_of` builds for each revision.
+/// copies under `state_root`. It takes the asks of `asks` and stores its report there, follows
+/// `wake`, the wake of the slots of NOTIFY that the service of the queries fills, and asks the
+/// primaries through the client that `client_of` builds for each revision.
 pub(super) fn start_refresh(
     live: &Arc<config::Live>,
     manager: &Arc<config::ConfigManager>,
     state_root: PathBuf,
-    asking: mpsc::Receiver<zone::RefreshAsk>,
+    asks: secondary::Asks,
     wake: pipeline::NotifyWake,
     client_of: impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static,
 ) -> secondary::Watching {
-    let asks = secondary::Asks::new(asking, Arc::default()).with_notifies(wake);
+    let asks = asks.with_notifies(wake);
     secondary::watch(live, manager, state_root, asks, client_of)
 }
 
