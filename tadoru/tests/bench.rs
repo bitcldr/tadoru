@@ -765,3 +765,482 @@ fn the_scripts_name_what_they_need() {
         "run.sh --local prints a record that does not say it came from one machine"
     );
 }
+
+// ---- bench/compare.sh: the plan and the refusals -------------------------------------------
+//
+// Every run here is a dry run in a repository of its own, so nothing starts, no machine is reached,
+// and the tree of this checkout, which may have changes, does not decide the result.
+
+/// A git repository in a temporary directory, with `bench/compare.sh` committed in it.
+struct Checkout {
+    dir: tempfile::TempDir,
+    /// Beside the repository, so a file of the test never makes its tree dirty.
+    aside: tempfile::TempDir,
+}
+
+impl Checkout {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let bench = dir.path().join("bench");
+        std::fs::create_dir_all(&bench).expect("a bench directory");
+        std::fs::copy(root().join("bench/compare.sh"), bench.join("compare.sh"))
+            .expect("compare.sh is copied");
+        let aside = tempfile::tempdir().expect("a temporary directory");
+        let checkout = Self { dir, aside };
+        checkout.git(&["init", "-q"]);
+        checkout.git(&["add", "-A"]);
+        checkout.git(&["commit", "-q", "-m", "start"]);
+        checkout
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(self.dir.path())
+            .args([
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// A binary that prints `tadoru 0.1.0 (BUILD)` for `--version`, and nothing else.
+    fn binary_naming(&self, build: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.aside.path().join(format!("stand-in-{build}"));
+        std::fs::write(&path, format!("#!/bin/sh\necho 'tadoru 0.1.0 ({build})'\n"))
+            .expect("a stand-in binary");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("a mode for it");
+        path
+    }
+
+    /// `compare.sh --dry-run` with every required flag, then `extra`. The output directory is a
+    /// name that the test checks is never made.
+    fn dry_run(&self, extra: &[&str]) -> std::process::Output {
+        let head = self.git(&["rev-parse", "HEAD"]);
+        let binary = self.binary_naming(&head[..12]);
+        Command::new("bash")
+            .arg(self.dir.path().join("bench/compare.sh"))
+            .args([
+                "--dry-run",
+                "--server",
+                "bench@192.0.2.2",
+                "--listen",
+                "192.0.2.2:5300",
+                "--generator",
+                "192.0.2.3",
+                "--machine",
+                "x86",
+                "--reference",
+                "/home/bench/reference.sh",
+                "--lists",
+                "/home/bench/lists",
+                "--scratch",
+                "/home/bench/scratch",
+                "--out",
+            ])
+            .arg(self.dir.path().join("record"))
+            .arg("--binary")
+            .arg(binary)
+            .args(extra)
+            .output()
+            .expect("bash runs")
+    }
+}
+
+/// The steps of the plan, as `(run, server, load, step, rate)`. A step of the pre-flight has the
+/// run `preflight` and no load.
+fn plan_of(output: &std::process::Output) -> Vec<Vec<String>> {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("plan "))
+        .map(|rest| rest.split(' ').map(str::to_string).collect())
+        .collect()
+}
+
+fn stderr_of(output: &std::process::Output) -> String {
+    String::from_utf8_lossy(&output.stderr).to_string()
+}
+
+/// The servers in the order that their first load starts in one run.
+fn order_of_run(plan: &[Vec<String>], run: &str) -> Vec<String> {
+    let mut order: Vec<String> = Vec::new();
+    for step in plan
+        .iter()
+        .filter(|step| step[0] == run && step[3] == "start")
+    {
+        if !order.contains(&step[1]) {
+            order.push(step[1].clone());
+        }
+    }
+    order
+}
+
+/// Each server comes first in one run of three, as the fairness rule on the turns says.
+#[test]
+fn the_plan_rotates_the_servers_over_the_runs() {
+    let checkout = Checkout::new();
+    let output = checkout.dry_run(&["--runs", "3", "--loads", "hot", "--rates", "1000"]);
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    let plan = plan_of(&output);
+    assert_eq!(
+        order_of_run(&plan, "1"),
+        ["tadoru", "reference", "reference-log"]
+    );
+    assert_eq!(
+        order_of_run(&plan, "2"),
+        ["reference", "reference-log", "tadoru"]
+    );
+    assert_eq!(
+        order_of_run(&plan, "3"),
+        ["reference-log", "tadoru", "reference"]
+    );
+}
+
+/// The server with its query log on takes the hot and mixed loads only. The others take all four,
+/// in the fixed order hot, mixed, blocked, cold.
+#[test]
+fn the_server_with_its_log_on_takes_two_loads() {
+    let checkout = Checkout::new();
+    let output = checkout.dry_run(&["--runs", "1", "--rates", "1000"]);
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    let plan = plan_of(&output);
+    let loads = |server: &str| -> Vec<String> {
+        plan.iter()
+            .filter(|step| step[0] == "1" && step[1] == server && step[3] == "start")
+            .map(|step| step[2].clone())
+            .collect()
+    };
+    assert_eq!(loads("tadoru"), ["hot", "mixed", "blocked", "cold"]);
+    assert_eq!(loads("reference"), ["hot", "mixed", "blocked", "cold"]);
+    assert_eq!(loads("reference-log"), ["hot", "mixed"]);
+}
+
+/// Each load goes idle check, fresh start, prefill, warm-up, rungs, stop, and the next load begins
+/// only after that stop, so no two servers run at once. The pre-flight comes before run 1.
+#[test]
+fn each_load_starts_fresh_and_no_two_servers_run_at_once() {
+    let checkout = Checkout::new();
+    let output = checkout.dry_run(&["--runs", "2"]);
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    let plan = plan_of(&output);
+
+    let first_run = plan
+        .iter()
+        .position(|step| step[0] == "1")
+        .expect("a run 1");
+    assert!(
+        plan[..first_run].iter().all(|step| step[0] == "preflight"),
+        "something other than the pre-flight comes before run 1"
+    );
+    assert!(
+        plan[..first_run].iter().any(|step| step[0] == "preflight"),
+        "there is no pre-flight"
+    );
+
+    let mut running: Option<String> = None;
+    let mut last_step = String::new();
+    let mut last_key = String::new();
+    for step in &plan {
+        let name = step[1].clone();
+        // A pre-flight step is `preflight SERVER STEP`: no load in it.
+        let (load, what) = if step[0] == "preflight" {
+            (String::new(), step[2].as_str())
+        } else {
+            (step[2].clone(), step[3].as_str())
+        };
+        let this = format!("{} {name} {load}", step[0]);
+        match what {
+            "idle" => {
+                assert!(running.is_none(), "an idle check while {running:?} runs");
+            }
+            "start" => {
+                assert!(running.is_none(), "{this} starts while {running:?} runs");
+                assert_eq!(
+                    last_step, "idle",
+                    "{this} starts with no idle check before it"
+                );
+                assert_eq!(
+                    last_key, this,
+                    "{this} starts after the idle check of another load"
+                );
+                running = Some(this.clone());
+            }
+            "stop" => {
+                assert_eq!(
+                    running.as_deref(),
+                    Some(this.as_str()),
+                    "{this} stops what is not running"
+                );
+                running = None;
+            }
+            _ => {
+                assert_eq!(
+                    running.as_deref(),
+                    Some(this.as_str()),
+                    "{this} {what} while it is not running"
+                );
+            }
+        }
+        last_step = what.to_string();
+        last_key = this;
+    }
+    assert!(running.is_none(), "the plan ends with {running:?} running");
+}
+
+/// Every rung of every load, for each server in each run, and the cold ladder of x86 stops lower.
+#[test]
+fn every_rung_is_planned_and_the_cold_ladder_of_x86_stops_at_150000() {
+    let checkout = Checkout::new();
+    let output = checkout.dry_run(&["--runs", "3"]);
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    let plan = plan_of(&output);
+    let rungs = |run: &str, server: &str, load: &str| -> Vec<String> {
+        plan.iter()
+            .filter(|step| {
+                step[0] == run && step[1] == server && step[2] == load && step[3] == "rung"
+            })
+            .map(|step| step[4].clone())
+            .collect()
+    };
+    for run in ["1", "2", "3"] {
+        for server in ["tadoru", "reference"] {
+            for load in ["hot", "mixed", "blocked"] {
+                assert_eq!(
+                    rungs(run, server, load),
+                    ["25000", "50000", "100000", "150000", "200000"],
+                    "run {run}, {server}, {load}"
+                );
+            }
+            assert_eq!(
+                rungs(run, server, "cold"),
+                ["25000", "50000", "100000", "125000", "150000"],
+                "run {run}, {server}, cold"
+            );
+        }
+        assert_eq!(
+            rungs(run, "reference-log", "mixed"),
+            ["25000", "50000", "100000", "150000", "200000"]
+        );
+        assert!(rungs(run, "reference-log", "cold").is_empty());
+    }
+
+    let pi = checkout.dry_run(&["--runs", "1", "--machine", "pi"]);
+    // The later `--machine` wins, so the plan holds the ladder of a Pi for every load.
+    assert!(pi.status.success(), "{}", stderr_of(&pi));
+    let pi_plan = plan_of(&pi);
+    let pi_rungs: Vec<&str> = pi_plan
+        .iter()
+        .filter(|step| {
+            step[0] == "1" && step[1] == "tadoru" && step[2] == "cold" && step[3] == "rung"
+        })
+        .map(|step| step[4].as_str())
+        .collect();
+    assert_eq!(pi_rungs, ["5000", "10000", "20000", "40000", "60000"]);
+}
+
+/// `--rates`, `--loads`, `--runs` and `--only` change the plan as they say.
+#[test]
+fn the_options_shape_the_plan() {
+    let checkout = Checkout::new();
+    let output = checkout.dry_run(&[
+        "--runs",
+        "2",
+        "--loads",
+        "mixed hot",
+        "--rates",
+        "300 600",
+        "--only",
+        "reference",
+    ]);
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    let plan = plan_of(&output);
+    assert!(
+        plan.iter().all(|step| step[1] == "reference"),
+        "--only reference plans another server: {plan:?}"
+    );
+    let run_one: Vec<String> = plan
+        .iter()
+        .filter(|step| step[0] == "1" && step[3] == "start")
+        .map(|step| step[2].clone())
+        .collect();
+    assert_eq!(
+        run_one,
+        ["hot", "mixed"],
+        "the loads come in the order hot, mixed, blocked, cold"
+    );
+    let rates: Vec<&str> = plan
+        .iter()
+        .filter(|step| step[0] == "2" && step[2] == "hot" && step[3] == "rung")
+        .map(|step| step[4].as_str())
+        .collect();
+    assert_eq!(rates, ["300", "600"]);
+    assert!(
+        plan.iter().all(|step| step[0] != "3"),
+        "--runs 2 plans a third run"
+    );
+}
+
+/// A dry run starts nothing and makes nothing: no record directory, and no command of it runs.
+#[test]
+fn a_dry_run_makes_no_directory_and_names_each_command() {
+    let checkout = Checkout::new();
+    let output = checkout.dry_run(&["--runs", "1"]);
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    assert!(
+        !checkout.dir.path().join("record").exists(),
+        "a dry run made the record directory"
+    );
+    let said = String::from_utf8_lossy(&output.stdout);
+    for command in [
+        "would run on bench@192.0.2.2: git -C",
+        "check-adapter --reference /home/bench/reference.sh",
+        "queries.py --out",
+        "would compare the sha256 of records.zone",
+        "side.sh facts",
+    ] {
+        assert!(
+            said.contains(command),
+            "the dry run never names '{command}':\n{said}"
+        );
+    }
+}
+
+/// A tree with changes is refused, and `--allow-dirty` lets it through.
+#[test]
+fn a_tree_with_changes_is_refused_unless_allowed() {
+    let checkout = Checkout::new();
+    std::fs::write(checkout.dir.path().join("untracked.txt"), "x").expect("a file");
+    let refused = checkout.dry_run(&[]);
+    assert!(!refused.status.success(), "a tree with changes was taken");
+    assert!(
+        stderr_of(&refused).contains("has changes"),
+        "{}",
+        stderr_of(&refused)
+    );
+    assert!(plan_of(&refused).is_empty(), "a refused run printed a plan");
+
+    let allowed = checkout.dry_run(&["--allow-dirty"]);
+    assert!(allowed.status.success(), "{}", stderr_of(&allowed));
+    assert!(stderr_of(&allowed).contains("every block will say so"));
+}
+
+/// A binary whose `--version` names another commit than the head is refused.
+#[test]
+fn a_binary_of_another_commit_is_refused() {
+    let checkout = Checkout::new();
+    let other = checkout.binary_naming("0123456789ab");
+    let refused = Command::new("bash")
+        .arg(checkout.dir.path().join("bench/compare.sh"))
+        .args([
+            "--dry-run",
+            "--server",
+            "s@h",
+            "--listen",
+            "192.0.2.2:5300",
+            "--generator",
+            "192.0.2.3",
+        ])
+        .args([
+            "--machine",
+            "x86",
+            "--reference",
+            "/r",
+            "--lists",
+            "/l",
+            "--scratch",
+            "/s",
+            "--out",
+            "/o",
+        ])
+        .arg("--binary")
+        .arg(&other)
+        .output()
+        .expect("bash runs");
+    assert!(
+        !refused.status.success(),
+        "a binary of another commit was taken"
+    );
+    assert!(
+        stderr_of(&refused).contains("names 0123456789ab"),
+        "{}",
+        stderr_of(&refused)
+    );
+
+    let nameless = checkout.aside.path().join("nameless");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&nameless, "#!/bin/sh\necho 'tadoru 0.1.0'\n").expect("a binary");
+        std::fs::set_permissions(&nameless, std::fs::Permissions::from_mode(0o755))
+            .expect("a mode");
+    }
+    let refused = checkout.dry_run(&["--binary", nameless.to_str().expect("a utf-8 path")]);
+    assert!(
+        !refused.status.success(),
+        "a binary that names no commit was taken"
+    );
+    assert!(stderr_of(&refused).contains("names no commit"));
+}
+
+/// The flags that make no sense are refused, each with its own words.
+#[test]
+fn the_flags_are_checked() {
+    let checkout = Checkout::new();
+    for (extra, said) in [
+        (&["--loads", "hot warm"][..], "--loads takes"),
+        (&["--only", "other"], "--only takes"),
+        (&["--runs", "0"], "--runs takes"),
+        (&["--rates", "100 x"], "--rates takes"),
+        (&["--listen", "192.0.2.2"], "--listen takes ADDR:PORT"),
+        (&["--machine", "laptop"], "has no ladder of its own"),
+        (&["--no-such-flag"], "unknown argument"),
+    ] {
+        let output = checkout.dry_run(extra);
+        assert!(!output.status.success(), "{extra:?} was taken");
+        assert!(
+            stderr_of(&output).contains(said),
+            "{extra:?} was refused without '{said}':\n{}",
+            stderr_of(&output)
+        );
+    }
+    // Each flag that is required is missed once, with the others given.
+    let required = [
+        ("--server", "bench@192.0.2.2"),
+        ("--listen", "192.0.2.2:5300"),
+        ("--generator", "192.0.2.3"),
+        ("--machine", "x86"),
+        ("--reference", "/home/bench/reference.sh"),
+        ("--lists", "/home/bench/lists"),
+        ("--scratch", "/home/bench/scratch"),
+        ("--out", "/nowhere/record"),
+    ];
+    for (missing, _) in required {
+        let mut command = Command::new("bash");
+        command
+            .arg(checkout.dir.path().join("bench/compare.sh"))
+            .arg("--dry-run");
+        for (flag, value) in required {
+            if flag != missing {
+                command.arg(flag).arg(value);
+            }
+        }
+        let output = command.output().expect("bash runs");
+        assert!(!output.status.success(), "{missing} was not needed");
+        assert!(
+            stderr_of(&output).contains(&format!("{missing} is required")),
+            "{missing} was refused without saying so:\n{}",
+            stderr_of(&output)
+        );
+    }
+}
