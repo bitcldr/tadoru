@@ -335,39 +335,36 @@ fn archived_names(archive: &Path) -> Option<Vec<String>> {
     Some(names)
 }
 
-/// The names of the rows in the main file of the query log of `roots` alone, with no write-ahead
-/// log: a copy of `telemetry.sqlite` with no `-wal` and no `-shm`, opened as immutable, so SQLite
-/// reads that one file. A main file with no table of the rows yet holds none.
-fn main_file_names(roots: &Roots) -> Vec<String> {
-    let scratch = roots.dir.join("main-file");
-    let _ = std::fs::remove_dir_all(&scratch);
-    std::fs::create_dir(&scratch).expect("the scratch directory");
-    let copy = scratch.join(query_log::FILE);
-    std::fs::copy(roots.state().join(query_log::FILE), &copy).expect("the main file copies");
+/// How many frames of the write-ahead log of the running query log in `roots` no checkpoint has
+/// copied into the main file `telemetry.sqlite`, read through SQLite: a passive checkpoint of the
+/// store reports the frames of the log and the frames that it copied. The file itself is never
+/// copied here, because the server writes it at its checkpoints and a copy with no lock can be
+/// torn. A passive checkpoint waits for no reader and copies no frame past the oldest snapshot, so
+/// it moves nothing that a held read keeps. A checkpoint lock that another connection holds is no
+/// error and no busy timeout applies: the call answers with its busy column set and no counts, so
+/// it asks again every 50 ms, up to [`LIMIT`].
+fn frames_not_in_main_file(roots: &Roots) -> i64 {
     let store = rusqlite::Connection::open_with_flags(
-        format!("file:{}?immutable=1", copy.display()),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-            | rusqlite::OpenFlags::SQLITE_OPEN_URI
-            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        roots.state().join(query_log::FILE),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .expect("the copy of the main file opens");
-    let tables: i64 = store
-        .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'queries'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("the schema reads");
-    if tables == 0 {
-        return Vec::new();
+    .expect("the running store opens for a checkpoint");
+    let began = Instant::now();
+    loop {
+        let counts = store.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        });
+        match counts.expect("the checkpoint runs") {
+            (0, log, copied) if log >= 0 && copied >= 0 => return log - copied,
+            (0, ..) => panic!("the store is not in WAL mode"),
+            _ if began.elapsed() < LIMIT => std::thread::sleep(Duration::from_millis(50)),
+            _ => panic!("the checkpoint lock stayed busy for {LIMIT:?}"),
+        }
     }
-    store
-        .prepare("SELECT name FROM queries WHERE name IS NOT NULL")
-        .expect("the rows")
-        .query_map([], |row| row.get(0))
-        .expect("the rows read")
-        .collect::<Result<_, _>>()
-        .expect("each name reads")
 }
 
 /// The id of a text of `telemetry.place`.
@@ -385,8 +382,8 @@ fn id_of(text: &str) -> String {
 /// server answers DNS after both. Break: copy `telemetry.sqlite` as a file rather than through
 /// SQLite, and the second row, still in the write-ahead log of the running store, is not in the
 /// second archive. A read of the store holds its snapshot from before the second row until that
-/// backup ends, so no checkpoint moves the row into the main file, and the test checks that the
-/// main file alone lacks it, so the break shows in every run.
+/// backup ends, so no checkpoint moves the row into the main file, and the test checks through
+/// SQLite that frames of the log are still not in the main file, so the break shows in every run.
 #[test]
 fn a_backup_beside_a_server_carries_the_rows_of_its_store_in_the_state_root() {
     let roots = Roots::new("backup-live-state");
@@ -419,7 +416,7 @@ fn a_backup_beside_a_server_carries_the_rows_of_its_store_in_the_state_root() {
     assert!(before >= 1, "the snapshot holds the first row");
     roots.record(&listen, "second.test.");
     assert!(
-        !main_file_names(&roots).contains(&String::from("second.test.")),
+        frames_not_in_main_file(&roots) > 0,
         "the server moved second.test. into the main file of the query log before the backup, so \
          this run cannot tell a copy of the file alone from a copy through SQLite"
     );
