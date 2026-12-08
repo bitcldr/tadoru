@@ -15,11 +15,12 @@
 //! replaces them, and where the store lost them, the walk reads them from the start itself.
 
 use core::fmt;
+use std::cell::LazyCell;
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use dns_proto::{Class, Message, Name, RData, Record, RecordType, Ttl};
 use tadoru_core::RecordSet;
@@ -270,7 +271,7 @@ pub struct Outside {
 
 /// The route of the name of a server of a stub that sits under a private name of this server:
 /// the route that the name takes for a client. Three
-/// real routes, so an enum and no trait.
+/// real routes, so an enum and no trait, and a route that holds until a deadline.
 #[derive(Debug, Clone)]
 pub enum PrivateRoute {
     /// A zone of this server, with the addresses it holds for the name, read as the routes were
@@ -281,6 +282,42 @@ pub enum PrivateRoute {
     /// Another stub, whose walk is asked with the bounds of this one. That walk takes no private
     /// route of its own, so one lookup never leads to another.
     Stub(Box<StubWalk>),
+    /// The route inside, until the deadline passes at the clock of the walk. Past it the name
+    /// reads as in a zone that holds no address for it. The route that a copy of a secondary gave
+    /// holds so, because the copy answers only until its deadline, which moves with no build.
+    Until(Arc<dyn Deadline>, Box<PrivateRoute>),
+}
+
+/// The deadline of a [`PrivateRoute::Until`]. The resolver reads no zone, so the caller gives the
+/// deadline through this.
+pub trait Deadline: fmt::Debug + Send + Sync {
+    /// Whether the deadline passed at `now`.
+    fn passed(&self, now: SystemTime) -> bool;
+}
+
+/// A route of [`PrivateRoute`] at the clock of a walk: one of the three real routes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Resolved<'r> {
+    /// A zone of this server, with the addresses it holds for the name.
+    Zone(&'r [IpAddr]),
+    /// A `[[forward]]`.
+    Forward(&'r Forwarders),
+    /// Another stub.
+    Stub(&'r StubWalk),
+}
+
+impl PrivateRoute {
+    /// The route at the moment that `now` gives, which it reads once, and only for a route that
+    /// holds until a deadline. A route inside a route with a deadline takes the same moment.
+    fn resolved(&self, now: &LazyCell<SystemTime, impl FnOnce() -> SystemTime>) -> Resolved<'_> {
+        match self {
+            Self::Zone(addresses) => Resolved::Zone(addresses),
+            Self::Forward(forwarders) => Resolved::Forward(forwarders),
+            Self::Stub(other) => Resolved::Stub(other),
+            Self::Until(deadline, _) if deadline.passed(**now) => Resolved::Zone(&[]),
+            Self::Until(_, inner) => inner.resolved(now),
+        }
+    }
 }
 
 /// The two ordinary routes. Two real ways, so an enum and no trait.
@@ -311,12 +348,20 @@ impl Outside {
         }
     }
 
-    /// The route of `server`, a server named under a private name, where one was given.
-    pub(crate) fn route_of(&self, server: &Name<'_>) -> Option<&PrivateRoute> {
-        self.routes
+    /// The route of `server`, a server named under a private name, where one was given, at the
+    /// moment that `wall` gives. `wall` is called once at most, and only for a route that holds
+    /// until a deadline, so a walk that meets no such route never reads the clock.
+    pub(crate) fn route_of(
+        &self,
+        server: &Name<'_>,
+        wall: impl FnOnce() -> SystemTime,
+    ) -> Option<Resolved<'_>> {
+        let route = self
+            .routes
             .iter()
             .find(|(named, _)| named == server)
-            .map(|(_, route)| route)
+            .map(|(_, route)| route)?;
+        Some(route.resolved(&LazyCell::new(wall)))
     }
 
     /// The route that a lookup takes.

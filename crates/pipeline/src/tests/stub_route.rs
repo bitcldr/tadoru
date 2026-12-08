@@ -910,6 +910,411 @@ async fn a_held_flight_of_a_stop_is_not_joined_after_the_recovery() {
     );
 }
 
+/// [`copy_of_a_server`] as a copy that serves by a deadline cell at `at`, with no stop, and the
+/// cell, which a test moves with no publish and no build.
+fn copy_of_a_server_until(
+    at: std::time::SystemTime,
+) -> (Arc<zone::Zones>, zone::copy::CopyDeadline) {
+    use crate::tests::expired::{Stop, expired, stopped_as};
+    let (before, _) = copy_of_a_server();
+    let (set, cells) = stopped_as(&before, &[expired("copy.test")], Stop::Expired);
+    let cell = cells.into_iter().next().expect("the cell of the copy");
+    cell.set(at);
+    (Arc::new(set), cell)
+}
+
+/// A moment 1,000 seconds ahead, where a cell lets its copy serve.
+fn cell_ahead() -> std::time::SystemTime {
+    std::time::SystemTime::now() + Duration::from_secs(1_000)
+}
+
+/// A moment 60 seconds past, where a cell stops its copy.
+fn cell_passed() -> std::time::SystemTime {
+    std::time::SystemTime::now() - Duration::from_secs(60)
+}
+
+/// A service of the stub `corp.test`, whose one server `ns.copy.test` is named in `zones`, with
+/// the questions for [`DC1`] sent to `server`, and an ordinary route to `ordinary`, which a stub
+/// whose servers are all named outside it needs.
+fn corp_over(server: SocketAddr, ordinary: SocketAddr, zones: Arc<zone::Zones>) -> DnsService {
+    DnsService::new().built_with(Settings {
+        forwarding: Forwarding::to(vec![Upstream::udp([ordinary])]),
+        ..with_stubs(
+            server,
+            vec![stub_served_by("corp.test", "ns.copy.test", true)],
+            zones,
+        )
+    })
+}
+
+/// Whether the stub of `service` is marked as one whose work rests on a copy.
+fn rests_on_copy(service: &DnsService) -> bool {
+    let policy = service.inner.policy.load_full();
+    policy.stubs[0]
+        .forwarder
+        .as_ref()
+        .expect("the stub has a route")
+        .rests_on_copy
+}
+
+/// The route that a copy gave a server of a stub follows the cell of the copy on one built policy,
+/// with no publish and no build. The stub `corp.test` has one server, `ns.copy.test`, outside the
+/// stub, whose address is in the copy and is the counting server S. Each step asks a new name, so
+/// the cache of the stub answers none of them: fresh, S hears one question; with the cell 60 s
+/// past, the query is SERVFAIL and S hears none; with the cell 1,000 s ahead again, S hears one
+/// more. The stub is marked. The baseline: a service built with the stop published sends S
+/// nothing, and its stub is not marked. Break: drop the deadline of `route_stub_servers`, and S
+/// hears a question in the second step.
+#[tokio::test]
+async fn a_route_that_a_copy_gave_follows_its_cell() {
+    let (server, asked) = dc1().await;
+    let (ordinary, forwarded) = answering_with(DC1).await;
+    let (zones, cell) = copy_of_a_server_until(cell_ahead());
+    let service = corp_over(server, ordinary, zones);
+    assert!(rests_on_copy(&service), "the stub is marked");
+    let www1 = query_for(b"\x04www1\x04corp\x04test\x00", RecordType::A);
+    assert_eq!(answer_from(&service, &www1).await.rcode(), Rcode::NOERROR);
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "fresh");
+
+    cell.set(cell_passed());
+    let www2 = query_for(b"\x04www2\x04corp\x04test\x00", RecordType::A);
+    assert_eq!(answer_from(&service, &www2).await.rcode(), Rcode::SERVFAIL);
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "past the cell");
+
+    cell.set(cell_ahead());
+    let www3 = query_for(b"\x04www3\x04corp\x04test\x00", RecordType::A);
+    assert_eq!(answer_from(&service, &www3).await.rcode(), Rcode::NOERROR);
+    assert_eq!(asked.load(Ordering::SeqCst), 2, "the cell moved later");
+
+    let (_, stopped) = copy_of_a_server();
+    let published = corp_over(server, ordinary, stopped);
+    assert!(!rests_on_copy(&published), "a published stop marks nothing");
+    assert_eq!(
+        answer_from(&published, &www1).await.rcode(),
+        Rcode::SERVFAIL
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 2, "the published stop");
+    assert_eq!(forwarded.load(Ordering::SeqCst), 0, "the ordinary route");
+}
+
+/// The reverse: a service built while the cell of the copy is 60 s past. The query is SERVFAIL
+/// with no question to S. The cell moves 1,000 s ahead with no build, and the query is answered by
+/// S. Break: judge the cell at the build, and the route stays empty.
+#[tokio::test]
+async fn a_route_built_past_the_cell_opens_when_the_cell_moves_later() {
+    let (server, asked) = dc1().await;
+    let (ordinary, forwarded) = answering_with(DC1).await;
+    let (zones, cell) = copy_of_a_server_until(cell_passed());
+    let service = corp_over(server, ordinary, zones);
+    let www1 = query_for(b"\x04www1\x04corp\x04test\x00", RecordType::A);
+    assert_eq!(answer_from(&service, &www1).await.rcode(), Rcode::SERVFAIL);
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "past the cell");
+
+    cell.set(cell_ahead());
+    let www2 = query_for(b"\x04www2\x04corp\x04test\x00", RecordType::A);
+    assert_eq!(answer_from(&service, &www2).await.rcode(), Rcode::NOERROR);
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "the cell moved later");
+    assert_eq!(forwarded.load(Ordering::SeqCst), 0, "the ordinary route");
+}
+
+/// The routes of a server of a stub named below the cut of a copy, on one built policy each: the
+/// glue at the cut, and the `[[forward]]` past it. Each goes from fresh to expired to fresh again
+/// by its cell alone, with the counts of F and S as in
+/// [`a_route_that_a_copy_gave_follows_its_cell`]. Then the marks of the probe: the mark of the
+/// server with the cell ahead differs from the mark with the cell passed, and the mark with the
+/// cell passed equals the mark under the published stop. Breaks: give the route of a cut no
+/// deadline, and S or F hears a question while the cell passed. Take the mark with no clock, and
+/// the two marks are equal.
+#[tokio::test]
+async fn the_routes_of_a_cut_of_a_copy_follow_its_cell() {
+    use crate::stop::Clock;
+    use crate::tests::expired::routes::{PastTheCut, address_of, copy_published, copy_until};
+    let ns = name("ns.lab.copy.test");
+    for forward in [false, true] {
+        let servers = PastTheCut::new().await;
+        let (set, cell) = copy_until(cell_ahead());
+        let service = servers.service(set, forward);
+        let fresh = answer_from(&service, &address_of("www1.other.test.")).await;
+        assert_eq!(fresh.rcode(), Rcode::NOERROR, "{forward}: fresh");
+        let (f, s) = servers.heard();
+        assert_eq!((f >= 1, s), (forward, 1), "{forward}: fresh");
+
+        cell.set(cell_passed());
+        let expired = answer_from(&service, &address_of("www2.other.test.")).await;
+        assert_eq!(expired.rcode(), Rcode::SERVFAIL, "{forward}: expired");
+        assert_eq!(servers.heard(), (f, s), "{forward}: expired");
+
+        cell.set(cell_ahead());
+        let again = answer_from(&service, &address_of("www3.other.test.")).await;
+        assert_eq!(again.rcode(), Rcode::NOERROR, "{forward}: fresh again");
+        assert_eq!(servers.heard().1, s + 1, "{forward}: fresh again");
+
+        let policy = service.inner.policy.load_full();
+        let now = std::time::SystemTime::now();
+        let open = policy.server_mark(&ns, &Clock::fixed(now));
+        let closed = policy.server_mark(&ns, &Clock::fixed(now + Duration::from_secs(2_000)));
+        assert_ne!(open, closed, "{forward}: the marks across the cell");
+        let published = servers.service(copy_published(), forward);
+        let stopped = published
+            .inner
+            .policy
+            .load_full()
+            .server_mark(&ns, &Clock::fixed(now));
+        assert_eq!(closed, stopped, "{forward}: the mark of the published stop");
+    }
+}
+
+/// The same question across an expiry and an extension, with no alias and no validator, on one
+/// built service. Fresh, S hears it. With the cell 60 s past, it is SERVFAIL with no question to S:
+/// the answer before was stored nowhere, because the route is marked. With the cell 1,000 s ahead
+/// again, S hears it once more: no failure of the step before answers it. The baseline: a service
+/// with the stop published gets SERVFAIL and sends S nothing. Break: drop the mark of the route,
+/// and the second step answers NOERROR from the cache, and the third gets the failure entry.
+#[tokio::test]
+async fn the_same_question_follows_the_cell_of_its_route() {
+    let (server, asked) = dc1().await;
+    let (ordinary, forwarded) = answering_with(DC1).await;
+    let (zones, cell) = copy_of_a_server_until(cell_ahead());
+    let service = corp_over(server, ordinary, zones);
+    let www = query_for(b"\x03www\x04corp\x04test\x00", RecordType::A);
+    assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "fresh");
+
+    cell.set(cell_passed());
+    let failed = answer_from(&service, &www).await;
+    assert_eq!(failed.rcode(), Rcode::SERVFAIL, "past the cell: {failed:?}");
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "past the cell");
+
+    cell.set(cell_ahead());
+    let again = answer_from(&service, &www).await;
+    assert_eq!(again.rcode(), Rcode::NOERROR, "the cell later: {again:?}");
+    assert_eq!(asked.load(Ordering::SeqCst), 2, "the cell later");
+
+    let (_, stopped) = copy_of_a_server();
+    let published = corp_over(server, ordinary, stopped);
+    assert_eq!(answer_from(&published, &www).await.rcode(), Rcode::SERVFAIL);
+    assert_eq!(asked.load(Ordering::SeqCst), 2, "the published stop");
+    assert_eq!(forwarded.load(Ordering::SeqCst), 0, "the ordinary route");
+}
+
+/// A shared flight across an extension. The cell is 60 s past. The hook of the flights holds the
+/// flight of W1 open after it answered, and there the cell moves 1,000 s ahead. W2 joins the held
+/// flight, whose answer is touched, so when the flight ends W2 takes its retry at its own clock and
+/// gets NOERROR from S. W1 gets SERVFAIL. S hears one question. W2 runs on the thread of the test,
+/// which holds its retry: only a waiter that read the touched answer retries, so the retry proves
+/// that W2 joined the held flight. Every wait has a bound of 5 s. Breaks: drop the mark of the
+/// route, or let a waiter take a touched answer, and W2 takes the SERVFAIL of the flight with no
+/// retry.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiter_on_a_flight_that_met_a_closed_route_asks_again() {
+    let (server, asked) = dc1().await;
+    let (ordinary, _) = answering_with(DC1).await;
+    let (zones, cell) = copy_of_a_server_until(cell_passed());
+    let service = corp_over(server, ordinary, zones);
+    let www = query_for(b"\x03www\x04corp\x04test\x00", RecordType::A);
+    let (moved_tx, moved_rx) = tokio::sync::oneshot::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let flights = Arc::clone(&service.inner.policy.load().asking);
+    let held = cell.clone();
+    flights.after_send(move || {
+        tokio::task::block_in_place(|| {
+            held.set(cell_ahead());
+            let _ = moved_tx.send(());
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        });
+    });
+    let w1 = {
+        let (service, www) = (service.clone(), www.clone());
+        tokio::spawn(async move { answer_from(&service, &www).await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), moved_rx)
+        .await
+        .expect("the flight of W1 answered within 5 s")
+        .expect("the hook ran");
+    let (retried, release) = crate::tests::hold_retry(Question {
+        name: name("www.corp.test"),
+        qtype: RecordType::A,
+        qclass: Class::IN,
+    });
+    let mut w2 = std::pin::pin!(answer_from(&service, &www));
+    // W2 joins the held flight, reads its touched answer, and waits for it to leave before its
+    // retry.
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut w2).await;
+    assert!(early.is_err(), "W2 waits on the held flight: {early:?}");
+    let _ = done_tx.send(());
+    let retry = async {
+        retried.notified().await;
+        release.notify_one();
+    };
+    let (w2, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(w2, retry) })
+        .await
+        .expect("W2 retried within 5 s, as a waiter that read the touched answer of the flight");
+    let [w1] = joined([w1]).await;
+    assert_eq!(w1.rcode(), Rcode::SERVFAIL, "the first waiter {w1:?}");
+    assert_eq!(w2.rcode(), Rcode::NOERROR, "the second waiter {w2:?}");
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+/// A server on loopback that hears each question and answers none, until the switch turns: then
+/// it answers each question REFUSED at once.
+async fn silent() -> (
+    SocketAddr,
+    Arc<AtomicUsize>,
+    Arc<std::sync::atomic::AtomicBool>,
+) {
+    let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+    let local = socket.local_addr().unwrap();
+    let heard = Arc::new(AtomicUsize::new(0));
+    let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (counted, refuses) = (Arc::clone(&heard), Arc::clone(&refusing));
+    tokio::spawn(async move {
+        let mut buffer = vec![0u8; 4096];
+        while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+            if crate::not_a_query(&buffer[..len]) {
+                continue;
+            }
+            counted.fetch_add(1, Ordering::SeqCst);
+            if !refuses.load(Ordering::SeqCst) {
+                continue;
+            }
+            let Ok(query) = Message::parse(&buffer[..len]) else {
+                continue;
+            };
+            let mut reply = Message::response_to(&query, 1232).into_owned();
+            reply.set_rcode(Rcode::REFUSED);
+            let mut out = Vec::new();
+            reply.write(&mut out).unwrap();
+            let _ = socket.send_to(&out, from).await;
+        }
+    });
+    (local, heard, refusing)
+}
+
+/// The timeout hold across an expiry and an extension. The stub `corp.test` has two servers, both
+/// named outside it: `ns.copy.test`, whose address in the copy is the counting server S, and
+/// `dc2.home.test`, whose address in a primary is a silent server. The query deadline is shorter
+/// than the wait of the walk on the silent server. One service is built once.
+///
+/// - The cell is 60 s past. The client asks `www.corp.test`. The walk finds no address of the
+///   server in the copy and waits on the silent server, so the deadline of the query ends first:
+///   SERVFAIL. The policy holds a copy with a cell, so no timeout hold is written, and S hears no
+///   question. The silent server then refuses each question at once, and the test waits for the
+///   flight to end.
+/// - The cell moves 1,000 s ahead, with no publish. Within the second of a hold, the same client
+///   asks the same question. The refusal of the other server sends the walk to S: NOERROR, and S
+///   hears one question.
+/// - The control: the same steps on a service whose zones hold no copy, with the silent server
+///   alone. The timeout hold is written, and the second query gets SERVFAIL from it with no
+///   question to the server.
+///
+/// Breaks: write the timeout hold whatever the zones, and the second query gets SERVFAIL from the
+/// hold, with no question to S. Give the route of the copy no deadline, and S hears the first
+/// question past the cell.
+#[tokio::test]
+async fn the_timeout_hold_is_not_written_over_a_copy() {
+    const SILENT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(192, 0, 2, 55);
+    let client = "192.0.2.10";
+    for copy in [true, false] {
+        let (server, asked) = dc1().await;
+        let (quiet, heard, refusing) = silent().await;
+        let (ordinary, _) = answering_with(DC1).await;
+        let base = resolver::Iteration::new(
+            resolver::UpstreamClient::new().with_timeout(Duration::from_millis(250)),
+            Arc::new(resolver::Delegations::default()),
+            resolver::Limits::default(),
+        )
+        .with_hints(Vec::new())
+        .with_route(std::net::IpAddr::V4(DC1), server)
+        .with_route(std::net::IpAddr::V4(SILENT), quiet);
+        let home = format!(
+            "$TTL 300\n@ IN SOA ns.home.test. admin.home.test. ( 1 3600 600 604800 300 )\n\
+             @ IN NS ns.home.test.\nns IN A 192.0.2.9\ndc2 IN A {SILENT}\n"
+        );
+        let (zones, cell, text) = match copy {
+            true => {
+                use crate::tests::expired::{Stop, expired, secondaries, stopped_as};
+                let copied = format!(
+                    "$TTL 300\n@ IN SOA ns.copy.test. admin.copy.test. ( 7 3600 600 604800 300 )\n\
+                     @ IN NS ns.copy.test.\nns IN A {DC1}\n"
+                );
+                let set = secondaries(
+                    &zones_from(&[
+                        ("copy-test", "copy.test.", &copied),
+                        ("home-test", "home.test.", &home),
+                    ]),
+                    &["copy.test"],
+                );
+                let (set, cells) = stopped_as(&set, &[expired("copy.test")], Stop::Expired);
+                let cell = cells.into_iter().next().expect("the cell of the copy");
+                cell.set(cell_passed());
+                let text =
+                    "corp.test. 300 IN NS ns.copy.test.\ncorp.test. 300 IN NS dc2.home.test.\n";
+                (Arc::new(set), Some(cell), text)
+            }
+            false => (
+                zones_from(&[("home-test", "home.test.", &home)]),
+                None,
+                "corp.test. 300 IN NS dc2.home.test.\n",
+            ),
+        };
+        let servers = zone::StubServers::read(&name("corp.test"), text).expect("a stub");
+        let stub = zone::StubZone::new(
+            zone::ZoneId::new("corp-test").expect("an id"),
+            name("corp.test"),
+            true,
+            zone::StubSource::Static(servers),
+        )
+        .expect("a stub zone");
+        let stubs = zone::Stubs::new(vec![stub], &zones).expect("a set of stubs");
+        let service = DnsService::new().built_with(Settings {
+            forwarding: Forwarding::to(vec![Upstream::udp([ordinary])]),
+            walk: Some(WalkBase::Stubs(base)),
+            stubs: Arc::new(stubs),
+            zones,
+            deadline: Duration::from_millis(100),
+            ..settings()
+        });
+        let www = query_for(b"\x03www\x04corp\x04test\x00", RecordType::A);
+        let first = answer_as(&service, &www, client).await;
+        assert_eq!(first.rcode(), Rcode::SERVFAIL, "{copy}: the deadline");
+        refusing.store(true, Ordering::SeqCst);
+        let policy = service.inner.policy.load_full();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !policy.asking.is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the flight ended within 1 s");
+        let request = Message::parse(&www).expect("a query this test wrote");
+        let held = service.inner.suppressed.holds(
+            client.parse().expect("an address"),
+            &request.questions[0],
+            policy.cache_generation,
+            Instant::now(),
+        );
+        assert_eq!(held, !copy, "{copy}: the timeout hold");
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "{copy}: S past the cell");
+        let heard_before = heard.load(Ordering::SeqCst);
+        assert!(heard_before >= 1, "{copy}: the silent server");
+        if let Some(cell) = &cell {
+            cell.set(cell_ahead());
+        }
+        let second = answer_as(&service, &www, client).await;
+        match copy {
+            true => {
+                assert_eq!(second.rcode(), Rcode::NOERROR, "the cell later: {second:?}");
+                assert_eq!(asked.load(Ordering::SeqCst), 1, "S");
+            }
+            false => {
+                assert_eq!(second.rcode(), Rcode::SERVFAIL, "the hold");
+                assert_eq!(heard.load(Ordering::SeqCst), heard_before, "the hold");
+            }
+        }
+    }
+}
+
 /// The zone `lab.example.net` of the operator, which holds `ns.lab.example.net` at
 /// [`DC1`], on where `enabled`.
 fn lab_net(enabled: bool) -> Arc<zone::Zones> {
@@ -6674,6 +7079,172 @@ mod dnssec {
                     .held_chase(&forwarder, &question, &policy, None)
                     .is_some();
                 assert_eq!(held, !marked, "{marked}: the hold of the chase");
+            }
+        }
+
+        /// [`signed_settings`] with the stub `corp.test` served by `dc` under the name
+        /// `ns.copy.test`, outside the stub, whose address is in the copy `copy.test` of this
+        /// server, with a deadline cell at `at`. Gives the settings, the cell, and the same set
+        /// with the stop of the copy published.
+        async fn corp_in_a_copy(
+            root: &Signed,
+            public: &Served,
+            dc: &Served,
+            at: std::time::SystemTime,
+        ) -> (Settings, zone::copy::CopyDeadline, Arc<zone::Zones>) {
+            use crate::tests::expired::{Stop, expired, secondaries, stopped_as};
+            let stubs: [(&str, &[&Served]); 1] = [("corp.test", &[dc])];
+            let settings = signed_settings(root, public, &stubs, Vec::new(), Arc::default()).await;
+            let text = format!(
+                "$TTL 300\n@ IN SOA ns.copy.test. admin.copy.test. ( 7 3600 600 604800 300 )\n\
+                 @ IN NS ns.copy.test.\nns IN A {}\n",
+                dc.ip()
+            );
+            let before = secondaries(
+                &zones_from(&[("copy-test", "copy.test.", &text)]),
+                &["copy.test"],
+            );
+            let (set, cells) = stopped_as(&before, &[expired("copy.test")], Stop::Expired);
+            let cell = cells.into_iter().next().expect("the cell of the copy");
+            cell.set(at);
+            let (published, _) = stopped_as(&before, &[expired("copy.test")], Stop::Published);
+            let zones = Arc::new(set);
+            let stubs = zone::Stubs::new(
+                vec![stub_served_by("corp.test", "ns.copy.test", true)],
+                &zones,
+            )
+            .expect("a set of stubs");
+            let settings = Settings {
+                stubs: Arc::new(stubs),
+                zones,
+                ..settings
+            };
+            (settings, cell, Arc::new(published))
+        }
+
+        /// The hold of a chase across an expiry and an extension. U answers `alias.example.`
+        /// with a signed CNAME to `www.corp.test.`, which the chase asks on the stub
+        /// `corp.test`, whose one server is named in a copy. The control: a fresh service with
+        /// the cell 1,000 s ahead answers NOERROR, and the server of the stub hears one
+        /// question, so the fixture fails for its cell alone. With the cell 60 s past, the
+        /// query is SERVFAIL, the server of the stub hears no question more, and nothing is
+        /// held. With the cell moved 1,000 s ahead, with no publish, the same query gets the
+        /// target with NOERROR, and the server of the stub hears one question more. Breaks: let
+        /// `hold_failed_chase` write a hold whatever the marks, and the second query gets the
+        /// held SERVFAIL with no question to the stub. Give the route of the copy no deadline,
+        /// and the first query past the cell is NOERROR.
+        #[tokio::test]
+        async fn a_chase_into_a_route_past_its_cell_holds_nothing() {
+            let (root, public, dc, corp, example) = two_zones();
+            public.put(alias_into_corp(&example));
+            dc.put(corp.sign(vec![host_in("www", &corp.apex)]));
+            let (open, _, _) = corp_in_a_copy(&root, &public, &dc, cell_ahead()).await;
+            let control = answer_from(&DnsService::new().built_with(open), &alias_query()).await;
+            assert_eq!(control.rcode(), Rcode::NOERROR, "the control: {control:?}");
+            assert_eq!(dc.heard("www.corp.test", RecordType::A), 1, "the control");
+            let (settings, cell, _) = corp_in_a_copy(&root, &public, &dc, cell_passed()).await;
+            let service = DnsService::new().built_with(settings);
+            let failed = answer_from(&service, &alias_query()).await;
+            assert_eq!(failed.rcode(), Rcode::SERVFAIL, "past the cell: {failed:?}");
+            assert_eq!(dc.heard("www.corp.test", RecordType::A), 1, "past the cell");
+            let policy = service.inner.policy.load_full();
+            let forwarder = Arc::clone(policy.forwarder.as_ref().expect("forwarders"));
+            let question = Question {
+                name: name("alias.example"),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            };
+            let held = service.held_chase(&forwarder, &question, &policy, None);
+            assert!(held.is_none(), "the hold of the chase");
+
+            cell.set(cell_ahead());
+            let again = answer_from(&service, &alias_query()).await;
+            assert_eq!(again.rcode(), Rcode::NOERROR, "the cell later: {again:?}");
+            assert_eq!(
+                data_of(&again),
+                [RData::Cname(name("www.corp.test")), RData::A(GOOD)]
+            );
+            assert_eq!(
+                dc.heard("www.corp.test", RecordType::A),
+                2,
+                "the cell later"
+            );
+        }
+
+        /// The read of the chain store of a stub whose route a copy gave marks the clock of the
+        /// read, as a question on the route does: a step of a chase can judge by a link of
+        /// that store with no question asked. The control, a stub given by its address, marks
+        /// nothing. Each read gives the store of the stub. Break: drop the mark of
+        /// `chain_store`, and the read of the marked stub leaves its clock unmarked.
+        #[tokio::test]
+        async fn a_read_of_the_chain_store_of_a_marked_stub_marks_the_clock() {
+            for copy in [true, false] {
+                let (root, public, dc, _, _) = two_zones();
+                let settings = match copy {
+                    true => corp_in_a_copy(&root, &public, &dc, cell_ahead()).await.0,
+                    false => {
+                        let stubs: [(&str, &[&Served]); 1] = [("corp.test", &[&dc])];
+                        signed_settings(&root, &public, &stubs, Vec::new(), Arc::default()).await
+                    }
+                };
+                let service = DnsService::new().built_with(settings);
+                let policy = service.inner.policy.load_full();
+                let fallback = resolver::Chain::new(resolver::Chain::FORWARD_BYTES);
+                let clock = crate::stop::Clock::fixed(std::time::SystemTime::now());
+                let store = policy.chain_store(&name("corp.test"), &fallback, &clock);
+                let stub = stub_links(&service, "corp.test");
+                assert!(std::ptr::eq(store, &*stub), "{copy}: the store of the stub");
+                assert_eq!(clock.touched(), copy, "{copy}: the mark");
+            }
+        }
+
+        /// A probe that crosses the deadline of the copy that gave the route of its stub. The
+        /// probe of `corp.test` goes over the stub, whose one server is named in a copy, so its
+        /// trust holds the mark of that route. The cell stays at T + 1,000 s, and the first
+        /// look takes a clock fixed at T. The server of the stub holds its reply until the test
+        /// lets it go. With the last look at T + 2,000 s, past the cell, the route reads
+        /// closed, and the probe is Failed. The control, with the last look at T + 10 s, is
+        /// Fixed. The baseline, with the last look at T + 10 s and the stop of the copy
+        /// published while the reply is held, is Failed. Each wait has a bound of 5 s, and a
+        /// probe that ends before the server of the stub hears it fails the test. Break: take the
+        /// last look with the first clock, and the first case is Fixed.
+        #[tokio::test]
+        async fn a_probe_across_the_deadline_of_its_route_decides_nothing() {
+            use crate::stop::Clock;
+            let t = std::time::SystemTime::now();
+            let at = |seconds: u64| Clock::fixed(t + Duration::from_secs(seconds));
+            for (last, publish, want) in [
+                (2_000, false, Probed::Failed),
+                (10, false, Probed::Fixed),
+                (10, true, Probed::Failed),
+            ] {
+                let (root, public, dc, _, _) = two_zones();
+                let (settings, _cell, published) =
+                    corp_in_a_copy(&root, &public, &dc, t + Duration::from_secs(1_000)).await;
+                let service = DnsService::new().built_with(settings);
+                let (arrived, release) = dc.hold("corp.test");
+                let mut probing = tokio::spawn({
+                    let (service, first, last) = (service.clone(), at(0), at(last));
+                    async move { service.probe_at(&name("corp.test"), first, last).await }
+                });
+                tokio::select! {
+                    () = arrived.notified() => {}
+                    ended = &mut probing => {
+                        panic!("the probe ended before the stub heard it: {ended:?}")
+                    }
+                    () = tokio::time::sleep(Duration::from_secs(5)) => {
+                        panic!("the server of the stub heard no probe within 5 s")
+                    }
+                }
+                if publish {
+                    service.reload_zones(Arc::clone(&published), None);
+                }
+                release.send(true).unwrap();
+                let probed = tokio::time::timeout(Duration::from_secs(5), probing)
+                    .await
+                    .expect("the probe ended within 5 s")
+                    .expect("the probe task");
+                assert_eq!(probed, want, "T + {last} s, published {publish}");
             }
         }
 

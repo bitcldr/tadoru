@@ -531,7 +531,7 @@ fn a_publish_that_moves_the_stop_of_a_secondary_moves_the_generation() {
 }
 
 /// The reads of a route past a cut of a copy.
-mod routes;
+pub(super) mod routes;
 
 /// The flights of a question whose work read a cell.
 mod flights;
@@ -541,3 +541,6 @@ mod cut;
 
 /// A chain across routes whose middle half read a cell.
 pub(super) mod chains;
+
+/// The designation of a name that a copy holds.
+mod designated;

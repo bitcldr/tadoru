@@ -169,9 +169,13 @@ impl DnsService {
             Ok(answer) => answer,
             // The query's own deadline cut the resolution short, before it could hold its
             // failure. A walk that outlasted the query is costly, so it is held here.
-            // Found by review.
+            // Found by review. A policy whose zones hold a copy with a deadline cell holds
+            // nothing here: the flight that the query waited on can still read the cell, and it
+            // marks its own work, which this hold cannot read.
             Err(_) => {
-                if !policy.settings.rates.bypasses(ctx.client_ip()) {
+                if !policy.settings.rates.bypasses(ctx.client_ip())
+                    && !crate::stop::rests_on_copies(policy)
+                {
                     self.inner.suppressed.hold(
                         ctx.client_ip(),
                         &request.questions[0],

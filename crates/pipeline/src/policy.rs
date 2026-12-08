@@ -1159,7 +1159,7 @@ impl DnsService {
     /// The answer at `_dns.resolver.arpa` that names the encrypted endpoints of this node, or
     /// `None` where the built-in zone answers NODATA instead.
     ///
-    /// Four conditions, beside the recursion gate that the caller already passed:
+    /// Five conditions, beside the recursion gate that the caller already passed:
     ///
     /// 1. The question is `_dns.resolver.arpa` of type SVCB, in class IN, which the caller holds.
     /// 2. The settings hold a designation with a set for the address the query arrived on.
@@ -1170,6 +1170,10 @@ impl DnsService {
     ///    test before the zone does, so a group that blocks either type would get no listener
     ///    address. The test runs per query, so a blocklist refresh reaches the next answer. The
     ///    setting, the switch and the bypass subnets apply as for any other question.
+    /// 5. The zone of the TargetName is not stopped at `clock`, the clock of the query. The build
+    ///    took the address of the name as a copy serves it, and the lookup of the client would get
+    ///    SERVFAIL from a copy past its deadline. So the answer moves with the deadline cell, with
+    ///    no build.
     ///
     /// Two kinds of record then drop for one client, read by the address it is answered for. A
     /// client in `http_trust` loses the DoH records, because the DoH listener wants a client header
@@ -1183,6 +1187,7 @@ impl DnsService {
         policy: &Arc<Policy>,
         group: &Group,
         held: &blocklist::Sources,
+        clock: &crate::stop::Clock,
     ) -> Option<Answer<'a>> {
         if question.qtype != RecordType::SVCB
             || Name::from_text("_dns.resolver.arpa")? != question.name
@@ -1207,6 +1212,10 @@ impl DnsService {
             return None;
         }
         let target = &set.additional().name;
+        let zone = settings.zones.covering(target);
+        if zone.is_some_and(|zone| crate::stop::stopped(zone, clock)) {
+            return None;
+        }
         if !self.blocking_off(&settings.blocking) {
             for qtype in [RecordType::A, RecordType::AAAA] {
                 let lookup = Question {

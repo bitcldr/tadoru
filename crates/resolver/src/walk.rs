@@ -7,7 +7,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use dns_proto::{Class, Name, Question, Record, RecordType};
 
@@ -141,6 +141,9 @@ pub struct Walk {
     /// Why the exchanges asked now are asked: the question, or a lookup or a chain question nested
     /// in it. Each step of the walk takes it.
     purpose: Purpose,
+    /// The wall clock of this resolution, read at the first use of a route with a deadline and the
+    /// same for the rest of it, its nested lookups included.
+    wall: Option<SystemTime>,
 }
 
 impl Walk {
@@ -160,7 +163,15 @@ impl Walk {
             aliased: Vec::new(),
             path: Path::off(),
             purpose: Purpose::Answer,
+            wall: None,
         }
+    }
+
+    /// The wall clock of this resolution: read at the first call, and the same moment at each call
+    /// after it. One resolution judges each route with a deadline at one moment, so two lookups of
+    /// one walk never disagree.
+    pub(crate) fn wall(&mut self) -> SystemTime {
+        *self.wall.get_or_insert_with(read_wall)
     }
 
     /// The same walk, its datagrams offering what `offer`, the state of the client question, says.
@@ -689,5 +700,51 @@ mod tests {
             walk.begin_lookup(&name("ns8.example.org")),
             Err(Bound::Lookups)
         );
+    }
+}
+
+/// The wall clock, as [`Walk::wall`] reads it.
+#[cfg(not(test))]
+fn read_wall() -> SystemTime {
+    SystemTime::now()
+}
+
+/// The wall clock in a test build: the source that a test set on this thread, or the wall clock.
+#[cfg(test)]
+fn read_wall() -> SystemTime {
+    wall_source::read()
+}
+
+/// The source of the wall clock of the walks on one thread of a test, which a test sets to count
+/// its reads.
+#[cfg(test)]
+pub(crate) mod wall_source {
+    use std::cell::RefCell;
+    use std::time::SystemTime;
+
+    thread_local! {
+        static SOURCE: RefCell<Option<Box<dyn FnMut() -> SystemTime>>> = const { RefCell::new(None) };
+    }
+
+    /// Read the wall clock from `source` on this thread, until the value that this gives goes.
+    pub(crate) fn set(source: impl FnMut() -> SystemTime + 'static) -> Set {
+        SOURCE.with(|held| *held.borrow_mut() = Some(Box::new(source)));
+        Set
+    }
+
+    /// The source of [`set`], which ends where this goes.
+    pub(crate) struct Set;
+
+    impl Drop for Set {
+        fn drop(&mut self) {
+            SOURCE.with(|held| *held.borrow_mut() = None);
+        }
+    }
+
+    pub(super) fn read() -> SystemTime {
+        SOURCE.with(|held| match held.borrow_mut().as_mut() {
+            Some(source) => source(),
+            None => SystemTime::now(),
+        })
     }
 }

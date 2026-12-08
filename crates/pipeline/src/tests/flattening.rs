@@ -1221,7 +1221,10 @@ fn a_built_service_has_its_own_sets() {
     assert!(first.flattened().get(&apex).is_some());
 }
 
-/// The owners of a stopped zone are not flattened: the zone answers no query.
+/// The owners of a stopped zone are not flattened: the zone answers no query. A copy of a
+/// secondary holds no owner, because a transfer carries no ANAME: a copy made from the transfer of
+/// a zone with an owner holds none, before its deadline or past it. So the read of the owners at a
+/// build meets no copy, and the form of a copy past its deadline has no case here.
 #[test]
 fn a_stopped_zone_has_no_owners_to_flatten() {
     let text = "$TTL 300\n\
@@ -1232,8 +1235,26 @@ fn a_stopped_zone_has_no_owners_to_flatten() {
     let zones = zones_from(&[("example-test", "example.test.", text)]);
     assert_eq!(aname_owners_of(&zones).len(), 1);
     let id = zone::ZoneId::new("example-test").expect("an id this test wrote");
-    let stopped = zones.with_stopped(&[(id, Arc::from("damaged"))]);
+    let stopped = zones.with_stopped(&[(id.clone(), Arc::from("damaged"))]);
     assert!(aname_owners_of(&stopped).is_empty());
+    let zone = zones
+        .iter()
+        .find(|zone| *zone.id() == id)
+        .expect("the zone");
+    let mut records: Vec<_> = zone.transfer_order().cloned().collect();
+    // The closing SOA is the opening one again.
+    records.pop();
+    let cell = zone::copy::CopyDeadline::new(
+        std::time::SystemTime::now() + std::time::Duration::from_secs(1_000),
+    );
+    let copy = zone::copy::Copy::whole(id, zone.apex().clone(), records)
+        .expect("the transfer of a zone makes a copy")
+        .with_deadline(&cell)
+        .into_zone();
+    let copied = zones
+        .with_zones(vec![copy])
+        .expect("the copy takes its place");
+    assert!(aname_owners_of(&copied).is_empty(), "a copy holds no owner");
 }
 
 /// The owners of a zone turned off are not flattened, though the built-in zone that answers in

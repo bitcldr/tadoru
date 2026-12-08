@@ -3312,12 +3312,12 @@ impl Iteration {
         if let Some(private) = outside.private_of(server) {
             // The route of the private name, where the caller gave one, and with the bounds of
             // this walk.
-            return match outside.route_of(server) {
+            return match outside.route_of(server, || walk.wall()) {
                 // The addresses of the families of the mode, in its order, as a lookup asks for
                 // them: IPv6 first where it is preferred, and where the mode asks for one family
                 // alone, the first that has an address. Review found the order of the zone kept,
                 // and then IPv6 asked under `Enabled` after IPv4 failed.
-                Some(crate::stub::PrivateRoute::Zone(addresses)) => {
+                Some(crate::stub::Resolved::Zone(addresses)) => {
                     let (families, both) = self.families();
                     let family = |address: &IpAddr| match address {
                         IpAddr::V4(_) => RecordType::A,
@@ -3337,10 +3337,10 @@ impl Iteration {
                     }
                     Ok(found)
                 }
-                Some(crate::stub::PrivateRoute::Forward(forwarders)) => {
+                Some(crate::stub::Resolved::Forward(forwarders)) => {
                     self.ask_forwarders(forwarders, walk, server, until).await
                 }
-                Some(crate::stub::PrivateRoute::Stub(other)) => {
+                Some(crate::stub::Resolved::Stub(other)) => {
                     other.look_up_for(walk, server, until).await
                 }
                 None => Err(IterationError::PrivateName {

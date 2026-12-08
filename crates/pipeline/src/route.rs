@@ -641,10 +641,13 @@ pub(crate) fn renew_chains(policy: &mut Policy, running: &Policy, epochs: &Epoch
 /// below the cut, and the glue of the cut only where none does. Each walk gets its routes, none
 /// included, so a publish whose zones hold a server no more drops the route that the walk kept.
 /// Review found both.
+///
+/// A route that a copy gave holds until the deadline of the copy: the build reads no clock, and the
+/// walk judges the cell at its own ([`stop::CopyGate`]). So the route closes when the cell passes,
+/// and opens again when a check moves it later, with no build. A stub with such a route is marked
+/// ([`Forwarder::rests_on_copy`]), so what its work brings back goes into no shared store.
 pub(crate) fn route_stub_servers(policy: &mut Policy) {
     use resolver::stub::PrivateRoute;
-    // The clock of the build. The route of a server of a stub reads no stop.
-    let clock = Clock::new();
     // The walks as they are, without routes of their own, for a server named under another stub.
     let walks: Vec<(Name<'static>, resolver::StubWalk)> = policy
         .stubs
@@ -667,7 +670,8 @@ pub(crate) fn route_stub_servers(policy: &mut Policy) {
             .start()
             .outside_servers()
             .filter_map(|server| {
-                let route = match policy.server_route(server, &clock) {
+                let (route, cell) = policy.server_route_open(server);
+                let route = match route {
                     Route::Zone(zone) => PrivateRoute::Zone(addresses_in(zone, server)),
                     Route::Forwarded(forward) => {
                         PrivateRoute::Forward(Box::new(resolver::stub::Forwarders::new(
@@ -682,41 +686,62 @@ pub(crate) fn route_stub_servers(policy: &mut Policy) {
                     }
                     Route::Upstream => return None,
                 };
+                let route = match cell {
+                    Some(cell) => {
+                        PrivateRoute::Until(Arc::new(stop::CopyGate(cell.clone())), Box::new(route))
+                    }
+                    None => route,
+                };
                 Some((server.clone(), route))
             })
             .collect();
+        let rests_on_copy = routes
+            .iter()
+            .any(|(_, route)| matches!(route, PrivateRoute::Until(..)));
         let walk = RouteWalk::Stub(walk.clone().with_routes(routes));
-        policy.stubs[at].forwarder = Some(Arc::new(forwarder.with_walk(walk)));
+        policy.stubs[at].forwarder = Some(Arc::new(Forwarder {
+            rests_on_copy,
+            ..forwarder.with_walk(walk)
+        }));
     }
 }
 
 impl Policy {
-    /// The route of `server`, a server of a stub named outside it, as [`route_stub_servers`] gives
-    /// it to the walk of the stub.
-    fn server_route(&self, server: &Name<'_>, clock: &Clock) -> Route<'_> {
+    /// The route of `server`, a server of a stub named outside it, as the zones serve it, with the
+    /// deadline cell of the zone that gives it, where that zone is a copy that answers by one. The
+    /// route can come from a cut of the copy, and takes the same cell. A zone with a published stop
+    /// gives itself, which holds no address and no cut, and no cell. [`route_stub_servers`] gives
+    /// the walk the route until the cell, and the probe marks it at its clock.
+    fn server_route_open(
+        &self,
+        server: &Name<'_>,
+    ) -> (Route<'_>, Option<&zone::copy::CopyDeadline>) {
         let question = Question {
             name: server.clone(),
             qtype: RecordType::A,
             qclass: Class::IN,
         };
-        match self.route(&question, false, clock) {
-            Route::Zone(zone) => match zone.look_up(server, RecordType::A) {
-                // The cut hands the name on: to a stub or a forward that covers it, then to a zone
-                // of this build at or below the cut, such as a delegated `home.arpa`, and to the
-                // glue of the cut only where none does.
-                zone::Found::Referral(cut) => match self.elsewhere(server) {
-                    Route::Upstream => self
-                        .settings
-                        .zones
-                        .covering_in(server, zone::Origin::BuiltIn)
-                        .filter(|built| built.apex().is_subdomain_of(cut.name()))
-                        .map_or(Route::Zone(zone), Route::Zone),
-                    other => other,
-                },
-                _ => Route::Zone(zone),
+        // A question of type A reads no stop, so the clock of this route is never read.
+        let zone = match self.route(&question, false, &Clock::new()) {
+            Route::Zone(zone) => zone,
+            route => return (route, None),
+        };
+        let route = match zone.look_up(server, RecordType::A) {
+            // The cut hands the name on: to a stub or a forward that covers it, then to a zone of
+            // this build at or below the cut, such as a delegated `home.arpa`, and to the glue of
+            // the cut only where none does.
+            zone::Found::Referral(cut) => match self.elsewhere(server) {
+                Route::Upstream => self
+                    .settings
+                    .zones
+                    .covering_in(server, zone::Origin::BuiltIn)
+                    .filter(|built| built.apex().is_subdomain_of(cut.name()))
+                    .map_or(Route::Zone(zone), Route::Zone),
+                other => other,
             },
-            route => route,
-        }
+            _ => Route::Zone(zone),
+        };
+        (route, stop::cell_of(zone))
     }
 }
 
@@ -728,9 +753,10 @@ fn past_a_cut(zone: &zone::Zone, name: &Name<'_>, qtype: RecordType, clock: &Clo
 }
 
 /// The addresses that `zone` holds for `server`: its address sets, or the glue at a cut above it.
-/// An alias gives none (RFC 2181 section 10.3), and a stopped zone gives none.
+/// An alias gives none (RFC 2181 section 10.3), and a zone with a published stop gives none. The
+/// deadline of a copy is judged where the route is used, at the clock of its use.
 fn addresses_in(zone: &zone::Zone, server: &Name<'_>) -> Vec<std::net::IpAddr> {
-    if zone.stopped().is_some() {
+    if stop::published_alone(zone) {
         return Vec::new();
     }
     let mut addresses = Vec::new();
@@ -845,7 +871,7 @@ enum Asks {
 
 /// The route of one server of a stub named outside it ([`Policy::server_mark`]).
 #[derive(Debug, PartialEq, Eq)]
-enum ServerMark {
+pub(crate) enum ServerMark {
     /// The addresses that a zone of this server holds for it.
     Zone(Vec<std::net::IpAddr>),
     /// The upstreams of the `[[forward]]` at this suffix.
@@ -1598,7 +1624,7 @@ impl Policy {
             .as_ref()
             .or(self.settings.dnssec.as_ref())?;
         let trust = ProbeTrust {
-            data: self.route_mark(forwarder),
+            data: self.route_mark(forwarder, clock),
             judge: Arc::clone(&validator.chain),
             anchors: Arc::clone(&validator.anchors),
             changes: validator.anchors.changes(),
@@ -1612,7 +1638,7 @@ impl Policy {
     /// are in the order of their names in canonical form, whatever the order of the start, as
     /// `resolver::StubStart` compares its servers. So a refresh that learns the same servers in
     /// another order leaves the mark as it is. Review found the order read.
-    fn route_mark(&self, forwarder: &Forwarder) -> RouteMark {
+    fn route_mark(&self, forwarder: &Forwarder, clock: &Clock) -> RouteMark {
         let asks = match &forwarder.walk {
             Some(RouteWalk::Root(_)) => Asks::Root,
             Some(RouteWalk::Stub(walk)) => {
@@ -1622,7 +1648,7 @@ impl Policy {
                     .map(|server| {
                         let mut canonical = Vec::new();
                         server.write_canonical(&mut canonical);
-                        (canonical, server.clone(), self.server_mark(server))
+                        (canonical, server.clone(), self.server_mark(server, clock))
                     })
                     .collect();
                 servers.sort_by(|one, other| one.0.cmp(&other.0));
@@ -1646,11 +1672,17 @@ impl Policy {
         }
     }
 
-    /// The route of `server`, a server of a stub named outside it, as the probe reads it: the one
-    /// that [`route_stub_servers`] gives the walk. The addresses of a zone are in order, so a zone
-    /// that holds the same addresses in another order gives the same mark.
-    fn server_mark(&self, server: &Name<'_>) -> ServerMark {
-        match self.server_route(server, &Clock::new()) {
+    /// The route of `server`, a server of a stub named outside it, as the probe reads it at
+    /// `clock`: the one that [`route_stub_servers`] gives the walk. The addresses of a zone are in
+    /// order, so a zone that holds the same addresses in another order gives the same mark. Past
+    /// the deadline of the copy that gave the route, the mark is that of a zone with no address,
+    /// as for a published stop, so a probe across the deadline sees its route moved.
+    pub(crate) fn server_mark(&self, server: &Name<'_>, clock: &Clock) -> ServerMark {
+        let (route, cell) = self.server_route_open(server);
+        if cell.is_some_and(|cell| stop::passed(cell, clock)) {
+            return ServerMark::Zone(Vec::new());
+        }
+        match route {
             Route::Zone(zone) => {
                 let mut addresses = addresses_in(zone, server);
                 addresses.sort_unstable();
@@ -1681,7 +1713,7 @@ impl Policy {
                     qclass: Class::IN,
                 };
                 marks.push(match self.chain_route(&question, clock) {
-                    ChainRoute::Ask(forwarder) => ChainMark::Ask(self.route_mark(forwarder)),
+                    ChainRoute::Ask(forwarder) => ChainMark::Ask(self.route_mark(forwarder, clock)),
                     ChainRoute::Local => ChainMark::Local,
                     ChainRoute::Unreachable => ChainMark::Unreachable,
                 });
@@ -1868,10 +1900,17 @@ impl Policy {
             qclass: Class::IN,
         };
         match self.chain_route(&question, clock) {
-            ChainRoute::Ask(forwarder) => forwarder
-                .validator
-                .as_deref()
-                .map_or(fallback, |validator| &*validator.chain),
+            // A route that a copy gave marks the work that reads its store, as one that asks on it
+            // does: a step of a chase can judge by its links with no question asked.
+            ChainRoute::Ask(forwarder) => {
+                if forwarder.rests_on_copy {
+                    clock.touch();
+                }
+                forwarder
+                    .validator
+                    .as_deref()
+                    .map_or(fallback, |validator| &*validator.chain)
+            }
             ChainRoute::Local | ChainRoute::Unreachable => fallback,
         }
     }

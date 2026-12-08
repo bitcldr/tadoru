@@ -226,13 +226,15 @@ impl Designation {
 
 /// The addresses the local zones of this node answer for `name`, A and AAAA together, with no
 /// upstream asked. A public record of the name can give a WAN address, so nothing else is read. An
-/// alias gives no address here: the answer is not one address of the name. A stopped zone gives
-/// none either, because it answers SERVFAIL for the name.
+/// alias gives no address here: the answer is not one address of the name. A zone with a published
+/// stop gives none either, because it answers SERVFAIL for the name. A copy gives its addresses as
+/// it serves them, whatever its deadline: the designation is built once per revision, and its
+/// answer reads the stop of the zone of the name at the clock of each query.
 pub fn local_answer(zones: &zone::Zones, name: &Name<'_>) -> Vec<IpAddr> {
     let Some(zone) = zones.covering(name) else {
         return Vec::new();
     };
-    if zone.stopped().is_some() {
+    if crate::stop::published_alone(zone) {
         return Vec::new();
     }
     let mut addresses = Vec::new();
@@ -677,6 +679,32 @@ mod tests {
         let stopped = zones.with_stopped(&[(home, std::sync::Arc::from("damaged"))]);
         assert!(local_answer(&stopped, &name).is_empty());
         assert!(local_answer(&zones, &Name::from_text("dns.example.net").unwrap()).is_empty());
+    }
+
+    /// The local answer of a copy reads the published stop alone: a copy past its deadline with no
+    /// stop published gives its address, as one before its deadline does, and the published stop
+    /// gives none. The answer of `_dns.resolver.arpa` judges the deadline at the clock of its
+    /// query. Break: read the stop at a clock of the build in `local_answer`, and the copy past its
+    /// cell gives no address.
+    #[test]
+    fn the_local_answer_of_a_copy_reads_the_published_stop_alone() {
+        use crate::tests::expired::{Stop, stopped_as};
+        let name = Name::from_text("dns.home.arpa").unwrap();
+        let zones = zones_with("dns IN A 192.168.1.2\n");
+        let stops = [(
+            zone::ZoneId::new("home").unwrap(),
+            std::sync::Arc::from("expired"),
+        )];
+        let address = ["192.168.1.2".parse::<IpAddr>().unwrap()];
+        let (copy, cells) = stopped_as(&zones, &stops, Stop::Expired);
+        assert_eq!(local_answer(&copy, &name), address, "past the cell");
+        cells[0].set(std::time::SystemTime::now() + std::time::Duration::from_secs(1_000));
+        assert_eq!(local_answer(&copy, &name), address, "before the cell");
+        let (published, _) = stopped_as(&zones, &stops, Stop::Published);
+        assert!(
+            local_answer(&published, &name).is_empty(),
+            "the published stop"
+        );
     }
 
     /// Keeping one address gives its set alone, and an address with no set gives none.

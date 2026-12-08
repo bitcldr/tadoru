@@ -117,6 +117,24 @@ impl Clone for Clock {
     }
 }
 
+/// The clocks of the two looks of a probe at the trust of its route: before its network work, and
+/// after it against the policy in force. A probe that starts before the deadline of a copy and ends
+/// after it sees the route closed at its last look, and decides nothing.
+pub(crate) struct ProbeClocks {
+    pub(crate) first: Clock,
+    pub(crate) last: Clock,
+}
+
+impl ProbeClocks {
+    /// Two clocks of their own, each read at its first use.
+    pub(crate) fn new() -> Self {
+        Self {
+            first: Clock::new(),
+            last: Clock::new(),
+        }
+    }
+}
+
 /// The answer of [`crate::DnsService::handle`] from what the body of the entry points gave.
 pub(crate) fn single(streamed: crate::Streamed, out: &mut Vec<u8>) -> crate::Response {
     match streamed {
@@ -145,6 +163,19 @@ impl crate::DnsService {
             .answer(query, ctx, out, crate::Entry::Single, clock)
             .await;
         single(streamed, out)
+    }
+
+    /// [`crate::DnsService::probe`] with `first` and `last` as the clocks of its two looks, and no
+    /// count. Its one test routes a walk to loopback, which needs debug assertions.
+    #[cfg(debug_assertions)]
+    pub(crate) async fn probe_at(
+        &self,
+        suffix: &dns_proto::Name<'static>,
+        first: Clock,
+        last: Clock,
+    ) -> crate::Probed {
+        self.probe_uncounted(suffix, ProbeClocks { first, last })
+            .await
     }
 }
 
@@ -186,6 +217,55 @@ pub(crate) fn served<'z>(zone: &'z zone::Zone, clock: &Clock) -> Served<'z> {
 /// Whether `zone` is stopped at `clock`: its published stop, or a copy past its deadline.
 pub(crate) fn stopped(zone: &zone::Zone, clock: &Clock) -> bool {
     matches!(served(zone, clock), Served::Stopped(_))
+}
+
+/// Whether `zone` holds a stop that `config` published. A copy past its deadline with no stop
+/// published yet is not one. Only a build that keeps the deadline beside what it builds, and judges
+/// it later at the clock of each use, reads this: the route of the server of a stub
+/// ([`CopyGate`]), and the local answer of the designation, which the answer of
+/// `_dns.resolver.arpa` judges at the clock of its query. The guard of the stops names them.
+pub(crate) fn published_alone(zone: &zone::Zone) -> bool {
+    zone.stopped().is_some()
+}
+
+/// The deadline cell of `zone`, where it is a copy that answers by one and holds no published stop.
+/// The read takes no clock and marks none.
+pub(crate) fn cell_of(zone: &zone::Zone) -> Option<&zone::copy::CopyDeadline> {
+    match published_alone(zone) {
+        true => None,
+        false => zone.copy_deadline(),
+    }
+}
+
+/// Whether `cell` passed at `clock`, as [`served`] reads the cell of a copy. The read marks `clock`
+/// touched, whatever the verdict.
+pub(crate) fn passed(cell: &zone::copy::CopyDeadline, clock: &Clock) -> bool {
+    clock.touch();
+    cell.expired(clock.now())
+}
+
+/// Whether the zones of `policy` hold a copy that answers by a deadline cell. The work of such a
+/// policy can rest on the cell with no read of it in the pipeline: a walk of a stub judges the
+/// route that a copy gave at its own clock ([`CopyGate`]). So a store written before any answer
+/// comes, such as the hold of a query whose deadline ended first, is not written for it.
+pub(crate) fn rests_on_copies(policy: &crate::policy::Policy) -> bool {
+    policy
+        .settings
+        .zones
+        .iter()
+        .any(|zone| zone.copy_deadline().is_some())
+}
+
+/// The deadline of a route that a copy gave the walk of a stub. The route holds while the copy
+/// serves, and past the cell the walk reads the name as a zone that gives no address, the route of
+/// a published stop. The walk judges it at its own clock, so the cell moves the route with no build.
+#[derive(Debug)]
+pub(crate) struct CopyGate(pub(crate) zone::copy::CopyDeadline);
+
+impl resolver::stub::Deadline for CopyGate {
+    fn passed(&self, now: SystemTime) -> bool {
+        self.0.expired(now)
+    }
 }
 
 /// Whether `zone` can be stopped at some clock: it holds a published stop or a deadline cell. A

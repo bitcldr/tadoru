@@ -560,17 +560,18 @@ fn background_places(settings: &Settings) -> usize {
 
 /// The ANAME owners of `zones` that this server answers for, each with the zone that holds it. An
 /// owner that a deeper zone covers is left out, because that zone answers its name, and so is an
-/// owner of a stopped zone, which answers SERVFAIL, and of a zone turned off, which answers nothing. The zone of a name is read as the query path
+/// owner of a stopped zone, which answers SERVFAIL, and of a zone turned off, which answers nothing. A copy holds no owner. The zone of a name is read as the query path
 /// reads it ([`zone::Zones::covering_query`]), so an owner at or under `resolver.arpa` in a zone at
 /// `arpa` is left out too: the built-in zone answers it. Review found the plain covering zone
 /// read here, which sent such an owner to the flattening task.
 fn aname_owners_of(zones: &zone::Zones) -> Vec<(zone::ZoneId, zone::AnameOwner)> {
+    let clock = stop::Clock::new();
     zones
         .iter()
         // A stopped zone and a zone turned off answer no query, so their owners are not
         // flattened. The zone that answers in place of one turned off can hold its apex, so the
         // check below, which reads the apex, cannot tell the two apart.
-        .filter(|zone| zone.stopped().is_none() && zone.enabled())
+        .filter(|zone| !stop::stopped(zone, &clock) && zone.enabled())
         .flat_map(|zone| {
             zone.anames()
                 .into_iter()
@@ -1296,13 +1297,14 @@ impl DnsService {
     /// servers or the links of the old store would lift an entry that the new trust never proved.
     /// A policy built again with the same routes leaves the probe as it is. The next round decides.
     pub async fn probe(&self, suffix: &Name<'static>) -> Probed {
-        let outcome = self.probe_uncounted(suffix).await;
+        let outcome = self.probe_uncounted(suffix, stop::ProbeClocks::new()).await;
         counter!(telemetry::NTA_PROBES, "outcome" => outcome.as_str()).increment(1);
         outcome
     }
 
-    /// The probe of [`DnsService::probe`], with no count.
-    async fn probe_uncounted(&self, suffix: &Name<'static>) -> Probed {
+    /// The probe of [`DnsService::probe`], with no count. Its first and its last look at the trust
+    /// each read the stops at a clock of their own.
+    async fn probe_uncounted(&self, suffix: &Name<'static>, looks: stop::ProbeClocks) -> Probed {
         let policy = self.inner.policy.load_full();
         let Some(_running) = self
             .inner
@@ -1316,8 +1318,7 @@ impl DnsService {
             qtype: RecordType::SOA,
             qclass: Class::IN,
         };
-        let Some((forwarder, validator, trusted)) =
-            policy.probed_route(&question, &stop::Clock::new())
+        let Some((forwarder, validator, trusted)) = policy.probed_route(&question, &looks.first)
         else {
             return Probed::Skipped;
         };
@@ -1336,7 +1337,7 @@ impl DnsService {
         };
         let in_force = self.inner.policy.load();
         let moved = in_force
-            .probed_route(&question, &stop::Clock::new())
+            .probed_route(&question, &looks.last)
             .is_none_or(|(_, _, now)| !trusted.stands_in(&now));
         match moved {
             true => Probed::Failed,
@@ -2351,7 +2352,7 @@ impl DnsService {
         query_log::PolicyState,
         Option<Route<'p>>,
     ) {
-        let (asker, held) = (deciding.asker, deciding.held);
+        let (asker, held, clock) = (deciding.asker, deciding.held, deciding.clock);
         let answered = |answer| (Some(answer), query_log::PolicyState::Applied, None);
         if let Some(refusal) = message_refusal(request) {
             return answered(refusal);
@@ -2404,7 +2405,7 @@ impl DnsService {
         // the recursion list never reaches here: the gate above sends it to the zone.
         if zone::under_resolver_arpa(&question.name) {
             let standing = self.designation_standing(ctx, policy, asker);
-            let designated = self.designated(question, ctx, policy, asker.group, held);
+            let designated = self.designated(question, ctx, policy, asker.group, held, clock);
             return (designated, standing, None);
         }
 
