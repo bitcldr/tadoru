@@ -199,6 +199,20 @@ impl Catalog {
         self.len() == 0
     }
 
+    /// The place of the segment `number`, with rows or with none, and whether it is sealed. The
+    /// open segment is not sealed.
+    #[must_use]
+    pub fn place_of(&self, number: u64) -> Option<(Place, bool)> {
+        let entries = self.lock();
+        match entries.open {
+            Some((open, place)) if open == number => Some((place, false)),
+            _ => entries
+                .segments
+                .get(&number)
+                .map(|segment| (segment.place, segment.sealed)),
+        }
+    }
+
     /// A copy of the entries of the segments with rows that `keep` takes, and the place of the
     /// segment `open`, the open segment of a snapshot, which a seal can have closed since.
     pub fn copy(&self, open: Option<u64>, keep: impl Fn(&SegmentEntry) -> bool) -> Copied {

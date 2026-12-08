@@ -16,7 +16,10 @@
 
 mod catalog;
 mod hourly;
+mod merge;
+mod partition;
 mod span;
+mod top;
 mod view;
 
 #[cfg(test)]
@@ -25,6 +28,12 @@ mod catalog_tests;
 mod hourly_tests;
 #[cfg(test)]
 mod peak_tests;
+#[cfg(test)]
+mod top_day_tests;
+#[cfg(test)]
+mod top_read_tests;
+#[cfg(test)]
+mod top_tests;
 #[cfg(test)]
 mod view_tests;
 
@@ -38,6 +47,7 @@ pub use catalog::{
     SEALS_A_DAY,
 };
 pub use hourly::{HOURLY_HOURS, HourStats};
+pub use top::{MERGE_BYTES, Rounded};
 pub use view::View;
 
 /// The reads of `hourly` and `latency` that run at once.
@@ -59,9 +69,12 @@ pub enum StatsError {
     /// The range holds more hours than one answer holds.
     #[error("a range of more than {HOURLY_HOURS} hours")]
     Range,
-    /// A month file did not read.
-    #[error("a month file did not read: {0}")]
+    /// A month file or a segment of the log did not read.
+    #[error("a file of the stats did not read: {0}")]
     File(#[from] crate::segment::SegmentError),
+    /// The reads of the log refused the read.
+    #[error("the reads refused the read: {0}")]
+    Refused(String),
     /// A month file did not open.
     #[error("a month file did not open: {0}")]
     Open(#[from] crate::durable::DurableError),

@@ -52,10 +52,10 @@ pub use threads::Slot;
 
 use crate::Filter;
 use crate::durable::Tree;
-use crate::frame::{IndexEntry, Row};
+use crate::frame::{IndexEntry, Position, Row};
 use crate::index::{Cache, CacheFull, Catalog, INDEX_CACHE, INDEX_HELD};
 use crate::page::{Cursor, MAX_EXAMINED, MAX_PAGE, Order, Page};
-use crate::segment::SegmentError;
+use crate::segment::{First, Reading, SegmentError, first};
 use threads::Threads;
 
 /// The threads that run the reads of the log: so the store holds at most this many descriptors of
@@ -142,6 +142,47 @@ pub enum ReadError {
 impl From<CacheFull> for ReadError {
     fn from(_: CacheFull) -> Self {
         Self::Busy(Busy::Cache)
+    }
+}
+
+/// What a read of frames by their places holds between its frames: the segment that it opened
+/// last, and the segments that went.
+#[derive(Debug, Default)]
+pub(crate) struct Held {
+    last: Option<HeldSegment>,
+    gone: Vec<u64>,
+}
+
+#[cfg(test)]
+impl Held {
+    /// The number of the segment that the read holds open.
+    pub(crate) fn last(&self) -> Option<u64> {
+        self.last.as_ref().map(|last| last.number)
+    }
+
+    /// The segments that went.
+    pub(crate) fn gone(&self) -> &[u64] {
+        &self.gone
+    }
+}
+
+#[derive(Debug)]
+struct HeldSegment {
+    number: u64,
+    sealed: bool,
+    head: First,
+    reading: Reading,
+}
+
+/// A read that failed, or none where the file ended before the bytes: the frame then went.
+fn ended(error: ReadError) -> Result<Option<Vec<u8>>, ReadError> {
+    match &error {
+        ReadError::Segment(SegmentError::Read { source, .. })
+            if source.kind() == std::io::ErrorKind::UnexpectedEof =>
+        {
+            Ok(None)
+        }
+        _ => Err(error),
     }
 }
 
@@ -234,6 +275,114 @@ impl Reads {
         ask: &Ask<'_>,
     ) -> Result<Page, ReadError> {
         self.page_within(slot, take, view, ask, Bounds::PAGE)
+    }
+
+    /// The bytes of the frame at `position` of the log, for a read of the stats on a thread of
+    /// the reads, which `slot` proves. The place of the segment comes from the catalog. The entry
+    /// of the frame comes from the snapshot for its open segment, and else from the index that the
+    /// cache holds, or loads as a page does. None where the segment, its head or the entry went,
+    /// or where the file ends before the frame. `held` keeps the segment that the read opened
+    /// last, and the segments that went, across the frames of one read.
+    ///
+    /// # Errors
+    ///
+    /// [`Busy::Cache`] where the cache has no room for the index, [`Busy::NoProgress`] where the
+    /// walk of the index ran out of the time of a page, or a read that failed.
+    pub(crate) fn frame_at<C>(
+        &self,
+        slot: &Slot,
+        published: &Published<C>,
+        held: &mut Held,
+        position: Position,
+    ) -> Result<Option<Vec<u8>>, ReadError> {
+        self.frame_within(slot, published, held, position, &Bounds::PAGE)
+    }
+
+    /// [`Self::frame_at`] within `bounds`, so a test can end the walk of an index.
+    pub(crate) fn frame_within<C>(
+        &self,
+        _slot: &Slot,
+        published: &Published<C>,
+        held: &mut Held,
+        position: Position,
+        bounds: &Bounds,
+    ) -> Result<Option<Vec<u8>>, ReadError> {
+        let number = position.segment;
+        if held.gone.contains(&number) {
+            return Ok(None);
+        }
+        if held.last.as_ref().is_none_or(|last| last.number != number) {
+            held.last = None;
+            match self.segment_of(number) {
+                Ok(Some(last)) => held.last = Some(last),
+                Ok(None) => {
+                    held.gone.push(number);
+                    return Ok(None);
+                }
+                Err(error) => return ended(error),
+            }
+        }
+        let Some(last) = &held.last else {
+            return Ok(None);
+        };
+        let found = |entries: &[IndexEntry]| {
+            entries
+                .iter()
+                .find(|entry| entry.number == position.frame)
+                .map(|entry| (entry.offset, entry.length))
+        };
+        let at = if published.open == Some(number) {
+            published.frames.iter().find_map(|frames| found(frames))
+        } else {
+            let loaded = self.cache.get(number, || {
+                walk::index_of(
+                    &last.reading,
+                    last.head,
+                    last.sealed,
+                    &mut walk::Spent::new(),
+                    bounds,
+                )
+            });
+            match loaded {
+                Ok(index) => found(index.entries()),
+                Err(walk::Fault::Read(error)) => return ended(error),
+                // The walk ran out of its time: the frame can still be there.
+                Err(walk::Fault::Interrupted) => return Err(ReadError::Busy(Busy::NoProgress)),
+                Err(walk::Fault::Gone | walk::Fault::Headless) => {
+                    held.gone.push(number);
+                    None
+                }
+            }
+        };
+        match at {
+            Some((offset, length)) => match last.reading.read(offset, length as usize) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(error) => ended(error.into()),
+            },
+            None => Ok(None),
+        }
+    }
+
+    /// The segment `number` opened, where the catalog holds its place and its head names it.
+    fn segment_of(&self, number: u64) -> Result<Option<HeldSegment>, ReadError> {
+        // A sealed segment with lists and no rows has its place too.
+        let Some((place, sealed)) = self.catalog.place_of(number) else {
+            return Ok(None);
+        };
+        let Some(reading) = Reading::open(&self.tree, &place.path()).map_err(SegmentError::from)?
+        else {
+            return Ok(None);
+        };
+        let head = first(&reading)?;
+        if !matches!(head, First::Head(found, _) if found.segment == number) {
+            return Ok(None);
+        }
+        Ok(Some(HeldSegment {
+            number,
+            sealed,
+            head,
+            reading,
+        }))
     }
 
     pub(crate) fn page_within<C>(

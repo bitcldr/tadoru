@@ -121,6 +121,12 @@ fn hours_of(at: i64) -> Option<i32> {
 }
 
 impl SealEntry {
+    /// The entry of `seal` alone, with no place in a file and no correction.
+    #[cfg(test)]
+    pub(crate) fn of_seal(seal: &Seal) -> Option<Self> {
+        Self::of(seal, 0, 0, 0, None)
+    }
+
     /// The entry of `seal` at `offset` and `len`, its corrections reaching `reach`. None where its
     /// hours do not fit an entry.
     fn of(
@@ -189,7 +195,6 @@ impl SealEntry {
         ((self.flags >> flag::PARTS_AT) & 15) as u8
     }
 
-    #[expect(dead_code, reason = "the partition of the top reads takes it")]
     pub(crate) fn lists(&self) -> Option<Position> {
         joined(self.lists, self.has(flag::NO_LISTS))
     }

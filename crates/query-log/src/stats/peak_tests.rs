@@ -70,13 +70,18 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOCATOR: Counting = Counting;
 
 /// The most bytes that this thread held above what it held before, while `run` ran.
-fn most_of<T>(run: impl FnOnce() -> T) -> (T, i64) {
+pub(super) fn most_of<T>(run: impl FnOnce() -> T) -> (T, i64) {
     HELD.with(|held| held.set(0));
     MOST.with(|most| most.set(0));
     ON.with(|on| on.set(true));
     let out = run();
     ON.with(|on| on.set(false));
     (out, MOST.with(Cell::get))
+}
+
+/// The most bytes that this thread held while [`most_of`] counts, so far.
+pub(super) fn most_now() -> usize {
+    usize::try_from(MOST.with(Cell::get)).unwrap_or(0)
 }
 
 /// Counters of `queries` questions with every type and every code that they can hold.

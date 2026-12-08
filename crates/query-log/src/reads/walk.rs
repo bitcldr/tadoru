@@ -498,7 +498,7 @@ impl<'w, C> Walk<'w, C> {
 /// The index of the frames of the segment of `reading`, whose head is `head`: from its trailer
 /// where it is sealed and its trailer reads, and else from a walk of its frames from the head,
 /// charged to the page.
-fn index_of(
+pub(super) fn index_of(
     reading: &Reading,
     head: First,
     sealed: bool,

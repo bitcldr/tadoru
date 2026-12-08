@@ -18,6 +18,7 @@ use crate::{
 
 use super::catalog::{SealEntry, Summary};
 use super::span::{Merge, Parts, Span, State, floor_of};
+use super::top::ListKind;
 use super::view::{Taken, ViewHour};
 use super::{Stats, StatsError, lock};
 
@@ -85,7 +86,7 @@ pub(crate) struct ReadHour {
 }
 
 /// A part of the hours of a read.
-enum Part<'p> {
+pub(super) enum Part<'p> {
     /// A seal that meets the range, with no correction.
     Seal(&'p SealEntry, &'p Seal),
     /// A correction of an hour of the range, sealed or waiting.
@@ -98,9 +99,9 @@ enum Part<'p> {
 /// it opened.
 pub(crate) struct Read<'s> {
     stats: &'s Stats,
-    view: Option<Taken>,
-    files: Vec<Arc<Summary>>,
-    span: Span,
+    pub(super) view: Option<Taken>,
+    pub(super) files: Vec<Arc<Summary>>,
+    pub(super) span: Span,
     readings: Vec<Option<Reading>>,
     /// The days of the seals that did not read again as their entries.
     unread: BTreeSet<i64>,
@@ -109,12 +110,14 @@ pub(crate) struct Read<'s> {
 impl<'s> Read<'s> {
     /// The view first, then the catalog, for the hours from `from` to `to` at `now`. Each
     /// correction that waits in the view for an hour of the range goes to `fold`, with the floor,
-    /// under the lock of the slot.
-    fn new(
+    /// under the lock of the slot. A read of a top list copies the list `list` of the hours of
+    /// the view there too.
+    pub(super) fn new(
         stats: &'s Stats,
         from: i64,
         to: i64,
         now: i64,
+        list: Option<ListKind>,
         fold: &mut dyn FnMut(&Correction, i64),
     ) -> Result<Self, StatsError> {
         let (view, floor) = {
@@ -123,9 +126,11 @@ impl<'s> Read<'s> {
                 slot.as_ref().map_or(now, |view| view.open.start),
                 stats.stats_days,
             );
-            let view = slot
-                .as_ref()
-                .map(|view| view.take(from, to, floor, &mut |correction| fold(correction, floor)));
+            let view = slot.as_ref().map(|view| {
+                view.take(from, to, floor, list, &mut |correction| {
+                    fold(correction, floor)
+                })
+            });
             (view, floor)
         };
         let files = lock(&stats.catalog).refresh(&stats.tree, floor)?;
@@ -143,7 +148,7 @@ impl<'s> Read<'s> {
     /// Give each part of the hours from `from` to `to` to `each`: the seals in the order of the
     /// log up to the cutoff of the view, their corrections, then the hours of the view. The
     /// corrections that wait in the view went to the fold of [`Self::new`] before them.
-    fn parts(
+    pub(super) fn parts(
         &mut self,
         from: i64,
         to: i64,
@@ -153,7 +158,7 @@ impl<'s> Read<'s> {
         let cut = self.view.as_ref().map(|view| view.sealed);
         let mut unpacked = Vec::new();
         for (file, entry) in Merge::new(&files, cut).filter(|(_, entry)| entry.meets(from, to)) {
-            let frame = self.frame(file, entry)?;
+            let frame = self.bytes(file, entry.offset, entry.len)?;
             let number = Header::parse(&frame).map(|header| header.number);
             let mut matched = false;
             let read =
@@ -188,9 +193,14 @@ impl<'s> Read<'s> {
         Ok(())
     }
 
-    /// The frame of `entry` in the file of `files[file]`, through a descriptor of the file that
-    /// the catalog scanned.
-    fn frame(&mut self, file: usize, entry: &SealEntry) -> Result<Vec<u8>, StatsError> {
+    /// The `len` bytes at `offset` of the file of `files[file]`, through a descriptor of the file
+    /// that the catalog scanned.
+    pub(super) fn bytes(
+        &mut self,
+        file: usize,
+        offset: u32,
+        len: u32,
+    ) -> Result<Vec<u8>, StatsError> {
         if self.readings[file].is_none() {
             let summary = &self.files[file];
             let path = month_path(summary.month.0, summary.month.1);
@@ -204,11 +214,11 @@ impl<'s> Read<'s> {
             self.readings[file] = Some(reading);
         }
         let reading = self.readings[file].as_ref().ok_or(StatsError::Busy)?;
-        Ok(reading.read(entry.offset.into(), entry.len as usize)?)
+        Ok(reading.read(offset.into(), len as usize)?)
     }
 
     /// Whether the day that starts at `day` is not exact for this read.
-    fn day_not_exact(&self, day: i64) -> bool {
+    pub(super) fn day_not_exact(&self, day: i64) -> bool {
         self.unread.contains(&day)
             || self
                 .view
@@ -267,7 +277,7 @@ impl Stats {
         let (from, count) = hour_range(from, to)?;
         let to = from.saturating_add((count - 1).max(0) * HOUR_MS);
         let mut sums: BTreeMap<i64, Hour> = BTreeMap::new();
-        let mut read = Read::new(self, from, to, now, &mut |correction, _| {
+        let mut read = Read::new(self, from, to, now, None, &mut |correction, _| {
             sums.entry(correction.hour)
                 .or_default()
                 .add_correction(correction);
@@ -321,7 +331,7 @@ impl Stats {
         let mut timed = Timed::default();
         // A correction waits only for a sealed hour, so of the hours being counted only the
         // hour of the clock can be its hour.
-        let mut read = Read::new(self, from, to, now, &mut |correction, floor| {
+        let mut read = Read::new(self, from, to, now, None, &mut |correction, floor| {
             let counted = [hour_of(now); 3];
             timed.add(correction.hour, &correction.counters, floor, &counted);
         })?;
@@ -413,7 +423,7 @@ fn hour_range(from: i64, to: i64) -> Result<(i64, i64), StatsError> {
 }
 
 /// The start of the first hour that starts at `at` or later.
-fn first_hour(at: i64) -> i64 {
+pub(super) fn first_hour(at: i64) -> i64 {
     match at.rem_euclid(HOUR_MS) {
         0 => at,
         _ => hour_of(at).saturating_add(HOUR_MS),

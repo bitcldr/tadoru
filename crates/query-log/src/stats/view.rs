@@ -8,8 +8,9 @@
 
 use std::collections::BTreeSet;
 
+use super::top::ListKind;
 use crate::frame::{Correction, Position};
-use crate::rollup::{Figures, HOUR_MS, Origin, OwnedLists, Rollups, SealKey, day_of};
+use crate::rollup::{Figures, HOUR_MS, Origin, OwnedList, OwnedLists, Rollups, SealKey, day_of};
 
 /// The figures of one hour that the view holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,12 +104,14 @@ impl View {
     /// What a read of the hours from `from` to `to`, with `floor` as its first hour, takes of the
     /// view. Each correction of an hour of the range goes to `fold` and is not copied, so a read
     /// holds one sum of each hour. The day of each correction from the floor on is not exact, as
-    /// the seal that takes the correction marks it.
+    /// the seal that takes the correction marks it. Where `list` names a list, the read copies
+    /// that list of each hour of the view in its range.
     pub(crate) fn take(
         &self,
         from: i64,
         to: i64,
         floor: i64,
+        list: Option<ListKind>,
         fold: &mut dyn FnMut(&Correction),
     ) -> Taken {
         let within = |hour: i64| from <= hour && hour <= to;
@@ -124,6 +127,14 @@ impl View {
                 .cloned()
                 .collect(),
             open: self.open.start,
+            lists: list.map_or_else(Vec::new, |kind| {
+                [&self.open, &self.next]
+                    .into_iter()
+                    .zip(&self.lists)
+                    .filter(|(hour, _)| within(hour.start))
+                    .map(|(hour, lists)| (hour.start, kind.of(lists).clone()))
+                    .collect()
+            }),
             late_days: self
                 .late_days
                 .iter()
@@ -158,6 +169,8 @@ pub(crate) struct Taken {
     pub(crate) hours: Vec<ViewHour>,
     /// The start of the open hour.
     pub(crate) open: i64,
+    /// The list that a top read asked for of each hour of the view in its range.
+    pub(crate) lists: Vec<(i64, OwnedList)>,
     /// The days of the questions that dropped and of the corrections that wait.
     pub(crate) late_days: BTreeSet<i64>,
     pub(crate) sealed: Option<SealKey>,
