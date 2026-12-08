@@ -59,6 +59,7 @@ lists the common cases first.
 
 - [A start that stops](#a-start-that-stops)
 - [The state file does not open](#the-state-file-does-not-open)
+- [A ledger that does not pass its check](#a-ledger-that-does-not-pass-its-check)
 - [A first start that does not adopt the files](#a-first-start-that-does-not-adopt-the-files)
 - [A start that a secret of the node stops](#a-start-that-a-secret-of-the-node-stops)
 - [A restore that did not finish](#a-restore-that-did-not-finish)
@@ -4079,6 +4080,34 @@ Then start the server again. The start reads the journal that the disk holds by 
 serves it, or stops the zone where it is damaged, as above. Where that journal is not the one that
 you want, restore it from a backup.
 
+## A ledger that does not pass its check
+
+Each open of `control.sqlite` holds its schema to the one that this build makes, and reads the
+rows that a start reads. Where the file does not pass, the start stops, and so does each command
+that opens the ledger. The message has the form `TABLE row of the part control holds PROBLEM`,
+for example:
+
+```
+tadoru: sqlite_master row of the part control holds the trigger "extra" on "journals" is not the one of the part, with its text
+```
+
+`TABLE` is `sqlite_master` for a table, a column, an index, a trigger or a view that this build
+does not make, or that it makes with other text. It is the name of a table, such as `commands`,
+for a damaged page or for a value that a start cannot read. The start changed nothing. A person
+or another program changed the file, or the disk damaged it.
+
+The way out is a restore of an archive that carries a ledger:
+
+1. Stop the server.
+2. Move `control.sqlite` out of the state root, and `control.sqlite-wal` and
+   `control.sqlite-shm` too, where they stand. Keep them, to find the cause.
+3. Restore an archive that carries `control.sqlite`, with `tadoru restore --yes`, as
+   [Backup and restore](backup.md) says.
+4. Start the server.
+
+A restore with the ledger still in place refuses before it replaces anything, because it reads
+the ledger of the state root.
+
 ## A ledger that keeps growing
 
 `control.sqlite` keeps each command of a dynamic update, of ACME and of aging that made no
@@ -5210,8 +5239,9 @@ configuration is refused for the same reason. The other files of the revision st
 ## `tadoru zone export` refuses
 
 `tadoru zone export` asks a running server for the zone over its socket. With the server stopped,
-it reads as the start reads, and writes no file of the state root. It takes the lock of the state
-root and reads the record of the revisions in `control.sqlite`. It holds every file of the running
+it reads as the start reads, and writes no page of a database. Its read of `control.sqlite` can
+leave the `-shm` beside it, the index of its log, and an empty `control.sqlite-wal`. It takes the
+lock of the state root and reads the record of the revisions in `control.sqlite`. It holds every file of the running
 revision to its record, and replays the journal of every zone, then checks the whole set. So a
 damaged file or journal of another zone can refuse the export of this one, as it stops that zone
 at a start. Each refusal names the file or the answer:
@@ -5228,7 +5258,10 @@ at a start. Each refusal names the file or the answer:
 | `this build knows`                                      | A newer build wrote the database. Run the newer build's `tadoru`                                                                                              |
 | `stops the zone, as the start would stop it`            | The journal of the zone does not place against its files, or its replay breaks a check of the set. The reason follows. A start stops the zone for it too      |
 | `which the next start decides`                          | The last run left a command unfinished, or a thaw that waits for its append. Start the server once, then export                                               |
-| `did not fold into the database`                        | `control.sqlite-wal` holds a log that the last run left. Start the server once, which recovers it                                                             |
+| `is not read alone`                                     | `control.sqlite-wal` holds a log that only a writer recovers, or a side file of it cannot be made. Start the server once, which recovers it, then export      |
+| `row of the part control holds`                         | The ledger does not pass the check of a start. See [A ledger that does not pass its check](#a-ledger-that-does-not-pass-its-check)                            |
+| `names, so a read of the ledger`                        | `control.sqlite-wal` or `control.sqlite-shm` has a second name, such as a hard link outside the state root. Remove it, then export                            |
+| `not a regular file. Move it away`                      | `control.sqlite-wal` or `control.sqlite-shm` is a link or another kind of file. Move it away, then export                                                     |
 | `the running server answers`                            | The server refused the export over its socket, and its answer follows: 404 for a zone it does not hold, 503 for a zone it stops                               |
 | `no server answers on the socket`                       | Another command line holds the state root, such as a restore. Run the export again once it ends                                                               |
 | `did not finish`                                        | A restore of this state root did not finish. Finish the restore first                                                                                         |

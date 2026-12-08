@@ -13,6 +13,8 @@ use tadoru_core::{CommandId, CommandState};
 
 use crate::command::ConfigManager;
 use crate::command::journal::record_change::RecordSubmission;
+#[cfg(debug_assertions)]
+use crate::command::journal::record_submit::tests::DamageLedger as _;
 use crate::command::journal::record_submit::tests::{landed, submission};
 use crate::command::journal::record_submit::{
     CRASH_AFTER, LandStep, RecordChangeAnswer, RecordChangeOutcome,
@@ -534,7 +536,7 @@ fn a_zone_that_the_start_stops_repairs_no_row() {
                 manager
                     .control
                     .lock_for_tests()
-                    .execute_batch(&format!(
+                    .damage_ledger(&format!(
                         "DROP TRIGGER record_change_settles_once;
                          PRAGMA ignore_check_constraints = ON;
                          UPDATE record_changes SET outcomes = x'ff' WHERE key_id = x'{}';",
@@ -594,7 +596,7 @@ fn a_row_with_no_journal_of_its_zone_stops_every_zone() {
         manager
             .control
             .lock_for_tests()
-            .execute_batch(&damage)
+            .damage_ledger(&damage)
             .unwrap();
         drop(manager);
         let (_manager, live, _replayed, recovered) = restarted_recovered(&dir);
@@ -775,12 +777,20 @@ fn a_ledger_that_does_not_read_stops_every_zone() {
                  PRAGMA ignore_check_constraints = ON;
                  UPDATE record_changes SET result = 'unchanged';"
             }
-            _ => "DROP TABLE record_change_era;",
+            _ => "",
         };
+        // The list does not read where the ledger lost its era, which a statement of the list
+        // names. The loss stands through the restart.
+        let _lost = (case == "the list does not read").then(|| {
+            state::ControlStore::lose_table_at_for_tests(
+                &dir.path().join("state"),
+                "record_change_era",
+            )
+        });
         manager
             .control
             .lock_for_tests()
-            .execute_batch(damage)
+            .damage_ledger(damage)
             .unwrap();
         drop(manager);
         let (manager, live, replayed, _recovered) = restarted_recovered(&dir);

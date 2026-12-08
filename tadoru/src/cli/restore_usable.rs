@@ -196,6 +196,10 @@ pub(super) fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptO
     // the staged directory happens to hold. Review found a staged ledger checked that the restore
     // then did not install.
     if carries_ledger(&staged.manifest) {
+        #[cfg(all(test, debug_assertions))]
+        let _on_open = STAGED_LEDGER_ON_OPEN
+            .with(|sql| sql.borrow().clone())
+            .map(|sql| state::ControlStore::on_each_open_for_tests(&state_root, &sql));
         let control = state::ControlStore::open(&state_root).map_err(|error| {
             format!("this archive's command log is not one this build can read: {error}")
         })?;
@@ -406,6 +410,14 @@ thread_local! {
     /// Whether the next read of the record of a staged archive on this thread fails, as a read of
     /// the ledger that fails once and then works.
     pub(super) static LEDGER_READ_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(all(test, debug_assertions))]
+thread_local! {
+    /// The statements that the open of the staged ledger runs on this thread, after its check, at
+    /// the check of the era, such as a `TEMP` trigger that the check of the schema does not see.
+    pub(super) static STAGED_LEDGER_ON_OPEN: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]

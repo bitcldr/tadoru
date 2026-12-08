@@ -130,7 +130,7 @@ impl ControlStore {
             StoreError::failed("listing the placed record changes", &error)
         };
         let mut connection = self.lock();
-        let transaction = connection.transaction().map_err(failed)?;
+        let transaction = connection.savepoint().map_err(failed)?;
         let era: Option<i64> = transaction
             .query_row(
                 "SELECT CASE WHEN typeof(era) = 'integer' AND era >= 1 THEN era END

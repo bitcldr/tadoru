@@ -45,7 +45,7 @@ impl ControlStore {
     ) -> Result<Option<RecordChange>, StoreError> {
         let mut connection = self.lock();
         let transaction = connection
-            .transaction()
+            .savepoint()
             .map_err(|error| StoreError::failed("reading a record change", &error))?;
         stored_between(&transaction, key, now, between)
     }
@@ -59,7 +59,7 @@ impl ControlStore {
     pub fn record_change_of(&self, key: &RecordKey) -> Result<Option<RecordChange>, StoreError> {
         let mut connection = self.lock();
         let transaction = connection
-            .transaction()
+            .savepoint()
             .map_err(|error| StoreError::failed("reading a record change", &error))?;
         raw_record_change(&transaction, key)
     }

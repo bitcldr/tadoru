@@ -386,6 +386,9 @@ fn an_upgraded_ledger_keeps_every_row_as_it_was() {
 /// trigger that the rebuild drops with no `IF EXISTS`, which stops at the missing one.
 #[test]
 fn every_shape_of_today_comes_across() {
+    // The fixture plants damage in the schema of the ledger at 22, which the check before the
+    // migrations refuses: the migration itself must meet it, as after an older build.
+    let _unchecked = super::super::super::check::UncheckedBefore::new();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE);
     let connection = open(&path, Durability::Flush, &MIGRATIONS[..22]).unwrap();
@@ -408,8 +411,8 @@ fn every_shape_of_today_comes_across() {
             let id = command_of(octets);
             connection
                 .execute(
-                    "INSERT INTO commands (id, origin, summary, state, received_at)
-                     VALUES (?1, 'api', 'a change of records', 'received', 100)",
+                    "INSERT INTO commands (id, origin, actor, summary, state, received_at)
+                     VALUES (?1, 'api', 'operator', 'a change of records', 'received', 100)",
                     [&id],
                 )
                 .unwrap();
@@ -812,6 +815,9 @@ fn an_older_build_refuses_the_ledger() {
 /// Breaks: `CREATE TABLE IF NOT EXISTS record_changes_new`, which takes the hand-made table.
 #[test]
 fn a_table_in_the_way_stops_the_migration_and_leaves_22_whole() {
+    // The fixture plants damage in the schema of the ledger at 22, which the check before the
+    // migrations refuses: the migration itself must meet it, as after an older build.
+    let _unchecked = super::super::super::check::UncheckedBefore::new();
     let dir = tempfile::tempdir().unwrap();
     let path = ledger_at_22(dir.path());
     {
@@ -1029,6 +1035,9 @@ fn a_row_that_breaks_a_check_comes_across_as_it_is() {
 /// Breaks: the check out of the migration, which copies the flag and the era of 1.0 changed.
 #[test]
 fn a_value_of_another_class_stops_the_migration_and_leaves_22_whole() {
+    // The fixture plants damage in the schema of the ledger at 22, which the check before the
+    // migrations refuses: the migration itself must meet it, as after an older build.
+    let _unchecked = super::super::super::check::UncheckedBefore::new();
     for (octet, damage, column, mend) in [
         (
             4,

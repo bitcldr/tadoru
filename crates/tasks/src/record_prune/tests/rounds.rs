@@ -1,7 +1,8 @@
 //! The counters, the gauge and the warning of the ledger with real rounds of the prunes over a real
 //! store. The rows of the ledger and the failure of the store come through a second connection to
 //! `control.sqlite`: a trigger that aborts the stamp rolls the whole batch back, as a full disk
-//! does.
+//! does. Each test opens that connection once, before the trigger goes in, and keeps it: an open
+//! checks the schema of the ledger and refuses a trigger that is not of the part.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::path::{Path, PathBuf};
@@ -32,20 +33,26 @@ fn server() -> (tempfile::TempDir, PathBuf, ConfigManager) {
     (dir, root, manager)
 }
 
-/// Run `sql` on a connection of its own to the ledger under `root`.
+/// The connection of its own to the ledger under `root`, opened while the schema is still the one
+/// of the part.
 #[cfg(debug_assertions)]
-fn on_the_side(root: &Path, sql: &str) {
-    let control = state::ControlStore::open(root).unwrap();
-    control.lock_for_tests().execute_batch(sql).unwrap();
+fn open_side(root: &Path) -> state::ControlStore {
+    state::ControlStore::open(root).unwrap()
+}
+
+/// Run `sql` on the connection of its own to the ledger.
+#[cfg(debug_assertions)]
+fn on_the_side(side: &state::ControlStore, sql: &str) {
+    side.lock_for_tests().execute_batch(sql).unwrap();
 }
 
 /// `count` finished commands of the prune, tagged `tag`, of the three origins in turn.
 #[cfg(debug_assertions)]
-fn finished(root: &Path, tag: &str, count: usize) {
+fn finished(side: &state::ControlStore, tag: &str, count: usize) {
     for index in 0..count {
         let origin = ORIGINS[index % ORIGINS.len()];
         on_the_side(
-            root,
+            side,
             &format!(
                 "INSERT INTO commands (id, origin, summary, state, received_at, finished_at)
                  VALUES ('{origin}:{tag}{index}', '{origin}', 'a change', 'failed', 1, 1)"
@@ -56,9 +63,9 @@ fn finished(root: &Path, tag: &str, count: usize) {
 
 /// Make each stamp of the ledger fail, as a full disk would, or stop that.
 #[cfg(debug_assertions)]
-fn failing(root: &Path, fail: bool) {
+fn failing(side: &state::ControlStore, fail: bool) {
     on_the_side(
-        root,
+        side,
         if fail {
             "CREATE TRIGGER a_test_of_the_disk BEFORE UPDATE OF kept_from ON commands
              BEGIN SELECT RAISE(ABORT, 'a test of the disk'); END"
@@ -70,10 +77,8 @@ fn failing(root: &Path, fail: bool) {
 
 /// The rows of `tag` that have a stamp.
 #[cfg(debug_assertions)]
-fn stamped(root: &Path, tag: &str) -> i64 {
-    let control = state::ControlStore::open(root).unwrap();
-    control
-        .lock_for_tests()
+fn stamped(side: &state::ControlStore, tag: &str) -> i64 {
+    side.lock_for_tests()
         .query_row(
             "SELECT count(*) FROM commands WHERE id GLOB ?1 AND kept_from IS NOT NULL",
             [format!("*:{tag}*")],
@@ -111,7 +116,8 @@ fn tick(manager: &ConfigManager, warnings: &mut Warnings, at: Instant) -> Vec<St
 #[test]
 fn real_rounds_count_the_ledger_after_a_commit_alone() {
     let (_dir, root, manager) = server();
-    finished(&root, "a", 5);
+    let side = open_side(&root);
+    finished(&side, "a", 5);
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
     let mut warnings = Warnings::default();
@@ -123,20 +129,20 @@ fn real_rounds_count_the_ledger_after_a_commit_alone() {
         assert_eq!(read("dns_ledger_rows_pruned_total"), Some(0.0));
         assert_eq!(read("dns_ledger_prune_start_hold"), Some(1.0));
 
-        finished(&root, "b", 2);
-        failing(&root, true);
+        finished(&side, "b", 2);
+        failing(&side, true);
         let minute = start + Duration::from_secs(60);
         assert_eq!(tick(&manager, &mut warnings, minute).len(), 1);
-        assert_eq!(stamped(&root, "b"), 0, "the batch rolled back");
+        assert_eq!(stamped(&side, "b"), 0, "the batch rolled back");
         assert_eq!(read("dns_ledger_rows_stamped_total"), Some(5.0));
         assert_eq!(read("dns_ledger_rows_capped_total"), Some(0.0));
         assert_eq!(read("dns_ledger_prune_failures_total"), Some(1.0));
         assert_eq!(read("dns_ledger_prune_start_hold"), Some(1.0));
 
-        failing(&root, false);
+        failing(&side, false);
         let two = start + Duration::from_secs(120);
         assert!(tick(&manager, &mut warnings, two).is_empty());
-        assert_eq!(stamped(&root, "b"), 2);
+        assert_eq!(stamped(&side, "b"), 2);
         assert_eq!(read("dns_ledger_rows_stamped_total"), Some(7.0));
         assert_eq!(read("dns_ledger_rows_pruned_total"), Some(0.0));
 
@@ -152,7 +158,7 @@ fn real_rounds_count_the_ledger_after_a_commit_alone() {
         assert_eq!(read("dns_ledger_prune_start_hold"), Some(0.0));
     });
     assert_eq!(
-        stamped(&root, "a") + stamped(&root, "b"),
+        stamped(&side, "a") + stamped(&side, "b"),
         0,
         "every row went"
     );
@@ -166,12 +172,13 @@ fn real_rounds_count_the_ledger_after_a_commit_alone() {
 #[test]
 fn a_failing_ledger_warns_once_an_hour_and_again_after_a_commit_of_no_rows() {
     let (_dir, root, manager) = server();
+    let side = open_side(&root);
     let mut warnings = Warnings::default();
     let start = Instant::now();
     let at = |seconds: u64| start + Duration::from_secs(seconds);
     assert!(tick(&manager, &mut warnings, at(0)).is_empty());
-    finished(&root, "a", 1);
-    failing(&root, true);
+    finished(&side, "a", 1);
+    failing(&side, true);
     let first = tick(&manager, &mut warnings, at(60));
     assert!(
         matches!(&first[..], [error] if error.contains("a test of the disk")),
@@ -181,8 +188,8 @@ fn a_failing_ledger_warns_once_an_hour_and_again_after_a_commit_of_no_rows() {
     assert_eq!(tick(&manager, &mut warnings, at(60 + 3_600)).len(), 1);
 
     // The row that failed goes by hand, so the next batch commits with no row to stamp.
-    on_the_side(&root, "DELETE FROM commands WHERE id GLOB '*:a*'");
-    failing(&root, false);
+    on_the_side(&side, "DELETE FROM commands WHERE id GLOB '*:a*'");
+    failing(&side, false);
     let rounds = manager.prune_rounds(&|| WALL, &|| false, &|| at(3_700), 0);
     let ledger: Vec<_> = rounds
         .events
@@ -195,8 +202,8 @@ fn a_failing_ledger_warns_once_an_hour_and_again_after_a_commit_of_no_rows() {
     );
     warnings.report(&rounds.events, at(3_700));
 
-    finished(&root, "b", 1);
-    failing(&root, true);
+    finished(&side, "b", 1);
+    failing(&side, true);
     assert_eq!(tick(&manager, &mut warnings, at(3_760)).len(), 1);
 }
 
@@ -207,8 +214,9 @@ fn a_failing_ledger_warns_once_an_hour_and_again_after_a_commit_of_no_rows() {
 #[test]
 fn the_gauge_follows_the_hold_while_the_batches_fail() {
     let (_dir, root, manager) = server();
-    finished(&root, "a", 2);
-    failing(&root, true);
+    let side = open_side(&root);
+    finished(&side, "a", 2);
+    failing(&side, true);
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
     let start = Instant::now();
@@ -222,14 +230,14 @@ fn the_gauge_follows_the_hold_while_the_batches_fail() {
         assert_eq!(tick(&manager, &mut warnings, past).len(), 1);
         assert_eq!(read("dns_ledger_prune_start_hold"), Some(0.0));
         assert_eq!(read("dns_ledger_prune_failures_total"), Some(2.0));
-        failing(&root, false);
+        failing(&side, false);
         let later = past + Duration::from_secs(60);
         assert!(tick(&manager, &mut warnings, later).is_empty());
         assert_eq!(read("dns_ledger_rows_stamped_total"), Some(2.0));
         assert_eq!(read("dns_ledger_rows_pruned_total"), Some(0.0));
         assert_eq!(read("dns_ledger_prune_start_hold"), Some(0.0));
     });
-    assert_eq!(stamped(&root, "a"), 2);
+    assert_eq!(stamped(&side, "a"), 2);
 }
 
 /// The gauge reads 1 from the start of the process, before its first batch: the first batch of the

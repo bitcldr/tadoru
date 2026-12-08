@@ -111,20 +111,21 @@ fn three_rows(root: &Path) {
             }
         })
         .unwrap();
-    let connection = control.lock_for_tests();
-    connection
-        .execute_batch(
-            "DROP TRIGGER record_change_state_follows_result;
-             DROP TRIGGER record_command_keeps_its_id;",
-        )
-        .unwrap();
-    connection
-        .execute(
+    // The triggers come back after the write, so the schema stays as the check of the open
+    // holds it.
+    state::ControlStore::without_triggers_for_tests(
+        &control.lock_for_tests(),
+        &[
+            "record_change_state_follows_result",
+            "record_command_keeps_its_id",
+        ],
+        &format!(
             "UPDATE commands SET state = 'received', problem = NULL, finished_at = NULL
-             WHERE id = ?1",
-            [command.as_str()],
-        )
-        .unwrap();
+             WHERE id = '{}'",
+            command.as_str()
+        ),
+    )
+    .unwrap();
 }
 
 /// Each of the three keys answers from its row in the ledger of `root`: a settled key held, and
@@ -240,12 +241,12 @@ fn an_archive_at_the_maximum_era_is_refused_before_anything_is_replaced() {
     {
         let control = state::ControlStore::open(&roots.state.path).unwrap();
         let connection = control.lock_for_tests();
-        connection
-            .execute_batch(
-                "DROP TRIGGER record_change_era_moves_up;
-                 UPDATE record_change_era SET era = 1;",
-            )
-            .unwrap();
+        state::ControlStore::without_triggers_for_tests(
+            &connection,
+            &["record_change_era_moves_up"],
+            "UPDATE record_change_era SET era = 1",
+        )
+        .unwrap();
     }
     for yes in [false, true] {
         let refused = restore(&roots, &archive, None, yes, "0.1.0").unwrap_err();
@@ -266,18 +267,15 @@ fn an_archive_with_a_future_era_is_refused() {
     {
         let control = state::ControlStore::open(&roots.state.path).unwrap();
         let connection = control.lock_for_tests();
-        connection
-            .execute_batch(
-                "DROP TRIGGER record_change_keeps_its_era;
-                 DROP TRIGGER record_change_settles_once;",
-            )
-            .unwrap();
-        connection
-            .execute(
-                "UPDATE record_changes SET era = 2 WHERE key_id = ?1",
-                [[1u8; 16].as_slice()],
-            )
-            .unwrap();
+        state::ControlStore::without_triggers_for_tests(
+            &connection,
+            &["record_change_keeps_its_era", "record_change_settles_once"],
+            &format!(
+                "UPDATE record_changes SET era = 2 WHERE key_id = X'{}'",
+                "01".repeat(16)
+            ),
+        )
+        .unwrap();
     }
     let archive = dir.path().join("backup.tar.gz");
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
@@ -455,38 +453,96 @@ fn an_archive_with_a_ledger_over_a_linked_ledger_is_refused() {
 
 /// An archive whose ledger has a trigger that aborts the move of the era, or ignores it, is refused
 /// before anything is replaced, on the preview and with `--yes`, with no mark left: the restore
-/// could not close its stored answers. Review found both passing the check.
+/// cannot close its stored answers. Review found both passing the check. The open of a ledger
+/// refuses a trigger of the file that is not of the part, so the trigger is a `TEMP` one, which
+/// the open of the staged ledger makes after its check, and the check of the era meets it.
 #[cfg(debug_assertions)]
 #[test]
 fn an_archive_whose_ledger_keeps_the_era_from_moving_is_refused() {
+    use crate::cli::restore_usable::STAGED_LEDGER_ON_OPEN;
     for raise in ["RAISE(ABORT, 'no move')", "RAISE(IGNORE)"] {
         let (dir, roots) = adopted();
         let root = &roots.state.path;
         three_rows(root);
-        let trigger = format!(
-            "CREATE TRIGGER no_move BEFORE UPDATE ON record_change_era BEGIN SELECT {raise}; END;"
-        );
-        state::ControlStore::open(root)
-            .unwrap()
-            .lock_for_tests()
-            .execute_batch(&trigger)
-            .unwrap();
         let archive = dir.path().join("backup.tar.gz");
         backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
-        state::ControlStore::open(root)
-            .unwrap()
-            .lock_for_tests()
-            .execute_batch("DROP TRIGGER no_move")
-            .unwrap();
+        STAGED_LEDGER_ON_OPEN.with(|sql| {
+            sql.replace(Some(format!(
+                "CREATE TEMP TRIGGER no_move BEFORE UPDATE ON main.record_change_era \
+                 BEGIN SELECT {raise}; END;"
+            )))
+        });
         for yes in [false, true] {
             let refused = restore(&roots, &archive, None, yes, "0.1.0").unwrap_err();
             assert!(refused.contains("does not move up"), "{raise}: {refused}");
             assert!(refused.contains("of this archive"), "{refused}");
             assert!(!state::backup::unfinished(root));
         }
+        STAGED_LEDGER_ON_OPEN.with(|sql| sql.replace(None));
         assert_eq!(era_of(root), 1);
         each_key_answers(root);
     }
+}
+
+/// An archive whose `control.sqlite` holds a trigger that this build does not make is refused by
+/// the check of the ledger at its open, on the preview and with `--yes`, before the mark, and the
+/// state root here keeps each file. The archive is written from a copy of the ledger with the
+/// trigger, as a hand edit or another program leaves it, because a backup by this build refuses
+/// such a ledger. Break: no check of the schema at the open, and the restore goes on to the check
+/// of the era, which refuses with other words, or puts the archive in place.
+#[cfg(debug_assertions)]
+#[test]
+fn an_archive_whose_ledger_holds_a_trigger_of_its_own_is_refused_by_the_check() {
+    let (dir, roots) = adopted();
+    let root = &roots.state.path;
+    three_rows(root);
+    let carried = dir.path().join("carried");
+    std::fs::create_dir_all(&carried).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-a")
+        .arg(root.join("generations"))
+        .arg(carried.join("generations"))
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    state::ControlStore::open(root)
+        .unwrap()
+        .lock_for_tests()
+        .execute_batch(&format!(
+            "VACUUM INTO '{}'",
+            carried.join(state::control::FILE).display()
+        ))
+        .unwrap();
+    rusqlite::Connection::open(carried.join(state::control::FILE))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_move BEFORE UPDATE ON record_change_era \
+             BEGIN SELECT RAISE(ABORT, 'no move'); END;",
+        )
+        .unwrap();
+    let archive = dir.path().join("backup.tar.gz");
+    let what = state::backup::What {
+        carry: state::backup::Carry::Everything,
+        state_root: carried.clone(),
+        telemetry: false,
+        passphrase: None,
+        revision: tadoru_core::Revision::new(1),
+        version: String::from("0.1.0"),
+        witness: false,
+    };
+    state::backup::write(&what, &archive).unwrap();
+    std::fs::remove_dir_all(&carried).unwrap();
+    let before = super::digests_under(root);
+    for yes in [false, true] {
+        let refused = restore(&roots, &archive, None, yes, "0.1.0").unwrap_err();
+        assert!(
+            refused.contains("row of the part control holds the trigger \"no_move\""),
+            "{yes}: {refused}"
+        );
+        assert!(!state::backup::unfinished(root));
+        assert_eq!(super::digests_under(root), before, "{yes}");
+    }
+    assert_eq!(era_of(root), 1);
 }
 
 /// The three rows of [`three_rows`], of the keys `base + 1` to `base + 3`.
@@ -513,20 +569,21 @@ fn three_rows_from(root: &Path, base: u8) {
             }
         })
         .unwrap();
-    let connection = control.lock_for_tests();
-    connection
-        .execute_batch(
-            "DROP TRIGGER IF EXISTS record_change_state_follows_result;
-             DROP TRIGGER IF EXISTS record_command_keeps_its_id;",
-        )
-        .unwrap();
-    connection
-        .execute(
+    // The triggers come back after the write, so the schema stays as the check of the open
+    // holds it.
+    state::ControlStore::without_triggers_for_tests(
+        &control.lock_for_tests(),
+        &[
+            "record_change_state_follows_result",
+            "record_command_keeps_its_id",
+        ],
+        &format!(
             "UPDATE commands SET state = 'received', problem = NULL, finished_at = NULL
-             WHERE id = ?1",
-            [command.as_str()],
-        )
-        .unwrap();
+             WHERE id = '{}'",
+            command.as_str()
+        ),
+    )
+    .unwrap();
 }
 
 /// What a key of the ledger of `root` answers at `NOW`, with no write: `held` where its row
@@ -879,9 +936,12 @@ fn a_link_at_a_side_file_of_the_ledger_here_is_refused() {
 
 /// A ledger here with a second name outside the state root refuses the restore before the mark: for
 /// an archive with no ledger, which would keep it and move its era, and for an archive with a
-/// ledger and a frozen journal here, whose check opens it. The file under the other name stays as
-/// it was. A directory at the name gets its own message. Review found a hard link passing the check
-/// and one message for every kind.
+/// ledger and a frozen journal here, whose check opens it. A second name of the `-wal` or of the
+/// `-shm` refuses the same way, and the read of the ledger before the check of its names reads
+/// nothing through it, so no write of a reader to the `-shm` reaches the other name. The file under
+/// the other name stays as it was, byte for byte. A directory at the name gets its own message.
+/// Review found a hard link passing the check, one message for every kind, and a `-shm` written
+/// through its second name by the read alone.
 #[cfg(debug_assertions)]
 #[test]
 fn a_ledger_here_with_a_second_name_or_of_another_kind_is_refused() {
@@ -925,6 +985,8 @@ fn a_ledger_here_with_a_second_name_or_of_another_kind_is_refused() {
             "{side}: {refused}"
         );
         assert!(!state::backup::unfinished(root));
+        // No read of the ledger here wrote the `-shm`, the index of the log that each reader keeps,
+        // through its second name.
         assert_eq!(std::fs::read(&other).unwrap(), before, "{side}");
     }
     let (dir, roots) = adopted();

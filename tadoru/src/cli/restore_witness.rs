@@ -84,12 +84,14 @@ pub(super) fn marks(
     }
     // The ledger here is read before the checks that refuse its names, so its names, the file and
     // each side file, are looked at first with no link followed and no file opened: a name that
-    // stands as no regular file gives no mark, and the check of the names after this refuses it
-    // with its own words. The read itself writes nothing and makes no file. It opens the main name
-    // with `O_NOFOLLOW` and `O_NONBLOCK` and reads its type with `fstat` before SQLite opens it, so
-    // SQLite meets no FIFO and no link at any name of the ledger. A ledger that it refuses gives
-    // no mark, and the preflight reads it again after those checks. The staged ledger is a copy of
-    // the restore.
+    // stands as no regular file, or with a second name, gives no mark, and the check of the names
+    // after this refuses it with its own words. The read writes no page of the file and of its
+    // `-wal`, but it can make an empty `-wal` and it writes the `-shm`, the index of the log, in
+    // the state root. It opens the main name with `O_NOFOLLOW` and `O_NONBLOCK` and reads its type
+    // with `fstat` before SQLite opens it, and it refuses a side file that is no regular file or
+    // that has a second name, so SQLite meets no FIFO and no link at any name of the ledger, and
+    // writes no file outside the root. A ledger that it refuses gives no mark, and the preflight
+    // reads it again after those checks. The staged ledger is a copy of the restore.
     let marked = |ledger: Result<state::ControlStore, state::StoreError>| {
         ledger
             .and_then(|ledger| ledger.witness_since())
@@ -107,13 +109,15 @@ pub(super) fn marks(
 }
 
 /// Whether each name of the ledger under `state_root` that stands, the file and its side files, is
-/// a regular file, looked at with no link followed and no file opened.
+/// a regular file with no second name, looked at with no link followed and no file opened. A read
+/// alone writes the `-shm`, so a second name of it would take that write outside the state root.
 fn ledger_names_plain(state_root: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
     std::iter::once("").chain(state::backup::SIDE_FILES).all(
         |side| match std::fs::symlink_metadata(
             state_root.join(format!("{}{side}", state::control::FILE)),
         ) {
-            Ok(metadata) => metadata.file_type().is_file(),
+            Ok(metadata) => metadata.file_type().is_file() && metadata.nlink() == 1,
             Err(error) => error.kind() == std::io::ErrorKind::NotFound,
         },
     )

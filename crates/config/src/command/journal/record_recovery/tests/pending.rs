@@ -2,6 +2,8 @@
 //! landing, with what an operator did with the server stopped.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+#[cfg(debug_assertions)]
+use crate::command::journal::record_submit::tests::DamageLedger as _;
 use dns_proto::Serial;
 use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
@@ -650,7 +652,7 @@ fn a_change_of_records_with_no_row_and_a_frame_stops_its_zone() {
         manager
             .control
             .lock_for_tests()
-            .execute_batch(&format!(
+            .damage_ledger(&format!(
                 "DROP TRIGGER record_change_pending_stays;
                  DELETE FROM record_changes WHERE key_id = x'{}';",
                 key.octets()

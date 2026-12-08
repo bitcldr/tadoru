@@ -64,15 +64,23 @@ pub(super) fn command(
     (origin, revision, state, finished): (&str, Option<i64>, &str, Option<i64>),
     journal: u8,
 ) {
+    // The actor that the server writes with the origin: the user of the API, or the zone.
+    let actor = match origin {
+        "filesystem" => None,
+        "api" => Some("operator"),
+        _ => Some("example-test"),
+    };
     let connection = store.lock_for_tests();
     connection
         .execute(
-            "INSERT INTO commands (id, revision, origin, summary, state, received_at, finished_at)
-             VALUES (?1, ?2, ?3, 'a change', ?4, ?5, ?6)",
+            "INSERT INTO commands
+               (id, revision, origin, actor, summary, state, received_at, finished_at)
+             VALUES (?1, ?2, ?3, ?4, 'a change', ?5, ?6, ?7)",
             params![
                 id,
                 revision,
                 origin,
+                actor,
                 state,
                 finished.unwrap_or(OLD),
                 finished

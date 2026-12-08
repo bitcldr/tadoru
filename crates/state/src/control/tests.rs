@@ -435,14 +435,25 @@ fn entries(dir: &Path) -> Vec<Entry> {
     all
 }
 
-/// Under the lock, the record reads as an immutable file: the row reads, no file is made or
-/// changed, and a write through the store fails.
+/// The entries of `dir` that a read of the ledger alone keeps as they were: every entry but the
+/// `-shm`, which SQLite can make or change, and an empty `-wal`, which it can make.
+fn kept(dir: &Path) -> Vec<Entry> {
+    let wal = format!("{FILE}-wal");
+    let shm = format!("{FILE}-shm");
+    entries(dir)
+        .into_iter()
+        .filter(|entry| entry.0 != shm && !(entry.0 == wal && entry.2 == 0))
+        .collect()
+}
+
+/// Under the lock, the record reads alone: the row reads, no byte of the file changes, no file
+/// but an empty `-wal` and a `-shm` is made, and a write through the store fails.
 #[test]
-fn a_locked_read_makes_no_file() {
+fn a_locked_read_changes_no_byte_of_the_ledger() {
     let (dir, store) = store();
     staged(&store, b"generation one");
     drop(store);
-    let before = entries(dir.path());
+    let before = kept(dir.path());
     let read = ControlStore::open_read_only(dir.path()).unwrap();
     let row = read
         .by_revision(Revision::new(1))
@@ -455,11 +466,7 @@ fn a_locked_read_makes_no_file() {
         "a write"
     );
     drop(read);
-    assert_eq!(
-        entries(dir.path()),
-        before,
-        "the read changed the state root"
-    );
+    assert_eq!(kept(dir.path()), before, "the read changed the state root");
 }
 
 /// A read of the ledger needs the newest schema: an older one is refused with what to do,
@@ -479,12 +486,12 @@ fn a_read_of_the_ledger_needs_the_newest_schema() {
             .execute("UPDATE schema_version SET version = ?1", params![version])
             .unwrap();
         drop(store);
-        let before = entries(dir.path());
+        let before = kept(dir.path());
         let Err(refused) = ControlStore::open_read_only(dir.path()) else {
             panic!("schema {version}");
         };
         assert!(refused.to_string().contains(word), "{refused}");
-        assert_eq!(entries(dir.path()), before);
+        assert_eq!(kept(dir.path()), before);
     }
     let dir = tempfile::tempdir().unwrap();
     let Err(missing) = ControlStore::open_read_only(dir.path()) else {
@@ -508,11 +515,15 @@ fn a_read_of_the_ledger_needs_the_newest_schema() {
     }
 }
 
-/// A log that a server which crashed left, the database and its `-wal` with no `-shm`, is
-/// refused under the lock, because only an owner folds it in, and the read changes no file.
-/// The next owner reads the row from it.
+/// A log that a server which crashed left, the database and its `-wal` with no `-shm`, reads
+/// under the lock where SQLite can build the index of the log: the row of the log reads, and the
+/// file and its log keep each byte. In a directory where SQLite cannot make the `-shm`, only a
+/// writer recovers the log: the read refuses, says to start the server once, and changes no file.
+/// The next owner reads the row from the log. Break: open the log with a writer, which refuses
+/// with other words.
 #[test]
-fn a_log_that_a_crash_left_is_refused_and_kept() {
+fn a_log_that_a_crash_left_reads_or_waits_for_a_writer() {
+    use std::os::unix::fs::PermissionsExt as _;
     let (dir, store) = store();
     store
         .lock_for_tests()
@@ -534,17 +545,61 @@ fn a_log_that_a_crash_left_is_refused_and_kept() {
         "the log is empty"
     );
     let before = entries(crashed.path());
-    let Err(refused) = ControlStore::open_read_only(crashed.path()) else {
-        panic!("a log that a crash left");
+    let mode = |mode: u32| {
+        std::fs::set_permissions(crashed.path(), std::fs::Permissions::from_mode(mode)).unwrap();
     };
+    mode(0o555);
+    // A process that writes every directory, as root does, cannot test this, and says so. Any
+    // other process that makes a file in a directory of mode 0555 fails the test, so the case of a
+    // writer that recovers is never left out in silence.
+    let probed = std::fs::File::create(crashed.path().join("probe")).is_ok();
+    if probed {
+        assert!(
+            rustix::process::geteuid().is_root(),
+            "a directory of mode 0555 took a new file, and this process is not root"
+        );
+        eprintln!(
+            "skipped as root: a log that only a writer recovers, in a directory of mode 0555"
+        );
+    } else {
+        let refused = ControlStore::open_read_only(crashed.path());
+        mode(0o755);
+        let Err(refused) = refused else {
+            panic!("a log that only a writer recovers");
+        };
+        assert!(
+            refused.to_string().contains("Start the server once"),
+            "{refused}"
+        );
+        assert_eq!(
+            entries(crashed.path()),
+            before,
+            "the read changed the state root"
+        );
+    }
+    mode(0o755);
+    let _ = std::fs::remove_file(crashed.path().join("probe"));
+    let read = ControlStore::open_read_only(crashed.path()).unwrap();
     assert!(
-        refused.to_string().contains("Start the server once"),
-        "{refused}"
+        read.by_revision(Revision::new(1)).unwrap().is_some(),
+        "the read takes the row of the log"
     );
+    drop(read);
+    let after: Vec<Entry> = kept(crashed.path());
+    let kept_before: Vec<Entry> = before
+        .into_iter()
+        .filter(|entry| !entry.0.ends_with("-shm"))
+        .collect();
     assert_eq!(
-        entries(crashed.path()),
-        before,
-        "the read changed the state root"
+        after
+            .iter()
+            .map(|entry| (&entry.0, &entry.1))
+            .collect::<Vec<_>>(),
+        kept_before
+            .iter()
+            .map(|entry| (&entry.0, &entry.1))
+            .collect::<Vec<_>>(),
+        "the file and its log keep each byte"
     );
     let owner = ControlStore::open(crashed.path()).unwrap();
     assert!(

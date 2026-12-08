@@ -8,6 +8,34 @@ use dns_proto::{Name, RData};
 use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
+/// The damage of a ledger by a test, in place of a change of its schema, which the check of the
+/// open refuses. Each `DROP TRIGGER` statement of `damage` sets its trigger aside for the other
+/// statements, and the trigger comes back with its own text after them, whether they pass or
+/// not. So the rows that the triggers refuse stand, and the schema stays as its reference.
+/// A hook of the store of a test build with debug assertions, as every hook of the ledger.
+#[cfg(debug_assertions)]
+pub(in crate::command) trait DamageLedger {
+    /// Run `damage`, with its triggers set aside and put back.
+    fn damage_ledger(&self, damage: &str) -> rusqlite::Result<()>;
+}
+
+#[cfg(debug_assertions)]
+impl DamageLedger for rusqlite::Connection {
+    fn damage_ledger(&self, damage: &str) -> rusqlite::Result<()> {
+        assert!(!damage.contains("BEGIN"), "a damage of statements alone");
+        let mut triggers = Vec::new();
+        let mut rest = Vec::new();
+        for statement in damage.split(';').map(str::trim) {
+            match statement.strip_prefix("DROP TRIGGER ") {
+                Some(name) => triggers.push(name.trim()),
+                None if !statement.is_empty() => rest.push(statement),
+                None => {}
+            }
+        }
+        state::ControlStore::without_triggers_for_tests(self, &triggers, &rest.join(";\n"))
+    }
+}
+
 /// `count` adds of `h<n>.example.test.`, each a line of its own.
 pub(in crate::command) fn adds(count: usize) -> zone::Lists {
     zone::Lists {
@@ -2935,11 +2963,10 @@ fn a_start_that_cannot_read_the_rows_decides_no_change() {
         .zones()
         .submit_update(update("u1", add("a", 1)), 110)
         .expect_err("the write fails");
-    manager
-        .control
-        .lock_for_tests()
-        .execute_batch("ALTER TABLE record_changes RENAME TO record_changes_gone")
-        .unwrap();
+    // The start cannot read the rows where the ledger lost their table. The loss stands through
+    // the start.
+    let lost =
+        state::ControlStore::lose_table_at_for_tests(&dir.path().join("state"), "record_changes");
     drop(manager);
     let (manager, live, recovered) = started(&dir);
     assert!(recovered.owed_records.is_empty());
@@ -2956,6 +2983,7 @@ fn a_start_that_cannot_read_the_rows_decides_no_change() {
     let (_, reason) = manager.owed_barrier(&id).expect("held");
     assert!(reason.contains("could not tell"), "{reason}");
     drop(live);
+    drop(lost);
 }
 
 /// A zone that owes the result of a change of records, after a restart, takes no change of
@@ -3253,7 +3281,7 @@ fn a_pending_command_with_no_zone_holds_every_zone() {
     manager
         .control
         .lock_for_tests()
-        .execute_batch(&format!(
+        .damage_ledger(&format!(
             "DROP TRIGGER record_change_zone_stays_on_delete;
                  DELETE FROM command_zones WHERE command = '{command}';"
         ))
@@ -3383,7 +3411,7 @@ fn an_owed_row_whose_zone_the_ledger_gives_wrong_holds_every_zone() {
         manager
             .control
             .lock_for_tests()
-            .execute_batch(&damage.replace("{command}", command.as_str()))
+            .damage_ledger(&damage.replace("{command}", command.as_str()))
             .unwrap();
         drop(manager);
         let (manager, _live, recovered) = started(&dir);

@@ -55,12 +55,17 @@ enum Role {
 /// The part of the query log keeps its own file, `telemetry/state.sqlite`, until the one state file
 /// holds it: it makes that file again where it is lost or damaged, so it names the file and makes
 /// it. Its rows are two functions of the one file.
-const ADMINISTRATORS: [&str; 5] = [
+///
+/// The hooks of the tests of the ledger, behind the feature `test-support` and debug assertions,
+/// set an authorizer that fails each statement that names a table that a test lost, in place of a
+/// rename of the table, which the check of the ledger at its open refuses. They open nothing.
+const ADMINISTRATORS: [&str; 6] = [
     "crates/state/src/backup",
     "crates/state/src/rewrite",
     "crates/state/src/part_copy/attach.rs",
     "crates/query-log/src/part.rs",
     "crates/state/src/state_file",
+    "crates/state/src/control/test_hooks.rs",
 ];
 
 /// The files of the administrators that may make the state file (`part::make`), open it as an
@@ -146,6 +151,13 @@ const SITES: &[(&str, &str, Role)] = &[
         "version_read_only",
         Role::Owner("control.sqlite"),
     ),
+    // The check of an older ledger before its migrations: a read with no write, so a migration
+    // never runs over a schema that the part does not hold.
+    (
+        "crates/state/src/control/check.rs",
+        "before_migrations",
+        Role::Owner("control.sqlite"),
+    ),
     // The first part of the one state file that its owner type opens.
     (
         "crates/state/src/record_times.rs",
@@ -163,6 +175,13 @@ const SITES: &[(&str, &str, Role)] = &[
     (
         "crates/state/src/backup.rs",
         "write_reporting",
+        Role::Administrator,
+    ),
+    // A hook of the tests behind `test-support` and debug assertions: the authorizer of a table
+    // that a test of the ledger lost. It opens nothing, and only a test build holds it.
+    (
+        "crates/state/src/control/test_hooks.rs",
+        "authorize",
         Role::Administrator,
     ),
     (

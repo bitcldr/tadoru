@@ -2,9 +2,9 @@
 //!
 //! A test of "the server answers while the query log opens" needs an open that waits as long as the
 //! test says, and a slow migration is not something a test can make on demand. A lock of another
-//! connection does not hold the open either: `open::open` sets `auto_vacuum` before it sets its
-//! wait, and that pragma writes, so the open fails after the wait of 5 s that `rusqlite` gives a
-//! connection.
+//! connection does not hold the open either. The open of a new log writes at its first pragmas,
+//! before `open::open` sets its wait, so it fails after the wait of 5 s that `rusqlite` gives a
+//! connection. The open of a made log with no migration due writes nothing and goes past the lock.
 //!
 //! So a gate holds the writer at a point of the open, until the test releases it. In process, a
 //! test takes a [`Gate`]. Across processes, for a test of the binary, the variable [`VARIABLE`]
@@ -533,35 +533,47 @@ mod tests {
         drop(gate);
     }
 
-    /// Why a gate is needed rather than a lock: the setup of `open::open` writes at
-    /// `PRAGMA auto_vacuum`, before it sets the long wait of a migration, so an open beside a held
-    /// lock fails after the wait of a connection rather than waiting. Break: no `auto_vacuum`
-    /// pragma in `open::open`, and the open of a log with no migration due succeeds.
+    /// Why a gate is needed rather than a lock: a lock of another connection holds no open. The
+    /// open of a new log writes at its first pragmas, `auto_vacuum` and the switch to write-ahead
+    /// logging, before it sets the long wait of a migration, so beside a held lock it fails after
+    /// the wait of a connection rather than waiting. The open of a log that holds both already and
+    /// has no migration due writes nothing, so it goes past the lock. Breaks: the wait of a
+    /// migration set before those pragmas, and the open of the new log still waits after
+    /// [`OUTER`]; `auto_vacuum` set at each open again, and the open of the made log fails.
     #[test]
-    fn an_open_beside_a_held_lock_fails_after_the_wait_of_a_connection() {
-        let dir = tempfile::tempdir().unwrap();
+    fn a_held_lock_holds_no_open_of_the_query_log() {
+        let open_beside_a_lock = |state_root: &Path| {
+            let holder = rusqlite::Connection::open(state_root.join(super::super::FILE)).unwrap();
+            holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let answer = open_aside(state_root).recv_timeout(OUTER);
+            holder.execute_batch("ROLLBACK").unwrap();
+            answer.unwrap_or_else(|_| {
+                panic!(
+                    "the open still waits for the lock after {OUTER:?}: the wait of a migration \
+                     (`MIGRATION_WAIT`) now comes before the pragmas that write, and a gate is \
+                     no longer the only way to hold the open"
+                )
+            })
+        };
+
+        let new = tempfile::tempdir().unwrap();
+        match open_beside_a_lock(new.path()) {
+            Err(StoreError::Unopenable { problem, .. }) => {
+                assert!(problem.contains("locked"), "{problem}");
+            }
+            Err(other) => panic!("another refusal: {other}"),
+            Ok(_) => panic!("the open of a new log went past a held lock"),
+        }
+
+        let made = tempfile::tempdir().unwrap();
         drop(
-            TelemetryStore::open(dir.path(), Retention::default())
+            TelemetryStore::open(made.path(), Retention::default())
                 .unwrap()
                 .writer,
         );
-        let holder = rusqlite::Connection::open(dir.path().join(super::super::FILE)).unwrap();
-        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
-
-        let answer = open_aside(dir.path()).recv_timeout(OUTER);
-        holder.execute_batch("ROLLBACK").unwrap();
-        match answer {
-            Ok(Err(StoreError::Unopenable { problem, .. })) => {
-                assert!(problem.contains("locked"), "{problem}");
-            }
-            Ok(Err(other)) => panic!("another refusal: {other}"),
-            Ok(Ok(_)) => panic!("the open went past a held lock"),
-            Err(_) => panic!(
-                "the open still waits for the lock after {OUTER:?}: the wait of a migration \
-                 (`MIGRATION_WAIT`) now comes before the pragma that writes, and a gate is no \
-                 longer the only way to hold the open"
-            ),
-        }
+        let telemetry = open_beside_a_lock(made.path())
+            .unwrap_or_else(|error| panic!("the open of a made log wrote: {error}"));
+        drop(telemetry.writer);
     }
 
     /// Where the parent test of [`a_gate_across_processes_holds_its_own_state_root_alone`] says,

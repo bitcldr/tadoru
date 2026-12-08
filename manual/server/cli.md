@@ -733,10 +733,12 @@ With the server stopped, the command takes the lock of the state root and prints
 head. That is the files with the updates of its journal applied, as the server serves them after a
 start. It reads every file of the running revision, each checked against what was recorded for it,
 as the start reads them. So a damaged file of any zone stops it as it stops the start. It writes no
-file of the state root and makes none. It reads `control.sqlite` as a file that nothing changes, so
-a `control.sqlite` that is missing is refused and stays missing. A log that the last run left beside
-it is refused with the advice to start the server once. So are an older schema, a command that the
-last run did not finish, and a thaw that waits for its append. A zone that the start would stop, for
+page of a database. Its read of `control.sqlite` can leave the `-shm` beside it, the index of its
+log, and an empty `control.sqlite-wal`. A `control.sqlite` that is missing is refused and stays
+missing. A log that only a writer recovers is refused with the advice to start the server once, and
+a log that a reader can read is read with the file. A `-wal` or a `-shm` with a second name is
+refused, and so is a `control.sqlite` that the check of a start refuses. So are an older schema, a
+command that the last run did not finish, and a thaw that waits for its append. A zone that the start would stop, for
 its journal or for the checks across the files, is refused with the reason. A journal that ends in a
 torn append is read up to it, and the command says so on standard error. A frozen zone prints the
 zone at its freeze. An edit of its files in the config root is not in it until the thaw.

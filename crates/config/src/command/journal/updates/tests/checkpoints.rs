@@ -617,16 +617,11 @@ fn a_checkpoint_binds_a_listed_zone() {
         replacement: None,
     };
     Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
-    let rename = |from: &str, to: &str| {
-        manager
-            .control
-            .lock_for_tests()
-            .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
-            .unwrap();
-    };
-    rename("journal_highest", "journal_highest_gone");
+    // The ledger loses the table of the highest places, as a rename loses it, and gets it
+    // back at the drop.
+    let lost = manager.control.lose_table_for_tests("journal_highest");
     generation_of_files(&manager, "note", note(), 250);
-    rename("journal_highest_gone", "journal_highest");
+    drop(lost);
     let running = manager.generations.current().unwrap().unwrap();
     assert!(marks_at(&manager, running).1, "the zone is listed");
     // A start serves the files of the listed zone, and the health report names it.
@@ -804,16 +799,11 @@ fn a_checkpoint_with_the_server_stopped_binds_a_listed_zone() {
         replacement: None,
     };
     Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
-    let rename = |from: &str, to: &str| {
-        manager
-            .control
-            .lock_for_tests()
-            .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
-            .unwrap();
-    };
-    rename("journal_highest", "journal_highest_gone");
+    // The ledger loses the table of the highest places, as a rename loses it, and gets it
+    // back at the drop.
+    let lost = manager.control.lose_table_for_tests("journal_highest");
     generation_of_files(&manager, "note", note(), 250);
-    rename("journal_highest_gone", "journal_highest");
+    drop(lost);
     drop(manager);
 
     let (manager, _live) = stopped_manager(&dir);
@@ -1966,16 +1956,11 @@ fn a_listed_zone_takes_a_trigger_only_with_an_anchor() {
         .unwrap();
     }
     drop(made);
-    let rename = |from: &str, to: &str| {
-        manager
-            .control
-            .lock_for_tests()
-            .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
-            .unwrap();
-    };
-    rename("journal_highest", "journal_highest_gone");
+    // The ledger loses the table of the highest places, as a rename loses it, and gets it
+    // back at the drop.
+    let lost = manager.control.lose_table_for_tests("journal_highest");
     generation_of_files(&manager, "note", note(), 250);
-    rename("journal_highest_gone", "journal_highest");
+    drop(lost);
     let running = manager.generations.current().unwrap().unwrap();
     assert!(marks_at(&manager, running).1, "the zone is listed");
     drop(manager);
@@ -2227,17 +2212,12 @@ fn a_listed_zone_is_quiet_only_with_an_anchor() {
     })
     .unwrap();
     drop(made);
-    let rename = |from: &str, to: &str| {
-        manager
-            .control
-            .lock_for_tests()
-            .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
-            .unwrap();
-    };
-    rename("journal_highest", "journal_highest_gone");
+    // The ledger loses the table of the highest places, as a rename loses it, and gets it
+    // back at the drop.
+    let lost = manager.control.lose_table_for_tests("journal_highest");
     FILES_ALONE.with(|files_alone| files_alone.set(true));
     without_policy(&manager, 250);
-    rename("journal_highest_gone", "journal_highest");
+    drop(lost);
     let running = manager.generations.current().unwrap().unwrap();
     assert!(marks_at(&manager, running).1, "the zone is listed");
     assert!(!due(&manager), "after the generation");

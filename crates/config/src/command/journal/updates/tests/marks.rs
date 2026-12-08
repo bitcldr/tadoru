@@ -852,16 +852,14 @@ fn a_counting_mark_that_the_journal_does_not_hold_stops_the_zone() {
 #[cfg(debug_assertions)]
 #[test]
 fn a_ledger_that_cannot_be_read_stops_only_a_zone_that_had_a_journal() {
+    // The ledger loses the table of the journals, as a rename loses it, for each start while the
+    // guard stands.
     let break_ledger = |dir: &tempfile::TempDir| {
-        state::ControlStore::open(&dir.path().join("state"))
-            .unwrap()
-            .lock_for_tests()
-            .execute("ALTER TABLE journals RENAME TO journals_gone", [])
-            .unwrap();
+        state::ControlStore::lose_table_at_for_tests(&dir.path().join("state"), "journals")
     };
     let (dir, manager, _live) = serving();
     drop(manager);
-    break_ledger(&dir);
+    let _lost = break_ledger(&dir);
     let (_manager, _live, replayed) = restarted(&dir);
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
 
@@ -874,7 +872,7 @@ fn a_ledger_that_cannot_be_read_stops_only_a_zone_that_had_a_journal() {
     drop(manager);
     let whole = std::fs::read(journal(&dir)).unwrap();
     std::fs::remove_file(journal(&dir)).unwrap();
-    break_ledger(&dir);
+    let _lost = break_ledger(&dir);
     let (_manager, _live, replayed) = restarted(&dir);
     assert_eq!(replayed.stopped.len(), 1);
     assert!(
@@ -900,12 +898,10 @@ fn a_ledger_that_cannot_be_read_stops_only_a_zone_that_had_a_journal() {
 #[cfg(debug_assertions)]
 #[test]
 fn with_no_ledger_a_zone_with_a_journal_directory_stops() {
+    // The ledger loses the table of the journals, as a rename loses it, for each start while the
+    // guard stands.
     let break_ledger = |dir: &tempfile::TempDir| {
-        state::ControlStore::open(&dir.path().join("state"))
-            .unwrap()
-            .lock_for_tests()
-            .execute("ALTER TABLE journals RENAME TO journals_gone", [])
-            .unwrap();
+        state::ControlStore::lose_table_at_for_tests(&dir.path().join("state"), "journals")
     };
     let (dir, manager, _live) = serving();
     manager
@@ -915,7 +911,7 @@ fn with_no_ledger_a_zone_with_a_journal_directory_stops() {
     drop(manager);
     let whole = std::fs::read(journal(&dir)).unwrap();
     std::fs::remove_file(journal(&dir)).unwrap();
-    break_ledger(&dir);
+    let _lost = break_ledger(&dir);
     let (_manager, _live, replayed) = restarted(&dir);
     assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.at_files);
     assert!(
@@ -2070,4 +2066,37 @@ fn a_generation_stops_a_zone_whose_journal_differs_from_its_head() {
             "{case}: {refused}"
         );
     }
+}
+
+/// A start refuses a ledger whose schema is damaged, here a table renamed away. The open of the
+/// ledger holds its schema to the reference of this build and finds the table missing, so the
+/// start stops no zone on it and makes nothing again. Today the refusal is the error of the
+/// store, unreadable in the part control. Once the ledger is a part of the state file, the start
+/// maps that refusal to `PartDamaged` of the part `control`. Break: skip the check of the schema
+/// at the open, and the start goes on.
+#[cfg(debug_assertions)]
+#[test]
+fn a_start_refuses_a_ledger_whose_schema_is_damaged() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    state::ControlStore::open(&dir.path().join("state"))
+        .unwrap()
+        .lock_for_tests()
+        .execute("ALTER TABLE journals RENAME TO journals_gone", [])
+        .unwrap();
+    let Err(refused) = crate::command::ConfigManager::open(&crate::command::tests::roots_of(&dir))
+    else {
+        panic!("a start on a ledger whose schema is damaged");
+    };
+    assert!(
+        matches!(
+            &refused,
+            crate::command::CommandError::Storage(state::StoreError::Unreadable {
+                table: "sqlite_master",
+                id,
+                ..
+            }) if id == "of the part control"
+        ),
+        "{refused:?}"
+    );
 }

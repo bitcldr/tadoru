@@ -402,3 +402,59 @@ fn an_archive_at_12_comes_in_and_the_ticks_take_its_old_rows_after_the_hold() {
         "a sweep with a revision stays"
     );
 }
+
+/// A ledger that the check at its open refuses stops the start, with the words that the row of
+/// the troubleshooting names. A restore with the ledger in place refuses before it replaces
+/// anything, because it reads the ledger here. The way out of that row: stop the server, move
+/// `control.sqlite` and each side file of it aside, and restore an archive that carries a ledger.
+/// The restore then takes the ledger of the archive, and the next open of the manager, as at a
+/// start, goes on. Break: the check names another table in its refusal, so the words of the row
+/// do not match.
+#[cfg(debug_assertions)]
+#[test]
+fn a_ledger_that_the_start_refuses_comes_back_by_a_restore_once_moved_aside() {
+    let (dir, roots) = adopted();
+    let root = &roots.state.path;
+    let archive = dir.path().join("backup.tar.gz");
+    backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+    rusqlite::Connection::open(root.join(state::control::FILE))
+        .unwrap()
+        .execute_batch("CREATE TRIGGER extra AFTER INSERT ON journals BEGIN SELECT 1; END")
+        .unwrap();
+    let Err(refused) = config::ConfigManager::open(&roots) else {
+        panic!("the start took a ledger that the check refuses");
+    };
+    let refused = refused.to_string();
+    assert!(
+        refused.starts_with("sqlite_master row of the part control holds"),
+        "{refused}"
+    );
+    let before = std::fs::read(root.join(state::control::FILE)).unwrap();
+    let in_place = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(
+        in_place.contains("row of the part control holds"),
+        "{in_place}"
+    );
+    assert!(!state::backup::unfinished(root));
+    assert_eq!(
+        std::fs::read(root.join(state::control::FILE)).unwrap(),
+        before
+    );
+
+    let aside = dir.path().join("aside");
+    std::fs::create_dir(&aside).unwrap();
+    for side in ["", "-wal", "-shm"] {
+        let name = format!("{}{side}", state::control::FILE);
+        if root.join(&name).exists() {
+            std::fs::rename(root.join(&name), aside.join(&name)).unwrap();
+        }
+    }
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    assert!(!state::backup::unfinished(root));
+    let manager = config::ConfigManager::open(&roots).unwrap();
+    assert_eq!(
+        manager.generations().current().unwrap(),
+        Some(2),
+        "the restore records the configuration of the archive as a new revision"
+    );
+}

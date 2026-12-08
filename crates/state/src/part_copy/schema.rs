@@ -22,11 +22,11 @@ const PREFIXES: [&str; 5] = [
 
 /// One row of `sqlite_master`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Object {
-    pub(super) kind: String,
-    pub(super) name: String,
-    pub(super) table: String,
-    pub(super) sql: Option<String>,
+pub(crate) struct Object {
+    pub(crate) kind: String,
+    pub(crate) name: String,
+    pub(crate) table: String,
+    pub(crate) sql: Option<String>,
 }
 
 impl Object {
@@ -52,7 +52,7 @@ impl std::fmt::Display for Object {
 }
 
 /// The rows of `sqlite_master` of the schema `schema`, in the order of their rowids.
-pub(super) fn objects(connection: &Connection, schema: &str) -> rusqlite::Result<Vec<Object>> {
+pub(crate) fn objects(connection: &Connection, schema: &str) -> rusqlite::Result<Vec<Object>> {
     let mut statement = connection.prepare(&format!(
         "SELECT type, name, tbl_name, sql FROM {}.sqlite_master ORDER BY rowid",
         quoted(schema)
@@ -89,7 +89,7 @@ pub(crate) fn reference(steps: &[Migration], version: u32) -> rusqlite::Result<C
 
 /// The objects of the reference less `sqlite_sequence`, which SQLite makes for a table with
 /// `AUTOINCREMENT`, and that table where it stands.
-pub(super) fn split_sequence(objects: Vec<Object>) -> (Vec<Object>, Option<Object>) {
+pub(crate) fn split_sequence(objects: Vec<Object>) -> (Vec<Object>, Option<Object>) {
     let (sequence, rest): (Vec<Object>, Vec<Object>) = objects
         .into_iter()
         .partition(|object| object.is("sqlite_sequence"));
@@ -107,7 +107,7 @@ pub(super) fn same(left: &[Object], right: &[Object]) -> bool {
 
 /// Hold the objects `found` of the source to the objects `wanted` of the reference of `part`, and
 /// give the first difference. `schema_parts` is checked by the caller.
-pub(super) fn hold(
+pub(crate) fn hold(
     part: Part,
     source: Source,
     found: &[Object],

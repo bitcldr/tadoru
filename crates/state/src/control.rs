@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+use read_alone::{READ_WAIT, read_alone_failed, sides_plain};
 use rusqlite::{Connection, OptionalExtension, params};
 use sqlite_base::part::Part;
 use sqlite_base::write::WriteQueue;
@@ -22,6 +23,16 @@ use crate::open::open;
 use crate::open::{Durability, Freed, Migration, open_versioned};
 use crate::part_lock::{PartLock, Taken};
 
+mod check;
+mod read_alone;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod test_hooks;
+/// A build without debug assertions holds no hooks of the ledger. A twin of their name makes such
+/// a build fail to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+mod test_hooks {}
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use test_hooks::{LostTable, OnOpen};
 mod freeze_statements;
 mod journal_history;
 mod ledger_prune;
@@ -496,6 +507,8 @@ impl ControlStore {
     /// Open it under the state root, creating and migrating as needed.
     pub fn open(state_root: &Path) -> Result<Self, StoreError> {
         let path = state_root.join(FILE);
+        // A schema that this build did not make refuses before a migration runs on it.
+        check::before_migrations(&path)?;
         // FAST: the ledger holds no secret, so a delete zeroes its cells and adds no
         // write. The pages that the prune frees keep their bytes.
         let (mut connection, before) =
@@ -505,14 +518,29 @@ impl ControlStore {
         connection
             .busy_timeout(std::time::Duration::ZERO)
             .map_err(|error| StoreError::unopenable(&path, &error))?;
+        // A damaged ledger refuses the open after its migration, and nothing makes it again.
+        check::check(&connection)?;
         // The rebuild of migration 23 leaves the space of the old table in the file and its log.
         if (1..23).contains(&before) {
             record_changes::give_back(&mut connection, &path);
         }
-        Ok(Self {
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+        test_hooks::opened(&mut connection, &path, true)?;
+        let store = Self {
             connection: PartLock::new(Part::Control, connection),
             path,
-        })
+        };
+        // The unfinished commands as the start decodes them: a value that this build does not
+        // read is damage too, of the part, with the command named.
+        store.unfinished().map_err(|error| match error {
+            StoreError::Unreadable { table, id, problem } => StoreError::Unreadable {
+                table,
+                id: String::from(check::OF_THE_PART),
+                problem: format!("{problem}, in the command {id}"),
+            },
+            other => other,
+        })?;
+        Ok(store)
     }
 
     pub fn path(&self) -> &Path {
@@ -571,41 +599,50 @@ impl ControlStore {
 
     /// Open the record under the state root to read and nothing else, for a command line that
     /// holds the lock of the state root and reads the ledger as the start reads it: `tadoru zone
-    /// export` with the server stopped.
+    /// export` and `tadoru zone witness list` with the server stopped.
     ///
-    /// The lock holds every writer off, so the database is read as a file that nothing changes
-    /// (`immutable=1`), which makes no `-wal` or `-shm` file. The connection is read-only and runs
-    /// no migration, so every write of this store fails, and it makes no file in the state root.
-    /// A missing database is refused, and so is a `-wal` that is not empty: a log that the last
-    /// run left, which only an owner folds in. The schema must be the newest of this build,
-    /// because the reads of the ledger name every table of it.
+    /// The connection opens the file to read alone, with `query_only`, and runs no migration, so
+    /// every write of this store fails. It is not `immutable`, so it reads a row that stands only in
+    /// the `-wal`. Beside a file in write-ahead logging, SQLite can make an empty `-wal` and a
+    /// `-shm`, or build the `-shm` of a log whose index is gone, and leave them. The file and its
+    /// `-wal` keep each byte. A `-wal` or a `-shm` that is no regular file, or that has a second
+    /// name, refuses before SQLite opens the file, so the read writes nothing outside the root. Where SQLite reads the file only after the recovery of a writer, such
+    /// as a log with no index in a directory where it cannot make one, the open refuses and says to
+    /// start the server once.
+    ///
+    /// The store reads in one read transaction, which it holds for its whole life. So it sees the
+    /// ledger as of its open, whatever a writer commits meanwhile, and its reads agree with each
+    /// other. A missing database is refused. The schema must be the newest of this build, because
+    /// the reads of the ledger name every table of it, and it passes the check of the open of a
+    /// writer, in that snapshot, so a ledger that a start refuses is no read here either.
     pub fn open_read_only(state_root: &Path) -> Result<Self, StoreError> {
         let path = state_root.join(FILE);
         readable(&path)?;
-        let wal = side_file(&path, "-wal");
-        if std::fs::metadata(&wal).is_ok_and(|metadata| metadata.len() > 0) {
-            return Err(StoreError::Unopenable {
-                path: wal,
-                problem: "holds a log that the last run did not fold into the database, which \
-                          only its owner does. Start the server once, which recovers it"
-                    .to_string(),
-            });
-        }
-        let connection = Connection::open_with_flags(
-            format!(
-                "file:{}?mode=ro&immutable=1",
-                uri_path(&crate::open::resolved(&path)?)
-            ),
+        sides_plain(&path)?;
+        let failed = |error: rusqlite::Error| read_alone_failed(&path, &error);
+        #[cfg_attr(
+            not(any(test, all(debug_assertions, feature = "test-support"))),
+            allow(unused_mut)
+        )]
+        let mut connection = Connection::open_with_flags(
+            format!("file:{}?mode=ro", uri_path(&crate::open::resolved(&path)?)),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
                 | rusqlite::OpenFlags::SQLITE_OPEN_URI
                 | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
-        .map_err(|error| StoreError::unopenable(&path, &error))?;
+        .map_err(failed)?;
+        connection
+            .pragma_update(None, "query_only", "ON")
+            .and_then(|()| connection.busy_timeout(READ_WAIT))
+            .map_err(failed)?;
+        // The first read after the begin takes the snapshot that every later read of the store
+        // shares.
+        connection.execute_batch("BEGIN").map_err(failed)?;
         let found: Option<u32> = connection
             .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
                 row.get(0)
             })
-            .map_err(|error| StoreError::unopenable(&path, &error))?;
+            .map_err(failed)?;
         let found = found.unwrap_or(0);
         let known = MIGRATIONS.iter().map(|m| m.version).max().unwrap_or(0);
         if found > known {
@@ -621,6 +658,11 @@ impl ControlStore {
                 ),
             });
         }
+        // The ledger as the start holds it, in the snapshot of the reads: a ledger that the start
+        // refuses gives no read here either.
+        check::check(&connection)?;
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+        test_hooks::opened(&mut connection, &path, false)?;
         Ok(Self {
             connection: PartLock::new(Part::Control, connection),
             path,
@@ -820,7 +862,7 @@ impl ControlStore {
     ) -> Result<T, StoreError> {
         let mut connection = self.lock();
         let transaction = connection
-            .transaction()
+            .savepoint()
             .map_err(|error| StoreError::failed("beginning a read", &error))?;
         let found = read(&transaction)?;
         transaction
@@ -2138,7 +2180,7 @@ impl ControlStore {
                     CommandState::Activated.label(),
                     CommandState::Failed.label()
                 ],
-                row_to_recorded,
+                |row| check::decoded(row, row_to_recorded(row)),
             )
             .map_err(|error| StoreError::failed("reading unfinished commands", &error))?;
 
@@ -2946,3 +2988,9 @@ mod tests;
 
 #[cfg(test)]
 mod queue_tests;
+
+#[cfg(test)]
+mod check_tests;
+
+#[cfg(test)]
+mod guard_tests;

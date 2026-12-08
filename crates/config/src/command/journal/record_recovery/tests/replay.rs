@@ -5,6 +5,8 @@
 
 use super::super::after::AFTER_HEADS;
 use super::pending::{crashed, row};
+#[cfg(debug_assertions)]
+use crate::command::journal::record_submit::tests::DamageLedger as _;
 
 use super::{answer, id, stop_of, two_zones};
 use crate::command::ConfigManager;
@@ -45,7 +47,7 @@ fn a_candidate_of_a_zone_that_the_start_stops_waits() {
     let control = state::ControlStore::open(&dir.path().join("state")).unwrap();
     control
         .lock_for_tests()
-        .execute_batch(&format!(
+        .damage_ledger(&format!(
             "DROP TRIGGER record_change_settles_once;
              DROP TRIGGER record_change_state_follows_result;
              DROP TRIGGER record_change_place_on_delete;
@@ -345,15 +347,15 @@ fn a_repair_that_fails_keeps_its_zone_held_after_a_candidate() {
         .with(|crash| crash.set(Some(LandStep::Append)));
     answer(&manager, &second, 200);
     super::left_received(&manager, &repaired);
-    manager
-        .control
-        .lock_for_tests()
-        .execute_batch(&format!(
-            "CREATE TRIGGER a_repair_fails BEFORE UPDATE OF state ON commands
+    // A `TEMP` trigger of each open fails the repair, and leaves the schema of the file as it is.
+    let _fails = state::ControlStore::on_each_open_for_tests(
+        &dir.path().join("state"),
+        &format!(
+            "CREATE TEMP TRIGGER a_repair_fails BEFORE UPDATE OF state ON main.commands
              WHEN OLD.id = '{repaired}'
              BEGIN SELECT RAISE(ABORT, 'a test fails the repair'); END;"
-        ))
-        .unwrap();
+        ),
+    );
     drop(manager);
     let (manager, _live, _replayed, recovered) = restarted_recovered(&dir);
     assert!(recovered.repaired.is_empty());

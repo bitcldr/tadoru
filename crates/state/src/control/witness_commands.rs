@@ -276,7 +276,7 @@ impl ControlStore {
     pub fn witness_command(&self, command: [u8; 16]) -> Result<Option<WitnessAudit>, StoreError> {
         let mut connection = self.lock();
         let transaction = connection
-            .transaction()
+            .savepoint()
             .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
         let found = transaction
             .query_row(
@@ -295,7 +295,7 @@ impl ControlStore {
     pub fn received_witness_commands(&self) -> Result<Vec<WitnessAudit>, StoreError> {
         let mut connection = self.lock();
         let transaction = connection
-            .transaction()
+            .savepoint()
             .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
         let heads: Vec<Head> = {
             let mut statement = transaction
@@ -635,7 +635,7 @@ fn extra_of(
 }
 
 /// `head` with the rows of its intent, checked against its fingerprint.
-fn with_rows(transaction: &Transaction<'_>, head: Head) -> Result<WitnessAudit, StoreError> {
+fn with_rows(transaction: &rusqlite::Connection, head: Head) -> Result<WitnessAudit, StoreError> {
     let Head {
         mut audit,
         fingerprint,

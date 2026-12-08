@@ -65,6 +65,9 @@ pub use control::{
     RecordSettled, RecordSettlement, RecordStart, RecordStarted, RecordsVersion, RefusedLine,
     SettledRecordChange,
 };
+/// The guards of the hooks of a test build that damage the ledger.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use control::{LostTable, OnOpen};
 pub use error::StoreError;
 pub use open::DATABASE_MODE;
 pub use open::descriptors_of;

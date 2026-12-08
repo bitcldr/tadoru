@@ -14,6 +14,9 @@ use crate::error::StoreError;
 /// `manual/server/observability.md` names.
 const TARGET: &str = "state::open";
 
+/// The value of `PRAGMA auto_vacuum` for the mode `INCREMENTAL`.
+const INCREMENTAL: i64 = 2;
+
 /// How long a writer waits for another writer before it gives up.
 ///
 /// Long enough for a transaction that is running, and short enough that a stuck one is
@@ -498,10 +501,17 @@ fn open_with(
     // prunes by file size, and without this the file never shrinks and the
     // pruning deletes every row trying to make it. Found by review.
     //
-    // `execute_batch`, because this pragma returns nothing.
-    connection
-        .execute_batch("PRAGMA auto_vacuum = INCREMENTAL")
+    // `execute_batch`, because this pragma returns nothing. Only where the file holds another
+    // mode: SQLite writes each set of it as a change of the header of the file, its change counter
+    // among them, so an open that set it each time changed a file that it then refused.
+    let vacuum: i64 = connection
+        .query_row("PRAGMA auto_vacuum", [], |row| row.get(0))
         .map_err(|error| StoreError::unopenable(path, &error))?;
+    if vacuum != INCREMENTAL {
+        connection
+            .execute_batch("PRAGMA auto_vacuum = INCREMENTAL")
+            .map_err(|error| StoreError::unopenable(path, &error))?;
+    }
 
     // Write-ahead logging, so a reader does not block the writer. This is a
     // property of the database file and survives closing it, but setting it

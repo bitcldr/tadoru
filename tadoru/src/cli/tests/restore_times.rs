@@ -530,11 +530,22 @@ fn bytes_of_the_file(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 type AsItWas = (Vec<(String, u32)>, Vec<(PathBuf, Vec<u8>)>);
 
 /// Each name under `root` with its mode, and the bytes of each that starts with the name of the
-/// state file: what a preview or a refusal before the mark leaves as it was.
+/// state file, less the `-shm` of the ledger and an empty `-wal` of it: what a preview or a
+/// refusal before the mark leaves as it was.
 fn as_it_was(root: &Path) -> AsItWas {
     use std::os::unix::fs::PermissionsExt as _;
+    // A read of the ledger can leave its `-shm` and an empty `-wal` beside a file in write-ahead
+    // logging, so the view leaves them out.
+    let shm = format!("{}-shm", state::control::FILE);
+    let wal = format!("{}-wal", state::control::FILE);
     let mut entries: Vec<(String, u32)> = std::fs::read_dir(root)
         .unwrap()
+        .filter(|entry| {
+            let entry = entry.as_ref().unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let empty = entry.metadata().is_ok_and(|metadata| metadata.len() == 0);
+            name != shm && !(name == wal && empty)
+        })
         .map(|entry| {
             let entry = entry.unwrap();
             let mode = std::fs::symlink_metadata(entry.path())

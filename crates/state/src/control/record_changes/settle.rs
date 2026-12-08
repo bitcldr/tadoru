@@ -282,7 +282,7 @@ impl ControlStore {
         let failed =
             |error: rusqlite::Error| StoreError::failed("listing owed record changes", &error);
         let mut connection = self.lock();
-        let transaction = connection.transaction().map_err(failed)?;
+        let transaction = connection.savepoint().map_err(failed)?;
         let ids: Vec<(i64, Option<Vec<u8>>)> = {
             let mut statement = transaction
                 .prepare(
@@ -343,7 +343,7 @@ impl ControlStore {
             StoreError::failed("reading the commands of record changes", &error)
         };
         let mut connection = self.lock();
-        let transaction = connection.transaction().map_err(failed)?;
+        let transaction = connection.savepoint().map_err(failed)?;
         let mut found = HashSet::new();
         {
             let mut statement = transaction

@@ -3,6 +3,8 @@
 //! though the replay does not stop it, and the next start serves it.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+#[cfg(debug_assertions)]
+use crate::command::journal::record_submit::tests::DamageLedger as _;
 use dns_proto::Serial;
 use tadoru_core::CommandId;
 
@@ -94,7 +96,7 @@ fn stopped_for(stop: Stop) -> (tempfile::TempDir, CommandId) {
             manager
                 .control
                 .lock_for_tests()
-                .execute_batch(&format!(
+                .damage_ledger(&format!(
                     "DROP TRIGGER record_change_pending_stays;
                      DELETE FROM record_changes WHERE key_id = x'{}';",
                     crate::command::stopped::remake::hex(&key.octets())

@@ -391,7 +391,7 @@ fn apex_of_text(text: &str) -> Result<(Vec<u8>, dns_proto::Name<'static>), Witne
 pub fn witness_list(roots: &crate::Roots) -> Result<WitnessListing, WitnessCommandError> {
     let state_root = &roots.state.path;
     // The lock of the state root, as the commands that need the server stopped take it, and
-    // with no file made: an immutable read is only sound where nothing writes the file.
+    // with no file made: a read of the stores is only sound where no writer runs beside it.
     // A test build tries again for a moment, because a child that another test forks holds the
     // lock until it runs its program.
     #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
@@ -412,8 +412,9 @@ pub fn witness_list(roots: &crate::Roots) -> Result<WitnessListing, WitnessComma
     };
     let marked = match ControlStore::open_read_only(state_root) {
         Ok(control) => control.witness_since()?.is_some(),
-        // No ledger, or one with a log that its owner folds in at its next open: nothing says
-        // that the witness exists, and the next start decides it.
+        // No ledger: nothing says that the witness exists, and the next start decides it. A ledger
+        // that stands and does not read, such as one with a log that only a writer recovers,
+        // refuses.
         Err(_) if !state_root.join(state::control::FILE).exists() => false,
         Err(error) => return Err(error.into()),
     };

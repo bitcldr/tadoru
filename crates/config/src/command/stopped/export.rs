@@ -34,10 +34,12 @@ pub struct ZoneAtHead {
 /// append, no command and no restore lands while this reads. `None` where the state root has
 /// adopted nothing.
 ///
-/// It writes nothing, and it makes no file. The ledger is `control.sqlite` read as an immutable
-/// file ([`state::ControlStore::open_read_only`]), so a missing database is refused and stays
-/// missing, a log that the last run left is refused, and an older schema is refused. The zone is
-/// what the next start serves, read as the check of a generation reads it:
+/// It writes no page of a database. The ledger is `control.sqlite` read alone
+/// ([`state::ControlStore::open_read_only`]), which can leave its `-shm` and an empty `-wal`: a
+/// missing database is refused and stays missing, a log that only a writer recovers is refused, a
+/// log that a reader reads is read, and an older schema and a ledger that the check of a start
+/// refuses are refused. The zone is what the next start serves, read as the check of a generation
+/// reads it:
 ///
 /// - A command that the last run left unfinished, and a thaw that the running revision commits
 ///   and its journal does not hold, are decided by the next start, so they are refused here with
@@ -314,18 +316,33 @@ mod tests {
         all
     }
 
-    /// Zone `id` at its head, with the state root of `dir` held to every entry before and after:
-    /// the export writes nothing and makes nothing, whether it reads or refuses. The lock is taken
-    /// once before, so its file is there.
+    /// The entries of `entries` that a read of the ledger holds: all but its `-shm` and an empty
+    /// `-wal`. Beside a file in write-ahead logging, SQLite can make those two, or build the
+    /// `-shm` of a log whose index is gone, and leave them.
+    fn held_by_a_read(entries: Vec<Entry>) -> Vec<Entry> {
+        let wal = format!("{}-wal", state::control::FILE);
+        let shm = format!("{}-shm", state::control::FILE);
+        entries
+            .into_iter()
+            .filter(|entry| {
+                let name = entry.0.file_name().and_then(|name| name.to_str());
+                name != Some(shm.as_str()) && !(name == Some(wal.as_str()) && entry.2 == 0)
+            })
+            .collect()
+    }
+
+    /// Zone `id` at its head, with the state root of `dir` held to every entry before and after,
+    /// less what [`held_by_a_read`] leaves out: the export writes nothing and makes nothing,
+    /// whether it reads or refuses. The lock is taken once before, so its file is there.
     fn at_head_untouched(
         dir: &tempfile::TempDir,
         id: &zone::ZoneId,
     ) -> Result<Option<ZoneAtHead>, CommandError> {
         drop(state::Owner::take(&state_of(dir)).unwrap());
-        let before = tree(&state_of(dir));
+        let before = held_by_a_read(tree(&state_of(dir)));
         let read = at_head(dir, id);
         assert_eq!(
-            tree(&state_of(dir)),
+            held_by_a_read(tree(&state_of(dir))),
             before,
             "the export changed the state root"
         );
@@ -333,8 +350,10 @@ mod tests {
     }
 
     /// With no server, the export writes no entry of the state root: over a zone with a journal,
-    /// over an older schema of `control.sqlite`, over a log that a crash left, and where
-    /// `control.sqlite` is missing, which stays missing.
+    /// over an older schema of `control.sqlite`, over a log that a crash left, which it reads, over
+    /// a ledger that the check of a start refuses, which it refuses too, and where `control.sqlite`
+    /// is missing, which stays missing. Break: no check of the ledger in its read alone, and the
+    /// export of the renamed table goes on to a read that fails with no part named.
     #[cfg(debug_assertions)]
     #[test]
     fn the_export_with_no_server_writes_nothing() {
@@ -376,9 +395,20 @@ mod tests {
             )
             .unwrap();
         }
-        let refused = at_head_untouched(&dir, &ours()).expect_err("a log that a crash left");
+        // The read takes the rows of a log that a crash left, where SQLite builds its index.
+        at_head_untouched(&dir, &ours()).expect("a log that a crash left");
+
+        // A ledger that the check of a start refuses, a table renamed away, is no read either.
+        let (dir, _journal) = updated();
+        rusqlite::Connection::open(state_of(&dir).join(state::control::FILE))
+            .unwrap()
+            .execute_batch("ALTER TABLE journals RENAME TO journals_gone")
+            .unwrap();
+        let refused = at_head_untouched(&dir, &ours()).expect_err("a damaged ledger");
         assert!(
-            refused.to_string().contains("Start the server once"),
+            refused
+                .to_string()
+                .contains("row of the part control holds"),
             "{refused}"
         );
 
@@ -469,16 +499,11 @@ mod tests {
         };
         zone_store::journal::Journal::create(&state_of(&dir).join(crate::zones::DIR), &header)
             .unwrap();
-        let rename = |from: &str, to: &str| {
-            manager
-                .control
-                .lock_for_tests()
-                .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
-                .unwrap();
-        };
-        rename("journal_highest", "journal_highest_gone");
+        // The lost table makes the zone fall back to its files, and the schema stays as the
+        // part holds it, so the export after it passes the check of the ledger.
+        let lost = manager.control.lose_table_for_tests("journal_highest");
         generation_of_files(&manager, "note", note(), 250);
-        rename("journal_highest_gone", "journal_highest");
+        drop(lost);
         drop(manager);
         let mut torn = std::fs::read(journal(&dir)).unwrap();
         torn.extend_from_slice(&[0, 0]);
