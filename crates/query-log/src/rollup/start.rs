@@ -33,6 +33,11 @@
 //! no origin. An early seal last on the disk, as the early seals of the open hour come, leaves the
 //! count of the early parts unknown, as the start cannot know whether one went.
 //!
+//! An early seal keeps its hour open: the open hour after it is its own hour. The start counts
+//! into that hour only the frames past the position of its last early seal, as the questions of
+//! the hour up to there are in that seal. The questions of the next hour in those frames count
+//! again, as for any seal.
+//!
 //! A segment whose read ends before its end, at a frame of a later version or past the budget of
 //! its scan, can hold questions that no seal holds: the rollups then write nothing more in the
 //! run, and the log goes on. The seals that the closes of the start wrote before that frame
@@ -74,14 +79,14 @@ impl Found {
         Ok(Self { months, covered })
     }
 
-    /// Each seal of the month files in the order of the log: the hour after its hours, and the
+    /// Each seal of the month files in the order of the log: the open hour after it, and the
     /// position that it covers.
     #[must_use]
     pub fn seal_ends(&self) -> Vec<(i64, Option<Position>)> {
         self.months
             .seals()
             .iter()
-            .map(|seal| (after_open(seal), seal.covers))
+            .map(|seal| (seal_end(seal), seal.covers))
             .collect()
     }
 
@@ -138,10 +143,15 @@ fn floor_of(
         .max()
 }
 
-/// The hour after the hours of `seal`.
-fn after_open(seal: &Seal) -> i64 {
-    seal.hour
-        .saturating_add(i64::from(seal.hours).saturating_mul(HOUR_MS))
+/// The open hour after `seal`: the hour after its hours, or its own hour where it is early, as
+/// an early seal leaves its hour open.
+pub(super) fn seal_end(seal: &Seal) -> i64 {
+    match seal.early {
+        true => seal.hour,
+        false => seal
+            .hour
+            .saturating_add(i64::from(seal.hours).saturating_mul(HOUR_MS)),
+    }
 }
 
 /// The least and the largest hour of the questions of a frame of rows or counts.
@@ -197,6 +207,9 @@ pub(super) struct Replay {
     skip: Option<Position>,
     /// The last position that a seal covers.
     covered: Option<Position>,
+    /// The last position that an early seal of the open hour covers: the questions of that hour
+    /// in the frames up to it are in that seal.
+    early: Option<Position>,
     /// The first day of the stats at the start: a store with no seal opens no earlier.
     floor: i64,
     /// Whether the counting has its open hour: a seal was found, or a frame past them counted.
@@ -230,7 +243,7 @@ impl Rollups {
     ) -> Result<Self, StartError> {
         let Found { months, covered } = found;
         let seals = months.seals();
-        let sealed = seals.iter().map(|seal| after_open(seal)).max();
+        let sealed = seals.iter().map(|seal| seal_end(seal)).max();
         let floor = day_of(now).saturating_sub(i64::from(stats_days).saturating_mul(DAY_MS));
         let open = sealed.unwrap_or_else(|| day_of(now));
         let mut most = i64::MIN;
@@ -238,7 +251,7 @@ impl Rollups {
             then: seals
                 .iter()
                 .map(|seal| {
-                    most = most.max(after_open(seal));
+                    most = most.max(seal_end(seal));
                     (seal.covers, most)
                 })
                 .collect(),
@@ -246,10 +259,7 @@ impl Rollups {
         };
         // The writer counted each frame up to here while an hour before the hour before the open
         // one was open.
-        let skip = floor_of(
-            seals.iter().map(|seal| (after_open(seal), seal.covers)),
-            open,
-        );
+        let skip = floor_of(seals.iter().map(|seal| (seal_end(seal), seal.covers)), open);
         // Every frame of every month file, before the seals that a crash wrote twice come once:
         // two seals of one key can hold two origins.
         let origins: BTreeSet<i64> = months
@@ -277,6 +287,16 @@ impl Rollups {
         if seals.last().is_some_and(|seal| seal.early) {
             rollups.early_parts = UNKNOWN_PARTS;
         }
+        let early = seals
+            .iter()
+            .filter(|seal| seal.early && seal.hour == open)
+            .filter_map(|seal| seal.covers)
+            .max();
+        rollups.early_covers = early;
+        for seal in seals.iter().filter(|seal| seal.early) {
+            let day = rollups.early_days.entry(day_of(seal.hour)).or_default();
+            *day = day.saturating_add(1);
+        }
         // So the first view after the start holds every seal on the disk.
         rollups.last_sealed = seals.last().map(|seal| SealKey::of(seal));
         rollups.owe_found(&months, &seals);
@@ -284,6 +304,7 @@ impl Rollups {
             known,
             skip,
             covered,
+            early,
             floor,
             opened: sealed.is_some(),
             from: None,
@@ -374,11 +395,15 @@ impl Rollups {
                 };
                 if Some(at) <= replay.covered {
                     let open = self.counting.open().start();
-                    let hours = match replay.known.open_at(at) {
+                    let mut hours = match replay.known.open_at(at) {
                         Some(then) if then == open => vec![open, open + HOUR_MS],
                         Some(then) if then == open - HOUR_MS => vec![open],
                         _ => Vec::new(),
                     };
+                    // An early seal of the open hour holds its questions up to its position.
+                    if Some(at) <= replay.early {
+                        hours.retain(|hour| *hour != open);
+                    }
                     self.recount(at, body, &runs, Some(&hours));
                     return;
                 }
@@ -440,6 +465,10 @@ impl Rollups {
             early_parts: 0,
             last_sealed: None,
             committed: Vec::new(),
+            early_covers: None,
+            early_days: Default::default(),
+            purging: false,
+            purged_hours: Default::default(),
         }
     }
 
@@ -474,7 +503,9 @@ impl Rollups {
             .flat_map(|file| file.daily.iter().map(|lists| lists.day))
             .collect();
         for seal in seals {
-            let end = after_open(seal);
+            let end = seal
+                .hour
+                .saturating_add(i64::from(seal.hours).saturating_mul(HOUR_MS));
             let mut day = day_of(seal.hour).max(first_day);
             while day < end {
                 if !listed.contains(&day) {

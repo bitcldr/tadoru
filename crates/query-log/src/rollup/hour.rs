@@ -25,7 +25,7 @@ use super::lists::{LIST_KEYS, OwnedList, OwnedLists};
 use super::runs::is_transfer;
 use crate::bands::{BANDS, band_of, nearest_rank};
 use crate::frame::{Counters, MAX_RCODES, MAX_TYPES, Row, Sampling};
-use crate::{Kind, Source};
+use crate::{Column, Kind, Source};
 
 /// The most keys of each map of the top lists of an hour.
 pub const TOP_KEYS: usize = 262_144;
@@ -103,6 +103,9 @@ pub struct Hour {
     devices: HashSet<Box<[u8]>>,
     device_bytes: usize,
     devices_past: bool,
+    /// The devices that the hour counted before a purge of the clients emptied `devices`: a device
+    /// of both sides of the purge counts twice, so the count is then an estimate.
+    devices_base: u64,
     times: Vec<u32>,
     times_past: bool,
     /// The names, the clients and the blocked names.
@@ -126,6 +129,7 @@ impl Hour {
             devices: HashSet::new(),
             device_bytes: 0,
             devices_past: false,
+            devices_base: 0,
             times: Vec::new(),
             times_past: false,
             tops: Default::default(),
@@ -253,12 +257,41 @@ impl Hour {
         };
         Figures {
             counters: self.counters.clone(),
-            devices: self.devices.len() as u64,
+            devices: self.devices_base.saturating_add(self.devices.len() as u64),
             percentiles,
-            devices_estimated: self.devices_past,
+            devices_estimated: self.devices_past || self.devices_base > 0,
             times_estimated: self.times_past,
             sampling: self.sampling,
         }
+    }
+
+    /// Take the keys of `column` out of the hour, as a purge does: the names and the blocked
+    /// names, or the clients and the devices. Each key leaves its weight in `other`, and its list
+    /// no longer holds every key. The count of the devices stays, and every counter too.
+    pub fn purge(&mut self, column: Column) {
+        let maps: &[usize] = match column {
+            Column::Name => &[0, 2],
+            Column::Client => &[1],
+        };
+        for map in maps {
+            let top = &mut self.tops[*map];
+            for (key, (count, _)) in top.keys.drain() {
+                top.other = top.other.saturating_add(count);
+                self.top_bytes = self.top_bytes.saturating_sub(2 * key.len() + ENTRY_BYTES);
+                top.past = true;
+            }
+        }
+        if column == Column::Client {
+            self.devices_base = self.devices_base.saturating_add(self.devices.len() as u64);
+            self.devices = HashSet::new();
+            self.device_bytes = 0;
+        }
+    }
+
+    /// Whether the hour holds a key of a device, which a purge of the clients takes out.
+    #[cfg(test)]
+    pub(super) fn holds_devices(&self) -> bool {
+        !self.devices.is_empty() || self.device_bytes > 0
     }
 
     /// How the questions of the hour were kept.

@@ -11,8 +11,8 @@
 //! `hour` holds the counters of one hour with their bounds, `lists` the top lists and their merge
 //! into the lists of a day, `runs` the weight of a row of a sampled log, and `month` the month
 //! files. `count` holds the open hour, the next hour and the corrections, `close` the close of an
-//! hour and the daily lists, `start` the start of the rollups, and `frames` the reads of the log
-//! that they need.
+//! hour and the daily lists, `start` the start of the rollups, `frames` the reads of the log
+//! that they need, and `redact` what a redaction asks of them.
 
 mod close;
 mod count;
@@ -20,6 +20,7 @@ mod frames;
 mod hour;
 mod lists;
 mod month;
+mod redact;
 mod runs;
 mod start;
 
@@ -39,6 +40,8 @@ mod lists_tests;
 mod month_tests;
 #[cfg(test)]
 mod property_tests;
+#[cfg(test)]
+mod redact_tests;
 #[cfg(test)]
 mod retry_tests;
 #[cfg(test)]
@@ -63,6 +66,7 @@ pub use month::{
     DailyRead, FOLDER as MONTH_FOLDER, MonthError, MonthFile, MonthRead, Months, SealKey,
     corrections_len, month_days, month_of, month_path, months, parse_month, read_month, repair,
 };
+pub use redact::{Due, EARLY_SEALS_A_DAY, NoShare, Rewritten, SealWaits};
 pub use runs::Runs;
 pub use start::{Found, StartError};
 

@@ -305,6 +305,16 @@ impl Counting {
         self.late_days.clear();
     }
 
+    /// The early seal of the open hour is on the disk: the hour stays open from the same start,
+    /// with nothing counted, so its next part holds only what comes after. The next hour stays as
+    /// it is, and the corrections and the marks of the late questions leave with the seal.
+    pub fn sealed_early(&mut self) {
+        self.open = Hour::new(self.open.start(), self.bounds);
+        self.corrections.clear();
+        self.sampling.clear();
+        self.late_days.clear();
+    }
+
     /// Count `questions` more under `late_dropped`, for the corrections that a seal had no room
     /// for, and mark their days.
     pub fn dropped(&mut self, hours: impl IntoIterator<Item = (i64, u64)>) {

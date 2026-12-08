@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use crate::Column;
 use crate::frame::{self, Body, DailyLists, Entry, HourlyLists, List, TopLists};
 
 /// The most keys of a list.
@@ -65,6 +66,21 @@ impl OwnedList {
         }
     }
 
+    /// Take every key out, as a purge does: their counts go to `other`, and the list no longer
+    /// holds every key of its period. A list with no key stays as it is, as the purge of an hour
+    /// does, so a day says the same whether its purge came before or after a seal.
+    pub fn purge(&mut self) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let keys: u64 = self
+            .entries
+            .drain(..)
+            .fold(0u64, |sum, (_, count, _)| sum.saturating_add(count));
+        self.other = self.other.saturating_add(keys);
+        self.whole = false;
+    }
+
     /// Keep the first `keep` keys, and count the rest in `other`.
     fn cut(&mut self, keep: usize) {
         if self.entries.len() <= keep {
@@ -97,6 +113,18 @@ impl OwnedLists {
             names: OwnedList::of(&lists.names),
             clients: OwnedList::of(&lists.clients),
             blocked: OwnedList::of(&lists.blocked),
+        }
+    }
+
+    /// Take the keys of `column` out, as a purge does: the names and the blocked names, or the
+    /// clients.
+    pub fn purge(&mut self, column: Column) {
+        match column {
+            Column::Name => {
+                self.names.purge();
+                self.blocked.purge();
+            }
+            Column::Client => self.clients.purge(),
         }
     }
 

@@ -208,6 +208,25 @@ impl MonthRead {
         self.bytes.len() + self.frames.len()
     }
 
+    /// The end of the last valid frame of the file, where the read kept its frames: a torn tail
+    /// or damage past it is not counted.
+    #[must_use]
+    pub(super) fn valid_end(&self) -> u64 {
+        self.frames
+            .iter()
+            .map(|(at, len, _, _)| (*at + *len) as u64)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Each valid frame of the file, in its order: its bytes and its kind. Empty where the read
+    /// kept no bytes.
+    pub(super) fn valid_frames(&self) -> impl Iterator<Item = (&[u8], Kind)> {
+        self.frames
+            .iter()
+            .filter_map(|(at, len, kind, _)| Some((self.bytes.get(*at..*at + *len)?, *kind)))
+    }
+
     /// The place and the number of the valid frame of the file whose bytes are `bytes`, where it
     /// holds one: the last one, as a write that is tried again writes the same frame.
     #[must_use]

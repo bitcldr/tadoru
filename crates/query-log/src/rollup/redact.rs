@@ -1,0 +1,348 @@
+//! What a redaction asks of the rollups: the early seal of the open hour, the hour that still needs
+//! one, the share of early seals of a day, and a purge of the keys of a column from memory and from
+//! a month file.
+//!
+//! An early seal holds the questions of the open hour so far, and the hour stays open: its next
+//! seal holds what comes after. A day takes [`EARLY_SEALS_A_DAY`] early seals at most, counted by
+//! the UTC day of the hour that each seals, from the month files and from the run. An hour that
+//! counted no question since its last seal takes no early seal: that seal holds it already.
+//!
+//! A purge takes the keys of its columns out of the open hour, the next hour, the lists that a
+//! close that waits holds, and the hourly lists in memory. While it runs, no daily lists are
+//! written. A month file is written again by form 2 with the keys out of its daily lists, under the
+//! hold that keeps a backup out, which the caller takes before the read: the read, the write and
+//! the rename are one call on the thread of the writer, so no seal and no mark of the rollups comes
+//! in between. Where the file holds a valid frame past the end that the rollups know, the rewrite
+//! purges nothing and memory keeps its keys: the rollups open their file again at its new end,
+//! under the same hold, and the rewrite goes again. That open can repair a torn tail.
+
+use crate::Column;
+use crate::durable::{BackupsOut, Tree};
+use crate::frame::{self, Before, Body, Kind, Mark, Position, Unwritable};
+
+use super::close::{Closed, Log, Rollups};
+use super::count::Plan;
+use super::lists::{DayHours, OwnedLists, daily_body};
+use super::month::{MonthError, MonthRead, read_month};
+use super::{day_of, hour_of};
+
+/// The target of the events here. It is fixed, so that a move of the module keeps it, and the
+/// tests of the targets hold it to the path of this file.
+const TARGET: &str = "state::telemetry::rollup::redact";
+
+/// The most early seals of one UTC day.
+pub const EARLY_SEALS_A_DAY: u8 = 8;
+
+/// An hour that counted questions since its last seal, and the last position that the rollups
+/// counted: a seal of that hour must cover it before a redaction clears a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Due {
+    pub hour: i64,
+    pub covers: Option<Position>,
+}
+
+/// The early seals of the day of the open hour are used: the hour seals at its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the early seals of the day are used")]
+pub struct NoShare;
+
+/// A seal waits for its commit: it holds what the hours held before a purge, so it goes first,
+/// and the purge waits for the next close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a seal waits, and goes before the purge")]
+pub struct SealWaits;
+
+/// What a rewrite of a month file did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rewritten {
+    /// The file holds no key of the columns.
+    Done,
+    /// The file holds a valid frame past the end that the rollups know: nothing is written, the
+    /// file of the rollups opens again at its new end, and the rewrite goes again.
+    Grew,
+    /// The store holds no such file.
+    Gone,
+}
+
+impl Rollups {
+    /// The open hour, where it counted a question since its last seal, with the last position
+    /// that the rollups counted.
+    #[must_use]
+    pub fn seal_due(&self) -> Option<Due> {
+        let open = self.counting.open();
+        (!open.is_empty()).then(|| Due {
+            hour: open.start(),
+            covers: self.counting.covers(),
+        })
+    }
+
+    /// Whether a seal of the hour of `due` that the rollups committed covers its position: its
+    /// early seal, or the seal that ended it.
+    #[must_use]
+    pub fn sealed_through(&self, due: Due) -> bool {
+        let open = self.counting.open().start();
+        open > due.hour
+            || (open == due.hour && due.covers.is_some() && self.early_covers >= due.covers)
+    }
+
+    /// The early seals that the UTC day of `hour` still takes.
+    #[must_use]
+    pub fn share_left(&self, hour: i64) -> u8 {
+        let used = self.early_days.get(&day_of(hour)).copied().unwrap_or(0);
+        EARLY_SEALS_A_DAY.saturating_sub(used)
+    }
+
+    /// Seal the open hour early at `now`, where it counted a question since its last seal. The
+    /// hours before the hour of the clock close first, and a seal that waits goes first, as at
+    /// any close.
+    ///
+    /// # Errors
+    ///
+    /// [`NoShare`] where the day of the open hour took its early seals: nothing is sealed early.
+    pub fn close_early(&mut self, log: &mut dyn Log, now: i64) -> Result<Closed, NoShare> {
+        let closed = self.close_to(log, now, hour_of(now));
+        if closed != Closed::Done {
+            return Ok(closed);
+        }
+        let open = self.counting.open();
+        if open.is_empty() {
+            return Ok(Closed::Done);
+        }
+        let start = open.start();
+        if self.share_left(start) == 0 {
+            return Err(NoShare);
+        }
+        match self.seal(log, now, Plan::Hour(start), true) {
+            Ok(()) => {
+                self.forget_all(log);
+                Ok(Closed::Done)
+            }
+            Err(closed) => {
+                if matches!(closed, Closed::Waits(_)) {
+                    self.waiting = Some(start);
+                }
+                Ok(closed)
+            }
+        }
+    }
+
+    /// Take the keys of `columns` out of the open hour, the next hour, the lists that a close
+    /// that waits holds, and the hourly lists in memory, and hold the daily lists until
+    /// [`Self::purged`]. A purge of the clients marks the next seal of each of the two hours.
+    ///
+    /// # Errors
+    ///
+    /// [`SealWaits`] where a seal waits for its commit: it goes again as it is, so its flags and
+    /// its frame in doubt stay true, and nothing is purged. A close that ends it comes first.
+    pub fn purge(&mut self, columns: &[Column]) -> Result<(), SealWaits> {
+        if self.pending.is_some() {
+            return Err(SealWaits);
+        }
+        self.purging = true;
+        for column in columns {
+            self.counting.open_mut().purge(*column);
+            self.counting.next_mut().purge(*column);
+            if let Some((_, _, lists)) = &mut self.lists {
+                lists.purge(*column);
+            }
+            for (_, lists) in self.hourly.values_mut() {
+                lists.purge(*column);
+            }
+        }
+        if columns.contains(&Column::Client) {
+            self.purged_hours.insert(self.counting.open().start());
+            self.purged_hours.insert(self.counting.next().start());
+        }
+        Ok(())
+    }
+
+    /// The purge ended: the daily lists that wait are written.
+    pub fn purged(&mut self, tree: &Tree) {
+        self.purging = false;
+        self.write_owed(tree);
+    }
+
+    /// Write the month file of `month` again with the keys of `columns` out of its daily lists,
+    /// under `out`, which the caller took before this read, and close the file of the rollups.
+    /// The frames of the month that memory holds for a write in doubt lose those keys too.
+    ///
+    /// The open file of the month syncs first. A sync that fails closes it, as at an append, and
+    /// the read of the disk then rules: a frame that does not read and a torn tail are left out
+    /// of the new file. Where the file holds a valid frame past the end that the rollups know,
+    /// the rewrite purges nothing and memory keeps its keys: the file closes and opens again at
+    /// its new end under `out`, and the caller tries again at its next tick. That open can repair
+    /// a torn tail by form 2 and mark the month. A rewrite holds the writer for the read and the
+    /// write of one month file.
+    ///
+    /// # Errors
+    ///
+    /// A file of a later version or past the budget of its scan, a frame in memory that does not
+    /// read, or a step of the rewrite that failed. The old file stays until the rename, and the
+    /// file of the rollups closes.
+    pub fn rewrite_month(
+        &mut self,
+        tree: &Tree,
+        out: &BackupsOut<'_>,
+        month: (i32, u8),
+        columns: &[Column],
+    ) -> Result<Rewritten, MonthError> {
+        let known = match self.months.get_mut(&month) {
+            Some(file) => match file.sync() {
+                Ok(()) => Some(file.written_end()),
+                Err(error) => {
+                    tracing::warn!(target: TARGET, %error, "a month file did not sync before its purge, and closes");
+                    self.close_month(month);
+                    None
+                }
+            },
+            None => None,
+        };
+        let Some(read) = read_month(tree, month.0, month.1)? else {
+            self.close_month(month);
+            self.purge_held(month, columns)?;
+            return Ok(Rewritten::Gone);
+        };
+        if known.is_some_and(|known| read.valid_end() > known) {
+            tracing::warn!(target: TARGET, path = read.path, "a month file holds a frame that the rollups did not write, and its purge goes again");
+            self.close_month(month);
+            if let Err(error) = self.open_under(tree, month, Some(out)) {
+                tracing::warn!(target: TARGET, %error, "a month file did not open again after it grew");
+            }
+            return Ok(Rewritten::Grew);
+        }
+        let rewritten = rewrite_purged(tree, out, &read, columns);
+        self.close_month(month);
+        rewritten?;
+        self.purge_held(month, columns)?;
+        Ok(Rewritten::Done)
+    }
+
+    /// Close the file of `month`, where it is open, and keep its frame in doubt for the next open.
+    fn close_month(&mut self, month: (i32, u8)) {
+        if let Some(frame) = self
+            .months
+            .remove(&month)
+            .and_then(|file| file.in_doubt().map(<[u8]>::to_vec))
+        {
+            self.doubt.insert(month, frame);
+        }
+    }
+
+    /// Take the keys of `columns` out of the frames of `month` that memory holds for a write in
+    /// doubt and for the append that takes a frame written again.
+    ///
+    /// # Errors
+    ///
+    /// A daily lists frame that cannot be written again.
+    fn purge_held(&mut self, month: (i32, u8), columns: &[Column]) -> Result<(), Unwritable> {
+        // A frame in memory that does not read matches no valid frame of a file, so it goes.
+        if let Some(frame) = self.doubt.remove(&month)
+            && let Some(frame) = purged_frame(&frame, columns)?
+        {
+            self.doubt.insert(month, frame);
+        }
+        if let Some((number, frame)) = self.settled.remove(&month)
+            && let Some(frame) = purged_frame(&frame, columns)?
+        {
+            self.settled.insert(month, (number, frame));
+        }
+        Ok(())
+    }
+}
+
+/// Write the month file of `read` again by form 2, under `out`, with the keys of `columns` out of
+/// its daily lists, each valid frame at its number. A frame that does not read and a torn tail are
+/// left out, and then the file holds one mark of the whole month in place of the marks of its
+/// days, as a repair writes it.
+///
+/// # Errors
+///
+/// A file of a later version or past the budget of its scan, or a step of the rewrite that failed.
+pub(super) fn rewrite_purged(
+    tree: &Tree,
+    out: &BackupsOut<'_>,
+    read: &MonthRead,
+    columns: &[Column],
+) -> Result<(), MonthError> {
+    if read.later || read.unknown {
+        return Err(MonthError::Kept(
+            read.path.clone(),
+            "it holds frames that this build does not know",
+        ));
+    }
+    let whole_month = read.month_marked || read.damaged || read.torn;
+    let mut rewrite = tree.rewrite(&read.path)?;
+    let mut month_mark = false;
+    for (bytes, kind) in read.valid_frames() {
+        let mut bytes = bytes.to_vec();
+        match kind {
+            Kind::Mark if whole_month => {
+                let mut unpacked = Vec::new();
+                match frame::read(&bytes, 0, Before::default(), &mut unpacked) {
+                    Ok(frame::Read::Valid {
+                        body: Body::Mark(Mark::Month { .. }),
+                        ..
+                    }) if !month_mark => month_mark = true,
+                    _ => continue,
+                }
+            }
+            Kind::DailyLists => match purged_frame(&bytes, columns)? {
+                Some(purged) => bytes = purged,
+                None => continue,
+            },
+            _ => {}
+        }
+        rewrite.write(&bytes)?;
+    }
+    if whole_month && !month_mark {
+        let mark = Body::Mark(Mark::Month {
+            year: read.year,
+            month: read.month,
+        });
+        rewrite.write(&frame::write(read.next_number, &mark)?)?;
+    }
+    rewrite.finish(out)?;
+    Ok(())
+}
+
+/// `frame` with the keys of `columns` out, where it is a daily lists frame, written again with its
+/// number. Every other frame comes back as it is, and a frame that does not read as none.
+///
+/// # Errors
+///
+/// A daily lists frame that cannot be written again.
+fn purged_frame(frame: &[u8], columns: &[Column]) -> Result<Option<Vec<u8>>, Unwritable> {
+    let mut unpacked = Vec::new();
+    let Ok(read) = frame::read(frame, 0, Before::default(), &mut unpacked) else {
+        return Ok(None);
+    };
+    let frame::Read::Valid {
+        header,
+        body: Body::DailyLists(daily),
+    } = read
+    else {
+        return Ok(Some(frame.to_vec()));
+    };
+    let mut lists = OwnedLists::of(&daily.lists);
+    for column in columns {
+        lists.purge(*column);
+    }
+    // The masks of the hours that named a key follow the lists: a purged list names none, as the
+    // daily lists of a day written after the purge would say.
+    let mut named = daily.named;
+    for column in columns {
+        match column {
+            Column::Name => {
+                named[0] = 0;
+                named[2] = 0;
+            }
+            Column::Client => named[1] = 0,
+        }
+    }
+    let hours = DayHours {
+        missing: daily.missing,
+        named,
+        origin: daily.origin,
+    };
+    frame::write(header.number, &daily_body(daily.day, hours, &lists)).map(Some)
+}

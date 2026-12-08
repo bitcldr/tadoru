@@ -33,6 +33,22 @@ fn free() -> Arc<dyn KeepBackupsOut> {
     Arc::new(|| Ok(Some(Box::new(()) as Hold)))
 }
 
+/// A lock that keeps a backup out and that one process cannot take twice, as the lock of the
+/// store: a second take while the first is held finds it held.
+pub(crate) fn once() -> Arc<dyn KeepBackupsOut> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Taken(Arc<AtomicBool>);
+    impl Drop for Taken {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    let held = Arc::new(AtomicBool::new(false));
+    Arc::new(move || {
+        Ok((!held.swap(true, Ordering::SeqCst)).then(|| Box::new(Taken(held.clone())) as Hold))
+    })
+}
+
 /// The segment log of the bench, as the log of a close.
 pub(crate) struct Segments {
     pub(crate) tree: Tree,
@@ -174,7 +190,19 @@ impl Bench {
         bounds: Bounds,
         stats_days: u32,
     ) -> Result<(Self, Closed), StartError> {
-        let tree = Tree::make(root, "telemetry", free()).unwrap();
+        Self::try_start_with(root, now, bounds, stats_days, free())
+    }
+
+    /// The start of a run, as [`Self::try_start`], with `keep_out` as the lock that keeps a backup
+    /// out.
+    pub(crate) fn try_start_with(
+        root: &Path,
+        now: i64,
+        bounds: Bounds,
+        stats_days: u32,
+        keep_out: Arc<dyn KeepBackupsOut>,
+    ) -> Result<(Self, Closed), StartError> {
+        let tree = Tree::make(root, "telemetry", keep_out).unwrap();
         let found = Found::read(&tree).unwrap();
         assert_eq!(
             found.kept(),

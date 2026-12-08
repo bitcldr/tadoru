@@ -25,8 +25,8 @@ use crate::{OneIn, Source};
 struct Restarted {
     /// The count of early parts that the start set.
     started: u8,
-    /// The count that the next seal that is not early holds.
-    next: u8,
+    /// The count that the seal of `H` that is not early holds, and that of the next hour.
+    next: (u8, u8),
     /// The totals of `H`, queries and blocked, in the read and in the log.
     totals: (u64, u64),
     logged: (u64, u64),
@@ -76,13 +76,16 @@ fn after_restart(lose_first: bool) -> Restarted {
         OneIn::of(1),
     );
     bench.flush(hour + 2 * HOUR_MS + MINUTE);
-    let next = Months::read(&tree(root.path()))
-        .unwrap()
-        .seals()
-        .iter()
-        .find(|one| one.hour > hour && !one.early)
-        .map(|one| one.early_parts)
-        .unwrap();
+    let months = Months::read(&tree(root.path())).unwrap();
+    let parts_of = |at: i64| {
+        months
+            .seals()
+            .into_iter()
+            .find(|one| one.hour == at && !one.early)
+            .map(|one| one.early_parts)
+            .unwrap()
+    };
+    let next = (parts_of(hour), parts_of(hour + HOUR_MS));
     let stats = Arc::new(Stats::new(tree(root.path()), 400));
     publish(&stats, &mut bench);
     let open = bench.log.open.take().unwrap();
@@ -118,17 +121,21 @@ fn after_restart(lose_first: bool) -> Restarted {
 
 /// Two early seals of an hour, then damage takes one, then a restart before the seal of the hour
 /// that is not early. Where the first went, the start finds the last, sets the count of early
-/// parts to unknown, and the next seal says so: the hour is never exact, and it lacks the part of
-/// the first. Where the last went, the start counts its frames again from the first: the totals
-/// of the hour equal the log, and it is never exact either. Break: read an unknown count of early
-/// parts as whole.
+/// parts to unknown, and the seal of the hour says so: the hour is never exact, and it lacks the
+/// part of the first. Where the last went, the start counts its frames again from the first: the
+/// totals of the hour equal the log, and it is never exact either. The hour ends with a seal of
+/// its own, so the empty hour after it is whole. Break: read an unknown count of early parts as
+/// whole.
 #[test]
 fn an_early_seal_lost_before_a_restart_keeps_its_hour_not_exact() {
     for lose_first in [true, false] {
         let after = after_restart(lose_first);
-        assert_eq!((after.started, after.next), (UNKNOWN_PARTS, UNKNOWN_PARTS));
-        assert_eq!(after.exact, (false, false), "{after:?}");
-        assert_eq!(after.states, (State::PartMissing, State::PartMissing));
+        assert_eq!(
+            (after.started, after.next),
+            (UNKNOWN_PARTS, (UNKNOWN_PARTS, 0))
+        );
+        assert_eq!(after.exact, (false, true), "{after:?}");
+        assert_eq!(after.states, (State::PartMissing, State::Whole));
         assert_eq!(after.logged, (4, 3));
         match lose_first {
             true => assert_eq!(after.totals, (3, 2), "the part of the first went"),

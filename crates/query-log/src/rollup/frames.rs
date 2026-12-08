@@ -135,8 +135,9 @@ pub fn each_frame(
 }
 
 /// The hourly lists of each of `wanted`, a position and the hour that its lists hold, that the
-/// segments of `segments` still hold: each segment read once. A list that is gone, or whose frame
-/// holds another hour, is missing from the answer. Where `tolerant`, a segment that does not read
+/// segments of `segments` still hold, by their position: each segment read once. An hour of more
+/// than one seal has one list for each of them. A list that is gone, or whose frame holds another
+/// hour, is missing from the answer. Where `tolerant`, a segment that does not read
 /// is passed over, and its lists are missing too.
 ///
 /// # Errors
@@ -148,7 +149,7 @@ pub fn hourly_lists(
     segments: &[Segment],
     wanted: &[(Position, i64)],
     tolerant: bool,
-) -> Result<BTreeMap<i64, OwnedLists>, SegmentError> {
+) -> Result<BTreeMap<Position, OwnedLists>, SegmentError> {
     let mut by_segment: BTreeMap<u64, Vec<(u32, i64)>> = BTreeMap::new();
     for (at, hour) in wanted {
         by_segment
@@ -165,7 +166,11 @@ pub fn hourly_lists(
             if let Body::HourlyLists(lists) = body
                 && frames.contains(&(at, lists.hour))
             {
-                found.insert(lists.hour, OwnedLists::of(&lists.lists));
+                let at = Position {
+                    segment: number,
+                    frame: at,
+                };
+                found.insert(at, OwnedLists::of(&lists.lists));
             }
         });
         match read {

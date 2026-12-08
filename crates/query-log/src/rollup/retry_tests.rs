@@ -15,7 +15,7 @@ use super::{DAY_MS, HOUR_MS};
 use crate::OneIn;
 use crate::durable::hooks::Recorder;
 use crate::durable::{Step, Tree};
-use crate::frame::{self, Before, Body, Budget, Kind, Mark, Seal, State};
+use crate::frame::{self, Before, Body, Budget, Kind, Mark, Position, Seal, State};
 use crate::keep_out::{Hold, KeepBackupsOut};
 
 const MINUTE: i64 = 60_000;
@@ -190,11 +190,19 @@ fn the_lists_and_the_debts_in_memory_have_bounds() {
     let mut bench = Bench::fresh(root.path(), open + 20 * MINUTE);
     let old = DAY - 500 * DAY_MS;
     bench.rollups.owed.insert(old, Owed::default());
+    // The lists sit before every frame of the log, in a segment that the log never numbers.
+    let at = |frame: u32| Position { segment: 0, frame };
     for n in 0..60 {
-        let hour = open - 3 * DAY_MS + n * HOUR_MS;
-        bench.rollups.hourly.insert(hour, OwnedLists::default());
+        let hour = open - 3 * DAY_MS + i64::from(n) * HOUR_MS;
+        bench
+            .rollups
+            .hourly
+            .insert(at(n), (hour, OwnedLists::default()));
     }
-    bench.rollups.hourly.insert(old, OwnedLists::default());
+    bench
+        .rollups
+        .hourly
+        .insert(at(999), (old, OwnedLists::default()));
     bench.rows(
         vec![row(0, open + 25 * MINUTE, Some("a.example"), 1)],
         OneIn::EVERY,
@@ -205,13 +213,19 @@ fn the_lists_and_the_debts_in_memory_have_bounds() {
         !root.path().join(month_file(old)).exists(),
         "the daily lists of a day before the days of the stats"
     );
-    assert!(!bench.rollups.hourly.contains_key(&old));
+    let hours: Vec<i64> = bench
+        .rollups
+        .hourly
+        .values()
+        .map(|(hour, _)| *hour)
+        .collect();
+    assert!(!hours.contains(&old));
     assert!(
         bench.rollups.hourly.len() <= HOURLY_KEPT,
         "{}",
         bench.rollups.hourly.len()
     );
-    assert!(bench.rollups.hourly.contains_key(&open));
+    assert!(hours.contains(&open));
 }
 
 /// The kinds of the frames of the month file at `path` past `from` bytes, and their bytes.

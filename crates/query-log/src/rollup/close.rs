@@ -40,7 +40,7 @@ use super::month::{
     MonthError, MonthFile, SealKey, month_days, month_of, month_path, months, read_month, repair,
 };
 use super::runs::Runs;
-use super::start::{Replay, StartError};
+use super::start::{Replay, StartError, seal_end};
 use super::{DAY_CORRECTION_BYTES, DAY_MS, HOUR_MS, day_of, hour_of};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
@@ -133,8 +133,9 @@ pub struct Rollups {
     pub(super) share: (i64, usize),
     /// The days whose daily lists are not written yet, each with the seals that meet it.
     pub(super) owed: BTreeMap<i64, Owed>,
-    /// The hourly lists of the hours that this run sealed, for the daily lists of their days.
-    pub(super) hourly: BTreeMap<i64, OwnedLists>,
+    /// The hourly lists that the seals of this run name, by their position, each with its hour,
+    /// for the daily lists of their days. An hour of an early seal has a list for each part.
+    pub(super) hourly: BTreeMap<Position, (i64, OwnedLists)>,
     /// The segments of the log that the start found, for the hourly lists of an earlier run.
     pub(super) segments: Vec<Segment>,
     pub(super) stats_days: u32,
@@ -167,6 +168,15 @@ pub struct Rollups {
     /// Each seal that this run committed and that the writer did not take yet: the hour after its
     /// hours, and the position that it covers.
     pub(super) committed: Vec<(i64, Option<Position>)>,
+    /// The position that the last early seal of the open hour covers, where one is on the disk.
+    pub(super) early_covers: Option<Position>,
+    /// The early seals of each UTC day that the month files and this run hold, by the day of the
+    /// hour that each seals.
+    pub(super) early_days: BTreeMap<i64, u8>,
+    /// A purge runs: no daily lists are written, as the hourly lists can still hold its keys.
+    pub(super) purging: bool,
+    /// The hours that a purge of the clients took keys from: their next seal says so.
+    pub(super) purged_hours: BTreeSet<i64>,
 }
 
 /// A seal whose commit was tried and waits. It goes again as it is, into the same month file,
@@ -312,20 +322,11 @@ impl Rollups {
         if self.lists.as_ref().is_some_and(|(_, at, _)| held(at)) {
             self.lists = None;
         }
-        let hours: Vec<i64> = self
-            .owed
-            .values()
-            .flat_map(|owed| owed.seals.iter())
-            .filter(|seal| held(&seal.lists))
-            .map(|seal| seal.hour)
-            .collect();
-        for hour in hours {
-            self.hourly.remove(&hour);
-        }
+        self.hourly.retain(|at, _| at.segment != number);
     }
 
     /// Forget each segment that `log` deleted since it last said.
-    fn forget_all(&mut self, log: &mut dyn Log) {
+    pub(super) fn forget_all(&mut self, log: &mut dyn Log) {
         for number in log.forgotten() {
             self.forget_segment(number);
         }
@@ -377,9 +378,9 @@ impl Rollups {
             .pending
             .as_ref()
             .map(|pending| pending.plan)
-            .or_else(|| self.counting.plan(target))
+            .or_else(|| self.plan(target))
         {
-            if let Err(closed) = self.seal(log, now, plan) {
+            if let Err(closed) = self.seal(log, now, plan, false) {
                 if matches!(closed, Closed::Waits(_)) {
                     self.waiting = Some(target);
                 }
@@ -393,9 +394,27 @@ impl Rollups {
         Closed::Done
     }
 
-    /// Write the seal of `plan`, with the hourly lists and the marks before it. A seal whose commit
-    /// waits goes again as it is, into the same month file, before any other seal.
-    fn seal(&mut self, log: &mut dyn Log, now: i64, plan: Plan) -> Result<(), Closed> {
+    /// The next seal of a close through the hour `target`. An open hour with an early seal ends
+    /// with a seal of its own, even with no question since: a run of empty hours from it would
+    /// hide its parts from a read of the seals of one hour.
+    fn plan(&self, target: i64) -> Option<Plan> {
+        let parted = self.early_parts != 0 || self.early_covers.is_some();
+        match self.counting.plan(target)? {
+            Plan::Run { start, .. } if parted => Some(Plan::Hour(start)),
+            plan => Some(plan),
+        }
+    }
+
+    /// Write the seal of `plan`, early where `early`, with the hourly lists and the marks before
+    /// it. A seal whose commit waits goes again as it is, into the same month file, before any
+    /// other seal.
+    pub(super) fn seal(
+        &mut self,
+        log: &mut dyn Log,
+        now: i64,
+        plan: Plan,
+        early: bool,
+    ) -> Result<(), Closed> {
         let pending = match self.pending.take() {
             Some(pending) => {
                 // Nothing counted while the seal waited: it still holds what the counting holds.
@@ -403,7 +422,7 @@ impl Rollups {
                 debug_assert_eq!(self.counting.open().start(), pending.plan.start());
                 pending
             }
-            None => self.prepare(log, now, plan)?,
+            None => self.prepare(log, now, plan, early)?,
         };
         let body = Body::Seal(Box::new(pending.seal.clone()));
         if let Err(error) = self.commit(log.tree(), pending.month, &body) {
@@ -420,7 +439,19 @@ impl Rollups {
             ..
         } = pending;
         self.counting.dropped(dropped);
-        self.counting.sealed(plan);
+        self.purged_hours.remove(&seal.hour);
+        match seal.early {
+            true => {
+                self.counting.sealed_early();
+                self.early_covers = seal.covers;
+                let day = self.early_days.entry(day_of(seal.hour)).or_default();
+                *day = day.saturating_add(1);
+            }
+            false => {
+                self.counting.sealed(plan);
+                self.early_covers = None;
+            }
+        }
         if self.origin == Origin::Owed
             && let Some(origin) = seal.origin
         {
@@ -428,18 +459,14 @@ impl Rollups {
         }
         self.early_parts = parts_after(seal.early, self.early_parts);
         self.last_sealed = Some(SealKey::of(&seal));
-        self.committed.push((
-            seal.hour
-                .saturating_add(i64::from(seal.hours).saturating_mul(HOUR_MS)),
-            seal.covers,
-        ));
+        self.committed.push((seal_end(&seal), seal.covers));
         let day = day_of(seal.hour);
         self.share = match self.share.0 == day {
             true => (day, self.share.1 + bytes),
             false => (day, bytes),
         };
-        if let Some((hour, _, lists)) = self.lists.take() {
-            self.hourly.insert(hour, lists);
+        if let Some((hour, Some(at), lists)) = self.lists.take() {
+            self.hourly.insert(at, (hour, lists));
             while self.hourly.len() > HOURLY_KEPT {
                 self.hourly.pop_first();
             }
@@ -450,9 +477,14 @@ impl Rollups {
 
     /// The seal of `plan` and its month file, with the hourly lists and the marks before it on the
     /// disk.
-    fn prepare(&mut self, log: &mut dyn Log, now: i64, plan: Plan) -> Result<Pending, Closed> {
-        // No close seals an hour early yet. An early seal holds no count of early parts.
-        let early = false;
+    fn prepare(
+        &mut self,
+        log: &mut dyn Log,
+        now: i64,
+        plan: Plan,
+        early: bool,
+    ) -> Result<Pending, Closed> {
+        // An early seal holds no count of early parts: the seal that ends the hour does.
         let mut seal = Seal {
             hour: plan.start(),
             hours: plan.hours(),
@@ -462,7 +494,7 @@ impl Rollups {
             devices_estimated: false,
             times_estimated: false,
             early,
-            purged: false,
+            purged: self.purged_hours.contains(&plan.start()),
             lists: None,
             covers: self.counting.covers(),
             corrections: Vec::new(),
@@ -493,7 +525,14 @@ impl Rollups {
             .chain(self.counting.late_days().iter().copied())
             .collect();
         for day in days {
-            self.mark(log.tree(), day)?;
+            if let Err(closed) = self.mark(log.tree(), day) {
+                // The hour of an early seal stays open and counts on, so its lists of now would
+                // miss what comes before its next try: that try writes them again.
+                if early {
+                    self.lists = None;
+                }
+                return Err(closed);
+            }
         }
         Ok(Pending {
             plan,
@@ -660,11 +699,23 @@ impl Rollups {
     /// where the file holds it. That frame and its number then wait in `settled` for the append
     /// that takes them.
     fn open(&mut self, tree: &Tree, month: (i32, u8)) -> Result<(), MonthError> {
+        self.open_under(tree, month, None)
+    }
+
+    /// [`Self::open`], where the caller holds `out`, the hold that keeps a backup out: a repair of
+    /// a torn tail writes under it, as the lock cannot be taken twice. With none, the repair
+    /// takes the lock itself.
+    pub(super) fn open_under(
+        &mut self,
+        tree: &Tree,
+        month: (i32, u8),
+        out: Option<&BackupsOut<'_>>,
+    ) -> Result<(), MonthError> {
         if self.months.contains_key(&month) {
             return Ok(());
         }
         let doubt = self.doubt.remove(&month);
-        match open_month(tree, month, doubt.as_deref()) {
+        match open_month(tree, month, doubt.as_deref(), out) {
             Ok((file, held)) => {
                 self.months.insert(month, file);
                 if let Some(settled) = held.zip(doubt) {
@@ -698,9 +749,14 @@ impl Rollups {
     /// whose lists fail stays owed, for the next close, and the days after it go on. A debt or a
     /// list of a day before the days of the stats goes first.
     pub(super) fn write_owed(&mut self, tree: &Tree) {
+        if self.purging {
+            return;
+        }
         let first_day = self.first_day();
         self.owed.retain(|day, _| *day >= first_day);
-        self.hourly.retain(|hour, _| day_of(*hour) >= first_day);
+        self.hourly
+            .retain(|_, (hour, _)| day_of(*hour) >= first_day);
+        self.early_days.retain(|day, _| *day >= first_day);
         let today = day_of(self.counting.open().start());
         let days: Vec<i64> = self.owed.range(..today).map(|(day, _)| *day).collect();
         for day in days {
@@ -728,7 +784,7 @@ impl Rollups {
                 continue;
             }
             self.owed.remove(&day);
-            self.hourly.retain(|hour, _| day_of(*hour) != day);
+            self.hourly.retain(|_, (hour, _)| day_of(*hour) != day);
         }
     }
 
@@ -750,7 +806,7 @@ impl Rollups {
         let mut wanted = Vec::new();
         for seal in seals.iter().filter(|seal| seal.hours == 1) {
             if let Some(at) = seal.lists
-                && !self.hourly.contains_key(&seal.hour)
+                && !self.hourly.contains_key(&at)
             {
                 wanted.push((at, seal.hour));
             }
@@ -775,9 +831,12 @@ impl Rollups {
             }
             let mut whole = !own.is_empty();
             for seal in own {
-                let lists = seal
-                    .lists
-                    .and_then(|_| self.hourly.get(&hour).or_else(|| read.get(&hour)));
+                let lists = seal.lists.and_then(|at| {
+                    self.hourly
+                        .get(&at)
+                        .map(|(_, lists)| lists)
+                        .or_else(|| read.get(&at))
+                });
                 match lists {
                     Some(lists) => {
                         for (mask, list) in hours.named.iter_mut().zip([
@@ -814,23 +873,31 @@ pub(super) const fn parts_after(early: bool, parts: u8) -> u8 {
     }
 }
 
-/// The month file of `month`, read first, and written again where a cut tore its tail. Where it
-/// holds the frame `doubt`, that frame is written again and synced, and its number comes back.
+/// The month file of `month`, read first, and written again where a cut tore its tail: under
+/// `held`, where the caller holds the lock that keeps a backup out, else under a hold of its own.
+/// Where it holds the frame `doubt`, that frame is written again and synced, and its number comes
+/// back.
 fn open_month(
     tree: &Tree,
     month: (i32, u8),
     doubt: Option<&[u8]>,
+    held: Option<&BackupsOut<'_>>,
 ) -> Result<(MonthFile, Option<u32>), MonthError> {
     let (year, number) = month;
     let mut read = read_month(tree, year, number)?;
     if let Some(found) = read.as_ref().filter(|found| found.needs_repair()) {
-        let out = tree
-            .backups_out()
-            .map_err(|error| MonthError::Backups(error.to_string()))?
-            .ok_or_else(|| {
-                MonthError::Kept(found.path.clone(), "a backup holds the month files")
-            })?;
-        repair(tree, &out, found)?;
+        match held {
+            Some(out) => repair(tree, out, found)?,
+            None => {
+                let out = tree
+                    .backups_out()
+                    .map_err(|error| MonthError::Backups(error.to_string()))?
+                    .ok_or_else(|| {
+                        MonthError::Kept(found.path.clone(), "a backup holds the month files")
+                    })?;
+                repair(tree, &out, found)?;
+            }
+        }
         read = read_month(tree, year, number)?;
     }
     let mut file = MonthFile::open(tree, year, number, read.as_ref())?;
