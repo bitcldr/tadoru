@@ -50,7 +50,7 @@ run() {
 # The output holds the text.
 has() {
 	local name="$1" output="$2" text="$3"
-	if printf '%s\n' "$output" | grep -qF -- "$text"; then
+	if grep -qF -- "$text" <<<"$output"; then
 		pass "$name"
 	else
 		fail "$name: missing '$text'" "$output"
@@ -60,7 +60,7 @@ has() {
 # The output does not hold the text.
 lacks() {
 	local name="$1" output="$2" text="$3"
-	if printf '%s\n' "$output" | grep -qF -- "$text"; then
+	if grep -qF -- "$text" <<<"$output"; then
 		fail "$name: has '$text'" "$output"
 	else
 		pass "$name"
@@ -410,6 +410,558 @@ chmod 700 "$adapter"
 out=$(run check-adapter --reference "$adapter")
 has "adapter: the template defines all six, and names no version yet" "$out" "prints nothing"
 lacks "adapter: the template defines all six" "$out" "does not define"
+
+# ---- the processes -------------------------------------------------------------------------
+#
+# These start real processes, and only stand-ins that this test owns: a script that sleeps. Each pid
+# goes into a list, and the exit trap ends whatever of it is left, so a failed check leaves nothing
+# behind. The real /proc is read here, and the signals are real, except where a fake tree and a
+# logger of signals show that a guard sent none.
+
+killlist="$tmp/killlist"
+: >"$killlist"
+cleanup() {
+	local pid
+	while read -r pid; do
+		[ -z "$pid" ] || kill -9 -- "-$pid" "$pid" 2>/dev/null || true
+	done <"$killlist"
+	rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+real_python=$(command -v python3 || true)
+bin7="$tmp/bin7"
+mkdir -p "$bin7" "$tmp/stub"
+export STUB_DIR="$tmp/stub"
+export FAKE_DIR="$tmp/fake7"
+mkdir -p "$FAKE_DIR"
+
+# A server that answers prints the TXT value. One that does not answer prints nothing, or what a real
+# dig prints on its standard output after a timeout, which is no answer either.
+cat >"$bin7/dig" <<'TOOL'
+#!/bin/bash
+if [ -f "$FAKE_DIR/dig.timeout" ]; then
+	echo ";; connection timed out; no servers could be reached"
+	exit 9
+fi
+[ -f "$FAKE_DIR/dig.silent" ] || echo '"xxxxxxxxxx"'
+TOOL
+# The listening sockets: `ss.out` for UDP, and `ss.tcp` for TCP.
+cat >"$bin7/ss" <<'TOOL'
+#!/bin/bash
+case "$*" in
+*-ltn*) [ -f "$FAKE_DIR/ss.tcp" ] && cat "$FAKE_DIR/ss.tcp" ;;
+*) [ -f "$FAKE_DIR/ss.out" ] && cat "$FAKE_DIR/ss.out" ;;
+esac
+exit 0
+TOOL
+cat >"$bin7/curl" <<'TOOL'
+#!/bin/bash
+[ ! -f "$FAKE_DIR/curl.fail" ]
+TOOL
+# The server of the lists is a stand-in too: any `-m http.server` is a sleep that notes its arguments.
+cat >"$bin7/python3" <<TOOL
+#!/bin/bash
+if [ "\$1 \$2" = "-m http.server" ]; then
+	echo "\$@" >"\$FAKE_DIR/http.args"
+	[ ! -f "\$FAKE_DIR/http.fail" ] || exit 1
+	exec sleep 300
+fi
+exec "$real_python" "\$@"
+TOOL
+chmod +x "$bin7"/*
+
+# The stand-in server. It notes its arguments, starts a child of its own, and waits.
+cat >"$tmp/stub/server" <<'TOOL'
+#!/bin/bash
+echo "$@" >"$STUB_DIR/args"
+sleep 300 &
+echo $! >"$STUB_DIR/child"
+wait
+TOOL
+# One that ignores a stop.
+cat >"$tmp/stub/stubborn" <<'TOOL'
+#!/bin/bash
+trap '' TERM
+echo "$@" >"$STUB_DIR/args"
+while :; do sleep 0.1; done
+TOOL
+chmod +x "$tmp/stub/server" "$tmp/stub/stubborn"
+
+# Runs side.sh against the real /proc, with the stand-in tools and without the fake tree.
+runr() {
+	local out code
+	set +e
+	out=$(env -u SIDE_ROOT -u SIDE_KILL PATH="$bin7:$PATH" SIDE_RUN_ARGS="--hot 50 --mixed 1000 --blocked 50" \
+		bash "$side" "$@" 2>&1)
+	code=$?
+	set -e
+	printf '%s\nexit=%s\n' "$out" "$code"
+}
+
+# Whether a pid is a live process.
+live() {
+	local state
+	state=$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ' || true)
+	[ -n "$state" ] && [ "${state#Z}" = "$state" ]
+}
+
+samples="$here/../crates/blocklist/tests/lists"
+S="$tmp/scratch"
+mkdir -p "$S"
+common=(--scratch "$S" --listen 192.0.2.5:5300 --upstream 192.0.2.7:5301 --lists "$samples" --generator 192.0.2.9 --wait 3 --grace 2)
+
+have_setsid=0
+command -v setsid >/dev/null && have_setsid=1
+have_proc=0
+[ -r /proc/self/stat ] && have_proc=1
+if [ -z "$real_python" ] || [ "$have_setsid" -eq 0 ] || [ "$have_proc" -eq 0 ]; then
+	printf 'skipped: python3, setsid or /proc is not here, so start tadoru cannot run\n'
+else
+	out=$(runr start tadoru "${common[@]}" --binary "$tmp/stub/server")
+	has "start: it says its pid" "$out" "pid: "
+	has "start: it exits 0" "$out" "exit=0"
+	pid=$(printf '%s\n' "$out" | sed -n 's/^pid: //p')
+	echo "$pid" >>"$killlist"
+	if [ -n "$pid" ] && live "$pid"; then
+		pass "start: the server runs after the shell that started it has exited"
+	else
+		fail "start: the server is not running" "$out"
+	fi
+	sleep 0.5
+	child=$(cat "$STUB_DIR/child" 2>/dev/null || true)
+	echo "$child" >>"$killlist"
+	sid=$(ps -o sid= -p "$pid" | tr -d ' ')
+	mysid=$(ps -o sid= -p "$$" | tr -d ' ')
+	if [ "$sid" = "$pid" ] && [ "$sid" != "$mysid" ]; then
+		pass "start: the server leads a session of its own"
+	else
+		fail "start: session $sid of pid $pid, and this test is in $mysid"
+	fi
+	node=$(cat "$S/under-test/config/node.toml")
+	has "start: it sets the metrics on the server address" "$node" 'metrics_listen = "192.0.2.5:9153"'
+	has "start: it sets the console on the server address" "$node" 'console_listen = ["192.0.2.5:9443"]'
+	has "start: it turns the cache file off" "$node" "cache_snapshot_minutes = 0"
+	has "start: it listens where it was told" "$node" 'listen = ["192.0.2.5:5300"]'
+	has "start: the forward points at the upstream" "$(cat "$S/under-test/config/server.toml")" 'to = ["192.0.2.7:5301"]'
+	has "start: the generator is in group five" "$(cat "$S/under-test/config/clients.toml")" 'group = "five"'
+	has "start: the server got its three directories" "$(cat "$STUB_DIR/args")" "--config-dir $S/under-test/config"
+	has "start: it names the log" "$out" "log: $S/under-test.log"
+	[ -f "$S/under-test.log" ] && pass "start: the log of the server is kept" || fail "start: no log of the server"
+	[ ! -e "$S/upstream" ] && pass "start: it makes no root for the upstream" || fail "start: it made a root for the upstream"
+	has "start: the record holds the pid" "$(cat "$S/side/tadoru.pid")" "pid=$pid"
+	has "start: the record holds the start time" "$(cat "$S/side/tadoru.pid")" "start="
+	has "start: the record holds the command line" "$(cat "$S/side/tadoru.pid")" "cmd=/bin/bash $tmp/stub/server --config-dir"
+	out=$(runr pids tadoru --scratch "$S")
+	has "pids: it names the live pid" "$out" "$pid"
+
+	out=$(runr start tadoru "${common[@]}" --binary "$tmp/stub/server")
+	has "start: a second start is refused" "$out" "already runs at pid $pid"
+	has "start: a second start exits 1" "$out" "exit=1"
+	if live "$pid"; then pass "start: the refusal leaves the first server up"; else fail "start: the first server went down"; fi
+
+	out=$(runr stop tadoru --scratch "$S" --grace 2)
+	has "stop: it says stopped" "$out" "tadoru: stopped"
+	if live "$pid"; then fail "stop: the server is still running"; else pass "stop: the server is gone"; fi
+	if live "$child"; then fail "stop: a child of the server is left, an orphan"; else pass "stop: no child of the server is left"; fi
+	[ ! -e "$S/side/tadoru.pid" ] && pass "stop: the record is removed" || fail "stop: the record is still there"
+	out=$(runr stop tadoru --scratch "$S" --grace 2)
+	has "stop: a second stop is harmless" "$out" "not started here"
+	has "stop: a second stop exits 0" "$out" "exit=0"
+	out=$(runr pids tadoru --scratch "$S")
+	lacks "pids: nothing is named after a stop" "$out" "$pid"
+
+	# A port in use is refused, and a server that never answers is stopped again.
+	printf 'UNCONN 0 0 192.0.2.5:5300 0.0.0.0:*\n' >"$FAKE_DIR/ss.out"
+	out=$(runr start tadoru "${common[@]}" --binary "$tmp/stub/server")
+	has "start: a port in use is refused" "$out" "is in use"
+	rm "$FAKE_DIR/ss.out"
+	[ ! -e "$S/side/tadoru.pid" ] && pass "start: a refused start leaves no record" || fail "start: a refused start left a record"
+
+	touch "$FAKE_DIR/dig.silent"
+	out=$(runr start tadoru "${common[@]}" --binary "$tmp/stub/server" --wait 1)
+	rm "$FAKE_DIR/dig.silent"
+	has "start: a server that does not answer is a failure" "$out" "did not answer"
+	has "start: that failure exits 1" "$out" "exit=1"
+	child=$(cat "$STUB_DIR/child" 2>/dev/null || true)
+	echo "$child" >>"$killlist"
+	sleep 0.3
+	if [ -n "$child" ] && live "$child"; then fail "start: the server that did not answer is still running"; else pass "start: the server that did not answer was stopped, with its child"; fi
+	[ ! -e "$S/side/tadoru.pid" ] && pass "start: that stop removed the record" || fail "start: that stop left a record"
+
+	out=$(runr start tadoru "${common[@]}" --binary "$tmp/stub/server" --no-console --metrics 192.0.2.5:9999)
+	pid=$(printf '%s\n' "$out" | sed -n 's/^pid: //p')
+	echo "$pid" >>"$killlist"
+	echo "$(cat "$STUB_DIR/child" 2>/dev/null)" >>"$killlist"
+	node=$(cat "$S/under-test/config/node.toml")
+	lacks "start: --no-console leaves the console off" "$node" "console_listen"
+	has "start: --metrics sets the metrics address" "$node" 'metrics_listen = "192.0.2.5:9999"'
+	runr stop tadoru --scratch "$S" --grace 2 >/dev/null
+
+	# A server that ignores the stop is killed after the grace, and its group with it.
+	out=$(runr start tadoru "${common[@]}" --binary "$tmp/stub/stubborn")
+	pid=$(printf '%s\n' "$out" | sed -n 's/^pid: //p')
+	echo "$pid" >>"$killlist"
+	out=$(runr stop tadoru --scratch "$S" --grace 1)
+	has "stop: a server that ignores the stop is killed" "$out" "ignored a stop, so it is killed"
+	if live "$pid"; then fail "stop: the stubborn server is still running"; else pass "stop: the stubborn server is gone"; fi
+
+
+	# The console has a certificate of its own, so the server can start with it (the real binary is
+	# asked about the roots in the Rust test).
+	if command -v openssl >/dev/null; then
+		out=$(runr start tadoru "${common[@]}" --binary "$tmp/stub/server")
+		pid=$(printf '%s\n' "$out" | sed -n 's/^pid: //p')
+		echo "$pid" >>"$killlist"
+		echo "$(cat "$STUB_DIR/child" 2>/dev/null)" >>"$killlist"
+		node=$(cat "$S/under-test/config/node.toml")
+		has "start: the console has a certificate" "$node" "tls_certificate_file = \"$S/under-test/tls/cert.pem\""
+		has "start: the console has a key" "$node" "tls_private_key_file = \"$S/under-test/tls/key.pem\""
+		[ -s "$S/under-test/tls/cert.pem" ] && [ -s "$S/under-test/tls/key.pem" ] && pass "start: the certificate and the key are made" || fail "start: no certificate or key"
+		has "start: the key is for its owner alone" "$(ls -l "$S/under-test/tls/key.pem")" "-rw-------"
+		runr stop tadoru --scratch "$S" --grace 2 >/dev/null
+	fi
+	printf '#!/bin/bash\nexit 1\n' >"$bin7/openssl"
+	chmod +x "$bin7/openssl"
+	out=$(runr start tadoru "${common[@]}" --binary "$tmp/stub/server")
+	pid=$(printf '%s\n' "$out" | sed -n 's/^pid: //p')
+	echo "$pid" >>"$killlist"
+	echo "$(cat "$STUB_DIR/child" 2>/dev/null)" >>"$killlist"
+	has "start: with no certificate it says that the console stays off" "$out" "the console stays off"
+	lacks "start: with no certificate there is no console setting" "$(cat "$S/under-test/config/node.toml")" "console_listen"
+	runr stop tadoru --scratch "$S" --grace 2 >/dev/null
+	out=$(runr start tadoru "${common[@]}" --binary "$tmp/stub/server" --console 192.0.2.5:9443)
+	has "start: --console with no certificate is a failure" "$out" "needs openssl"
+	has "start: that failure exits 1" "$out" "exit=1"
+	rm -f "$bin7/openssl"
+
+	out=$(runr start tadoru "${common[@]}" --binary "$tmp/stub/server" --prepare-only)
+	has "start: --prepare-only names the roots" "$out" "prepared: $S/under-test/config"
+	[ ! -e "$S/side/tadoru.pid" ] && pass "start: --prepare-only starts nothing" || fail "start: --prepare-only started a server"
+
+	# What dig prints after a timeout is no answer.
+	touch "$FAKE_DIR/dig.timeout"
+	out=$(runr start tadoru "${common[@]}" --binary "$tmp/stub/server" --wait 1)
+	rm "$FAKE_DIR/dig.timeout"
+	has "start: a timeout text of dig is no answer" "$out" "did not answer"
+	has "start: that exits 1" "$out" "exit=1"
+	echo "$(cat "$STUB_DIR/child" 2>/dev/null)" >>"$killlist"
+
+	# A leader that exits and leaves a child: stop ends the group.
+	cat >"$tmp/stub/leaver" <<'TOOL'
+#!/bin/bash
+sleep 300 &
+echo $! >"$STUB_DIR/child"
+sleep 2
+TOOL
+	chmod +x "$tmp/stub/leaver"
+	rm -f "$STUB_DIR/child"
+	out=$(runr start tadoru "${common[@]}" --binary "$tmp/stub/leaver")
+	pid=$(printf '%s\n' "$out" | sed -n 's/^pid: //p')
+	echo "$pid" >>"$killlist"
+	child=$(cat "$STUB_DIR/child" 2>/dev/null || true)
+	echo "$child" >>"$killlist"
+	n=0
+	while live "$pid" && [ "$n" -lt 40 ]; do sleep 0.2; n=$((n + 1)); done
+	if live "$child"; then pass "group: the child outlives its leader"; else fail "group: the child went with the leader"; fi
+	out=$(runr stop tadoru --scratch "$S" --grace 1)
+	has "group: stop reports the group that outlived the leader" "$out" "outlived the leader"
+	has "group: that stop exits 0" "$out" "exit=0"
+	sleep 0.3
+	if live "$child"; then fail "group: the child is left, an orphan"; else pass "group: the child is gone"; fi
+
+	# A record that another user could write is not trusted, and nothing is signalled.
+	out=$(runr start tadoru "${common[@]}" --binary "$tmp/stub/server")
+	pid=$(printf '%s\n' "$out" | sed -n 's/^pid: //p')
+	echo "$pid" >>"$killlist"
+	echo "$(cat "$STUB_DIR/child" 2>/dev/null)" >>"$killlist"
+	chmod 666 "$S/side/tadoru.pid"
+	out=$(runr stop tadoru --scratch "$S" --grace 1)
+	has "record: a record that others can write is refused" "$out" "so its records are not trusted"
+	if live "$pid"; then pass "record: the refusal leaves the process alone"; else fail "record: the process was stopped"; fi
+	chmod 600 "$S/side/tadoru.pid"
+	chmod 777 "$S/side"
+	out=$(runr stop tadoru --scratch "$S" --grace 1)
+	has "record: a directory that others can write is refused" "$out" "so its records are not trusted"
+	if live "$pid"; then pass "record: that refusal leaves the process alone too"; else fail "record: the process was stopped"; fi
+	chmod 700 "$S/side"
+	runr stop tadoru --scratch "$S" --grace 2 >/dev/null
+
+	# The lists.
+	out=$(runr serve-lists --scratch "$S" --lists "$samples" --port 18099 --grace 2)
+	lpid=$(printf '%s\n' "$out" | sed -n 's/^pid: //p')
+	echo "$lpid" >>"$killlist"
+	has "serve-lists: it says where the lists are" "$out" "url: http://127.0.0.1:18099/"
+	has "serve-lists: it binds loopback alone" "$(cat "$FAKE_DIR/http.args")" "--bind 127.0.0.1"
+	has "serve-lists: it serves the directory that it was given" "$(cat "$FAKE_DIR/http.args")" "--directory $samples"
+	if live "$lpid"; then pass "serve-lists: the server of the lists runs"; else fail "serve-lists: it does not run"; fi
+	has "serve-lists: the record is of the process that serves, not of a shim" "$(cat "$S/side/lists.pid")" "cmd=sleep 300"
+	out=$(runr serve-lists --scratch "$S" --lists "$samples" --port 18099)
+	has "serve-lists: a second one is refused" "$out" "already runs"
+	out=$(runr stop-lists --scratch "$S" --grace 2)
+	has "stop-lists: it says stopped" "$out" "lists: stopped"
+	if live "$lpid"; then fail "stop-lists: the server of the lists still runs"; else pass "stop-lists: the server of the lists is gone"; fi
+
+	# The port is checked as TCP, and the server must serve.
+	printf 'LISTEN 0 5 127.0.0.1:18099 0.0.0.0:*\n' >"$FAKE_DIR/ss.tcp"
+	out=$(runr serve-lists --scratch "$S" --lists "$samples" --port 18099)
+	rm "$FAKE_DIR/ss.tcp"
+	has "serve-lists: a TCP port in use is refused" "$out" "TCP port 18099 is in use"
+	has "serve-lists: that exits 1" "$out" "exit=1"
+	printf 'UNCONN 0 0 127.0.0.1:18099 0.0.0.0:*\n' >"$FAKE_DIR/ss.out"
+	out=$(runr serve-lists --scratch "$S" --lists "$samples" --port 18099 --grace 2)
+	rm "$FAKE_DIR/ss.out"
+	has "serve-lists: a UDP socket on that port does not matter" "$out" "url: "
+	runr stop-lists --scratch "$S" --grace 2 >/dev/null
+	touch "$FAKE_DIR/http.fail"
+	out=$(runr serve-lists --scratch "$S" --lists "$samples" --port 18099 --wait 2)
+	rm "$FAKE_DIR/http.fail"
+	has "serve-lists: a server that exits at once is a failure" "$out" "exit=1"
+	[ ! -e "$S/side/lists.pid" ] && pass "serve-lists: that failure leaves no record" || fail "serve-lists: that failure left a record"
+	touch "$FAKE_DIR/curl.fail"
+	out=$(runr serve-lists --scratch "$S" --lists "$samples" --port 18099 --wait 2 --grace 1)
+	rm "$FAKE_DIR/curl.fail"
+	has "serve-lists: a server that does not serve is a failure" "$out" "did not answer"
+	has "serve-lists: that exits 1" "$out" "exit=1"
+	[ ! -e "$S/side/lists.pid" ] && pass "serve-lists: that failure stops what it started" || fail "serve-lists: that failure left a record"
+fi
+
+# ---- the guards on the pid -----------------------------------------------------------------
+#
+# A record can hold any pid, by a fault or by hand. `stop` must send no signal for the pid 1, for an
+# empty pid, for a pid of another user, and for a process that is not the one that was started. The
+# signals go to a logger here, and the fake tree gives the processes that the logger could have hit.
+
+G="$tmp/guard"
+mkdir -p "$G/side" "$G/root/proc/1" "$G/root/proc/77" "$G/root/proc/78"
+cat >"$G/kill-logger" <<TOOL
+#!/bin/bash
+echo "\$@" >>"$G/kill.log"
+TOOL
+chmod +x "$G/kill-logger"
+
+# A fake process: its stat with a start time, its status with a user, and its command line.
+fake_process() { # pid uid start cmd
+	printf '%s (name) S 1 %s %s 0 -1 4194560 0 0 0 0 1 1 0 0 20 0 1 0 %s 100 100\n' "$1" "$1" "$1" "$3" >"$G/root/proc/$1/stat"
+	printf 'Name:\tn\nUid:\t%s\t%s\t%s\t%s\n' "$2" "$2" "$2" "$2" >"$G/root/proc/$1/status"
+	printf '%s' "$4" | tr ' ' '\0' >"$G/root/proc/$1/cmdline"
+}
+record() { # name pid start cmd
+	printf 'kind=process\npid=%s\nstart=%s\ncmd=%s\n' "$2" "$3" "$4" >"$G/side/$1.pid"
+}
+# Runs stop against the fake tree and the logger.
+guarded() {
+	local out code
+	: >"$G/kill.log"
+	set +e
+	out=$(SIDE_ROOT="$G/root" SIDE_KILL="$G/kill-logger" bash "$side" stop "$1" --scratch "$G" --grace 1 2>&1)
+	code=$?
+	set -e
+	printf '%s\nexit=%s\nsignals=%s\n' "$out" "$code" "$(wc -l <"$G/kill.log" | tr -d ' ')"
+}
+
+fake_process 1 0 5 "init"
+record tadoru 1 5 "init"
+out=$(guarded tadoru)
+has "guard: pid 1 is refused" "$out" "never stopped"
+has "guard: pid 1 sends no signal" "$out" "signals=0"
+has "guard: pid 1 exits 1" "$out" "exit=1"
+
+record tadoru "" 5 "init"
+out=$(guarded tadoru)
+has "guard: an empty pid is refused" "$out" "holds no pid"
+has "guard: an empty pid sends no signal" "$out" "signals=0"
+
+record tadoru "abc" 5 "init"
+out=$(guarded tadoru)
+has "guard: a pid that is not a number is refused" "$out" "not a pid"
+
+record tadoru 0 5 "init"
+out=$(guarded tadoru)
+has "guard: pid 0 is refused" "$out" "never stopped"
+has "guard: pid 0 sends no signal" "$out" "signals=0"
+
+fake_process 77 "$((me + 12345))" 900 "/usr/bin/other --flag"
+record tadoru 77 900 "/usr/bin/other --flag"
+out=$(guarded tadoru)
+has "guard: a pid of another user is refused" "$out" "belongs to user"
+has "guard: a pid of another user sends no signal" "$out" "signals=0"
+has "guard: a pid of another user exits 1" "$out" "exit=1"
+
+fake_process 78 "$me" 900 "/usr/bin/mine --flag"
+record tadoru 78 901 "/usr/bin/mine --flag"
+out=$(guarded tadoru)
+has "guard: a start time that differs leaves the process alone" "$out" "left alone"
+has "guard: a start time that differs sends no signal" "$out" "signals=0"
+has "guard: a start time that differs exits 0" "$out" "exit=0"
+[ ! -e "$G/side/tadoru.pid" ] && pass "guard: that stale record is removed" || fail "guard: that stale record is still there"
+
+record tadoru 78 900 "/usr/bin/mine --other"
+out=$(guarded tadoru)
+has "guard: a command line that differs, with the same start time, is refused" "$out" "another command line than the record"
+has "guard: that refusal exits 1" "$out" "exit=1"
+has "guard: a command line that differs sends no signal" "$out" "signals=0"
+[ -e "$G/side/tadoru.pid" ] && pass "guard: that refusal keeps the record" || fail "guard: that refusal dropped the record"
+
+record tadoru 78 900 "/usr/bin/mine --flag"
+out=$(guarded tadoru)
+has "guard: a process that matches gets the signal" "$out" "signals=2"
+has "guard: the signal of a group leader goes to its group" "$(cat "$G/kill.log")" "-TERM -- -78"
+
+printf 'kind=other\npid=78\n' >"$G/side/tadoru.pid"
+out=$(guarded tadoru)
+has "guard: a record of another kind is refused" "$out" "not the record of a process"
+has "guard: a record of another kind sends no signal" "$out" "signals=0"
+
+# Real processes: a bystander of this test is never touched, and a record of a dead pid is dropped.
+if [ "$have_proc" -eq 0 ]; then
+	printf 'skipped: /proc is not here, so the guards on a real process cannot run\n'
+else
+sleep 300 &
+bystander=$!
+echo "$bystander" >>"$killlist"
+mkdir -p "$G/real/side"
+ident=$(awk '{print $22}' "/proc/$bystander/stat")
+printf 'kind=process\npid=%s\nstart=%s\ncmd=%s\n' "$bystander" "$((ident + 1))" "sleep 300" >"$G/real/side/tadoru.pid"
+out=$(env -u SIDE_ROOT -u SIDE_KILL bash "$side" stop tadoru --scratch "$G/real" --grace 1 2>&1)
+has "guard: a real process with the wrong start time is left alone" "$out" "left alone"
+if live "$bystander"; then pass "guard: the bystander is still running"; else fail "guard: the bystander was killed"; fi
+printf 'kind=process\npid=%s\nstart=%s\ncmd=%s\n' "$bystander" "$ident" "sleep 999" >"$G/real/side/tadoru.pid"
+out=$(env -u SIDE_ROOT -u SIDE_KILL bash "$side" stop tadoru --scratch "$G/real" --grace 1 2>&1 || true)
+has "guard: a real process with another command line is refused" "$out" "another command line than the record"
+if live "$bystander"; then pass "guard: the bystander survives that too"; else fail "guard: the bystander was killed"; fi
+kill "$bystander" 2>/dev/null || true
+wait "$bystander" 2>/dev/null || true
+printf 'kind=process\npid=%s\nstart=%s\ncmd=%s\n' "$bystander" "$ident" "sleep 300" >"$G/real/side/tadoru.pid"
+out=$(env -u SIDE_ROOT -u SIDE_KILL bash "$side" stop tadoru --scratch "$G/real" --grace 1 2>&1)
+has "guard: a record of a dead process is dropped" "$out" "already gone"
+fi
+
+# ---- the reference server through its adapter ----------------------------------------------
+
+R="$tmp/ref"
+mkdir -p "$R"
+if [ "$have_setsid" -eq 0 ]; then
+	printf 'skipped: setsid is not here, so the adapter cannot run detached\n'
+else
+cat >"$R/adapter.sh" <<TOOL
+reference_query_log="on off"
+reference_version() { echo "1.0 test"; }
+reference_start() { echo "\$@" >"$R/start.args"; sleep 300 & echo \$! >"$R/pid"; }
+reference_stop() { echo stop >>"$R/calls"; [ -f "$R/stubborn" ] || kill \$(cat "$R/pid" 2>/dev/null) 2>/dev/null || true; }
+reference_pids() { [ -f "$R/pid" ] && cat "$R/pid"; return 0; }
+reference_settings() { :; }
+reference_rules() { :; }
+TOOL
+chmod 700 "$R/adapter.sh"
+rargs=(--scratch "$R/s" --reference "$R/adapter.sh" --listen 192.0.2.5:5300 --upstream 192.0.2.7:5301 --lists-url http://127.0.0.1:8099/ --wait 2 --grace 1)
+
+out=$(runr start reference "${rargs[@]}")
+rpid=$(cat "$R/pid" 2>/dev/null || true)
+echo "$rpid" >>"$killlist"
+has "reference: start gives its pids" "$out" "pid: $rpid"
+has "reference: the query log is off" "$(cat "$R/start.args")" "192.0.2.5:5300 192.0.2.7:5301 http://127.0.0.1:8099/ off"
+if [ -n "$rpid" ] && live "$rpid"; then pass "reference: the server runs after start"; else fail "reference: the server does not run" "$out"; fi
+out=$(runr pids reference "${rargs[@]}")
+has "reference: pids asks the adapter" "$out" "$rpid"
+out=$(runr stop reference "${rargs[@]}")
+has "reference: stop says stopped" "$out" "reference: stopped"
+sleep 0.3
+if live "$rpid"; then fail "reference: the adapter left the process"; else pass "reference: the process is gone after stop"; fi
+
+out=$(runr start reference-log "${rargs[@]}")
+rpid=$(cat "$R/pid" 2>/dev/null || true)
+echo "$rpid" >>"$killlist"
+has "reference-log: the query log is on" "$(cat "$R/start.args")" "http://127.0.0.1:8099/ on"
+runr stop reference-log "${rargs[@]}" >/dev/null
+
+# An adapter that leaves the process, or never answers, is a failure of the adapter.
+touch "$R/stubborn"
+runr start reference "${rargs[@]}" >/dev/null
+rpid=$(cat "$R/pid" 2>/dev/null || true)
+echo "$rpid" >>"$killlist"
+out=$(runr stop reference "${rargs[@]}")
+has "reference: a process that reference_stop leaves is named" "$out" "these processes remain: $rpid"
+has "reference: that failure exits 1" "$out" "exit=1"
+if live "$rpid"; then pass "reference: this script kills nothing of the adapter"; else fail "reference: this script killed a process of the adapter"; fi
+kill "$rpid" 2>/dev/null || true
+rm -f "$R/stubborn" "$R/s/side/reference.pid"
+
+: >"$R/calls"
+touch "$FAKE_DIR/dig.silent"
+out=$(runr start reference "${rargs[@]}" --wait 1)
+rm "$FAKE_DIR/dig.silent"
+echo "$(cat "$R/pid" 2>/dev/null)" >>"$killlist"
+has "reference: a server that does not answer fails" "$out" "did not answer"
+has "reference: that start calls reference_stop" "$(cat "$R/calls")" "stop"
+
+printf 'reference_query_log="off"\n' >"$R/off.sh"
+sed -n '2,$p' "$R/adapter.sh" >>"$R/off.sh"
+chmod 700 "$R/off.sh"
+out=$(runr start reference-log "${rargs[@]}" --reference "$R/off.sh")
+has "reference-log: an adapter that cannot log is refused" "$out" "cannot turn its query log on"
+chmod 770 "$R/adapter.sh"
+out=$(runr start reference "${rargs[@]}")
+has "reference: an adapter that others can write is refused" "$out" "writable by another user"
+chmod 700 "$R/adapter.sh"
+out=$(runr start reference --scratch "$R/s" --listen 192.0.2.5:5300 --upstream 192.0.2.7:5301 --lists-url x)
+has "reference: start needs the adapter file" "$out" "needs --reference FILE"
+# An adapter is checked on each use, as check-adapter checks it.
+grep -v '^reference_pids' "$R/adapter.sh" >"$R/nopids.sh"
+chmod 700 "$R/nopids.sh"
+out=$(runr start reference "${rargs[@]}" --reference "$R/nopids.sh")
+has "reference: start refuses an adapter that lacks a function" "$out" "reference_pids"
+has "reference: that exits 1" "$out" "exit=1"
+out=$(runr stop reference "${rargs[@]}" --reference "$R/nopids.sh")
+has "reference: stop checks the adapter too" "$out" "reference_pids"
+out=$(runr pids reference "${rargs[@]}" --reference "$R/nopids.sh")
+has "reference: pids checks the adapter too" "$out" "reference_pids"
+sed 's/^reference_query_log=.*/reference_query_log="yes"/' "$R/adapter.sh" >"$R/badlog.sh"
+chmod 700 "$R/badlog.sh"
+out=$(runr start reference "${rargs[@]}" --reference "$R/badlog.sh")
+has "reference: start refuses a query log setting that is no kind" "$out" "reference_query_log"
+has "reference: that exits 1 too" "$out" "exit=1"
+[ ! -e "$R/start.args.none" ] && [ ! -e "$R/s/side/reference.pid" ] && pass "reference: a refused adapter starts nothing" || fail "reference: a refused adapter left a record"
+
+# A reference_pids that fails is a failure, and a stop does not say stopped.
+runr start reference "${rargs[@]}" >/dev/null
+rpid=$(cat "$R/pid" 2>/dev/null || true)
+echo "$rpid" >>"$killlist"
+sed 's/^reference_pids() .*/reference_pids() { return 1; }/' "$R/adapter.sh" >"$R/failpids.sh"
+chmod 700 "$R/failpids.sh"
+out=$(runr stop reference "${rargs[@]}" --reference "$R/failpids.sh")
+lacks "reference: a failing reference_pids is not 'stopped'" "$out" "reference: stopped"
+has "reference: a failing reference_pids exits 1" "$out" "exit=1"
+
+# The port is checked without --listen, from the record of the start.
+printf 'UNCONN 0 0 192.0.2.5:5300 0.0.0.0:*\n' >"$FAKE_DIR/ss.out"
+out=$(runr stop reference --scratch "$R/s" --reference "$R/adapter.sh" --grace 1)
+rm "$FAKE_DIR/ss.out"
+has "reference: stop without --listen still checks the port of the start" "$out" "the port of 192.0.2.5:5300 is still in use"
+has "reference: that exits 1" "$out" "exit=1"
+[ -e "$R/s/side/reference.pid" ] && pass "reference: that failure keeps the record" || fail "reference: that failure dropped the record"
+out=$(runr stop reference --scratch "$R/s" --reference "$R/adapter.sh" --grace 1)
+has "reference: stop without --listen stops when the port is free" "$out" "reference: stopped"
+sleep 0.3
+
+# A dig timeout is no answer for the adapter either.
+touch "$FAKE_DIR/dig.timeout"
+out=$(runr start reference "${rargs[@]}" --wait 1)
+rm "$FAKE_DIR/dig.timeout"
+echo "$(cat "$R/pid" 2>/dev/null)" >>"$killlist"
+has "reference: a timeout text of dig is no answer" "$out" "did not answer"
+rm -f "$R/s/side/reference.pid"
+
+# A record with no listen address and no --listen: the port cannot be checked.
+printf 'kind=adapter\n' >"$R/s/side/reference.pid"
+out=$(runr stop reference --scratch "$R/s" --reference "$R/adapter.sh" --grace 1)
+has "reference: with no address to check, stop says so" "$out" "its port is not checked"
+rm -f "$R/s/side/reference.pid"
+out=$(runr start nothing --scratch "$R/s")
+has "start: an unknown server is refused" "$out" "start takes tadoru, reference or reference-log"
+out=$(runr start tadoru --listen 192.0.2.5:5300 --upstream 192.0.2.7:5301 --lists "$samples" --binary "$tmp/stub/server")
+has "start: it needs --scratch" "$out" "needs --scratch DIR"
+fi
 
 # ---- the rest ------------------------------------------------------------------------------
 

@@ -477,11 +477,14 @@ watch_servers() {
 # Whether a server answers a name yet, within 40 seconds. A first start writes its files and reads
 # three blocklists before it serves.
 wait_for() {
-	local where="$1" name="$2" host port
+	local where="$1" name="$2" host port out
 	host=${where%:*}
 	port=${where##*:}
-	for _ in $(seq 1 40); do
-		if [ -n "$(dig +short +timeout=1 "@$host" -p "$port" "$name" TXT 2>/dev/null)" ]; then
+	for _ in $(seq 1 "${BENCH_WAIT_TRIES:-40}"); do
+		# Only a TXT value counts. dig prints its error text on standard output too, such as
+		# ";; connection timed out", and that is no answer.
+		out=$(dig +short +timeout=1 "@$host" -p "$port" "$name" TXT 2>/dev/null || true)
+		if printf '%s\n' "$out" | grep -q '^"'; then
 			return 0
 		fi
 		sleep 1

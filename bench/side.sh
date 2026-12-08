@@ -8,10 +8,15 @@
 #   side.sh sample --label NAME [--pid N]... [--clear-refs] [--net IF] [--metrics URL]
 #   side.sh throttle-check BEFORE AFTER
 #   side.sh check-adapter --reference FILE
+#   side.sh start NAME --scratch DIR ...
+#   side.sh stop NAME --scratch DIR [--reference FILE] [--listen A:P]
+#   side.sh pids NAME --scratch DIR [--reference FILE]
+#   side.sh serve-lists --scratch DIR --lists DIR [--port N]
+#   side.sh stop-lists --scratch DIR
 #
-# This file holds the readings. It reads /proc, /sys and a few tools, and writes only the
-# `clear_refs` file of a process of the same user. The commands that start and stop a server are
-# not here.
+# The readings read /proc, /sys and a few tools, and write only the `clear_refs` file of a process
+# of the same user. The commands of the processes start a server, and stop one that this script
+# started: see the section of the processes below for what each one guards.
 #
 # For a test, SIDE_ROOT is put in front of every path under /proc, /sys and /etc, so a fake tree in
 # a temporary directory stands in for them. A tool is found on the PATH, so a test puts its own
@@ -42,6 +47,11 @@ Usage: side.sh facts [--state DIR]... [--net IF] [--binary PATH] [--reference FI
        side.sh sample --label NAME [--pid N]... [--clear-refs] [--net IF] [--metrics URL]
        side.sh throttle-check BEFORE AFTER
        side.sh check-adapter --reference FILE
+       side.sh start tadoru|reference|reference-log --scratch DIR [options]
+       side.sh stop tadoru|reference|reference-log --scratch DIR [--reference FILE] [--listen A:P]
+       side.sh pids tadoru|reference|reference-log --scratch DIR [--reference FILE]
+       side.sh serve-lists --scratch DIR --lists DIR [--port N]
+       side.sh stop-lists --scratch DIR
 
   facts           Print the facts of this machine that a record names, one `name: value` a line.
                   A fact that cannot be read says "not readable".
@@ -55,6 +65,16 @@ Usage: side.sh facts [--state DIR]... [--net IF] [--binary PATH] [--reference FI
                   `throttle:`. Exit 0 for a pass and 1 for a fail.
   check-adapter   Load the adapter of the reference server in a subshell, and check it. It starts
                   no server.
+  start           Start one server from fresh state, in a session of its own, with no terminal, and
+                  wait until it answers the fixture name. Prints its pids. `tadoru` makes fresh roots
+                  as `run.sh serve --no-upstream` does, and sets the metrics, the console and no
+                  cache file. The two others call the adapter, with the query log off or on.
+  stop            Stop a server that start started, and no other process. A process of the
+                  adapter is stopped by the adapter, and checked afterwards.
+  pids            Print the live pids of a server, for `sample --pid`.
+  serve-lists     Serve the files of --lists over HTTP on loopback, for a server that loads its
+                  lists from an address. Prints the URL.
+  stop-lists      Stop that HTTP server.
 
 Options:
 
@@ -67,7 +87,24 @@ Options:
   --label NAME      sample  What the edge is, such as start or end
   --pid N           sample  A process to read. Repeat it
   --clear-refs      sample  Reset the memory peak of each pid first
-  --metrics URL     sample  A Prometheus endpoint to read the worker counters from
+  --metrics URL     sample  A Prometheus endpoint to read the worker counters from. For start tadoru
+                    it is the ADDR:PORT where the server serves its metrics, default its host at 9153
+  --scratch DIR     start, stop, pids, serve-lists, stop-lists   Where the roots, logs and records go
+  --listen A:P      start, stop reference   Where the server answers. A stop of the reference server
+                    checks this port, or the one in the record of its start
+  --upstream A:P    start   The fixture upstream
+  --lists DIR       start tadoru, serve-lists   The directory of the lists
+  --lists-url URL   start reference   Where the reference server reads the lists
+  --generator ADDR  start tadoru   The generator. Default 127.0.0.1
+  --group NAME      start tadoru   The group of the generator. Default five
+  --binary PATH     start tadoru   The tadoru to run. Default target/release/tadoru
+  --console A:P     start tadoru   Where the console is served, with a self-signed certificate of its own.
+                    Default the host of --listen at 9443. Without openssl the console stays off
+  --no-console      start tadoru   Leave the console off, for a build without it
+  --wait N          start   The seconds to wait for the first answer. Default 40
+  --grace N         stop, stop-lists   The seconds a server has to stop before it is killed. Default 10
+  --port N          serve-lists   The TCP port on loopback. Default 8099
+  --prepare-only    start tadoru  Make the roots and the certificate and start nothing, for a test
 EOF
 }
 
@@ -549,14 +586,11 @@ adapter_log_kinds() {
 	)
 }
 
-cmd_check_adapter() {
-	local reference="" missing version kinds
-	while [ $# -gt 0 ]; do
-		case "$1" in
-		--reference) reference="$2" && shift 2 ;;
-		*) die "check-adapter: unknown argument: $1" ;;
-		esac
-	done
+# The whole check of an adapter file: its mode and owner, that it loads, that it defines the six
+# functions, that `reference_version` prints one line, and that `reference_query_log` is one of the
+# two words. It dies with the reason, and prints the line of the manual test.
+adapter_line() {
+	local reference="$1" missing version kinds
 	refuse_unsafe_adapter "$reference"
 	if ! missing=$(adapter_missing "$reference"); then
 		die "$reference did not load: it fails when it is sourced"
@@ -573,6 +607,617 @@ cmd_check_adapter() {
 	*) die "$reference sets reference_query_log to '$kinds', and it takes \"on off\" or \"off\"" ;;
 	esac
 	echo "adapter: six functions, version $version, $kinds"
+}
+
+cmd_check_adapter() {
+	local reference=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--reference) reference="$2" && shift 2 ;;
+		*) die "check-adapter: unknown argument: $1" ;;
+		esac
+	done
+	adapter_line "$reference"
+}
+
+# ---- the processes -------------------------------------------------------------------------
+#
+# A server that this script starts is recorded in a file of its own under `SCRATCH/side/`, with the
+# pid, the start time of that process and its command line. `stop` kills a process only where all
+# three still match, so a pid that the system gave to another process after a restart or a crash is
+# never touched. The file is read as text, never sourced.
+#
+# SIDE_KILL names the program that sends a signal. A test points it at a logger, so a guard that
+# fails shows as a logged signal and not as a dead process.
+
+KILL_CMD="${SIDE_KILL:-kill}"
+SCRATCH=""
+POLL=0.2
+
+side_dir() {
+	[ -n "$SCRATCH" ] || die "this command needs --scratch DIR"
+	echo "$SCRATCH/side"
+}
+
+pid_file() { echo "$(side_dir)/$1.pid"; }
+
+# A record, or the directory that holds it, is this user's and nobody else's to write. Another user
+# who can write a record can make `stop` signal a process of this user.
+check_private() {
+	local path="$1" info mode owner
+	info=$(file_mode_and_owner "$path") || die "cannot read the mode of $path"
+	mode=${info% *}
+	owner=${info#* }
+	[ "$owner" = "$(my_uid)" ] || die "$path belongs to user $owner, and records are read only from this user's own files"
+	if [ $((8#$mode & 8#022)) -ne 0 ]; then
+		die "$path is writable by another user (mode $mode), so its records are not trusted"
+	fi
+}
+
+# The directory of the records, made private. Every write goes through here.
+make_side_dir() {
+	local dir
+	dir=$(side_dir)
+	mkdir -p "$dir"
+	chmod 700 "$dir"
+	check_private "$dir"
+}
+
+# A record that is there, read only after the directory and the file pass the check.
+trusted_record() {
+	local file="$1"
+	check_private "$(dirname -- "$file")"
+	check_private "$file"
+}
+
+# One `key=value` of a record file, read as text.
+record_field() {
+	sed -n "s/^$2=//p" "$1" | head -n 1
+}
+
+# The state and the fields that tell one process from another, from /proc/<pid>/stat: the state,
+# the parent, the group, the session, and the start time in clock ticks since boot. The name sits in
+# brackets and can hold spaces, so the fields are counted from the last closing bracket.
+stat_rest() {
+	local line
+	line=$(cat "$ROOT/proc/$1/stat" 2>/dev/null || true)
+	[ -n "$line" ] || return 1
+	printf '%s\n' "${line##*) }"
+}
+
+# A process is alive where its stat file is there and it is not a zombie.
+alive() {
+	local rest
+	rest=$(stat_rest "$1") || return 1
+	[ "${rest%% *}" != "Z" ]
+}
+
+# Whether a process has ended, and its group with it where it led one.
+gone() {
+	! alive "$1" && { [ "$2" -eq 0 ] || ! group_alive "$1"; }
+}
+
+# `start|command line` of one process. The command line has its separators as spaces.
+identity_of() {
+	local rest start cmd
+	rest=$(stat_rest "$1") || return 1
+	start=$(printf '%s\n' "$rest" | awk '{print $20}')
+	cmd=$(tr '\0' ' ' <"$ROOT/proc/$1/cmdline" 2>/dev/null || true)
+	printf '%s|%s\n' "$start" "${cmd% }"
+}
+
+# Whether another process still holds the group of a leader.
+group_alive() {
+	ps -A -o pgid= -o stat= 2>/dev/null | awk -v g="$1" '$1 == g && $2 !~ /^Z/ {found = 1} END {exit !found}'
+}
+
+# A pid that a record may hold. Not empty, a whole number above 1, and not this script or its
+# parent.
+check_pid_value() {
+	local pid="$1"
+	[ -n "$pid" ] || die "the pid file holds no pid, so nothing is stopped"
+	is_number "$pid" || die "the pid file holds '$pid', which is not a pid"
+	[ "$pid" -gt 1 ] || die "the pid file holds pid $pid, and that is never stopped"
+	[ "$pid" -ne "$$" ] && [ "$pid" -ne "$PPID" ] || die "the pid file holds the pid of this script"
+}
+
+# The port of an ADDR:PORT is free: no UDP socket listens on it, or no TCP socket where the second
+# argument is `t`.
+port_free() {
+	local port="${1##*:}" proto="${2:-u}"
+	command -v ss >/dev/null || die "ss is needed to check that port $port is free"
+	! ss -H "-l${proto}n" 2>/dev/null | awk -v p="$port" '{n = split($4, a, ":"); if (a[n] == p) found = 1} END {exit !found}'
+}
+
+# Whether a server answers the fixture name within N seconds.
+wait_for_answer() {
+	local where="$1" seconds="$2" host port i out
+	host=${where%:*}
+	port=${where##*:}
+	command -v dig >/dev/null || die "dig is needed to tell when a server answers"
+	for ((i = 0; i < seconds; i++)); do
+		# Only the TXT value of the fixture counts. dig prints its error text on standard output
+		# too, such as ";; connection timed out", and that is no answer.
+		out=$(dig +short +timeout=1 +tries=1 "@$host" -p "$port" h00000.bench.example TXT 2>/dev/null || true)
+		if printf '%s\n' "$out" | grep -q '^"x'; then
+			return 0
+		fi
+		sleep 1
+	done
+	return 1
+}
+
+# Starts `COMMAND ARGS...` in a session of its own, with no terminal, and records it under NAME. The
+# end of the SSH command that ran this does not stop it. The shell that `setsid` runs writes its own
+# pid and then becomes the program, so the pid is the pid of the server wherever `setsid` forks.
+launch() {
+	local name="$1" log="$2" file pidfile i identity again pid=""
+	shift 2
+	command -v setsid >/dev/null || die "setsid is needed to start a server in a session of its own"
+	file=$(pid_file "$name")
+	pidfile="$file.starting"
+	make_side_dir
+	: >"$pidfile"
+	chmod 600 "$pidfile"
+	identity=""
+	# The marker is how the wait below tells the shell from the program that replaced it.
+	setsid sh -c 'echo $$ >"$1"; shift; exec "$@" # side-launch-marker' sh "$pidfile" "$@" \
+		</dev/null >"$log" 2>&1 &
+	for ((i = 0; i < 50; i++)); do
+		pid=$(cat "$pidfile" 2>/dev/null || true)
+		if [ -n "$pid" ] && ! alive "$pid"; then
+			die "the process ended at once, see $log"
+		fi
+		# Two reads that agree, so a program that runs another one in its place, as a wrapper
+		# script does, is recorded as the program that stays.
+		if [ -n "$pid" ] && identity=$(identity_of "$pid") && [[ "$identity" != *side-launch-marker* ]]; then
+			sleep "$POLL"
+			if again=$(identity_of "$pid") && [ "$again" = "$identity" ]; then
+				break
+			fi
+		fi
+		identity=""
+		sleep "$POLL"
+	done
+	[ -n "$identity" ] || die "the process did not start, see $log"
+	{
+		echo "kind=process"
+		echo "pid=$pid"
+		echo "start=${identity%%|*}"
+		echo "cmd=${identity#*|}"
+	} >"$file"
+	chmod 600 "$file"
+	rm -f "$pidfile"
+	echo "$pid"
+}
+
+# How many processes of this user hold the group of a leader that has ended: they lead nothing and
+# nobody waits for them, so they are orphans of the server. A group id cannot be given to a new
+# process while a member lives, so these are the processes that the leader started.
+group_survivors() {
+	ps -A -o pgid= -o sid= -o uid= -o stat= 2>/dev/null |
+		awk -v g="$1" -v u="$(my_uid)" '$1 == g && $2 == g && $3 == u && $4 !~ /^Z/ {n++} END {print n + 0}'
+}
+
+# Stops what `launch` started, and only that. Where the record, the owner, the start time or the
+# command line says that the process is not the one that was started, nothing is signalled.
+#
+# The limit that remains: between the last look at the start time and the first signal the process
+# can end and its pid can be given away. A pid file descriptor would close that gap, and the shell
+# has none. The window is a few instructions, and a start time and a command line that both match
+# make a new owner of the pid with the same start time impossible.
+stop_recorded() {
+	local name="$1" grace="$2" file kind pid start cmd identity uid rest group=0 i left_over=0
+	file=$(pid_file "$name")
+	if [ ! -f "$file" ]; then
+		echo "$name: not started here"
+		return 0
+	fi
+	trusted_record "$file"
+	kind=$(record_field "$file" kind)
+	[ "$kind" = "process" ] || die "$file is not the record of a process"
+	pid=$(record_field "$file" pid)
+	start=$(record_field "$file" start)
+	cmd=$(record_field "$file" cmd)
+	check_pid_value "$pid"
+	if ! alive "$pid"; then
+		if [ "$(group_survivors "$pid")" -eq 0 ]; then
+			rm -f "$file"
+			echo "$name: already gone"
+			return 0
+		fi
+		# The leader has ended and its group has not: the children of the server are still running.
+		group=1
+		left_over=1
+		say "the $name leader is gone, and its group still runs"
+	else
+		uid=$(process_uid "$pid")
+		[ "$uid" = "$(my_uid)" ] ||
+			die "pid $pid belongs to user '$uid', not to this user, and it is never stopped"
+		identity=$(identity_of "$pid") || identity=""
+		if [ "${identity%%|*}" != "$start" ]; then
+			rm -f "$file"
+			echo "$name: the recorded process is gone, and pid $pid now belongs to another process, which is left alone"
+			return 0
+		fi
+		# The same start time and another command line is not a reused pid. It is a record that
+		# says something else than the process does, so nothing is signalled and the record stays.
+		[ "${identity#*|}" = "$cmd" ] ||
+			die "pid $pid has the recorded start time and another command line than the record. Nothing is stopped, and $file stays"
+		# A leader of its own group, as `setsid` makes it, takes its children with it. A group
+		# that this process does not lead is never signalled.
+		rest=$(stat_rest "$pid")
+		if [ "$(printf '%s\n' "$rest" | awk '{print $3 "," $4}')" = "$pid,$pid" ]; then
+			group=1
+		fi
+	fi
+	send_signal TERM "$pid" "$group"
+	for ((i = 0; i < grace * 5; i++)); do
+		if gone "$pid" "$group"; then break; fi
+		sleep "$POLL"
+	done
+	if ! gone "$pid" "$group"; then
+		# Look again before the second signal: the pid may have gone and been given away.
+		if alive "$pid" && [ "$(identity_of "$pid" || true)" != "$start|$cmd" ]; then
+			rm -f "$file"
+			echo "$name: gone after the stop, and the pid is another process now, which is left alone"
+			return 0
+		fi
+		say "the $name server ignored a stop, so it is killed"
+		send_signal KILL "$pid" "$group"
+		for ((i = 0; i < 25; i++)); do
+			if gone "$pid" "$group"; then break; fi
+			sleep "$POLL"
+		done
+		gone "$pid" "$group" || die "the $name server, pid $pid, is still there after a kill"
+	fi
+	rm -f "$file"
+	if [ "$left_over" -eq 1 ]; then
+		echo "$name: stopped, and its group, which outlived the leader, with it"
+	else
+		echo "$name: stopped"
+	fi
+}
+
+send_signal() {
+	local signal="$1" pid="$2" group="$3"
+	if [ "$group" -eq 1 ]; then
+		"$KILL_CMD" "-$signal" -- "-$pid" 2>/dev/null || true
+	else
+		"$KILL_CMD" "-$signal" "$pid" 2>/dev/null || true
+	fi
+}
+
+# The options that start, stop and pids share.
+SERVER_ARGS_LISTEN="" SERVER_ARGS_UPSTREAM="" SERVER_ARGS_LISTS="" SERVER_ARGS_LISTS_URL=""
+SERVER_ARGS_GENERATOR="127.0.0.1" SERVER_ARGS_GROUP="five" SERVER_ARGS_BINARY=""
+SERVER_ARGS_METRICS="" SERVER_ARGS_CONSOLE="" SERVER_ARGS_NO_CONSOLE=0 SERVER_ARGS_REFERENCE=""
+SERVER_ARGS_WAIT=40 SERVER_ARGS_GRACE=10 SERVER_ARGS_PORT=8099 SERVER_ARGS_PREPARE_ONLY=0
+
+parse_server_args() {
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--scratch) SCRATCH="$2" && shift 2 ;;
+		--listen) SERVER_ARGS_LISTEN="$2" && shift 2 ;;
+		--upstream) SERVER_ARGS_UPSTREAM="$2" && shift 2 ;;
+		--lists) SERVER_ARGS_LISTS="$2" && shift 2 ;;
+		--lists-url) SERVER_ARGS_LISTS_URL="$2" && shift 2 ;;
+		--generator) SERVER_ARGS_GENERATOR="$2" && shift 2 ;;
+		--group) SERVER_ARGS_GROUP="$2" && shift 2 ;;
+		--binary) SERVER_ARGS_BINARY="$2" && shift 2 ;;
+		--metrics) SERVER_ARGS_METRICS="$2" && shift 2 ;;
+		--console) SERVER_ARGS_CONSOLE="$2" && shift 2 ;;
+		--no-console) SERVER_ARGS_NO_CONSOLE=1 && shift ;;
+		--reference) SERVER_ARGS_REFERENCE="$2" && shift 2 ;;
+		--wait) SERVER_ARGS_WAIT="$2" && shift 2 ;;
+		--grace) SERVER_ARGS_GRACE="$2" && shift 2 ;;
+		--port) SERVER_ARGS_PORT="$2" && shift 2 ;;
+		--prepare-only) SERVER_ARGS_PREPARE_ONLY=1 && shift ;;
+		*) die "unknown argument: $1" ;;
+		esac
+	done
+	is_number "$SERVER_ARGS_WAIT" || die "--wait takes whole seconds"
+	is_number "$SERVER_ARGS_GRACE" || die "--grace takes whole seconds"
+	is_number "$SERVER_ARGS_PORT" || die "--port takes a port number"
+}
+
+# One setting of a copied node file, replaced where it is there and added where it is not. The files
+# of the fixture hold no table, so an added line is a setting of the top level.
+set_setting() {
+	local file="$1" key="$2" line="$3" found
+	found=$(grep -c "^$key = " "$file" || true)
+	case "$found" in
+	0)
+		! grep -q '^\[' "$file" || die "$file has a table, and $key would land inside it"
+		printf '%s\n' "$line" >>"$file"
+		;;
+	1)
+		sed -i.bak "s|^$key = .*|$line|" "$file"
+		rm -f "$file.bak"
+		;;
+	*) die "$file has $found lines of $key" ;;
+	esac
+	grep -qF -- "$line" "$file" || die "$file did not take '$line'"
+}
+
+# A refusal of a start that would run beside another server of the comparison. The record of a
+# server of the adapter is kept: the port check that follows decides for it.
+refuse_a_second_server() {
+	local name="$1" file pid
+	file=$(pid_file "$name")
+	[ -f "$file" ] || return 0
+	trusted_record "$file"
+	[ "$(record_field "$file" kind)" = "process" ] || return 0
+	pid=$(record_field "$file" pid)
+	if [ -n "$pid" ] && alive "$pid"; then
+		die "$name already runs at pid $pid. Run 'side.sh stop $name' first"
+	fi
+	rm -f "$file"
+}
+
+# Whether the process of a record is still the one that was started: alive, with its start time
+# and its command line.
+record_matches() {
+	local file identity
+	file=$(pid_file "$1")
+	[ -f "$file" ] || return 1
+	identity=$(identity_of "$(record_field "$file" pid)") || return 1
+	[ "$identity" = "$(record_field "$file" start)|$(record_field "$file" cmd)" ]
+}
+
+# A self-signed certificate for the console, which the node file refuses to serve without. It is
+# made with openssl under the root of the server under test, for the host of its address, and it
+# lives as long as that root does.
+make_console_certificate() {
+	local dir="$1" host="$2" san
+	command -v openssl >/dev/null || return 1
+	mkdir -p "$dir"
+	chmod 700 "$dir"
+	case "$host" in
+	*[!0-9.]*) san="DNS:$host" ;;
+	*) san="IP:$host" ;;
+	esac
+	openssl req -x509 -newkey rsa:2048 -nodes -days 3 -subj "/CN=bench" -addext "subjectAltName=$san" \
+		-keyout "$dir/key.pem" -out "$dir/cert.pem" >/dev/null 2>&1 ||
+		openssl req -x509 -newkey rsa:2048 -nodes -days 3 -subj "/CN=bench" \
+			-keyout "$dir/key.pem" -out "$dir/cert.pem" >/dev/null 2>&1 || return 1
+	chmod 600 "$dir/key.pem"
+}
+
+# `side.sh start tadoru` is `run.sh serve --no-upstream`: fresh roots from the fixture under the
+# scratch directory, and the server started from them. The roots put the generator in group `five`,
+# forward to --upstream and read the lists as they are. This adds what a comparison needs on top:
+# no cache file, the metrics on the server address so that the generator reads the counters, and the
+# console on the server address with a certificate of its own. Without openssl the console stays
+# off, and `--console` then refuses.
+start_tadoru() {
+	local host metrics console binary="${SERVER_ARGS_BINARY:-$repo/target/release/tadoru}" under pid tls
+	local -a extra=()
+	[ -n "$SERVER_ARGS_LISTEN" ] || die "start tadoru needs --listen ADDR:PORT"
+	[ -n "$SERVER_ARGS_UPSTREAM" ] || die "start tadoru needs --upstream ADDR:PORT"
+	[ -n "$SERVER_ARGS_LISTS" ] || die "start tadoru needs --lists DIR"
+	[ -x "$binary" ] || die "$binary is not there. Build the release first, or pass --binary"
+	[ -n "$SCRATCH" ] || die "this command needs --scratch DIR"
+	mkdir -p "$SCRATCH"
+	SCRATCH=$(CDPATH='' cd -- "$SCRATCH" && pwd)
+	refuse_a_second_server tadoru
+	port_free "$SERVER_ARGS_LISTEN" || die "the port of $SERVER_ARGS_LISTEN is in use. Stop what holds it first"
+	host=${SERVER_ARGS_LISTEN%:*}
+	metrics=${SERVER_ARGS_METRICS:-$host:9153}
+	console=${SERVER_ARGS_CONSOLE:-$host:9443}
+	under="$SCRATCH/under-test/config"
+	tls="$SCRATCH/under-test/tls"
+	make_side_dir
+	# Extra arguments for run.sh come from the environment, so a test can ask for small query files.
+	# shellcheck disable=SC2206
+	[ -z "${SIDE_RUN_ARGS:-}" ] || extra=($SIDE_RUN_ARGS)
+	bash "$here/run.sh" serve --no-upstream --assemble-only \
+		--listen "$SERVER_ARGS_LISTEN" --upstream "$SERVER_ARGS_UPSTREAM" \
+		--generator "$SERVER_ARGS_GENERATOR" --group "$SERVER_ARGS_GROUP" \
+		--lists "$SERVER_ARGS_LISTS" --scratch "$SCRATCH" ${extra[@]+"${extra[@]}"} \
+		>"$(side_dir)/assemble.log" 2>&1 ||
+		die "the roots were not made, see $(side_dir)/assemble.log"
+	set_setting "$under/node.toml" metrics_listen "metrics_listen = \"$metrics\""
+	set_setting "$under/node.toml" cache_snapshot_minutes "cache_snapshot_minutes = 0"
+	if [ "$SERVER_ARGS_NO_CONSOLE" -eq 0 ]; then
+		if make_console_certificate "$tls" "${console%:*}"; then
+			set_setting "$under/node.toml" tls_certificate_file "tls_certificate_file = \"$tls/cert.pem\""
+			set_setting "$under/node.toml" tls_private_key_file "tls_private_key_file = \"$tls/key.pem\""
+			set_setting "$under/node.toml" console_listen "console_listen = [\"$console\"]"
+		elif [ -n "$SERVER_ARGS_CONSOLE" ]; then
+			die "--console needs openssl for the certificate of the console, and it did not make one"
+		else
+			say "note: no certificate could be made (is openssl installed?), so the console stays off"
+		fi
+	fi
+	if [ "$SERVER_ARGS_PREPARE_ONLY" -eq 1 ]; then
+		echo "prepared: $under"
+		return 0
+	fi
+	pid=$(launch tadoru "$SCRATCH/under-test.log" "$binary" \
+		--config-dir "$under" --state-dir "$SCRATCH/under-test/state" \
+		--runtime-dir "$SCRATCH/under-test/run")
+	if ! wait_for_answer "$SERVER_ARGS_LISTEN" "$SERVER_ARGS_WAIT"; then
+		(stop_recorded tadoru "$SERVER_ARGS_GRACE") >&2 || true
+		die "the server did not answer h00000.bench.example, see $SCRATCH/under-test.log"
+	fi
+	echo "pid: $pid"
+	echo "log: $SCRATCH/under-test.log"
+	echo "listen: $SERVER_ARGS_LISTEN"
+	echo "metrics: $metrics"
+}
+
+# Runs a function of the adapter, in a shell of its own, detached from the terminal, with the
+# options of this script (a failing command ends it). The adapter is the operator's file, so the
+# whole check of it comes first.
+run_adapter() {
+	local function_name="$1" log="$2"
+	shift 2
+	command -v setsid >/dev/null || die "setsid is needed to run the adapter detached from the terminal"
+	setsid bash -c 'set -euo pipefail; . "$1"; shift; "$@"' bash "$SERVER_ARGS_REFERENCE" "$function_name" "$@" \
+		</dev/null >>"$log" 2>&1 &
+	wait $! || return 1
+}
+
+# The pids that the adapter names, one in a line, that are alive. An adapter whose reference_pids
+# fails is a failure here: an empty list from a failing function would read as "nothing is left".
+adapter_pids() {
+	local out pid
+	out=$(bash -c 'set -euo pipefail; . "$1"; reference_pids' bash "$SERVER_ARGS_REFERENCE" 2>/dev/null) ||
+		die "reference_pids of $SERVER_ARGS_REFERENCE fails, so what is left of the server cannot be told"
+	for pid in $out; do
+		is_number "$pid" && [ "$pid" -gt 1 ] || continue
+		if alive "$pid"; then echo "$pid"; fi
+	done
+	return 0
+}
+
+start_reference() {
+	local name="$1" log want="off" pids pid kinds
+	[ "$name" = "reference-log" ] && want="on"
+	[ -n "$SERVER_ARGS_LISTEN" ] || die "start $name needs --listen ADDR:PORT"
+	[ -n "$SERVER_ARGS_UPSTREAM" ] || die "start $name needs --upstream ADDR:PORT"
+	[ -n "$SERVER_ARGS_LISTS_URL" ] || die "start $name needs --lists-url URL"
+	[ -n "$SERVER_ARGS_REFERENCE" ] || die "start $name needs --reference FILE"
+	adapter_line "$SERVER_ARGS_REFERENCE" >/dev/null
+	if [ "$want" = "on" ]; then
+		kinds=$(adapter_log_kinds "$SERVER_ARGS_REFERENCE")
+		case "$kinds" in
+		"on off" | "off on") : ;;
+		*) die "the adapter cannot turn its query log on, so $name does not run" ;;
+		esac
+	fi
+	refuse_a_second_server "$name"
+	port_free "$SERVER_ARGS_LISTEN" || die "the port of $SERVER_ARGS_LISTEN is in use. Stop what holds it first"
+	make_side_dir
+	log="$SCRATCH/$name.log"
+	run_adapter reference_start "$log" "$SERVER_ARGS_LISTEN" "$SERVER_ARGS_UPSTREAM" \
+		"$SERVER_ARGS_LISTS_URL" "$want" || {
+		run_adapter reference_stop "$log" >/dev/null 2>&1 || true
+		die "reference_start failed, see $log"
+	}
+	# The address goes into the record, so `stop` checks the port of this server without being told.
+	printf 'kind=adapter\nlisten=%s\n' "$SERVER_ARGS_LISTEN" >"$(pid_file "$name")"
+	chmod 600 "$(pid_file "$name")"
+	if ! wait_for_answer "$SERVER_ARGS_LISTEN" "$SERVER_ARGS_WAIT"; then
+		(stop_reference "$name") >&2 || true
+		die "the reference server did not answer h00000.bench.example, see $log"
+	fi
+	pids=$(adapter_pids)
+	for pid in $pids; do
+		echo "pid: $pid"
+	done
+	echo "log: $log"
+	echo "listen: $SERVER_ARGS_LISTEN"
+}
+
+# The adapter stops its own server, and this checks the work: no process of it is left, and its port
+# is free. The port is the one in the record of the start, or --listen. This script kills nothing of
+# the adapter.
+stop_reference() {
+	local name="$1" log left="" listen="$SERVER_ARGS_LISTEN" file i
+	log="$SCRATCH/$name.log"
+	[ -n "$SERVER_ARGS_REFERENCE" ] || die "stop $name needs --reference FILE"
+	adapter_line "$SERVER_ARGS_REFERENCE" >/dev/null
+	file=$(pid_file "$name")
+	if [ -f "$file" ]; then
+		trusted_record "$file"
+		[ -n "$listen" ] || listen=$(record_field "$file" listen)
+	fi
+	make_side_dir
+	run_adapter reference_stop "$log" || die "reference_stop failed, see $log"
+	for ((i = 0; i < SERVER_ARGS_GRACE * 5; i++)); do
+		left=$(adapter_pids)
+		[ -n "$left" ] || break
+		sleep "$POLL"
+	done
+	[ -z "$left" ] || die "after reference_stop these processes remain: $(printf '%s' "$left" | paste -sd ' ' -)"
+	[ -n "$listen" ] || die "stop $name has no record of a start and no --listen, so its port is not checked"
+	port_free "$listen" || die "after reference_stop the port of $listen is still in use"
+	rm -f "$file"
+	echo "$name: stopped"
+}
+
+cmd_start() {
+	local name="${1:-}"
+	[ $# -gt 0 ] && shift
+	parse_server_args "$@"
+	case "$name" in
+	tadoru) start_tadoru ;;
+	reference | reference-log) start_reference "$name" ;;
+	*) die "start takes tadoru, reference or reference-log, and not '$name'" ;;
+	esac
+}
+
+cmd_stop() {
+	local name="${1:-}"
+	[ $# -gt 0 ] && shift
+	parse_server_args "$@"
+	case "$name" in
+	tadoru) stop_recorded tadoru "$SERVER_ARGS_GRACE" ;;
+	reference | reference-log) stop_reference "$name" ;;
+	*) die "stop takes tadoru, reference or reference-log, and not '$name'" ;;
+	esac
+}
+
+# The pids of one server that are alive, for `sample --pid`.
+cmd_pids() {
+	local name="${1:-}" file pid
+	[ $# -gt 0 ] && shift
+	parse_server_args "$@"
+	case "$name" in
+	tadoru)
+		file=$(pid_file tadoru)
+		[ -f "$file" ] || return 0
+		trusted_record "$file"
+		pid=$(record_field "$file" pid)
+		if is_number "$pid" && alive "$pid"; then echo "$pid"; fi
+		;;
+	reference | reference-log)
+		[ -n "$SERVER_ARGS_REFERENCE" ] || die "pids $name needs --reference FILE"
+		adapter_line "$SERVER_ARGS_REFERENCE" >/dev/null
+		adapter_pids
+		;;
+	*) die "pids takes tadoru, reference or reference-log, and not '$name'" ;;
+	esac
+}
+
+# The files of the lists over HTTP on loopback, for a server that needs an address. Only this host
+# can ask, and `stop-lists` ends it before the memory at rest is read. The HTTP server is TCP, so the
+# port is checked for TCP, and a start counts only once the server answers a request for the files
+# and the process that answers is the one that was started: a server of an earlier run on the same
+# port would otherwise serve the wrong directory under a new record.
+cmd_serve_lists() {
+	local pid url i served=1
+	parse_server_args "$@"
+	[ -n "$SERVER_ARGS_LISTS" ] || die "serve-lists needs --lists DIR"
+	[ -d "$SERVER_ARGS_LISTS" ] || die "$SERVER_ARGS_LISTS is not a directory"
+	command -v curl >/dev/null || die "curl is needed to tell that the server of the lists answers"
+	refuse_a_second_server lists
+	port_free "127.0.0.1:$SERVER_ARGS_PORT" t || die "the TCP port $SERVER_ARGS_PORT is in use"
+	make_side_dir
+	url="http://127.0.0.1:$SERVER_ARGS_PORT/"
+	pid=$(launch lists "$SCRATCH/lists.log" python3 -m http.server "$SERVER_ARGS_PORT" \
+		--bind 127.0.0.1 --directory "$SERVER_ARGS_LISTS")
+	for ((i = 0; i < SERVER_ARGS_WAIT; i++)); do
+		if record_matches lists && curl -fsS --max-time 1 -o /dev/null "$url" 2>/dev/null; then
+			served=0
+			break
+		fi
+		record_matches lists || break
+		sleep 1
+	done
+	if [ "$served" -ne 0 ]; then
+		(stop_recorded lists "$SERVER_ARGS_GRACE") >&2 || true
+		die "the server of the lists did not answer at $url, see $SCRATCH/lists.log"
+	fi
+	echo "pid: $pid"
+	echo "url: $url"
+}
+
+cmd_stop_lists() {
+	parse_server_args "$@"
+	stop_recorded lists "$SERVER_ARGS_GRACE"
 }
 
 # ---- the commands --------------------------------------------------------------------------
@@ -592,6 +1237,11 @@ throttle-check)
 	throttle_check "$1" "$2"
 	;;
 check-adapter) cmd_check_adapter "$@" ;;
+start) cmd_start "$@" ;;
+stop) cmd_stop "$@" ;;
+pids) cmd_pids "$@" ;;
+serve-lists) cmd_serve_lists "$@" ;;
+stop-lists) cmd_stop_lists "$@" ;;
 -h | --help) usage ;;
 *)
 	usage >&2

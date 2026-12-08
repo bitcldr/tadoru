@@ -19,7 +19,9 @@
 #   - Its console and its management interface are on at their defaults.
 #   - It uses every core, with no pinning.
 #
-# `side.sh` calls these functions from a shell with `set -euo pipefail`. A function that fails stops the step.
+# `side.sh` calls these functions from a shell with `set -euo pipefail`. A function that fails stops the step, and
+# that includes `reference_pids`: it prints nothing and exits 0 where no process runs, and a failure of it is a
+# failure of the adapter, never "no process".
 
 # Says which kinds of query log the adapter can set, as "on off" or as "off". An adapter that cannot turn the
 # log on says "off", and the comparison runs without the row that has the log on.
@@ -37,6 +39,8 @@ reference_version() {
 # that it keeps goes under the scratch directory, never in a place that a past run used. When the function
 # returns, the server runs: its process exists, and `reference_pids` names it. It need not answer yet,
 # because `side.sh` waits for the first answer itself.
+# `side.sh` runs it detached from the terminal, in a session of its own, so a process that it leaves behind
+# does not end with the shell that called it.
 reference_start() {
 	local listen="$1" upstream="$2" lists="$3" query_log="$4"
 	: "$listen" "$upstream" "$lists" "$query_log"

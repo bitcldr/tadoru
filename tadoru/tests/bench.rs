@@ -539,9 +539,10 @@ fn the_fixture_thins_the_upstream_log_and_leaves_the_cache_size_alone() {
     );
 }
 
-/// `bench/side-test.sh` passes: the readings of `bench/side.sh` on fake files.
+/// `bench/side-test.sh` passes: the readings and the processes of `bench/side.sh`.
 ///
-/// The script fakes /proc and /sys under a temporary directory and needs no root and no server. It
+/// The readings use a fake /proc and /sys under a temporary directory. The processes are stand-ins
+/// that the script starts and ends itself. It needs no root, no real server and no fixed port. It
 /// is bash, so the test skips only where `bash` is not there, which no machine of this repository
 /// is.
 #[test]
@@ -562,7 +563,124 @@ fn the_readings_of_the_server_side_pass_their_own_test() {
         .find_map(|line| line.strip_suffix(" failed")?.split_once(" passed, "))
         .and_then(|(count, _)| count.trim().parse().ok())
         .expect("the test prints its count");
-    assert!(passed >= 50, "bench/side-test.sh ran only {passed} checks");
+    // A machine without `setsid` or `/proc` skips whole blocks and says so, which a lower floor
+    // lets pass. A machine that skips nothing must run them all.
+    let floor = if said.contains("skipped:") { 100 } else { 200 };
+    assert!(
+        passed >= floor,
+        "bench/side-test.sh ran only {passed} checks"
+    );
+}
+
+/// The roots that `side.sh start tadoru` assembles are ones that the real binary accepts, console
+/// included.
+///
+/// A console address with no certificate is refused by the reader of the settings, so a server
+/// that was started with it would not have started. The stand-in binary is never run:
+/// `--prepare-only` writes the roots and the certificate, and the real binary is asked about each
+/// file.
+#[test]
+fn the_roots_of_start_tadoru_validate_with_a_console() {
+    let tools = ["python3", "openssl", "ss", "setsid"];
+    for tool in tools {
+        let found = Command::new(tool).arg("--version").output();
+        // `ss` and `setsid` take other flags, so only a missing program counts.
+        if found.is_err() {
+            eprintln!("skipped: {tool} is not here");
+            return;
+        }
+    }
+    let scratch = tempfile::tempdir().expect("a temporary directory");
+    let aside = tempfile::tempdir().expect("a temporary directory");
+    let stand_in = aside.path().join("server");
+    std::fs::write(&stand_in, "#!/bin/sh\nexit 0\n").expect("the stand-in is written");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755))
+            .expect("the stand-in is made executable");
+    }
+    let output = Command::new("bash")
+        .arg(root().join("bench/side.sh"))
+        .args(["start", "tadoru", "--prepare-only", "--scratch"])
+        .arg(scratch.path())
+        .args(["--listen", "127.0.0.1:5399", "--upstream", "127.0.0.1:5398"])
+        .arg("--lists")
+        .arg(root().join("crates/blocklist/tests/lists"))
+        .arg("--binary")
+        .arg(&stand_in)
+        .env("SIDE_RUN_ARGS", "--hot 50 --mixed 1000 --blocked 50")
+        .output()
+        .expect("bash runs");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "side.sh start --prepare-only failed:\n{said}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let config = scratch.path().join("under-test/config");
+    let node = std::fs::read_to_string(config.join("node.toml")).expect("node.toml is written");
+    assert!(
+        node.contains("console_listen") && node.contains("tls_certificate_file"),
+        "the console is set without a certificate, or not set:\n{node}"
+    );
+    for name in ["node.toml", "server.toml", "blocking.toml", "clients.toml"] {
+        let output = Command::new(BINARY)
+            .arg("config")
+            .arg("validate")
+            .arg(config.join(name))
+            .output()
+            .expect("the binary runs");
+        assert!(
+            output.status.success(),
+            "{name} of start tadoru is refused:\n{}{}\n{node}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// The wait of `run.sh` counts a TXT answer only. What `dig` prints on a timeout is on its standard
+/// output as well, and the wait must not take it for an answer.
+#[test]
+fn the_wait_of_run_sh_takes_no_error_text_of_dig_for_an_answer() {
+    let script = bench("run.sh");
+    let start = script.find("wait_for() {").expect("run.sh has wait_for");
+    let end = start + script[start..].find("\n}\n").expect("wait_for ends") + 3;
+    let function = &script[start..end];
+    let tools = tempfile::tempdir().expect("a temporary directory");
+    let dig = tools.path().join("dig");
+    let write_dig = |body: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&dig, format!("#!/bin/sh\n{body}\n")).expect("dig is written");
+        std::fs::set_permissions(&dig, std::fs::Permissions::from_mode(0o755))
+            .expect("dig is made executable");
+    };
+    let run = |label: &str| {
+        let path = format!(
+            "{}:{}",
+            tools.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        Command::new("bash")
+            .arg("-c")
+            .arg(format!(
+                "{function}\nwait_for 127.0.0.1:5399 h00000.bench.example"
+            ))
+            .env("PATH", path)
+            .env("BENCH_WAIT_TRIES", "1")
+            .output()
+            .unwrap_or_else(|error| panic!("{label}: bash did not run: {error}"))
+    };
+    write_dig("echo ';; connection timed out; no servers could be reached'\nexit 9");
+    assert!(
+        !run("timeout").status.success(),
+        "the wait took the timeout text of dig for an answer"
+    );
+    write_dig("echo '\"xxxxxxxxxx\"'");
+    assert!(
+        run("answer").status.success(),
+        "the wait did not take a TXT answer"
+    );
 }
 
 /// The adapter template defines each function that `bench/side.sh` calls, and no other.
