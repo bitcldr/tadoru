@@ -425,6 +425,8 @@ fn a_stop_while_a_backup_holds_the_start_ends_within_its_limit_on_the_clock_of_t
         privacy: Privacy::STORE_ALL,
         size_bound: segment_bytes(1024),
         stats_days: STATS_DAYS,
+        log_bytes: 1 << 40,
+        retention_days: 3650,
     };
     let flow = Flow::start_on(tree, settings, Clock::system()).unwrap();
     let shared = Arc::clone(flow.shared());

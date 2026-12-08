@@ -311,12 +311,17 @@ fn a_failed_sync_in_a_flush_writes_the_frames_again_from_memory() {
         lines[failed + 1].starts_with(&format!("ftruncate {SEGMENT}")),
         "{lines:#?}"
     );
+    // The cut gave back the blocks past it, so the write again first allocates its range.
     assert!(
-        lines[failed + 2].starts_with(&format!("write {SEGMENT}")),
+        lines[failed + 2].starts_with(&format!("fallocate {SEGMENT}")),
+        "{lines:#?}"
+    );
+    assert!(
+        lines[failed + 3].starts_with(&format!("write {SEGMENT}")),
         "{lines:#?}"
     );
     assert_eq!(
-        lines[failed + 3],
+        lines[failed + 4],
         format!("fdatasync {SEGMENT}"),
         "{lines:#?}"
     );

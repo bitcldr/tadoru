@@ -17,6 +17,7 @@ use crate::durable::Tree;
 use crate::durable::hooks::Recorder;
 use crate::frame::{self, Body, Kind};
 use crate::keep_out::{Hold, KeepBackupsOut};
+use crate::retention::{self, Account, Policy};
 use crate::rollup;
 use crate::segment::segment_bytes;
 use crate::testing::facts;
@@ -83,6 +84,15 @@ pub(crate) struct Run {
     pub(crate) flow: Option<Flow>,
     /// The size of a segment, which a test can make small so that the segments roll.
     pub(crate) size_bound: u64,
+    /// The bound of the files of the log, which a test of retention makes small.
+    pub(crate) log_bytes: u64,
+    /// The days of retention.
+    pub(crate) retention_days: u32,
+    /// The policy of the account, where a test sets one apart from `log_bytes`.
+    pub(crate) policy: Option<Policy>,
+    /// The account of the log of the last start: the test binds it before the writer does, and
+    /// the writer takes it up.
+    pub(crate) account: Option<Arc<Account>>,
 }
 
 impl Run {
@@ -96,6 +106,10 @@ impl Run {
             clock: Manual::at(NOW),
             flow: None,
             size_bound: segment_bytes(1024),
+            log_bytes: 1 << 40,
+            retention_days: 3650,
+            policy: None,
+            account: None,
         }
     }
 
@@ -116,10 +130,16 @@ impl Run {
             put_seal(&tree, NOW.div_euclid(HOUR) * HOUR - HOUR, covered);
         }
         let tree = Tree::make(self.root.path(), "telemetry", keep_out).unwrap();
+        let policy = self
+            .policy
+            .unwrap_or_else(|| Policy::of(self.log_bytes, self.size_bound));
+        self.account = Some(retention::bind(&tree, policy).unwrap());
         let settings = Settings {
             privacy: Privacy::STORE_ALL,
             size_bound: self.size_bound,
             stats_days: STATS_DAYS,
+            log_bytes: self.log_bytes,
+            retention_days: self.retention_days,
         };
         let flow = Flow::start_on(tree, settings, Clock::Manual(Arc::clone(&self.clock))).unwrap();
         self.flow.insert(flow)

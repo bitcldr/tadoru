@@ -147,6 +147,15 @@ fn delete(
             pruned.deleted.push((place, number, bound));
             true
         }
+        // A segment that the account does not hold, and whose file or folder is gone, went by
+        // another hand, as one that a start knew before a prune of the disk took it. It leaves
+        // the list, and the prune goes on.
+        Err(error) if generation.is_none() && not_found(&error) => {
+            tracing::warn!(target: TARGET, segment = %place.path(), %error, "a segment of the query log is gone already, and leaves the list");
+            segments.remove(index);
+            pruned.deleted.push((place, number, bound));
+            true
+        }
         Err(error) => {
             // Where the unlink took place and a later step failed, the account took the file out
             // at the unlink, so the path holds it no more. A path that the account did not hold
@@ -161,4 +170,9 @@ fn delete(
             false
         }
     }
+}
+
+/// Whether `error` says that a file or a folder on its path is not there.
+fn not_found(error: &DurableError) -> bool {
+    matches!(error, DurableError::Failed { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
 }

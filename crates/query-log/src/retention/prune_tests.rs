@@ -13,7 +13,7 @@ use crate::flow::testing::free;
 use crate::frame::{
     self, Body, CRC_AT, Client, Gap, GapCause, HEADER_BYTES, Head, MAX_BODY, Position, Row, crc_for,
 };
-use crate::segment::{Kept, Known, OpenSegment, Place, Rule, Shape, survey};
+use crate::segment::{DAMAGED_INPUT, Kept, Known, OpenSegment, Place, Rule, Shape, survey};
 use crate::{Kind as Request, PolicyState, Source};
 
 const T0: i64 = 1_796_256_000_000;
@@ -428,10 +428,10 @@ fn a_segment_past_the_bound_of_its_index_with_a_torn_tail_of_rows_stays() {
 }
 
 /// Damaged bytes past the bound of the index, with only gaps after them: the damage can be input
-/// of any number up to the last frame, so a floor past the last rows and before that frame keeps
-/// the segment.
+/// of any number, so a floor past the last rows and the last frame keeps the segment, and a floor
+/// in a later segment lets it go.
 #[test]
-fn damage_past_the_bound_of_the_index_counts_as_input_up_to_the_last_frame() {
+fn damage_past_the_bound_of_the_index_counts_as_input_through_every_number() {
     let (_root, tree) = fresh();
     let mut bodies = vec![head(1)];
     bodies.extend((0..2_100).map(|_| gap()));
@@ -448,7 +448,7 @@ fn damage_past_the_bound_of_the_index_counts_as_input_up_to_the_last_frame() {
     let mut segments = survey(&tree).unwrap();
     assert_eq!(segments[0].shape, Shape::Kept(Kept::Bounds));
     assert!(!segments[0].damaged.is_empty());
-    assert_eq!(segments[0].last_input, Some(2_104));
+    assert_eq!(segments[0].last_input, Some(DAMAGED_INPUT));
     let out = tree.backups_out().unwrap().unwrap();
     let past_the_damage = Some(Position {
         segment: 1,
@@ -790,4 +790,253 @@ fn a_segment_whose_file_went_by_another_hand_stays_where_its_unlink_fails() {
     );
     assert!(deleted(&pruned).is_empty(), "{:?}", pruned.deleted);
     assert_eq!(numbers(&segments), [Some(1), Some(2), Some(3)]);
+}
+
+/// Damaged input between covered rows and a valid frame of metadata: the start resumes the newest
+/// segment, which keeps the damaged bytes in its file and leaves them out of its index. Its seal
+/// marks the damage in its footer, so its input runs through every number at its seal in memory
+/// and by the trailer that a survey after a restart reads: a floor at the covered rows keeps it.
+#[test]
+fn damage_then_metadata_in_a_resumed_segment_counts_as_input_through_its_seal_and_a_restart() {
+    let (_root, tree) = fresh();
+    let mut bytes = frames(0, &[head(1), Body::Rows(vec![row(1, T0 + 1)])]);
+    let mut damaged = frame::write(2, &Body::Rows(vec![row(2, T0 + 2)])).unwrap();
+    let middle = damaged.len() / 2;
+    damaged[middle] ^= 0xff;
+    bytes.extend_from_slice(&damaged);
+    bytes.extend(frames(
+        3,
+        &[Body::Start(frame::Begin {
+            first_id: 10,
+            at: T0 + 3,
+        })],
+    ));
+    put(&tree, Place::of_day(T0, 1).unwrap(), &bytes);
+    let at_the_rows = Some(Position {
+        segment: 1,
+        frame: 1,
+    });
+    let log = crate::segment::start(
+        &tree,
+        &crate::segment::Start {
+            store: STORE,
+            now: T0 + 4,
+            covered: at_the_rows,
+            size_bound: 8 << 20,
+        },
+    )
+    .unwrap();
+    assert_eq!(log.open.number(), 1);
+    assert!(log.segments.is_empty());
+    assert!(!log.report.damaged.is_empty());
+    let sealed = log.open.seal(Rule::Size).unwrap();
+    assert!(sealed.damaged);
+    let in_memory = crate::segment::of_sealed(&sealed, STORE, T0);
+    assert_eq!(in_memory.last_input, Some(DAMAGED_INPUT));
+    assert!(!in_memory.covered(at_the_rows));
+    sealed_at(&tree, 2, T0 + 5);
+    let account = bind_at(&tree, 0);
+    let mut segments = survey(&tree).unwrap();
+    assert_eq!(numbers(&segments), [Some(1), Some(2)]);
+    assert_eq!(segments[0].shape, Shape::Sealed);
+    assert_eq!(segments[0].last_input, Some(DAMAGED_INPUT));
+    let out = tree.backups_out().unwrap().unwrap();
+    let pruned = prune(
+        &tree,
+        &out,
+        &account,
+        &mut segments,
+        &ask(T0, 30, at_the_rows),
+    );
+    assert!(pruned.deleted.is_empty(), "{:?}", pruned.deleted);
+    let pruned = prune(
+        &tree,
+        &out,
+        &account,
+        &mut segments,
+        &ask(T0, 30, first_of(2)),
+    );
+    assert_eq!(deleted(&pruned), [Place::of_day(T0, 1).unwrap()]);
+}
+
+/// The floor at the first frame of the segment `number`: the least floor that a seal of input
+/// in that segment gives, so the one that releases a segment with damage before it.
+const fn first_of(number: u64) -> Option<Position> {
+    Some(Position {
+        segment: number,
+        frame: 0,
+    })
+}
+
+/// A sealed segment of number `number`, with one row at `at`, in the folder of the day of `at`.
+fn sealed_at(tree: &Tree, number: u64, at: i64) {
+    sealed(tree, number, at, &[at]);
+}
+
+/// A segment that a start knew, which the account does not hold, and whose day folder went by
+/// another hand: it leaves the list as gone, and the prune goes on to the next segment.
+#[test]
+fn a_segment_that_the_account_does_not_hold_and_whose_folder_is_gone_leaves_the_list() {
+    let (_root, tree) = fresh();
+    let first = sealed(&tree, 1, T0, &[T0 + 1]);
+    sealed_at(&tree, 2, T0 + DAY_MS);
+    sealed_at(&tree, 3, T0 + DAY_MS + 1);
+    let mut segments = survey(&tree).unwrap();
+    std::fs::remove_dir_all(tree.path().join(first.folder())).unwrap();
+    let account = bind_at(&tree, 0);
+    assert!(account.generation(&first.path()).is_none());
+    let out = tree.backups_out().unwrap().unwrap();
+    let pruned = prune(
+        &tree,
+        &out,
+        &account,
+        &mut segments,
+        &ask(T0 + DAY_MS, 30, through(9)),
+    );
+    assert!(pruned.failed.is_none(), "{:?}", pruned.failed);
+    assert_eq!(
+        deleted(&pruned),
+        [first, Place::of_day(T0 + DAY_MS, 2).unwrap()]
+    );
+    assert_eq!(numbers(&segments), [Some(3)]);
+}
+
+/// A segment that the account holds, whose day folder went by another hand: the delete fails, the
+/// segment stays in the list, and the account keeps its bytes, since no unlink took them out.
+#[test]
+fn a_segment_that_the_account_holds_and_whose_folder_is_gone_stays_and_the_prune_fails() {
+    let (_root, tree) = fresh();
+    let first = sealed(&tree, 1, T0, &[T0 + 1]);
+    sealed_at(&tree, 2, T0 + DAY_MS);
+    sealed_at(&tree, 3, T0 + DAY_MS + 1);
+    let account = bind_at(&tree, 0);
+    let mut segments = survey(&tree).unwrap();
+    assert!(account.generation(&first.path()).is_some());
+    std::fs::remove_dir_all(tree.path().join(first.folder())).unwrap();
+    let usage = account.usage();
+    let out = tree.backups_out().unwrap().unwrap();
+    let pruned = prune(
+        &tree,
+        &out,
+        &account,
+        &mut segments,
+        &ask(T0 + DAY_MS, 30, through(9)),
+    );
+    assert!(pruned.failed.is_some());
+    assert!(deleted(&pruned).is_empty(), "{:?}", pruned.deleted);
+    assert_eq!(numbers(&segments), [Some(1), Some(2), Some(3)]);
+    assert_eq!(account.usage(), usage);
+}
+
+/// Write the segment 1 of covered rows, damaged rows, a valid trailer part and a damaged footer.
+/// Its place.
+fn damaged_before_a_stopped_trailer(tree: &Tree) -> Place {
+    let mut bytes = frames(0, &[head(1), Body::Rows(vec![row(1, T0 + 1)])]);
+    let mut damaged = frame::write(2, &Body::Rows(vec![row(2, T0 + 2)])).unwrap();
+    let middle = damaged.len() / 2;
+    damaged[middle] ^= 0xff;
+    bytes.extend_from_slice(&damaged);
+    let part_at = bytes.len() as u64;
+    let part = frame::TrailerPart {
+        first_name: 0,
+        names: Vec::new(),
+        entries: Vec::new(),
+    };
+    bytes.extend(frame::write(3, &Body::TrailerPart(part)).unwrap());
+    let mut footer = frame::Footer {
+        offset: part_at,
+        parts: 1,
+        damaged: false,
+    }
+    .encode();
+    footer[0] ^= 0xff;
+    bytes.extend_from_slice(&footer);
+    let place = Place::of_day(T0, 1).unwrap();
+    put(tree, place, &bytes);
+    place
+}
+
+/// The start of the test of a tail of damage, with the seals at its covered rows.
+const fn tail_start() -> crate::segment::Start {
+    crate::segment::Start {
+        store: STORE,
+        now: T0 + 4,
+        covered: Some(Position {
+            segment: 1,
+            frame: 1,
+        }),
+        size_bound: 8 << 20,
+    }
+}
+
+/// After a start that sealed the segment 1 of a tail of damage again: a restart and a survey find
+/// its input through every number, a floor at its covered rows keeps it, and a floor at the
+/// first frame of segment 2 lets it go.
+fn tail_stays_after_a_restart(tree: &Tree, first: Place) {
+    let start = tail_start();
+    let log = crate::segment::start(tree, &start).unwrap();
+    assert_eq!(numbers(&log.segments)[0], Some(1));
+    assert_eq!(log.segments[0].last_input, Some(DAMAGED_INPUT));
+    drop(log);
+    let account = bind_at(tree, 0);
+    let mut segments = survey(tree).unwrap();
+    assert_eq!(segments[0].shape, Shape::Sealed);
+    assert_eq!(segments[0].last_input, Some(DAMAGED_INPUT));
+    let out = tree.backups_out().unwrap().unwrap();
+    let pruned = prune(
+        tree,
+        &out,
+        &account,
+        &mut segments,
+        &ask(T0, 30, start.covered),
+    );
+    assert!(pruned.deleted.is_empty(), "{:?}", pruned.deleted);
+    let pruned = prune(
+        tree,
+        &out,
+        &account,
+        &mut segments,
+        &ask(T0, 30, first_of(2)),
+    );
+    assert_eq!(deleted(&pruned), [first]);
+}
+
+/// Covered rows, damaged rows, a valid trailer part and a damaged footer, in the newest segment:
+/// the start seals it again with the damaged bytes before its new trailer and no entry for them,
+/// and no number of its index is skipped. Its footer marks the damage, so the input runs through
+/// every number at the start and after a restart, and a floor at the covered rows keeps it.
+#[test]
+fn damage_before_a_stopped_trailer_counts_as_input_before_and_after_a_restart() {
+    let (_root, tree) = fresh();
+    let first = damaged_before_a_stopped_trailer(&tree);
+    let start = tail_start();
+    let log = crate::segment::start(&tree, &start).unwrap();
+    assert_eq!(log.open.number(), 2);
+    assert_eq!(numbers(&log.segments), [Some(1)]);
+    let at_start = &log.segments[0];
+    assert_eq!(at_start.shape, Shape::Sealed);
+    // The index holds the head and the rows alone: no number is skipped.
+    assert_eq!(at_start.next_frame, Some(2));
+    assert_eq!(at_start.last_input, Some(DAMAGED_INPUT));
+    assert!(!at_start.covered(start.covered));
+    drop(log);
+    tail_stays_after_a_restart(&tree, first);
+}
+
+/// The same segment with a later one after it: the start seals it again as a segment that is not
+/// the newest, with the same mark and the same input at the start and after a restart.
+#[test]
+fn damage_before_a_stopped_trailer_of_an_older_segment_counts_as_input_after_a_restart() {
+    let (_root, tree) = fresh();
+    let first = damaged_before_a_stopped_trailer(&tree);
+    sealed_at(&tree, 2, T0 + 5);
+    let start = tail_start();
+    let log = crate::segment::start(&tree, &start).unwrap();
+    let at_start = &log.segments[0];
+    assert_eq!(at_start.number, Some(1));
+    assert_eq!(at_start.shape, Shape::Sealed);
+    assert_eq!(at_start.last_input, Some(DAMAGED_INPUT));
+    assert!(!at_start.covered(start.covered));
+    drop(log);
+    tail_stays_after_a_restart(&tree, first);
 }

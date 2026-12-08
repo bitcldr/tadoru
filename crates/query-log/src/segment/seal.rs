@@ -36,6 +36,8 @@ pub struct Sealed {
     pub entries: Vec<IndexEntry>,
     /// The bytes of the file.
     pub size: u64,
+    /// Its trailer marks a range before it that no entry covers, which can be input.
+    pub damaged: bool,
 }
 
 impl OpenSegment {
@@ -47,21 +49,39 @@ impl OpenSegment {
     ///
     /// A trailer that does not hold, or the write, sync or cut that failed. The file then holds no
     /// footer that reads, or its room, and the next start reads it by its frames.
-    pub fn seal(mut self, rule: Rule) -> Result<Sealed, SegmentError> {
-        self.live()?;
+    pub fn seal(self, rule: Rule) -> Result<Sealed, SegmentError> {
+        self.seal_or_back(rule).map_err(|(_, error)| error)
+    }
+
+    /// [`Self::seal`], where a refusal for room of the trailer gives the segment back, live, with
+    /// nothing written: the trailer is checked against the account before its first byte.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::seal`], with the segment where the account refused the trailer.
+    pub fn seal_or_back(mut self, rule: Rule) -> Result<Sealed, (Option<Box<Self>>, SegmentError)> {
+        self.live().map_err(|error| (None, error))?;
         // The frames first, so the trailer never names a frame that its own sync can lose.
         if self.durable_end < self.written_end {
-            self.sync()?;
+            self.sync().map_err(|error| (None, error))?;
         }
         let path = self.place.path();
         let names = self.names.sorted();
+        let name_count = names.len();
+        let damaged = !tiles(&self.entries, self.written_end);
         let bytes = trailer(
             &path,
             &self.entries,
             &names,
             self.next_frame,
-            self.written_end,
-        )?;
+            (self.written_end, damaged),
+        )
+        .map_err(|error| (None, error))?;
+        drop(names);
+        // The room of the trailer before its first byte: a refusal gives the segment back live.
+        if let Err(error) = self.file.fits(self.written_end, bytes.len() as u64) {
+            return Err((Some(Box::new(self)), error.into()));
+        }
         let size = self.written_end + bytes.len() as u64;
         let sealed = self
             .file
@@ -71,7 +91,7 @@ impl OpenSegment {
             .and_then(|()| self.file.sync_data());
         if let Err(error) = sealed {
             self.broken = true;
-            return Err(error.into());
+            return Err((None, error.into()));
         }
         tracing::debug!(
             target: TARGET,
@@ -79,7 +99,7 @@ impl OpenSegment {
             number = self.number,
             rule = ?rule,
             frames = self.entries.len(),
-            names = names.len(),
+            names = name_count,
             "a segment sealed"
         );
         Ok(Sealed {
@@ -87,20 +107,23 @@ impl OpenSegment {
             number: self.number,
             entries: self.entries,
             size,
+            damaged,
         })
     }
 }
 
 /// The trailer parts and the footer of a segment whose frames are `entries` and whose names are
-/// `names`, in their order, with the parts numbered from `first_number` and the first part at
-/// `offset`. The parts are joined and checked before they are given.
+/// `names`, in their order, with the parts numbered from `first_number`. `at` gives the place of
+/// the first part, and whether the footer marks the bytes before it as damaged. The parts are
+/// joined and checked before they are given.
 pub(crate) fn trailer(
     path: &str,
     entries: &[IndexEntry],
     names: &[&str],
     first_number: u32,
-    offset: u64,
+    at: (u64, bool),
 ) -> Result<Vec<u8>, SegmentError> {
+    let (offset, damaged) = at;
     let refused = |refusal| SegmentError::Trailer {
         path: path.to_owned(),
         refusal,
@@ -146,6 +169,7 @@ pub(crate) fn trailer(
     let footer = Footer {
         offset,
         parts: count,
+        damaged,
     };
     Trailer::join(&footer, parts.clone()).map_err(refused)?;
     let mut bytes = Vec::new();
@@ -158,4 +182,18 @@ pub(crate) fn trailer(
     bytes.extend_from_slice(&footer.encode());
     debug_assert!(bytes.len() >= FOOTER_BYTES);
     Ok(bytes)
+}
+
+/// Whether the frames of `entries` cover the bytes of the file up to `end`, one after the other
+/// from the first byte. A range that no entry covers, as damaged bytes that a start kept in the
+/// file, can be input of any number, so the trailer marks it.
+pub(crate) fn tiles(entries: &[IndexEntry], end: u64) -> bool {
+    let mut at = 0;
+    for entry in entries {
+        if entry.offset != at {
+            return false;
+        }
+        at = entry.offset.saturating_add(u64::from(entry.length));
+    }
+    at == end
 }

@@ -125,7 +125,13 @@ pub(crate) struct Recorder {
     walk: std::sync::atomic::AtomicBool,
     /// The release of the kernel that a test gives in place of the running one.
     release: Mutex<Option<String>>,
+    /// What a test runs after each op that the recorder passed on, with no lock of the recorder
+    /// held, such as a measure of the disk.
+    after: Mutex<Option<AfterOp>>,
 }
+
+/// A check that runs after each op.
+type AfterOp = Arc<dyn Fn() + Send + Sync>;
 
 /// The disk held still until this drops.
 pub(crate) struct Still(Arc<Recorder>);
@@ -400,12 +406,27 @@ impl Recorder {
             turned: Condvar::new(),
             walk: std::sync::atomic::AtomicBool::new(false),
             release: Mutex::new(None),
+            after: Mutex::new(None),
         });
         lock(&RECORDERS).push((base.to_path_buf(), Arc::downgrade(&recorder)));
         recorder
     }
 
     fn run(&self, op: Op<'_>) -> io::Result<Done> {
+        let done = self.run_op(op);
+        let after = lock(&self.after).clone();
+        if let Some(after) = after {
+            after();
+        }
+        done
+    }
+
+    /// Run `check` after each op from now on, or no check where it is `None`.
+    pub(crate) fn after_each(&self, check: Option<AfterOp>) {
+        *lock(&self.after) = check;
+    }
+
+    fn run_op(&self, op: Op<'_>) -> io::Result<Done> {
         self.wait();
         let mut state = lock(&self.state);
         let target = state.target(&op);
@@ -596,5 +617,52 @@ impl Recorder {
     /// The tree as every op recorded so far left it, before any cut.
     pub(crate) fn live(&self) -> BTreeMap<String, Entry> {
         lock(&self.state).live.tree()
+    }
+}
+
+/// The paths whose next stat by the layer fails with `EIO`, once each.
+static STAT_FAULTS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// The paths whose next check of a name by the layer, as a move makes before its link, fails with
+/// `EIO`, once each.
+static CHECK_FAULTS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Make the next stat by the layer of the file at the full path `path` fail with `EIO`.
+pub(crate) fn fail_stat(path: std::path::PathBuf) {
+    STAT_FAULTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(path);
+}
+
+/// Whether the stat of `path` fails now: a fault that `fail_stat` set, which it takes.
+pub(crate) fn stat_fails(path: &std::path::Path) -> bool {
+    take_fault(&STAT_FAULTS, path)
+}
+
+/// Make the next check by the layer of the name at the full path `path` fail with `EIO`.
+pub(crate) fn fail_check(path: std::path::PathBuf) {
+    CHECK_FAULTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(path);
+}
+
+/// Whether the check of the name `path` fails now: a fault that `fail_check` set, which it takes.
+pub(crate) fn check_fails(path: &std::path::Path) -> bool {
+    take_fault(&CHECK_FAULTS, path)
+}
+
+/// Take the fault of `path` out of `faults`, where it has one.
+fn take_fault(faults: &Mutex<Vec<std::path::PathBuf>>, path: &std::path::Path) -> bool {
+    let mut faults = faults
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match faults.iter().position(|fault| fault == path) {
+        Some(at) => {
+            faults.remove(at);
+            true
+        }
+        None => false,
     }
 }

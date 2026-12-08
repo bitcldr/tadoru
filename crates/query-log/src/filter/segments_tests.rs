@@ -267,6 +267,7 @@ fn a_bloom_or_a_dictionary_never_passes_over_a_frame_that_holds_a_row_of_the_fil
             number: 1,
             entries: entries.iter().map(|(_, entry)| entry.clone()).collect(),
             size: 0,
+            damaged: false,
         });
         for mask in 0..1024u16 {
             let filter = filter_of(&mut rng, mask);

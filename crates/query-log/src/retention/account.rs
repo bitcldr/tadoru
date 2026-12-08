@@ -313,6 +313,12 @@ impl Account {
         self.book().policy
     }
 
+    /// Set the bounds of the account, as a test gives the log more room or less.
+    #[cfg(test)]
+    pub(crate) fn set_policy(&self, policy: Policy) {
+        self.book().policy = policy;
+    }
+
     /// What the account holds now.
     #[must_use]
     pub fn usage(&self) -> Usage {

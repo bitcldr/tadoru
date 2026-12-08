@@ -33,6 +33,11 @@ pub struct Settings {
     pub size_bound: u64,
     /// The days of the stats: a late question of an hour before them drops.
     pub stats_days: u32,
+    /// The bytes that the files of the log take at most: `retention_mib` on the disk, and the
+    /// share of the log in memory mode.
+    pub log_bytes: u64,
+    /// The days of retention: a segment goes once its newest row is older.
+    pub retention_days: u32,
 }
 
 /// What the health says of the flow.
@@ -47,8 +52,11 @@ pub struct Health {
     pub writes_stopped: Option<String>,
     /// The age of the oldest item in the queue, or more, where it passed [`LAG_FROM`].
     pub lag: Option<Duration>,
-    /// The last close of the rollups found no room on the disk for a seal or for daily lists.
+    /// The log refuses input for room, the start waits for room, or the last close of the rollups
+    /// found no room on the disk for a seal or for daily lists.
     pub full: bool,
+    /// The bound of the last delete of retention in the run, none before the first.
+    pub retention: Option<crate::retention::Retained>,
     /// Why a seal of the rollups waits, where one does: while it waits, every item drops.
     pub rollups_waits: Option<String>,
     /// The late questions that the rollups dropped in this run.
@@ -107,7 +115,7 @@ impl Flow {
             .name("query-log-writer".to_owned())
             .spawn(move || {
                 let _end = end;
-                writer::run(into, tree, settings.size_bound, settings.stats_days);
+                writer::run(into, tree, &settings);
             });
         let flow = Self {
             feed,
@@ -221,7 +229,12 @@ pub(crate) fn health_of(shared: &Shared) -> Health {
         writes_behind: (behind > 0).then(|| Duration::from_micros(behind)),
         writes_stopped: shared.stopped.get().cloned(),
         lag,
-        full: shared.no_room.load(Ordering::Acquire),
+        full: shared.no_room.load(Ordering::Acquire)
+            || shared.appends_short.load(Ordering::Acquire),
+        retention: *shared
+            .retained
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
         rollups_waits: shared.rollups_waits(),
         late_dropped: shared.late_dropped.load(Ordering::Acquire),
         lists_dropped: shared.lists_dropped.load(Ordering::Acquire),

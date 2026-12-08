@@ -609,3 +609,108 @@ fn a_name_that_a_new_entry_takes_gives_back_the_charge_of_the_old_one() {
     assert_eq!(account.usage().bytes, 4096);
     assert_eq!(account.generation("log/x"), Some(other));
 }
+
+/// A move into the log toward a name that another, larger file holds finds the name taken: its
+/// admission goes back and the entry of that file stays, also where a stat of that name fails.
+#[test]
+fn a_move_into_the_log_toward_a_taken_name_keeps_the_entry_of_the_file_there() {
+    let root = tempfile::tempdir().unwrap();
+    let _recorder = Recorder::attach(root.path());
+    let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
+    tree.make_folders(DAY).unwrap();
+    let account = bind(&tree, Policy::of(64 << 20, 1 << 20)).unwrap();
+    let there = tree.create(&segment(9)).unwrap();
+    there.write_at(0, &vec![1u8; 1 << 20]).unwrap();
+    there.sync_data().unwrap();
+    drop(there);
+    tree.make_folders("aside").unwrap();
+    let small = tree.create("aside/x").unwrap();
+    small.write_at(0, &vec![2u8; 100_000]).unwrap();
+    small.sync_data().unwrap();
+    drop(small);
+    let before = account.usage();
+    assert!(before.bytes >= 1 << 20, "{before:?}");
+    let to = tree.path().join(segment(9));
+    crate::durable::hooks::fail_stat(to.clone());
+    let out = tree.backups_out().unwrap().unwrap();
+    let moved = tree.set_aside(&out, "aside/x", &segment(9)).unwrap();
+    assert_eq!(moved, crate::durable::SetAside::Taken);
+    assert_eq!(account.usage(), before);
+    // The fault is not spent where no stat of that name ran: take it back.
+    let _ = crate::durable::hooks::stat_fails(&to);
+    tree.remove(&out, &segment(9)).unwrap();
+    assert_eq!(account.usage().bytes, on_disk(&tree));
+}
+
+/// A move into the log toward a name that another file holds, where the check of that name fails
+/// before the link and so does the stat of the name after it: the move fails, its admission goes
+/// back, and the entry of the file there stays.
+#[test]
+fn a_failed_move_into_the_log_whose_stat_of_the_new_name_fails_keeps_the_entry_there() {
+    let root = tempfile::tempdir().unwrap();
+    let _recorder = Recorder::attach(root.path());
+    let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
+    tree.make_folders(DAY).unwrap();
+    let account = bind(&tree, Policy::of(64 << 20, 1 << 20)).unwrap();
+    let there = tree.create(&segment(9)).unwrap();
+    there.write_at(0, &vec![1u8; 1 << 20]).unwrap();
+    there.sync_data().unwrap();
+    drop(there);
+    let other = account.generation(&segment(9)).unwrap();
+    tree.make_folders("aside").unwrap();
+    let small = tree.create("aside/x").unwrap();
+    small.write_at(0, &vec![2u8; 100_000]).unwrap();
+    small.sync_data().unwrap();
+    drop(small);
+    let before = account.usage();
+    let to = tree.path().join(segment(9));
+    crate::durable::hooks::fail_check(to.clone());
+    crate::durable::hooks::fail_stat(to.clone());
+    let out = tree.backups_out().unwrap().unwrap();
+    let moved = tree.set_aside(&out, "aside/x", &segment(9));
+    assert!(
+        matches!(
+            moved,
+            Err(DurableError::Failed {
+                step: Step::Stat,
+                ..
+            })
+        ),
+        "{moved:?}"
+    );
+    // Both faults were spent.
+    assert!(!crate::durable::hooks::check_fails(&to));
+    assert!(!crate::durable::hooks::stat_fails(&to));
+    assert_eq!(account.usage(), before);
+    assert_eq!(account.generation(&segment(9)), Some(other));
+    tree.remove(&out, &segment(9)).unwrap();
+    assert_eq!(account.usage().bytes, on_disk(&tree));
+}
+
+/// A move into the log again on a stopped tree is refused as stopped, before any step of the
+/// account.
+#[test]
+fn a_move_into_the_log_again_on_a_stopped_tree_is_refused_as_stopped() {
+    let root = tempfile::tempdir().unwrap();
+    let recorder = Recorder::attach(root.path());
+    let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
+    tree.make_folders(DAY).unwrap();
+    let account = bind(&tree, Policy::of(64 << 20, 1 << 20)).unwrap();
+    tree.make_folders("aside").unwrap();
+    let file = tree.create("aside/x").unwrap();
+    file.write_at(0, &vec![1u8; 100_000]).unwrap();
+    file.sync_data().unwrap();
+    drop(file);
+    recorder.fail(Step::Unlink, "telemetry/aside/x", Errno::IO);
+    let out = tree.backups_out().unwrap().unwrap();
+    tree.set_aside(&out, "aside/x", &segment(9)).unwrap_err();
+    let once = account.usage();
+    recorder.fail(Step::Sync, "telemetry", Errno::IO);
+    assert!(tree.make_folders("other").is_err());
+    let again = tree.set_aside(&out, "aside/x", &segment(9));
+    assert!(
+        matches!(again, Err(DurableError::Stopped { .. })),
+        "{again:?}"
+    );
+    assert_eq!(account.usage(), once);
+}

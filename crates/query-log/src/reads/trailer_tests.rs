@@ -70,6 +70,7 @@ fn file(prefix: &[u8], case: &Case) -> Vec<u8> {
         parts: case
             .footer_parts
             .unwrap_or(u32::try_from(case.parts.len()).unwrap()),
+        damaged: false,
     };
     bytes.extend(footer.encode());
     assert_eq!(footer.encode().len(), FOOTER_BYTES);

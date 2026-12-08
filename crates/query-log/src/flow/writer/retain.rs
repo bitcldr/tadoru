@@ -1,0 +1,221 @@
+//! The retention of the writer: its account, the floor of coverage, the segments that it can
+//! delete, and the turn of the prune.
+//!
+//! The floor lives here, apart from the rollups, so it lives on where the rollups stop in a run: it
+//! then stays where the durable seals put it. It comes from the seals of the month files at the
+//! start, and from each close that committed a seal in the run, by the rule of the start of the
+//! rollups: a frame of hour H is covered once the seal of hour H + 2 is on the disk.
+
+use std::sync::Arc;
+
+use crate::HOUR_MS;
+use crate::durable::Tree;
+use crate::frame::Position;
+use crate::retention::{self, Account, Ask, Bound, Pruned, Retained};
+use crate::rollup::Found;
+use crate::segment::{self, Known, OpenSegment, Place};
+
+/// The target of the events here. It is fixed, so that a move of the module keeps it, and the
+/// tests of the targets hold it to the path of this file.
+const TARGET: &str = "state::telemetry::flow::writer::retain";
+
+/// What the writer keeps for retention.
+pub(crate) struct Retain {
+    pub(crate) account: Arc<Account>,
+    days: u32,
+    /// The segments of the log but the open one, in its order, those with no number last.
+    segments: Vec<Known>,
+    /// The floor of coverage: the last position that the durable seals cover for a start.
+    floor: Option<Position>,
+    /// The seals that are not in the floor yet: the hour after the hours of each, and the position
+    /// that it covers.
+    ends: Vec<(i64, Option<Position>)>,
+    /// The last bound that took a segment in the run.
+    last: Option<Bound>,
+}
+
+impl Retain {
+    /// The retention of a run whose month files are `found`.
+    pub(crate) fn new(account: Arc<Account>, days: u32, found: &Found) -> Self {
+        let mut retain = Self {
+            account,
+            days,
+            segments: Vec::new(),
+            floor: None,
+            ends: found.seal_ends(),
+            last: None,
+        };
+        retain.settle_floor();
+        retain
+    }
+
+    /// Move each seal whose hours end before the hour before the open hour into the floor.
+    fn settle_floor(&mut self) {
+        let Some(open) = self.ends.iter().map(|(end, _)| *end).max() else {
+            return;
+        };
+        let floor = Found::floor_rule(self.ends.iter().copied(), open);
+        self.floor = self.floor.max(floor);
+        self.ends
+            .retain(|(end, _)| *end >= open.saturating_sub(HOUR_MS));
+    }
+
+    /// The segments of the log after the start, the open one left out.
+    pub(crate) fn started(&mut self, segments: Vec<Known>) {
+        self.segments = segments;
+    }
+
+    /// After a close: the seals that the rollups committed, each the hour after its hours and the
+    /// position that it covers, as a start reads them from the month files. A close through a
+    /// later hour commits a seal for the hours with questions and one for each run of empty hours,
+    /// so the floor moves here as far as a start would move it.
+    pub(crate) fn closed(&mut self, committed: Vec<(i64, Option<Position>)>) {
+        if committed.is_empty() {
+            return;
+        }
+        self.ends.extend(committed);
+        self.settle_floor();
+    }
+
+    /// A segment that the writer sealed.
+    pub(crate) fn sealed(&mut self, known: Known) {
+        let at = self
+            .segments
+            .iter()
+            .position(|other| other.number.is_none() || other.number > known.number)
+            .unwrap_or(self.segments.len());
+        self.segments.insert(at, known);
+    }
+
+    /// Whether one more segment needs a slot of the count.
+    pub(crate) fn needs_slot(&self) -> bool {
+        self.account.usage().segments >= self.account.policy().max_segments
+    }
+
+    /// Whether the log is above its target, so a start prunes before it grows.
+    pub(crate) fn above_target(&self) -> bool {
+        self.account.usage().bytes > self.account.policy().target || self.needs_slot()
+    }
+
+    /// One turn of the prune at `now`, with the open segment `open`, where no backup holds the
+    /// lock. The numbers of the segments that went, those with no number left out.
+    pub(crate) fn turn(
+        &mut self,
+        tree: &Tree,
+        now: i64,
+        open: Option<Place>,
+        slot: bool,
+    ) -> Vec<u64> {
+        let out = match tree.backups_out() {
+            Ok(Some(out)) => out,
+            Ok(None) => return Vec::new(),
+            Err(error) => {
+                tracing::warn!(target: TARGET, %error, "the hold of the backups for the prune failed");
+                return Vec::new();
+            }
+        };
+        let ask = Ask {
+            now,
+            days: self.days,
+            floor: self.floor,
+            open,
+            keep_newest: false,
+            slot,
+        };
+        let pruned = retention::prune(tree, &out, &self.account, &mut self.segments, &ask);
+        if let Err(error) = segment::remove_empty_folders(tree, &out, open) {
+            tracing::warn!(target: TARGET, %error, "an empty folder of the query log was not removed, and goes at the next prune");
+        }
+        self.after(&pruned)
+    }
+
+    /// The prune before a start: a survey of the segments, read with no write, and the prune of
+    /// what it found, the newest kept for the start. Each descriptor of the survey is closed first.
+    /// What retention did, for the health, where the prune deleted anything.
+    pub(crate) fn before_start(&mut self, tree: &Tree, now: i64) -> Option<Retained> {
+        let mut surveyed = match segment::survey(tree) {
+            Ok(surveyed) => surveyed,
+            Err(error) => {
+                tracing::warn!(target: TARGET, %error, "the survey of the query log before its start failed");
+                return None;
+            }
+        };
+        let Ok(Some(out)) = tree.backups_out() else {
+            return None;
+        };
+        let ask = Ask {
+            now,
+            days: self.days,
+            floor: self.floor,
+            open: None,
+            keep_newest: true,
+            slot: self.needs_slot(),
+        };
+        let pruned = retention::prune(tree, &out, &self.account, &mut surveyed, &ask);
+        let _ = segment::remove_empty_folders(tree, &out, None);
+        self.after(&pruned);
+        (!pruned.deleted.is_empty())
+            .then(|| self.retained(&surveyed, None))
+            .flatten()
+    }
+
+    /// The prune of a start that waits for room with the log `segments` and `open` in hand: the
+    /// prune takes each segment that went out of `segments`, so the start names none of them. What
+    /// retention did, for the health, where the prune deleted anything.
+    pub(crate) fn prune_kept(
+        &mut self,
+        tree: &Tree,
+        now: i64,
+        segments: &mut Vec<Known>,
+        open: &OpenSegment,
+    ) -> Option<Retained> {
+        let Ok(Some(out)) = tree.backups_out() else {
+            return None;
+        };
+        let place = open.place();
+        let ask = Ask {
+            now,
+            days: self.days,
+            floor: self.floor,
+            open: Some(place),
+            keep_newest: false,
+            slot: self.needs_slot(),
+        };
+        let pruned = retention::prune(tree, &out, &self.account, segments, &ask);
+        let _ = segment::remove_empty_folders(tree, &out, Some(place));
+        self.after(&pruned);
+        (!pruned.deleted.is_empty())
+            .then(|| self.retained(segments, open.least_at()))
+            .flatten()
+    }
+
+    fn after(&mut self, pruned: &Pruned) -> Vec<u64> {
+        if let Some(&(_, _, bound)) = pruned.deleted.last() {
+            self.last = Some(bound);
+        }
+        pruned
+            .deleted
+            .iter()
+            .filter_map(|(_, number, _)| *number)
+            .collect()
+    }
+
+    /// What retention did in the run, for the health, with `open_at` the least time of the rows of
+    /// the open segment: none before the first delete.
+    pub(crate) fn health(&self, open_at: Option<i64>) -> Option<Retained> {
+        self.retained(&self.segments, open_at)
+    }
+
+    /// What retention did, with `segments` and the least time `open_at` of the rows of the open
+    /// segment as what the log still holds.
+    fn retained(&self, segments: &[Known], open_at: Option<i64>) -> Option<Retained> {
+        self.last.map(|bound| Retained {
+            bound,
+            oldest_at: segments
+                .iter()
+                .filter_map(|known| known.min_at)
+                .chain(open_at)
+                .min(),
+        })
+    }
+}

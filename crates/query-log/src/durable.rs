@@ -885,6 +885,10 @@ impl Tree {
             return Ok(Found::Folder);
         };
         let at = [parts, &[leaf]].concat();
+        #[cfg(test)]
+        if hooks::check_fails(&self.under(&at)) {
+            return Err(self.failed(&at, Step::Stat)(io::Error::from(Errno::IO)));
+        }
         match rustix::fs::statat(&folder, leaf, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => Ok(match FileType::from_raw_mode(stat.st_mode) {
                 FileType::RegularFile => Found::File,
@@ -1145,6 +1149,9 @@ impl Tree {
         from: &str,
         to: &str,
     ) -> Result<SetAside, DurableError> {
+        // A stopped tree, or a hold of another tree, refuses before any step of the account.
+        self.shared.live()?;
+        self.ours(out)?;
         let (out_of, into) = (self.account_of(from), self.account_of(to));
         let Some(account) = out_of.or(into) else {
             return self.move_aside(out, from, to);
@@ -1185,17 +1192,29 @@ impl Tree {
         let Some(generation) = retired.or(admitted) else {
             return moved;
         };
+        // A move that found its new name taken changed no name: the file stays at `from`, an
+        // admission goes back, and the entry of the file at `to` stays as it is.
+        if matches!(moved, Ok(SetAside::Taken)) {
+            account.retired(generation, retired.is_none());
+            return moved;
+        }
         // The account follows each change of the names that took place, also where the move
-        // stopped between its link and its unlink. A name whose stat fails keeps its charge.
+        // stopped between its link and its unlink. A name whose stat fails keeps its charge,
+        // but never ends the entry of another file at `to`.
         let identity = account.identity(generation);
-        let stands = |path: &str| match self.stat_file(path) {
-            Ok(stat) => Some(retention::identity(&stat)) == identity,
-            Err(DurableError::Failed { source, .. }) => source.kind() != io::ErrorKind::NotFound,
-            Err(_) => true,
+        let seen = |path: &str| match self.stat_file(path) {
+            Ok(stat) => Some(Some(retention::identity(&stat)) == identity),
+            Err(DurableError::Failed { source, .. })
+                if source.kind() == io::ErrorKind::NotFound =>
+            {
+                Some(false)
+            }
+            Err(_) => None,
         };
-        let at_to = into.is_some() && stands(to);
+        let other_at_to = account.generation(to).is_some_and(|at| at != generation);
+        let at_to = into.is_some() && seen(to).unwrap_or(!other_at_to);
         match retired {
-            Some(generation) => match (stands(from), at_to) {
+            Some(generation) => match (seen(from).unwrap_or(true), at_to) {
                 (true, true) => {
                     account.retired(generation, false);
                     account.linked(generation, to);
@@ -1216,6 +1235,10 @@ impl Tree {
         let (above, name) = split(path)?;
         let folder = self.walk(&above, Walk::Open)?;
         let at = [&above[..], &[name]].concat();
+        #[cfg(test)]
+        if hooks::stat_fails(&self.under(&at)) {
+            return Err(self.failed(&at, Step::Stat)(io::Error::from(Errno::IO)));
+        }
         rustix::fs::statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(|errno| self.failed(&at, Step::Stat)(io::Error::from(errno)))
     }

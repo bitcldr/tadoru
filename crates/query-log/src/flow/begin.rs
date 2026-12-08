@@ -4,17 +4,29 @@
 //! A start that a backup holds tries again each [`START_AGAIN`], also after a stop, until the
 //! limit of the stop ends: a stop that comes while a backup holds the lock still writes what the
 //! intake kept, where the backup ends in time.
+//!
+//! The account of the log is bound before the start writes anything. A log above its target
+//! prunes first, from a survey of its segments read with no write. A step of the start that finds
+//! no room leaves each file in a durable form, and the start waits: it prunes again and tries once
+//! more each [`CLOSE_AGAIN`]. Where coverage lets no segment go, time alone does not end that wait,
+//! and the operator must give the log more room. DNS goes on serving meanwhile: the intake keeps
+//! the rows within its bound and drops the rest.
+//!
+//! A segment that the start took up again and that takes no start frame by a rule of its seal is
+//! sealed, and the next one opens, before the part takes a step. A refusal for room of its trailer
+//! or of the next head is a wait for room as any other, so no such step stops the writes.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::shared::Shared;
-use super::writer::stopped;
+use super::writer::{CLOSE_AGAIN, Retain, stopped};
 use crate::durable::Tree;
-use crate::frame::Position;
+use crate::frame::{Begin, Body, Position};
 use crate::part::{self, Ids, Part, StoreId};
+use crate::retention::Retained;
 use crate::rollup::Segment;
-use crate::segment::{self, AppendError, OpenSegment, Rule, SegmentError, Start};
+use crate::segment::{self, AppendError, Known, OpenSegment, Rule, SegmentError, Start};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.
@@ -25,7 +37,8 @@ pub const START_AGAIN: Duration = Duration::from_secs(1);
 
 /// A run that started: the part, the store, the open segment with the start frame of the run
 /// synced, the ids, and the segments of the log in its order with the open one last.
-pub(super) type Ready = (Part, [u8; 16], OpenSegment, Ids, Vec<Segment>);
+/// The last part is what the store keeps of each segment but the open one, for retention.
+pub(super) type Ready = (Part, [u8; 16], OpenSegment, Ids, Vec<Segment>, Vec<Known>);
 
 /// What a step of the start after the segment log gave.
 enum Begun {
@@ -34,6 +47,9 @@ enum Begun {
     Started(Box<Ready>),
     /// A backup holds the lock that the part needs: try again with this log.
     Wait(Box<segment::Log>),
+    /// The log has no room for a step of the start: prune, and try again with this log, or from
+    /// the disk where none is given.
+    Room(Option<Box<segment::Log>>, SegmentError),
     /// The start failed, for this reason.
     Failed(String),
 }
@@ -53,12 +69,19 @@ pub(super) fn start(
     shared: &Arc<Shared>,
     tree: &Tree,
     fresh: [u8; 16],
-    size_bound: u64,
-    covered: Option<Position>,
+    bounds: (u64, Option<Position>),
+    retain: &mut Retain,
 ) -> Option<Ready> {
+    let (size_bound, covered) = bounds;
     let mut log = None;
     let mut broken_once = false;
     let mut told = false;
+    let mut told_room = false;
+    if retain.above_target() {
+        let now = shared.clock.wall_ms();
+        let retained = shared.on_disk(|| retain.before_start(tree, now));
+        publish(shared, retained);
+    }
     loop {
         if shared.stopped.get().is_some() {
             return None;
@@ -78,8 +101,13 @@ pub(super) fn start(
                     covered,
                     size_bound,
                 };
-                match shared.on_disk(|| segment::start(tree, &begin)) {
+                let account = Arc::clone(&retain.account);
+                match shared.on_disk(|| account.scoped(|| segment::start(tree, &begin))) {
                     Ok(started) => started,
+                    Err(error) if error.is_no_room() => {
+                        wait_for_room(shared, tree, retain, (None, &error), &mut told_room);
+                        continue;
+                    }
                     // A start can owe the record of a loss that only a segment written whole holds,
                     // whose rename waits for the lock of the backups. Any other failure, such as a
                     // head that failed twice, stops the writes, so no file is made again.
@@ -105,13 +133,59 @@ pub(super) fn start(
             }
         };
         match shared.on_disk(|| begin(tree, started, fresh, now, size_bound)) {
-            Begun::Started(ready) => return Some(*ready),
+            Begun::Started(ready) => {
+                shared
+                    .appends_short
+                    .store(false, std::sync::atomic::Ordering::Release);
+                return Some(*ready);
+            }
             Begun::Failed(why) => return stopped(shared, why),
             Begun::Wait(kept) => {
                 log = Some(*kept);
                 continue_after(shared, START_AGAIN);
             }
+            Begun::Room(kept, error) => {
+                log = kept.map(|kept| *kept);
+                wait_for_room(shared, tree, retain, (log.as_mut(), &error), &mut told_room);
+            }
         }
+    }
+}
+
+/// The start found no room for a step: the health says `full`, the log says what the start waits
+/// for, once, and the writer prunes and waits [`CLOSE_AGAIN`]. A log that the start keeps is pruned
+/// in place, so it names no segment that went. With none, the prune reads a survey of the disk,
+/// and the next try starts the log from the disk.
+fn wait_for_room(
+    shared: &Shared,
+    tree: &Tree,
+    retain: &mut Retain,
+    refused: (Option<&mut segment::Log>, &SegmentError),
+    told: &mut bool,
+) {
+    let (kept, error) = refused;
+    shared
+        .appends_short
+        .store(true, std::sync::atomic::Ordering::Release);
+    if !std::mem::replace(told, true) {
+        tracing::warn!(target: TARGET, %error, "the start of the query log waits for room: it prunes and tries again each minute, and where the seals cover no segment that can go, it needs a larger retention_mib");
+    }
+    let now = shared.clock.wall_ms();
+    let retained = shared.on_disk(|| match kept {
+        Some(log) => retain.prune_kept(tree, now, &mut log.segments, &log.open),
+        None => retain.before_start(tree, now),
+    });
+    publish(shared, retained);
+    continue_after(shared, CLOSE_AGAIN);
+}
+
+/// Give the health what a prune of the start deleted, where it deleted anything.
+fn publish(shared: &Shared, retained: Option<Retained>) {
+    if let Some(retained) = retained {
+        *shared
+            .retained
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(retained);
     }
 }
 
@@ -120,6 +194,13 @@ fn continue_after(shared: &Shared, by: Duration) {
     let until = shared.clock.mono() + by;
     let mut state = shared.lock();
     while !shared.past_stop() && shared.clock.mono() < until {
+        #[cfg(test)]
+        if shared.idle.armed() {
+            drop(state);
+            shared.idle.run();
+            state = shared.lock();
+            continue;
+        }
         state = shared.wait(state, shared.clock.wait_for(shared.within_stop(until)));
     }
 }
@@ -132,12 +213,21 @@ fn begin(tree: &Tree, log: segment::Log, fresh: [u8; 16], now: i64, size_bound: 
         Ok(None) => return Begun::Wait(Box::new(log)),
         Err(error) => return Begun::Failed(format!("the hold of the backups: {error}")),
     };
+    let log = match seal_first(tree, log, fresh, now, size_bound) {
+        Ok(log) => log,
+        Err(begun) => return begun,
+    };
+    // The room of the start frame before the part takes a step, so a refusal leaves the log to
+    // try again as it is.
+    if let Err(error) = start_room(&log.open, now) {
+        return Begun::Room(Some(Box::new(log)), error);
+    }
     let segment::Log {
         open,
         report,
         segments,
     } = log;
-    let mut log_segments: Vec<Segment> = segments
+    let log_segments: Vec<Segment> = segments
         .iter()
         .filter_map(|known| {
             known.number.map(|number| Segment {
@@ -166,53 +256,110 @@ fn begin(tree: &Tree, log: segment::Log, fresh: [u8; 16], now: i64, size_bound: 
         mut ids,
         ..
     } = started;
-    let at = (ids.next(), now);
-    let open = match start_frame(tree, open, store.bytes(), at, size_bound) {
-        Ok(open) => open,
-        Err(why) => return Begun::Failed(why),
-    };
+    let mut open = open;
+    if let Err(why) = start_frame(&mut open, (ids.next(), now)) {
+        return Begun::Failed(why);
+    }
     // The start frame of the run is on the disk: the ids open.
     ids.start_synced();
-    if log_segments
-        .last()
-        .is_none_or(|last| last.number != open.number())
-    {
-        log_segments.push(Segment {
-            number: open.number(),
-            path: open.place().path(),
-        });
-    }
-    Begun::Started(Box::new((part, store.bytes(), open, ids, log_segments)))
+    Begun::Started(Box::new((
+        part,
+        store.bytes(),
+        open,
+        ids,
+        log_segments,
+        segments,
+    )))
 }
 
-/// The start frame of the run with its first id and its time, `at`, appended and synced. Where
-/// the segment that the start took up again cannot take it by a rule of the seal, as one at the
-/// bound of its index or of its size, that segment is sealed by the rule and the frame goes to the
-/// next one. The segment that holds the frame.
-fn start_frame(
+/// The largest start frame of a run at `now`: with the largest id that a frame takes, so it is at
+/// least as long as the real one.
+const fn largest_start(now: i64) -> Body<'static> {
+    Body::Start(Begin {
+        first_id: crate::frame::MAX_ID - 1,
+        at: now,
+    })
+}
+
+/// The log with a segment open that takes the start frame of the run at `now` by the rules of a
+/// seal. Where the segment that the start took up again takes none, as one at the bound of its
+/// index or of its size, it is sealed by that rule and the next one opens. A refusal for room of
+/// the trailer gives the log back as it was. One of the next head leaves the sealed segment, and
+/// the next try starts the log from the disk.
+fn seal_first(
     tree: &Tree,
-    mut open: OpenSegment,
-    store: [u8; 16],
-    at: (u64, i64),
+    log: segment::Log,
+    fresh: [u8; 16],
+    now: i64,
     size_bound: u64,
-) -> Result<OpenSegment, String> {
-    let (first_id, now) = at;
-    let rule = match append_start(&mut open, first_id, now) {
-        Ok(()) => return Ok(open),
-        Err(Unstarted::Failed(why)) => return Err(why),
-        Err(Unstarted::Seal(rule)) => rule,
+) -> Result<segment::Log, Begun> {
+    let Some(rule) = log.open.seal_rule(&largest_start(now)) else {
+        return Ok(log);
     };
-    let number = open.number();
+    let segment::Log {
+        open,
+        report,
+        mut segments,
+    } = log;
+    let (number, opened_at) = (open.number(), open.opened_at());
+    // The store of the heads of the log, as the part takes it.
+    let store = report.store.unwrap_or(fresh);
     tracing::info!(target: TARGET, number, ?rule, "the segment that the start took up again takes no start frame, and is sealed");
-    open.seal(rule)
-        .map_err(|error| format!("the seal of segment {number} before the start frame: {error}"))?;
-    let mut next = segment::open_next(tree, store, number + 1, now, size_bound)
-        .map_err(|error| format!("the segment of the start frame: {error}"))?;
-    match append_start(&mut next, first_id, now) {
-        Ok(()) => Ok(next),
+    let sealed = match open.seal_or_back(rule) {
+        Ok(sealed) => sealed,
+        Err((Some(open), error)) => {
+            let log = segment::Log {
+                open: *open,
+                report,
+                segments,
+            };
+            return Err(Begun::Room(Some(Box::new(log)), error));
+        }
+        Err((None, error)) => {
+            return Err(Begun::Failed(format!(
+                "the seal of segment {number} before the start frame: {error}"
+            )));
+        }
+    };
+    // The sealed segment is the newest one with a number, so it goes before those with none.
+    let at = segments
+        .iter()
+        .position(|known| known.number.is_none())
+        .unwrap_or(segments.len());
+    segments.insert(at, segment::of_sealed(&sealed, store, opened_at));
+    match segment::open_next(tree, store, number + 1, now, size_bound) {
+        Ok(open) => Ok(segment::Log {
+            open,
+            report,
+            segments,
+        }),
+        Err(error) if error.is_no_room() => Err(Begun::Room(None, error)),
+        Err(error) => Err(Begun::Failed(format!(
+            "the segment of the start frame: {error}"
+        ))),
+    }
+}
+
+/// Whether the open segment, which takes the start frame of the run by the rules of a seal, has
+/// room for it.
+fn start_room(open: &OpenSegment, now: i64) -> Result<(), SegmentError> {
+    let body = largest_start(now);
+    let len = crate::frame::write(u32::MAX, &body).map_or(0, |bytes| bytes.len() as u64);
+    open.file
+        .fits(open.written_end, len)
+        .map_err(SegmentError::from)
+}
+
+/// The start frame of the run with its first id and its time, `at`, appended to `open` and synced.
+/// The segment takes it by the rules of a seal, as [`seal_first`] made sure.
+fn start_frame(open: &mut OpenSegment, at: (u64, i64)) -> Result<(), String> {
+    let (first_id, now) = at;
+    match append_start(open, first_id, now) {
+        Ok(()) => Ok(()),
         Err(Unstarted::Failed(why)) => Err(why),
         Err(Unstarted::Seal(rule)) => Err(format!(
-            "a new segment refused the start frame of the run: {rule:?}"
+            "segment {} refused the start frame of the run: {rule:?}",
+            open.number()
         )),
     }
 }

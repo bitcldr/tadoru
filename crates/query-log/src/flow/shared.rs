@@ -236,6 +236,12 @@ pub(crate) struct Shared {
     /// The last close of the rollups found no room on the disk for a seal or for daily lists, for
     /// the health.
     pub(crate) no_room: AtomicBool,
+    /// The last flush refused input for room in the log, or the start waits for room: apart from
+    /// the room of the rollups, so a close that works does not clear it.
+    pub(crate) appends_short: AtomicBool,
+    /// The bound of the last delete of retention in the run, and the least time of a row that the
+    /// log still holds.
+    pub(crate) retained: Mutex<Option<crate::retention::Retained>>,
     /// The questions that the rollups dropped in this run, as `late_dropped`.
     pub(crate) late_dropped: AtomicU64,
     /// The hourly lists that the rollups dropped in this run, as `lists_dropped`.
@@ -255,6 +261,14 @@ pub(crate) struct Shared {
     /// The kinds of the next frames that the writer finds it cannot encode, each once.
     #[cfg(test)]
     pub(crate) unencodable: Mutex<Vec<crate::frame::Kind>>,
+    /// The kinds of the next frames before which the writer seals its open segment by the rule of
+    /// its size, each once.
+    #[cfg(test)]
+    pub(crate) seal_before: Mutex<Vec<crate::frame::Kind>>,
+    /// What the writer runs out of the lock of the state where it waits with nothing due at the
+    /// time of the clock: in a turn of the run, and between two tries of the start.
+    #[cfg(test)]
+    pub(crate) idle: Hook,
     /// What the intake runs once its drain at a stop ended, before it tells the writer.
     #[cfg(test)]
     pub(crate) after_drain: Hook,
@@ -331,27 +345,44 @@ enum Step {
 impl Hook {
     /// Run `step` at the next turn alone.
     pub(crate) fn set(&self, step: impl FnOnce() + Send + 'static) {
-        *self.slot() = Some(Step::Once(Box::new(step)));
+        let mut slot = self.slot();
+        *slot = Some(Step::Once(Box::new(step)));
         self.1.store(true, Ordering::Release);
     }
 
     /// Run `step` at each turn until [`Self::clear`].
     pub(crate) fn every(&self, step: impl FnMut() + Send + 'static) {
-        *self.slot() = Some(Step::Every(Box::new(step)));
+        let mut slot = self.slot();
+        *slot = Some(Step::Every(Box::new(step)));
         self.1.store(true, Ordering::Release);
     }
 
     /// Run no step any more. A step holds what the test gave it, such as a feed, until then.
     pub(crate) fn clear(&self) {
-        *self.slot() = None;
+        let mut slot = self.slot();
+        *slot = None;
         self.1.store(false, Ordering::Release);
     }
 
+    /// Whether a step waits to run.
+    pub(crate) fn armed(&self) -> bool {
+        self.1.load(Ordering::Acquire)
+    }
+
+    /// Run the step, if one waits. A step of one turn leaves the hook disarmed, under the lock of
+    /// its slot, so a [`Self::set`] that comes meanwhile keeps its step and its flag.
     pub(crate) fn run(&self) {
         if !self.1.load(Ordering::Acquire) {
             return;
         }
-        let step = self.slot().take();
+        let step = {
+            let mut slot = self.slot();
+            let step = slot.take();
+            if !matches!(step, Some(Step::Every(_))) {
+                self.1.store(false, Ordering::Release);
+            }
+            step
+        };
         match step {
             Some(Step::Once(step)) => step(),
             Some(Step::Every(mut step)) => {
@@ -402,6 +433,8 @@ impl Shared {
             starting: AtomicBool::new(true),
             seal_waits: AtomicBool::new(false),
             no_room: AtomicBool::new(false),
+            appends_short: AtomicBool::new(false),
+            retained: Mutex::new(None),
             late_dropped: AtomicU64::new(0),
             lists_dropped: AtomicU64::new(0),
             rollups_waits: Mutex::new(None),
@@ -414,6 +447,10 @@ impl Shared {
             handled: AtomicUsize::new(0),
             #[cfg(test)]
             unencodable: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            seal_before: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            idle: Hook::default(),
             #[cfg(test)]
             after_drain: Hook::default(),
             #[cfg(test)]
@@ -533,6 +570,22 @@ impl Shared {
     #[cfg(test)]
     pub(crate) fn threads_ended(&self) -> bool {
         self.counted_at_end.load(Ordering::Acquire)
+    }
+
+    /// Whether a test asked the writer to seal its open segment before the next frame of `kind`.
+    #[cfg(test)]
+    pub(crate) fn seals_before(&self, kind: crate::frame::Kind) -> bool {
+        let mut kinds = self
+            .seal_before
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match kinds.iter().position(|one| *one == kind) {
+            Some(at) => {
+                kinds.remove(at);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Whether the next frame of `kind` is one that a test made the writer unable to encode.

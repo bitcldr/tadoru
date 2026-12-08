@@ -55,6 +55,14 @@ pub enum SegmentError {
     },
 }
 
+impl SegmentError {
+    /// Whether the account of the log refused a step for room, so nothing was written.
+    #[must_use]
+    pub const fn is_no_room(&self) -> bool {
+        matches!(self, Self::Durable(error) if error.is_no_room())
+    }
+}
+
 /// Why an append wrote nothing.
 #[derive(Debug, thiserror::Error)]
 pub enum AppendError {
@@ -183,6 +191,14 @@ impl OpenSegment {
         now: i64,
         size_bound: u64,
     ) -> Result<Self, SegmentError> {
+        let head = Body::Head(Head {
+            store,
+            segment: number,
+            opened_at: now,
+        });
+        // The room of the head before the file is made, so a refusal leaves no file.
+        let head_len = frame::write(0, &head).map_or(0, |bytes| bytes.len() as u64);
+        tree.fits_new(&place.path(), head_len)?;
         let file = tree.create(&place.path())?;
         let mut segment = Self {
             place,
@@ -201,11 +217,6 @@ impl OpenSegment {
             failed: None,
             tail: Vec::new(),
         };
-        let head = Body::Head(Head {
-            store,
-            segment: number,
-            opened_at: now,
-        });
         // The file stands from here on: a head that failed is repaired once, and a second failure
         // is `Broken`, so the caller never makes a second file of the same number.
         let broken = |error: &dyn std::fmt::Display| {
@@ -342,6 +353,23 @@ impl OpenSegment {
         true
     }
 
+    /// The rule by which the segment cannot take `body` as its next frame, if any: the numbers of
+    /// its frames, its size, its index, the span of its rows, or its dictionary of names. None also
+    /// for a body that cannot be written, which an append refuses on its own.
+    pub(crate) fn seal_rule(&self, body: &Body<'_>) -> Option<Rule> {
+        if self.next_frame.checked_add(1 + MAX_PARTS).is_none() {
+            return Some(Rule::Index);
+        }
+        let len = frame::write(self.next_frame, body).ok()?.len() as u64;
+        self.refuses(body, len)
+    }
+
+    /// The least time of the rows of the segment, where it holds a row.
+    #[must_use]
+    pub(crate) fn least_at(&self) -> Option<i64> {
+        self.rows.span.map(|(least, _)| least)
+    }
+
     /// The rule by which the segment cannot take `body`, a frame of `len` bytes, if any: its size,
     /// its index, the span of its rows, or its dictionary of names. A segment of its head alone
     /// takes any frame by its size and its names, and one with no row takes any frame of rows that
@@ -419,7 +447,10 @@ impl OpenSegment {
         }
         self.grow(len)?;
         if let Err(error) = self.file.write_at(self.written_end, &bytes) {
-            self.break_at(Failed::Write);
+            // A refusal for room wrote nothing: the segment stays live.
+            if !error.is_no_room() {
+                self.break_at(Failed::Write);
+            }
             return Err(SegmentError::from(error).into());
         }
         if self.durable_end + self.tail.len() as u64 == self.written_end {
@@ -446,9 +477,20 @@ impl OpenSegment {
         }
         let steps = (end - room_end).div_ceil(ROOM_STEP);
         let more = steps.saturating_mul(ROOM_STEP);
-        self.room_end = match self.file.allocate(room_end, more)? {
-            Room::Given => Some(room_end.saturating_add(more)),
-            Room::Unsupported => None,
+        // A step of room that would leave no room for the frame is not taken: the write allocates
+        // the frame alone.
+        if !self
+            .file
+            .fits_room(room_end.saturating_add(more), self.written_end, len)
+        {
+            return Ok(());
+        }
+        self.room_end = match self.file.allocate(room_end, more) {
+            Ok(Room::Given) => Some(room_end.saturating_add(more)),
+            Ok(Room::Unsupported) => None,
+            // At the bound the step does not fit: the write allocates the frame alone.
+            Err(error) if error.is_no_room() => Some(room_end),
+            Err(error) => return Err(error.into()),
         };
         Ok(())
     }

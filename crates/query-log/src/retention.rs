@@ -34,6 +34,15 @@ pub use prune::{Ask, Bound, Pruned, prune};
 
 use crate::durable::{DurableError, Tree};
 
+/// What retention did in a run, for the health.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retained {
+    /// The bound of the last delete.
+    pub bound: Bound,
+    /// The least time of a row that the segments still hold.
+    pub oldest_at: Option<i64>,
+}
+
 /// The folder of the tree whose files the account holds.
 pub const LOG: &str = "log";
 

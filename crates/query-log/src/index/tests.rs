@@ -44,6 +44,7 @@ fn sealed(number: u64, frames: Vec<IndexEntry>) -> Sealed {
         number,
         entries: frames,
         size: 0,
+        damaged: false,
     }
 }
 

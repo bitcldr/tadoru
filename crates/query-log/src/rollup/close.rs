@@ -83,6 +83,12 @@ pub trait Log {
 
     /// The open segment, where one is open.
     fn segment(&self) -> Option<Segment>;
+
+    /// The numbers of the segments that retention deleted since the last call, which an append
+    /// can delete to free a slot of the count. The rollups forget each one.
+    fn forgotten(&mut self) -> Vec<u64> {
+        Vec::new()
+    }
 }
 
 /// What a close did.
@@ -156,6 +162,9 @@ pub struct Rollups {
     pub(super) early_parts: u8,
     /// The key of the last seal on the disk, in the order of the log.
     pub(super) last_sealed: Option<SealKey>,
+    /// Each seal that this run committed and that the writer did not take yet: the hour after its
+    /// hours, and the position that it covers.
+    pub(super) committed: Vec<(i64, Option<Position>)>,
 }
 
 /// A seal whose commit was tried and waits. It goes again as it is, into the same month file,
@@ -265,6 +274,13 @@ impl Rollups {
         }
     }
 
+    /// Forget each segment that `log` deleted since it last said.
+    fn forget_all(&mut self, log: &mut dyn Log) {
+        for number in log.forgotten() {
+            self.forget_segment(number);
+        }
+    }
+
     /// Whether a close is due at `now`: the open hour is before the hour of the clock, or a seal
     /// waits.
     #[must_use]
@@ -321,6 +337,8 @@ impl Rollups {
             }
         }
         self.waiting = None;
+        // The daily lists read no list of a segment that went.
+        self.forget_all(log);
         self.write_owed(log.tree());
         Closed::Done
     }
@@ -360,6 +378,11 @@ impl Rollups {
         }
         self.early_parts = parts_after(seal.early, self.early_parts);
         self.last_sealed = Some(SealKey::of(&seal));
+        self.committed.push((
+            seal.hour
+                .saturating_add(i64::from(seal.hours).saturating_mul(HOUR_MS)),
+            seal.covers,
+        ));
         let day = day_of(seal.hour);
         self.share = match self.share.0 == day {
             true => (day, self.share.1 + bytes),
@@ -444,7 +467,11 @@ impl Rollups {
             hour: start,
             lists: lists.view(),
         }));
-        let at = match log.append(&body).and_then(|at| log.sync().map(|()| at)) {
+        let at = log.append(&body).and_then(|at| log.sync().map(|()| at));
+        // The append can seal the open segment, and the open of the next one delete a segment
+        // for a slot of the count.
+        self.forget_all(log);
+        let at = match at {
             Ok(at) => Some(at),
             Err(LogFault::Stop(why)) => return Err(Closed::Stop(why)),
             Err(LogFault::Again) => {

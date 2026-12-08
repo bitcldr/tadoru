@@ -257,6 +257,7 @@ fn a_valid_footer_with_a_part_that_does_not_read_is_not_trusted_for_its_offset()
     let footer = frame::Footer {
         offset: garbage_at,
         parts: 1,
+        damaged: false,
     };
     append_raw(root.path(), old_path, &footer.encode());
     opened(&tree, DAY, 2);
@@ -275,6 +276,7 @@ fn a_valid_footer_with_a_part_that_does_not_read_is_not_trusted_for_its_offset()
     let footer = frame::Footer {
         offset: garbage_at,
         parts: 1,
+        damaged: false,
     };
     append_raw(root.path(), old_path, &footer.encode());
     let before = read_file(root.path(), old_path);
@@ -391,7 +393,7 @@ fn a_reseal_keeps_a_corrupt_frame_that_whole_trailer_parts_follow() {
     let before = read_file(root.path(), old_path);
     let part_at = (before.len() + damaged.len()) as u64;
     append_raw(root.path(), old_path, &damaged);
-    let tail = super::seal::trailer("x", &entries, &[], 3, part_at).unwrap();
+    let tail = super::seal::trailer("x", &entries, &[], 3, (part_at, false)).unwrap();
     append_raw(root.path(), old_path, &tail[..tail.len() - FOOTER_BYTES]);
     opened(&tree, DAY, 2);
     let log = begin(&tree, DAY + HOUR, None);

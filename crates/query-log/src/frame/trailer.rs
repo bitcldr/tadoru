@@ -84,6 +84,9 @@ pub struct Footer {
     /// The place of the first trailer part in the file.
     pub offset: u64,
     pub parts: u32,
+    /// The bytes before the first trailer part hold a range that no entry of the index covers, as
+    /// damaged bytes that a start kept: they can be input of any number.
+    pub damaged: bool,
 }
 
 impl Footer {
@@ -92,14 +95,15 @@ impl Footer {
         bytes[..8].copy_from_slice(&self.offset.to_le_bytes());
         bytes[8..12].copy_from_slice(&self.parts.to_le_bytes());
         bytes[12..14].copy_from_slice(&FOOTER_VERSION.to_le_bytes());
+        bytes[14] = u8::from(self.damaged);
         let crc = Crc::new().add(&bytes[..24]).value();
         bytes[24..28].copy_from_slice(&crc.to_le_bytes());
         bytes[28..].copy_from_slice(b"TQLE");
         bytes
     }
 
-    /// The footer of `bytes`, with no CRC: its magic, its version, its reserved bytes at zero and
-    /// its count of parts.
+    /// The footer of `bytes`, with no CRC: its magic, its version, its mark of damage of zero or
+    /// one, its reserved bytes at zero and its count of parts.
     pub fn parse(bytes: &[u8; FOOTER_BYTES]) -> Result<Self, Refusal> {
         if &bytes[28..] != b"TQLE" {
             return Err(Refusal::Magic);
@@ -108,7 +112,7 @@ impl Footer {
         if version != FOOTER_VERSION {
             return Err(Refusal::Version(version));
         }
-        if bytes[14..24].iter().any(|byte| *byte != 0) {
+        if bytes[14] > 1 || bytes[15..24].iter().any(|byte| *byte != 0) {
             return Err(Refusal::Zero);
         }
         let mut offset = [0; 8];
@@ -120,6 +124,7 @@ impl Footer {
         Ok(Self {
             offset: u64::from_le_bytes(offset),
             parts,
+            damaged: bytes[14] == 1,
         })
     }
 

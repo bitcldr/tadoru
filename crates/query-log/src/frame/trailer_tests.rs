@@ -197,6 +197,7 @@ fn the_trailer() {
     let footer = Footer {
         offset: end,
         parts: 2,
+        damaged: false,
     };
     let joined = |parts: Vec<TrailerPart<'static>>, footer: &Footer| {
         Trailer::join(footer, parts).map(|trailer| trailer.names)
@@ -268,6 +269,15 @@ fn the_trailer() {
     let mut zero = bytes;
     zero[20] = 1;
     assert_eq!(Footer::parse(&zero), Err(Refusal::Zero));
+    // The mark of damage is one byte of zero or one, and reads back.
+    let marked = Footer {
+        damaged: true,
+        ..footer
+    };
+    assert_eq!(Footer::parse(&marked.encode()), Ok(marked));
+    let mut two = marked.encode();
+    two[14] = 2;
+    assert_eq!(Footer::parse(&two), Err(Refusal::Zero));
     let none = Footer { parts: 0, ..footer }.encode();
     assert_eq!(Footer::parse(&none), Err(Refusal::Rows(0)));
     assert_eq!(
@@ -365,6 +375,7 @@ fn the_ids_of_the_rows_rise_across_the_trailer() {
     let footer = Footer {
         offset: 10_000,
         parts: 2,
+        damaged: false,
     };
     let join = |first: Vec<IndexEntry>, second: Vec<IndexEntry>| {
         let part = |entries| TrailerPart {
@@ -443,6 +454,7 @@ pub(super) fn seed_segments(
     let footer = Footer {
         offset: end,
         parts: parts.len() as u32,
+        damaged: false,
     };
     let mut sealed = segment.to_vec();
     let mut tail = segment.to_vec();

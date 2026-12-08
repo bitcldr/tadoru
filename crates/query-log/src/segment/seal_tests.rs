@@ -60,9 +60,17 @@ fn a_sealed_segment_ends_with_its_trailer_and_its_footer_and_each_entry_names_it
     let entries = segment.entries().to_vec();
     let sealed = segment.seal(Rule::Size).unwrap();
     assert_eq!(sealed.entries, entries);
+    // Its frames follow each other from the first byte, so its footer marks no damage.
+    assert!(!sealed.damaged);
     let path = root.path().join("telemetry/log/2026/12/03/001.seg");
     let file = std::fs::read(&path).unwrap();
     assert_eq!(file.len() as u64, sealed.size);
+    let at = file.len() - frame::FOOTER_BYTES;
+    assert!(
+        !frame::Footer::parse(file[at..].try_into().unwrap())
+            .unwrap()
+            .damaged
+    );
     let (read, names, numbers) = trailer_of(&file);
     assert_eq!(read, entries);
     assert_eq!(names, NAMES.map(str::to_owned));
@@ -118,7 +126,14 @@ fn a_trailer_splits_its_entries_and_names_into_parts_that_hold_together() {
         names.sort_unstable();
         names
     };
-    let bytes = trailer("x", segment.entries(), &names, 9_000, segment.written_end).unwrap();
+    let bytes = trailer(
+        "x",
+        segment.entries(),
+        &names,
+        9_000,
+        (segment.written_end, false),
+    )
+    .unwrap();
     let mut file = vec![0; segment.written_end as usize];
     file.extend_from_slice(&bytes);
     let (entries, read, numbers) = trailer_of(&file);
@@ -130,7 +145,7 @@ fn a_trailer_splits_its_entries_and_names_into_parts_that_hold_together() {
         (9_000..9_000 + numbers.len() as u32).collect::<Vec<_>>()
     );
     // No names and the head alone: one part.
-    let one = trailer("x", &segment.entries()[..1], &[], 1, 500).unwrap();
+    let one = trailer("x", &segment.entries()[..1], &[], 1, (500, false)).unwrap();
     let mut file = vec![0; 500];
     file.extend_from_slice(&one);
     assert_eq!(trailer_of(&file).2, [1]);
@@ -142,13 +157,19 @@ fn a_trailer_that_does_not_hold_is_refused_before_a_byte_is_written() {
     let mut segment = opened(&tree, DAY, 1);
     segment.append(&rows(1, 2, DAY)).unwrap();
     // Names out of their order: the part does not read back.
-    let refused = trailer("x", segment.entries(), &["b", "a"], 2, segment.written_end);
+    let refused = trailer(
+        "x",
+        segment.entries(),
+        &["b", "a"],
+        2,
+        (segment.written_end, false),
+    );
     assert!(
         matches!(refused, Err(SegmentError::Unwritable(_))),
         "{refused:?}"
     );
     // A first part before the end of the frames.
-    let refused = trailer("x", segment.entries(), &[], 2, 10);
+    let refused = trailer("x", segment.entries(), &[], 2, (10, false));
     assert!(
         matches!(refused, Err(SegmentError::Trailer { .. })),
         "{refused:?}"

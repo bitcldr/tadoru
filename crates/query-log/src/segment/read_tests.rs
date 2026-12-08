@@ -26,6 +26,7 @@ fn a_footer_holds_only_with_its_crc_and_a_first_part_before_it() {
     let footer = Footer {
         offset: 500,
         parts: 2,
+        damaged: false,
     };
     let bytes = footer.encode();
     assert_eq!(read::footing_of(&bytes, 501), Footing::Valid(footer));

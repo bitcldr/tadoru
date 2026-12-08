@@ -539,7 +539,7 @@ fn a_seal_that_a_cut_stopped_writes_no_gap_and_counts_no_damage() {
     let long: Vec<String> = (0..17_000).map(|n| format!("{n:0>240}.x")).collect();
     let mut names: Vec<&str> = long.iter().map(String::as_str).collect();
     names.sort_unstable();
-    let tail = super::seal::trailer("x", &entries, &names, 2, end).unwrap();
+    let tail = super::seal::trailer("x", &entries, &names, 2, (end, false)).unwrap();
     let footer: [u8; FOOTER_BYTES] = tail[tail.len() - FOOTER_BYTES..].try_into().unwrap();
     assert_eq!(frame::Footer::parse(&footer).unwrap().parts, 2);
     let mut file = read_file(root.path(), FIRST);

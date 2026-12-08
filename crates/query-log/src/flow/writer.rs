@@ -43,11 +43,15 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+mod retain;
+#[cfg(test)]
+mod room_tests;
+
 use super::counts::{frame_bound, merge_groups, split};
 use super::held::Held;
 use super::shared::{Chunk, Shared, State};
 use super::{FLUSH_BYTES, FLUSH_EVERY, FLUSH_ROWS, PUBLISH_ROWS, RETRY_ROOM, TAKE_BOUND};
-use super::{begin, panicked};
+use super::{Settings, begin, panicked};
 use crate::durable::Tree;
 use crate::frame::{
     Body, CountGroup, Counters, Gap, GapCause, MAX_HEADER, Position, Row, Run, Unwritable,
@@ -59,6 +63,7 @@ use crate::rollup::{
 use crate::segment::{self, AppendError, MAX_SPAN_MS, OpenSegment, Rule, SegmentError, Start};
 use crate::writer::{Loss, Window};
 use crate::{HOUR_MS, OneIn, Privacy};
+pub(crate) use retain::Retain;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.
@@ -84,6 +89,9 @@ enum Fault {
     Unwritable(Unwritable),
     /// The writes stop until a restart, for this reason.
     Stop(String),
+    /// The account of the log refused the step for room. Nothing was written, and the input of the
+    /// turn drops.
+    NoRoom,
 }
 
 /// The turn that the writer takes next.
@@ -144,15 +152,33 @@ pub(crate) struct Writer {
     /// A row or a count group past the next hour of the rollups waits: after the sync of this
     /// flush, the hours before this hour close.
     close_first: Option<i64>,
+    /// The account, the floor of coverage and the segments of retention.
+    retain: Retain,
+    /// A step of this flush found no room, so the rest of its input dropped.
+    short: bool,
+    /// This flush wrote a frame of input.
+    wrote_input: bool,
+    /// A close or the start of the rollups holds them, apart from the writer.
+    closing: bool,
+    /// The segments that a prune deleted while a close held the rollups: they forget them at
+    /// their next append, before their daily lists, or once the close ends.
+    forgotten: Vec<u64>,
 }
 
 /// Run the writer: the start of its run, its turns until a stop, and the hand back of what it did
 /// not write, so the end of the flow counts it. A panic of the writer, or of the intake, counts as
 /// a crash: the writes stop, and the gaps of the panic cover the time from the least time that the
 /// panic can lose to the stop, or to the largest such time where it is later.
-pub(crate) fn run(shared: Arc<Shared>, tree: Tree, size_bound: u64, stats_days: u32) {
+pub(crate) fn run(shared: Arc<Shared>, tree: Tree, settings: &Settings) {
     let _end = End(Arc::clone(&shared));
+    let (size_bound, stats_days) = (settings.size_bound, settings.stats_days);
     let fresh: [u8; 16] = rand::random();
+    // The account first: no step of the start grows a file of the log outside it.
+    let policy = crate::retention::Policy::of(settings.log_bytes, size_bound);
+    let account = match shared.on_disk(|| crate::retention::bind(&tree, policy)) {
+        Ok(account) => account,
+        Err(error) => return stop(&shared, format!("the account of the log: {error}")),
+    };
     // The month files come first: the start of the log writes no frame at a position that a seal
     // covers.
     let found = match shared.on_disk(|| Found::read(&tree)) {
@@ -160,6 +186,7 @@ pub(crate) fn run(shared: Arc<Shared>, tree: Tree, size_bound: u64, stats_days: 
         Err(error) => return stop(&shared, format!("the month files of the rollups: {error}")),
     };
     let covered = found.covered;
+    let retain = Retain::new(account, settings.retention_days, &found);
     let mut tree = Some(tree);
     let mut writer = None;
     let served = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -168,7 +195,7 @@ pub(crate) fn run(shared: Arc<Shared>, tree: Tree, size_bound: u64, stats_days: 
             &mut tree,
             &mut writer,
             fresh,
-            (size_bound, stats_days, found),
+            (size_bound, stats_days, found, retain),
         );
     }));
     if served.is_err() {
@@ -199,25 +226,27 @@ fn serve(
     tree: &mut Option<Tree>,
     slot: &mut Option<Writer>,
     fresh: [u8; 16],
-    bounds: (u64, u32, Found),
+    bounds: (u64, u32, Found, Retain),
 ) {
-    let (size_bound, stats_days, found) = bounds;
+    let (size_bound, stats_days, found, mut retain) = bounds;
     let covered = found.covered;
     let Some(ready) = tree
         .as_ref()
-        .and_then(|tree| begin::start(shared, tree, fresh, size_bound, covered))
+        .and_then(|tree| begin::start(shared, tree, fresh, (size_bound, covered), &mut retain))
     else {
         return;
     };
     let Some(tree) = tree.take() else {
         return;
     };
-    let (part, store, open, ids, segments) = ready;
+    let (part, store, open, ids, segments, known) = ready;
+    retain.started(known);
     let writer = slot.insert(Writer::started(
         Arc::clone(shared),
         tree,
         (part, store, size_bound),
         open,
+        retain,
     ));
     writer.stats_days = stats_days;
     let shared = Arc::clone(shared);
@@ -267,6 +296,7 @@ impl Writer {
         tree: Tree,
         held: (Part, [u8; 16], u64),
         open: OpenSegment,
+        retain: Retain,
     ) -> Self {
         let (part, store, size_bound) = held;
         let last_flush = shared.clock.mono();
@@ -294,6 +324,11 @@ impl Writer {
             rows_one_in: None,
             seal_waits: None,
             close_first: None,
+            retain,
+            short: false,
+            wrote_input: false,
+            closing: false,
+            forgotten: Vec::new(),
         }
     }
 
@@ -310,10 +345,17 @@ impl Writer {
             return off(&self.shared, why);
         }
         let now = self.shared.clock.wall_ms();
+        self.closing = true;
         let started = Rollups::start(found, segments, now, OPEN_HOUR, self.stats_days, self);
+        self.closing = false;
+        let forgotten = std::mem::take(&mut self.forgotten);
         match started {
             Ok(mut rollups) => {
+                for number in forgotten {
+                    rollups.forget_segment(number);
+                }
                 self.take_runs(&mut rollups);
+                self.retain.closed(rollups.take_committed());
                 self.rollups = Some(rollups);
                 self.close(now, None);
             }
@@ -343,11 +385,17 @@ impl Writer {
         let Some(mut rollups) = self.rollups.take() else {
             return;
         };
+        self.closing = true;
         let closed = match target {
             Some(target) => rollups.close_to(self, now, target),
             None => rollups.close(self, now),
         };
+        self.closing = false;
+        for number in std::mem::take(&mut self.forgotten) {
+            rollups.forget_segment(number);
+        }
         self.take_runs(&mut rollups);
+        self.retain.closed(rollups.take_committed());
         self.shared.no_room.store(rollups.full(), Ordering::Release);
         self.shared
             .late_dropped
@@ -578,6 +626,13 @@ impl Writer {
                 return Turn::Flush;
             }
             let until = if rows_due { gap_end.min(timer) } else { timer };
+            #[cfg(test)]
+            if shared.idle.armed() {
+                drop(state);
+                shared.idle.run();
+                state = shared.lock();
+                continue;
+            }
             state = shared.wait(state, clock.wait_for(until));
         }
     }
@@ -605,20 +660,44 @@ impl Writer {
         }
         self.again = false;
         self.more = false;
+        self.short = false;
+        self.wrote_input = false;
         self.reserve();
-        let done = self
-            .open_next()
-            .and_then(|()| self.roll_day())
-            .and_then(|()| {
-                let (chunks, privacy) = self.take();
-                self.write_rows(&chunks, privacy)
-            });
-        let done = done
-            .and_then(|()| self.write_counts())
-            .and_then(|()| self.write_gap());
+        // A refusal for room never ends the flush before its sync and its close: where no segment
+        // takes input, or a frame finds no room, the rest of the input of the turn drops.
+        let ready = self.open_next().and_then(|()| self.roll_day());
+        let done = self.refused(ready).and_then(|()| {
+            let (chunks, privacy) = self.take();
+            match self.short {
+                true => {
+                    self.drop_rows(&chunks);
+                    Ok(())
+                }
+                false => {
+                    let written = self.write_rows(&chunks, privacy);
+                    if matches!(written, Err(Fault::NoRoom)) {
+                        self.drop_rows(&chunks);
+                    }
+                    written
+                }
+            }
+        });
+        let done = self.refused(done).and_then(|()| match self.short {
+            true => {
+                self.drop_counts();
+                Ok(())
+            }
+            false => self.write_counts(),
+        });
+        let done = self.refused(done).and_then(|()| self.write_gap());
         #[cfg(test)]
         self.shared.before_sync.run();
         let done = done.and_then(|()| self.sync());
+        if self.short {
+            self.shared.appends_short.store(true, Ordering::Release);
+        } else if self.wrote_input {
+            self.shared.appends_short.store(false, Ordering::Release);
+        }
         match done {
             Ok(()) => {
                 self.after_sync();
@@ -646,9 +725,74 @@ impl Writer {
                         .late_dropped
                         .store(rollups.late_dropped(), Ordering::Release);
                 }
+                if !self.shared.is_stopping() {
+                    self.prune(false);
+                }
             }
-            Err(Fault::Again | Fault::Unwritable(_)) => self.again = true,
+            Err(Fault::Again | Fault::Unwritable(_) | Fault::NoRoom) => self.again = true,
             Err(Fault::Stop(why)) => self.stop(why),
+        }
+    }
+
+    /// A refusal for room: the flush goes on, and the rest of its input drops.
+    fn refused(&mut self, done: Result<(), Fault>) -> Result<(), Fault> {
+        match done {
+            Err(Fault::NoRoom) => {
+                self.short = true;
+                Ok(())
+            }
+            done => done,
+        }
+    }
+
+    /// One turn of the prune, after a close, or for a slot of the count before the open of a
+    /// segment. The rollups forget each segment that went, also where a close holds them. The
+    /// health then says what retention did, with the rows of the open segment.
+    fn prune(&mut self, slot: bool) {
+        let now = self.shared.clock.wall_ms();
+        let open = self.open.as_ref().map(OpenSegment::place);
+        let deleted = self.retain.turn(&self.tree, now, open, slot);
+        match self.rollups.as_mut() {
+            Some(rollups) => {
+                for number in &deleted {
+                    rollups.forget_segment(*number);
+                }
+            }
+            None if self.closing => self.forgotten.extend(deleted),
+            None => {}
+        }
+        let health = self
+            .retain
+            .health(self.open.as_ref().and_then(OpenSegment::least_at));
+        *self
+            .shared
+            .retained
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = health;
+    }
+
+    /// Drop each row of `chunks` past the last one written, as the log has no room for it: it
+    /// counts as `store_full`, and its time goes into the drops, so a gap frame records it.
+    fn drop_rows(&mut self, chunks: &[Arc<Chunk>]) {
+        let after = self.written.unwrap_or(0);
+        let Some(last) = chunks
+            .iter()
+            .flat_map(|chunk| chunk.rows.iter())
+            .map(Held::id)
+            .filter(|id| *id > after)
+            .max()
+        else {
+            return;
+        };
+        self.lost_frame(chunks, after, Some(last), Loss::StoreFull);
+        self.written = Some(last);
+    }
+
+    /// Drop each count group that the writer took, as the log has no room for it.
+    fn drop_counts(&mut self) {
+        let groups = std::mem::take(&mut self.counts);
+        for (hour, counters) in groups {
+            self.shared.lose(hour, counters.queries, Loss::StoreFull);
         }
     }
 
@@ -801,10 +945,12 @@ impl Writer {
                 }
                 Err(Fault::Unwritable(why)) => {
                     tracing::warn!(target: TARGET, %why, "a frame of rows could not be encoded, and its rows are dropped");
-                    self.lost_frame(chunks, after.max(self.written.unwrap_or(0)), last);
+                    let from = after.max(self.written.unwrap_or(0));
+                    self.lost_frame(chunks, from, last, Loss::WriteFailed);
                 }
                 Err(fault) => return Err(fault),
             }
+            self.wrote_input = true;
             self.written = last.or(self.written);
         }
         if let Some(hour) = past {
@@ -816,12 +962,12 @@ impl Writer {
     /// Count the rows of `chunks` past `after` and up to `last` as dropped, and take them out of
     /// the chunks that wait: their frame cannot be written. The rows before them stay, as they wait
     /// for a sync, so the end of the flow counts each row once.
-    fn lost_frame(&self, chunks: &[Arc<Chunk>], after: u64, last: Option<u64>) {
+    fn lost_frame(&self, chunks: &[Arc<Chunk>], after: u64, last: Option<u64>, loss: Loss) {
         let last = last.unwrap_or(after);
         for row in chunks.iter().flat_map(|chunk| chunk.rows.iter()) {
             if row.id() > after && row.id() <= last {
                 self.shared.dropped.record(row.at());
-                Loss::WriteFailed.count(1);
+                loss.count(1);
             }
         }
         let mut state = self.shared.lock();
@@ -897,6 +1043,17 @@ impl Writer {
                         rollups.counting_mut().count_groups(at, &groups);
                     }
                     self.appended.extend(groups);
+                    self.wrote_input = true;
+                }
+                Err(Fault::NoRoom) => {
+                    for group in groups
+                        .iter()
+                        .chain(frames.flatten().collect::<Vec<_>>().iter())
+                    {
+                        self.shared
+                            .lose(group.hour, group.counters.queries, Loss::StoreFull);
+                    }
+                    break Err(Fault::NoRoom);
                 }
                 Err(Fault::Unwritable(why)) => {
                     tracing::warn!(target: TARGET, %why, "a counts frame could not be encoded, and its questions are counted as dropped");
@@ -933,6 +1090,11 @@ impl Writer {
                 self.shared.dropped.put_back(window);
                 Ok(())
             }
+            // A gap that finds no room waits for the next turn: the close never waits for it.
+            Err(Fault::NoRoom) => {
+                self.dropped = Some(window);
+                Ok(())
+            }
             Err(fault) => {
                 self.dropped = Some(window);
                 Err(fault)
@@ -949,9 +1111,19 @@ impl Writer {
         if self.shared.unencodable(body.kind()) {
             return Err(Fault::Unwritable(Unwritable::Differs));
         }
+        #[cfg(test)]
+        if self.shared.seals_before(body.kind()) {
+            self.roll(Rule::Size)?;
+        }
         for _ in 0..3 {
+            // With no open segment after a refusal for room in this turn, the frame finds no room
+            // either: a gap then waits, and the close goes on.
             let Some(open) = self.open.as_mut() else {
-                return Err(Fault::Again);
+                return Err(if self.short {
+                    Fault::NoRoom
+                } else {
+                    Fault::Again
+                });
             };
             let run = match (body, self.rows_one_in) {
                 (Body::Rows(rows), Some(one_in))
@@ -994,6 +1166,9 @@ impl Writer {
                 Err(AppendError::Segment(SegmentError::Unwritable(why))) => {
                     return Err(Fault::Unwritable(why));
                 }
+                Err(AppendError::Segment(error)) if error.is_no_room() => {
+                    return Err(Fault::NoRoom);
+                }
                 Err(AppendError::Segment(error)) => error,
                 Err(other) => return Err(Fault::Stop(format!("an append of the log: {other}"))),
             };
@@ -1031,9 +1206,24 @@ impl Writer {
         let Some(open) = self.open.take() else {
             return Err(Fault::Again);
         };
-        let number = open.number();
-        open.seal(rule)
-            .map_err(|error| Fault::Stop(format!("the seal of segment {number}: {error}")))?;
+        let (number, opened_at) = (open.number(), open.opened_at());
+        let sealed = match open.seal_or_back(rule) {
+            Ok(sealed) => sealed,
+            // The trailer found no room: the segment stays open and live, and takes no input this
+            // turn.
+            Err((Some(open), error)) => {
+                tracing::warn!(target: TARGET, number, %error, "the seal of a segment of the query log waits for room");
+                self.open = Some(*open);
+                return Err(Fault::NoRoom);
+            }
+            Err((None, error)) => {
+                return Err(Fault::Stop(format!(
+                    "the seal of segment {number}: {error}"
+                )));
+            }
+        };
+        self.retain
+            .sealed(segment::of_sealed(&sealed, self.store, opened_at));
         self.next_number = number + 1;
         self.published = 0;
         self.open_next()
@@ -1043,6 +1233,9 @@ impl Writer {
     fn open_next(&mut self) -> Result<(), Fault> {
         if self.open.is_some() {
             return Ok(());
+        }
+        if self.retain.needs_slot() {
+            self.prune(true);
         }
         let now = self.shared.clock.wall_ms();
         let open = segment::open_next(
@@ -1056,6 +1249,10 @@ impl Writer {
             // The file of the head stands with a head that no sync covers: a second try would
             // name its number twice.
             SegmentError::Broken(why) => Fault::Stop(format!("the head of segment {}: {why}", self.next_number)),
+            error if error.is_no_room() => {
+                tracing::debug!(target: TARGET, %error, "the next segment of the query log waits for room");
+                Fault::NoRoom
+            }
             error => {
                 tracing::warn!(target: TARGET, %error, "the next segment of the query log did not open, and is tried again");
                 Fault::Again
@@ -1135,7 +1332,7 @@ impl Writer {
 impl crate::rollup::Log for Writer {
     fn append(&mut self, body: &Body<'_>) -> Result<Position, LogFault> {
         Self::append(self, body).map_err(|fault| match fault {
-            Fault::Again | Fault::Unwritable(_) => LogFault::Again,
+            Fault::Again | Fault::Unwritable(_) | Fault::NoRoom => LogFault::Again,
             Fault::Stop(why) => LogFault::Stop(why),
         })
     }
@@ -1160,6 +1357,10 @@ impl crate::rollup::Log for Writer {
             number: open.number(),
             path: open.place().path(),
         })
+    }
+
+    fn forgotten(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.forgotten)
     }
 }
 

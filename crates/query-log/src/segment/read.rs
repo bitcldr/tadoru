@@ -224,6 +224,8 @@ pub(crate) fn footing_of(bytes: &[u8], start: u64) -> Footing {
 #[derive(Debug)]
 pub(crate) struct SealedRead {
     pub(crate) entries: Vec<IndexEntry>,
+    /// Its footer marks damaged bytes before the trailer.
+    pub(crate) damaged: bool,
 }
 
 /// What the trailer of a segment with a valid footer gives.
@@ -313,7 +315,10 @@ pub(crate) fn trailing(
         (None, _) => false,
     };
     match parts_follow && head_first {
-        true => Ok(Trailing::Sealed(SealedRead { entries })),
+        true => Ok(Trailing::Sealed(SealedRead {
+            entries,
+            damaged: footer.damaged,
+        })),
         false => Ok(Trailing::Broken),
     }
 }

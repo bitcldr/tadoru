@@ -12,7 +12,7 @@ use super::open::{AppendError, OpenSegment};
 use super::read::{self, First, Reading, Scan};
 use super::start::{
     Found, Kept, Known, Read, Report, Shape, Start, floor_of, known, new_place, open_new, read_one,
-    reseal, settle, warn_kept,
+    reseal, settle, untiled, warn_kept,
 };
 use super::{Rule, SegmentError};
 use crate::durable::Tree;
@@ -38,11 +38,11 @@ pub(super) fn newest_segment(
     report.store = Some(head.store);
     let (scan, bytes) = match read_one(&newest)? {
         Read::Scanned(scan, bytes) => (scan, bytes),
-        Read::Sealed(entries) => {
+        Read::Sealed(entries, marked) => {
             let file = tree.reopen(&path)?;
             file.cut(newest.reading.size())?;
             file.sync_data()?;
-            let mut known = known(newest.place, newest.first, Shape::Sealed, &entries);
+            let mut known = known(newest.place, newest.first, Shape::Sealed, &entries, marked);
             known.gaps = read::gaps(&newest.reading, &entries)?;
             report.start_id = report
                 .start_id
@@ -85,6 +85,7 @@ pub(super) fn newest_segment(
             newest.first,
             Shape::Kept(Kept::Covered),
             &scan.entries,
+            untiled(&scan),
         );
         known.gaps = scan.gaps;
         known.damaged = scan.damaged;
@@ -156,6 +157,7 @@ pub(super) fn newest_segment(
     let entries = std::mem::take(&mut open.entries);
     let names = std::mem::take(&mut open.names);
     drop(open);
+    let marked = !super::seal::tiles(&entries, kept_end);
     let shape = match reseal(tree, &path, &bytes, &entries, &names, kept_end, floor)? {
         true => {
             report.resealed.push(path);
@@ -163,7 +165,8 @@ pub(super) fn newest_segment(
         }
         false => Shape::Unsealed,
     };
-    let mut known = known(newest.place, newest.first, shape, &entries);
+    // The mark that the seal again wrote, so the input is the same after a restart.
+    let mut known = known(newest.place, newest.first, shape, &entries, marked);
     known.gaps = own_gaps;
     known.damaged = damaged;
     segments.push(known);
@@ -469,6 +472,7 @@ pub(super) fn put_gap(
         read::first(&reading)?,
         Shape::Sealed,
         &sealed.entries,
+        sealed.damaged,
     );
     known.gaps = read::gaps(&reading, &sealed.entries)?;
     report.last_id = report.last_id.max(known.last_id);

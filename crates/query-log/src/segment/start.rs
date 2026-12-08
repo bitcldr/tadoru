@@ -15,7 +15,7 @@
 use super::newest::{gap_of, last_at, lost, newest_segment, open_with, own_last, put_gap};
 use super::open::{Names, OpenSegment};
 use super::read::{self, End, First, Footing, Reading, Scan, Trailing};
-use super::seal::trailer;
+use super::seal::{tiles, trailer};
 use super::{Place, SegmentError, files, segment_number, two_digits, year_of};
 use crate::durable::Tree;
 use crate::frame::{BLOOM_BYTES, Gap, GapCause, IndexEntry, Kind, Position};
@@ -95,8 +95,8 @@ pub struct Known {
     /// does not, a scan cannot prove that no input is past where it ended, and retention never
     /// deletes the segment.
     pub input_known: bool,
-    /// The largest number of a frame of rows or counts that reads, or of any frame that reads where
-    /// the segment holds damaged bytes, which can be input.
+    /// The largest number of a frame of rows or counts that reads. Where the segment holds damaged
+    /// bytes, which can be input of any number, it is [`DAMAGED_INPUT`].
     pub last_input: Option<u32>,
 }
 
@@ -210,8 +210,20 @@ fn list(tree: &Tree, report: &mut Report) -> Result<(Vec<Place>, Vec<Place>), Se
     Ok((segments, news))
 }
 
-/// The summary of a segment from the entries of its frames.
-pub(super) fn known(place: Place, first: First, shape: Shape, entries: &[IndexEntry]) -> Known {
+/// The last input of a segment that holds damaged bytes, by its trailer mark or by its scan: every
+/// number, as the damage can be input of any number, past the entries of its index too. Such a
+/// segment goes once the seals cover a frame of a later segment.
+pub const DAMAGED_INPUT: u32 = u32::MAX;
+
+/// The summary of a segment from the entries of its frames. `damaged` says that the segment holds
+/// damaged bytes, so its input runs to [`DAMAGED_INPUT`].
+pub(super) fn known(
+    place: Place,
+    first: First,
+    shape: Shape,
+    entries: &[IndexEntry],
+    damaged: bool,
+) -> Known {
     let (number, store, opened_at) = match first {
         First::Head(head, _) => (Some(head.segment), Some(head.store), Some(head.opened_at)),
         First::Later | First::Nothing => (None, None, None),
@@ -248,6 +260,9 @@ pub(super) fn known(place: Place, first: First, shape: Shape, entries: &[IndexEn
             .map(|entry| entry.number)
             .max(),
     };
+    if damaged {
+        known.last_input = Some(DAMAGED_INPUT);
+    }
     for entry in entries.iter().filter(|entry| entry.kind == Kind::Rows) {
         known.first_id = least(known.first_id, entry.first_id);
         known.last_id = most(known.last_id, entry.last_id);
@@ -265,6 +280,13 @@ pub(super) fn known(place: Place, first: First, shape: Shape, entries: &[IndexEn
     known
 }
 
+/// Whether the bytes of `scan` that a seal again keeps hold a range that no entry of its index
+/// covers, as damaged bytes between valid frames or before the trailer that a cut stopped. The
+/// trailer of that seal marks it so.
+pub(super) fn untiled(scan: &Scan) -> bool {
+    !tiles(&scan.entries, scan.kept_end())
+}
+
 /// The least of `one`, where it is some, and `two`.
 fn least<T: Ord + Copy>(one: Option<T>, two: T) -> Option<T> {
     Some(one.map_or(two, |one| one.min(two)))
@@ -278,7 +300,8 @@ fn most<T: Ord + Copy>(one: Option<T>, two: T) -> Option<T> {
 /// What the read of one segment found.
 pub(super) enum Read {
     Empty,
-    Sealed(Vec<IndexEntry>),
+    /// A trailer that reads: its index, and whether its footer marks damaged bytes.
+    Sealed(Vec<IndexEntry>, bool),
     Kept(Kept, Option<Scan>),
     /// No footer that reads: the open segment, or a seal that a cut stopped.
     Scanned(Scan, Vec<u8>),
@@ -295,7 +318,9 @@ pub(super) fn read_one(found: &Found) -> Result<Read, SegmentError> {
     let footing = read::footing(&found.reading)?;
     if let Footing::Valid(footer) = footing {
         match read::trailing(&found.reading, footer, found.first)? {
-            Trailing::Sealed(sealed) => return Ok(Read::Sealed(sealed.entries)),
+            Trailing::Sealed(sealed) => {
+                return Ok(Read::Sealed(sealed.entries, sealed.damaged));
+            }
             Trailing::Later => return Ok(Read::Kept(Kept::Later, None)),
             Trailing::Broken => {}
         }
@@ -335,7 +360,8 @@ pub(super) fn floor_of(covered: Option<Position>, number: u64, next_frame: u32) 
 }
 
 /// Seal the segment at `path` again by form 2: its `bytes` up to `kept_end`, as they are, then a
-/// new trailer of `entries` and `names` whose parts take numbers from `floor`. `false` where a
+/// new trailer of `entries` and `names` whose parts take numbers from `floor`. Where `entries` do
+/// not cover those bytes one after the other, its footer marks them as damaged. `false` where a
 /// backup holds the lock, so the next start seals it.
 pub(super) fn reseal(
     tree: &Tree,
@@ -346,13 +372,26 @@ pub(super) fn reseal(
     kept_end: u64,
     floor: u32,
 ) -> Result<bool, SegmentError> {
-    let tail = trailer(path, entries, &names.sorted(), floor, kept_end)?;
+    let damaged = !tiles(entries, kept_end);
+    let tail = trailer(path, entries, &names.sorted(), floor, (kept_end, damaged))?;
     let Some(out) = tree.backups_out()? else {
         return Ok(false);
     };
+    let kept = &bytes[..usize::try_from(kept_end).unwrap_or(bytes.len())];
+    // A copy that finds no room leaves the segment unsealed, as a backup that holds the lock does:
+    // the next start seals it.
+    let copy = format!("{path}{}", crate::durable::NEW);
+    let len = (kept.len() + tail.len()) as u64;
+    if let Err(error) = tree.fits_new(&copy, len) {
+        tracing::warn!(target: TARGET, segment = %path, %error, "a segment with no trailer that reads stays unsealed, as the log has no room for its copy");
+        return Ok(false);
+    }
     let mut rewrite = tree.rewrite(path)?;
-    rewrite.write(&bytes[..usize::try_from(kept_end).unwrap_or(bytes.len())])?;
-    rewrite.write(&tail)?;
+    let written = rewrite.write(kept).and_then(|()| rewrite.write(&tail));
+    match written {
+        Err(error) if error.is_no_room() => return Ok(false),
+        written => written?,
+    }
     rewrite.finish(&out)?;
     tracing::info!(
         target: TARGET,
@@ -458,7 +497,13 @@ pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
         }
         let read = read_one(&one)?;
         if let Some(scan) = torn_scan(&read) {
-            let mut summary = known(one.place, one.first, Shape::Unsealed, &scan.entries);
+            let mut summary = known(
+                one.place,
+                one.first,
+                Shape::Unsealed,
+                &scan.entries,
+                untiled(scan),
+            );
             summary.gaps.clone_from(&scan.gaps);
             // The gap of its torn tail is not on the disk yet.
             summary.input_known = false;
@@ -546,22 +591,21 @@ pub fn survey(tree: &Tree) -> Result<Vec<Known>, SegmentError> {
         let read = read_one(&found)?;
         let torn = torn_scan(&read).is_some();
         let facts = scan_facts(&read);
-        let (shape, entries, damaged) = match read {
-            Read::Empty => (Shape::Kept(Kept::NoHead), Vec::new(), Vec::new()),
-            Read::Sealed(entries) => (Shape::Sealed, entries, Vec::new()),
+        let (shape, entries, damaged, marked) = match read {
+            Read::Empty => (Shape::Kept(Kept::NoHead), Vec::new(), Vec::new(), false),
+            Read::Sealed(entries, marked) => (Shape::Sealed, entries, Vec::new(), marked),
             Read::Kept(kept, scan) => {
                 let (entries, damaged) =
                     scan.map_or_else(Default::default, |scan| (scan.entries, scan.damaged));
-                (Shape::Kept(kept), entries, damaged)
+                let marked = !damaged.is_empty();
+                (Shape::Kept(kept), entries, damaged, marked)
             }
             Read::Scanned(scan, _) | Read::Broken(scan, _) => {
-                (Shape::Unsealed, scan.entries, scan.damaged)
+                let marked = untiled(&scan);
+                (Shape::Unsealed, scan.entries, scan.damaged, marked)
             }
         };
-        let mut known = known(place, first, shape, &entries);
-        if !damaged.is_empty() {
-            known.last_input = entries.iter().map(|entry| entry.number).max();
-        }
+        let mut known = known(place, first, shape, &entries, marked);
         with_scan(&mut known, facts);
         known.input_known &= !torn;
         known.damaged = damaged;
@@ -578,8 +622,6 @@ struct ScanFacts {
     scanned: bool,
     /// The number of its last valid frame of rows or counts.
     last_input: Option<u32>,
-    /// The number of its last valid frame of any kind.
-    last_frame: Option<u32>,
     /// The latest time of its valid frames of rows.
     max_at: Option<i64>,
     /// It read the whole file, with no torn tail, no frame of a later version, no end of its budget
@@ -587,8 +629,6 @@ struct ScanFacts {
     whole: bool,
     /// It ends at a torn tail of rows, whose loss no gap records yet.
     torn: bool,
-    /// It found damaged bytes, whose frames can be input of any number up to its last frame.
-    damaged: bool,
 }
 
 /// What the scan of `read` says past the index that it keeps.
@@ -597,19 +637,17 @@ fn scan_facts(read: &Read) -> ScanFacts {
         Read::Kept(_, Some(scan)) | Read::Scanned(scan, _) | Read::Broken(scan, _) => ScanFacts {
             scanned: true,
             last_input: scan.last_input,
-            last_frame: scan.next_frame.checked_sub(1),
             max_at: scan.max_at,
             whole: matches!(scan.end, End::File) && scan.damaged.is_empty(),
             torn: scan.torn_rows().is_some(),
-            damaged: !scan.damaged.is_empty(),
         },
         _ => ScanFacts::default(),
     }
 }
 
 /// The input of `known` by the facts of its scan, apart from the index that it keeps: its last
-/// frame of input, which is its last frame of any kind where the scan found damage, and its latest
-/// time of rows. A kept segment whose scan ends at a torn tail of rows does not know its input,
+/// frame of input and its latest time of rows. Damage that the scan found comes to `known` as its
+/// mark, by [`known`]. A kept segment whose scan ends at a torn tail of rows does not know its input,
 /// since no gap records that loss. A file with no head whose whole scan read and holds no input
 /// counts as one whose input is known. A head that does not read leaves no number, so such a file
 /// has no place in the order.
@@ -618,9 +656,6 @@ fn with_scan(known: &mut Known, facts: ScanFacts) {
         return;
     }
     known.last_input = known.last_input.max(facts.last_input);
-    if facts.damaged {
-        known.last_input = known.last_input.max(facts.last_frame);
-    }
     known.max_at = known.max_at.max(facts.max_at);
     match known.shape {
         Shape::Kept(Kept::NoHead) => {
@@ -671,7 +706,7 @@ pub(super) fn settle(
 ) -> Result<Option<Known>, SegmentError> {
     let path = found.place.path();
     let facts = scan_facts(&read);
-    let (shape, entries, damaged, gaps) = match read {
+    let (shape, entries, damaged, gaps, marked) = match read {
         Read::Empty => {
             if let Some(out) = tree.backups_out()? {
                 tree.remove(&out, &path)?;
@@ -684,23 +719,31 @@ pub(super) fn settle(
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
+                false,
             )
         }
-        Read::Sealed(entries) => {
+        Read::Sealed(entries, marked) => {
             let gaps = read::gaps(&found.reading, &entries)?;
             report.start_id = report
                 .start_id
                 .max(read::start_id(&found.reading, &entries)?);
-            (Shape::Sealed, entries, Vec::new(), gaps)
+            (Shape::Sealed, entries, Vec::new(), gaps, marked)
         }
         Read::Kept(kept, scan) => {
             warn_kept(&path, kept);
             match scan {
                 Some(scan) => {
                     report.start_id = report.start_id.max(scan.start_id);
-                    (Shape::Kept(kept), scan.entries, scan.damaged, scan.gaps)
+                    let marked = !scan.damaged.is_empty();
+                    (
+                        Shape::Kept(kept),
+                        scan.entries,
+                        scan.damaged,
+                        scan.gaps,
+                        marked,
+                    )
                 }
-                None => (Shape::Kept(kept), Vec::new(), Vec::new(), Vec::new()),
+                None => (Shape::Kept(kept), Vec::new(), Vec::new(), Vec::new(), false),
             }
         }
         Read::Scanned(scan, bytes) | Read::Broken(scan, bytes) => {
@@ -710,21 +753,38 @@ pub(super) fn settle(
             }
             let shape = reseal_shape(tree, start, found, &bytes, &scan, report)?;
             report.start_id = report.start_id.max(scan.start_id);
-            (shape, scan.entries, scan.damaged, scan.gaps)
+            // The mark that the seal again wrote, so a start after this one finds the same input.
+            let marked = untiled(&scan);
+            (shape, scan.entries, scan.damaged, scan.gaps, marked)
         }
     };
     report
         .damaged
         .extend(damaged.iter().map(|(from, to)| (path.clone(), *from, *to)));
-    let mut known = known(found.place, found.first, shape, &entries);
-    if !damaged.is_empty() {
-        known.last_input = entries.iter().map(|entry| entry.number).max();
-    }
+    let mut known = known(found.place, found.first, shape, &entries, marked);
     with_scan(&mut known, facts);
     known.damaged = damaged;
     known.gaps = gaps;
     report.last_id = report.last_id.max(known.last_id);
     Ok(Some(known))
+}
+
+/// What the store keeps of a segment that the writer sealed: `sealed`, of the store `store`, opened
+/// at `opened_at`.
+#[must_use]
+pub fn of_sealed(sealed: &super::Sealed, store: [u8; 16], opened_at: i64) -> Known {
+    let head = crate::frame::Head {
+        store,
+        segment: sealed.number,
+        opened_at,
+    };
+    known(
+        sealed.place,
+        First::Head(head, 0),
+        Shape::Sealed,
+        &sealed.entries,
+        sealed.damaged,
+    )
 }
 
 pub(super) fn warn_kept(path: &str, kept: Kept) {

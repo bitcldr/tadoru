@@ -309,6 +309,12 @@ impl Rollups {
         self.runs.take()
     }
 
+    /// Each seal that the run committed since the last call, in its order: the hour after its
+    /// hours, and the position that it covers, the same as [`Found::seal_ends`] reads at a start.
+    pub fn take_committed(&mut self) -> Vec<(i64, Option<Position>)> {
+        std::mem::take(&mut self.committed)
+    }
+
     /// Count the frames that the start has left, from the first one not counted yet: the close
     /// that waited goes first. A close of them that waits again leaves the rest for the next one.
     ///
@@ -433,6 +439,7 @@ impl Rollups {
             origin: Origin::Unknown,
             early_parts: 0,
             last_sealed: None,
+            committed: Vec::new(),
         }
     }
 
