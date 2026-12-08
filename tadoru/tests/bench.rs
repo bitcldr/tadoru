@@ -319,6 +319,226 @@ fn the_query_files_match_their_intent() {
     );
 }
 
+/// `bench/run.sh` with `--assemble-only` for one mode, into a fresh scratch directory.
+///
+/// The roots are written and nothing starts, so the test needs no `dig` and no free port. It
+/// returns `None` where `python3` is missing, which `queries.py` needs for the zone records, and
+/// says so, as `the_query_files_match_their_intent` does.
+fn assembled(args: &[&str]) -> Option<tempfile::TempDir> {
+    python()?;
+    let scratch = tempfile::tempdir().expect("a temporary directory");
+    let output = Command::new("bash")
+        .arg(root().join("bench/run.sh"))
+        .args(args)
+        .arg("--assemble-only")
+        .arg("--scratch")
+        .arg(scratch.path())
+        .args(["--hot", "50", "--mixed", "1000", "--blocked", "50"])
+        .output()
+        .expect("bash runs");
+    assert!(
+        output.status.success(),
+        "run.sh {args:?} failed:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Some(scratch)
+}
+
+/// The text of one file of an assembled root.
+fn read(scratch: &tempfile::TempDir, name: &str) -> String {
+    let path = scratch.path().join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// `serve --no-upstream` writes the root of the server under test alone, and its forward points at
+/// `--upstream`, which is on another machine.
+///
+/// A forward left at the template's loopback address sends every miss of a two machine run to a
+/// port where nothing listens, and the run then measures timeouts.
+#[test]
+fn the_forward_of_a_root_without_an_upstream_points_at_the_upstream_option() {
+    let Some(scratch) = assembled(&[
+        "serve",
+        "--no-upstream",
+        "--upstream",
+        "192.0.2.7:5301",
+        "--group",
+        "five",
+    ]) else {
+        println!("skipped: python3 is not on the path, so bench/run.sh cannot assemble a root");
+        return;
+    };
+
+    let server = read(&scratch, "under-test/config/server.toml");
+    assert!(
+        server.contains("to = [\"192.0.2.7:5301\"]"),
+        "the forward does not point at --upstream:\n{server}"
+    );
+    assert!(
+        read(&scratch, "under-test/config/clients.toml").contains("group = \"five\""),
+        "--group five did not put the generator in group five"
+    );
+    assert!(
+        !scratch.path().join("upstream").exists(),
+        "--no-upstream wrote a root for the upstream, which runs elsewhere"
+    );
+}
+
+/// The root of `upstream` is the upstream alone, and it passes `tadoru config validate`.
+#[test]
+fn the_root_of_the_upstream_mode_alone_validates() {
+    let Some(scratch) = assembled(&[
+        "upstream",
+        "--upstream",
+        "127.0.0.1:5399",
+        "--upstream-metrics",
+        "127.0.0.1:9199",
+    ]) else {
+        println!("skipped: python3 is not on the path, so bench/run.sh cannot assemble a root");
+        return;
+    };
+
+    assert!(
+        !scratch.path().join("under-test").exists(),
+        "the mode upstream wrote a root for the server under test"
+    );
+    let node = read(&scratch, "upstream/config/node.toml");
+    assert!(
+        node.contains("listen = [\"127.0.0.1:5399\"]"),
+        "the upstream does not listen on --upstream:\n{node}"
+    );
+    assert!(
+        node.contains("metrics_listen = \"127.0.0.1:9199\""),
+        "the upstream serves no metrics for the generator to read:\n{node}"
+    );
+
+    // The files, and the zone directory with the records that `queries.py` wrote beside it.
+    let root = scratch.path().join("upstream/config");
+    for name in [
+        "node.toml",
+        "server.toml",
+        "blocking.toml",
+        "clients.toml",
+        "zones/bench-example",
+    ] {
+        let output = Command::new(BINARY)
+            .args(["config", "validate", "--alone"])
+            .arg(root.join(name))
+            .output()
+            .expect("the binary runs");
+        assert!(
+            output.status.success(),
+            "upstream/config/{name} is refused:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// The default `serve` holds both roots, and the upstream keeps its metrics off, as the template says.
+///
+/// Only the mode `upstream` turns the metrics of the upstream on. A default run that did would put a
+/// listener on a second port of a one machine run.
+#[test]
+fn the_default_serve_holds_both_roots_and_the_upstream_serves_no_metrics() {
+    let Some(scratch) = assembled(&["serve"]) else {
+        println!("skipped: python3 is not on the path, so bench/run.sh cannot assemble a root");
+        return;
+    };
+    assert!(
+        scratch.path().join("under-test/config/node.toml").exists(),
+        "serve wrote no root for the server under test"
+    );
+    assert!(
+        read(&scratch, "upstream/config/node.toml").contains("metrics_listen = \"\""),
+        "the upstream of a default serve serves metrics"
+    );
+}
+
+/// The combinations that make no sense are refused, with a non-zero exit.
+#[test]
+fn the_options_that_contradict_the_mode_are_refused() {
+    for (args, said) in [
+        (&["upstream", "--no-upstream"][..], "contradict each other"),
+        (&["load", "--no-upstream"], "--no-upstream is for serve"),
+        (
+            &["load", "--assemble-only"],
+            "--assemble-only is for serve and upstream",
+        ),
+    ] {
+        let output = Command::new("bash")
+            .arg(root().join("bench/run.sh"))
+            .args(args)
+            .output()
+            .expect("bash runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(said),
+            "run.sh {args:?} was not refused with '{said}':\n{stderr}"
+        );
+    }
+}
+
+/// Only the samples of the repository lose their comment lines. A directory of full lists is read as
+/// it was downloaded, so both servers of a comparison read the same bytes.
+#[test]
+fn the_comment_lines_are_dropped_from_the_samples_alone() {
+    // The default directory is the samples of the repository, so every comment line goes.
+    let Some(sampled) = assembled(&["serve", "--no-upstream"]) else {
+        println!("skipped: python3 is not on the path, so bench/run.sh cannot assemble a root");
+        return;
+    };
+    let list = read(&sampled, "under-test/config/blocklists/hagezi-pro.txt");
+    assert!(
+        list.lines()
+            .all(|line| !line.trim_start().starts_with(['#', '!']) && !line.trim().is_empty()),
+        "a comment line of a sample is still in the copy"
+    );
+
+    // Another directory is copied byte for byte, comment lines and all.
+    let lists = tempfile::tempdir().expect("a temporary directory");
+    for name in ["hagezi-pro", "oisd-domainswild2", "adguard-dns"] {
+        let source = root().join(format!("crates/blocklist/tests/lists/{name}.txt"));
+        let mut text = std::fs::read_to_string(&source)
+            .unwrap_or_else(|error| panic!("{}: {error}", source.display()));
+        text.insert_str(
+            0,
+            "# A header of the publisher, and a count.\n! Another comment\n",
+        );
+        std::fs::write(lists.path().join(format!("{name}.txt")), text).expect("a list is written");
+    }
+    let lists_path = lists.path().to_str().expect("a utf-8 path");
+    let Some(full) = assembled(&["serve", "--no-upstream", "--lists", lists_path]) else {
+        return;
+    };
+    for name in ["hagezi-pro", "oisd-domainswild2", "adguard-dns"] {
+        let given = std::fs::read(lists.path().join(format!("{name}.txt"))).expect("a list");
+        let copied = std::fs::read(
+            full.path()
+                .join(format!("under-test/config/blocklists/{name}.txt")),
+        )
+        .expect("a copy");
+        assert_eq!(given, copied, "{name} was changed on its way into the root");
+    }
+}
+
+/// The fixture the comparison needs: the upstream thins its own query log, and the server under test
+/// leaves the cache at its default size, which holds the 1,000 answers of a run.
+#[test]
+fn the_fixture_thins_the_upstream_log_and_leaves_the_cache_size_alone() {
+    assert!(
+        bench("config/upstream/server.toml")
+            .lines()
+            .any(|line| line.trim() == "keep_one_row_in = 1000"),
+        "the upstream keeps every row of its query log, which takes the generator's CPU"
+    );
+    assert!(
+        !bench("config/under-test/server.toml").contains("cache_bytes"),
+        "the server under test sets its cache size, and the comparison runs both servers at the default"
+    );
+}
+
 /// The python3 on this machine, or `None`.
 fn python() -> Option<PathBuf> {
     let found = Command::new("python3").arg("--version").output().ok()?;

@@ -12,6 +12,11 @@
 #
 #   ./run.sh load --local
 #
+# A comparison runs the fixture upstream on the generator, apart from the server under test:
+#
+#   On the generator machine:  ./run.sh upstream --upstream 192.168.1.3:5301
+#   On the server machine:     ./run.sh serve --no-upstream --upstream 192.168.1.3:5301 ...
+#
 # A number from one machine is not the target. The target names a second machine, because loopback
 # skips the driver path and flatters the result. `load --local` marks every block it prints.
 
@@ -44,19 +49,40 @@ LOCAL=0
 NO_BLOCKING=0
 LOADS="hot mixed blocked"
 METRICS=""
+NO_UPSTREAM=0
+ASSEMBLE_ONLY=0
+UPSTREAM_METRICS="127.0.0.1:9154"
+# Which of the two instances this run holds. The mode and --no-upstream settle it below.
+HAS_UNDER=1
+HAS_UP=1
+# The repository samples, which are the only lists that get their comment lines dropped.
+SAMPLES="$repo/crates/blocklist/tests/lists"
 
 usage() {
 	cat <<'EOF'
-Usage: run.sh serve [options]
-       run.sh load  [options]
+Usage: run.sh serve    [options]
+       run.sh upstream [options]
+       run.sh load     [options]
 
-  serve   Assemble the two config roots, start both instances, and wait.
-  load    Prefill, warm up, measure, and print a record block per load.
+  serve     Assemble the two config roots, start both instances, and wait.
+  upstream  Assemble the root of the fixture upstream alone, start it, and wait. For a run where
+            the upstream is on the generator and the server under test is on another machine.
+  load      Prefill, warm up, measure, and print a record block per load.
 
 Options, and which mode reads each:
 
   --listen ADDR:PORT    serve  Where the server under test answers. Default 127.0.0.1:5300
-  --upstream ADDR:PORT  serve  Where the fixture upstream answers. Default 127.0.0.1:5301
+  --upstream ADDR:PORT  serve, upstream
+                               Where the fixture upstream answers. Default 127.0.0.1:5301. With
+                               --no-upstream it is where the forward of the server under test points
+  --no-upstream         serve  Start the server under test alone. The upstream runs elsewhere, as
+                               `run.sh upstream`
+  --upstream-metrics ADDR:PORT
+                        upstream
+                               Where the upstream serves its metrics, on the host that runs it.
+                               Default 127.0.0.1:9154
+  --assemble-only       serve, upstream
+                               Write the config roots and stop, which starts no server
   --generator ADDR      both   The generator's address. `serve` puts it in a client entry, and
                                `load` binds it and names it in the record. Both sides need the same
                                value, or the generator lands in the wrong group
@@ -92,7 +118,7 @@ die() {
 }
 
 case "${1:-}" in
-serve | load)
+serve | load | upstream)
 	MODE="$1"
 	shift
 	;;
@@ -200,6 +226,18 @@ while [ $# -gt 0 ]; do
 		NO_BLOCKING=1
 		shift
 		;;
+	--no-upstream)
+		NO_UPSTREAM=1
+		shift
+		;;
+	--upstream-metrics)
+		UPSTREAM_METRICS="$2"
+		shift 2
+		;;
+	--assemble-only)
+		ASSEMBLE_ONLY=1
+		shift
+		;;
 	-h | --help)
 		usage
 		exit 0
@@ -207,6 +245,20 @@ while [ $# -gt 0 ]; do
 	*) die "unknown argument: $1" ;;
 	esac
 done
+
+# The instances this run holds. `upstream` is the fixture upstream alone, and `--no-upstream` is the
+# server under test alone. A run that measures here starts both, because it needs both.
+case "$MODE" in
+upstream)
+	HAS_UNDER=0
+	[ "$NO_UPSTREAM" -eq 0 ] || die "--no-upstream and the mode upstream contradict each other"
+	;;
+serve) [ "$NO_UPSTREAM" -eq 0 ] || HAS_UP=0 ;;
+load)
+	[ "$NO_UPSTREAM" -eq 0 ] || die "--no-upstream is for serve, because load --local needs the upstream"
+	[ "$ASSEMBLE_ONLY" -eq 0 ] || die "--assemble-only is for serve and upstream"
+	;;
+esac
 
 # The query files and the fixture zone. Both sides build them, because both sides need them: the
 # server serves the zone and the generator reads the query files. The seed is fixed, so the two
@@ -236,14 +288,27 @@ rewrite() {
 	grep -qF "$line" "$file" || die "$file did not take '$line'"
 }
 
-# Both config roots, from the template in bench/config/. A copy rather than the template itself,
-# because the server writes the config root: it projects the running generation into it.
+# The config roots of this run, from the templates in bench/config/. A copy rather than the template
+# itself, because the server writes the config root: it projects the running generation into it.
+#
+# The roots are the instances that the run holds (`HAS_UNDER`, `HAS_UP`). A run of one instance
+# writes nothing for the other, so the other side's own roots, which may be running, stay alone.
 assemble() {
 	local under="$SCRATCH/under-test/config" up="$SCRATCH/upstream/config"
-	rm -rf "$SCRATCH/under-test" "$SCRATCH/upstream"
-	mkdir -p "$under/blocklists" "$up"
+	if [ "$HAS_UNDER" -eq 1 ]; then
+		assemble_under "$under"
+	fi
+	if [ "$HAS_UP" -eq 1 ]; then
+		assemble_upstream "$up"
+	fi
+}
+
+# The root of the server under test. Its forward points at `--upstream`, wherever that runs.
+assemble_under() {
+	local under="$1"
+	rm -rf "$SCRATCH/under-test"
+	mkdir -p "$under/blocklists"
 	cp -R "$here/config/under-test/." "$under/"
-	cp -R "$here/config/upstream/." "$up/"
 
 	# The address of each side, written into the copy. Each rewrite is checked, because a `sed` that
 	# matched nothing leaves the template's own value and the run then measures the wrong thing
@@ -251,7 +316,6 @@ assemble() {
 	# what catch a template that drifted anyway.
 	rewrite "$under/node.toml" "^listen = " "listen = [\"$LISTEN\"]"
 	rewrite "$under/server.toml" "^to = " "to = [\"$UPSTREAM\"]"
-	rewrite "$up/node.toml" "^listen = " "listen = [\"$UPSTREAM\"]"
 	rewrite "$under/clients.toml" "^addresses = " "addresses = [\"$GENERATOR\"]"
 	# The generator is exempt from the rate limits, which would otherwise drop the whole run.
 	rewrite "$under/node.toml" "^rate_bypass = " "rate_bypass = [\"$GENERATOR\"]"
@@ -266,34 +330,73 @@ assemble() {
 	grep -q "^allow_recursion = " "$under/node.toml" ||
 		die "$under/node.toml has no allow_recursion, so the generator cannot ask"
 
-	# The three lists, with their comment lines dropped. A publisher declares its entry count in a
-	# header, the repository samples are truncated to about a thousand rules, and the count check
-	# then refuses the source for being 99 percent short. Dropping the comments drops the declared
-	# count with them. Point --lists at full lists to measure a real list size.
+	# The three lists. The repository samples are truncated to about a thousand rules and keep the
+	# header of their publisher, which declares the count of the whole list. The count check then
+	# refuses the source for being 99 percent short, so the comment lines of a sample are dropped,
+	# and the declared count goes with them. Any other directory holds lists as they were
+	# downloaded, and they are copied as they are, so a run reads the bytes that a server of
+	# another make reads. Point --lists at full lists to measure a real list size.
 	if [ "$NO_BLOCKING" -eq 1 ]; then
 		: >"$under/blocking.toml"
 		printf '# No source, for the cost-of-blocking comparison.\nmode = "zero"\n' \
 			>"$under/blocking.toml"
 	else
-		local rules=0 count
+		local rules=0 count name strip=0
+		if [ "$(CDPATH='' cd -- "$LISTS" && pwd -P)" = "$(CDPATH='' cd -- "$SAMPLES" && pwd -P)" ]; then
+			strip=1
+		fi
 		for name in hagezi-pro oisd-domainswild2 adguard-dns; do
 			[ -f "$LISTS/$name.txt" ] || die "$LISTS/$name.txt is not there"
-			grep -vE '^[[:space:]]*([#!]|$)' "$LISTS/$name.txt" >"$under/blocklists/$name.txt"
+			if [ "$strip" -eq 1 ]; then
+				grep -vE '^[[:space:]]*([#!]|$)' "$LISTS/$name.txt" >"$under/blocklists/$name.txt"
+			else
+				cp "$LISTS/$name.txt" "$under/blocklists/$name.txt"
+			fi
 			count=$(wc -l <"$under/blocklists/$name.txt")
 			rules=$((rules + count))
 		done
-		say "blocklists: $rules lines across three sources"
+		if [ "$strip" -eq 1 ]; then
+			say "blocklists: $rules lines across three sources, comment lines dropped from the samples"
+		else
+			say "blocklists: $rules lines across three sources, copied as they are"
+		fi
 	fi
+	chmod -R go-rwx "$SCRATCH/under-test"
+}
 
+# The root of the fixture upstream. It listens on `--upstream`. Run alone as `upstream`, it serves
+# its metrics on `--upstream-metrics`, because its host is the generator, and the generator reads
+# the count of the queries that the upstream saw.
+assemble_upstream() {
+	local up="$1"
+	rm -rf "$SCRATCH/upstream"
+	mkdir -p "$up"
+	cp -R "$here/config/upstream/." "$up/"
+	rewrite "$up/node.toml" "^listen = " "listen = [\"$UPSTREAM\"]"
+	if [ "$MODE" = "upstream" ]; then
+		rewrite "$up/node.toml" "^metrics_listen = " "metrics_listen = \"$UPSTREAM_METRICS\""
+	fi
 	cp "$SCRATCH/records.zone" "$up/zones/bench-example/records.zone"
-	chmod -R go-rwx "$SCRATCH/under-test" "$SCRATCH/upstream"
+	chmod -R go-rwx "$SCRATCH/upstream"
+}
+
+# The instances of this run, in the order they start. The server under test stops first, so it never
+# asks an upstream that is gone.
+sides_to_start() {
+	[ "$HAS_UP" -eq 0 ] || echo upstream
+	[ "$HAS_UNDER" -eq 0 ] || echo under-test
+}
+
+sides_to_stop() {
+	[ "$HAS_UNDER" -eq 0 ] || echo under-test
+	[ "$HAS_UP" -eq 0 ] || echo upstream
 }
 
 # Nothing else is already running here. Two runs sharing one scratch directory delete each other's
 # roots and read each other's pid files, and the second one then measures the first one's server.
 claim_scratch() {
 	local side pid
-	for side in under-test upstream; do
+	for side in $(sides_to_stop); do
 		[ -f "$SCRATCH/$side.pid" ] || continue
 		pid=$(cat "$SCRATCH/$side.pid")
 		if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
@@ -305,7 +408,7 @@ claim_scratch() {
 
 start_servers() {
 	local side
-	for side in upstream under-test; do
+	for side in $(sides_to_start); do
 		"$BINARY" \
 			--config-dir "$SCRATCH/$side/config" \
 			--state-dir "$SCRATCH/$side/state" \
@@ -314,17 +417,25 @@ start_servers() {
 		echo $! >"$SCRATCH/$side.pid"
 	done
 	# The upstream has to answer before the other one asks it anything.
-	wait_for "$UPSTREAM" "h00000.bench.example" ||
-		die "the upstream did not answer, see $SCRATCH/upstream.log"
-	wait_for "$LISTEN" "h00000.bench.example" ||
-		die "the server under test did not answer, see $SCRATCH/under-test.log"
+	if [ "$HAS_UP" -eq 1 ]; then
+		wait_for "$UPSTREAM" "h00000.bench.example" ||
+			die "the upstream did not answer, see $SCRATCH/upstream.log"
+	fi
+	if [ "$HAS_UP" -eq 0 ] && [ "$HAS_UNDER" -eq 1 ]; then
+		wait_for "$UPSTREAM" "h00000.bench.example" ||
+			die "the upstream at $UPSTREAM, which runs elsewhere, does not answer"
+	fi
+	if [ "$HAS_UNDER" -eq 1 ]; then
+		wait_for "$LISTEN" "h00000.bench.example" ||
+			die "the server under test did not answer, see $SCRATCH/under-test.log"
+	fi
 }
 
 # Stop both, and say so where one refuses to go. A pid file removed while its process lives leaves a
 # server nobody can find, which is worse than a message.
 stop_servers() {
 	local side pid waited
-	for side in under-test upstream; do
+	for side in $(sides_to_stop); do
 		[ -f "$SCRATCH/$side.pid" ] || continue
 		pid=$(cat "$SCRATCH/$side.pid")
 		if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
@@ -350,7 +461,7 @@ stop_servers() {
 watch_servers() {
 	local side pid
 	while :; do
-		for side in under-test upstream; do
+		for side in $(sides_to_stop); do
 			pid=$(cat "$SCRATCH/$side.pid" 2>/dev/null || echo "")
 			if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
 				say ""
@@ -711,27 +822,48 @@ one_load() {
 }
 
 case "$MODE" in
-serve)
-	[ -x "$BINARY" ] || die "$BINARY is not there. Run cargo build --release first"
-	command -v dig >/dev/null || die "dig is needed to tell when a server is answering"
+serve | upstream)
+	[ "$ASSEMBLE_ONLY" -eq 1 ] || [ -x "$BINARY" ] ||
+		die "$BINARY is not there. Run cargo build --release first"
+	command -v dig >/dev/null || [ "$ASSEMBLE_ONLY" -eq 1 ] ||
+		die "dig is needed to tell when a server is answering"
 	build_queries
 	claim_scratch
 	assemble
+	if [ "$ASSEMBLE_ONLY" -eq 1 ]; then
+		say "roots written under $SCRATCH, and nothing started"
+		exit 0
+	fi
 	trap stop_servers EXIT
 	trap 'stop_servers; exit 130' INT TERM
 	start_servers
 	say ""
-	say "under test: $LISTEN, group $GROUP"
-	say "upstream:   $UPSTREAM"
+	if [ "$HAS_UNDER" -eq 1 ]; then
+		say "under test: $LISTEN, group $GROUP"
+	fi
+	if [ "$HAS_UP" -eq 1 ]; then
+		say "upstream:   $UPSTREAM"
+	else
+		say "upstream:   $UPSTREAM, which runs elsewhere (--no-upstream)"
+	fi
+	if [ "$MODE" = "upstream" ]; then
+		say "metrics:    $UPSTREAM_METRICS"
+	fi
 	say "scratch:    $SCRATCH"
 	say ""
-	say "Copy this line into the record, because the load side cannot read it:"
-	say "  Server platform: $(platform)."
-	say ""
-	say "Now run the load from the generator:"
-	say "  ./run.sh load --server $LISTEN --generator <this generator's address>"
-	say ""
-	say "Ctrl-C stops both instances."
+	if [ "$HAS_UNDER" -eq 1 ]; then
+		say "Copy this line into the record, because the load side cannot read it:"
+		say "  Server platform: $(platform)."
+		say ""
+		say "Now run the load from the generator:"
+		say "  ./run.sh load --server $LISTEN --generator <this generator's address>"
+		say ""
+	fi
+	if [ "$HAS_UNDER" -eq 1 ] && [ "$HAS_UP" -eq 1 ]; then
+		say "Ctrl-C stops both instances."
+	else
+		say "Ctrl-C stops the instance."
+	fi
 	watch_servers
 	;;
 load)

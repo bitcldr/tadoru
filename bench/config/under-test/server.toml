@@ -1,11 +1,5 @@
 # The server under test. See manual/server/benchmarks.md.
 
-# Room for every answer the mixed load asks for. 100,000 names at about 512 bytes is 51 MB of
-# answer, and the cache holds more than the answer per entry. A cache that evicts during the
-# measured window measures eviction, so this is four times the answer size rather than the default
-# 64 MiB.
-cache_bytes = 268435456
-
 # The fixture TTL is an hour, and these leave it alone. A minimum that raises it, or a maximum that
 # lowers it, changes how long the prefill lasts.
 minimum_ttl = 0

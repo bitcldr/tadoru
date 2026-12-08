@@ -14,7 +14,7 @@ The same page holds the two targets that a run is held against.
 | File             | Holds                                                                   |
 | ---------------- | ----------------------------------------------------------------------- |
 | `queries.py`     | The four query files and the fixture zone, from a fixed seed           |
-| `run.sh`         | `serve` starts both instances, `load` measures and prints a record      |
+| `run.sh`         | `serve` starts both instances, `upstream` the fixture upstream alone, `load` measures and prints a record |
 | `profile.sh`     | A flame graph with the load beside it                                   |
 | `scrape-test.sh` | A test of how a record reads the dropped-rows counter                   |
 | `config/`        | Two templates: the server under test, and the upstream with the answers |
@@ -31,8 +31,10 @@ network. Those samples are truncated to about a thousand rules each and they kee
 header, which declares two hundred thousand. The count check then refuses the source for being 99
 percent short, which is that check doing its job.
 
-So as it copies each list, `run.sh` drops the comment lines. The declared count goes with them.
-`--lists` points at full lists, and the manual page gives the reason to use it.
+So as it copies each list of the samples, `run.sh` drops the comment lines. The declared count goes with
+them. `--lists` points at full lists, and the manual page gives the reason to use it. A directory other
+than the samples is copied as it is, comment lines and all, so every server of a comparison reads the
+same bytes.
 
 ## Why it is `flamegraph` and not `cargo flamegraph`
 
@@ -43,6 +45,15 @@ a `--duration`. Attached to a running process the profiler records until it is i
 
 This file named `cargo flamegraph --pid ... --duration 60` until somebody installed the tool and read
 its help.
+
+## The upstream on another machine
+
+`run.sh serve --no-upstream --upstream ADDR:PORT` starts the server under test alone, and its forward
+points at `--upstream`. `run.sh upstream --upstream ADDR:PORT` starts the fixture upstream alone, on
+the machine that sends the load. It serves its metrics on `--upstream-metrics` (default
+`127.0.0.1:9154`), which is where that machine reads the count of the queries that the upstream saw. The
+upstream keeps one row in 1,000 of its query log. `--assemble-only` writes the roots and starts nothing,
+which is how `tadoru/tests/bench.rs` checks them.
 
 ## What the fixture is
 

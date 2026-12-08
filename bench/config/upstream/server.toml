@@ -6,6 +6,10 @@
 forwarders = []
 cache_bytes = 8388608
 
+# The upstream sees every miss of the server under test, and its own query log would take a share of
+# the generator that it shares. One row in a thousand keeps the counters whole and the log small.
+keep_one_row_in = 1000
+
 # Every miss of the server under test reaches this one from one address, thousands a second, which
 # the rate limits drop. A fixture upstream serves one client, so its limits are off.
 rate_queries_per_minute = 0
