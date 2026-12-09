@@ -216,8 +216,9 @@ fn held_here(state_root: &Path) -> bool {
 
 /// Refuse a state root, or a state file, that no start of the server made, before anything is made
 /// or opened. The open of the part refuses a missing file too, under the lock: this look keeps the
-/// lock files of the accounts from being made in a state root that no start made.
-fn made_by_a_start(roots: &Roots) -> Result<(), String> {
+/// lock files of the accounts from being made in a state root that no start made. The commands
+/// with the server stopped look the same way before they make a root.
+pub(crate) fn made_by_a_start(roots: &Roots) -> Result<(), String> {
     let file = roots.state.path.join(state::publish::FILE);
     match std::fs::symlink_metadata(&file) {
         Ok(_) => Ok(()),

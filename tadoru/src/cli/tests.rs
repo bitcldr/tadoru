@@ -243,6 +243,9 @@ fn a_held_root_is_named_by_a_descriptor_of_seven_or_more() {
         state: decided("state"),
         runtime: decided("run"),
     };
+    // The roots and the state file that a start makes.
+    config::make_roots(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     let held = Held::open(&roots).unwrap();
     let name = held.roots.state.path.display().to_string();
     let number: i32 = name
@@ -251,6 +254,107 @@ fn a_held_root_is_named_by_a_descriptor_of_seven_or_more() {
         .parse()
         .unwrap();
     assert!(number >= 7, "{name}");
+}
+
+/// Each path under `root`, a directory with no bytes, a file with its bytes, in order.
+fn tree_of(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut left = vec![root.to_path_buf()];
+    while let Some(directory) = left.pop() {
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                left.push(path.clone());
+                found.push((path, Vec::new()));
+            } else {
+                found.push((path.clone(), std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// A command with the server stopped refuses a state root that no start made, before it makes a
+/// root: the shared open of the manager, `Held::open`, `config apply`, `zone import`, `backup`, and
+/// the two commands that `Held::open` serves, `acme rotate-key` and the pass over a list. On roots that do
+/// not stand, each refuses and no directory is made. On a state root with the lock of the state
+/// root and no state file, as after a stop of a start before its file, each refuses where it opens
+/// the manager, with the words that say to start the server once, and no file changes. Breaks:
+/// make the roots before the look for the state file, in the shared open, in `Held::open` and in
+/// `backup`.
+#[test]
+fn a_stopped_command_refuses_a_root_that_no_start_made_and_makes_nothing() {
+    let input = tempfile::tempdir().unwrap();
+    let file = zone_file(&input, "records.zone", ZONE);
+    let server = input.path().join("server.toml");
+    std::fs::write(&server, "").unwrap();
+    let server = server.to_str().unwrap().to_string();
+    let id = blocklist::SourceId::new("ours").unwrap();
+    for lock in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let decided = |name: &str| Decided {
+            path: dir.path().join(name),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        if lock {
+            config::prepare(&roots).unwrap();
+            drop(owned(&roots.state.path));
+        }
+        let before = tree_of(dir.path());
+        // Each command runs alone, right before the look at the tree, so a refusal that made a
+        // root is named by its own command.
+        type Run<'a> = Box<dyn Fn() -> Result<(), String> + 'a>;
+        let archive = dir.path().join("backup.tar.gz");
+        let commands: [(&str, Run); 7] = [
+            ("open", Box::new(|| open(&roots).map(drop))),
+            ("Held::open", Box::new(|| Held::open(&roots).map(drop))),
+            (
+                "config apply",
+                Box::new(|| super::config_command::apply(&roots, &server, Some("server.toml"))),
+            ),
+            (
+                "zone import",
+                Box::new(|| import_zone(&roots, "home-arpa", Some("home.arpa"), &file)),
+            ),
+            (
+                "backup",
+                Box::new(|| {
+                    super::archive::backup(&roots, Some(archive.clone()), false, None, "0.1.0")
+                }),
+            ),
+            (
+                "acme rotate-key",
+                Box::new(|| super::acme_command::rotate_account_key(&roots)),
+            ),
+            (
+                "the pass over a list",
+                Box::new(|| {
+                    super::blocklist_status::pass_over_offline(&roots, &id, None).map(drop)
+                }),
+            ),
+        ];
+        for (command, run) in commands {
+            let refused = run();
+            let refused = refused.expect_err(command);
+            // Where the lock stands, the claim passes and the look for the state file refuses.
+            // Where nothing stands, a command that takes the lock first refuses there.
+            let words = match lock {
+                true => "no server made it yet. Start the server once",
+                false if matches!(command, "open" | "Held::open" | "backup") => {
+                    "no server made it yet. Start the server once"
+                }
+                false => "",
+            };
+            assert!(refused.contains(words), "{lock} {command}: {refused}");
+            assert_eq!(tree_of(dir.path()), before, "{lock} {command}: {refused}");
+        }
+    }
 }
 
 /// A data directory with one adopted generation, the way a first start
@@ -443,6 +547,41 @@ pub(super) fn zone_file(dir: &tempfile::TempDir, name: &str, text: &str) -> Stri
     let path = dir.path().join(name);
     std::fs::write(&path, text).unwrap();
     path.to_str().unwrap().to_string()
+}
+
+/// An archive at `archive` of `roots`, a state root with no state file, as a build before the look
+/// for the state file wrote it: the stores and the generations alone, with no entry of
+/// `state.sqlite`. `tadoru backup` refuses such a root now, and a restore still meets the
+/// archives that older builds wrote of one.
+pub(super) fn archive_with_no_state_file(roots: &Roots, archive: &Path) {
+    assert!(
+        !roots.state.path.join(state::STATE_FILE).exists(),
+        "the state root holds a state file"
+    );
+    let revision = ConfigManager::open(roots)
+        .unwrap()
+        .verified_current()
+        .unwrap()
+        .expect("an adopted revision");
+    let what = state::backup::What {
+        state_root: roots.state.path.clone(),
+        carry: state::backup::Carry::Everything,
+        telemetry: false,
+        passphrase: None,
+        revision: Revision::new(revision),
+        version: String::from("0.1.0"),
+        witness: true,
+    };
+    let backed = state::backup::write(&what, archive).unwrap();
+    assert!(
+        !backed
+            .manifest
+            .entries
+            .iter()
+            .any(|entry| entry.path.starts_with(state::STATE_FILE)),
+        "{:?}",
+        backed.manifest.entries
+    );
 }
 
 /// [`adopted`] of a config root that holds the zone `home-arpa` at `home.arpa`, with no update

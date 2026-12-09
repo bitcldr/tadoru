@@ -117,8 +117,10 @@ fn an_import_over_a_broken_checkout_is_a_refusal_and_changes_nothing() {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
-    // A start that refused the file made the lock of the state root before it read the file.
+    // A start that refused the file made the lock of the state root and the state file before it
+    // read the file.
     drop(crate::cli::tests::owned(&roots.state.path));
+    state::testing::state_file(&roots.state.path).unwrap();
     let file = roots.config.path.join(config::blocking::FILE);
     std::fs::write(&file, "==\n.=").unwrap();
     let list = dir.path().join("names.txt");

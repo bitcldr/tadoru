@@ -23,8 +23,10 @@ fn prepared(dir: &Path) -> Roots {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
-    // A start makes the lock of the state root, and the commands take it with no create.
+    // A start makes the lock of the state root and the state file, and the commands take them with
+    // no create.
     drop(crate::cli::tests::owned(&roots.state.path));
+    state::testing::state_file(&roots.state.path).unwrap();
     roots
 }
 

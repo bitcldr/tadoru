@@ -136,6 +136,15 @@ Only a start of the server and `tadoru restore` make the file. Every other comma
 lock refuses a state root with no `owner.lock`, makes no file, and says that no server took this
 state root yet. Start the server once, and run the command again.
 
+With the server stopped, `tadoru backup` and each command that takes the lock also look for
+`state.sqlite`, the state file that a start makes. They look before they make a directory and
+before they read standard input. Five commands do not look: `tadoru restore`, `tadoru rewrite`,
+`tadoru secret`, `tadoru zone export` and `tadoru zone witness list`. Where the file is not there,
+the command refuses, makes no directory and no file, and says that no server made it yet. Where
+the marker `state.sqlite.aside` of a cut-short publication stands, it says to start the server to
+finish it. `tadoru restore` takes a state root with no state file, and the next start makes the
+file.
+
 A state root that holds `owner.sqlite`, the lock of an older build, is refused by the start and by
 every command that takes the lock, and nothing changes. An older build does not see the lock of this
 one. Stop each process of the older build, and delete `owner.sqlite` with every process stopped. Do
@@ -2053,7 +2062,8 @@ tadoru restore tadoru-backup.tar.gz --data-dir ./data --runtime-dir ./data/run \
 | `restore <archive>` | An archive | `--passphrase-file PATH`, `--yes`, `--without-mac`               |
 
 `backup` without `--output` writes a name with the date in the current directory. It works with the
-server running and says so in its output. Such an archive carries the revisions it
+server running and says so in its output. It refuses a state root with no `state.sqlite` until the
+server starts once. Such an archive carries the revisions it
 checked, rather than every one on disk. [Backup and restore](backup.md) has the difference.
 
 Run `restore` as the user of the server. Run as root, it refuses a state root that another user

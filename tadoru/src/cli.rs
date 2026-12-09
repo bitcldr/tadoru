@@ -106,8 +106,10 @@ impl Held {
         use std::os::fd::AsRawFd as _;
         // The roots are judged and made by their paths, as every command makes them, before the
         // one open of the state root that the command keeps. The lock of an older build is looked
-        // for first, so its refusal makes and narrows no root. The claim looks again.
+        // for first, so its refusal makes and narrows no root. The claim looks again. A state root
+        // that no start made refuses before any root is made, so the command makes no file there.
         state::owner::refuse_older(&roots.state.path).map_err(|error| error.to_string())?;
+        crate::accounts::made_by_a_start(roots)?;
         config::make_roots(roots).map_err(|error| error.to_string())?;
         let root = rustix::fs::open(
             &roots.state.path,
@@ -453,9 +455,14 @@ fn unix_time() -> i64 {
 /// The lock file is opened with no create: only the start of the server and a restore make it
 /// ([`claim_or_make`]), so a state root that no server took is refused, and gets no file.
 ///
+/// Before the lock, the lock of an older build, then the state file: a state root that no start
+/// made refuses here, so the command reads no standard input and opens no store.
+///
 /// A test build tries again for a moment while another process holds the lock, because a child
 /// that another test forks holds a copy of every lock of the process until it runs its program.
 fn claim(roots: &Roots, way_out: &str) -> Result<Owner, String> {
+    state::owner::refuse_older(&roots.state.path).map_err(|error| error.to_string())?;
+    crate::accounts::made_by_a_start(roots)?;
     worded(take_existing(&roots.state.path), way_out)
 }
 
@@ -586,7 +593,12 @@ fn skipped_names_at_restore(found: Option<&config::SkippedFiles>, recorded: u64)
 /// The clock gate here has no grace window, because this process did not see the machine start. So
 /// a new or changed negative trust anchor is refused only while the clock reads earlier than the
 /// build.
+///
+/// A state root that no start made refuses first, with no directory and no file made: only a start
+/// and a restore make the state file, and a command here that made the roots and a ledger would
+/// hide a lost state file from the next start.
 fn open(roots: &Roots) -> Result<ConfigManager, String> {
+    crate::accounts::made_by_a_start(roots)?;
     config::make_roots(roots).map_err(|error| error.to_string())?;
     open_made(roots)
 }

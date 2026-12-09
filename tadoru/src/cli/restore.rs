@@ -8,7 +8,7 @@ use super::restore_zones::{
     Judged, frozen_at_restore, frozen_preview, places_readable, stubs_at_restore, stubs_preview,
 };
 use super::{
-    ConfigManager, Owner, Path, PathBuf, Payload, RESTORE_WAY_OUT, Roots, claim_or_make, open,
+    ConfigManager, Owner, Path, PathBuf, Payload, RESTORE_WAY_OUT, Roots, claim_or_make, open_made,
     print_lines, restore_witness, skipped_names, skipped_names_at_restore,
 };
 
@@ -990,7 +990,10 @@ fn manager_opened(
     restored_witness: &config::WitnessRestored,
     at: i64,
 ) -> Result<ConfigManager, String> {
-    let manager = open(roots)?;
+    // Over the roots that the restore made before its claim, with no look for the state file: a
+    // restore into a state root that no start made is the one stopped command that makes it a
+    // root, and the next start makes the state file.
+    let manager = open_made(roots)?;
     restore_step("after the manager")?;
 
     // The process of the restore holds the witness while it records its revision, so the gate of

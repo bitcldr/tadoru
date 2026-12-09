@@ -124,7 +124,10 @@ pub(super) fn backup_reporting(
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     // The lock of an older build before a root is made or narrowed, so its refusal changes nothing.
+    // Then the state file: a state root that no start made has nothing to back up, and refuses
+    // before a root is made. A running server made its state file at its start.
     state::owner::refuse_older(&roots.state.path).map_err(|error| error.to_string())?;
+    crate::accounts::made_by_a_start(roots)?;
     config::make_roots(roots).map_err(|error| error.to_string())?;
 
     // The lock when nothing holds it, and no lock when a server does. A backup does not

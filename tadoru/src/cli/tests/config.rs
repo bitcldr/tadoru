@@ -730,6 +730,8 @@ fn edit_that_stays_invalid_keeps_the_text_and_says_where() {
 fn apply_of_the_running_text_that_ends_so_is_refused() {
     let ended = format!("{ZONE}note IN TXT a\\");
     let (dir, roots) = adopted_with_zone(&ended);
+    // The state file that a start makes, which the command needs.
+    state::testing::state_file(&roots.state.path).unwrap();
     let file = zone_file(&dir, "records.zone", &ended);
     let as_file = Some("zones/home-arpa/records.zone");
     let refused = apply(&roots, &file, as_file).expect_err("the text that runs ends so");
@@ -749,6 +751,8 @@ fn apply_of_the_running_text_that_ends_so_is_refused() {
 #[test]
 fn apply_names_the_first_line_of_either_line_end() {
     let (dir, roots) = adopted_with_zone(ZONE);
+    // The state file that a start makes, which the command needs.
+    state::testing::state_file(&roots.state.path).unwrap();
     let as_file = Some("zones/home-arpa/records.zone");
     let both = format!("{ZONE}a IN TXT b\\\nc IN TXT d\\\r\n");
     let file = zone_file(&dir, "records.zone", &both);

@@ -5154,13 +5154,14 @@ another command holds the lock: wait for that command to finish, and run the imp
 server that is starting, or another command, holds the lock. Where a server runs over these roots
 with its socket in another runtime directory, give that directory as `--runtime-dir`.
 
-Other refusals name the lock of the state root. A start of the server gives each of them but the
-second:
+Other refusals name the lock of the state root, or the state file that a start makes. A start of
+the server gives each of them but the second and the third:
 
 | The message says                                                      | What to do                                                                                                                                        |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `is the lock of the state root of an older build`                     | The state root holds `owner.sqlite`, the lock of an older build, which does not see the lock of this one. Stop each process of the older build. Then, with every process stopped, delete `owner.sqlite` and run this again |
 | `does not exist, so no server took this state root yet`               | Only a start of the server and a restore make `owner.lock`. Start the server once, then run the command again                                    |
+| `does not exist: no server made it yet`                               | The state root has no `state.sqlite`, which a start makes. Start the server once, then run the command again                                     |
 | `cannot be locked, because its file system refuses a lock of a file`  | The state root is on a file system that cannot lock a file, such as a network volume. Move the state root to local storage                        |
 | `was replaced under its name while this took its lock`                | Something replaced or deleted `owner.lock` while the command ran. Find what changes the state root, then run this again. Never delete or replace the file while a process can run |
 

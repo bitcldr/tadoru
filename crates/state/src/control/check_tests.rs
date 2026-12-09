@@ -718,3 +718,28 @@ fn an_open_makes_no_reference_once_one_is_kept() {
     }
     assert_eq!(super::check::makes_for_tests(), before);
 }
+
+/// The check before the migrations of an older ledger reads the kept reference of its version too:
+/// once the references of version 22 and of the newest are kept, an open that migrates a ledger at
+/// version 22 makes none. Break: the check of an older ledger makes its reference itself.
+#[test]
+fn an_open_of_an_older_ledger_makes_no_reference_once_one_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(
+        super::open(
+            &dir.path().join(FILE),
+            super::Durability::Flush,
+            &super::MIGRATIONS[..22],
+        )
+        .unwrap(),
+    );
+    let older = version(dir.path());
+    let newest = super::MIGRATIONS.iter().map(|m| m.version).max().unwrap();
+    assert!(older < newest, "{older}");
+    super::check::wanted(older).unwrap();
+    super::check::wanted(newest).unwrap();
+    let before = super::check::makes_for_tests();
+    ControlStore::open(dir.path()).unwrap().close().unwrap();
+    assert_eq!(version(dir.path()), newest, "the open migrated");
+    assert_eq!(super::check::makes_for_tests(), before);
+}

@@ -98,7 +98,12 @@ fn archive_of(kind: Archive, dir: &Path) -> PathBuf {
         _ => {}
     }
     let archive = dir.join(format!("{kind:?}.tar.gz"));
-    backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+    match kind {
+        // `tadoru backup` refuses a state root with no state file, and older builds wrote such
+        // archives.
+        Archive::Bare | Archive::FileGone => archive_with_no_state_file(&roots, &archive),
+        _ => backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap(),
+    }
     drop(source);
     archive
 }

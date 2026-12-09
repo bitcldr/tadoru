@@ -247,8 +247,6 @@ pub(super) fn wanted(version: u32) -> Result<Arc<[Object]>, StoreError> {
     if let Some(objects) = made(version) {
         return Ok(objects);
     }
-    #[cfg(test)]
-    MAKES.with(|makes| makes.set(makes.get() + 1));
     let objects: Arc<[Object]> = schema::objects(&reference(version)?, "main")
         .map_err(|error| StoreError::failed("reading the reference of the ledger", &error))?
         .into();
@@ -263,6 +261,8 @@ pub(super) fn wanted(version: u32) -> Result<Arc<[Object]>, StoreError> {
 /// The reference of the ledger at `version`: the steps of this build, and the table of the
 /// versions that the open makes.
 pub(super) fn reference(version: u32) -> Result<Connection, StoreError> {
+    #[cfg(test)]
+    MAKES.with(|makes| makes.set(makes.get() + 1));
     let failed =
         |error: rusqlite::Error| StoreError::failed("making the reference of the ledger", &error);
     let reference = schema::reference(MIGRATIONS, version).map_err(failed)?;
@@ -358,11 +358,11 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
-    /// How many references [`wanted`] made on this thread.
+    /// How many references [`reference`] made on this thread.
     static MAKES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// How many references [`wanted`] made on this thread.
+/// How many references [`reference`] made on this thread.
 #[cfg(test)]
 pub(super) fn makes_for_tests() -> usize {
     MAKES.with(std::cell::Cell::get)

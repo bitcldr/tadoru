@@ -90,7 +90,8 @@ fn a_restore_onto_an_empty_root_stops_each_zone_until_accept() {
     stop(server);
 
     // The control: a state root with one adopted revision and no witness, which a build before it
-    // left, backed up by this build.
+    // left, with its archive as that build wrote it: the stores and the generations, and no state
+    // file. This build refuses a backup of a state root with no state file.
     let old = a_zone_at(7);
     a_zone_in(old.path(), "one-test", "one.test", "", 7);
     let decided = |name: &str| config::Decided {
@@ -105,16 +106,31 @@ fn a_restore_onto_an_empty_root_stops_each_zone_until_accept() {
     config::prepare(&roots).expect("the roots");
     // The lock of the state root, which the first boot makes.
     drop(state::Owner::take(&roots.state.path).expect("the lock of the state root"));
-    config::ConfigManager::open(&roots)
+    let adopted = config::ConfigManager::open(&roots)
         .expect("the manager opens")
         .adopt(100)
-        .expect("the first boot adopts");
+        .expect("the first boot adopts")
+        .expect("a revision");
     let archive = old.path().join("older.tar.gz");
-    let backed = command(
-        old.path(),
-        &["backup", "--output", archive.to_str().expect("a path")],
+    let what = state::backup::What {
+        state_root: roots.state.path.clone(),
+        carry: state::backup::Carry::Everything,
+        telemetry: false,
+        passphrase: None,
+        revision: tadoru_core::Revision::new(adopted),
+        version: String::from("0.1.0"),
+        witness: true,
+    };
+    let backed = state::backup::write(&what, &archive).expect("the archive of the older build");
+    assert!(
+        !backed
+            .manifest
+            .entries
+            .iter()
+            .any(|entry| entry.path.starts_with(state::STATE_FILE)),
+        "{:?}",
+        backed.manifest.entries
     );
-    assert!(backed.status.success(), "{}", said(&backed));
     let new = tempfile::tempdir().expect("a temporary directory");
     let restore = restored(new.path(), &archive);
     assert!(restore.status.success(), "{}", said(&restore));

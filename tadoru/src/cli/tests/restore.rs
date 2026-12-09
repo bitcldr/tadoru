@@ -1823,6 +1823,8 @@ fn a_mark_from_a_restore_stops_a_backup_and_another_archive() {
 fn a_restore_of_an_archive_with_such_a_file_goes_through() {
     let ended = format!("{ZONE}note IN TXT a\\");
     let (dir, roots) = adopted_with_zone(&ended);
+    // A backup takes a state root that a start made.
+    state::testing::state_file(&roots.state.path).unwrap();
     let archive = dir.path().join("backup.tar.gz");
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
     std::fs::remove_dir_all(&roots.config.path).unwrap();

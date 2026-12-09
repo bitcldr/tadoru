@@ -1403,6 +1403,8 @@ fn a_change_that_has_not_settled_says_how_to_tell() {
 fn an_offline_import_of_the_running_text_that_ends_so_is_refused() {
     let ended = format!("{ZONE}note IN TXT a\\");
     let (dir, roots) = adopted_with_zone(&ended);
+    // The state file that a start makes, which the command needs.
+    state::testing::state_file(&roots.state.path).unwrap();
     let file = zone_file(&dir, "home.zone", &ended);
     let refused =
         import_zone(&roots, "home-arpa", None, &file).expect_err("the text that runs ends so");
@@ -2332,8 +2334,9 @@ fn an_import_before_the_first_start_reads_the_config_root() {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
-    // A start that stopped before it adopted made the lock of the state root.
+    // A start that stopped before it adopted made the lock of the state root and the state file.
     drop(crate::cli::tests::owned(&roots.state.path));
+    state::testing::state_file(&roots.state.path).unwrap();
     let zone = roots.config.path.join("zones/home-arpa");
     std::fs::create_dir_all(&zone).unwrap();
     std::fs::write(zone.join("zone.toml"), "name = \"home.arpa\"\n").unwrap();

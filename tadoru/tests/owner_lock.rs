@@ -111,33 +111,49 @@ fn node() -> String {
     )
 }
 
+/// The words where neither the state file nor the lock stands, of a command that looks for the
+/// state file before the lock.
+const NO_STATE_FILE: &str = "no server made it yet. Start the server once";
+
 /// The commands of this build that take the state root, beside the start: each with the words
-/// that it says where no server took the state root yet.
-const COMMANDS: [(&[&str], &str); 8] = [
+/// that it says where no server took the state root yet, first with no state file either, then
+/// with one. The commands that open the configuration store look for the state file before the
+/// lock.
+const COMMANDS: [(&[&str], &str, &str); 8] = [
     (
         &["backup", "--output", "OUT"],
+        NO_STATE_FILE,
         "no server took this state root yet",
     ),
     (
         &["config", "recover-pending"],
+        NO_STATE_FILE,
         "no server took this state root yet",
     ),
     (
         &["zone", "export", "home-arpa"],
         "no server took this state root yet",
+        "no server took this state root yet",
     ),
     (
         &["zone", "checkpoint", "home-arpa"],
+        NO_STATE_FILE,
         "no server took this state root yet",
     ),
-    (&["zone", "witness", "list"], "no server"),
-    (&["rewrite"], "no server took this state root yet"),
+    (&["zone", "witness", "list"], "no server", "no server"),
+    (
+        &["rewrite"],
+        "no server took this state root yet",
+        "no server took this state root yet",
+    ),
     (
         &["secret", "clear", "tls_pkcs12_password"],
+        "holds no owner.lock, so no server started here yet",
         "holds no owner.lock, so no server started here yet",
     ),
     (
         &["acme", "rotate-account-key"],
+        NO_STATE_FILE,
         "no server took this state root yet",
     ),
 ];
@@ -192,7 +208,7 @@ fn the_lock_of_an_older_build_refuses_every_command() {
         runs.extend(
             COMMANDS
                 .iter()
-                .map(|(args, _)| with_output(dir.path(), args)),
+                .map(|(args, _, _)| with_output(dir.path(), args)),
         );
         for args in runs {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -224,28 +240,41 @@ fn the_lock_of_an_older_build_refuses_every_command() {
 }
 
 /// A command other than the start and a restore refuses a state root with no `owner.lock`, and
-/// makes none, and nothing in the state root changes. A restore makes it, with mode 0644, also
-/// where it refuses later. Break: a command that takes the state root with the make of the start.
+/// makes none, and nothing in the state root changes: first with no state file either, where the
+/// commands that open the configuration store refuse at their look for it, then with a state file,
+/// where each reaches the lock. A restore makes it, with mode 0644, also where it refuses later.
+/// Breaks: a command that takes the state root with the make of the start, and a look for the
+/// state file that refuses a state root that holds one.
 #[test]
 fn only_the_start_and_a_restore_make_the_lock_file() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let state = dir.path().join("state");
     std::fs::create_dir_all(&state).expect("the state root can be made");
-    let before = listing(&state);
-    for (args, words) in COMMANDS {
-        let args = with_output(dir.path(), args);
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        match run(dir.path(), &args) {
-            Ended::Stopped(false, stderr) => {
-                assert!(stderr.contains(words), "{args:?}: {stderr}");
-            }
-            other => panic!("{args:?} was not refused: {other:?}"),
+    for with_the_file in [false, true] {
+        if with_the_file {
+            state::testing::state_file(&state).expect("the state file");
         }
-        assert!(
-            !state.join("owner.lock").exists(),
-            "{args:?} made the lock file"
-        );
-        assert_eq!(listing(&state), before, "{args:?} changed the state root");
+        let before = listing(&state);
+        for (args, alone, with_it) in COMMANDS {
+            let words = if with_the_file { with_it } else { alone };
+            let args = with_output(dir.path(), args);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            match run(dir.path(), &args) {
+                Ended::Stopped(false, stderr) => {
+                    assert!(stderr.contains(words), "{with_the_file} {args:?}: {stderr}");
+                }
+                other => panic!("{with_the_file} {args:?} was not refused: {other:?}"),
+            }
+            assert!(
+                !state.join("owner.lock").exists(),
+                "{with_the_file} {args:?} made the lock file"
+            );
+            assert_eq!(
+                listing(&state),
+                before,
+                "{with_the_file} {args:?} changed the state root"
+            );
+        }
     }
 
     let archive = dir.path().join("missing.tar.gz").display().to_string();
@@ -280,7 +309,7 @@ fn an_unreadable_state_root_changes_no_root() {
     runs.extend(
         COMMANDS
             .iter()
-            .map(|(args, _)| with_output(dir.path(), args)),
+            .map(|(args, _, _)| with_output(dir.path(), args)),
     );
     let mut seen = Vec::new();
     for args in runs {
@@ -298,4 +327,71 @@ fn an_unreadable_state_root_changes_no_root() {
         );
         assert!(same, "{args} changed a root");
     }
+}
+
+/// `config apply -` on a state root that holds its lock and no state file refuses before it reads
+/// standard input: what the pipe holds stays in it for its next reader. Break: the look for the
+/// state file after the read, in the open of the manager, and the apply waits on the pipe.
+#[test]
+fn an_apply_from_standard_input_refuses_a_root_with_no_state_file_and_reads_nothing() {
+    use std::io::Read as _;
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let state = dir.path().join("state");
+    std::fs::create_dir_all(&state).expect("the state root can be made");
+    drop(state::Owner::take(&state).expect("the lock of the state root"));
+    let runtime = dir.path().join("run");
+    std::fs::create_dir_all(&runtime).expect("the runtime root can be made");
+    // Both ends close at the exec, so the child holds the read end as its standard input alone.
+    let (reader, writer) =
+        rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).expect("a pipe");
+    let text = b"max_retries = 5\n";
+    assert_eq!(
+        rustix::io::write(&writer, text).expect("the pipe takes the text"),
+        text.len()
+    );
+    let kept = rustix::io::fcntl_dupfd_cloexec(&reader, 0).expect("a second read end");
+    let mut process = Command::new(BINARY)
+        .arg("--data-dir")
+        .arg(dir.path())
+        .arg("--runtime-dir")
+        .arg(&runtime)
+        .args(["config", "apply", "-", "--as-file", "server.toml"])
+        .env("TADORU_LOG", "warn")
+        .env_remove("TADORU_LOG_FORMAT")
+        .env_remove("RUST_LOG")
+        .stdin(Stdio::from(reader))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the binary starts");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = process.try_wait().expect("the status of the binary") {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = process.kill();
+            let _ = process.wait();
+            panic!("the apply waited on standard input");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut stderr = String::new();
+    process
+        .stderr
+        .take()
+        .expect("standard error is piped")
+        .read_to_string(&mut stderr)
+        .expect("standard error reads");
+    assert!(!status.success(), "{stderr}");
+    assert!(
+        stderr.contains("no server made it yet. Start the server once"),
+        "{stderr}"
+    );
+    drop(writer);
+    let mut left = Vec::new();
+    std::fs::File::from(kept)
+        .read_to_end(&mut left)
+        .expect("the pipe reads");
+    assert_eq!(left, text, "the apply read standard input");
 }
