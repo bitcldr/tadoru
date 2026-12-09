@@ -85,6 +85,20 @@ pub fn hold_witness_for_tests(manager: &ConfigManager) -> impl Sized + '_ {
 #[allow(dead_code)]
 fn hold_witness_for_tests() {}
 
+/// Hold the lock of the command applier of `manager` until the value goes, as a load, a check or a
+/// publish holds it, for a test of a reader that must not wait for it. `None` where the applier is
+/// closed.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn hold_applier_for_tests(manager: &ConfigManager) -> Option<impl Sized + '_> {
+    manager.hold_applying().ok()
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn hold_applier_for_tests() {}
+
 /// Make `manager` write a file under a name the walk skips, or a new name outside ASCII or in
 /// another case, while `on`, as a build before those refusals did, so a test can make the revision
 /// such a build left behind. Only in a test build with debug assertions: `cargo build --release

@@ -427,7 +427,7 @@ pub use handles::{StoppedHandle, WitnessHandle, ZonesHandle};
 pub use hooks::older_build_for_tests;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{
-    hold_witness_for_tests, note_due_for_tests, publish_view_for_tests,
+    hold_applier_for_tests, hold_witness_for_tests, note_due_for_tests, publish_view_for_tests,
     set_checkpoint_limits_for_tests,
 };
 use ids::adopt_id;
