@@ -280,6 +280,9 @@ use prune::rows::prune_beside;
 pub use reader::{Answered, Breakdown, Hourly, LIVE_HOURS, Ranked, Reader, Top, Transports};
 pub use reset::Emptied;
 pub use reset::MARKER as RESET_MARKER;
+// How long a row is kept and how much room the log takes: a value of the settings, in
+// `tadoru-core` so that `config` reads it with no edge to this crate. Its path here stays.
+pub use tadoru_core::query_log_settings::Retention;
 use writer::opening::{count_while_off, place_in_thread};
 pub use writer::redaction::Column;
 use writer::{Dropped, Ended, said_ready, write_rows};
@@ -335,71 +338,6 @@ struct Watching {
     watch: old_copy::Watch,
     told: Option<OldCopy>,
     last: Instant,
-}
-
-/// How long a row is kept, and how much room the query log may take.
-///
-/// Age alone is not a bound, because a busy network fills a disk in a week. Size
-/// alone loses "what happened last month" on a quiet one. The size limit is the
-/// one that protects the machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Retention {
-    pub max_age: Duration,
-    /// The room of the data of the file: the rows, the gap records, the hourly counts and their
-    /// lists. Free pages that SQLite reuses do not count. On the disk the write-ahead log does not
-    /// count either, and in memory it does.
-    pub max_bytes: u64,
-    /// How long the hourly counts and their lists are kept. Their own age, because a bucket
-    /// outlives the rows it came from, which is what makes a question about last year
-    /// answerable. The lists can go before it, to their share of the size.
-    pub stats_max_age: Duration,
-}
-
-/// The part of [`Retention::max_bytes`] that the lists take at most, and the counts: one in four.
-const SHARE_OF: u64 = 4;
-
-impl Retention {
-    /// About the most that the hourly counts of one day take: 24 buckets with their types and
-    /// codes, at about 2.5 KiB an hour.
-    pub const COUNTS_PER_DAY: u64 = 60 * 1024;
-
-    /// A quarter of [`Self::max_bytes`]: the most that the three lists of the hours take
-    /// together, and the most that the hourly counts may take. So the rows keep at least half,
-    /// which is what an operator reads to find out why a name failed.
-    pub const fn share(&self) -> u64 {
-        self.max_bytes / SHARE_OF
-    }
-
-    /// The days of [`Self::stats_max_age`], each part of a day counted as a day, to the
-    /// nanosecond: a day and one nanosecond is two days.
-    pub const fn stats_days(&self) -> u64 {
-        const DAY: u64 = 24 * 60 * 60;
-        let seconds = self.stats_max_age.as_secs();
-        let part = !seconds.is_multiple_of(DAY) || self.stats_max_age.subsec_nanos() != 0;
-        seconds / DAY + part as u64
-    }
-
-    /// What the counts of [`Self::stats_max_age`] take at most, at [`Self::COUNTS_PER_DAY`] for
-    /// each day or part of one ([`Self::stats_days`]).
-    pub const fn counts_bytes(&self) -> u64 {
-        self.stats_days().saturating_mul(Self::COUNTS_PER_DAY)
-    }
-
-    /// Whether the counts fit their share. The configuration refuses bounds where they do not,
-    /// because the counts are pruned by age alone.
-    pub const fn counts_fit(&self) -> bool {
-        self.counts_bytes() <= self.share()
-    }
-
-    /// The least [`Self::max_bytes`] whose share holds the counts of [`Self::stats_max_age`].
-    pub const fn least_bytes_for_counts(&self) -> u64 {
-        self.counts_bytes().saturating_mul(SHARE_OF)
-    }
-
-    /// The most whole days of counts that the share of [`Self::max_bytes`] holds.
-    pub const fn most_days_of_counts(&self) -> u64 {
-        self.share() / Self::COUNTS_PER_DAY
-    }
 }
 
 /// What the writer may write, which a change can move.
@@ -599,18 +537,6 @@ impl Limits {
         self.current
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-impl Default for Retention {
-    fn default() -> Self {
-        Self {
-            max_age: Duration::from_secs(30 * 24 * 60 * 60),
-            max_bytes: 512 * 1024 * 1024,
-            // Five years. A bucket is about 2.5 KiB at most, so five years of them fit a quarter
-            // of the default size.
-            stats_max_age: Duration::from_secs(1826 * 24 * 60 * 60),
-        }
     }
 }
 

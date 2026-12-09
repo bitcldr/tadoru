@@ -31,6 +31,7 @@ pub mod listener_device;
 pub mod negative;
 pub mod node_secret;
 pub mod prefetch;
+pub mod query_log_settings;
 pub mod rates;
 pub mod rebinding;
 pub mod recursion;
