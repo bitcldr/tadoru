@@ -2,7 +2,9 @@
 //! rows that a start reads. Damage refuses the open with [`StoreError::Unreadable`], with the part
 //! named, and nothing makes the ledger again.
 
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
@@ -68,10 +70,7 @@ pub(super) fn check(connection: &Connection) -> Result<(), StoreError> {
     let found = schema::objects(connection, "main")
         .map_err(|error| damaged("sqlite_master", "reading the schema of the ledger", &error))?;
     let version = MIGRATIONS.iter().map(|m| m.version).max().unwrap_or(0);
-    let reference = reference(version)?;
-    let wanted = schema::objects(&reference, "main")
-        .map_err(|error| StoreError::failed("reading the reference of the ledger", &error))?;
-    let (wanted, sequence) = schema::split_sequence(wanted);
+    let (wanted, sequence) = schema::split_sequence(wanted(version)?.to_vec());
     hold(&found, &wanted, sequence.as_ref())?;
     for (table, sql) in ROWS {
         let broken: i64 = connection
@@ -181,9 +180,7 @@ fn older_schema(connection: &Connection, path: &Path) -> Result<(), StoreError> 
     if as_new {
         return whole(connection, path);
     }
-    let wanted = schema::objects(&reference(version)?, "main")
-        .map_err(|error| StoreError::failed("reading the reference of the ledger", &error))?;
-    let (wanted, sequence) = schema::split_sequence(wanted);
+    let (wanted, sequence) = schema::split_sequence(wanted(version)?.to_vec());
     hold(&found, &wanted, sequence.as_ref())
 }
 
@@ -236,9 +233,36 @@ fn unread_schema(error: &rusqlite::Error) -> StoreError {
     damaged("sqlite_master", "reading the schema of the ledger", error)
 }
 
+/// The objects of the reference of the ledger at `version`, made once in a process for each
+/// version. The steps are code of the build, so the reference at a version does not change, and
+/// each make runs every step on a database in memory, which took most of the time of an open.
+pub(super) fn wanted(version: u32) -> Result<Arc<[Object]>, StoreError> {
+    static MADE: Mutex<BTreeMap<u32, Arc<[Object]>>> = Mutex::new(BTreeMap::new());
+    let made = |version| {
+        MADE.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&version)
+            .map(Arc::clone)
+    };
+    if let Some(objects) = made(version) {
+        return Ok(objects);
+    }
+    #[cfg(test)]
+    MAKES.with(|makes| makes.set(makes.get() + 1));
+    let objects: Arc<[Object]> = schema::objects(&reference(version)?, "main")
+        .map_err(|error| StoreError::failed("reading the reference of the ledger", &error))?
+        .into();
+    Ok(Arc::clone(
+        MADE.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(version)
+            .or_insert(objects),
+    ))
+}
+
 /// The reference of the ledger at `version`: the steps of this build, and the table of the
 /// versions that the open makes.
-fn reference(version: u32) -> Result<Connection, StoreError> {
+pub(super) fn reference(version: u32) -> Result<Connection, StoreError> {
     let failed =
         |error: rusqlite::Error| StoreError::failed("making the reference of the ledger", &error);
     let reference = schema::reference(MIGRATIONS, version).map_err(failed)?;
@@ -330,6 +354,18 @@ thread_local! {
     /// of the objects, such as a migration by another connection ([`between_for_tests`]).
     static BETWEEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many references [`wanted`] made on this thread.
+    static MAKES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many references [`wanted`] made on this thread.
+#[cfg(test)]
+pub(super) fn makes_for_tests() -> usize {
+    MAKES.with(std::cell::Cell::get)
 }
 
 /// Run `step` once in the next check before the migrations on this thread, between its read of the

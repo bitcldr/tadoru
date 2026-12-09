@@ -688,3 +688,33 @@ fn the_statements_of_each_open_run_after_its_check() {
         .record_highest(place)
         .unwrap();
 }
+
+/// The reference that the check keeps for a version is the one that the steps of the build make
+/// at that version, at the newest version and at an older one, at a first read and at the next.
+/// Break: a reference kept by no version, and the older version reads the newest.
+#[test]
+fn the_kept_reference_is_the_one_that_the_steps_make() {
+    let newest = super::MIGRATIONS.iter().map(|m| m.version).max().unwrap();
+    for version in [newest, newest - 1, newest] {
+        let fresh =
+            crate::part_copy::schema::objects(&super::check::reference(version).unwrap(), "main")
+                .unwrap();
+        assert_eq!(*super::check::wanted(version).unwrap(), *fresh, "{version}");
+        assert_eq!(*super::check::wanted(version).unwrap(), *fresh, "{version}");
+    }
+}
+
+/// The check makes the reference of a version once in a process: once a version is kept, each open
+/// and each read alone reads the kept one. Break: no reference kept, and each open makes one.
+#[test]
+fn an_open_makes_no_reference_once_one_is_kept() {
+    let dir = ledger();
+    let newest = super::MIGRATIONS.iter().map(|m| m.version).max().unwrap();
+    super::check::wanted(newest).unwrap();
+    let before = super::check::makes_for_tests();
+    for _ in 0..3 {
+        ControlStore::open(dir.path()).unwrap().close().unwrap();
+        drop(ControlStore::open_read_only(dir.path()).unwrap());
+    }
+    assert_eq!(super::check::makes_for_tests(), before);
+}
