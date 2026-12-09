@@ -3229,6 +3229,14 @@ mod parts;
 pub use parts::accounts_entry;
 use parts::{PARTS_DIRECTORY, under_parts, witness_entry, written_part};
 mod query_log;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the staging of a backup and of a restore is its caller to come"
+    )
+)]
+mod safe_path;
 pub mod self_signed;
 pub use query_log::{QueryLogPlan, plan_query_log, write_query_log_place};
 
@@ -3236,6 +3244,10 @@ pub use query_log::{QueryLogPlan, plan_query_log, write_query_log_place};
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[cfg_attr(not(debug_assertions), allow(unused_imports))]
 mod query_log_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod safe_path_tests;
 
 #[cfg(test)]
 mod tests;
