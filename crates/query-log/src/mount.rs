@@ -41,6 +41,12 @@ pub(crate) use memory::{Entry, Figures, MOST_ENTRIES, credit, fake, untrusted};
 mod tree_tests;
 
 #[cfg(test)]
+mod bounds_figures_tests;
+#[cfg(test)]
+mod bounds_reads_tests;
+#[cfg(test)]
+mod bounds_rollup_tests;
+#[cfg(test)]
 mod bounds_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod flood_tests;

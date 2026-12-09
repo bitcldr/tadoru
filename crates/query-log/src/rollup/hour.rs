@@ -91,6 +91,20 @@ pub struct Figures {
     pub sampling: Sampling,
 }
 
+/// What an hour holds against its bounds: the keys of each map of the top lists (the names, the
+/// clients and the blocked names) and the weight of each map in `other`, the bytes of the maps,
+/// the devices and their bytes, and the times taken.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Holding {
+    pub(crate) keys: [usize; 3],
+    pub(crate) past: [u64; 3],
+    pub(crate) top_bytes: usize,
+    pub(crate) devices: usize,
+    pub(crate) device_bytes: usize,
+    pub(crate) times: usize,
+}
+
 /// The counters of one hour.
 #[derive(Debug)]
 pub struct Hour {
@@ -292,6 +306,19 @@ impl Hour {
     #[cfg(test)]
     pub(super) fn holds_devices(&self) -> bool {
         !self.devices.is_empty() || self.device_bytes > 0
+    }
+
+    /// What the hour holds against its bounds, for the tests of the bounds of memory.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> Holding {
+        Holding {
+            keys: self.tops.each_ref().map(|top| top.keys.len()),
+            past: self.tops.each_ref().map(|top| top.other),
+            top_bytes: self.top_bytes,
+            devices: self.devices.len(),
+            device_bytes: self.device_bytes,
+            times: self.times.len(),
+        }
     }
 
     /// How the questions of the hour were kept.
