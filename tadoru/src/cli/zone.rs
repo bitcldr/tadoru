@@ -14,6 +14,15 @@ use super::{
 
 pub(in crate::cli) mod zone_convert;
 
+/// The kind that `zone create` makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum CreateKind {
+    /// A primary zone, with a `records.zone` of the defaults.
+    Primary,
+    /// A secondary zone, which copies its records from its primaries by zone transfer.
+    Secondary,
+}
+
 /// What a zone command asks for.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum ZoneCommand {
@@ -211,9 +220,13 @@ pub enum ZoneCommand {
     },
     /// Make a primary zone in the running server, with a `records.zone` of the defaults: the SOA
     /// record, and the NS record of one name server with its addresses where it is inside the zone.
+    /// With `--kind secondary` it makes a secondary zone instead, which copies its records from
+    /// its primaries.
     ///
-    /// It needs the server running. A zone of that id that exists is refused, so where the answer
-    /// of a create was lost, the refusal says that the create can have landed.
+    /// A secondary zone needs `--primary` and takes no `--name-server` and no `--address`. It
+    /// holds no records until its first transfer, so `tadoru zone list` shows it as `unloaded`
+    /// until then. It needs the server running. A zone of that id that exists is refused, so where
+    /// the answer of a create was lost, the refusal says that the create can have landed.
     Create {
         /// The id of the new zone, the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]
@@ -221,13 +234,21 @@ pub enum ZoneCommand {
         /// The name the zone answers for, such as `home.arpa`.
         #[arg(long, value_name = "NAME")]
         name: String,
-        /// The name server of the NS record. Left out, `zones.name_server` of `server.toml`.
+        /// The kind of the new zone.
+        #[arg(long, value_enum, default_value = "primary")]
+        kind: CreateKind,
+        /// The name server of the NS record of a primary. Left out, `zones.name_server` of
+        /// `server.toml`.
         #[arg(long, value_name = "HOST")]
         name_server: Option<String>,
         /// An address of the name server, where it is inside the zone. Give it once for each
         /// address.
         #[arg(long = "address", value_name = "ADDRESS")]
         addresses: Vec<std::net::IpAddr>,
+        /// A primary of a secondary zone: an address, with a port after it or none for 53. Give it
+        /// once for each primary, one to eight.
+        #[arg(long = "primary", value_name = "ADDRESS")]
+        primaries: Vec<String>,
     },
     /// Delete a zone from the running server: its directory in the configuration, in one revision.
     ///
@@ -308,16 +329,22 @@ pub enum ZoneCommand {
         #[arg(long)]
         check: bool,
     },
-    /// Ask a stub zone that learns its servers from primaries to refresh now, before its timers.
+    /// Ask a stub zone that learns its servers from primaries, or a secondary zone, to refresh
+    /// now, before its timers.
     ///
     /// The server starts a refresh at most once a minute for a zone, and the command prints what
     /// the ask did: whether it started a refresh, whether one runs, whether the zone waits for a
     /// free place, and when the next ask can start one. `GET /api/zones/{id}` shows the result, as
-    /// `stub.last_try`. It needs the server running.
+    /// `stub.last_try` or `secondary.last_try`. It needs the server running.
     Refresh {
         /// The zone, by the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]
         zone: String,
+        /// For a secondary zone: take the whole zone by transfer, with no check of the serial
+        /// first. A check that finds an equal serial keeps the copy, so this is the way to find a
+        /// primary that kept its serial and changed its records.
+        #[arg(long)]
+        full: bool,
     },
     /// Make the journal of dynamic updates of a zone again, or cut it, where the server cannot use
     /// it, or state whether a zone was frozen.
@@ -581,13 +608,23 @@ pub fn zone(
         ZoneCommand::Create {
             zone,
             name,
+            kind,
             name_server,
             addresses,
+            primaries,
         } => (
             "create",
-            roots().and_then(|roots| {
-                create_zone(&roots, &zone, &name, name_server.as_deref(), &addresses)
-            }),
+            create_kind_checked(kind, name_server.as_deref(), &addresses, &primaries).and_then(
+                |()| {
+                    roots().and_then(|roots| match kind {
+                        CreateKind::Primary => {
+                            create_zone(&roots, &zone, &name, name_server.as_deref(), &addresses)
+                        }
+                        CreateKind::Secondary => create_secondary(&roots, &zone, &name, &primaries)
+                            .map(|said| println!("{said}")),
+                    })
+                },
+            ),
         ),
         ZoneCommand::Delete { zone } => (
             "delete",
@@ -626,9 +663,12 @@ pub fn zone(
                 zone_convert::convert_zone(&roots, &zone, &convert, check)
             }),
         ),
-        ZoneCommand::Refresh { zone } => (
+        ZoneCommand::Refresh { zone, full } => (
             "refresh",
-            roots().and_then(|roots| zone_convert::refresh_zone(&roots, &zone)),
+            roots().and_then(|roots| match full {
+                true => refresh_full(&roots, &zone).map(|said| say(format_args!("{said}"))),
+                false => zone_convert::refresh_zone(&roots, &zone),
+            }),
         ),
         ZoneCommand::Clock {
             what: ZoneClockCommand::Resume,
@@ -1743,6 +1783,13 @@ fn list_zones(roots: &Roots, json: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The `serving` word of a secondary zone row that holds no usable copy: `unloaded` or `expired`.
+fn copy_stop(row: &serde_json::Value) -> Option<&str> {
+    let kind = row.get("kind").and_then(serde_json::Value::as_str);
+    let serving = row.get("serving").and_then(serde_json::Value::as_str);
+    serving.filter(|word| kind == Some("secondary") && matches!(*word, "unloaded" | "expired"))
+}
+
 /// The lines of `zone list`, from the rows of `GET /api/zones`: the id, the name, the kind, the
 /// state, the serial and the count of records, in columns, and what a zone answers where it is not
 /// served as usual. A frozen zone gives the time of its freeze in UTC. A row with no serial and no
@@ -1767,6 +1814,9 @@ fn zone_lines(rows: &[serde_json::Value]) -> String {
                     Some(since) => format!("frozen since {}", when(since)),
                     None => String::from("frozen"),
                 },
+                // A secondary zone with no copy or with an expired one is not `static` to a
+                // reader: it serves nothing, so its state is the word of that.
+                (_, _) if copy_stop(row).is_some() => text(row, "serving"),
                 (state, _) => state.to_owned(),
             };
             let serial =
@@ -1798,7 +1848,10 @@ fn zone_lines(rows: &[serde_json::Value]) -> String {
         for (width, text) in widths.iter().zip(cell) {
             line.push_str(&format!("{text:<width$}  "));
         }
-        if let Some(serving) = row.get("serving").and_then(serde_json::Value::as_str) {
+        if copy_stop(row).is_some() {
+            // The state column says `unloaded` or `expired` already.
+            line.push_str(&text(row, "reason"));
+        } else if let Some(serving) = row.get("serving").and_then(serde_json::Value::as_str) {
             line.push_str(&format!("{serving}: {}", text(row, "reason")));
         }
         lines.push_str(line.trim_end());
@@ -2027,6 +2080,101 @@ fn create_zone(
     let revision = landed(&answer, "the zone was made")?;
     println!("made zone {id} for {name} as revision {revision}. `tadoru zone list` shows it");
     Ok(())
+}
+
+/// The refusals of the options of `zone create` that the kind decides, before a request goes. A
+/// secondary zone needs a primary and takes no name server and no address, and a primary takes no
+/// primary.
+fn create_kind_checked(
+    kind: CreateKind,
+    name_server: Option<&str>,
+    addresses: &[std::net::IpAddr],
+    primaries: &[String],
+) -> Result<(), String> {
+    match kind {
+        CreateKind::Primary if !primaries.is_empty() => Err(String::from(
+            "--primary is the primary of a secondary zone: add --kind secondary, or take it out",
+        )),
+        CreateKind::Secondary if primaries.is_empty() => Err(String::from(
+            "--kind secondary needs --primary ADDRESS: the server to copy the zone from",
+        )),
+        CreateKind::Secondary if name_server.is_some() || !addresses.is_empty() => {
+            Err(String::from(
+                "--name-server and --address are for a primary: a secondary zone copies its NS record \
+             from its primary",
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `zone create --kind secondary`: `POST /api/zones` with `kind` `secondary` and the primaries,
+/// and no other key, since the server takes no more for that kind. Like `create_zone` it sends no
+/// `If-Match` and no key. The copy loads when the zone transfer ends, not when this returns.
+fn create_secondary(
+    roots: &Roots,
+    zone: &str,
+    name: &str,
+    primaries: &[String],
+) -> Result<String, String> {
+    let id = zone_id(zone)?;
+    let server = zone_server(roots, "create")?;
+    let body = serde_json::json!({
+        "id": id.as_str(),
+        "name": name,
+        "kind": "secondary",
+        "primaries": primaries,
+    })
+    .to_string();
+    let answer = asking(server.change("POST", "/api/zones", &body, None))?;
+    if !answer.ok() {
+        return Err(zone_refused(&answer, "create", &id));
+    }
+    let revision = landed(&answer, "the zone was made")?;
+    Ok(format!(
+        "made secondary zone {id} for {name} from {} as revision {revision}. It serves nothing \
+         until its first transfer ends: `tadoru zone list` shows it as unloaded until then",
+        primaries.join(", ")
+    ))
+}
+
+/// `zone refresh --full`: `POST /api/zones/{id}/refresh` with `{"full": true}`, which asks a
+/// secondary zone for a whole transfer with no check of the serial first. The route takes no key
+/// and no revision. The answer reads as the answer of a refresh without `--full`.
+fn refresh_full(roots: &Roots, zone: &str) -> Result<String, String> {
+    let id = zone_id(zone)?;
+    let server = zone_server(roots, "refresh")?;
+    let answer = asking(server.change(
+        "POST",
+        &format!("/api/zones/{id}/refresh"),
+        r#"{"full":true}"#,
+        None,
+    ))?;
+    if !answer.ok() {
+        return Err(refresh_full_refused(&answer, &id));
+    }
+    let said = zone_convert::refreshed_said(&id, &answer.body)?;
+    Ok(said.replacen(
+        &format!("asked zone {id} to refresh:"),
+        &format!("asked zone {id} to refresh with a whole transfer:"),
+        1,
+    ))
+}
+
+/// What `zone refresh --full` says where the server refused. A stub zone that learns its servers
+/// takes no whole transfer, and the note of a refresh without `--full` would call it a primary.
+fn refresh_full_refused(answer: &crate::socket::Answer, id: &zone::ZoneId) -> String {
+    let said = answer.problem();
+    match problem_type(answer).as_deref() {
+        Some("/problems/zone-kind") if said.contains("only a secondary zone takes") => {
+            format!("{said}. `tadoru zone refresh {id}` without --full refreshes a stub")
+        }
+        Some("/problems/zone-kind") if said.contains("static stub") => format!(
+            "{said}. --full is for a secondary zone, and `tadoru zone refresh {id}` with no flag \
+             refreshes a stub that learns its servers"
+        ),
+        _ => zone_convert::refresh_refused(answer, id),
+    }
 }
 
 /// `zone delete`: `DELETE /api/zones/{id}` over the socket. It sends no `If-Match` and no
@@ -2297,3 +2445,8 @@ pub(super) fn zone_id(zone: &str) -> Result<zone::ZoneId, String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "tests/zone.rs"]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "tests/zone_secondary.rs"]
+mod secondary_tests;

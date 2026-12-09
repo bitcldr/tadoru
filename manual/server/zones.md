@@ -1650,8 +1650,7 @@ request. `DELETE /api/zones/{id}` deletes a stub in one revision: its `zone.toml
 `records.zone` where it is a static stub. The `stub.zone` of a learned stub then goes, as it goes
 when a stub leaves the configuration. Over the socket, the server's own uid and root make and delete
 a stub with no account, as they make and delete a primary. On a TCP [door](glossary.md#door), an
-account with the role `operator` or `admin` is needed. `tadoru zone create` makes primary zones
-alone. [API Reference](api.md) has the request, and [Troubleshooting](troubleshooting.md) has its
+account with the role `operator` or `admin` is needed. `tadoru zone create` makes primary and secondary zones, and no stub. [API Reference](api.md) has the request, and [Troubleshooting](troubleshooting.md) has its
 refusals.
 
 ## Catalog zones

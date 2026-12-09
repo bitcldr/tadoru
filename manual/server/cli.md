@@ -62,7 +62,7 @@ one command's own.
 | `zone enable`       | Needs it. The server turns the zone on                          |
 | `zone disable`      | Needs it. The server turns the zone off                         |
 | `zone convert`      | Needs it. The server changes the kind of the zone               |
-| `zone refresh`      | Needs it. The server refreshes the stub zone                    |
+| `zone refresh`      | Needs it. The server refreshes the stub or secondary zone       |
 | `zone export`       | Works. It asks the server for the zone at its head              |
 | `zone checkpoint`   | Works. The server makes the checkpoint at once                  |
 | `zone import`       | Works. The server imports the master file. `--merge` needs the server running |
@@ -686,12 +686,12 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone list`   | none                                             | `--json`                                                                 |
 | `zone records` | A zone, by its directory under `zones/`         | `--json`                                                                 |
 | `zone change` | A zone, by its directory under `zones/`          | `--add`, `--remove`, `--off`, `--on`, `--ttl`, `--replace`, `--comment`, `--no-comment`, `--expires`, `--no-expires` |
-| `zone create` | The id of the new zone, its directory under `zones/` | `--name`, `--name-server`, `--address`                               |
+| `zone create` | The id of the new zone, its directory under `zones/` | `--name`, `--kind`, `--name-server`, `--address`, `--primary`        |
 | `zone delete` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone enable` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone disable` | A zone, by its directory under `zones/`         | none                                                                     |
 | `zone convert` | A zone, by its directory under `zones/`        | `--kind`, `--name-server`, `--address`, `--serial`, `--primary`, `--server`, `--id`, `--check` |
-| `zone refresh` | A stub zone, by its directory under `zones/`   | none                                                                     |
+| `zone refresh` | A stub or secondary zone, by its directory under `zones/` | `--full`                                                  |
 | `zone export` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone import` | A zone, and a master file or `-` for standard input | `--name`, `--serial`, `--replace`, `--merge`, `--replace-sets`        |
 | `zone checkpoint` | A zone, by its directory under `zones/`      | none                                                                     |
@@ -839,9 +839,13 @@ of more.zone`, and the text of the line follows.
 
 `zone list` prints one line for each zone of the running server. The line holds its id, its name,
 its kind and its state. It holds its serial and its count of records, with how many of them `;off`
-lines turn off. The kind is `primary`, or `stub` for a stub zone where the server lists those, with
-no serial and no count. The state is `dynamic` for a zone with an update policy, `frozen` with the
-time of the freeze in UTC, or `static`. Where a zone does not answer as usual, the line ends with
+lines turn off. The kind is `primary`, `secondary` for a zone that copies its records from a primary
+by zone transfer, or `stub` for a stub zone where the server lists those, with no serial and no
+count. The state is `dynamic` for a zone with an update policy, `frozen` with the
+time of the freeze in UTC, or `static`. A secondary zone that holds no copy yet is `unloaded`, and one whose
+copy expired is `expired`. An unloaded zone has no serial and no count. An expired one keeps the serial of its copy and has no count. The line of each ends with the reason that
+the server gives. The state of the copy of a secondary zone that serves, `fresh`, `due` or
+`retrying`, is not in the list: `GET /api/zones/{id}` shows it, as `secondary.state`. Where a zone does not answer as usual, the line ends with
 what it answers and why: `off` for a zone turned off, `stopped` for one that the server stops for
 its journal, `at_files` and `unsettled`. [A zone that answers SERVFAIL, or takes no
 update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update) says what each means.
@@ -853,6 +857,15 @@ home-arpa  home.arpa.     primary  dynamic                               serial 
 lab        lab.test.      primary  frozen since 2026-10-19 08:12:40 UTC  serial 7           4 records, 1 off
 old        old.test.      primary  static                                serial 3           2 records         off: zone.toml turns the zone off, so it answers no name and takes no update
 corp       corp.example.  stub     static
+```
+
+A list with a secondary zone:
+
+```
+$ tadoru zone list
+ns1-copy  ns1.example.  secondary  static    serial 41  9 records
+new-copy  new.example.  secondary  unloaded                        the secondary zone holds no copy yet, so it answers SERVFAIL for every name until a copy from its primaries loads
+old-copy  old.example.  secondary  expired   serial 7              the copy of the secondary zone passed its deadline with no check of its primaries that worked, so it answers SERVFAIL for every name until a check works or a new copy loads
 ```
 
 `zone records` prints the records of a zone of the running server, one line of a master file each.
@@ -974,8 +987,19 @@ with its files, and `zone enable` and `zone disable` turn a stub zone on and off
 the journal of a primary zone refuses them, and the command gives the words of the server. `zone
 create` and `zone change` do not make or change a stub zone.
 
+`zone create --kind secondary --primary ADDRESS` makes a secondary zone, which copies its records
+from its primaries by zone transfer. `--kind` is `primary`, the default, or `secondary`. Give
+`--primary` once for each primary, an address with a port after it or none for 53, one to eight.
+The command sends the id, the name, the kind and the primaries, and the server writes a `zone.toml`
+and no `records.zone`. A secondary zone takes no `--name-server` and no `--address`, and a primary
+takes no `--primary`: the command refuses those before it sends anything. The zone serves nothing
+until its first transfer ends, so `zone list` shows it as `unloaded` until then. Where the server
+refuses the zone, such as for a ninth primary or an address that it cannot read, the command prints
+its words.
+
 ```bash
 tadoru zone create lab --name lab.test --name-server ns.lab.test --address 192.0.2.53
+tadoru zone create corp --name corp.example --kind secondary --primary 10.0.0.53 --primary 10.0.0.54:5353
 tadoru zone disable lab
 tadoru zone enable lab
 tadoru zone delete lab
@@ -1024,19 +1048,27 @@ convert is lost, `zone list` shows whether the zone is a primary or a stub, and 
 /api/zones/{id}` shows the source of a stub, static or learned, as `stub.source`. A run again that
 finds the kind already is refused with that note.
 
-`zone refresh` asks a stub zone that learns its servers from primaries to ask them now, before its
-timers do. The server starts a refresh at most once a minute for a zone, counted from the start of
-the last try. The command prints whether the ask started a refresh (`started`), whether one runs
-(`running`), whether the zone waits for a free place (`queued`), and the time from which an ask
-can start one (`next refresh at`). `GET /api/zones/{id}` shows the result, as `stub.last_try`. A
-primary holds its own records and needs no refresh, so it is refused. A static stub and a stub that
-is turned off are refused too. A task that is busy or that does not follow
-the zone yet is refused too, and nothing starts, so run the command again. The command sends no key.
+`zone refresh` asks a stub zone that learns its servers from primaries, or a secondary zone, to ask
+its primaries now, before its timers do. The server starts a refresh at most once a minute for a
+zone, counted from the start of the last try. The command prints whether the ask started a refresh
+(`started`), whether one runs (`running`), whether the zone waits for a free place (`queued`), and
+the time from which an ask can start one (`next refresh at`). `GET /api/zones/{id}` shows the
+result, as `stub.last_try` or `secondary.last_try`. A primary holds its own records and needs no
+refresh, so it is refused. A static stub, a stub that is turned off and a secondary zone that is
+turned off are refused too. A task that is busy or that does not follow the zone yet is refused
+too, and nothing starts, so run the command again. The command sends no key.
+
+`zone refresh --full` is for a secondary zone. It asks for the whole zone by transfer, with no
+check of the serial first, and the first line of the answer says so. A check that finds an equal
+serial keeps the copy, so `--full` is the way to find a primary that kept its serial and changed
+its records. A copy that the transfer does not accept is refused as any other, and the zone keeps
+the copy that served. A stub zone refuses `--full`.
 
 ```bash
 tadoru zone convert lab --kind stub --primary 192.0.2.1 --check
 tadoru zone convert lab --kind stub --primary 192.0.2.1
 tadoru zone refresh lab
+tadoru zone refresh corp --full
 ```
 
 `zone checkpoint` writes the updates of the journal of a zone into its `records.zone`, as a new
