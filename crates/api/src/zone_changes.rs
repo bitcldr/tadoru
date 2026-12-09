@@ -49,7 +49,7 @@ pub struct NewZone {
     #[schema(example = "home.arpa")]
     pub name: String,
     /// `primary`, the default, `stub`, `catalog` or `secondary`. A catalog zone takes `id` and
-    /// `name` alone, and a secondary zone `id`, `name` and `primaries` alone.
+    /// `name` alone, and a secondary zone `id`, `name`, `primaries` and `zonemd` alone.
     #[serde(default)]
     pub kind: NewZoneKind,
     /// The name server of the NS set of a primary, an absolute name in ASCII. Left out,
@@ -79,6 +79,13 @@ pub struct NewZone {
     /// `zone.toml` names none. A stub moves no serial, so it takes no `serial`.
     #[serde(default)]
     pub serial: Option<SerialScheme>,
+    /// What a copy of a secondary zone needs of its ZONEMD record to load, as `zonemd` of its
+    /// `zone.toml`: `off`, `verify` or `require`. Left out, or `null`, `zones.zonemd` of
+    /// `server.toml`, and `zone.toml` names none. A secondary zone alone takes it: the other kinds
+    /// copy nothing.
+    #[serde(default)]
+    #[schema(value_type = Option<crate::zone_secondary::ZonemdPolicy>)]
+    pub zonemd: Option<String>,
 }
 
 /// How the server moves the serial of a zone.
@@ -142,8 +149,8 @@ pub struct NewStubServer {
 /// the step of the scheme from 0. A stub with `servers` gets its `zone.toml` and a `records.zone`
 /// of those servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers
 /// from them. A catalog zone gets its `zone.toml` alone, and the server builds its records from
-/// the zones that name it. A secondary zone gets its `zone.toml` alone, with its primaries, and
-/// holds no copy until the first transfer from them.
+/// the zones that name it. A secondary zone gets its `zone.toml` alone, with its primaries and
+/// its `zonemd` where the request names one, and holds no copy until the first transfer from them.
 ///
 /// Role: `operator` or `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
@@ -167,7 +174,7 @@ pub struct NewStubServer {
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A zone of this id exists (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind` and one to eight `primaries`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, or a server outside the zone with an address"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, or a server outside the zone with an address"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
@@ -275,6 +282,11 @@ fn new_zone(
         setting: named.then(|| refusal.key.to_owned()),
         ..unusable(refusal.words)
     })?;
+    // `zonemd` next, a key of a secondary alone, named in `setting` on every kind.
+    let zonemd = zonemd_of(made, asked.zonemd.as_deref()).map_err(|words| Problem {
+        setting: Some(String::from("zonemd")),
+        ..unusable(words)
+    })?;
     // Then the bounds of the lists of that kind, before anything reads them. Too many addresses
     // of a primary are a refusal of the defaults here, as they were before the convert.
     match bound_of(made) {
@@ -360,13 +372,48 @@ fn new_zone(
         Made::Secondary(primaries) => vec![file(
             config::zones::META,
             format!(
-                "{}primaries = {}\n",
+                "{}primaries = {}\n{}",
                 meta_text(&asked.name, "secondary", None),
-                toml_edit::Value::from(toml_edit::Array::from_iter(primaries.iter()))
+                toml_edit::Value::from(toml_edit::Array::from_iter(primaries.iter())),
+                zonemd.map_or_else(String::new, |policy| format!(
+                    "zonemd = \"{}\"\n",
+                    policy.as_str()
+                )),
             ),
         )],
     };
     Ok(config::Payload::Batch(files))
+}
+
+/// The `zonemd` of a new zone that `made` makes, where `word`, the `zonemd` of the request, names
+/// one, or the words of its refusal: a key on a zone of a kind that copies nothing, or a word that
+/// is not one of the values.
+fn zonemd_of(
+    made: Made<'_>,
+    word: Option<&str>,
+) -> Result<Option<config::zones::ZonemdPolicy>, String> {
+    let Some(word) = word else {
+        return Ok(None);
+    };
+    let kind = match made {
+        Made::Secondary(_) => {
+            return config::zones::ZonemdPolicy::parse(word)
+                .map(Some)
+                .ok_or_else(|| {
+                    format!(
+                        "zonemd is {word:?}, and the values are {}",
+                        config::zones::ZonemdPolicy::WORDS.join(", ")
+                    )
+                });
+        }
+        Made::Primary { .. } => "a primary zone",
+        Made::Learned(_) | Made::Static(_) => "a stub zone",
+        Made::Catalog => "a catalog zone",
+    };
+    Err(format!(
+        "zonemd is a key of a secondary zone, and {kind} takes no copy, so it has no ZONEMD to \
+         check. Leave the key out, or set \"kind\": \"secondary\""
+    ))
 }
 
 /// The `records.zone` of a static stub of `apex` with `servers`, from the defaults of `snapshot`:
@@ -500,7 +547,7 @@ impl<'a> KindKeys<'a> {
                         key,
                         &format!(
                             "{key} is a key of a primary or a stub, and a secondary zone takes id, \
-                             name and primaries alone. Leave the key out"
+                             name, primaries and zonemd alone. Leave the key out"
                         ),
                     ),
                     (None, None) => refused(
@@ -675,11 +722,13 @@ fn meta_text(name: &str, kind: &str, serial: Option<SerialScheme>) -> String {
 ///
 /// A request of a primary with none of the keys of a stub keeps form 2, the text it had before
 /// stubs, so a key sent before an upgrade names the same command after it. A request with
-/// `serial` takes form 4, which is form 3 with the scheme on a line of its own at the end. Every
-/// other request takes form 3, which holds every key that is there, an empty list included,
-/// whatever the kind. So a valid and an invalid request under one key are never one command, and
-/// a request of the build before `serial` keeps its command. Review found a primary with
-/// `primaries` named as the primary without them.
+/// `serial` takes form 4, which is form 3 with the scheme on a line of its own at the end. A
+/// request with `zonemd` takes form 5, which is form 3 with the scheme where there is one, then
+/// the word of `zonemd` on a line of its own at the end. Every other request takes form 3, which
+/// holds every key that is there, an empty list included, whatever the kind. So a valid and an
+/// invalid request under one key are never one command, and a request of the build before
+/// `serial` or `zonemd` keeps its command. Review found a primary with `primaries` named as the
+/// primary without them.
 fn new_zone_identity(asked: &NewZone) -> config::Payload {
     fn field(text: &mut String, key: &str, value: &str) {
         text.push_str(&format!("{key} {} {value}\n", value.len()));
@@ -693,11 +742,13 @@ fn new_zone_identity(asked: &NewZone) -> config::Payload {
     let legacy = asked.kind == NewZoneKind::Primary
         && asked.primaries.is_none()
         && asked.servers.is_none()
-        && asked.serial.is_none();
-    let mut text = String::from(match (legacy, asked.serial) {
-        (true, _) => "tadoru new zone, form 2\n",
-        (false, None) => "tadoru new zone, form 3\n",
-        (false, Some(_)) => "tadoru new zone, form 4\n",
+        && asked.serial.is_none()
+        && asked.zonemd.is_none();
+    let mut text = String::from(match (legacy, asked.serial, &asked.zonemd) {
+        (true, ..) => "tadoru new zone, form 2\n",
+        (false, _, Some(_)) => "tadoru new zone, form 5\n",
+        (false, None, None) => "tadoru new zone, form 3\n",
+        (false, Some(_), None) => "tadoru new zone, form 4\n",
     });
     if !legacy {
         text.push_str(match asked.kind {
@@ -747,6 +798,9 @@ fn new_zone_identity(asked: &NewZone) -> config::Payload {
             "serial",
             config::zone_defaults::serial_word(scheme.into()),
         );
+    }
+    if let Some(word) = asked.zonemd.as_deref() {
+        field(&mut text, "zonemd", word);
     }
     config::Payload::CreateFile {
         path: PathBuf::from(zone_store::zones::DIR),
@@ -1196,3 +1250,10 @@ mod tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "zone_changes/secondary_tests.rs"]
 mod secondary_tests;
+
+// The tests make a manager that takes a secondary, through a hook of `config` that a build with
+// debug assertions alone holds.
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "zone_changes/zonemd_tests.rs"]
+mod zonemd_tests;

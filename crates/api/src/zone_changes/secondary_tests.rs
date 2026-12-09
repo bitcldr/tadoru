@@ -126,8 +126,8 @@ async fn a_secondary_refuses_each_key_of_another_kind() {
         assert_eq!(
             answer["detail"],
             format!(
-                "{key} is a key of a primary or a stub, and a secondary zone takes id, name and \
-                 primaries alone. Leave the key out"
+                "{key} is a key of a primary or a stub, and a secondary zone takes id, name, \
+                 primaries and zonemd alone. Leave the key out"
             ),
             "{key}"
         );
@@ -227,6 +227,7 @@ fn a_secondary_and_a_learned_stub_with_one_key_are_two_commands() {
             primaries: Some(vec![String::from("192.0.2.53")]),
             servers: None,
             serial: None,
+            zonemd: None,
         });
         let config::Payload::CreateFile { content, .. } = identity else {
             panic!("{identity:?}");

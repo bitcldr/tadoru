@@ -1227,8 +1227,8 @@ pub fn stubs_in(
 }
 
 /// A secondary zone of a set: its id, its name, its primaries, and the bounds of its timers and its
-/// `zonemd` in force, from its `zone.toml` and else from `[zones]`. Only [`secondaries_in`] makes
-/// one.
+/// `zonemd` in force, from its `zone.toml` and else from `[zones]`, beside the `zonemd` that its
+/// `zone.toml` writes. Only [`secondaries_in`] makes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecondaryZone {
     id: ZoneId,
@@ -1236,6 +1236,7 @@ pub struct SecondaryZone {
     primaries: Primaries,
     bounds: zone::copy::CopyBounds,
     zonemd: ZonemdPolicy,
+    written_zonemd: Option<ZonemdPolicy>,
 }
 
 impl SecondaryZone {
@@ -1261,6 +1262,11 @@ impl SecondaryZone {
     /// What a copy needs of its ZONEMD record to load, in force.
     pub fn zonemd(&self) -> ZonemdPolicy {
         self.zonemd
+    }
+
+    /// The `zonemd` that `zone.toml` writes, or `None` where the zone takes the one of `[zones]`.
+    pub fn written_zonemd(&self) -> Option<ZonemdPolicy> {
+        self.written_zonemd
     }
 }
 
@@ -1293,6 +1299,7 @@ pub fn secondaries_in(
             primaries: secondary.primaries().clone(),
             bounds: secondary.bounds(defaults, &meta_path)?,
             zonemd: secondary.zonemd(defaults),
+            written_zonemd: secondary.written_zonemd(),
         });
     }
     Ok(secondaries)

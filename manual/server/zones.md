@@ -296,6 +296,19 @@ SHA-384 and SHA-512. Any number reads. A digest of fewer than 12 bytes is a refu
 either form. The server writes the record back on one line, with the digest as one word in small
 letters. It serves the record as the file holds it, and makes no ZONEMD of its own.
 
+A secondary zone checks the ZONEMD record of each copy that it takes, as its `zonemd` says
+([ZONEMD of a secondary](configuration.md#zonemd-of-a-secondary)). `POST /api/zones` of a secondary
+takes `zonemd` too, and `PATCH /api/zones/{id}` changes it, with `null` to take `zones.zonemd` of
+`server.toml`. `GET /api/zones/{id}` shows it in `secondary.zonemd`, as the `zone.toml` writes it,
+or `null` where the zone takes `zones.zonemd`. `secondary.verification` shows the last check of a
+copy, by a try or at the start: when it ran, the serial of the copy, its `outcome` (`verified`,
+`absent`, `unsupported` or `refused`), the `reason` of a refusal, such as `digest` or `serial`, the
+`scheme` and the `algorithm` of the record that decided, and the words of the server. It is absent
+before the first check of this run of the server, where `zonemd` is `off`, and for a zone that
+`enabled = false` turns off. A copy that a check refused does not load, so the zone keeps the copy
+that it had, and `last_try` names the reason as `zonemd: digest` and the like. [A copy fails its
+ZONEMD verification](troubleshooting.md#a-copy-fails-its-zonemd-verification) has each reason.
+
 A build before this one kept type 63 as bytes. So a zone file, or a file that an update of such a
 build wrote, can hold a line such as `TYPE63 \# 5 0000000101`, with fewer than 18 bytes of data:
 the three numbers take 6, and the digest 12 at least. This build refuses that line, at the next start

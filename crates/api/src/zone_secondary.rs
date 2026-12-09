@@ -5,7 +5,7 @@
 //! Each value comes from what is published, with no lock of the applier: the zone of the set,
 //! which holds the serial of its copy and the cell of its deadline, the report of the tries that
 //! the refresh task publishes, and the `zone.toml` of the revision, read on a blocking thread for
-//! the bounds of the timers.
+//! the bounds of the timers and the value of `zonemd`.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -18,6 +18,10 @@ use zone::copy::{
 };
 
 use crate::{ApiState, Published};
+
+mod zonemd;
+
+pub use zonemd::{ZonemdPolicy, ZonemdReason, ZonemdVerificationOutcome, ZonemdVerificationRow};
 
 /// The words of a secondary zone that holds no copy, as `reason` of a zone row and of the health
 /// report give them. No address and no serial, because every caller on the socket reads the
@@ -128,6 +132,19 @@ pub struct SecondaryRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub bounds: Option<CopyBoundsRow>,
+    /// The `zonemd` of `zone.toml`: what a copy needs of its ZONEMD record to load. `null` where
+    /// the file names none, so the zone takes `zones.zonemd` of `server.toml`. Absent where
+    /// `bounds` is: the read of the `zone.toml` of the revision failed, did not end within 2
+    /// seconds, or did not start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<ZonemdPolicy>, nullable = true)]
+    pub zonemd: Option<Option<ZonemdPolicy>>,
+    /// The last ZONEMD verification of a copy, by a try or by the start, from the report of the
+    /// refresh task. Absent before the first verification of this run of the server, where the
+    /// `zonemd` in force is `off`, and where the task does not follow the zone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub verification: Option<ZonemdVerificationRow>,
     /// Where the copy stands, from the report of the refresh task. `pending` where the task does
     /// not follow the zone yet, as for a moment after a revision, or where no task reports.
     /// Absent for a zone that `zone.toml` turns off: the task does not follow it.
@@ -340,6 +357,11 @@ pub(crate) fn row_of(
         .and_then(zone::Notifiers::from)
         .map(|nets| nets.iter().map(ToString::to_string).collect());
     let bounds = settings.map(config::zones::SecondaryZone::bounds);
+    let zonemd = settings.map(|settings| settings.written_zonemd().map(ZonemdPolicy::from));
+    // The report can hold a verification of the value before a revision to `off` for a moment, so
+    // the value in force, from `zone.toml` or `[zones]`, hides it too, where the file read.
+    let verifies =
+        settings.is_none_or(|settings| settings.zonemd() != config::zones::ZonemdPolicy::Off);
     // A check moves the deadline first and the last check next, with no lock. The last check is
     // read first, with acquire order, so a read that shows the last check of a check shows its
     // deadline too, and a read while a check ends shows at most its deadline beside the last check
@@ -371,6 +393,8 @@ pub(crate) fn row_of(
         primaries,
         notify_from,
         bounds: bounds.map(bounds_row),
+        zonemd,
+        verification: None,
         state: followed.then(|| {
             SecondaryState::of(tries.map_or(CopyState::Pending, |tries| tries.state_of(zone.id())))
         }),
@@ -383,6 +407,11 @@ pub(crate) fn row_of(
     };
     if let Some(tried) = tried {
         with_tries(&mut row, tried, now);
+        row.verification = tried
+            .verification
+            .as_ref()
+            .filter(|_| verifies)
+            .map(zonemd::verification_row);
     }
     row
 }

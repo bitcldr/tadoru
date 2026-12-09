@@ -366,6 +366,7 @@ async fn one_secondary_with_a_copy_gives_each_field() {
             "primaries": ["192.0.2.53:53", "[2001:db8::53]:5300"],
             "notify_from": ["198.51.100.0/24"],
             "bounds": {"min_refresh": 600, "max_refresh": 86400, "min_retry": 60, "max_retry": 1800},
+            "zonemd": null,
             "state": "fresh",
             "copy": {
                 "serial": 5,
@@ -939,3 +940,4 @@ fn the_values_of_a_secondary_are_named_by_literal() {
 }
 
 mod stamp;
+mod zonemd;

@@ -28,6 +28,11 @@ fn table(lines: &str) -> Result<ZoneDefaults, ConfigError> {
 /// The `zonemd` in force of the secondary whose `zone.toml` adds `lines`, in a set whose `[zones]`
 /// holds `zones`.
 fn in_force(lines: &str, zones: &str) -> ZonemdPolicy {
+    found(lines, zones).zonemd()
+}
+
+/// The secondary whose `zone.toml` adds `lines`, as the set whose `[zones]` holds `zones` gives it.
+fn found(lines: &str, zones: &str) -> SecondaryZone {
     let files = [(
         format!("{DIR}/corp/{META}"),
         format!("{SECONDARY_TEXT}{lines}"),
@@ -41,7 +46,7 @@ fn in_force(lines: &str, zones: &str) -> ZonemdPolicy {
     let [secondary] = found.as_slice() else {
         panic!("one secondary, and the set gives {found:?}");
     };
-    secondary.zonemd()
+    secondary.clone()
 }
 
 /// The value that `zone.toml` writes, as the secondary reads it.
@@ -280,4 +285,22 @@ fn the_key_is_checked_after_the_keys_of_the_kind() {
     )
     .expect_err("a key of a primary");
     assert_eq!(refused.setting.as_deref(), Some("serial"));
+}
+
+/// The secondary of a set keeps the `zonemd` that its `zone.toml` writes beside the value in
+/// force: `None` where the file writes none, under a `[zones]` that writes `require` too, and the
+/// word of the file where it writes one, also where it is the word of the table. The read of a
+/// zone in the API shows it. Break: the value in force kept as the written one.
+#[test]
+fn a_secondary_of_a_set_keeps_the_value_that_its_file_writes() {
+    let table = "zonemd = \"require\"\n";
+    let none = found("", table);
+    assert_eq!(none.zonemd(), ZonemdPolicy::Require);
+    assert_eq!(none.written_zonemd(), None);
+    let same = found("zonemd = \"require\"\n", table);
+    assert_eq!(same.zonemd(), ZonemdPolicy::Require);
+    assert_eq!(same.written_zonemd(), Some(ZonemdPolicy::Require));
+    let own = found("zonemd = \"off\"\n", table);
+    assert_eq!(own.zonemd(), ZonemdPolicy::Off);
+    assert_eq!(own.written_zonemd(), Some(ZonemdPolicy::Off));
 }

@@ -2079,6 +2079,7 @@ fn the_identity_of_a_creation_is_stable() {
         primaries: None,
         servers: None,
         serial: None,
+        zonemd: None,
     });
     let config::Payload::CreateFile { content, .. } = &identity else {
         panic!("{identity:?}");

@@ -2071,8 +2071,8 @@ is inside the zone. With `serial`, its `zone.toml` names that scheme, and its fi
 the step of the scheme from 0. A stub with `servers` gets its `zone.toml` and a `records.zone`
 of those servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers
 from them. A catalog zone gets its `zone.toml` alone, and the server builds its records from
-the zones that name it. A secondary zone gets its `zone.toml` alone, with its primaries, and
-holds no copy until the first transfer from them.
+the zones that name it. A secondary zone gets its `zone.toml` alone, with its primaries and
+its `zonemd` where the request names one, and holds no copy until the first transfer from them.
 
 Role: `operator` or `admin`, or the server's own uid or root on the socket.
 
@@ -2083,12 +2083,13 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `addresses` | array of string | no | The addresses of the name server of a primary, where it is inside the zone, and only then. Sixteen at most. A stub takes no `addresses`, not even an empty list. |
 | body | `id` | string | yes | The id of the zone, the name of its directory under `zones/`: lower-case letters, digits and hyphens, 40 at most. |
-| body | `kind` | [`NewZoneKind`](#schema-newzonekind) | no | `primary`, the default, `stub`, `catalog` or `secondary`. A catalog zone takes `id` and `name` alone, and a secondary zone `id`, `name` and `primaries` alone. |
+| body | `kind` | [`NewZoneKind`](#schema-newzonekind) | no | `primary`, the default, `stub`, `catalog` or `secondary`. A catalog zone takes `id` and `name` alone, and a secondary zone `id`, `name`, `primaries` and `zonemd` alone. |
 | body | `name` | string | yes | The apex of the zone, an absolute name in ASCII. A label outside ASCII is written as its A-label, which starts with `xn--`. |
 | body | `name_server` | string | no | The name server of the NS set of a primary, an absolute name in ASCII. Left out, `zones.name_server` of `server.toml`. |
 | body | `primaries` | array of string | no | The primaries of a stub that learns its servers from them, or of a secondary zone that copies its records from them, as `primaries` of `zone.toml` takes them: an address, with a port after it or without one for 53. One to eight. A stub takes `primaries` or `servers`, not both, a secondary zone needs `primaries`, and a primary takes neither, not even an empty list. |
 | body | `serial` | [`SerialScheme`](#schema-serialscheme) | no | How the server moves the serial of a primary, as `serial` of its `zone.toml`. The first serial is the step of this scheme from 0. Left out, `zones.serial` of `server.toml`, and `zone.toml` names none. A stub moves no serial, so it takes no `serial`. |
 | body | `servers` | array of [`NewStubServer`](#schema-newstubserver) | no | The servers of a static stub, which its `records.zone` keeps: the NS set of its apex, and the addresses of each server inside the zone. One to eight. |
+| body | `zonemd` | [`ZonemdPolicy`](#schema-zonemdpolicy) | no | What a copy of a secondary zone needs of its ZONEMD record to load, as `zonemd` of its `zone.toml`: `off`, `verify` or `require`. Left out, or `null`, `zones.zonemd` of `server.toml`, and `zone.toml` names none. A secondary zone alone takes it: the other kinds copy nothing. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -2100,7 +2101,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A zone of this id exists (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
-| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind` and one to eight `primaries`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, or a server outside the zone with an address |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, or a server outside the zone with an address |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
@@ -2174,7 +2175,7 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. Carries `cache-control`, `etag`. |
+| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes neither `ns_ttl` nor `record_expiry`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. Carries `cache-control`, `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
@@ -6691,12 +6692,13 @@ secondary zone, which copies its records from its primaries.
 | --- | --- | --- | --- |
 | `addresses` | array of string | no | The addresses of the name server of a primary, where it is inside the zone, and only then. Sixteen at most. A stub takes no `addresses`, not even an empty list. |
 | `id` | string | yes | The id of the zone, the name of its directory under `zones/`: lower-case letters, digits and hyphens, 40 at most. |
-| `kind` | [`NewZoneKind`](#schema-newzonekind) | no | `primary`, the default, `stub`, `catalog` or `secondary`. A catalog zone takes `id` and `name` alone, and a secondary zone `id`, `name` and `primaries` alone. |
+| `kind` | [`NewZoneKind`](#schema-newzonekind) | no | `primary`, the default, `stub`, `catalog` or `secondary`. A catalog zone takes `id` and `name` alone, and a secondary zone `id`, `name`, `primaries` and `zonemd` alone. |
 | `name` | string | yes | The apex of the zone, an absolute name in ASCII. A label outside ASCII is written as its A-label, which starts with `xn--`. |
 | `name_server` | string | no | The name server of the NS set of a primary, an absolute name in ASCII. Left out, `zones.name_server` of `server.toml`. |
 | `primaries` | array of string | no | The primaries of a stub that learns its servers from them, or of a secondary zone that copies its records from them, as `primaries` of `zone.toml` takes them: an address, with a port after it or without one for 53. One to eight. A stub takes `primaries` or `servers`, not both, a secondary zone needs `primaries`, and a primary takes neither, not even an empty list. |
 | `serial` | [`SerialScheme`](#schema-serialscheme) | no | How the server moves the serial of a primary, as `serial` of its `zone.toml`. The first serial is the step of this scheme from 0. Left out, `zones.serial` of `server.toml`, and `zone.toml` names none. A stub moves no serial, so it takes no `serial`. |
 | `servers` | array of [`NewStubServer`](#schema-newstubserver) | no | The servers of a static stub, which its `records.zone` keeps: the NS set of its apex, and the addresses of each server inside the zone. One to eight. |
+| `zonemd` | [`ZonemdPolicy`](#schema-zonemdpolicy) | no | What a copy of a secondary zone needs of its ZONEMD record to load, as `zonemd` of its `zone.toml`: `off`, `verify` or `require`. Left out, or `null`, `zones.zonemd` of `server.toml`, and `zone.toml` names none. A secondary zone alone takes it: the other kinds copy nothing. |
 
 <a id="schema-newzonekind"></a>
 
@@ -7568,6 +7570,8 @@ Where a secondary zone copies its records from, and where its copy and its tries
 | `running` | boolean | no | Whether a try of the zone runs. Absent where the task does not follow the zone. |
 | `state` | [`SecondaryState`](#schema-secondarystate) | no | Where the copy stands, from the report of the refresh task. `pending` where the task does not follow the zone yet, as for a moment after a revision, or where no task reports. Absent for a zone that `zone.toml` turns off: the task does not follow it. |
 | `timers` | [`CopyTimersRow`](#schema-copytimersrow) | no | The timers of the SOA of the copy, held to `bounds`. Absent where `copy` or `bounds` is. |
+| `verification` | [`ZonemdVerificationRow`](#schema-zonemdverificationrow) | no | The last ZONEMD verification of a copy, by a try or by the start, from the report of the refresh task. Absent before the first verification of this run of the server, where the `zonemd` in force is `off`, and where the task does not follow the zone. |
+| `zonemd` | [`ZonemdPolicy`](#schema-zonemdpolicy) | no | The `zonemd` of `zone.toml`: what a copy needs of its ZONEMD record to load. `null` where the file names none, so the zone takes `zones.zonemd` of `server.toml`. Absent where `bounds` is: the read of the `zone.toml` of the revision failed, did not end within 2 seconds, or did not start. |
 
 <a id="schema-secondarystate"></a>
 
@@ -8673,3 +8677,44 @@ One of `off`, `stopped`, `at_files`, `unsettled`, `unloaded`, `expired`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `allow` | array of [`TransferAllow`](#schema-transferallow) | no | The rules, 16 at most: one `[[zones.transfer.allow]]` block each in `server.toml`, and one `[[transfer.allow]]` block each in `zone.toml`. A client that one rule allows can transfer the zone, where the `query_from` of the zone, and that of each zone of this server below it, hold the client too. No rule allows nobody. |
+
+<a id="schema-zonemdpolicy"></a>
+
+### ZonemdPolicy
+
+What a copy of a secondary zone needs of its ZONEMD record (RFC 8976) to load.
+
+One of `off`, `verify`, `require`.
+
+<a id="schema-zonemdreason"></a>
+
+### ZonemdReason
+
+Why a ZONEMD verification refused a copy.
+
+One of `absent`, `unsupported`, `digest`, `serial`, `length`, `twice`, `malformed`, `soa`, `keys`, `signature`, `missing`, `unproved`, `clock`, `budget`.
+
+<a id="schema-zonemdverificationoutcome"></a>
+
+### ZonemdVerificationOutcome
+
+What a ZONEMD verification of a copy decided.
+
+One of `verified`, `absent`, `unsupported`, `refused`.
+
+<a id="schema-zonemdverificationrow"></a>
+
+### ZonemdVerificationRow
+
+The last ZONEMD verification of a copy of a secondary zone, by a try or by the start.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `algorithm` | integer | no | The number of the hash algorithm of the ZONEMD record that decided: 1 for SHA-384, 2 for SHA-512. Absent where no record decided. |
+| `at` | integer | yes | When the verification ran, in seconds since 1970. |
+| `detail` | string | yes | The words of the server, such as `the SHA-384 digest of 4,210 records matches`. |
+| `dnssec` | boolean | yes | Whether DNSSEC proved the apex of the copy. A secondary zone runs no DNSSEC part, so it reads `false`. |
+| `outcome` | [`ZonemdVerificationOutcome`](#schema-zonemdverificationoutcome) | yes | What it decided. |
+| `reason` | [`ZonemdReason`](#schema-zonemdreason) | no | Why the copy was refused. Present with the outcome `refused` alone. |
+| `scheme` | integer | no | The number of the scheme of the ZONEMD record that decided, such as 1 for SIMPLE. Absent where no record decided, as for a copy with no ZONEMD record. |
+| `serial` | integer | yes | The serial of the SOA record of the copy that it verified. |

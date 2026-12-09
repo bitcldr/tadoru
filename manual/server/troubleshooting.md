@@ -730,7 +730,10 @@ copy that it holds. The `type` in the answer says why:
 | 409    | `zone-kind`        | A convert of a secondary zone, or a convert to `kind` `secondary`, with `setting` `kind`. This build converts no secondary zone yet | Delete the zone and make it again as the kind you want, or make the secondary with `POST /api/zones`. Where the primary kept a journal, make the secondary under another id |
 | 409    | `zone-unloaded`    | The export of a secondary zone that holds no copy yet                                                   | Read it again once a copy from its primaries loads. `GET /api/zones/{id}` shows `serving` `unloaded` |
 | 422    | `invalid-configuration` | `POST /api/zones` of a secondary zone at an id that holds the journal of a primary zone, with `setting` `kind` | Make the secondary under another id. [A zone whose kind or keys this build refuses](#a-zone-whose-kind-or-keys-this-build-refuses) says why |
-| 422    | `invalid-zone`     | `POST /api/zones` of a secondary zone with a key of another kind, such as `name_server` or `servers`, or with no primaries, an empty list or more than 8. `setting` names the key | Send `id`, `name`, `kind` and one to eight `primaries` alone                      |
+| 422    | `invalid-zone`     | `POST /api/zones` of a secondary zone with a key of another kind, such as `name_server` or `servers`, or with no primaries, an empty list or more than 8. `setting` names the key | Send `id`, `name`, `kind`, one to eight `primaries` and `zonemd` alone            |
+| 422    | `invalid-zone`     | `POST /api/zones` with `zonemd` on a primary, a stub or a catalog zone, or with a `zonemd` that is not `off`, `verify` or `require`. `setting` is `zonemd` | Send `zonemd` with `kind` `secondary` alone, as one of the three words in small letters |
+| 422    | `invalid-configuration` | `PATCH /api/zones/{id}` with `zonemd` on a primary, a stub or a catalog zone, or with a `zonemd` that is not `off`, `verify` or `require` on a secondary zone. `setting` is `zonemd` | Send `zonemd` to a secondary zone alone, as one of the three words, or `null` to take `zones.zonemd` |
+| 422    | `invalid-configuration` | `PATCH /api/server` with a `zones.zonemd` that is not `off`, `verify` or `require`. `setting` is `zones.zonemd` | Send one of the three words in small letters                                      |
 | 503    | `unavailable`      | The records or the export of a secondary zone whose copy expired, or whose copy passed its deadline a moment before the server stopped it | Make a primary answer, or wait for the next check of the primaries. The health report names the zone `expired` once the server publishes the stop, and not in the moment before it |
 | 503    | `unavailable`      | The records or the export of a secondary zone that is stopped for another reason, such as the serial witness. The `detail` names the reason | Read the reason in `detail` and in `GET /api/zones/{id}`                          |
 
@@ -743,6 +746,30 @@ that became a secondary zone between the two gets the refusal of the configurati
 records and a merge get `422` with the rule `kind`, and a freeze, a thaw and a checkpoint get `422
 invalid-configuration` with the setting `kind`. A key keeps that `422`. Send the request again
 under a new key, and it gets the `409`.
+
+## A copy fails its ZONEMD verification
+
+A secondary zone checks each copy against the ZONEMD record of its apex, where its `zonemd` is not
+`off` ([ZONEMD of a secondary](configuration.md#zonemd-of-a-secondary)). A copy that the check
+refuses does not load, and the zone keeps the copy that it had. After an IXFR the server asks the
+same primary once for the whole zone, and after a whole transfer it tries the next primary.
+`GET /api/zones/{id}` names the reason in `secondary.verification.reason`, `last_try` names it as
+`zonemd: <reason>` with the words of the server, and the log says `the ZONEMD verification of a copy
+failed`.
+
+| `reason`      | Means                                                                       | Do                                                                                   |
+| ------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `absent`      | `zonemd` is `require`, and the copy holds no ZONEMD record at its apex       | Have the publisher add a ZONEMD record, or set `zonemd` to `verify`                  |
+| `unsupported` | `zonemd` is `require`, and each ZONEMD record uses a scheme or an algorithm that this server cannot check. It checks the scheme 1, SIMPLE, with SHA-384 or SHA-512 | Have the publisher add a record of SIMPLE with SHA-384, or set `zonemd` to `verify` |
+| `digest`      | The digest of the records of the copy does not match the record             | The copy is not the zone that its publisher hashed. Check the primary, and the path to it |
+| `serial`      | The record covers another serial than the SOA record of the copy            | The publisher changed the zone and did not hash it again. Fix it at the primary, or set `zonemd` to `off` for the zone |
+| `length`      | The digest is longer or shorter than its algorithm gives                    | Fix the ZONEMD record at the primary                                                 |
+| `twice`       | Two ZONEMD records hold the same scheme and algorithm                       | Keep one of them at the primary                                                      |
+| `malformed`   | A ZONEMD record holds fewer than 6 bytes of data                            | Fix or delete the record at the primary                                              |
+| `soa`         | The copy holds no SOA record at its apex, or two that differ                | Fix the zone at the primary                                                          |
+
+The words `keys`, `signature`, `missing`, `unproved`, `clock` and `budget` come from the DNSSEC
+check of a copy of the root, which this build does not serve yet.
 
 ## A zone of yours at `localhost`
 
