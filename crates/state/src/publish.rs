@@ -7,6 +7,8 @@
 //! it stands, no ordinary open of a part runs. The steps:
 //!
 //! 1. The new file, which its maker left in rollback-journal mode with no side file, is synced.
+//!    The old file and each side file that stands get the mode of a database, so a mode that
+//!    cannot change refuses before any marker. Step 4 narrows again, for a recovery.
 //! 2. The marker is written as `state.sqlite.aside.new`, synced, renamed, and the directory synced.
 //! 3. No descriptor of this process holds the old file or a side file of it.
 //! 4. Each of `state.sqlite-wal`, `-shm`, `-journal` and `state.sqlite` that stands moves to the
@@ -37,12 +39,15 @@ use crate::auth_lock::AuthLock;
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod hooks;
 mod marker;
+mod modes;
 mod recovery;
+mod restore;
 #[cfg(test)]
 mod tests;
 
 pub use marker::Marker;
 pub use recovery::{AtStart, Finished, at_start, clear_staged, finish, finishes};
+pub use restore::{PendingReport, RestoreFinished, finish_restore, pending_report};
 
 /// The name of the new file of a start, for a first start or a loss, and of a salvage.
 pub const NEW_FILE: &str = "state.sqlite.new";
@@ -119,6 +124,13 @@ pub enum PublishError {
         marker: PathBuf,
         fingerprint: String,
     },
+    /// The marker of a restore of the archive `marked` stands, and the run restores the archive
+    /// `ours`: only a run of the same restore finishes it.
+    OtherArchive {
+        marker: PathBuf,
+        marked: String,
+        ours: String,
+    },
     /// The new file is not ready to publish: missing, not a regular file, or with a side file.
     NotReady { path: PathBuf, problem: String },
     /// A descriptor of this process holds the file or a side file of it, which a move would leave
@@ -163,6 +175,17 @@ impl std::fmt::Display for PublishError {
                 formatter,
                 "{}: a restore of the archive {fingerprint} is between its steps. Run the same \
                  restore again with --yes to finish it",
+                marker.display()
+            ),
+            Self::OtherArchive {
+                marker,
+                marked,
+                ours,
+            } => write!(
+                formatter,
+                "{}: a restore of the archive {marked} is between its steps, and this run restores \
+                 the archive {ours}. Nothing was changed. Run the restore of {marked} again with \
+                 --yes to finish it, then restore this archive",
                 marker.display()
             ),
             Self::NotReady { path, problem } => {
@@ -304,6 +327,9 @@ pub fn publish(root: &Path, kind: Kind, held: &AuthLock) -> Result<Published, Pu
     }
     let marker = Marker::new(root, kind)?;
     sync(&new, Event::SyncedNew, false)?;
+    // A mode that cannot narrow refuses here, with no marker: the steps narrow again for a
+    // recovery, which finds each name as narrow as this left it.
+    modes::narrowed(&root.join(FILE))?;
     marker.write(root)?;
     closed(root, &new)?;
     steps(root, &marker)
@@ -372,10 +398,12 @@ pub fn stop_after_act(act: usize) {
     hooks::set(None, Some(ACTS[act]));
 }
 
-/// Steps 4 to 6.
+/// Steps 4 to 6. Before any move, each name that step 4 moves gets the mode of a database, in a
+/// first publication and in a recovery alike, so whatever goes aside is the owner's alone.
 fn steps(root: &Path, marker: &Marker) -> Result<Published, PublishError> {
     let file = root.join(FILE);
     let aside = root.join(marker.aside());
+    modes::narrowed(&file)?;
     let mut moved = Vec::new();
     for side in SIDES.into_iter().chain([""]) {
         let from = with_suffix(&file, side);

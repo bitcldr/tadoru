@@ -32,6 +32,11 @@ pub(super) enum Serials {
     /// part, it is made with the mark at `at` where `mark` says that the mark `witness_since`
     /// stands, and plain where it does not.
     Copied { from: PathBuf, at: i64, mark: bool },
+    /// For a witness that a restore found lost: copied whole from the state file `from` where its
+    /// part reads, with its rows and its lineage, and with the mark of a lost history at `at` where
+    /// it holds none yet. A mark that it holds stays, so the first loss stays the one that it
+    /// names. Else made by its steps with the mark at `at`: no part, and a part that does not read.
+    LostKept { from: PathBuf, at: i64 },
     /// No part: a restore with no witness to keep and none lost.
     Left,
 }
@@ -45,6 +50,8 @@ pub(super) enum SerialsMade {
     Marked,
     /// Copied whole.
     Copied,
+    /// Copied whole, with the mark of a lost history added to a part that held none.
+    CopiedMarked,
     /// The source did not read, for the reason of `problem`, so the part was made with the mark.
     Unread { problem: String },
     /// No part was made.
@@ -98,7 +105,52 @@ pub(super) fn made(
                 Ok(SerialsMade::Unread { problem })
             }
         },
+        Serials::LostKept { from, at } => match copied(connection, new, from, Source::Whole)? {
+            Copy::Whole => match checked_copy(connection, new)? {
+                Ok(()) if history_lost(connection)? => Ok(SerialsMade::Copied),
+                Ok(()) => {
+                    mark_added(connection, *at)?;
+                    Ok(SerialsMade::CopiedMarked)
+                }
+                Err(problem) => {
+                    dropped(connection, new)?;
+                    marked(connection, new, *at)?;
+                    Ok(SerialsMade::Unread { problem })
+                }
+            },
+            Copy::None => {
+                marked(connection, new, *at)?;
+                Ok(SerialsMade::Marked)
+            }
+            Copy::Unread(problem) => {
+                marked(connection, new, *at)?;
+                Ok(SerialsMade::Unread { problem })
+            }
+        },
     }
+}
+
+/// The mark of a lost history at `at` in the store row of the part in the schema `main`, where it
+/// holds none: a mark that stands is never moved.
+fn mark_added(connection: &Connection, at: i64) -> Result<(), StoreError> {
+    connection
+        .execute(
+            "UPDATE main.store SET history_lost = ?1 WHERE one = 1 AND history_lost IS NULL",
+            [at],
+        )
+        .map(drop)
+        .map_err(|error| StoreError::failed("writing the mark of a lost history", &error))
+}
+
+/// Whether the store row of the part in the schema `main` holds the mark of a lost history.
+fn history_lost(connection: &Connection) -> Result<bool, StoreError> {
+    connection
+        .query_row(
+            "SELECT history_lost IS NOT NULL FROM main.store WHERE one = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading the mark of a lost history", &error))
 }
 
 /// The steps of a copied part, then the check of step 8 of its rows. `Ok(Err(problem))` where a

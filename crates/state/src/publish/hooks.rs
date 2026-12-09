@@ -15,6 +15,8 @@ struct Hook {
     fail: Option<Event>,
     /// The act after which the steps stop, once.
     stop: Option<Event>,
+    /// Whether the next change of a mode fails, once.
+    narrowing: bool,
 }
 
 thread_local! {
@@ -35,8 +37,33 @@ pub(crate) fn set(fail: Option<Event>, stop: Option<Event>) {
             acts: Vec::new(),
             fail,
             stop,
+            narrowing: false,
         };
     });
+}
+
+/// The words of the error of a change of a mode that a test fails.
+pub(super) const NARROWING_FAILED: &str = "the test fails this change of a mode";
+
+/// Fail the next change of a mode on this thread once, as a file of another owner fails it. The
+/// record of the acts stays.
+pub(super) fn fail_narrowing() {
+    HOOK.with(|hook| hook.borrow_mut().narrowing = true);
+}
+
+/// The start of a change of the mode of `path`: it fails where the test asks.
+pub(super) fn narrowing(path: &Path) -> Result<(), PublishError> {
+    HOOK.with(|hook| {
+        let mut hook = hook.borrow_mut();
+        match std::mem::take(&mut hook.narrowing) {
+            true => Err(super::disk(
+                "narrowing the mode before the move aside",
+                path,
+                std::io::Error::other(NARROWING_FAILED),
+            )),
+            false => Ok(()),
+        }
+    })
 }
 
 /// The acts since the last [`set`], or the last call, and a new record.

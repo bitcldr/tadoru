@@ -293,11 +293,33 @@ const SITES: &[(&str, &str, Role)] = &[
         "accounts_copy",
         Role::Administrator,
     ),
-    // The narrowing of the modes of the file and its side files before a salvage moves them aside:
-    // a descriptor with no read of a page.
+    // The build of the state file of a restore, before its mark: the copy of the node file and its
+    // recovery in the folder of the build, the make of the build and the copy of each part into it,
+    // its check, its fold and its rename to the name of the new file of a restore, and the name of
+    // its state file in its folder.
     (
-        "crates/state/src/state_file/modes.rs",
-        "narrowed",
+        "crates/state/src/state_file/build.rs",
+        "node_copied",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/build.rs",
+        "parts",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/build.rs",
+        "restore_build",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/build.rs",
+        "restore_built",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/build.rs",
+        "file",
         Role::Administrator,
     ),
     // The fixtures of the tests of other crates: a table of the part `auth` broken, and the write

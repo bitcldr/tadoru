@@ -130,7 +130,7 @@ pub(super) fn attached_copy(
     crate::part_copy::attach(connection, source, ATTACHED)?;
     let copied = copied(connection, ATTACHED, "main", shape);
     let detached = connection.execute_batch(&format!("DETACH DATABASE {ATTACHED}"));
-    let version = damage_of(copied, source)?;
+    let version = damage_of(copied, source, shape)?;
     detached.map_err(|error| StoreError::unopenable(new, &error))?;
     Ok(version)
 }
@@ -182,8 +182,13 @@ fn copied(
 }
 
 /// The version that a copy from `source` gave, or its error: damage of the part where it does not
-/// read or is past the build, and a failure for every other cause.
-fn damage_of(copied: Result<u32, CopyError>, source: &Path) -> Result<u32, StateFileError> {
+/// read, a part past the build where the source is a state file of a node, which a later build
+/// wrote, damage where an archive holds such a part, and a failure for every other cause.
+fn damage_of(
+    copied: Result<u32, CopyError>,
+    source: &Path,
+    shape: Source,
+) -> Result<u32, StateFileError> {
     let damaged = |problem: String| StateFileError::PartDamaged {
         path: source.to_path_buf(),
         part: Part::Auth,
@@ -192,6 +197,15 @@ fn damage_of(copied: Result<u32, CopyError>, source: &Path) -> Result<u32, State
     match copied {
         Ok(version) => Ok(version),
         Err(CopyError::Unread { problem, .. }) => Err(damaged(problem)),
+        Err(CopyError::FromTheFuture { found, known, .. }) if shape == Source::Whole => {
+            Err(StoreError::PartFromTheFuture {
+                path: source.to_path_buf(),
+                part: Part::Auth.name(),
+                found,
+                known,
+            }
+            .into())
+        }
         Err(error @ CopyError::FromTheFuture { .. }) => Err(damaged(error.to_string())),
         Err(error @ CopyError::Failed { .. }) => Err(StoreError::Failed {
             operation: "copying the accounts",

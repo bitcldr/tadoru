@@ -269,7 +269,7 @@ fn planned(
     // Only the run removes the folders of a copy that a stop left: the dry run changes no name of
     // the state root but the folder that it makes and removes.
     if matches!(mode, Mode::Run(_)) {
-        leftovers_removed(state_root)?;
+        leftovers_removed(state_root, SCRATCH_PREFIX)?;
     }
     let file = state_root.join(part::FILE);
     let (source, sides, finishing) = match publish::pending(state_root)? {
@@ -485,22 +485,19 @@ fn moved_names(file: &Path) -> Result<Vec<PathBuf>, StoreError> {
     Ok(moved)
 }
 
-/// Delete each folder of a copy, or anything else at such a name, that a check left in
-/// `state_root` when a crash cut it short. A link goes as a link: nothing that it names is read.
-fn leftovers_removed(state_root: &Path) -> Result<(), StoreError> {
+/// Delete each folder of a copy or of a build, or anything else whose name starts with `prefix`,
+/// that a check or a build left in `state_root` when a crash cut it short. A link goes as a link:
+/// nothing that it names is read.
+pub(super) fn leftovers_removed(state_root: &Path, prefix: &str) -> Result<(), StoreError> {
     let failed = |error: std::io::Error| {
         StoreError::failed(
-            "deleting a copy of the state file that a check left",
+            "deleting a copy or a build of the state file that a stopped run left",
             &error,
         )
     };
     for entry in std::fs::read_dir(state_root).map_err(failed)? {
         let entry = entry.map_err(failed)?;
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(SCRATCH_PREFIX)
-        {
+        if !entry.file_name().to_string_lossy().starts_with(prefix) {
             continue;
         }
         let path = entry.path();
@@ -595,7 +592,7 @@ fn writable(state_root: &Path, source: &Path, sides: bool) -> Result<(), StoreEr
 /// Copy the file at `source` into `scratch` as the state file, with its `-wal` and its `-journal`
 /// where `sides` and they stand, each read with no link followed. The `-shm` stays: SQLite makes it
 /// again from the log.
-fn copied(source: &Path, sides: bool, scratch: &Path) -> Result<(), StateFileError> {
+pub(super) fn copied(source: &Path, sides: bool, scratch: &Path) -> Result<(), StateFileError> {
     use std::io::{Read as _, Write as _};
     use std::os::unix::fs::OpenOptionsExt as _;
     let side = |suffix: &str| {

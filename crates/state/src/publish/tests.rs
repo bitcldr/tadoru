@@ -15,7 +15,9 @@ use crate::auth_lock::AuthLock;
 
 mod cuts;
 mod markers;
+mod modes;
 mod recovery;
+mod restore;
 
 /// Every act of a publication over an old file with a `-wal`, a `-shm` and a `-journal`, in order.
 const ACTS: [Event; 14] = [

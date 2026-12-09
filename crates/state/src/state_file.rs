@@ -40,8 +40,11 @@ mod accounts;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod accounts_tests;
+mod build;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod build_tests;
 mod check;
-mod modes;
 mod restore_check;
 mod serials;
 #[cfg(any(test, feature = "test-support"))]
@@ -74,6 +77,7 @@ pub use serials::{WITNESS_ENTRY_NAME, WitnessSnapshot, witness_snapshot};
 use tadoru_core::UnixSeconds;
 
 pub use accounts::{ACCOUNTS_ENTRY_NAME, accounts_can_restore, accounts_snapshot};
+pub use build::{BUILD_PREFIX, Build, BuildSources, Built, restore_build, restore_built};
 pub(crate) use check::Damage;
 pub use restore_check::{
     Emptying, Finishing, HERE_FOLDER, Planned, SCRATCH_PREFIX, restore_can_empty, restore_preview,
@@ -320,7 +324,7 @@ fn salvaged_witness(
             problem: problem.to_owned(),
         },
         (_, SerialsMade::Unread { problem }) => StepWitness::Damaged { moved, problem },
-        (_, SerialsMade::Marked) => StepWitness::Lost { moved },
+        (_, SerialsMade::Marked | SerialsMade::CopiedMarked) => StepWitness::Lost { moved },
         (_, SerialsMade::Plain) => StepWitness::Made,
         (_, SerialsMade::Copied | SerialsMade::Left) => StepWitness::Copied,
     }
@@ -846,7 +850,7 @@ fn witness_restored(made: SerialsMade, moved: Vec<PathBuf>) -> WitnessRestored {
     match made {
         SerialsMade::Copied => WitnessRestored::Kept,
         SerialsMade::Left | SerialsMade::Plain => WitnessRestored::Unmade,
-        SerialsMade::Marked => WitnessRestored::Marked {
+        SerialsMade::Marked | SerialsMade::CopiedMarked => WitnessRestored::Marked {
             moved,
             problem: None,
         },
@@ -1037,9 +1041,8 @@ fn salvage(
              record_times empty, and the file of the node goes aside unread"
         ),
     }
-    // The file of the node goes aside with what it holds of the accounts, so with the mode of a
-    // database, which the open of a start gives too, before anything moves.
-    modes::narrowed(state_root)?;
+    // The file of the node goes aside with what it holds of the accounts: the publication gives it
+    // and its side files the mode of a database before it moves them.
     let accounts = match accounts {
         Accounts::Kept => (state_root.join(part::FILE), Source::Whole),
         Accounts::From(path) => (path.to_path_buf(), Source::Alone),
