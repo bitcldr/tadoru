@@ -19,6 +19,7 @@ mod counts;
 mod held;
 mod intake;
 mod panicked;
+mod redact;
 mod running;
 mod shared;
 mod writer;
@@ -31,6 +32,8 @@ mod held_tests;
 mod intake_tests;
 #[cfg(test)]
 mod panic_tests;
+#[cfg(test)]
+mod redact_tests;
 #[cfg(test)]
 mod restart_tests;
 #[cfg(test)]
@@ -49,6 +52,7 @@ use std::time::Duration;
 
 pub use begin::START_AGAIN;
 pub use held::Held;
+pub use redact::{Cleared, Outcome, RedactError, Ticket};
 pub use running::{Flow, Health, LAG_FROM, Settings};
 pub use shared::{Chunk, Snapshot};
 pub use writer::{CLOSE_AGAIN, SYNC_GAP};
@@ -93,7 +97,6 @@ pub const PUBLISH_ROWS: usize = 256;
 pub const PUBLISH_EVERY: Duration = Duration::from_secs(1);
 
 /// What a query thread hands to the queue.
-#[derive(Debug)]
 #[expect(
     clippy::large_enum_variant,
     reason = "a row is nearly every item, so a box would add an allocation per query and save nothing"
@@ -101,24 +104,60 @@ pub const PUBLISH_EVERY: Duration = Duration::from_secs(1);
 pub(crate) enum What {
     Row(QueryRow),
     Count(QueryCount),
-    /// Nothing: it wakes the intake at a stop.
+    /// Nothing: it wakes the intake at a stop, or for the pause of a redaction.
     Wake,
 }
 
+/// The `Debug` of an item of the queue holds no name and no client: only its kind.
+impl std::fmt::Debug for What {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Row(_) => "Row",
+            Self::Count(_) => "Count",
+            Self::Wake => "Wake",
+        })
+    }
+}
+
 /// An item of the queue: what it holds, when the query thread sent it by the monotonic clock of
-/// the flow, in microseconds, and its bytes for [`QUEUE_BYTES`].
+/// the flow, in microseconds, its bytes for [`QUEUE_BYTES`], and the epoch of the redaction that
+/// its send counts in. A `Wake` counts in no epoch.
 #[derive(Debug)]
 pub(crate) struct Item {
     pub(crate) what: What,
     pub(crate) stamp: u64,
     pub(crate) bytes: usize,
+    pub(crate) epoch: u64,
+}
+
+impl Item {
+    /// Give back the count of the send of this item in its epoch, as the intake kept it or
+    /// counted it lost.
+    pub(crate) fn done(&self, shared: &Shared) {
+        if !matches!(self.what, What::Wake) {
+            shared.leave_epoch(self.epoch);
+        }
+    }
 }
 
 /// The handle of the query path. It never waits.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Feed {
     items: SyncSender<Item>,
     shared: Arc<Shared>,
+}
+
+/// The `Debug` of the handle holds no row: only the counts of the queue.
+impl std::fmt::Debug for Feed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Feed")
+            .field("queued", &self.shared.queued.load(Ordering::Acquire))
+            .field(
+                "queued_bytes",
+                &self.shared.queued_bytes.load(Ordering::Acquire),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl Feed {
@@ -138,12 +177,18 @@ impl Feed {
         self.send(What::Count(count), count.at(), bytes);
     }
 
+    /// The sender of the queue, for the writer to wake the intake for a pause.
+    pub(crate) fn sender(&self) -> SyncSender<Item> {
+        self.items.clone()
+    }
+
     /// Wake the intake, where the queue has room.
     pub(crate) fn wake(&self) {
         let _ = self.items.try_send(Item {
             what: What::Wake,
             stamp: 0,
             bytes: 0,
+            epoch: 0,
         });
     }
 
@@ -154,6 +199,9 @@ impl Feed {
         if shared.closed.load(Ordering::SeqCst) {
             return Self::after_the_end(shared);
         }
+        // The send counts in the epoch of the redaction before it reaches the queue, so a job
+        // that bumps the epoch waits for it to be kept or counted.
+        let epoch = shared.enter_epoch();
         let stamp = micros(shared.clock.mono());
         if shared.queued.fetch_add(1, Ordering::SeqCst) == 0 {
             shared.head.fetch_max(stamp, Ordering::AcqRel);
@@ -165,6 +213,7 @@ impl Feed {
         // waits for the count of each item that the queue refuses.
         if shared.closed.load(Ordering::SeqCst) {
             shared.queued.fetch_sub(1, Ordering::AcqRel);
+            shared.leave_epoch(epoch);
             return Self::after_the_end(shared);
         }
         #[cfg(test)]
@@ -172,7 +221,12 @@ impl Feed {
         let held = shared.queued_bytes.fetch_add(bytes, Ordering::AcqRel);
         let lost = match held.saturating_add(bytes) > QUEUE_BYTES {
             true => Loss::QueueFull,
-            false => match self.items.try_send(Item { what, stamp, bytes }) {
+            false => match self.items.try_send(Item {
+                what,
+                stamp,
+                bytes,
+                epoch,
+            }) {
                 Ok(()) => {
                     #[cfg(test)]
                     shared.sent.fetch_add(1, Ordering::AcqRel);
@@ -188,6 +242,7 @@ impl Feed {
         // The count of the drop comes before the item leaves `queued`, so a drain that waits for
         // `queued` to empty finds the drop and writes its gap frame.
         self.lose(lost, at);
+        shared.leave_epoch(epoch);
         shared.queued.fetch_sub(1, Ordering::AcqRel);
     }
 

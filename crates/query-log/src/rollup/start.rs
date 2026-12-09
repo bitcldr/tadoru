@@ -38,6 +38,14 @@
 //! the hour up to there are in that seal. The questions of the next hour in those frames count
 //! again, as for any seal.
 //!
+//! A start with a job of a redaction that purges takes its columns and its boundary, the number of
+//! the segment that the job sealed, or none where the job has no boundary yet. No daily lists are
+//! written until the job ends its purge. The replay purges the counting before each close of a
+//! frame up to the boundary, or of any frame where there is no boundary, also in each later run
+//! after a close that waited. It purges once more after the last such frame, so a frame past the
+//! boundary counts with its keys. So no close of the start writes a key of such a column that a
+//! frame up to the line put in.
+//!
 //! A segment whose read ends before its end, at a frame of a later version or past the budget of
 //! its scan, can hold questions that no seal holds: the rollups then write nothing more in the
 //! run, and the log goes on. The seals that the closes of the start wrote before that frame
@@ -45,10 +53,10 @@
 
 use std::collections::BTreeSet;
 
-use crate::Kind;
 use crate::durable::Tree;
 use crate::frame::{Body, Position, Seal, UNKNOWN_PARTS};
 use crate::segment::SegmentError;
+use crate::{Column, Kind};
 
 use super::close::{Closed, Log, Origin, Rollups, target_before};
 use super::count::Counting;
@@ -219,6 +227,19 @@ pub(super) struct Replay {
     /// The store can still be new on the disk: no frame of the month files holds an origin, and
     /// no file and no frame read so far says that it held a question.
     new_store: bool,
+    /// The purge of a job: its columns, and the number of the segment of its boundary, or none
+    /// where it has none, so each frame on the disk is up to its line.
+    purge: Option<(Vec<Column>, Option<u64>)>,
+    /// The replay purged after the last frame up to the boundary.
+    purged_past: bool,
+}
+
+/// The purge of a start: the columns of a job that purges, and the segment of its boundary.
+pub type StartPurge<'a> = Option<(&'a [Column], Option<u64>)>;
+
+/// Where a purge of the replay found a seal that waits, it waits as a close that waits.
+fn purge_waits() -> Closed {
+    Closed::Waits("a seal waits, and goes before the purge of a redaction".to_owned())
 }
 
 impl Rollups {
@@ -241,6 +262,24 @@ impl Rollups {
         stats_days: u32,
         log: &mut dyn Log,
     ) -> Result<Self, StartError> {
+        Self::start_purging(found, segments, (now, bounds, stats_days), None, log)
+    }
+
+    /// [`Self::start`], with the purge of a job of a redaction: its columns and the segment of
+    /// its boundary. The replay purges before each close of a frame up to the boundary, and once
+    /// after the last such frame. No daily lists are written until [`Self::purged`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start`].
+    pub fn start_purging(
+        found: Found,
+        segments: Vec<Segment>,
+        at: (i64, Bounds, u32),
+        purge: StartPurge<'_>,
+        log: &mut dyn Log,
+    ) -> Result<Self, StartError> {
+        let (now, bounds, stats_days) = at;
         let Found { months, covered } = found;
         let seals = months.seals();
         let sealed = seals.iter().map(|seal| seal_end(seal)).max();
@@ -278,6 +317,7 @@ impl Rollups {
             segments,
             stats_days,
         );
+        rollups.purging = purge.is_some();
         rollups.origin = match (origins.len(), origins.first()) {
             (1, Some(origin)) => Origin::At(*origin),
             _ => Origin::Unknown,
@@ -309,6 +349,8 @@ impl Rollups {
             opened: sealed.is_some(),
             from: None,
             new_store,
+            purge: purge.map(|(columns, boundary)| (columns.to_vec(), boundary)),
+            purged_past: false,
         });
         drop(seals);
         drop(months);
@@ -393,6 +435,17 @@ impl Rollups {
                 let Some((least, latest)) = hours_of(body) else {
                     return;
                 };
+                // A frame past the boundary keeps its keys: the purge of the frames up to the
+                // boundary comes before it counts, in either of the two ways below.
+                let past = replay
+                    .purge
+                    .as_ref()
+                    .and_then(|(_, boundary)| *boundary)
+                    .is_some_and(|boundary| number > boundary);
+                if past && !self.purge_past(&mut replay) {
+                    stopped = Some((at, purge_waits()));
+                    return;
+                }
                 if Some(at) <= replay.covered {
                     let open = self.counting.open().start();
                     let mut hours = match replay.known.open_at(at) {
@@ -412,6 +465,10 @@ impl Rollups {
                     self.reopen(day_of(least).max(replay.floor));
                 }
                 if self.split_hour(now).is_some_and(|split| latest > split) {
+                    if !past && !self.purge_replay(&replay) {
+                        stopped = Some((at, purge_waits()));
+                        return;
+                    }
                     let closed = self.close_plain(log, now, target_before(latest, now));
                     if closed != Closed::Done {
                         stopped = Some((at, closed));
@@ -434,12 +491,43 @@ impl Rollups {
                 return Err(StartError::Incomplete(format!("{}: {why}", segment.path)));
             }
         }
+        // The last frame up to the boundary counted: one purge more. A seal that waits here
+        // leaves the replay with every frame counted, so its next run only purges.
+        if !self.purge_past(&mut replay) {
+            replay.from = Some(Position {
+                segment: u64::MAX,
+                frame: u32::MAX,
+            });
+            self.replay = Some(replay);
+            return Ok(purge_waits());
+        }
         if replay.new_store {
             self.origin = Origin::Owed;
         }
         self.counting.covers_at_least(replay.covered);
         self.runs = segments.last().map(|segment| (segment.number, runs));
         Ok(Closed::Done)
+    }
+
+    /// Purge the counting by the columns of the job of `replay`, before a close of a frame up to
+    /// its boundary. False where a seal waits.
+    fn purge_replay(&mut self, replay: &Replay) -> bool {
+        match &replay.purge {
+            Some((columns, _)) => self.purge(columns).is_ok(),
+            None => true,
+        }
+    }
+
+    /// The purge after the last frame up to the boundary, once. False where a seal waits.
+    fn purge_past(&mut self, replay: &mut Replay) -> bool {
+        if replay.purged_past || replay.purge.is_none() {
+            return true;
+        }
+        if !self.purge_replay(replay) {
+            return false;
+        }
+        replay.purged_past = true;
+        true
     }
 
     /// The rollups of a start, with the counting `counting` and nothing else known yet.

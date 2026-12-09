@@ -60,6 +60,7 @@ pub(crate) fn run(shared: Arc<Shared>, items: &Receiver<Item>) {
     let intake = &mut end.intake;
     loop {
         intake.tick_when_due();
+        intake.pause_when_asked();
         // While a seal waits, each item drops, which needs no room.
         let seal_waits = intake.shared.seal_waits.load(Ordering::Acquire);
         if intake.shared.pending() >= TAKE_BOUND && !seal_waits {
@@ -155,8 +156,17 @@ impl Intake {
         self.shared.queued.load(Ordering::SeqCst) == 0
     }
 
-    /// Take one item off the queue: count it out of the queue, and keep it.
+    /// Take one item off the queue: count it out of the queue, and keep it. Its send leaves its
+    /// epoch once the item is kept or counted, after the lock of the state is free.
     fn take(&mut self, item: Item) {
+        let (epoch, counted) = (item.epoch, !matches!(item.what, What::Wake));
+        self.take_item(item);
+        if counted {
+            self.shared.leave_epoch(epoch);
+        }
+    }
+
+    fn take_item(&mut self, item: Item) {
         let shared = &self.shared;
         shared.queued_bytes.fetch_sub(item.bytes, Ordering::AcqRel);
         if !matches!(item.what, What::Wake) && shared.queued.fetch_sub(1, Ordering::AcqRel) > 1 {
@@ -240,6 +250,7 @@ impl Intake {
             };
             shared.queued.fetch_sub(1, Ordering::AcqRel);
             shared.lose(at, 1, loss);
+            item.done(shared);
             lost += 1;
             #[cfg(test)]
             shared.handled.fetch_add(1, Ordering::AcqRel);
@@ -312,6 +323,7 @@ impl Intake {
     /// Publish the open rows and wake the writer, whose flush frees room, and wait for it until
     /// the next tick at most.
     fn wait_for_room(&mut self) {
+        self.pause_when_asked();
         let shared = Arc::clone(&self.shared);
         let mut state = shared.lock();
         if shared.pending() >= TAKE_BOUND {
@@ -320,6 +332,30 @@ impl Intake {
             let wait = shared.clock.wait_for(shared.within_stop(self.next_tick));
             drop(shared.wait(state, wait));
         }
+    }
+
+    /// The pause of a redaction, where the writer asks for it. The intake holds no item in its
+    /// hand here, so it publishes its open rows, acks under the lock of the state, wakes the
+    /// writer and waits. Its wait ends at the end of the pause, at a stop and past its limit, and
+    /// at the end or the panic of the writer.
+    fn pause_when_asked(&mut self) {
+        let shared = Arc::clone(&self.shared);
+        let mut state = shared.lock();
+        if !state.pause.asked || state.pause.acked {
+            return;
+        }
+        // The writer can end a pause and ask the next one before this wait looks again: the ack
+        // then goes again, as the intake holds no item in its hand here either.
+        while state.pause.asked && !ends_a_pause(&shared) {
+            if !state.pause.acked {
+                publish(&mut self.open, &shared, &mut state);
+                state.pause.acked = true;
+                shared.turned.notify_all();
+            }
+            let wait = shared.clock.wait_for(shared.within_stop(self.next_tick));
+            state = shared.wait(state, wait);
+        }
+        state.pause.acked = false;
     }
 
     /// The queue is drained at a stop: publish the rest, and tell the writer.
@@ -331,6 +367,15 @@ impl Intake {
         drop(state);
         self.shared.turned.notify_all();
     }
+}
+
+/// Whether a pause of the intake ends without the end of the pause: at a stop, past its limit,
+/// and at the end or the panic of the writer.
+fn ends_a_pause(shared: &Shared) -> bool {
+    shared.is_stopping()
+        || shared.past_stop()
+        || shared.writer_ended.load(Ordering::Acquire)
+        || shared.panicked.get().is_some()
 }
 
 /// Publish the open rows as a chunk, and wake the writer where a frame of rows is due, and at a

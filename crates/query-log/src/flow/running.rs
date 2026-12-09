@@ -9,13 +9,18 @@ use std::time::{Duration, Instant};
 #[cfg(doc)]
 use super::FLUSH_EVERY;
 use super::clock::Clock;
+use super::redact::{Outcome, RedactError, Ticket};
 use super::shared::{Shared, Snapshot};
 use super::{Feed, QUEUE_DEPTH, intake, micros, writer};
-use crate::Privacy;
 use crate::durable::Tree;
+use crate::{Column, Privacy};
 
 /// The age of the oldest item in the queue from which the health says `lag`.
 pub const LAG_FROM: Duration = Duration::from_secs(1);
+
+/// The starts of a job of a redaction from step 1 past which the health says that it restarts in
+/// a loop.
+const RESTARTS_IN_A_LOOP: u32 = 3;
 
 /// How long a stop waits past its limit for the threads to count what is left, where no step on
 /// the disk runs. The count is in memory alone, and the waits of the threads end at the limit.
@@ -65,15 +70,33 @@ pub struct Health {
     pub lists_dropped: u64,
     /// Why the rollups write nothing in this run, as for a month file of a later version.
     pub rollups_stopped: Option<String>,
+    /// The starts of the process that went on with the job of a redaction from step 1, where
+    /// they passed 3: the job restarts in a loop, and each start can cost a segment of history.
+    pub redaction_restarts: Option<u32>,
+    /// Why the job of a redaction stopped in this run at its step 1, where it did: a folder that
+    /// the layer does not trust, or a list of its files, a write of the job file or a delete that
+    /// failed in each try. The
+    /// job never goes past a file that it did not delete, and goes on from step 1 at the next
+    /// start.
+    pub redaction_stopped: Option<String>,
 }
 
 /// The queue, the intake and the writer of one run.
-#[derive(Debug)]
 pub struct Flow {
     feed: Feed,
     shared: Arc<Shared>,
     /// Each thread says here that it ended, also in a panic.
     ended: Receiver<()>,
+}
+
+/// The `Debug` of the flow holds no row, no snapshot and no request: only its metadata.
+impl std::fmt::Debug for Flow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Flow")
+            .field("feed", &self.feed)
+            .field("shared", &self.shared)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Says that its thread ended, as it drops.
@@ -111,11 +134,12 @@ impl Flow {
             })?;
         let into = Arc::clone(&shared);
         let end = Ends(ends);
+        let waker = feed.sender();
         let writer = std::thread::Builder::new()
             .name("query-log-writer".to_owned())
             .spawn(move || {
                 let _end = end;
-                writer::run(into, tree, &settings);
+                writer::run(into, tree, &settings, waker);
             });
         let flow = Self {
             feed,
@@ -206,6 +230,31 @@ impl Flow {
         !(past && shared.late())
     }
 
+    /// Ask the writer to clear `column` from every row sent before this call, and with `purge`
+    /// from the rollups too, for `who` at `at`. The request waits for its turn of the writer up to
+    /// `limit`, and is written into the job file before its ticket comes back. A request of the
+    /// same asker and column that is pending gives its ticket back.
+    ///
+    /// # Errors
+    ///
+    /// [`RedactError`]: nothing was written for the request.
+    pub fn redact(
+        &self,
+        column: Column,
+        purge: bool,
+        who: &str,
+        at: i64,
+        limit: Duration,
+    ) -> Result<Ticket, RedactError> {
+        super::redact::ask(&self.shared, (column, purge), (who, at), limit)
+    }
+
+    /// Wait up to `limit` for the job of `ticket` to end.
+    #[must_use]
+    pub fn wait_redaction(&self, ticket: Ticket, limit: Duration) -> Outcome {
+        super::redact::wait(&self.shared, ticket, limit)
+    }
+
     /// The state that the threads share, for the tests.
     #[cfg(test)]
     pub(crate) fn shared(&self) -> &Arc<Shared> {
@@ -238,6 +287,9 @@ pub(crate) fn health_of(shared: &Shared) -> Health {
         rollups_waits: shared.rollups_waits(),
         late_dropped: shared.late_dropped.load(Ordering::Acquire),
         lists_dropped: shared.lists_dropped.load(Ordering::Acquire),
-        rollups_stopped: shared.rollups_stopped.get().cloned(),
+        rollups_stopped: shared.rollups_stopped(),
+        redaction_restarts: Some(shared.redaction_starts.load(Ordering::Acquire))
+            .filter(|starts| *starts > RESTARTS_IN_A_LOOP),
+        redaction_stopped: shared.redaction_stopped(),
     }
 }

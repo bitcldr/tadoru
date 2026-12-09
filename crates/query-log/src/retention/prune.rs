@@ -81,7 +81,7 @@ fn due(account: &Account, known: &Known, ask: &Ask, unnumbered: bool) -> Option<
 /// `ask`, oldest first, through the account of `tree`, and take each one out of `segments`.
 pub fn prune(
     tree: &Tree,
-    out: &BackupsOut<'_>,
+    out: &BackupsOut,
     account: &Account,
     segments: &mut Vec<Known>,
     ask: &Ask,
@@ -128,7 +128,7 @@ pub fn prune(
 #[allow(clippy::too_many_arguments)]
 fn delete(
     tree: &Tree,
-    out: &BackupsOut<'_>,
+    out: &BackupsOut,
     account: &Account,
     segments: &mut Vec<Known>,
     index: usize,

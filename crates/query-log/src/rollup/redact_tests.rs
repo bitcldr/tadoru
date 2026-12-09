@@ -1201,3 +1201,156 @@ fn a_sync_that_fails_before_the_rewrite_closes_the_file() {
     bench.flush(H + 2 * HOUR_MS + MINUTE);
     counted_once(root.path());
 }
+
+/// The keys of the names of the hourly lists of `hour` that the rollups hold in memory.
+fn hourly_names(bench: &Bench, hour: i64) -> Vec<Box<str>> {
+    bench
+        .rollups
+        .hourly
+        .values()
+        .filter(|(at, _)| *at == hour)
+        .flat_map(|(_, lists)| lists.names.entries.iter().map(|(key, _, _)| key.clone()))
+        .collect()
+}
+
+/// A run with a question of `a.example` in segment 1, sealed for a job, and one of `c.example`
+/// of the same hour in segment 2, cut before any close. The start after the end of the hour,
+/// with `purge`, closes the hour.
+fn start_after_a_seal(root: &Path, purge: Option<(&[Column], Option<u64>)>) -> Bench {
+    let mut bench = Bench::fresh(root, H + MINUTE);
+    bench.rows(
+        vec![row(0, H + 2 * MINUTE, Some("a.example"), 1)],
+        OneIn::EVERY,
+    );
+    bench.log.seal_for_redaction();
+    bench.rows(
+        vec![row(0, H + 3 * MINUTE, Some("c.example"), 2)],
+        OneIn::EVERY,
+    );
+    Log::sync(&mut bench.log).unwrap();
+    drop(bench);
+    let keep_out: std::sync::Arc<dyn KeepBackupsOut> =
+        std::sync::Arc::new(|| Ok(Some(Box::new(()) as Hold)));
+    let at = (H + 2 * HOUR_MS + MINUTE, OPEN_HOUR, 400);
+    let (bench, closed) = Bench::try_start_purging(root, at, keep_out, purge).unwrap();
+    assert_eq!(closed, Closed::Done);
+    bench
+}
+
+/// The purge of a start: a job with `purge` of the names and its boundary at segment 1. The
+/// start closes the hour with no key of a frame up to the boundary, and a frame past the
+/// boundary keeps its keys. With no boundary, every frame is up to the line. With no job, both
+/// keys stay. No daily lists are written while the purge runs. Break: purge only after the
+/// start, as a turn of the job would.
+#[test]
+fn the_start_of_a_job_with_purge_closes_no_key_up_to_its_boundary() {
+    let root = tempfile::tempdir().unwrap();
+    let _recorder = Recorder::attach(root.path());
+    let bench = start_after_a_seal(root.path(), None);
+    assert_eq!(
+        hourly_names(&bench, H),
+        ["a.example".into(), "c.example".into()] as [Box<str>; 2]
+    );
+    assert!(!bench.rollups.purging);
+    let root = tempfile::tempdir().unwrap();
+    let _recorder = Recorder::attach(root.path());
+    let bench = start_after_a_seal(root.path(), Some((&[Column::Name], Some(1))));
+    assert_eq!(
+        hourly_names(&bench, H),
+        ["c.example".into()] as [Box<str>; 1]
+    );
+    assert!(bench.rollups.purging, "no daily lists until the job ends");
+    counted_once(root.path());
+    let root = tempfile::tempdir().unwrap();
+    let _recorder = Recorder::attach(root.path());
+    let bench = start_after_a_seal(root.path(), Some((&[Column::Name], None)));
+    assert!(hourly_names(&bench, H).is_empty());
+    counted_once(root.path());
+}
+
+/// The purge of a start where a seal covers a frame past the boundary: segment 1 holds a question
+/// of `a.example` in the hour H and is sealed for a job, and segment 2 holds one of `n.example` in
+/// H+1. The seal of H covers the frame of segment 2, so the start counts that frame again only
+/// for its open hour. The job has `purge` of the names, and its boundary at segment 1. The
+/// purge comes before the frame past the boundary counts, so H+1 keeps `n.example`. Break: the
+/// frames that a seal covers count before the purge of the boundary.
+#[test]
+fn a_frame_past_the_boundary_that_a_seal_covers_keeps_its_keys_at_a_start() {
+    let root = tempfile::tempdir().unwrap();
+    let _recorder = Recorder::attach(root.path());
+    let mut bench = Bench::fresh(root.path(), H + MINUTE);
+    bench.rows(
+        vec![row(0, H + 2 * MINUTE, Some("a.example"), 1)],
+        OneIn::EVERY,
+    );
+    bench.log.seal_for_redaction();
+    bench.rows_raw(
+        vec![row(0, H + HOUR_MS + 2 * MINUTE, Some("n.example"), 2)],
+        OneIn::EVERY,
+    );
+    assert_eq!(bench.flush(H + HOUR_MS + 3 * MINUTE), Closed::Done);
+    let covers = seals(root.path())
+        .iter()
+        .filter(|seal| seal.hour == H)
+        .find_map(|seal| seal.covers);
+    assert_eq!(covers.map(|position| position.segment), Some(2));
+    drop(bench);
+    let keep_out: std::sync::Arc<dyn KeepBackupsOut> =
+        std::sync::Arc::new(|| Ok(Some(Box::new(()) as Hold)));
+    let at = (H + HOUR_MS + 4 * MINUTE, OPEN_HOUR, 400);
+    let purge: Option<(&[Column], Option<u64>)> = Some((&[Column::Name], Some(1)));
+    let (mut bench, closed) = Bench::try_start_purging(root.path(), at, keep_out, purge).unwrap();
+    assert_eq!(closed, Closed::Done);
+    assert_eq!(bench.flush(H + 2 * HOUR_MS + MINUTE), Closed::Done);
+    assert_eq!(
+        hourly_names(&bench, H + HOUR_MS),
+        ["n.example".into()] as [Box<str>; 1]
+    );
+}
+
+/// A start of a job with `purge` of the names and its boundary at segment 1, which holds a
+/// question of `a.example` in H, one of `b.example` in H+1 and one of `c.example` in H+2. The
+/// frame of H+2 splits the replay: the close of H before it fails its month write once, so the
+/// replay waits at that frame, and goes on from it in the run of `close_to` at the next close.
+/// That run purges too: H+2 closes with no key of the names. Break: the run of the replay from
+/// `close_to` does not purge.
+#[test]
+fn a_start_whose_close_waits_purges_in_the_run_from_its_wait() {
+    let root = tempfile::tempdir().unwrap();
+    let recorder = Recorder::attach(root.path());
+    let mut bench = Bench::fresh(root.path(), H + MINUTE);
+    bench.rows_raw(
+        vec![row(0, H + 2 * MINUTE, Some("a.example"), 1)],
+        OneIn::EVERY,
+    );
+    bench.rows_raw(
+        vec![row(0, H + HOUR_MS + 2 * MINUTE, Some("b.example"), 2)],
+        OneIn::EVERY,
+    );
+    bench.rows_raw(
+        vec![row(0, H + 2 * HOUR_MS + 2 * MINUTE, Some("c.example"), 3)],
+        OneIn::EVERY,
+    );
+    bench.log.seal_for_redaction();
+    Log::sync(&mut bench.log).unwrap();
+    drop(bench);
+    let month = month_file(H);
+    recorder.fail(Step::Write, &month, Errno::NOSPC);
+    let keep_out: std::sync::Arc<dyn KeepBackupsOut> =
+        std::sync::Arc::new(|| Ok(Some(Box::new(()) as Hold)));
+    let at = (H + 3 * HOUR_MS + MINUTE, OPEN_HOUR, 400);
+    let purge: Option<(&[Column], Option<u64>)> = Some((&[Column::Name], Some(1)));
+    let (mut bench, closed) = Bench::try_start_purging(root.path(), at, keep_out, purge).unwrap();
+    // The start ran the replay, which waited at the frame of H+2, then its close went on from
+    // there.
+    assert_eq!(closed, Closed::Done);
+    assert!(
+        recorder.lines(0).contains(&format!("write {month} failed")),
+        "the month write did not fail"
+    );
+    assert_eq!(bench.flush(H + 3 * HOUR_MS + 2 * MINUTE), Closed::Done);
+    for hour in [H, H + HOUR_MS, H + 2 * HOUR_MS] {
+        assert!(hourly_names(&bench, hour).is_empty(), "{hour}");
+    }
+    counted_once(root.path());
+}

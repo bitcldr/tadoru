@@ -146,8 +146,8 @@ pub struct Logged {
     pub row: StoredRow,
 }
 
-/// What one page answered.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What one page answered. Its `Debug` gives the count of its rows and its cursors, never a row.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Page {
     /// In the order that the page was asked for, a newer read too: newest first by `at` and then
     /// by `id` before the sort.
@@ -166,6 +166,20 @@ pub struct Page {
     /// How many rows this page passed over because this build cannot read them, such as a row of
     /// a kind that a newer build wrote. The cursors still move past them.
     pub unreadable: u64,
+}
+
+impl std::fmt::Debug for Page {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Page")
+            .field("rows", &self.rows.len())
+            .field("before", &self.before)
+            .field("after", &self.after)
+            .field("caught_up", &self.caught_up)
+            .field("limit", &self.limit)
+            .field("dropped_in_range", &self.dropped_in_range)
+            .field("unreadable", &self.unreadable)
+            .finish()
+    }
 }
 
 /// The columns of [`read_query_row`], and `id` after them.

@@ -176,16 +176,18 @@ impl DurableError {
 }
 
 /// The proof that no backup copies the tree now: `prune.lock` held exclusive, until it drops. Only
-/// [`Tree::backups_out`] makes one, for its own tree.
-pub struct BackupsOut<'t> {
-    tree: &'t Tree,
+/// [`Tree::backups_out`] makes one, for its own tree. It owns a share of the state of its tree and
+/// borrows no [`Tree`], so a writer can keep it across its turns and across calls that take
+/// `&mut self`.
+pub struct BackupsOut {
+    shared: Arc<Shared>,
     _hold: Hold,
 }
 
-impl fmt::Debug for BackupsOut<'_> {
+impl fmt::Debug for BackupsOut {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BackupsOut")
-            .field("tree", &self.tree.shared.path)
+            .field("tree", &self.shared.path)
             .finish()
     }
 }
@@ -818,15 +820,15 @@ impl Tree {
     /// # Errors
     ///
     /// The refusal of the lock where it could not be tried.
-    pub fn backups_out(&self) -> Result<Option<BackupsOut<'_>>, StoreError> {
+    pub fn backups_out(&self) -> Result<Option<BackupsOut>, StoreError> {
         Ok(self.keep_out.try_hold()?.map(|hold| BackupsOut {
-            tree: self,
+            shared: Arc::clone(&self.shared),
             _hold: hold,
         }))
     }
 
-    fn ours(&self, out: &BackupsOut<'_>) -> Result<(), DurableError> {
-        match std::ptr::eq(out.tree, self) {
+    fn ours(&self, out: &BackupsOut) -> Result<(), DurableError> {
+        match Arc::ptr_eq(&out.shared, &self.shared) {
             true => Ok(()),
             false => Err(DurableError::OtherTree {
                 path: self.shared.path.clone(),
@@ -883,7 +885,7 @@ impl Tree {
             .map_err(self.failed(&[], Step::Open))?;
         for (n, name) in parts.iter().enumerate() {
             let here = &parts[..=n];
-            folder = match open_folder(folder.as_fd(), name, &self.under(here)) {
+            folder = match open_folder(folder.as_fd(), *name, &self.under(here)) {
                 Ok(below) => below,
                 Err(DurableError::Failed { source, .. })
                     if source.kind() == io::ErrorKind::NotFound =>
@@ -938,7 +940,7 @@ impl Tree {
                     error.kind() == io::ErrorKind::AlreadyExists
                 })?;
             }
-            let below = open_folder(folder.as_fd(), name, &self.under(here))?;
+            let below = open_folder(folder.as_fd(), *name, &self.under(here))?;
             if how != Walk::Open {
                 self.sync(&parts[..n], &folder)?;
             }
@@ -1098,12 +1100,7 @@ impl Tree {
     /// # Errors
     ///
     /// As [`Tree::rewrite`] and [`Rewrite::finish`].
-    pub fn replace(
-        &self,
-        out: &BackupsOut<'_>,
-        file: &str,
-        bytes: &[u8],
-    ) -> Result<(), DurableError> {
+    pub fn replace(&self, out: &BackupsOut, file: &str, bytes: &[u8]) -> Result<(), DurableError> {
         self.shared.live()?;
         self.ours(out)?;
         let mut rewrite = self.rewrite(file)?;
@@ -1118,7 +1115,7 @@ impl Tree {
     ///
     /// A path that is not one of the store, a folder that is missing, an entry that the layer
     /// does not trust, a stopped tree, or the syscall that failed.
-    pub fn remove(&self, out: &BackupsOut<'_>, file: &str) -> Result<(), DurableError> {
+    pub fn remove(&self, out: &BackupsOut, file: &str) -> Result<(), DurableError> {
         self.shared.live()?;
         self.ours(out)?;
         let (above, name) = split(file)?;
@@ -1143,6 +1140,77 @@ impl Tree {
         self.sync(&above, &folder)
     }
 
+    /// Form 5 for a file that the read of a folder found, by the raw bytes of each part of its
+    /// path: a name that is not UTF-8, a name that [`parts`] refuses, or a path past its bound.
+    /// Each folder opens as the layer opens one, never through a symbolic link, and is checked.
+    /// `listed` is the path that the read gave, with a part that is not UTF-8 in hex after a NUL.
+    /// The charge of the file goes from the account by that path, as [`Tree::remove`] takes it,
+    /// under the gate of the account. A file that is gone already counts as removed, and the
+    /// folder is still synced.
+    ///
+    /// # Errors
+    ///
+    /// A folder that is missing or that the layer does not trust, a stopped tree, a hold of
+    /// another tree, or the syscall that failed.
+    pub(crate) fn remove_raw(
+        &self,
+        out: &BackupsOut,
+        path: &[Vec<u8>],
+        listed: &str,
+    ) -> Result<(), DurableError> {
+        use std::os::unix::ffi::OsStrExt;
+        self.shared.live()?;
+        self.ours(out)?;
+        let Some((leaf, above)) = path.split_last() else {
+            return Err(DurableError::BadPath {
+                path: listed.to_owned(),
+            });
+        };
+        let lossy: Vec<String> = path
+            .iter()
+            .map(|part| String::from_utf8_lossy(part).into_owned())
+            .collect();
+        let lossy: Vec<&str> = lossy.iter().map(String::as_str).collect();
+        let mut folder = self
+            .shared
+            .root
+            .try_clone()
+            .map_err(self.failed(&[], Step::Open))?;
+        for (n, part) in above.iter().enumerate() {
+            let here = self.under(&lossy[..=n]);
+            folder = open_folder(folder.as_fd(), std::ffi::OsStr::from_bytes(part), &here)?;
+        }
+        let account = self.account_of(listed);
+        // The gate holds from the retire to the end of the charge, so no read checks its file
+        // between them.
+        let unlinked = {
+            let _gate = account.map(|account| account.closing());
+            let retired = account.and_then(|account| account.retire(listed));
+            let unlinked = match std::str::from_utf8(leaf) {
+                Ok(name) => self
+                    .run_but(&lossy, Op::Unlink(At(folder.as_fd(), name)), |error| {
+                        error.kind() == io::ErrorKind::NotFound
+                    })
+                    .map(drop),
+                Err(_) => {
+                    let entry = std::ffi::OsStr::from_bytes(leaf);
+                    match rustix::fs::unlinkat(&folder, entry, AtFlags::empty()) {
+                        Ok(()) | Err(Errno::NOENT) => Ok(()),
+                        Err(errno) => {
+                            Err(self.failed(&lossy, Step::Unlink)(io::Error::from(errno)))
+                        }
+                    }
+                }
+            };
+            if let (Some(account), Some(generation)) = (account, retired) {
+                account.retired(generation, unlinked.is_ok());
+            }
+            unlinked
+        };
+        unlinked?;
+        self.sync(&lossy[..lossy.len() - 1], &folder)
+    }
+
     /// Form 5 for a set aside: move the file `from` to the name `to`, which no entry may hold, and
     /// make the folders of `to` by form 4 first. Across two folders the move is a hard link, a sync
     /// of the folder of `to`, an unlink of `from` and a sync of its folder, so the new name is on
@@ -1157,7 +1225,7 @@ impl Tree {
     /// both names.
     pub fn set_aside(
         &self,
-        out: &BackupsOut<'_>,
+        out: &BackupsOut,
         from: &str,
         to: &str,
     ) -> Result<SetAside, DurableError> {
@@ -1256,12 +1324,7 @@ impl Tree {
     }
 
     /// [`Self::set_aside`], with no account.
-    fn move_aside(
-        &self,
-        out: &BackupsOut<'_>,
-        from: &str,
-        to: &str,
-    ) -> Result<SetAside, DurableError> {
+    fn move_aside(&self, out: &BackupsOut, from: &str, to: &str) -> Result<SetAside, DurableError> {
         self.shared.live()?;
         self.ours(out)?;
         let (from_above, from_name) = split(from)?;
@@ -1306,11 +1369,7 @@ impl Tree {
     ///
     /// A path that is not one of the store, an entry that the layer does not trust, a stopped
     /// tree, or the syscall that failed.
-    pub fn remove_folder(
-        &self,
-        out: &BackupsOut<'_>,
-        folder: &str,
-    ) -> Result<Removal, DurableError> {
+    pub fn remove_folder(&self, out: &BackupsOut, folder: &str) -> Result<Removal, DurableError> {
         self.shared.live()?;
         self.ours(out)?;
         let (above, name) = split(folder)?;
@@ -1357,7 +1416,11 @@ fn trust(
 }
 
 /// Open the folder `name` in `parent`, never through a symbolic link, and check it.
-fn open_folder(parent: BorrowedFd<'_>, name: &str, path: &Path) -> Result<OwnedFd, DurableError> {
+fn open_folder(
+    parent: BorrowedFd<'_>,
+    name: impl rustix::path::Arg,
+    path: &Path,
+) -> Result<OwnedFd, DurableError> {
     let failed = |step, errno| DurableError::Failed {
         path: path.to_path_buf(),
         step,
@@ -1685,7 +1748,7 @@ impl Rewrite<'_> {
     /// # Errors
     ///
     /// A hold of another tree, a stopped tree, or the syscall that failed.
-    pub fn finish(self, out: &BackupsOut<'_>) -> Result<(), DurableError> {
+    pub fn finish(self, out: &BackupsOut) -> Result<(), DurableError> {
         self.tree.ours(out)?;
         self.written.run(Op::Sync(self.written.file.as_fd()))?;
         self.written.settle();

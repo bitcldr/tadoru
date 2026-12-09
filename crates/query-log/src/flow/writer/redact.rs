@@ -1,0 +1,1330 @@
+//! The redaction in the writer: the job that the writer turns as a state machine, the turn of a
+//! request, and the one hold of `prune.lock` that the job keeps.
+//!
+//! `prune.lock` cannot be taken twice in one process. So while the job holds it, each other path
+//! of the writer that wants it takes the hold of the job through [`hold`], and never tries the
+//! lock itself. The hold is a field of the writer alone: it is never in the shared state, in a
+//! turn or in a request, so it drops at a stop, at the end of the job and at a panic of the
+//! writer, as any field does.
+//!
+//! A request runs in one turn of the writer, under the hold: the match, the checks, the choice of
+//! the job or the next job, "written", and the write of the job file by form 1. Memory changes
+//! only after that write. The steps of the job run in turns of the writer too, so no step comes
+//! between the choice of a request and its write.
+//!
+//! The steps here are 1 to 3. Step 1 deletes the files that no build can clear, and the stray
+//! `.new` files. Step 2 sets "after step 2" under the lock of the state, then bumps the epoch, and
+//! the job waits until each send of the old epoch is kept or counted. Step 3 takes the hold,
+//! pauses the intake, reads the line at the ack, writes and counts what waits, reads the hour that
+//! still needs a seal, purges, seals the open segment and writes the boundary. A step before the
+//! seal that cannot end in its turn goes back to the take of the hold. After the seal, the job
+//! never seals again in the run: it writes the same boundary at each tick until the write ends
+//! well.
+
+use std::sync::mpsc::SyncSender;
+use std::time::Duration;
+
+use super::{Fault, Writer};
+use crate::Column;
+use crate::StoreError;
+use crate::durable::{BackupsOut, DurableError, Tree};
+use crate::flow::redact::{Ask, Asked, Found, JOB_FILE, Pending, RedactError, Ticket, job_bytes};
+use crate::flow::{Item, What};
+use crate::frame::{
+    Boundary, DELETED_BYTES, DELETED_NAMES, JOB_ID_BITS, JOB_REQUESTS, Job, JobDue, NAME_BYTES,
+    Next, Request,
+};
+use crate::rollup::{Closed, Due, hour_of};
+use crate::segment::Rule;
+
+/// The target of the events here. It is fixed, so that a move of the module keeps it, and the
+/// tests of the targets hold it to the path of this file.
+const TARGET: &str = "state::telemetry::flow::writer::redact";
+
+/// The starts of a job from step 1 past which the log warns that it restarts in a loop.
+const RESTARTS_IN_A_LOOP: u32 = 3;
+
+/// How often a job or a request that waits looks again.
+pub(crate) const TICK: Duration = Duration::from_millis(100);
+
+/// The flushes that step 3 runs at most in one turn, for the frames that wait past the room of a
+/// retry.
+const STEP_THREE_FLUSHES: usize = 64;
+
+/// The room that a request asks of the log past what it holds now: the frames of step 3 and the
+/// largest file that the job writes, a segment, for each byte of the bound of a segment.
+const ROOM_FRAMES: u64 = 64 * 1024;
+
+/// The tries of step 1 in a row that end in a failed list, write of the job file or delete, at
+/// which the job stops in the run, with the reason in the health.
+const STEP_ONE_TRIES: u32 = 3;
+
+/// How long a start of the rollups that step 1 owes waits after one that failed.
+const OWED_AGAIN: Duration = Duration::from_secs(1);
+
+/// The starts of the rollups that step 1 owes which fail in a row, past which the job gives the
+/// start up: the rollups then stay off in the run, with the reason in the health.
+const OWED_TRIES: u32 = 60;
+
+/// The names of deleted files that a job lists one by one. Past them, the last item counts the
+/// rest.
+const NAMED: usize = DELETED_NAMES - 1;
+
+/// The state of the redaction in the writer.
+#[derive(Default)]
+pub(crate) struct Redaction {
+    /// The hold of the job, from the take of a step that writes under it to its release.
+    held: Option<BackupsOut>,
+    /// The job, as its file holds it, with the step that comes next.
+    work: Option<Work>,
+    /// When the job looks again, by the monotonic clock of the flow.
+    next_look: Duration,
+    /// When a request that found the lock held by a backup tries again.
+    ask_again: Duration,
+    /// The sender of the queue, to wake the intake for a pause.
+    waker: Option<SyncSender<Item>>,
+}
+
+/// The job that the writer turns.
+struct Work {
+    file: Job,
+    step: Step,
+    /// The job came from the job file at the start of this run, and goes on from step 1: its
+    /// first write adds 1 to its starts.
+    from_start: bool,
+    /// The tries of step 1 in a row whose list, write of the job file or delete failed.
+    failed_tries: u32,
+    /// Step 1 deleted a segment while the rollups were off for it, so they start again. It holds
+    /// across the tries of step 1 and the turns after it, until a start of the rollups worked or
+    /// [`OWED_TRIES`] failed.
+    rollups_owed: bool,
+    /// The starts of the rollups that step 1 owes which failed in a row.
+    owed_tries: u32,
+    /// When the next start of the rollups that step 1 owes can run, by the monotonic clock.
+    owed_next: Duration,
+}
+
+impl Work {
+    const fn new(file: Job, step: Step, from_start: bool) -> Self {
+        Self {
+            file,
+            step,
+            from_start,
+            failed_tries: 0,
+            rollups_owed: false,
+            owed_tries: 0,
+            owed_next: Duration::ZERO,
+        }
+    }
+}
+
+/// The step of the job that comes next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Step 1: the files that no build can clear, and the stray `.new` files.
+    Files,
+    /// Step 2: "after step 2", then the bump of the epoch.
+    Epoch,
+    /// Step 2: the wait until each send of the old epoch is kept or counted.
+    Drain(u64),
+    /// Step 3.1: the end of an hour with no share of early seals, then the hold.
+    Hold,
+    /// Step 3.2: the pause, asked, until its ack.
+    Pausing,
+    /// The seal is done, and the boundary waits for its write.
+    Sealed(Boundary),
+    /// Step 3.8: the hour that still needs a seal.
+    Close(JobDue),
+    /// Step 4 and after, which a later stage of the redaction turns.
+    Rewrite,
+    /// Step 1 could not end in this run: a folder that the layer does not trust, or a list, a
+    /// write of the job file or a delete that failed in each try. The job goes on from step 1 at
+    /// the next start.
+    Stopped,
+}
+
+impl std::fmt::Debug for Redaction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Redaction")
+            .field("held", &self.held.is_some())
+            .field("job", &self.work.as_ref().map(|work| work.file.id))
+            .field("step", &self.work.as_ref().map(|work| work.step))
+            .finish_non_exhaustive()
+    }
+}
+
+impl Redaction {
+    /// The hold of the job, where it holds one now.
+    pub(crate) const fn held(&self) -> Option<&BackupsOut> {
+        self.held.as_ref()
+    }
+
+    /// The sender that wakes the intake for a pause.
+    pub(crate) fn wake_with(&mut self, waker: SyncSender<Item>) {
+        self.waker = Some(waker);
+    }
+
+    /// Whether the job has a turn now, looked at under the lock of the state: so a wake that comes
+    /// before the wait of the writer is never missed.
+    pub(crate) fn job_due(
+        &self,
+        shared: &crate::flow::shared::Shared,
+        acked: bool,
+        now: Duration,
+    ) -> bool {
+        let Some(work) = &self.work else {
+            return false;
+        };
+        match work.step {
+            Step::Drain(old) => shared.epoch_drained(old) || now >= self.next_look,
+            Step::Pausing => acked || now >= self.next_look,
+            Step::Rewrite | Step::Stopped => work.rollups_owed && now >= self.next_look,
+            _ => now >= self.next_look,
+        }
+    }
+
+    /// Whether a request that waits has a turn now.
+    pub(crate) const fn asks_due(&self, waiting: bool, now: Duration) -> bool {
+        waiting && now.as_nanos() >= self.ask_again.as_nanos()
+    }
+
+    /// The time of the next look of the job or of a request, where one waits for it.
+    pub(crate) fn next_look(&self, waiting: bool) -> Option<Duration> {
+        let job = self
+            .work
+            .as_ref()
+            .filter(|work| work.rollups_owed || !matches!(work.step, Step::Rewrite | Step::Stopped))
+            .map(|_| self.next_look);
+        let ask = waiting.then_some(self.ask_again);
+        job.into_iter().chain(ask).min()
+    }
+
+    /// The purge of the start: the columns that the job purges, and the segment of its boundary.
+    pub(crate) fn start_purge(&self) -> Option<(Vec<Column>, Option<u64>)> {
+        let file = &self.work.as_ref()?.file;
+        let columns = purge_columns(file);
+        (!columns.is_empty()).then(|| (columns, file.boundary.map(|boundary| boundary.segment)))
+    }
+}
+
+/// A hold of `prune.lock` for one step of the writer: the hold of the job, or one of its own.
+pub(crate) enum Out<'a> {
+    Job(&'a BackupsOut),
+    Own(BackupsOut),
+}
+
+impl std::ops::Deref for Out<'_> {
+    type Target = BackupsOut;
+
+    fn deref(&self) -> &BackupsOut {
+        match self {
+            Self::Job(out) => out,
+            Self::Own(out) => out,
+        }
+    }
+}
+
+/// The hold of the job where one exists, else a hold of its own of `tree`, with no wait. `Ok(None)`
+/// where a backup holds the lock now, so the step waits for its next turn. Each path of the writer
+/// that takes the lock goes through here.
+///
+/// # Errors
+///
+/// The refusal of the lock where it could not be tried.
+pub(crate) fn hold<'a>(
+    job: Option<&'a BackupsOut>,
+    tree: &Tree,
+) -> Result<Option<Out<'a>>, StoreError> {
+    match job {
+        Some(out) => Ok(Some(Out::Job(out))),
+        None => Ok(tree.backups_out()?.map(Out::Own)),
+    }
+}
+
+/// The columns that `job` purges, by the requests of the job alone: a stronger `purge` never goes
+/// into a job past its step 2.
+fn purge_columns(job: &Job) -> Vec<Column> {
+    let mut columns: Vec<Column> = job
+        .requests
+        .iter()
+        .filter(|request| request.purge)
+        .map(|request| request.column)
+        .collect();
+    columns.sort_by_key(|column| matches!(column, Column::Client));
+    columns.dedup();
+    columns
+}
+
+/// A new id of a job: 63 random bits, never 0.
+fn fresh_id() -> u64 {
+    (rand::random::<u64>() >> (64 - JOB_ID_BITS)).max(1)
+}
+
+/// Whether a start of the rollups that step 1 owes can run at `step`: where the job has no line
+/// yet, so its purge takes every frame, or once the job file holds its boundary. Never between
+/// the pause and the write of the boundary, where the purge would take frames past the line.
+const fn owed_start_runs(step: Step) -> bool {
+    matches!(
+        step,
+        Step::Files
+            | Step::Epoch
+            | Step::Drain(_)
+            | Step::Hold
+            | Step::Close(_)
+            | Step::Rewrite
+            | Step::Stopped
+    )
+}
+
+/// The bytes that the item which counts the names left out takes at most.
+const SUMMARY_BYTES: usize = 24;
+
+/// List the names of `batch` among the deleted names, each once, in the bounds of the names: 256
+/// names, [`NAME_BYTES`] for each and [`DELETED_BYTES`] in all. Past them, the last item counts the names that the list
+/// leaves out of this batch. A batch that goes again after a cut finds its names listed, and its
+/// count left out is the larger of the two, so it is not added twice. Two files whose names are
+/// the same once lossy are two files: the second counts as left out.
+fn list_batch(deleted: &mut Vec<String>, batch: &[String]) {
+    let before = match deleted.last().and_then(|item| item.strip_prefix('+')) {
+        Some(count) => {
+            let count = count.parse::<u64>().unwrap_or(0);
+            deleted.pop();
+            count
+        }
+        None => 0,
+    };
+    let mut bytes: usize = deleted.iter().map(String::len).sum();
+    let mut left_out = 0u64;
+    let mut seen = std::collections::HashSet::new();
+    for name in batch {
+        if !seen.insert(name.as_str()) {
+            left_out += 1;
+            continue;
+        }
+        if deleted.iter().any(|listed| listed == name) {
+            continue;
+        }
+        let fits = deleted.len() < NAMED
+            && name.len() <= NAME_BYTES
+            && bytes.saturating_add(name.len()) <= DELETED_BYTES - SUMMARY_BYTES;
+        match fits {
+            true => {
+                bytes += name.len();
+                deleted.push(name.clone());
+            }
+            false => left_out += 1,
+        }
+    }
+    let left_out = left_out.max(before);
+    if left_out > 0 {
+        deleted.push(format!("+{left_out}"));
+    }
+}
+
+/// The bytes of a name that is not UTF-8, from the leaf of a path that [`crate::segment::stat_files`]
+/// gives for it: a NUL, then its bytes in hex.
+fn raw_leaf(leaf: &str) -> Option<Vec<u8>> {
+    let hex = leaf.strip_prefix('\0')?;
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| {
+            hex.get(at..at + 2)
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+        })
+        .collect()
+}
+
+/// A file that step 1 deletes.
+struct Stray {
+    /// The path that the read of the folders gave, with each part that is not UTF-8 as a NUL and
+    /// its bytes in hex: the account holds the file by it.
+    found: String,
+    /// The path that the job lists, with each part that is not UTF-8 lossy.
+    listed: String,
+    /// The raw bytes of each part of the path, by which the delete names the file.
+    parts: Vec<Vec<u8>>,
+    /// Where the file is a segment: its number, where it has one.
+    segment: Option<Option<u64>>,
+}
+
+impl Stray {
+    /// The file at `found`, as [`crate::segment::stat_files`] gives it. No part of its path has
+    /// to be a name that an op takes: each is deleted by its raw bytes. The job lists a part that
+    /// is not UTF-8 lossy, then `#` and the hex of its bytes, so two files whose names are the
+    /// same once lossy have two names in the list.
+    fn of(found: String, segment: Option<Option<u64>>) -> Self {
+        let mut parts = Vec::new();
+        let mut listed = Vec::new();
+        for part in found.split('/') {
+            match raw_leaf(part) {
+                Some(raw) => {
+                    let hex = part.strip_prefix('\0').unwrap_or(part);
+                    listed.push(format!("{}#{hex}", String::from_utf8_lossy(&raw)));
+                    parts.push(raw);
+                }
+                None => {
+                    listed.push(part.to_owned());
+                    parts.push(part.as_bytes().to_vec());
+                }
+            }
+        }
+        let listed = listed.join("/");
+        Self {
+            found,
+            listed,
+            parts,
+            segment,
+        }
+    }
+}
+
+/// The error of a request whose write of the job file failed.
+fn refusal_of(error: &DurableError) -> RedactError {
+    match error {
+        error if error.is_no_room() => RedactError::NoRoom,
+        DurableError::Stopped { .. } => RedactError::Stopped,
+        error => RedactError::Failed(error.to_string()),
+    }
+}
+
+/// What a request comes to in its turn, before its write.
+enum Choice {
+    /// A pending request of the same asker and column holds it, with no change.
+    Same(Ticket),
+    /// The job file with the request added, or with its stronger `purge`, and its ticket.
+    Write(Box<Job>, Ticket),
+}
+
+/// The tickets of `job` and of its next job, as [`Pending`] holds them.
+fn pending_of(job: Option<&Job>) -> Pending {
+    let numbers = |requests: &[Request]| requests.iter().map(|request| request.number).collect();
+    Pending {
+        job: job.map(|job| (job.id, numbers(&job.requests))),
+        next: job
+            .and_then(|job| job.next.as_ref())
+            .map(|next| (next.id, numbers(&next.requests))),
+    }
+}
+
+impl Writer {
+    /// Take up the job of the job file that the start read, before the first turn of the writer.
+    /// A job with a boundary or a cursor of step 4 is past its step 2: "after step 2" is set under
+    /// the lock of the state now, so each request goes to the next job. A job with no boundary
+    /// goes on from step 1, and seals again. A file that does not read counts as a job that clears
+    /// both columns with `purge`.
+    pub(in crate::flow) fn resume(&mut self, found: Found) {
+        let now = self.shared.clock.wall_ms();
+        let file = match found {
+            Found::None => return,
+            Found::Job(job) => *job,
+            Found::Unreadable => {
+                tracing::warn!(target: TARGET, "the job file of a redaction does not read: the job clears names and clients from every file, with purge");
+                let request = |number: u32, column| Request {
+                    who: "start".to_owned(),
+                    at: now,
+                    number,
+                    column,
+                    purge: true,
+                };
+                Job {
+                    id: fresh_id(),
+                    started_at: now,
+                    requests: vec![request(0, Column::Name), request(1, Column::Client)],
+                    deleted: Vec::new(),
+                    boundary: None,
+                    cursor: None,
+                    in_work: None,
+                    starts: 0,
+                    next: None,
+                }
+            }
+        };
+        let past_two = file.boundary.is_some() || file.cursor.is_some() || file.in_work.is_some();
+        let step = match file.boundary {
+            None => Step::Files,
+            Some(_) if file.cursor.is_some() || file.in_work.is_some() => Step::Rewrite,
+            Some(boundary) => boundary.due.map_or(Step::Rewrite, Step::Close),
+        };
+        // This start goes on from step 1 and counts itself: past 3, the job restarts in a loop.
+        if step == Step::Files && file.starts >= RESTARTS_IN_A_LOOP {
+            tracing::warn!(target: TARGET, starts = file.starts, "a job of a redaction restarts in a loop");
+        }
+        {
+            let mut state = self.shared.lock();
+            state.redaction.after_step_2 = past_two;
+            state.redaction.pending = pending_of(Some(&file));
+        }
+        self.shared
+            .redaction_starts
+            .store(file.starts, std::sync::atomic::Ordering::Release);
+        self.redaction.work = Some(Work::new(file, step, step == Step::Files));
+    }
+
+    /// One turn of the redaction: each request that waits, then the step of the job where it is
+    /// due.
+    pub(super) fn redaction_turn(&mut self) {
+        let now = self.shared.clock.mono();
+        let (waiting, job_due) = {
+            let state = self.shared.lock();
+            (
+                self.redaction.asks_due(state.redaction.waiting(), now),
+                self.redaction.job_due(&self.shared, state.pause.acked, now),
+            )
+        };
+        if waiting {
+            self.asks_turn();
+        }
+        if job_due {
+            self.job_step();
+        }
+    }
+
+    /// The turn of the requests that wait: the hold, then for each the match, the checks, the
+    /// choice, "written" and the write.
+    fn asks_turn(&mut self) {
+        let asks: Vec<Ask> = {
+            let state = self.shared.lock();
+            state
+                .redaction
+                .asks
+                .iter()
+                .filter(|ask| ask.state == Asked::Waiting)
+                .cloned()
+                .collect()
+        };
+        if asks.is_empty() {
+            return;
+        }
+        let own = match self.redaction.held {
+            Some(_) => None,
+            None => match self.tree.backups_out() {
+                Ok(Some(out)) => Some(out),
+                Ok(None) => {
+                    self.redaction.ask_again = self.shared.clock.mono() + TICK;
+                    return;
+                }
+                Err(error) => {
+                    let refused = RedactError::Failed(error.to_string());
+                    for ask in &asks {
+                        self.answer(ask.token, Asked::Refused(refused.clone()));
+                    }
+                    return;
+                }
+            },
+        };
+        #[cfg(test)]
+        self.shared.redaction_hooks.after_hold.run();
+        for ask in &asks {
+            self.ask_one(ask, own.as_ref());
+        }
+    }
+
+    /// The match, the checks, the choice, "written", the write and the ticket of one request,
+    /// under `own`, or under the hold of the job where `own` is none.
+    fn ask_one(&mut self, ask: &Ask, own: Option<&BackupsOut>) {
+        let after = self.shared.lock().redaction.after_step_2;
+        let (file, ticket) = match self.choose(ask, after) {
+            Err(refused) => return self.answer(ask.token, Asked::Refused(refused)),
+            Ok(Choice::Same(ticket)) => return self.answer(ask.token, Asked::Ticket(ticket)),
+            Ok(Choice::Write(file, ticket)) => (*file, ticket),
+        };
+        {
+            let mut state = self.shared.lock();
+            let Some(entry) = state
+                .redaction
+                .asks
+                .iter_mut()
+                .find(|entry| entry.token == ask.token)
+            else {
+                return;
+            };
+            // The caller gave up first: nothing is written for it.
+            if entry.state != Asked::Waiting {
+                return;
+            }
+            entry.state = Asked::Written;
+        }
+        #[cfg(test)]
+        self.shared.redaction_hooks.before_write.run();
+        let Some(out) = own.or(self.redaction.held.as_ref()) else {
+            return self.answer(ask.token, Asked::Refused(RedactError::Busy));
+        };
+        let written = job_bytes(&file)
+            .map_err(|error| RedactError::Failed(error.to_string()))
+            .and_then(|bytes| {
+                self.tree
+                    .replace(out, JOB_FILE, &bytes)
+                    .map_err(|error| refusal_of(&error))
+            });
+        if let Err(refused) = written {
+            return self.answer(ask.token, Asked::Refused(refused));
+        }
+        match self.redaction.work.as_mut() {
+            Some(work) => work.file = file,
+            None => {
+                self.redaction.work = Some(Work::new(file, Step::Files, false));
+                self.redaction.next_look = Duration::ZERO;
+            }
+        }
+        self.publish_pending();
+        self.answer(ask.token, Asked::Ticket(ticket));
+    }
+
+    /// The choice of one request, with no write: the match first, by its asker and column, then
+    /// the checks, then the job or the next job.
+    fn choose(&self, ask: &Ask, after: bool) -> Result<Choice, RedactError> {
+        let current = self.redaction.work.as_ref().map(|work| &work.file);
+        let same = |request: &Request| request.who == ask.who && request.column == ask.column;
+        if let Some(job) = current {
+            if let Some(next) = &job.next
+                && let Some(found) = next.requests.iter().find(|request| same(request))
+            {
+                let ticket = Ticket {
+                    job: next.id,
+                    request: found.number,
+                };
+                if !ask.purge || found.purge {
+                    return Ok(Choice::Same(ticket));
+                }
+                let mut file = job.clone();
+                if let Some(request) = file
+                    .next
+                    .as_mut()
+                    .and_then(|next| next.requests.iter_mut().find(|request| same(request)))
+                {
+                    request.purge = true;
+                }
+                return Ok(Choice::Write(Box::new(file), ticket));
+            }
+            if !after && let Some(found) = job.requests.iter().find(|request| same(request)) {
+                let ticket = Ticket {
+                    job: job.id,
+                    request: found.number,
+                };
+                if !ask.purge || found.purge {
+                    return Ok(Choice::Same(ticket));
+                }
+                let mut file = job.clone();
+                if let Some(request) = file.requests.iter_mut().find(|request| same(request)) {
+                    request.purge = true;
+                }
+                return Ok(Choice::Write(Box::new(file), ticket));
+            }
+        }
+        if ask.column == Column::Client && !self.shared.switches.known() {
+            return Err(RedactError::PrivacyNotRead);
+        }
+        let room = self.size_bound.saturating_add(ROOM_FRAMES);
+        if self.retain.account.fits(room).is_err() {
+            return Err(RedactError::NoRoom);
+        }
+        let request = |number: usize| -> Result<Request, RedactError> {
+            if number >= JOB_REQUESTS {
+                return Err(RedactError::TooMany);
+            }
+            Ok(Request {
+                who: ask.who.clone(),
+                at: ask.at,
+                number: u32::try_from(number).map_err(|_| RedactError::TooMany)?,
+                column: ask.column,
+                purge: ask.purge,
+            })
+        };
+        match current {
+            None => {
+                let first = request(0)?;
+                let id = fresh_id();
+                let ticket = Ticket {
+                    job: id,
+                    request: first.number,
+                };
+                let file = Job {
+                    id,
+                    started_at: self.shared.clock.wall_ms(),
+                    requests: vec![first],
+                    deleted: Vec::new(),
+                    boundary: None,
+                    cursor: None,
+                    in_work: None,
+                    starts: 0,
+                    next: None,
+                };
+                Ok(Choice::Write(Box::new(file), ticket))
+            }
+            Some(job) if !after => {
+                let added = request(job.requests.len())?;
+                let ticket = Ticket {
+                    job: job.id,
+                    request: added.number,
+                };
+                let mut file = job.clone();
+                file.requests.push(added);
+                Ok(Choice::Write(Box::new(file), ticket))
+            }
+            Some(job) => {
+                let mut file = job.clone();
+                let next = file.next.get_or_insert_with(|| Next {
+                    id: fresh_id(),
+                    requests: Vec::new(),
+                });
+                let added = request(next.requests.len())?;
+                let ticket = Ticket {
+                    job: next.id,
+                    request: added.number,
+                };
+                next.requests.push(added);
+                Ok(Choice::Write(Box::new(file), ticket))
+            }
+        }
+    }
+
+    /// Give the request of `token` its answer, and wake its caller.
+    fn answer(&self, token: u64, answer: Asked) {
+        let mut state = self.shared.lock();
+        if let Some(entry) = state
+            .redaction
+            .asks
+            .iter_mut()
+            .find(|entry| entry.token == token)
+        {
+            entry.state = answer;
+        }
+        drop(state);
+        self.shared.turned.notify_all();
+    }
+
+    /// Publish the tickets of the job and of the next job, as the job file holds them.
+    fn publish_pending(&self) {
+        let pending = pending_of(self.redaction.work.as_ref().map(|work| &work.file));
+        let starts = self
+            .redaction
+            .work
+            .as_ref()
+            .map_or(0, |work| work.file.starts);
+        self.shared
+            .redaction_starts
+            .store(starts, std::sync::atomic::Ordering::Release);
+        let mut state = self.shared.lock();
+        state.redaction.pending = pending;
+        drop(state);
+        self.shared.turned.notify_all();
+    }
+
+    /// The step of the job that is due.
+    fn job_step(&mut self) {
+        let Some(step) = self.redaction.work.as_ref().map(|work| work.step) else {
+            return;
+        };
+        if owed_start_runs(step) {
+            self.rollups_again();
+        }
+        match step {
+            Step::Files => self.step_files(),
+            Step::Epoch => self.step_epoch(),
+            Step::Drain(old) => match self.shared.epoch_drained(old) {
+                true => self.go_to(Step::Hold),
+                false => self.look_later(),
+            },
+            Step::Hold => self.step_hold(),
+            Step::Pausing => self.step_pause(),
+            Step::Sealed(boundary) => self.step_sealed(boundary),
+            Step::Close(due) => self.step_close(due),
+            Step::Rewrite | Step::Stopped => {
+                if let Some(work) = self.redaction.work.as_ref()
+                    && work.rollups_owed
+                {
+                    self.redaction.next_look = work.owed_next;
+                }
+            }
+        }
+    }
+
+    /// Go on with `step` at once.
+    fn go_to(&mut self, step: Step) {
+        if let Some(work) = self.redaction.work.as_mut() {
+            work.step = step;
+        }
+        self.redaction.next_look = Duration::ZERO;
+    }
+
+    /// Look again at the next tick.
+    fn look_later(&mut self) {
+        self.redaction.next_look = self.shared.clock.mono() + TICK;
+    }
+
+    /// Take the hold of the job, where it holds none. False where a backup holds the lock.
+    fn take_hold(&mut self) -> bool {
+        if self.redaction.held.is_some() {
+            return true;
+        }
+        match self.tree.backups_out() {
+            Ok(Some(out)) => {
+                self.redaction.held = Some(out);
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!(target: TARGET, %error, "the hold of the backups for a redaction failed");
+                false
+            }
+        }
+    }
+
+    /// Write `file` as the job file by form 1, under the hold of the job. Memory takes it only
+    /// after the write.
+    fn write_job(&mut self, file: Job) -> Result<(), String> {
+        let Some(out) = self.redaction.held.as_ref() else {
+            return Err("the job holds no hold of the backups".to_owned());
+        };
+        let bytes = job_bytes(&file).map_err(|error| error.to_string())?;
+        self.tree
+            .replace(out, JOB_FILE, &bytes)
+            .map_err(|error| error.to_string())?;
+        if let Some(work) = self.redaction.work.as_mut() {
+            work.file = file;
+        }
+        self.publish_pending();
+        Ok(())
+    }
+
+    /// Step 1: under one hold, write the names of the files that no build can clear and of the
+    /// stray `.new` files into the job, then delete each by form 5, by the raw bytes of its path.
+    /// These are the files of `set-aside/`, the segments with an input that is not known in full
+    /// or with no number, a later version among them, and each `.new` under `log/` and
+    /// `rollups/`. Where the rollups were off for such a segment, they start again. The barrier
+    /// comes first, which is a no-op until the reads take it. A cut after the write of the names
+    /// goes on with the same batch at the next start. The job never goes past a file that it did
+    /// not delete: a folder that the layer does not trust stops it in the run, and so does a list,
+    /// a write of the job file or a delete that fails in each of its tries.
+    fn step_files(&mut self) {
+        if !self.take_hold() {
+            return self.look_later();
+        }
+        let strays = match self.stray_files() {
+            Ok(strays) => strays,
+            Err(error) => {
+                let lasting = matches!(error, DurableError::Untrusted { .. });
+                return self.step_one_failed("the list of its files", &error.to_string(), lasting);
+            }
+        };
+        let Some(work) = self.redaction.work.as_ref() else {
+            return;
+        };
+        let mut file = work.file.clone();
+        if work.from_start {
+            file.starts = file.starts.saturating_add(1);
+        }
+        let listed: Vec<String> = strays.iter().map(|stray| stray.listed.clone()).collect();
+        list_batch(&mut file.deleted, &listed);
+        if let Err(why) = self.write_job(file) {
+            return self.step_one_failed("the write of the job file", &why, false);
+        }
+        if let Some(work) = self.redaction.work.as_mut() {
+            work.from_start = false;
+        }
+        for stray in &strays {
+            let Some(out) = self.redaction.held.as_ref() else {
+                return;
+            };
+            if let Err(error) = self.tree.remove_raw(out, &stray.parts, &stray.found) {
+                let lasting = matches!(error, DurableError::Untrusted { .. });
+                return self.step_one_failed("a delete", &error.to_string(), lasting);
+            }
+            if let Some(number) = stray.segment {
+                self.segment_gone(&stray.found, number);
+            }
+        }
+        self.redaction.held = None;
+        if let Some(work) = self.redaction.work.as_mut() {
+            work.failed_tries = 0;
+        }
+        self.rollups_again();
+        self.go_to(Step::Epoch);
+    }
+
+    /// A try of step 1 whose `what` failed with `error`: its list, its write of the job file, or a
+    /// delete. The hold drops, and the job file stays. An error that no try clears (`lasting`), as
+    /// a folder that the layer does not trust, stops the job at once. Another error tries again at
+    /// the next tick, and stops the job at [`STEP_ONE_TRIES`] in a row.
+    fn step_one_failed(&mut self, what: &str, error: &str, lasting: bool) {
+        self.redaction.held = None;
+        let tries = self.redaction.work.as_mut().map_or(0, |work| {
+            work.failed_tries = work.failed_tries.saturating_add(1);
+            work.failed_tries
+        });
+        if lasting || tries >= STEP_ONE_TRIES {
+            return self.stop_job(format!(
+                "step 1 of the job of a redaction did not end, at {what}: {error}"
+            ));
+        }
+        tracing::warn!(target: TARGET, what, %error, "step 1 of a redaction failed, and is tried again");
+        self.look_later();
+    }
+
+    /// The job stops in this run, before its step 2, with `why` in the health: it never goes past
+    /// a file that it did not delete. The next start goes on with it from step 1.
+    fn stop_job(&mut self, why: String) {
+        tracing::error!(target: TARGET, %why, "the job of a redaction stops in this run");
+        self.shared.stop_redaction(why);
+        self.rollups_again();
+        if let Some(work) = self.redaction.work.as_mut() {
+            work.step = Step::Stopped;
+        }
+    }
+
+    /// Step 1 deleted the segment at `path`, with its number where it has one: retention and the
+    /// rollups forget it, as a prune makes them do. Where the rollups are off, they start again
+    /// once step 1 ends.
+    fn segment_gone(&mut self, path: &str, number: Option<u64>) {
+        self.retain.deleted(path);
+        #[cfg(test)]
+        let before = self
+            .rollups
+            .as_ref()
+            .filter(|_| number.is_some())
+            .map(crate::rollup::Rollups::segment_numbers);
+        match (self.rollups.as_mut(), number) {
+            (Some(rollups), Some(number)) => rollups.forget_segment(number),
+            (None, Some(number)) if self.closing => self.forgotten.push(number),
+            _ => {}
+        }
+        #[cfg(test)]
+        if let (Some(before), Some(rollups)) = (before, self.rollups.as_ref()) {
+            *self
+                .shared
+                .redaction_hooks
+                .step_one_forgot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some((before, rollups.segment_numbers()));
+        }
+        if self.rollups.is_none()
+            && let Some(work) = self.redaction.work.as_mut()
+        {
+            work.rollups_owed = true;
+        }
+    }
+
+    /// The rollups start again, where step 1 deleted a segment while they were off for it: from
+    /// the month files and the segments that stand, with the purge of the job. The need holds
+    /// until a start worked, so a start that failed tries again after [`OWED_AGAIN`], at the next
+    /// step where [`owed_start_runs`]. Month files that this build cannot write keep the rollups
+    /// off for the run, as no try clears them.
+    fn rollups_again(&mut self) {
+        let now = self.shared.clock.mono();
+        if !self
+            .redaction
+            .work
+            .as_ref()
+            .is_some_and(|work| work.rollups_owed && now >= work.owed_next)
+        {
+            return;
+        }
+        if self.rollups.is_some() || self.shared.rollups_stopped().is_none() {
+            return self.rollups_done();
+        }
+        let found = match crate::rollup::Found::read(&self.tree) {
+            Ok(found) => found,
+            Err(error) => {
+                return self.owed_failed(format!("the month files did not read: {error}"));
+            }
+        };
+        if let Some(why) = found.kept() {
+            tracing::warn!(target: TARGET, %why, "the rollups stay off, though a redaction deleted the segment that held them off");
+            return self.rollups_done();
+        }
+        let mut segments = self.retain.numbered();
+        if let Some(open) = self.open.as_ref() {
+            segments.push(crate::rollup::Segment {
+                number: open.number(),
+                path: open.place().path(),
+            });
+        }
+        segments.sort_by_key(|segment| segment.number);
+        tracing::info!(target: TARGET, "the rollups start again, as a redaction deleted the segment that held them off");
+        // The reason stays in the health until the start worked.
+        let purge = self.redaction.start_purge();
+        #[cfg(test)]
+        self.shared
+            .redaction_hooks
+            .owed_starts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(self.shared.rollups_stopped().is_some());
+        self.start_rollups(found, segments, purge.as_ref());
+        match self.rollups.is_some() {
+            true => {
+                self.shared.rollups_again();
+                self.rollups_done();
+            }
+            false => {
+                let why = self.shared.rollups_stopped().unwrap_or_default();
+                self.owed_failed(why);
+            }
+        }
+    }
+
+    /// A start of the rollups that step 1 owed worked, or no try can make it work.
+    fn rollups_done(&mut self) {
+        if let Some(work) = self.redaction.work.as_mut() {
+            work.rollups_owed = false;
+            work.owed_tries = 0;
+        }
+    }
+
+    /// A start of the rollups that step 1 owes failed for `why`: the health says so, and it tries
+    /// again after [`OWED_AGAIN`], up to [`OWED_TRIES`] in a row.
+    fn owed_failed(&mut self, why: String) {
+        let now = self.shared.clock.mono();
+        let why = format!("the start of the rollups after a redaction failed: {why}");
+        self.shared.restop_rollups(why.clone());
+        let Some(work) = self.redaction.work.as_mut() else {
+            return;
+        };
+        work.owed_tries = work.owed_tries.saturating_add(1);
+        work.owed_next = now + OWED_AGAIN;
+        if work.owed_tries >= OWED_TRIES {
+            tracing::warn!(target: TARGET, %why, "the rollups stay off in this run");
+            return self.rollups_done();
+        }
+        tracing::warn!(target: TARGET, %why, "the rollups start again at a later turn");
+    }
+
+    /// The files of step 1, in the order of their paths.
+    fn stray_files(&self) -> Result<Vec<Stray>, DurableError> {
+        let mut strays = Vec::new();
+        for (path, _) in crate::segment::stat_files(&self.tree, "set-aside")? {
+            strays.push(Stray::of(path, None));
+        }
+        for folder in ["log", crate::rollup::MONTH_FOLDER] {
+            for (path, _) in crate::segment::stat_files(&self.tree, folder)? {
+                let new = path.ends_with(crate::durable::NEW)
+                    || path
+                        .rsplit_once('/')
+                        .and_then(|(_, leaf)| raw_leaf(leaf))
+                        .is_some_and(|raw| raw.ends_with(crate::durable::NEW.as_bytes()));
+                if new {
+                    strays.push(Stray::of(path, None));
+                }
+            }
+        }
+        for (path, number) in self.retain.unclearable() {
+            if !strays.iter().any(|stray| stray.found == path) {
+                strays.push(Stray::of(path, Some(number)));
+            }
+        }
+        strays.sort_by(|one, two| one.found.cmp(&two.found));
+        Ok(strays)
+    }
+
+    /// Step 2: "after step 2" under the lock of the state, then the bump of the epoch.
+    fn step_epoch(&mut self) {
+        {
+            let mut state = self.shared.lock();
+            state.redaction.after_step_2 = true;
+        }
+        let old = self.shared.bump_epoch();
+        self.go_to(Step::Drain(old));
+    }
+
+    /// Step 3, up to the pause: the end of an hour that takes no early seal, then the hold, then
+    /// the ask of the pause. No pause comes before the hold.
+    fn step_hold(&mut self) {
+        let now = self.shared.clock.wall_ms();
+        if let Some(rollups) = self.rollups.as_ref()
+            && let Some(due) = rollups.seal_due()
+            && rollups.share_left(due.hour) == 0
+            && hour_of(now) <= due.hour
+        {
+            return self.look_later();
+        }
+        if !self.take_hold() {
+            return self.look_later();
+        }
+        {
+            let mut state = self.shared.lock();
+            state.pause.asked = true;
+            state.pause.acked = false;
+        }
+        self.shared.turned.notify_all();
+        self.wake_intake();
+        if let Some(work) = self.redaction.work.as_mut() {
+            work.step = Step::Pausing;
+        }
+        self.look_later();
+    }
+
+    /// Wake the intake from its wait for an item.
+    fn wake_intake(&self) {
+        if let Some(waker) = &self.redaction.waker {
+            let _ = waker.try_send(Item {
+                what: What::Wake,
+                stamp: 0,
+                bytes: 0,
+                epoch: 0,
+            });
+        }
+    }
+
+    /// Let the intake go.
+    fn end_pause(&self) {
+        let mut state = self.shared.lock();
+        state.pause.asked = false;
+        drop(state);
+        self.shared.turned.notify_all();
+    }
+
+    /// Back to step 3.1 at the next tick: the intake goes, the hold drops, and no segment is
+    /// sealed for the job.
+    fn go_back(&mut self, why: &str) {
+        tracing::debug!(target: TARGET, why, "step 3 of a redaction goes again");
+        self.end_pause();
+        self.redaction.held = None;
+        if let Some(work) = self.redaction.work.as_mut() {
+            work.step = Step::Hold;
+        }
+        self.look_later();
+    }
+
+    /// Step 3.2 at the ack, then 3.3 to 3.6 in this turn.
+    fn step_pause(&mut self) {
+        let line = {
+            let state = self.shared.lock();
+            match state.pause.acked {
+                true => state
+                    .ids
+                    .as_ref()
+                    .map_or(0, |ids| ids.next().saturating_sub(1)),
+                false => {
+                    drop(state);
+                    self.wake_intake();
+                    return self.look_later();
+                }
+            }
+        };
+        self.step_three(line);
+    }
+
+    /// Steps 3.3 to 3.6 with the line `line`, under the hold and with the intake paused.
+    fn step_three(&mut self, line: u64) {
+        #[cfg(test)]
+        self.shared.redaction_hooks.in_step_three.run();
+        // 3.3: every frame that waits, with its count and its sync, and the closes that are due.
+        for _ in 0..STEP_THREE_FLUSHES {
+            self.flush_steps();
+            if self.shared.stopped.get().is_some() {
+                self.redaction.held = None;
+                return self.end_pause();
+            }
+            if self.again || self.short || self.seal_waits.is_some() {
+                return self.go_back("a flush of step 3 did not end");
+            }
+            if !self.more {
+                break;
+            }
+        }
+        let waits = {
+            let state = self.shared.lock();
+            state
+                .chunks
+                .iter()
+                .flat_map(|chunk| chunk.rows.iter())
+                .any(|row| row.id() <= line)
+                || !state.counts.is_empty()
+        };
+        if waits || self.more || !self.counts.is_empty() {
+            return self.go_back("frames of step 3 still wait");
+        }
+        let now = self.shared.clock.wall_ms();
+        if self
+            .rollups
+            .as_ref()
+            .is_some_and(|rollups| rollups.due(now))
+        {
+            return self.go_back("a close of step 3 waits");
+        }
+        // 3.4: now that every frame up to the line is counted.
+        let due = self.rollups.as_ref().and_then(|rollups| rollups.seal_due());
+        // 3.5
+        let columns = self
+            .redaction
+            .work
+            .as_ref()
+            .map(|work| purge_columns(&work.file))
+            .unwrap_or_default();
+        if !columns.is_empty()
+            && let Some(rollups) = self.rollups.as_mut()
+            && rollups.purge(&columns).is_err()
+        {
+            return self.go_back("a seal waits before the purge");
+        }
+        // 3.6: the room of the write of the job file, then the seal.
+        let Some(number) = self.open.as_ref().map(crate::segment::OpenSegment::number) else {
+            return self.go_back("no segment is open");
+        };
+        let size = self
+            .redaction
+            .work
+            .as_ref()
+            .and_then(|work| job_bytes(&work.file).ok())
+            .map_or(0, |bytes| bytes.len() as u64);
+        if self.retain.account.fits(size).is_err() {
+            return self.go_back("no room for the job file");
+        }
+        // The segment is sealed only where it is no longer the open one: a seal that found no
+        // room leaves it open and live, and the job goes back.
+        let rolled = self.roll(Rule::Redaction);
+        let sealed = self
+            .open
+            .as_ref()
+            .is_none_or(|open| open.number() != number);
+        match rolled {
+            Err(Fault::Stop(why)) => {
+                self.redaction.held = None;
+                self.end_pause();
+                return self.stop(why);
+            }
+            _ if !sealed => return self.go_back("the seal of step 3 did not end"),
+            _ => {}
+        }
+        let boundary = Boundary {
+            line,
+            due: due.map(|due| JobDue {
+                hour: due.hour,
+                covers: due.covers,
+            }),
+            segment: number,
+        };
+        if let Some(work) = self.redaction.work.as_mut() {
+            work.step = Step::Sealed(boundary);
+        }
+        self.end_pause();
+        self.step_sealed(boundary);
+    }
+
+    /// The boundary after the seal: open the next segment where none is open, then write the
+    /// boundary under the hold, with the same line, hour and number at each try. The intake runs
+    /// meanwhile, and the job never seals again in this run.
+    fn step_sealed(&mut self, boundary: Boundary) {
+        if !self.take_hold() {
+            return self.look_later();
+        }
+        if self.open.is_none() && self.open_next().is_err() {
+            self.redaction.held = None;
+            return self.look_later();
+        }
+        let Some(mut file) = self.redaction.work.as_ref().map(|work| work.file.clone()) else {
+            return;
+        };
+        file.boundary = Some(boundary);
+        if let Err(why) = self.write_job(file) {
+            tracing::warn!(target: TARGET, %why, "the boundary of a redaction was not written, and is tried again");
+            self.redaction.held = None;
+            return self.look_later();
+        }
+        self.redaction.held = None;
+        #[cfg(test)]
+        self.shared.redaction_hooks.after_boundary.run();
+        match boundary.due {
+            Some(due) => {
+                self.go_to(Step::Close(due));
+                self.step_close(due);
+            }
+            None => self.go_to(Step::Rewrite),
+        }
+    }
+
+    /// Step 3.8: the hour of `due` seals early, or by its ordinary close once the day has no
+    /// share left, so that a seal covers each question of the boundary.
+    fn step_close(&mut self, due: JobDue) {
+        let due = Due {
+            hour: due.hour,
+            covers: due.covers,
+        };
+        let Some(rollups) = self.rollups.as_ref() else {
+            return self.go_to(Step::Rewrite);
+        };
+        if rollups.sealed_through(due) {
+            return self.go_to(Step::Rewrite);
+        }
+        if rollups.share_left(due.hour) == 0 || self.seal_waits.is_some() {
+            return self.look_later();
+        }
+        let now = self.shared.clock.wall_ms();
+        match self.close_early(now) {
+            Some(Closed::Done)
+                if self
+                    .rollups
+                    .as_ref()
+                    .is_some_and(|rollups| rollups.sealed_through(due)) =>
+            {
+                self.go_to(Step::Rewrite);
+            }
+            _ => self.look_later(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DELETED_BYTES, NAMED, Stray, list_batch};
+
+    /// A batch of 300 names lists 256 and counts 44. The same batch after a cut, and the rest of
+    /// it after the listed files went, find the names listed and count the 44 once. A batch of
+    /// long names stops at the bound of the bytes, with room for the count. Break: add the count
+    /// left out to the one that the list holds.
+    #[test]
+    fn a_batch_that_goes_again_counts_the_names_left_out_once() {
+        let batch: Vec<String> = (0..300).map(|n| format!("set-aside/f{n:03}")).collect();
+        let mut deleted = Vec::new();
+        list_batch(&mut deleted, &batch);
+        assert_eq!(deleted.len(), NAMED + 1);
+        assert_eq!(deleted.last().map(String::as_str), Some("+44"));
+        let first = deleted.clone();
+        list_batch(&mut deleted, &batch);
+        assert_eq!(deleted, first);
+        list_batch(&mut deleted, &batch[NAMED..]);
+        assert_eq!(deleted, first);
+        let long: Vec<String> = (0..40)
+            .map(|n| format!("set-aside/{n:02}{}", "x".repeat(2_000)))
+            .collect();
+        let mut deleted = Vec::new();
+        list_batch(&mut deleted, &long);
+        let bytes: usize = deleted.iter().map(String::len).sum();
+        assert!(bytes <= DELETED_BYTES, "{bytes}");
+        assert_eq!(deleted.last().map(String::as_str), Some("+8"));
+    }
+
+    /// Two names in one batch that are the same: the list names the first and counts the second
+    /// as left out, also when the batch goes again after a cut. Break: take the second for the
+    /// first.
+    #[test]
+    fn two_names_that_are_the_same_in_a_batch_count_as_two_files() {
+        let lossy = "set-aside/a\u{fffd}".to_owned();
+        let batch = vec![lossy.clone(), lossy.clone(), "set-aside/b".to_owned()];
+        let mut deleted = Vec::new();
+        list_batch(&mut deleted, &batch);
+        assert_eq!(
+            deleted,
+            [lossy.clone(), "set-aside/b".to_owned(), "+1".to_owned()]
+        );
+        list_batch(&mut deleted, &batch);
+        assert_eq!(deleted, [lossy, "set-aside/b".to_owned(), "+1".to_owned()]);
+    }
+
+    /// Two files in `set-aside/` whose names are not UTF-8 and are the same once lossy, `a\xff`
+    /// and `a\xfe`, one in each batch: each has a name of its own in the list, lossy then the hex
+    /// of its bytes, so the second batch finds the first file listed and lists the second. Break:
+    /// list such a name lossy alone.
+    #[test]
+    fn two_raw_names_with_one_lossy_form_are_both_listed() {
+        let first = Stray::of("set-aside/\u{0}61ff".to_owned(), None);
+        let second = Stray::of("set-aside/\u{0}61fe".to_owned(), None);
+        assert_eq!(first.listed, "set-aside/a\u{fffd}#61ff");
+        assert_eq!(second.parts, [b"set-aside".to_vec(), vec![0x61, 0xfe]]);
+        let mut deleted = Vec::new();
+        list_batch(&mut deleted, std::slice::from_ref(&first.listed));
+        list_batch(&mut deleted, &[first.listed.clone(), second.listed.clone()]);
+        assert_eq!(deleted, [first.listed, second.listed]);
+    }
+}

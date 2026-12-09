@@ -189,6 +189,30 @@ fn publish(shared: &Shared, retained: Option<Retained>) {
     }
 }
 
+/// The job file of a redaction, read once the log started and before the rollups start. A read
+/// that failed for a cause that can pass, as an error of I/O, tries again each [`START_AGAIN`], and
+/// is never taken for a file that does not read. A file that the layer does not trust, as a folder
+/// or a symbolic link in its place, or a file with no right to read it, stops the writes with the
+/// reason: no try clears it. `None` where the
+/// writes stopped, or the limit of a stop ended first: the next start reads it.
+pub(super) fn read_job(shared: &Shared, tree: &Tree) -> Option<super::redact::Found> {
+    loop {
+        if shared.stopped.get().is_some() || shared.past_stop() {
+            return None;
+        }
+        match shared.on_disk(|| super::redact::read_job(tree)) {
+            Ok(found) => return Some(found),
+            Err(error) if !error.passes() => {
+                return stopped(shared, format!("the job file of a redaction: {error}"));
+            }
+            Err(error) => {
+                tracing::warn!(target: TARGET, %error, "the job file of a redaction did not read, and is read again");
+                continue_after(shared, START_AGAIN);
+            }
+        }
+    }
+}
+
 /// Wait `by` on the clock, or until the limit of a stop ends.
 fn continue_after(shared: &Shared, by: Duration) {
     let until = shared.clock.mono() + by;

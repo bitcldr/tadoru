@@ -84,7 +84,6 @@ pub const READ_ENTRIES: usize = 16_384;
 /// The last id of a snapshot can fall: a frame that a write lost takes its rows out of the
 /// chunks, and a stop loses the rows that wait. `issued` never falls, so a cursor is checked
 /// against it, and a cursor up to it goes on with no row twice.
-#[derive(Debug)]
 pub struct Published<C> {
     /// The number of the segment whose synced frames `frames` holds, where one holds rows.
     pub open: Option<u64>,
@@ -97,6 +96,19 @@ pub struct Published<C> {
     /// The largest id that the log gave a row or holds for its next rows, of this run or before
     /// it. It never falls, and a new row has an id past it.
     pub issued: u64,
+}
+
+/// The `Debug` of what the flow published holds no row and no frame: only its counts and its ids.
+impl<C> std::fmt::Debug for Published<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Published")
+            .field("open", &self.open)
+            .field("frames", &self.frames.len())
+            .field("synced", &self.synced)
+            .field("chunks", &self.chunks.len())
+            .field("issued", &self.issued)
+            .finish()
+    }
 }
 
 /// The rows of a chunk, as a frame would hold them.
@@ -205,12 +217,18 @@ impl Bounds {
 }
 
 /// The reads of the log: the two levels of the index and the threads.
-#[derive(Debug)]
 pub struct Reads {
     tree: Arc<Tree>,
     catalog: Catalog,
     cache: Cache,
     threads: Threads,
+}
+
+/// The `Debug` of the reads holds no entry of the cache and no row: nothing but its name.
+impl std::fmt::Debug for Reads {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reads").finish_non_exhaustive()
+    }
 }
 
 impl Reads {

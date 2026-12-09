@@ -91,6 +91,12 @@ pub trait Log {
     fn forgotten(&mut self) -> Vec<u64> {
         Vec::new()
     }
+
+    /// The hold that keeps a backup out, where the caller holds one now: a write of a month file
+    /// in a close then goes under it, as the lock cannot be taken twice in one process.
+    fn held(&self) -> Option<&BackupsOut> {
+        None
+    }
 }
 
 /// What a close did.
@@ -274,7 +280,7 @@ impl Rollups {
     pub fn prune_months(
         &mut self,
         tree: &Tree,
-        out: &BackupsOut<'_>,
+        out: &BackupsOut,
         now: i64,
     ) -> (Vec<(i32, u8)>, Option<DurableError>) {
         let first = self.first_day();
@@ -323,6 +329,12 @@ impl Rollups {
             self.lists = None;
         }
         self.hourly.retain(|at, _| at.segment != number);
+    }
+
+    /// The numbers of the segments that the rollups read hourly lists from, for the tests.
+    #[cfg(test)]
+    pub(crate) fn segment_numbers(&self) -> Vec<u64> {
+        self.segments.iter().map(|segment| segment.number).collect()
     }
 
     /// Forget each segment that `log` deleted since it last said.
@@ -390,7 +402,7 @@ impl Rollups {
         self.waiting = None;
         // The daily lists read no list of a segment that went.
         self.forget_all(log);
-        self.write_owed(log.tree());
+        self.write_owed(log.tree(), log.held());
         Closed::Done
     }
 
@@ -425,7 +437,7 @@ impl Rollups {
             None => self.prepare(log, now, plan, early)?,
         };
         let body = Body::Seal(Box::new(pending.seal.clone()));
-        if let Err(error) = self.commit(log.tree(), pending.month, &body) {
+        if let Err(error) = self.commit(log.tree(), log.held(), pending.month, &body) {
             self.full |= error.no_space();
             tracing::warn!(target: TARGET, hour = pending.seal.hour, %error, "the seal of an hour was not written, and waits");
             self.pending = Some(pending);
@@ -525,7 +537,7 @@ impl Rollups {
             .chain(self.counting.late_days().iter().copied())
             .collect();
         for day in days {
-            if let Err(closed) = self.mark(log.tree(), day) {
+            if let Err(closed) = self.mark(log.tree(), log.held(), day) {
                 // The hour of an early seal stays open and counts on, so its lists of now would
                 // miss what comes before its next try: that try writes them again.
                 if early {
@@ -636,9 +648,9 @@ impl Rollups {
     }
 
     /// A mark of the day `day` in the month file of that day, synced, where the day takes one.
-    fn mark(&mut self, tree: &Tree, day: i64) -> Result<(), Closed> {
+    fn mark(&mut self, tree: &Tree, out: Option<&BackupsOut>, day: i64) -> Result<(), Closed> {
         let month = month_of(day);
-        let marked = self.open(tree, month).and_then(|()| {
+        let marked = self.open_under(tree, month, out).and_then(|()| {
             match self
                 .months
                 .get(&month)
@@ -657,8 +669,14 @@ impl Rollups {
     /// Append `body` to the month file of `month`, and sync it. Where the file holds the same
     /// frame from a try whose sync failed, that frame is on the disk once the file opened again,
     /// and no copy is appended.
-    fn commit(&mut self, tree: &Tree, month: (i32, u8), body: &Body<'_>) -> Result<(), MonthError> {
-        self.open(tree, month)?;
+    fn commit(
+        &mut self,
+        tree: &Tree,
+        out: Option<&BackupsOut>,
+        month: (i32, u8),
+        body: &Body<'_>,
+    ) -> Result<(), MonthError> {
+        self.open_under(tree, month, out)?;
         self.append_synced(month, body)
     }
 
@@ -697,19 +715,14 @@ impl Rollups {
     /// Open the month file of `month` where it is not open: read first, written again where a
     /// cut tore its tail, and with the frame in doubt of an earlier try written again and synced
     /// where the file holds it. That frame and its number then wait in `settled` for the append
-    /// that takes them.
-    fn open(&mut self, tree: &Tree, month: (i32, u8)) -> Result<(), MonthError> {
-        self.open_under(tree, month, None)
-    }
-
-    /// [`Self::open`], where the caller holds `out`, the hold that keeps a backup out: a repair of
-    /// a torn tail writes under it, as the lock cannot be taken twice. With none, the repair
+    /// that takes them. Where the caller holds `out`, the hold that keeps a backup out, a repair
+    /// of a torn tail writes under it, as the lock cannot be taken twice. With none, the repair
     /// takes the lock itself.
     pub(super) fn open_under(
         &mut self,
         tree: &Tree,
         month: (i32, u8),
-        out: Option<&BackupsOut<'_>>,
+        out: Option<&BackupsOut>,
     ) -> Result<(), MonthError> {
         if self.months.contains_key(&month) {
             return Ok(());
@@ -748,7 +761,7 @@ impl Rollups {
     /// Write the daily lists of each day before the day of the open hour that owes them. A day
     /// whose lists fail stays owed, for the next close, and the days after it go on. A debt or a
     /// list of a day before the days of the stats goes first.
-    pub(super) fn write_owed(&mut self, tree: &Tree) {
+    pub(super) fn write_owed(&mut self, tree: &Tree, out: Option<&BackupsOut>) {
         if self.purging {
             return;
         }
@@ -778,7 +791,7 @@ impl Rollups {
             };
             let lists = fit_daily(day, hours, lists);
             let body = daily_body(day, hours, &lists);
-            if let Err(error) = self.commit(tree, month_of(day), &body) {
+            if let Err(error) = self.commit(tree, out, month_of(day), &body) {
                 self.full |= error.no_space();
                 tracing::warn!(target: TARGET, day, %error, "the daily lists of a day were not written, and go at the next close");
                 continue;
@@ -881,7 +894,7 @@ fn open_month(
     tree: &Tree,
     month: (i32, u8),
     doubt: Option<&[u8]>,
-    held: Option<&BackupsOut<'_>>,
+    held: Option<&BackupsOut>,
 ) -> Result<(MonthFile, Option<u32>), MonthError> {
     let (year, number) = month;
     let mut read = read_month(tree, year, number)?;

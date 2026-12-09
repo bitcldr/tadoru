@@ -339,3 +339,151 @@ fn seeds_for_the_frame_targets() {
     }
     assert!(seeds.len() >= 7, "only {} seeds", seeds.len());
 }
+
+/// A request of a job, with `who` of `bytes` bytes.
+fn job_request(rng: &mut StdRng, number: u32, bytes: usize) -> Request {
+    Request {
+        who: text_of(rng, bytes),
+        at: rng.random_range(-1_000_000..1_000_000_000_000),
+        number,
+        column: pick(rng, &[crate::Column::Name, crate::Column::Client]),
+        purge: rng.random_bool(0.5),
+    }
+}
+
+/// A cursor of step 4, or none.
+fn job_cursor(rng: &mut StdRng) -> Option<Cursor> {
+    rng.random_bool(0.5).then(|| Cursor {
+        phase: pick(rng, &[Phase::Segments, Phase::Months]),
+        number: rng.random(),
+        name_rows: rng.random(),
+        client_rows: rng.random(),
+    })
+}
+
+/// A random job, with each part some or none.
+fn random_job(rng: &mut StdRng) -> Job {
+    let requests = rng.random_range(0..=JOB_REQUESTS);
+    let requests = (0..requests)
+        .map(|number| {
+            let bytes = rng.random_range(1..=WHO_BYTES);
+            job_request(rng, u32::try_from(number).unwrap(), bytes)
+        })
+        .collect();
+    let names = rng.random_range(0..=DELETED_NAMES);
+    let deleted = (0..names)
+        .map(|_| {
+            let bytes = rng.random_range(1..64);
+            text_of(rng, bytes)
+        })
+        .collect();
+    let boundary = rng.random_bool(0.5).then(|| Boundary {
+        line: rng.random(),
+        due: rng.random_bool(0.5).then(|| JobDue {
+            hour: rng.random(),
+            covers: rng.random_bool(0.5).then(|| Position {
+                segment: rng.random(),
+                frame: rng.random(),
+            }),
+        }),
+        segment: rng.random(),
+    });
+    let next = rng.random_bool(0.5).then(|| Next {
+        id: rng.random_range(1..1 << JOB_ID_BITS),
+        requests: (0..rng.random_range(0..4))
+            .map(|number| job_request(rng, number, 8))
+            .collect(),
+    });
+    Job {
+        id: rng.random_range(1..1 << JOB_ID_BITS),
+        started_at: rng.random(),
+        requests,
+        deleted,
+        boundary,
+        cursor: job_cursor(rng),
+        in_work: job_cursor(rng),
+        starts: rng.random(),
+        next,
+    }
+}
+
+/// A random job file writes and reads back to itself, in one frame of its own magic.
+#[test]
+fn random_jobs_read_back_to_themselves() {
+    let mut rng = StdRng::seed_from_u64(0x7a0b);
+    for _ in 0..64 {
+        let job = random_job(&mut rng);
+        round_trip(0, &Body::Job(Box::new(job)));
+    }
+    let frame = write(0, &Body::Job(Box::new(random_job(&mut rng)))).unwrap();
+    assert_eq!(frame[..4], *b"TQJ1");
+}
+
+/// Whether the job `job` writes, and its frame reads back.
+fn job_reads(job: Job) -> bool {
+    let Ok(frame) = write(0, &Body::Job(Box::new(job))) else {
+        return false;
+    };
+    let mut unpacked = Vec::new();
+    matches!(
+        read(&frame, 0, Before::default(), &mut unpacked),
+        Ok(Read::Valid { .. })
+    )
+}
+
+/// A job past a bound does not read: 65 requests, a `who` that is empty or of 1,025 bytes, an
+/// id of 64 bits, 258 deleted names, and deleted names of more than 64 KiB in all, though each is
+/// in its own bound. Break: no bound on the bytes of all the names.
+#[test]
+fn a_job_past_its_bounds_does_not_read() {
+    let mut rng = StdRng::seed_from_u64(0x7a0c);
+    let mut base = random_job(&mut rng);
+    base.requests.truncate(1);
+    base.next = None;
+    assert!(job_reads(base.clone()));
+    let mut job = base.clone();
+    job.requests = (0..=JOB_REQUESTS)
+        .map(|number| job_request(&mut rng, u32::try_from(number).unwrap(), 4))
+        .collect();
+    assert!(!job_reads(job));
+    for bytes in [0, WHO_BYTES + 1] {
+        let mut job = base.clone();
+        job.requests = vec![job_request(&mut rng, 0, bytes)];
+        assert!(!job_reads(job), "a who of {bytes} bytes");
+    }
+    let mut job = base.clone();
+    job.id = 1 << JOB_ID_BITS;
+    assert!(!job_reads(job));
+    let mut job = base.clone();
+    job.deleted = (0..=DELETED_NAMES)
+        .map(|n| format!("set-aside/{n}"))
+        .collect();
+    assert!(!job_reads(job));
+    // 17 names of 4,000 bytes: each in the bound of a name, 68,000 bytes in all.
+    let long = |n: usize| format!("set-aside/{n:02}{}", "x".repeat(3_988));
+    let mut job = base.clone();
+    job.deleted = (0..16).map(long).collect();
+    assert!(job_reads(job.clone()), "16 names, 64,000 bytes");
+    job.deleted.push(long(16));
+    assert!(!job_reads(job));
+    let mut job = base;
+    job.deleted = vec!["x".repeat(DELETED_BYTES)];
+    assert!(!job_reads(job), "one name past the bound of a name");
+}
+
+/// A job of another form, or with a byte after its end, does not read.
+#[test]
+fn a_job_of_another_form_does_not_read() {
+    let mut rng = StdRng::seed_from_u64(0x7a0d);
+    let mut job = random_job(&mut rng);
+    job.requests.truncate(1);
+    let bytes = job::encode_job(&job).0;
+    assert_eq!(job::decode_job(In::new(&bytes, 0)), Ok(job));
+    assert_eq!(bytes[0], JOB_FORM);
+    let mut later = bytes.clone();
+    later[0] = JOB_FORM + 1;
+    assert!(job::decode_job(In::new(&later, 0)).is_err());
+    let mut longer = bytes;
+    longer.push(0);
+    assert!(job::decode_job(In::new(&longer, 0)).is_err());
+}

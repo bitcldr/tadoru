@@ -20,7 +20,6 @@ pub(crate) struct ViewHour {
 }
 
 /// The open hour of the writer, the hour after it, and the corrections that wait.
-#[derive(Debug)]
 pub struct View {
     pub(crate) open: ViewHour,
     pub(crate) next: ViewHour,
@@ -40,6 +39,20 @@ pub struct View {
     /// The count of the views of a test that live.
     #[cfg(test)]
     pub(crate) alive: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+}
+
+/// The `Debug` of a view holds no list and no key: only its hours, its counts and its position.
+impl std::fmt::Debug for View {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("View")
+            .field("open", &self.open.start)
+            .field("next", &self.next.start)
+            .field("corrections", &self.corrections.len())
+            .field("late_days", &self.late_days.len())
+            .field("covers", &self.covers)
+            .field("early_parts", &self.early_parts)
+            .finish_non_exhaustive()
+    }
 }
 
 impl View {

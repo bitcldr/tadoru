@@ -24,7 +24,7 @@ const TARGET: &str = "state::telemetry::segment::folders";
 /// prune removes.
 pub fn remove_segment(
     tree: &Tree,
-    out: &BackupsOut<'_>,
+    out: &BackupsOut,
     place: Place,
     open: Option<Place>,
 ) -> Result<(), DurableError> {
@@ -56,7 +56,7 @@ pub fn remove_segment(
 /// The step of the durable layer that failed, or the list of a folder that failed.
 pub fn remove_empty_folders(
     tree: &Tree,
-    out: &BackupsOut<'_>,
+    out: &BackupsOut,
     open: Option<Place>,
 ) -> Result<usize, DurableError> {
     let mut removed = 0;

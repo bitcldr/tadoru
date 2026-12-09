@@ -158,8 +158,14 @@ impl Rollups {
 
     /// The purge ended: the daily lists that wait are written.
     pub fn purged(&mut self, tree: &Tree) {
+        self.purged_under(tree, None);
+    }
+
+    /// [`Self::purged`], where the caller holds `out`, the hold that keeps a backup out: a month
+    /// file that opens for the daily lists repairs its torn tail under it.
+    pub fn purged_under(&mut self, tree: &Tree, out: Option<&BackupsOut>) {
         self.purging = false;
-        self.write_owed(tree);
+        self.write_owed(tree, out);
     }
 
     /// Write the month file of `month` again with the keys of `columns` out of its daily lists,
@@ -182,7 +188,7 @@ impl Rollups {
     pub fn rewrite_month(
         &mut self,
         tree: &Tree,
-        out: &BackupsOut<'_>,
+        out: &BackupsOut,
         month: (i32, u8),
         columns: &[Column],
     ) -> Result<Rewritten, MonthError> {
@@ -260,7 +266,7 @@ impl Rollups {
 /// A file of a later version or past the budget of its scan, or a step of the rewrite that failed.
 pub(super) fn rewrite_purged(
     tree: &Tree,
-    out: &BackupsOut<'_>,
+    out: &BackupsOut,
     read: &MonthRead,
     columns: &[Column],
 ) -> Result<(), MonthError> {

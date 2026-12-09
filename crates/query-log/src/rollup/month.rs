@@ -307,7 +307,7 @@ fn scan(file: &[u8], read: &mut MonthRead, summary: bool) {
                         take(read, header.number, body, summary);
                     }
                     // A frame of the log has no place here.
-                    (Magic::Log, _) => read.damaged = true,
+                    (Magic::Log | Magic::Job, _) => read.damaged = true,
                 }
                 at += len;
             }
@@ -399,7 +399,7 @@ pub fn corrections_len(seal: &Seal) -> usize {
 ///
 /// A file of a later version, or a step of the rewrite that failed. The old file stays until
 /// the rename.
-pub fn repair(tree: &Tree, out: &BackupsOut<'_>, read: &MonthRead) -> Result<(), MonthError> {
+pub fn repair(tree: &Tree, out: &BackupsOut, read: &MonthRead) -> Result<(), MonthError> {
     if read.later || read.unknown {
         return Err(MonthError::Kept(
             read.path.clone(),

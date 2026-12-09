@@ -28,6 +28,7 @@
 mod codes;
 mod counts;
 mod header;
+mod job;
 mod lists;
 mod rows;
 mod small;
@@ -55,6 +56,10 @@ pub use counts::{
     Position, SEAL_UNPACKED_BYTES, Sampling, Seal, SealPart, UNKNOWN_PARTS,
 };
 pub use header::{BLOOM_BYTES, CRC_AT, Envelope, Header, crc_for};
+pub use job::{
+    Boundary, Cursor, DELETED_BYTES, DELETED_NAMES, JOB_FORM, JOB_ID_BITS, JOB_REQUESTS, Job,
+    JobDue, NAME_BYTES, Next, Phase, Request, WHO_BYTES,
+};
 pub use lists::{DailyLists, Entry, HourlyLists, List, TopLists};
 pub use rows::{Client, MAX_ID, Row};
 pub use small::{Begin, Gap, GapCause, Head, Mark, Run};
@@ -89,6 +94,8 @@ pub enum Magic {
     Log,
     /// `TQR1`: a frame of a month file of the rollups.
     Rollups,
+    /// `TQJ1`: the frame of the job file of a redaction.
+    Job,
 }
 
 impl Magic {
@@ -96,6 +103,7 @@ impl Magic {
         match self {
             Self::Log => *b"TQL1",
             Self::Rollups => *b"TQR1",
+            Self::Job => *b"TQJ1",
         }
     }
 
@@ -103,6 +111,7 @@ impl Magic {
         match bytes {
             b"TQL1" => Some(Self::Log),
             b"TQR1" => Some(Self::Rollups),
+            b"TQJ1" => Some(Self::Job),
             _ => None,
         }
     }
@@ -135,10 +144,12 @@ pub enum Kind {
     /// The start of a run of the process: the first id that it can give, written before it gives
     /// any.
     Start,
+    /// The job of a redaction, in its own file.
+    Job,
 }
 
 impl Kind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Head,
         Self::Rows,
         Self::Counts,
@@ -150,6 +161,7 @@ impl Kind {
         Self::DailyLists,
         Self::Mark,
         Self::Start,
+        Self::Job,
     ];
 
     pub const fn magic(self) -> Magic {
@@ -163,6 +175,7 @@ impl Kind {
             | Self::TrailerPart
             | Self::Start => Magic::Log,
             Self::Seal | Self::DailyLists | Self::Mark => Magic::Rollups,
+            Self::Job => Magic::Job,
         }
     }
 
@@ -179,6 +192,7 @@ impl Kind {
             Self::DailyLists => 9,
             Self::Mark => 10,
             Self::Start => 11,
+            Self::Job => 12,
         }
     }
 
@@ -194,7 +208,7 @@ impl Kind {
             Self::Seal => counts::SEAL_STREAMS,
             Self::HourlyLists | Self::DailyLists => lists::STREAMS,
             Self::TrailerPart => trailer::STREAMS,
-            Self::Head | Self::Gap | Self::Run | Self::Mark | Self::Start => 1,
+            Self::Head | Self::Gap | Self::Run | Self::Mark | Self::Start | Self::Job => 1,
         }
     }
 }
@@ -213,6 +227,7 @@ pub enum Body<'u> {
     DailyLists(Box<DailyLists<'u>>),
     Mark(Mark),
     Start(Begin),
+    Job(Box<Job>),
 }
 
 impl Body<'_> {
@@ -229,6 +244,7 @@ impl Body<'_> {
             Self::DailyLists(_) => Kind::DailyLists,
             Self::Mark(_) => Kind::Mark,
             Self::Start(_) => Kind::Start,
+            Self::Job(_) => Kind::Job,
         }
     }
 }
@@ -561,6 +577,10 @@ pub fn decode_body<'u>(header: &Header, unpacked: &'u [u8]) -> Result<Body<'u>, 
         Kind::HourlyLists => Body::HourlyLists(Box::new(lists::decode_hourly(streams)?)),
         Kind::DailyLists => Body::DailyLists(Box::new(lists::decode_daily(streams)?)),
         Kind::TrailerPart => Body::TrailerPart(trailer::decode_part(streams)?),
+        Kind::Job => {
+            let stream = streams.pop().ok_or(Refusal::Table)?;
+            Body::Job(Box::new(job::decode_job(stream)?))
+        }
         Kind::Head | Kind::Gap | Kind::Run | Kind::Mark | Kind::Start => {
             let stream = streams.pop().ok_or(Refusal::Table)?;
             match kind {
@@ -639,6 +659,7 @@ pub fn write(number: u32, body: &Body<'_>) -> Result<Vec<u8>, Unwritable> {
         Body::Run(run) => (vec![small::encode_run(run)], Header::empty(Kind::Run)),
         Body::Mark(mark) => (vec![small::encode_mark(mark)], Header::empty(Kind::Mark)),
         Body::Start(begin) => (vec![small::encode_begin(begin)], Header::empty(Kind::Start)),
+        Body::Job(job) => (vec![job::encode_job(job)], Header::empty(Kind::Job)),
     };
     let unpacked = wire::join(&streams);
     if unpacked.len() > MAX_UNPACKED {

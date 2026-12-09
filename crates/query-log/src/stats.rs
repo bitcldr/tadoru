@@ -84,7 +84,6 @@ pub enum StatsError {
 }
 
 /// The reads of the stats: the catalog of the month files and the slot of the view.
-#[derive(Debug)]
 pub struct Stats {
     tree: Tree,
     stats_days: u32,
@@ -98,6 +97,15 @@ pub struct Stats {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The `Debug` of the reads of the stats holds no view and no list: only its days.
+impl std::fmt::Debug for Stats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stats")
+            .field("stats_days", &self.stats_days)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Stats {

@@ -38,7 +38,7 @@ struct Clients {
 }
 
 /// A row that waits: its id, its columns, and its bytes in memory.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Held {
     pub(crate) id: u64,
     at: i64,
@@ -58,6 +58,20 @@ pub struct Held {
     clients: Option<Clients>,
     /// The N of the sample that kept the row, for the lists of its hour.
     one_in: Option<OneIn>,
+}
+
+/// The `Debug` of a row that waits holds no name and no client: only its id, its time, its kind
+/// and whether it holds each column.
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Held")
+            .field("id", &self.id)
+            .field("at", &self.at)
+            .field("kind", &self.kind)
+            .field("names", &self.names.is_some())
+            .field("clients", &self.clients.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Held {

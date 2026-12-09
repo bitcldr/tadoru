@@ -168,7 +168,7 @@ impl Part {
     /// [`PartError::Exhausted`] where no range fits below 2^53.
     pub fn start(
         tree: &Tree,
-        out: &BackupsOut<'_>,
+        out: &BackupsOut,
         log: Log,
         now_ms: i64,
     ) -> Result<Started, PartError> {
@@ -369,7 +369,7 @@ impl Part {
     /// name is always whole, and its name is on the disk before any id that it reserves goes out.
     /// The layer opens no descriptor of the file, whose close would let go the locks of every
     /// connection to it in the process.
-    fn make(tree: &Tree, out: &BackupsOut<'_>) -> Result<(), PartError> {
+    fn make(tree: &Tree, out: &BackupsOut) -> Result<(), PartError> {
         // Each name that the make removes is missing or a regular file before the first remove, so
         // a refusal of one of them deletes nothing.
         let sides = SIDES.map(|side| format!("{}{side}", part::FILE));
@@ -622,7 +622,7 @@ fn stands(path: &Path) -> Result<bool, StoreError> {
 }
 
 /// Remove `name` of the folder of `tree` where it stands, by form 5.
-fn remove(tree: &Tree, out: &BackupsOut<'_>, name: &str) -> Result<(), PartError> {
+fn remove(tree: &Tree, out: &BackupsOut, name: &str) -> Result<(), PartError> {
     if stands(&tree.path().join(name))? {
         tree.remove(out, name)?;
     }

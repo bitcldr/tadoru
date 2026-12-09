@@ -81,6 +81,13 @@ impl Segments {
         Ok(())
     }
 
+    /// Seal the open segment by the rule of a redaction, and open the next one, as step 3 of a
+    /// job does.
+    pub(crate) fn seal_for_redaction(&mut self) {
+        Log::sync(self).unwrap();
+        self.roll(segment::Rule::Redaction).unwrap();
+    }
+
     /// Append a frame of rows kept as one in `one_in`, with the run frame that the open segment
     /// needs before it.
     fn append_rows(&mut self, body: &Body<'_>, one_in: OneIn) -> Result<Position, LogFault> {
@@ -202,6 +209,17 @@ impl Bench {
         stats_days: u32,
         keep_out: Arc<dyn KeepBackupsOut>,
     ) -> Result<(Self, Closed), StartError> {
+        Self::try_start_purging(root, (now, bounds, stats_days), keep_out, None)
+    }
+
+    /// The start of a run, as [`Self::try_start_with`], with the purge of a job of a redaction:
+    /// its columns and the segment of its boundary.
+    pub(crate) fn try_start_purging(
+        root: &Path,
+        (now, bounds, stats_days): (i64, Bounds, u32),
+        keep_out: Arc<dyn KeepBackupsOut>,
+        purge: Option<(&[crate::Column], Option<u64>)>,
+    ) -> Result<(Self, Closed), StartError> {
         let tree = Tree::make(root, "telemetry", keep_out).unwrap();
         let found = Found::read(&tree).unwrap();
         assert_eq!(
@@ -239,7 +257,8 @@ impl Bench {
             runs: Runs::new(),
             now,
         };
-        let mut rollups = Rollups::start(found, segments, now, bounds, stats_days, &mut log)?;
+        let mut rollups =
+            Rollups::start_purging(found, segments, (now, bounds, stats_days), purge, &mut log)?;
         log.take_runs(&mut rollups);
         let mut bench = Self {
             log,

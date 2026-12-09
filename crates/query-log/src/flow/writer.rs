@@ -45,6 +45,7 @@ use std::time::Duration;
 
 #[cfg(test)]
 mod months_tests;
+mod redact;
 mod retain;
 #[cfg(test)]
 mod room_tests;
@@ -65,6 +66,7 @@ use crate::rollup::{
 use crate::segment::{self, AppendError, MAX_SPAN_MS, OpenSegment, Rule, SegmentError, Start};
 use crate::writer::{Loss, Window};
 use crate::{HOUR_MS, OneIn, Privacy};
+pub(crate) use redact::TICK;
 pub(crate) use retain::Retain;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
@@ -105,6 +107,8 @@ enum Turn {
     End,
     /// The writes stopped, as after a panic of the intake: the writer ends its turns at once.
     Stopped,
+    /// A request of a redaction waits, or a step of the job is due.
+    Job,
 }
 
 pub(crate) struct Writer {
@@ -168,13 +172,20 @@ pub(crate) struct Writer {
     /// The segments that a prune deleted while a close held the rollups: they forget them at
     /// their next append, before their daily lists, or once the close ends.
     forgotten: Vec<u64>,
+    /// The redaction: the state of the job, with its hold of `prune.lock`.
+    redaction: redact::Redaction,
 }
 
 /// Run the writer: the start of its run, its turns until a stop, and the hand back of what it did
 /// not write, so the end of the flow counts it. A panic of the writer, or of the intake, counts as
 /// a crash: the writes stop, and the gaps of the panic cover the time from the least time that the
 /// panic can lose to the stop, or to the largest such time where it is later.
-pub(crate) fn run(shared: Arc<Shared>, tree: Tree, settings: &Settings) {
+pub(crate) fn run(
+    shared: Arc<Shared>,
+    tree: Tree,
+    settings: &Settings,
+    waker: std::sync::mpsc::SyncSender<super::Item>,
+) {
     let _end = End(Arc::clone(&shared));
     let (size_bound, stats_days) = (settings.size_bound, settings.stats_days);
     let fresh: [u8; 16] = rand::random();
@@ -198,10 +209,10 @@ pub(crate) fn run(shared: Arc<Shared>, tree: Tree, settings: &Settings) {
     let served = panic::catch_unwind(AssertUnwindSafe(|| {
         serve(
             &shared,
-            &mut tree,
-            &mut writer,
+            (&mut tree, &mut writer),
             fresh,
             (size_bound, stats_days, found, retain),
+            waker,
         );
     }));
     if served.is_err() {
@@ -229,10 +240,10 @@ pub(crate) fn run(shared: Arc<Shared>, tree: Tree, settings: &Settings) {
 /// only for the writer in `slot`, so a panic leaves it in one of the two.
 fn serve(
     shared: &Arc<Shared>,
-    tree: &mut Option<Tree>,
-    slot: &mut Option<Writer>,
+    (tree, slot): (&mut Option<Tree>, &mut Option<Writer>),
     fresh: [u8; 16],
     bounds: (u64, u32, Found, Retain),
+    waker: std::sync::mpsc::SyncSender<super::Item>,
 ) {
     let (size_bound, stats_days, found, mut retain) = bounds;
     let covered = found.covered;
@@ -240,6 +251,10 @@ fn serve(
         .as_ref()
         .and_then(|tree| begin::start(shared, tree, fresh, (size_bound, covered), &mut retain))
     else {
+        return;
+    };
+    // The job of a redaction, read before the rollups start, so the start purges for it.
+    let Some(job) = tree.as_ref().and_then(|tree| begin::read_job(shared, tree)) else {
         return;
     };
     let Some(tree) = tree.take() else {
@@ -255,8 +270,11 @@ fn serve(
         retain,
     ));
     writer.stats_days = stats_days;
+    writer.redaction.wake_with(waker);
+    writer.resume(job);
+    let purge = writer.redaction.start_purge();
     let shared = Arc::clone(shared);
-    shared.on_disk(|| writer.start_rollups(found, segments));
+    shared.on_disk(|| writer.start_rollups(found, segments, purge.as_ref()));
     writer.give(ids);
     writer.serve();
     writer.hand_back();
@@ -336,6 +354,7 @@ impl Writer {
             months_due: false,
             closing: false,
             forgotten: Vec::new(),
+            redaction: redact::Redaction::default(),
         }
     }
 
@@ -343,17 +362,31 @@ impl Writer {
     /// of the hours that are past. A month file of a later version, or a segment that does not
     /// read to its end, leaves the rollups off for the run: the log goes on, and no seal is
     /// written. A close of the start that waits goes again from the writer, as any seal that waits.
-    fn start_rollups(&mut self, found: Found, segments: Vec<Segment>) {
+    fn start_rollups(
+        &mut self,
+        found: Found,
+        segments: Vec<Segment>,
+        purge: Option<&(Vec<crate::Column>, Option<u64>)>,
+    ) {
+        // The reason of a start that failed takes the place of one before it, as a start that a
+        // redaction owes runs while the rollups are off.
         let off = |shared: &Shared, why: String| {
             tracing::warn!(target: TARGET, %why, "the rollups write nothing in this run");
-            let _ = shared.rollups_stopped.set(why);
+            shared.restop_rollups(why);
         };
         if let Some(why) = found.kept() {
             return off(&self.shared, why);
         }
         let now = self.shared.clock.wall_ms();
         self.closing = true;
-        let started = Rollups::start(found, segments, now, OPEN_HOUR, self.stats_days, self);
+        let purge = purge.map(|(columns, boundary)| (columns.as_slice(), *boundary));
+        let started = Rollups::start_purging(
+            found,
+            segments,
+            (now, OPEN_HOUR, self.stats_days),
+            purge,
+            self,
+        );
         self.closing = false;
         let forgotten = std::mem::take(&mut self.forgotten);
         match started {
@@ -389,13 +422,23 @@ impl Writer {
     /// given. A seal that waits goes again after [`CLOSE_AGAIN`], and the intake drops each item
     /// until it passes. The frames that the start has left count first.
     fn close(&mut self, now: i64, target: Option<i64>) {
-        let Some(mut rollups) = self.rollups.take() else {
-            return;
-        };
+        self.close_by(now, target, false);
+    }
+
+    /// The early seal of the open hour for a redaction, as a close: none where the rollups do
+    /// not write, or the day has no early seal left.
+    fn close_early(&mut self, now: i64) -> Option<Closed> {
+        self.close_by(now, None, true)
+    }
+
+    /// [`Self::close`], or the early seal of the open hour where `early`.
+    fn close_by(&mut self, now: i64, target: Option<i64>, early: bool) -> Option<Closed> {
+        let mut rollups = self.rollups.take()?;
         self.closing = true;
-        let closed = match target {
-            Some(target) => rollups.close_to(self, now, target),
-            None => rollups.close(self, now),
+        let closed = match (target, early) {
+            (_, true) => rollups.close_early(self, now).ok(),
+            (Some(target), false) => Some(rollups.close_to(self, now, target)),
+            (None, false) => Some(rollups.close(self, now)),
         };
         self.closing = false;
         for number in std::mem::take(&mut self.forgotten) {
@@ -411,7 +454,7 @@ impl Writer {
             .lists_dropped
             .store(rollups.lists_dropped(), Ordering::Release);
         self.rollups = Some(rollups);
-        let waits = match closed {
+        let waits = match closed.clone()? {
             Closed::Done => {
                 self.seal_waits = None;
                 self.months_due = true;
@@ -428,7 +471,7 @@ impl Writer {
             }
             Closed::Off(why) => {
                 tracing::warn!(target: TARGET, %why, "the rollups write nothing more in this run");
-                let _ = self.shared.rollups_stopped.set(why);
+                self.shared.stop_rollups(why);
                 self.rollups = None;
                 self.seal_waits = None;
                 None
@@ -438,6 +481,7 @@ impl Writer {
             .seal_waits
             .store(self.seal_waits.is_some(), Ordering::Release);
         self.shared.set_rollups_waits(waits);
+        closed
     }
 
     /// The next hour of the rollups, past which a row or a count group waits for a close, where
@@ -535,6 +579,10 @@ impl Writer {
             match self.wait_turn() {
                 Turn::Stopped => return,
                 Turn::Flush => self.flush(),
+                Turn::Job => {
+                    let shared = Arc::clone(&self.shared);
+                    shared.on_disk(|| self.redaction_turn());
+                }
                 Turn::Drain => {
                     self.flush();
                     if self.drained() {
@@ -623,6 +671,14 @@ impl Writer {
                 state = shared.wait(state, clock.wait_for(shared.within_stop(now + DRAIN_TICK)));
                 continue;
             }
+            // A request of a redaction, or a step of its job, looked at under the lock of the
+            // state, so no wake that it waits for is missed.
+            let waiting = state.redaction.waiting();
+            if self.redaction.asks_due(waiting, now)
+                || self.redaction.job_due(&shared, state.pause.acked, now)
+            {
+                return Turn::Job;
+            }
             // An intake at its bound takes no item until a flush frees room.
             let rows_due = self.again
                 || self.more
@@ -634,6 +690,17 @@ impl Writer {
                 return Turn::Flush;
             }
             let until = if rows_due { gap_end.min(timer) } else { timer };
+            let until = self
+                .redaction
+                .next_look(waiting)
+                .map_or(until, |look| until.min(look));
+            #[cfg(test)]
+            if shared.redaction_hooks.before_wait.armed() {
+                drop(state);
+                shared.redaction_hooks.before_wait.run();
+                state = shared.lock();
+                continue;
+            }
             #[cfg(test)]
             if shared.idle.armed() {
                 drop(state);
@@ -762,7 +829,9 @@ impl Writer {
             self.prune_months(now);
         }
         let open = self.open.as_ref().map(OpenSegment::place);
-        let deleted = self.retain.turn(&self.tree, now, open, slot);
+        let deleted = self
+            .retain
+            .turn(&self.tree, self.redaction.held(), now, open, slot);
         match self.rollups.as_mut() {
             Some(rollups) => {
                 for number in &deleted {
@@ -788,7 +857,7 @@ impl Writer {
         let Some(rollups) = self.rollups.as_mut() else {
             return;
         };
-        let out = match self.tree.backups_out() {
+        let out = match redact::hold(self.redaction.held(), &self.tree) {
             Ok(Some(out)) => out,
             Ok(None) => return,
             Err(error) => {
@@ -1390,6 +1459,10 @@ impl crate::rollup::Log for Writer {
 
     fn forgotten(&mut self) -> Vec<u64> {
         std::mem::take(&mut self.forgotten)
+    }
+
+    fn held(&self) -> Option<&crate::durable::BackupsOut> {
+        self.redaction.held()
     }
 }
 

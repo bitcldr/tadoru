@@ -22,7 +22,7 @@ pub(super) fn free() -> Arc<dyn KeepBackupsOut> {
 }
 
 /// The hold of a step that moves or removes a file of `tree`.
-pub(super) fn out(tree: &Tree) -> BackupsOut<'_> {
+pub(super) fn out(tree: &Tree) -> BackupsOut {
     tree.backups_out().unwrap().unwrap()
 }
 

@@ -6,7 +6,7 @@
 //! snapshot, for the clone of an `Arc`. No query thread takes either: it only counts its item in
 //! the atomics of the queue.
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -24,13 +24,24 @@ use crate::writer::{Dropped, Loss};
 const TARGET: &str = "state::telemetry::flow::shared";
 
 /// Rows that wait, published together: at most 256, their ids rising with no hole.
-#[derive(Debug)]
 pub struct Chunk {
     pub(crate) rows: Vec<Held>,
     /// The bytes of the rows in memory.
     pub(crate) bytes: usize,
     /// When the intake took the first of them, by the monotonic clock.
     pub(crate) taken: Duration,
+}
+
+/// The `Debug` of a chunk holds no row: only its counts and its ids.
+impl std::fmt::Debug for Chunk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Chunk")
+            .field("rows", &self.rows.len())
+            .field("bytes", &self.bytes)
+            .field("first_id", &self.rows.first().map(Held::id))
+            .field("last_id", &self.rows.last().map(Held::id))
+            .finish_non_exhaustive()
+    }
 }
 
 impl Chunk {
@@ -61,12 +72,25 @@ impl Chunk {
 /// one swap. Each id that the run gave is at or below [`Snapshot::synced`], in a frame on the
 /// disk, or past it and in exactly one chunk, or counted as dropped: a frame that cannot be
 /// encoded takes its rows out of the chunks.
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct Snapshot {
     pub(crate) chunks: Vec<Arc<Chunk>>,
     pub(crate) synced: Option<u64>,
     pub(crate) segment: Option<u64>,
     pub(crate) frames: Vec<Arc<[IndexEntry]>>,
+}
+
+/// The `Debug` of a snapshot holds no row and no frame: only its counts and its ids.
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshot")
+            .field("chunks", &self.chunks.len())
+            .field("rows", &self.waiting().count())
+            .field("synced", &self.synced)
+            .field("segment", &self.segment)
+            .field("frames", &self.frames().count())
+            .finish()
+    }
 }
 
 impl Snapshot {
@@ -96,7 +120,7 @@ impl Snapshot {
 }
 
 /// The state behind the lock that the intake and the writer share.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct State {
     /// The ids of the run, once its start frame is on the disk.
     pub(crate) ids: Option<Ids>,
@@ -119,6 +143,36 @@ pub(crate) struct State {
     pub(crate) frames: Vec<Arc<[IndexEntry]>>,
     /// The intake drained the queue at a stop, and takes no more items.
     pub(crate) drained: bool,
+    /// The pause of a redaction: the writer asks for it, and the intake acks it.
+    pub(crate) pause: Pause,
+    /// The requests and the tickets of the redaction.
+    pub(crate) redaction: super::redact::Board,
+}
+
+/// The pause of a redaction, behind the lock of [`State`]. The writer sets `asked`, and the
+/// intake publishes its open rows, sets `acked` and waits until `asked` is false again.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Pause {
+    pub(crate) asked: bool,
+    pub(crate) acked: bool,
+}
+
+/// The `Debug` of the state holds no row, no frame and no request: only its counts and its ids.
+impl std::fmt::Debug for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("State")
+            .field("unnumbered", &self.unnumbered.len())
+            .field("chunks", &self.chunks.len())
+            .field("fresh_rows", &self.fresh_rows)
+            .field("fresh_bytes", &self.fresh_bytes)
+            .field("synced", &self.synced)
+            .field("segment", &self.segment)
+            .field("frames", &self.frames.len())
+            .field("drained", &self.drained)
+            .field("pause", &self.pause)
+            .field("redaction", &self.redaction)
+            .finish_non_exhaustive()
+    }
 }
 
 impl State {
@@ -180,7 +234,6 @@ impl Marks {
 }
 
 /// What the query path, the intake, the writer and the readers share.
-#[derive(Debug)]
 pub(crate) struct Shared {
     pub(crate) state: Mutex<State>,
     /// The writer waits here for rows, and the intake for room.
@@ -249,7 +302,16 @@ pub(crate) struct Shared {
     /// Why a seal of the rollups waits, where one does.
     rollups_waits: Mutex<Option<String>>,
     /// Why the rollups write nothing in this run.
-    pub(crate) rollups_stopped: OnceLock<String>,
+    rollups_stopped: Mutex<Option<String>>,
+    /// The epoch of the redaction. A job adds 1 to it at its step 2, so that each send of the
+    /// epoch before it is kept or counted before the line of the job.
+    epoch: AtomicU64,
+    /// The sends of each of the last two epochs that the intake has not kept or counted yet.
+    inflight: [AtomicU64; 2],
+    /// The starts of the process that went on with the job of a redaction from step 1.
+    pub(crate) redaction_starts: AtomicU32,
+    /// Why the job of a redaction stopped in this run at its step 1.
+    redaction_stopped: Mutex<Option<String>>,
     /// The most that `pending` held.
     #[cfg(test)]
     pub(crate) peak: AtomicUsize,
@@ -327,6 +389,33 @@ pub(crate) struct Shared {
     /// The last thread of the flow counted what no sync covers.
     #[cfg(test)]
     counted_at_end: AtomicBool,
+    /// What the writer runs in the steps of a redaction.
+    #[cfg(test)]
+    pub(crate) redaction_hooks: RedactionHooks,
+}
+
+/// What the writer runs in the steps of a redaction, for the tests.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct RedactionHooks {
+    /// After the turn of the requests took the hold, before the choice of the first request.
+    pub(crate) after_hold: Hook,
+    /// After a request is set written, before its write.
+    pub(crate) before_write: Hook,
+    /// Where the writer looked at what a job waits for, and before it waits.
+    pub(crate) before_wait: Hook,
+    /// In a send, once it counted in its epoch, before it reads the epoch again.
+    pub(crate) in_enter: Hook,
+    /// After the job wrote its boundary, before the close of its hour.
+    pub(crate) after_boundary: Hook,
+    /// In step 3.3, under the hold and with the intake paused, before its flushes.
+    pub(crate) in_step_three: Hook,
+    /// The numbers of the segments that the rollups knew before and after the last delete of a
+    /// numbered segment by step 1 while they ran.
+    pub(crate) step_one_forgot: Mutex<Option<(Vec<u64>, Vec<u64>)>>,
+    /// For each start of the rollups that step 1 owed: whether the health still gave the reason
+    /// of their stop as it began.
+    pub(crate) owed_starts: Mutex<Vec<bool>>,
 }
 
 /// A step that a test runs on a thread of the flow: once, or at each turn until the test clears it.
@@ -405,6 +494,19 @@ impl std::fmt::Debug for Hook {
     }
 }
 
+/// The `Debug` of the shared state holds no row and no snapshot: only its counts and its states.
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shared")
+            .field("queued", &self.queued.load(Ordering::Acquire))
+            .field("queued_bytes", &self.queued_bytes.load(Ordering::Acquire))
+            .field("stopping", &self.stopping.load(Ordering::Acquire))
+            .field("stopped", &self.stopped.get().is_some())
+            .field("epoch", &self.epoch.load(Ordering::Acquire))
+            .finish_non_exhaustive()
+    }
+}
+
 impl Shared {
     pub(crate) fn new(clock: Clock) -> Self {
         Self {
@@ -438,7 +540,11 @@ impl Shared {
             late_dropped: AtomicU64::new(0),
             lists_dropped: AtomicU64::new(0),
             rollups_waits: Mutex::new(None),
-            rollups_stopped: OnceLock::new(),
+            rollups_stopped: Mutex::new(None),
+            epoch: AtomicU64::new(0),
+            inflight: [AtomicU64::new(0), AtomicU64::new(0)],
+            redaction_starts: AtomicU32::new(0),
+            redaction_stopped: Mutex::new(None),
             #[cfg(test)]
             peak: AtomicUsize::new(0),
             #[cfg(test)]
@@ -466,6 +572,8 @@ impl Shared {
             #[cfg(test)]
             end_turn: Hook::default(),
             #[cfg(test)]
+            redaction_hooks: RedactionHooks::default(),
+            #[cfg(test)]
             past_looks: AtomicUsize::new(0),
             #[cfg(test)]
             past_look: Hook::default(),
@@ -490,6 +598,96 @@ impl Shared {
             #[cfg(test)]
             counted_at_end: AtomicBool::new(false),
         }
+    }
+
+    /// Count a send in the epoch of now, and give that epoch: the send carries it in its item, and
+    /// gives it back by [`Self::leave_epoch`] once the intake kept the item or counted it lost.
+    /// A send that finds that the epoch changed between its two reads takes its count back and
+    /// tries again, so its count is never in an epoch that a job already bumped past.
+    pub(crate) fn enter_epoch(&self) -> u64 {
+        loop {
+            let epoch = self.epoch.load(Ordering::SeqCst);
+            let count = &self.inflight[slot(epoch)];
+            count.fetch_add(1, Ordering::SeqCst);
+            #[cfg(test)]
+            self.redaction_hooks.in_enter.run();
+            if self.epoch.load(Ordering::SeqCst) == epoch {
+                return epoch;
+            }
+            // The count goes back as any count does, so a job that waits for this epoch wakes.
+            self.leave_epoch(epoch);
+        }
+    }
+
+    /// Give back the count of a send of `epoch`. The send that takes the count of an epoch that a
+    /// job bumped past to 0 wakes the writer, under the lock of the state, so the writer misses no
+    /// wake.
+    pub(crate) fn leave_epoch(&self, epoch: u64) {
+        let was = self.inflight[slot(epoch)].fetch_sub(1, Ordering::SeqCst);
+        if was == 1 && self.epoch.load(Ordering::SeqCst) != epoch {
+            drop(self.lock());
+            self.turned.notify_all();
+        }
+    }
+
+    /// Add 1 to the epoch, and give the epoch before it, whose sends the job waits for.
+    pub(crate) fn bump_epoch(&self) -> u64 {
+        self.epoch.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// Whether each send of `epoch` was kept or counted.
+    pub(crate) fn epoch_drained(&self, epoch: u64) -> bool {
+        self.inflight[slot(epoch)].load(Ordering::SeqCst) == 0
+    }
+
+    /// Why the job of a redaction stopped in this run, where it did.
+    pub(crate) fn redaction_stopped(&self) -> Option<String> {
+        self.redaction_stopped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The job of a redaction stops in this run for `why`. The first reason stays.
+    pub(crate) fn stop_redaction(&self, why: String) {
+        self.redaction_stopped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(why);
+    }
+
+    /// Why the rollups write nothing in this run, where they do not.
+    pub(crate) fn rollups_stopped(&self) -> Option<String> {
+        self.rollups_stopped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The rollups write nothing more in this run, for `why`, unless they start again: the first
+    /// reason stays.
+    pub(crate) fn stop_rollups(&self, why: String) {
+        self.rollups_stopped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(why);
+    }
+
+    /// The rollups write nothing in this run, for `why` in place of the reason before it, in one
+    /// take of the lock: so the health never reads them as running between the two.
+    pub(crate) fn restop_rollups(&self, why: String) {
+        *self
+            .rollups_stopped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(why);
+    }
+
+    /// The rollups start again, as step 1 of a redaction deleted the segment that stopped them.
+    pub(crate) fn rollups_again(&self) {
+        *self
+            .rollups_stopped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
@@ -686,5 +884,13 @@ impl Shared {
         }
         #[cfg(test)]
         self.counted_at_end.store(true, Ordering::Release);
+    }
+}
+
+/// The count of `inflight` that the sends of `epoch` take.
+const fn slot(epoch: u64) -> usize {
+    match epoch % 2 {
+        0 => 0,
+        _ => 1,
     }
 }

@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use crate::HOUR_MS;
-use crate::durable::Tree;
+use crate::durable::{BackupsOut, Tree};
 use crate::frame::Position;
 use crate::retention::{self, Account, Ask, Bound, Pruned, Retained};
 use crate::rollup::Found;
@@ -65,6 +65,36 @@ impl Retain {
         self.segments = segments;
     }
 
+    /// The paths of the segments that no build can clear, for step 1 of a redaction: those of a
+    /// later version, those whose input is not known in full, and those with no number. Each with
+    /// its number, where it has one.
+    pub(crate) fn unclearable(&self) -> Vec<(String, Option<u64>)> {
+        self.segments
+            .iter()
+            .filter(|known| !known.input_known || known.number.is_none())
+            .map(|known| (known.place.path(), known.number))
+            .collect()
+    }
+
+    /// The segments that the start knows, with a number, as the rollups read them: the open one
+    /// left out.
+    pub(crate) fn numbered(&self) -> Vec<crate::rollup::Segment> {
+        self.segments
+            .iter()
+            .filter_map(|known| {
+                known.number.map(|number| crate::rollup::Segment {
+                    number,
+                    path: known.place.path(),
+                })
+            })
+            .collect()
+    }
+
+    /// Step 1 of a redaction deleted the segment at `path`.
+    pub(crate) fn deleted(&mut self, path: &str) {
+        self.segments.retain(|known| known.place.path() != path);
+    }
+
     /// After a close: the seals that the rollups committed, each the hour after its hours and the
     /// position that it covers, as a start reads them from the month files. A close through a
     /// later hour commits a seal for the hours with questions and one for each run of empty hours,
@@ -102,11 +132,12 @@ impl Retain {
     pub(crate) fn turn(
         &mut self,
         tree: &Tree,
+        job: Option<&BackupsOut>,
         now: i64,
         open: Option<Place>,
         slot: bool,
     ) -> Vec<u64> {
-        let out = match tree.backups_out() {
+        let out = match super::redact::hold(job, tree) {
             Ok(Some(out)) => out,
             Ok(None) => return Vec::new(),
             Err(error) => {
@@ -217,5 +248,71 @@ impl Retain {
                 .chain(open_at)
                 .min(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::Retain;
+    use crate::flow::testing::{NOW, free};
+    use crate::retention::{self, Policy};
+    use crate::segment::{self, Kept, Shape};
+
+    /// Step 1 of a redaction takes each segment whose input is not known in full or that has no
+    /// number, whatever its shape, with its number where it has one: a kept segment past a
+    /// bound whose scan ends at a torn tail, a later version, and one with no head. A sealed
+    /// segment whose input is known, and a kept one past a bound with no torn tail, stay for the
+    /// rewrite. Break: take only a later version, a scan out of its budget and no head.
+    #[test]
+    fn the_unclearable_segments_are_those_whose_input_is_not_known_or_with_no_number() {
+        let root = tempfile::tempdir().unwrap();
+        let tree = crate::durable::Tree::make(root.path(), "telemetry", free()).unwrap();
+        let account = retention::bind(
+            &tree,
+            Policy {
+                limit: 1 << 30,
+                target: 1 << 30,
+                max_segments: 8,
+            },
+        )
+        .unwrap();
+        let place = segment::Place::of_day(NOW, 1).unwrap();
+        tree.make_folders(&place.folder()).unwrap();
+        drop(
+            segment::OpenSegment::open(&tree, place, 1, [7; 16], NOW, segment::ROOM_STEP).unwrap(),
+        );
+        let base = segment::survey(&tree).unwrap().pop().unwrap();
+        let with = |number: u64, shape: Shape, input_known: bool| {
+            let mut known = base.clone();
+            known.place.number = u32::try_from(number).unwrap();
+            known.number = Some(number);
+            known.shape = shape;
+            known.input_known = input_known;
+            known
+        };
+        let mut no_head = with(9, Shape::Kept(Kept::NoHead), false);
+        no_head.number = None;
+        let segments = vec![
+            with(1, Shape::Sealed, true),
+            with(2, Shape::Kept(Kept::Bounds), false),
+            with(3, Shape::Kept(Kept::Bounds), true),
+            with(4, Shape::Kept(Kept::Later), false),
+            with(5, Shape::Kept(Kept::Covered), true),
+            no_head,
+        ];
+        let paths: Vec<(String, Option<u64>)> = segments
+            .iter()
+            .map(|known| (known.place.path(), known.number))
+            .collect();
+        let found = crate::rollup::Found::read(&tree).unwrap();
+        let mut retain = Retain::new(account, 30, &found);
+        retain.started(segments);
+        let taken = retain.unclearable();
+        assert_eq!(
+            taken,
+            vec![paths[1].clone(), paths[3].clone(), paths[5].clone()]
+        );
     }
 }
