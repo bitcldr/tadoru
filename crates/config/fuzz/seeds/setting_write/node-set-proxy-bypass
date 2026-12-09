@@ -564,6 +564,7 @@
 #: The room of a query log in memory on its tmpfs, in MiB, from 16 to 4096. Its
 #: data takes three quarters of it, and the hourly counts of
 #: stats_retention_days must fit a quarter of that: 204 days at 64 MiB. A
+#: change to memory, or of this room in memory, needs 128 MiB at least. A
 #: change waits for a restart.
 
 # telemetry_memory_mib = 64

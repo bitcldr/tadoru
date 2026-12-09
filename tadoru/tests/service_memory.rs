@@ -702,7 +702,7 @@ fn the_service_keeps_the_query_log_in_memory_across_a_restart_and_a_stop() {
             &with_lines(
                 &put_back.node,
                 &["telemetry_storage", "telemetry_memory_mib"],
-                "telemetry_storage = \"memory\"\n",
+                "telemetry_storage = \"memory\"\ntelemetry_memory_mib = 128\n",
             ),
         )
         .unwrap_or_else(|problem| panic!("{problem}"));

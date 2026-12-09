@@ -63,7 +63,7 @@ fn root_node(manager: &ConfigManager) -> Vec<u8> {
     std::fs::read(manager.roots.config.path.join(crate::node::FILE)).unwrap()
 }
 
-/// A save that moves the node to 64 MiB of memory at 1826 days is refused through `judge`. Its
+/// A save that moves the node to 128 MiB of memory at 1826 days is refused through `judge`. Its
 /// attempt and its refusal are recorded with a revision spent, and the running generation and the
 /// config root stay as they were. The control: 571 MiB is taken. Break: leave out the call of
 /// `telemetry_counts_fit` in `judge`.
@@ -74,9 +74,9 @@ fn a_save_that_moves_the_node_to_too_little_memory_is_refused() {
     let refused = save(
         &manager,
         "api:t1",
-        replace("node.toml", "# telemetry: memory 64\n"),
+        replace("node.toml", "# telemetry: memory 128\n"),
     );
-    assert_eq!(setting_of(refused.unwrap_err()), "telemetry_storage");
+    assert_eq!(setting_of(refused.unwrap_err()), "telemetry_memory_mib");
     let recorded = manager.command_of(&id("api:t1")).unwrap().unwrap();
     assert_eq!(recorded.state, CommandState::Failed);
     assert_eq!(recorded.revision, Some(Revision::new(2)));
@@ -84,7 +84,7 @@ fn a_save_that_moves_the_node_to_too_little_memory_is_refused() {
         recorded
             .problem
             .as_deref()
-            .is_some_and(|problem| problem.contains("204 days fit")),
+            .is_some_and(|problem| problem.contains("409 days fit")),
         "{:?}",
         recorded.problem
     );
@@ -105,9 +105,9 @@ fn a_save_that_moves_the_node_to_too_little_memory_is_refused() {
 #[test]
 fn a_dry_run_that_moves_the_node_to_too_little_memory_is_refused() {
     let (_dir, manager) = adopted();
-    let dry = command("api:d1", replace("node.toml", "# telemetry: memory 64\n"));
+    let dry = command("api:d1", replace("node.toml", "# telemetry: memory 128\n"));
     let refused = manager.check(&dry, false, 200).outcome.unwrap_err();
-    assert_eq!(setting_of(refused), "telemetry_storage");
+    assert_eq!(setting_of(refused), "telemetry_memory_mib");
     assert!(manager.command_of(&id("api:d1")).unwrap().is_none());
     assert_eq!(running(&manager), Some(1));
 
@@ -123,31 +123,79 @@ fn a_dry_run_that_moves_the_node_to_too_little_memory_is_refused() {
     assert_eq!(running(&manager), Some(1));
 }
 
+/// A save that moves the node to memory under the least room is refused through `judge` by the
+/// rule of the least room, before the counts, and the running generation stays. A node that
+/// adopted 64 MiB of memory keeps it through a change of another setting, which keeps its place.
+/// Break: leave out the call of `telemetry_memory_holds_log` in `judge`, or judge a kept place.
+#[test]
+fn a_save_under_the_least_room_is_refused_and_a_kept_small_room_is_taken() {
+    let (_dir, manager) = adopted();
+    let refused = save(
+        &manager,
+        "api:l1",
+        replace("node.toml", "# telemetry: memory 64\n"),
+    );
+    match refused.unwrap_err() {
+        CommandError::Invalid(error) => {
+            assert_eq!(error.setting.as_deref(), Some("telemetry_storage"));
+            assert!(
+                error
+                    .problem
+                    .starts_with("a query log in memory needs telemetry_memory_mib of 128"),
+                "{}",
+                error.problem
+            );
+        }
+        other => panic!("not a refusal of the files: {other:?}"),
+    }
+    assert_eq!(running(&manager), Some(1));
+
+    let (_dir, manager) = self::manager();
+    manager.places_for_tests(asked);
+    std::fs::write(
+        manager.roots.config.path.join(crate::node::FILE),
+        "# telemetry: memory 64\n",
+    )
+    .unwrap();
+    assert_eq!(manager.adopt(100).unwrap(), Some(1));
+    save(
+        &manager,
+        "api:l2",
+        replace("server.toml", "stats_retention_days = 204\n"),
+    )
+    .unwrap();
+    let kept = "# telemetry: memory 64\nlog_level = \"debug\"\n";
+    assert_eq!(
+        save(&manager, "api:l3", replace("node.toml", kept)).unwrap(),
+        3
+    );
+}
+
 /// A change of `server.toml` alone is taken for a node in memory that its days outgrow, and so is a
-/// change of the node that keeps its place. A change of the room is judged, and refused. Break:
-/// judge every set whose `node.toml` the base holds as it is.
+/// change of the node that keeps its place. A change of the room is judged, and refused: 129 MiB
+/// holds 412 days, not 450. Break: judge every set whose `node.toml` the base holds as it is.
 #[test]
 fn the_shared_file_alone_and_a_kept_place_are_taken() {
     let (_dir, manager) = adopted();
     save(
         &manager,
         "api:s1",
-        replace("server.toml", "stats_retention_days = 204\n"),
+        replace("server.toml", "stats_retention_days = 409\n"),
     )
     .unwrap();
     save(
         &manager,
         "api:s2",
-        replace("node.toml", "# telemetry: memory 64\n"),
+        replace("node.toml", "# telemetry: memory 128\n"),
     )
     .unwrap();
     let outgrown = save(
         &manager,
         "api:s3",
-        replace("server.toml", "stats_retention_days = 205\n"),
+        replace("server.toml", "stats_retention_days = 450\n"),
     );
     assert_eq!(outgrown.unwrap(), 4);
-    let kept = "# telemetry: memory 64\nlog_level = \"debug\"\n";
+    let kept = "# telemetry: memory 128\nlog_level = \"debug\"\n";
     assert_eq!(
         save(&manager, "api:s4", replace("node.toml", kept)).unwrap(),
         5
@@ -155,7 +203,7 @@ fn the_shared_file_alone_and_a_kept_place_are_taken() {
     let moved = save(
         &manager,
         "api:s5",
-        replace("node.toml", "# telemetry: memory 63\n"),
+        replace("node.toml", "# telemetry: memory 129\n"),
     );
     assert_eq!(setting_of(moved.unwrap_err()), "telemetry_memory_mib");
     assert_eq!(running(&manager), Some(5));
@@ -177,7 +225,7 @@ fn a_running_place_that_does_not_read_refuses_nothing() {
     let shared = save(
         &manager,
         "api:u2",
-        replace("server.toml", "stats_retention_days = 205\n"),
+        replace("server.toml", "stats_retention_days = 450\n"),
     );
     assert_eq!(shared.unwrap(), 3);
     let repair = "# telemetry: memory 64\nlog_level = \"debug\"\n";
@@ -185,11 +233,11 @@ fn a_running_place_that_does_not_read_refuses_nothing() {
         save(&manager, "api:u3", replace("node.toml", repair)).unwrap(),
         4
     );
-    // From a place that reads, 64 MiB of memory, to 32 MiB at 205 days: refused.
+    // From a place that reads, 64 MiB of memory, to 128 MiB at 450 days: refused.
     let moved = save(
         &manager,
         "api:u4",
-        replace("node.toml", "# telemetry: memory 32\n"),
+        replace("node.toml", "# telemetry: memory 128\n"),
     );
     assert_eq!(setting_of(moved.unwrap_err()), "telemetry_memory_mib");
     assert_eq!(running(&manager), Some(4));
@@ -220,32 +268,32 @@ fn a_rollback_takes_a_place_that_does_not_fit() {
     save(
         &manager,
         "api:r1",
-        replace("server.toml", "stats_retention_days = 204\n"),
+        replace("server.toml", "stats_retention_days = 409\n"),
     )
     .unwrap();
     save(
         &manager,
         "api:r2",
-        replace("node.toml", "# telemetry: memory 64\n"),
+        replace("node.toml", "# telemetry: memory 128\n"),
     )
     .unwrap();
     save(
         &manager,
         "api:r3",
-        replace("server.toml", "stats_retention_days = 205\n"),
+        replace("server.toml", "stats_retention_days = 410\n"),
     )
     .unwrap();
     assert_eq!(
         save(&manager, "api:r4", replace("node.toml", "")).unwrap(),
         5
     );
-    // Revision 4 asks for 64 MiB of memory at 205 days.
+    // Revision 4 asks for 128 MiB of memory at 410 days.
     let refused = save(
         &manager,
         "api:r5",
-        replace("node.toml", "# telemetry: memory 64\n"),
+        replace("node.toml", "# telemetry: memory 128\n"),
     );
-    assert_eq!(setting_of(refused.unwrap_err()), "telemetry_storage");
+    assert_eq!(setting_of(refused.unwrap_err()), "telemetry_memory_mib");
     assert_eq!(
         save(&manager, "api:r6", Payload::Rollback { to: 4 }).unwrap(),
         7

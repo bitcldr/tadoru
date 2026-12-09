@@ -60,6 +60,10 @@ impl Room {
     pub const MOST: u32 = 4096;
     /// The room where `node.toml` names none.
     pub const DEFAULT: Self = Self(64);
+    /// The least room of a store in memory, in MiB, that the write path takes for a change of the
+    /// place. The log takes half of the room, and that half holds the reserve of five segments of
+    /// the least size and two segments of rows.
+    pub const LEAST_IN_MEMORY: u32 = 128;
 
     /// The room of `mib` MiB, where it is from [`Self::LEAST`] to [`Self::MOST`].
     pub const fn new(mib: u32) -> Option<Self> {
@@ -84,7 +88,30 @@ impl Room {
     pub const fn data_bytes(self) -> u64 {
         self.bytes() / 4 * 3
     }
+
+    /// The half of the room that the month files of the rollups of the segment log take, in
+    /// octets.
+    pub const fn rollups_bytes(self) -> u64 {
+        self.bytes() / 2
+    }
+
+    /// The bytes that the files of the segment log take in memory: the other half of the room, or
+    /// `retention_mib` where that is less.
+    pub const fn log_bytes(self, retention_mib: u64) -> u64 {
+        let half = self.bytes() - self.rollups_bytes();
+        let retention = retention_mib.saturating_mul(MIB);
+        if retention < half { retention } else { half }
+    }
 }
+
+/// The least segment of the log, in octets, and what its half of the least room in memory must
+/// hold: the reserve of five segments and two segments of rows.
+const LEAST_SEGMENT: u64 = crate::segment::segment_bytes(0);
+const _: () = assert!(
+    Room::LEAST_IN_MEMORY as u64 * MIB / 2 >= 7 * LEAST_SEGMENT,
+    "the half of the least room in memory holds the reserve of the log and two segments of rows"
+);
+const _: () = assert!(Room::LEAST_IN_MEMORY >= Room::LEAST && Room::LEAST_IN_MEMORY <= Room::MOST);
 
 impl Default for Room {
     fn default() -> Self {
@@ -341,3 +368,7 @@ impl fmt::Display for Unfit {
         )
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod room_tests;

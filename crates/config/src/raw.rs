@@ -356,9 +356,9 @@ pub struct Node {
     /// restart, and the copy at the old place stays until a person deletes it.
     pub telemetry_storage: Option<String>,
     /// The room that a query log in memory may take on its tmpfs, in MiB, from 16 to 4096, and 64
-    /// by default. Its data takes three quarters of it, and the hourly counts of
-    /// `stats_retention_days` must fit a quarter of that. A change waits for a restart. With
-    /// `telemetry_storage = "disk"` it does nothing.
+    /// by default. A change to memory, or of the room in memory, needs 128 at least. Its data takes
+    /// three quarters of it, and the hourly counts of `stats_retention_days` must fit a quarter of
+    /// that. A change waits for a restart. With `telemetry_storage = "disk"` it does nothing.
     pub telemetry_memory_mib: Option<u32>,
 }
 

@@ -127,18 +127,34 @@ async fn a_change_of_the_room_in_memory_waits_for_a_restart() {
     }
 }
 
-/// A change of `stats_retention_days` in `server.toml` whose counts outgrow the room of this node
-/// in memory is taken: the shared file is never refused for one node, and the store turns off at
-/// its next pass (`state`). A change of `node.toml` to a room that the days outgrow is refused.
-/// Break: judge a change of `server.toml` alone against the room.
+/// A change of a node on the disk to memory at the default room of 64 MiB is refused with 422,
+/// named on `telemetry_storage`, with the rule of the least room. With days that fit, memory at
+/// 128 MiB is taken. Break: leave the check of the least room out of the write path.
 #[tokio::test]
-async fn a_change_of_the_days_that_outgrows_the_room_of_the_node_is_taken() {
-    let (_dir, router) = router_serving(tadoru_core::TelemetryServed::Memory { mib: 64 });
+async fn a_change_to_memory_under_the_least_room_is_refused() {
+    let (_dir, router) = router_serving(tadoru_core::TelemetryServed::Disk);
+    let (status, read) = send(
+        &router,
+        "PATCH",
+        "/api/node",
+        Some(r#"{"telemetry_storage": "memory"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{read}");
+    let text = read.to_string();
+    assert!(text.contains("telemetry_storage"), "{read}");
+    assert!(
+        text.contains(
+            "a query log in memory needs telemetry_memory_mib of 128 MiB or more, and this \
+             change asks for 64 MiB"
+        ),
+        "{read}"
+    );
     let (status, read) = send(
         &router,
         "PATCH",
         "/api/server",
-        Some(r#"{"stats_retention_days": 204}"#),
+        Some(r#"{"stats_retention_days": 409}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{read}");
@@ -146,7 +162,32 @@ async fn a_change_of_the_days_that_outgrows_the_room_of_the_node_is_taken() {
         &router,
         "PATCH",
         "/api/node",
-        Some(r#"{"telemetry_storage": "memory", "telemetry_memory_mib": 64}"#),
+        Some(r#"{"telemetry_storage": "memory", "telemetry_memory_mib": 128}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+}
+
+/// A change of `stats_retention_days` in `server.toml` whose counts outgrow the room of this node
+/// in memory is taken: the shared file is never refused for one node, and the store turns off at
+/// its next pass (`state`). A change of `node.toml` to a room that the days outgrow is refused.
+/// Break: judge a change of `server.toml` alone against the room.
+#[tokio::test]
+async fn a_change_of_the_days_that_outgrows_the_room_of_the_node_is_taken() {
+    let (_dir, router) = router_serving(tadoru_core::TelemetryServed::Memory { mib: 128 });
+    let (status, read) = send(
+        &router,
+        "PATCH",
+        "/api/server",
+        Some(r#"{"stats_retention_days": 409}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    let (status, read) = send(
+        &router,
+        "PATCH",
+        "/api/node",
+        Some(r#"{"telemetry_storage": "memory", "telemetry_memory_mib": 128}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{read}");
@@ -163,7 +204,7 @@ async fn a_change_of_the_days_that_outgrows_the_room_of_the_node_is_taken() {
         &router,
         "PATCH",
         "/api/node",
-        Some(r#"{"telemetry_memory_mib": 65}"#),
+        Some(r#"{"telemetry_memory_mib": 129}"#),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{read}");

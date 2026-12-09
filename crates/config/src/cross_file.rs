@@ -214,22 +214,10 @@ pub(crate) fn telemetry_counts_fit(
     server: &Server,
 ) -> Result<(), ConfigError> {
     let (storage, room) = (node.telemetry_storage(), node.telemetry_memory_mib());
-    let setting = match running {
-        RunningPlace::Unknown => return Ok(()),
-        RunningPlace::Asked(was, had) if (was, had) == (storage, room) => return Ok(()),
-        RunningPlace::Asked(_, had) if had != room => "telemetry_memory_mib",
-        RunningPlace::Asked(..) | RunningPlace::NoRevision => "telemetry_storage",
+    let Some(setting) = changed_setting(running, storage, room) else {
+        return Ok(());
     };
-    const MIB: u64 = 1024 * 1024;
-    const DAY: u64 = 24 * 60 * 60;
-    let retention = query_log::Retention {
-        max_bytes: u64::from(server.retention_mib()) * MIB,
-        stats_max_age: std::time::Duration::from_secs(
-            u64::from(server.stats_retention_days()) * DAY,
-        ),
-        ..query_log::Retention::default()
-    };
-    match retention.at(storage, room) {
+    match retention_of(server).at(storage, room) {
         Ok(_) => Ok(()),
         Err(unfit) => Err(ConfigError::invalid(
             &root.join(crate::node::FILE),
@@ -237,11 +225,80 @@ pub(crate) fn telemetry_counts_fit(
             format!(
                 "{unfit}. Raise telemetry_memory_mib to {needed}, lower stats_retention_days to \
                  {fit}, or set telemetry_storage = \"disk\"",
-                needed = unfit.room_needed_mib(),
+                needed = unfit
+                    .room_needed_mib()
+                    .max(u64::from(query_log::Room::LEAST_IN_MEMORY)),
                 fit = unfit.days_that_fit(),
             ),
         )),
     }
+}
+
+/// The retention of the store that `server` asks for: its `retention_mib` and the days of its
+/// counts.
+fn retention_of(server: &Server) -> query_log::Retention {
+    const MIB: u64 = 1024 * 1024;
+    const DAY: u64 = 24 * 60 * 60;
+    query_log::Retention {
+        max_bytes: u64::from(server.retention_mib()) * MIB,
+        stats_max_age: std::time::Duration::from_secs(
+            u64::from(server.stats_retention_days()) * DAY,
+        ),
+        ..query_log::Retention::default()
+    }
+}
+
+/// The setting that a change of the place names in its refusal, or `None` where the change is not
+/// judged: a running place that is not known, or a place that the change keeps. The room where it
+/// moved, alone or with the storage, and the storage where it moved alone or no revision runs.
+fn changed_setting(
+    running: RunningPlace,
+    storage: query_log::Storage,
+    room: query_log::Room,
+) -> Option<&'static str> {
+    match running {
+        RunningPlace::Unknown => None,
+        RunningPlace::Asked(was, had) if (was, had) == (storage, room) => None,
+        RunningPlace::Asked(_, had) if had != room => Some("telemetry_memory_mib"),
+        RunningPlace::Asked(..) | RunningPlace::NoRevision => Some("telemetry_storage"),
+    }
+}
+
+/// The least room of a store in memory, judged on the node at the same moments as
+/// [`telemetry_counts_fit`]: a change of the place that `node` asks for, and never a place that the
+/// change keeps or a running place that is not known. A change to memory, or of the room in memory,
+/// under [`query_log::Room::LEAST_IN_MEMORY`] is refused. On the disk the room does nothing, so any
+/// room passes. The parse of `node.toml` keeps its range, so a file that holds a smaller room
+/// still loads and runs. The room that the refusal advises also holds the counts of the days of
+/// `server`, so the advice passes [`telemetry_counts_fit`] too.
+pub(crate) fn telemetry_memory_holds_log(
+    root: &Path,
+    running: RunningPlace,
+    node: &Node,
+    server: &Server,
+) -> Result<(), ConfigError> {
+    let (storage, room) = (node.telemetry_storage(), node.telemetry_memory_mib());
+    if storage != query_log::Storage::Memory || room.mib() >= query_log::Room::LEAST_IN_MEMORY {
+        return Ok(());
+    }
+    let Some(setting) = changed_setting(running, storage, room) else {
+        return Ok(());
+    };
+    let least = query_log::Room::LEAST_IN_MEMORY;
+    let advised = match retention_of(server).at(storage, room) {
+        Ok(_) => u64::from(least),
+        Err(unfit) => unfit.room_needed_mib().max(u64::from(least)),
+    };
+    Err(ConfigError::invalid(
+        &root.join(crate::node::FILE),
+        setting,
+        format!(
+            "a query log in memory needs telemetry_memory_mib of {least} MiB or more, and this \
+             change asks for {mib} MiB. Raise telemetry_memory_mib to {advised}, or set \
+             telemetry_storage = \"disk\"",
+            mib = room.mib(),
+        ),
+    ))
 }
 
 /// Check `server.toml` against the stub zones of the set.
@@ -4483,3 +4540,7 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod telemetry_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod memory_tests;

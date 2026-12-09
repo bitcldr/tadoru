@@ -102,15 +102,22 @@ impl crate::command::Locked<'_> {
             )
             .map_err(CommandError::Invalid)?;
         }
-        // The counts of `stats_retention_days` in the room of a store in memory, judged on the node
-        // where the command changes the place that `node.toml` asks for. Not for
-        // `Adopt` and a rollback, for the reasons of the anchors above: the start will judge the
-        // place of such a revision, and turn telemetry off where it does not fit. A
+        // The least room of a store in memory, then the counts of `stats_retention_days` in that
+        // room, judged on the node where the command changes the place that `node.toml` asks for.
+        // Not for `Adopt` and a rollback, for the reasons of the anchors above: the start will
+        // judge the place of such a revision, and turn telemetry off where it does not fit. A
         // rollback builds no set on the running one (`BaseNode::NotBuilt`), so `running_place`
         // passes it.
         if !matches!(command.payload, Payload::Adopt)
             && let Some(running) = self.running_place(base_node, files)
         {
+            crate::cross_file::telemetry_memory_holds_log(
+                &self.roots.config.path,
+                running,
+                &checked.node,
+                &checked.server,
+            )
+            .map_err(CommandError::Invalid)?;
             crate::cross_file::telemetry_counts_fit(
                 &self.roots.config.path,
                 running,

@@ -70,7 +70,7 @@ because every setting in it is about this machine's own network.
 | `log_local_time`    | `false`              | `true`, `false`    | Write the time of each log line in the time zone of the machine, with its offset, such as `2026-11-06T17:02:03.123456+01:00`, in place of UTC with a `Z`. The day of a log file follows the same zone. A new value takes effect at once. A change of the zone of the machine shows after a restart. A machine with no zone gives UTC with a warning. [Logs and metrics](observability.md) says more |
 | `log_resolution_errors` | `true`           | `true`, `false`    | Keep the four log lines that report a fault of one resolution: three about an alias chain, and one about a reply that changed the case of the question. `false` drops them, and the lines about the server itself stay. A new value takes effect at once. `TADORU_LOG` wins where it is set. [Logs and metrics](observability.md) names the lines |
 | `telemetry_storage` | `"disk"`             | `"disk"`, `"memory"` | Where the query log and the statistics live: in the state root, or on a tmpfs at the [runtime root](glossary.md#runtime-root) that a reboot empties ([The query log in memory](#the-query-log-in-memory)). A change waits for a restart |
-| `telemetry_memory_mib` | `64`              | 16 to 4096 MiB     | The room that a query log in memory may take on its tmpfs. A change waits for a restart. With `"disk"` it does nothing |
+| `telemetry_memory_mib` | `64`              | 16 to 4096 MiB, 128 at least for a change to memory, or of the room in memory | The room that a query log in memory may take on its tmpfs. A change waits for a restart. With `"disk"` it does nothing |
 
 `log_level` and `log_format` follow the rules of [Logs and metrics](observability.md). The file names one
 level for every part of the server. The HTTP and QUIC libraries stay at `info` where the level is louder. A level for each part, such as `info,resolver=debug`, is a value of
@@ -1220,10 +1220,14 @@ shared memory and its free pages. The data that the prune keeps takes three quar
 smaller of that and `retention_mib`. The hourly counts of `stats_retention_days` take a quarter of
 the data, at 60 KiB a day: 204 days at 64 MiB, and 571 MiB for the default 1826 days. So a change
 of `node.toml` to memory, or to another room, whose days do not fit is refused. The refusal
-names the room that the days need and the days that fit. A change of `stats_retention_days` in
+names the room that the days need, at least 128 MiB, and the days that fit. A change of `stats_retention_days` in
 `server.toml` is never refused for one node. Where its days outgrow the room of a node that runs in
 memory, telemetry on that node turns off at the next pass of the writer, until a restart
 ([The query log in memory](troubleshooting.md#the-query-log-in-memory)).
+
+A change of `node.toml` to memory, or of the room in memory, under 128 MiB is refused too, and the
+refusal names the room that it asks for. A `node.toml` that holds a smaller room already still
+loads and runs, and a change of another setting keeps it.
 
 Both settings wait for a restart. So the place and the room that run are those of the start, and
 `waits_for_restart` names a change of either. After a change of `telemetry_storage`, the copy at

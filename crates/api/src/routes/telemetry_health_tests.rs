@@ -217,6 +217,28 @@ fn each_reason_of_off_has_its_word() {
     assert_eq!(words.len(), 20);
 }
 
+/// The room that `unfit` names is never under the least room that a change to memory takes, so
+/// the advice that a reader gives from it passes the write path: 150 days at 32 MiB need 47 MiB of
+/// counts, and the field says 128. Break: give the bare room of the counts.
+#[test]
+fn the_room_that_unfit_names_is_the_least_room_at_least() {
+    let unfit = Retention {
+        stats_max_age: std::time::Duration::from_secs(150 * 86_400),
+        ..Retention::default()
+    }
+    .at(Storage::Memory, room(32))
+    .unwrap_err();
+    assert!(unfit.room_needed_mib() < 128, "{}", unfit.room_needed_mib());
+    let read = field(
+        &node("telemetry_storage = \"memory\"\ntelemetry_memory_mib = 32\n"),
+        Reports {
+            off: Some(Off::Unfit(unfit)),
+            ..reports()
+        },
+    );
+    assert_eq!(read["off"]["unfit"]["room_needed_mib"], 128, "{read}");
+}
+
 /// The words of `full`, `unmeasured` and `emptied`, from what the store gives, beside an effective
 /// place in memory with its room. Break: give `full` the word of another reason.
 #[test]

@@ -114,7 +114,8 @@ pub struct UnfitHealth {
     pub days: u64,
     /// The most whole days of counts that the room holds.
     pub days_that_fit: u64,
-    /// The room in MiB whose data holds the counts of `days`. It can pass 4096.
+    /// The room in MiB whose data holds the counts of `days`, and 128 at least: a change to memory,
+    /// or of the room in memory, takes no smaller room. It can pass 4096.
     pub room_needed_mib: u64,
 }
 
@@ -388,7 +389,9 @@ impl TelemetryHealth {
                     Off::Unfit(unfit) => Some(UnfitHealth {
                         days: unfit.days(),
                         days_that_fit: unfit.days_that_fit(),
-                        room_needed_mib: unfit.room_needed_mib(),
+                        room_needed_mib: unfit
+                            .room_needed_mib()
+                            .max(u64::from(query_log::Room::LEAST_IN_MEMORY)),
                     }),
                     _ => None,
                 },
