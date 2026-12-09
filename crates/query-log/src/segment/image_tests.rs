@@ -735,16 +735,19 @@ fn each_image_of_a_seal_past_a_log_of_a_file_with_no_head_keeps_one_lost_gap() {
         |root, _| {
             let day = root.join("telemetry/log/2026/12/03");
             std::fs::create_dir_all(&day).unwrap();
-            std::fs::write(day.join("001.seg"), [9; 70]).unwrap();
+            std::fs::write(day.join("001.seg"), [9; 4096]).unwrap();
         },
         covered,
         at(DAY + HOUR),
         &[at(DAY + 2 * HOUR), at(DAY + 25 * HOUR)],
         &mut |image, tree, _, n| {
             assert_eq!(count(tree, GapCause::Lost), 1, "{n} {}", image.describe());
-            // The file with no head stays as it is.
-            let junk = std::fs::read(tree.path().join("log/2026/12/03/001.seg")).unwrap();
-            assert_eq!(junk, [9; 70], "{n} {}", image.describe());
+            // The file with no frame moved into `set-aside/` with its bytes, under one name.
+            let aside: Vec<Vec<u8>> = std::fs::read_dir(tree.path().join("set-aside"))
+                .unwrap()
+                .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+                .collect();
+            assert_eq!(aside, [vec![9; 4096]], "{n} {}", image.describe());
         },
     );
     assert!(count > 5, "{count} images");

@@ -611,7 +611,9 @@ fn a_name_that_a_new_entry_takes_gives_back_the_charge_of_the_old_one() {
 }
 
 /// A move into the log toward a name that another, larger file holds finds the name taken: its
-/// admission goes back and the entry of that file stays, also where a stat of that name fails.
+/// admission goes back and the entry of that file stays, also where a stat of that name fails. The
+/// check whether that name holds the same file takes the stat that fails, and a stat that fails
+/// never ends a move: the name is taken.
 #[test]
 fn a_move_into_the_log_toward_a_taken_name_keeps_the_entry_of_the_file_there() {
     let root = tempfile::tempdir().unwrap();
@@ -636,8 +638,8 @@ fn a_move_into_the_log_toward_a_taken_name_keeps_the_entry_of_the_file_there() {
     let moved = tree.set_aside(&out, "aside/x", &segment(9)).unwrap();
     assert_eq!(moved, crate::durable::SetAside::Taken);
     assert_eq!(account.usage(), before);
-    // The fault is not spent where no stat of that name ran: take it back.
-    let _ = crate::durable::hooks::stat_fails(&to);
+    // The check of the same file spent the fault.
+    assert!(!crate::durable::hooks::stat_fails(&to));
     tree.remove(&out, &segment(9)).unwrap();
     assert_eq!(account.usage().bytes, on_disk(&tree));
 }

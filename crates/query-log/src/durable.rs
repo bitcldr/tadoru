@@ -17,7 +17,10 @@
 //!    one `rmdir`, then a sync of each folder that changed ([`Tree::remove`], [`Tree::set_aside`],
 //!    [`Tree::remove_folder`]). A move across two folders is a hard link, a sync of the new folder,
 //!    an unlink and a sync of the old folder, so a cut leaves the file in one place or in both, and
-//!    never in neither.
+//!    never in neither. A move that finds the file at its new name already, as a cut between the
+//!    link and the unlink leaves it, syncs the new folder before the unlink. A second name alone
+//!    ([`Tree::link_aside`]) is the link and its sync, for a caller that then replaces the old
+//!    name by form 2.
 //!
 //! A rename within one folder is taken to be whole after a cut: the old name or the new one, as
 //! every rename over a file must take it.
@@ -727,6 +730,15 @@ impl Tree {
         Ok(())
     }
 
+    /// Refuse where the root stopped, as after a sync that failed.
+    ///
+    /// # Errors
+    ///
+    /// [`DurableError::Stopped`] where the root stopped.
+    pub fn live(&self) -> Result<(), DurableError> {
+        self.shared.live()
+    }
+
     /// The root on the disk.
     #[must_use]
     pub fn path(&self) -> &Path {
@@ -1336,6 +1348,16 @@ impl Tree {
         }
         match self.check(&to_above, Some(to_name))? {
             Found::Missing => {}
+            // A move that stopped after its link: `to` is this file. The name at `to` is made
+            // durable before the name at `from` goes, as the link of a move does.
+            Found::File if self.one_file(from, to) => {
+                let to_folder = self.walk(&to_above, Walk::Open)?;
+                self.sync(&to_above, &to_folder)?;
+                let from_folder = self.walk(&from_above, Walk::Open)?;
+                self.run(&at, Op::Unlink(At(from_folder.as_fd(), from_name)))?;
+                self.sync(&from_above, &from_folder)?;
+                return Ok(SetAside::Moved);
+            }
             Found::File | Found::Folder | Found::Other => return Ok(SetAside::Taken),
         }
         let from_folder = self.walk(&from_above, Walk::Open)?;
@@ -1359,6 +1381,104 @@ impl Tree {
         self.sync(&to_above, &to_folder)?;
         self.run(&at, Op::Unlink(old))?;
         self.sync(&from_above, &from_folder)?;
+        Ok(SetAside::Moved)
+    }
+
+    /// Whether `one` and `two` are one file: the same device and inode. A stat that fails says no,
+    /// so a name that the layer cannot measure is never taken for the file.
+    fn one_file(&self, one: &str, two: &str) -> bool {
+        let identity = |path| {
+            self.stat_file(path)
+                .ok()
+                .map(|stat| retention::identity(&stat))
+        };
+        matches!((identity(one), identity(two)), (Some(one), Some(two)) if one == two)
+    }
+
+    /// The second name `to` for the file `from`, by a hard link, with no unlink: the caller then
+    /// replaces `from` by form 2, so the file is never lost. It makes the folders of `to` by form
+    /// 4 first, and syncs the folder of `to` after the link. Where `to` holds the file already, as
+    /// after a cut between the link and the replace, it syncs that folder and gives
+    /// [`SetAside::Moved`]. Another entry at `to` gives [`SetAside::Taken`]. Where `to` is in the
+    /// account and `from` is not, the account admits the file at `to` before the link.
+    ///
+    /// # Errors
+    ///
+    /// A path that is not one of the store, a file that is missing, an entry that the layer does
+    /// not trust, a stopped tree, no room in the account, or the syscall that failed.
+    pub fn link_aside(
+        &self,
+        out: &BackupsOut,
+        from: &str,
+        to: &str,
+    ) -> Result<SetAside, DurableError> {
+        self.shared.live()?;
+        self.ours(out)?;
+        let into = self
+            .account_of(to)
+            .filter(|_| self.account_of(from).is_none());
+        let Some(account) = into else {
+            return self.link_only(from, to);
+        };
+        let _gate = account.closing();
+        let stat = self.stat_file(from)?;
+        let identity = retention::identity(&stat);
+        let at_to = account.generation(to).and_then(|at| account.identity(at));
+        if at_to == Some(identity) {
+            return self.link_only(from, to);
+        }
+        let no_room = |why| DurableError::NoRoom {
+            path: self.shared.path.join(to),
+            why,
+        };
+        let generation = account
+            .admit(to, identity, retention::blocks(&stat))
+            .map_err(no_room)?;
+        let linked = self.link_only(from, to);
+        let stands = match &linked {
+            Ok(SetAside::Moved) => true,
+            Ok(SetAside::Taken) => false,
+            // A link that failed can still have taken place: the name keeps its charge where its
+            // stat cannot say.
+            Err(_) => self.stat_file(to).map_or_else(
+                |error| !matches!(&error, DurableError::Failed { source, .. } if source.kind() == io::ErrorKind::NotFound),
+                |stat| retention::identity(&stat) == identity,
+            ),
+        };
+        account.retired(generation, !stands);
+        linked
+    }
+
+    /// [`Self::link_aside`], with no account.
+    fn link_only(&self, from: &str, to: &str) -> Result<SetAside, DurableError> {
+        self.shared.live()?;
+        let (from_above, from_name) = split(from)?;
+        let (to_above, to_name) = split(to)?;
+        let at = [&from_above[..], &[from_name]].concat();
+        if !matches!(self.check_file(&from_above, from_name)?, Found::File) {
+            let source = io::Error::from(io::ErrorKind::NotFound);
+            return Err(self.failed(&at, Step::Link)(source));
+        }
+        match self.check(&to_above, Some(to_name))? {
+            Found::Missing => {}
+            Found::File if self.one_file(from, to) => {
+                let to_folder = self.walk(&to_above, Walk::Open)?;
+                self.sync(&to_above, &to_folder)?;
+                return Ok(SetAside::Moved);
+            }
+            Found::File | Found::Folder | Found::Other => return Ok(SetAside::Taken),
+        }
+        let from_folder = self.walk(&from_above, Walk::Open)?;
+        let to_folder = self.walk(&to_above, Walk::Make)?;
+        let (old, new) = (
+            At(from_folder.as_fd(), from_name),
+            At(to_folder.as_fd(), to_name),
+        );
+        let taken = |error: &io::Error| error.kind() == io::ErrorKind::AlreadyExists;
+        if self.run_but(&at, Op::Link(old, new), taken)? {
+            return Ok(SetAside::Taken);
+        }
+        self.sync(&to_above, &to_folder)?;
         Ok(SetAside::Moved)
     }
 

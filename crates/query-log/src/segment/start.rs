@@ -11,14 +11,21 @@
 //! The start never cuts a file at an unsupported frame, at a corrupt frame that an intact frame
 //! follows, or where the budget of its scan ran out. It never writes a file that holds a frame of a
 //! later version, and never writes a frame at a number that a seal covers.
+//!
+//! A segment with no valid frame, which holds bytes that are no cut of its head, moves into
+//! `set-aside/` by form 5 under the hold of a backup, and keeps its bytes there. A head that a cut
+//! stopped held no input, and is deleted as an empty file is. The start records each piece of
+//! evidence of damage that it finds into a sink, before any seal again.
 
+use super::damaged::{Aside, Damaged, Evidence, Stayed};
+use super::folders::{self, Source};
 use super::newest::{gap_of, last_at, lost, newest_segment, open_with, own_last, put_gap};
 use super::open::{Names, OpenSegment};
 use super::read::{self, End, First, Footing, Reading, Scan, Trailing};
 use super::seal::{tiles, trailer};
 use super::{Place, SegmentError, files, segment_number, two_digits, year_of};
 use crate::durable::Tree;
-use crate::frame::{BLOOM_BYTES, Gap, GapCause, IndexEntry, Kind, Position};
+use crate::frame::{BLOOM_BYTES, FOOTER_BYTES, Gap, GapCause, IndexEntry, Kind, Position};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.
@@ -136,6 +143,8 @@ pub struct Report {
     pub empty_deleted: Vec<String>,
     /// The names under `log/` that are no segment, which the start never touches.
     pub not_segments: Vec<String>,
+    /// Each segment with no valid frame that moved into `set-aside/`: its path and its new name.
+    pub set_aside: Vec<(String, String)>,
     /// The gaps that the start wrote, in their order.
     pub gaps: Vec<Gap>,
     /// The last id of the rows of the newest frame of rows that reads.
@@ -440,13 +449,24 @@ pub(super) fn reseal_shape(
     })
 }
 
-/// Start the log in `tree`, by each rule of a start.
+/// Start the log in `tree`, by each rule of a start, with a sink of damage of its own.
+///
+/// # Errors
+///
+/// As [`start_into`].
+pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
+    start_into(tree, start, &Damaged::new())
+}
+
+/// Start the log in `tree`, by each rule of a start, and record into `sink` each piece of evidence
+/// of damage and each set aside that it finds. A start that tries again on the same sink lists
+/// nothing twice.
 ///
 /// # Errors
 ///
 /// A folder or a file that the layer does not trust, or a read or a step of the durable layer
 /// that failed. The files that the start changed before the error are in their durable forms.
-pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
+pub fn start_into(tree: &Tree, start: &Start, sink: &Damaged) -> Result<Log, SegmentError> {
     let mut report = Report::default();
     let (places, news) = list(tree, &mut report)?;
     if let Some(first) = report.not_segments.first() {
@@ -511,7 +531,7 @@ pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
             segments.push(summary);
             continue;
         }
-        if let Some(known) = settle(tree, start, &one, read, &mut report)? {
+        if let Some(known) = settle(tree, start, &one, read, sink, &mut report)? {
             segments.push(known);
         }
     }
@@ -532,9 +552,15 @@ pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
             // No segment with a number stands, so the gap is the one record of the loss.
             open_with(tree, start, next_number, gap.as_slice(), true, &mut report)?
         }
-        Some(newest) => {
-            newest_segment(tree, start, newest, next_number, &mut segments, &mut report)?
-        }
+        Some(newest) => newest_segment(
+            tree,
+            start,
+            newest,
+            next_number,
+            sink,
+            &mut segments,
+            &mut report,
+        )?,
     };
     // A gap names no segment, so a gap that a segment holds cannot say which tear it is of. Each
     // torn tail gets its gap again, though an earlier start wrote it before a cut stopped its
@@ -553,7 +579,7 @@ pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
                 &mut report,
             )?;
         }
-        if let Some(known) = settle(tree, start, &one, read, &mut report)? {
+        if let Some(known) = settle(tree, start, &one, read, sink, &mut report)? {
             segments[at] = known;
         }
     }
@@ -695,16 +721,126 @@ fn delete_new_files(tree: &Tree, news: &[Place], report: &mut Report) -> Result<
     Ok(())
 }
 
+/// Whether `read` is of a file that holds bytes and no valid frame, which are no cut of its head:
+/// no head reads, no intact frame stands, and the scan read to the end of the file or to a torn
+/// tail. Such a file moves into `set-aside/`.
+pub(super) fn no_valid_frame(read: &Read) -> bool {
+    match read {
+        Read::Kept(Kept::NoHead, Some(scan)) => {
+            !scan.intact
+                && scan.valid_end == 0
+                && !scan.head_cut
+                && matches!(scan.end, End::File | End::Torn(_))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `read` is of a head that a cut stopped, with no valid frame: it held no input, and goes
+/// as an empty file goes.
+fn cut_head(read: &Read) -> bool {
+    matches!(read, Read::Kept(Kept::NoHead, Some(scan)) if !scan.intact && scan.valid_end == 0 && scan.head_cut)
+}
+
+/// Record into `sink` the evidence of damage of `read`, of the file at `path`: before any seal
+/// again, so a start that stops after the seal still lists what it found.
+fn record(sink: &Damaged, path: &str, segment: Option<u64>, read: &Read) {
+    match read {
+        Read::Sealed(_, true) => {
+            sink.record_footer(path, segment);
+        }
+        Read::Kept(_, Some(scan)) | Read::Scanned(scan, _) | Read::Broken(scan, _) => {
+            for (from, to) in &scan.damaged {
+                let evidence = Evidence::Bytes {
+                    from: *from,
+                    to: *to,
+                };
+                sink.record(path, segment, evidence, None);
+            }
+            if let Read::Broken(_, bytes) = read {
+                let footer = bytes.len().saturating_sub(FOOTER_BYTES) as u64;
+                sink.record(path, segment, Evidence::Trailer { footer }, None);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What the set aside of a segment did.
+enum Moved {
+    /// It left `log/`.
+    Out,
+    /// It stays, and a warning said why.
+    Stays,
+    /// A backup holds the lock: nothing moved, and the next start tries again.
+    Held,
+}
+
+/// Set aside the segment of `found`, which holds no valid frame, under a hold of a backup. With no
+/// hold, or where it stays, it is kept as it is.
+fn set_aside(
+    tree: &Tree,
+    start: &Start,
+    found: &Found,
+    sink: &Damaged,
+    report: &mut Report,
+) -> Result<Moved, SegmentError> {
+    let Some(out) = tree.backups_out()? else {
+        return Ok(Moved::Held);
+    };
+    let path = found.place.path();
+    let bytes = tree
+        .account()
+        .map(|account| folders::set_aside_bytes(account.policy().limit));
+    let source = match found.reading.fstat() {
+        Ok(stat) => Source::of(&stat),
+        Err(error) => {
+            tracing::warn!(target: TARGET, segment = %path, %error, "a segment of the query log with no valid frame stays in log/, as its stat failed");
+            sink.aside(Aside {
+                path,
+                to: None,
+                stayed: Some(Stayed::Failed(error.to_string())),
+            });
+            return Ok(Moved::Stays);
+        }
+    };
+    let aside = folders::set_aside(tree, &out, &path, source, start.now, bytes, sink)?;
+    match aside.to {
+        Some(to) if aside.stayed.is_none() => {
+            report.set_aside.push((path, to));
+            Ok(Moved::Out)
+        }
+        _ => Ok(Moved::Stays),
+    }
+}
+
 /// The shape of a segment that is not the newest, with its reseal where it needs one. `None` for
-/// an empty file, which is deleted.
+/// an empty file, which is deleted, and for a file with no valid frame that moved into
+/// `set-aside/`.
 pub(super) fn settle(
     tree: &Tree,
     start: &Start,
     found: &Found,
     read: Read,
+    sink: &Damaged,
     report: &mut Report,
 ) -> Result<Option<Known>, SegmentError> {
     let path = found.place.path();
+    let read = if cut_head(&read) { Read::Empty } else { read };
+    let segment = match &found.first {
+        First::Head(head, _) => Some(head.segment),
+        _ => None,
+    };
+    record(sink, &path, segment, &read);
+    // A set aside that keeps the file warns itself: the kept file needs no second warning.
+    let mut warned = false;
+    if no_valid_frame(&read) {
+        match set_aside(tree, start, found, sink, report)? {
+            Moved::Out => return Ok(None),
+            Moved::Stays => warned = true,
+            Moved::Held => {}
+        }
+    }
     let facts = scan_facts(&read);
     let (shape, entries, damaged, gaps, marked) = match read {
         Read::Empty => {
@@ -730,7 +866,9 @@ pub(super) fn settle(
             (Shape::Sealed, entries, Vec::new(), gaps, marked)
         }
         Read::Kept(kept, scan) => {
-            warn_kept(&path, kept);
+            if !warned {
+                warn_kept(&path, kept);
+            }
             match scan {
                 Some(scan) => {
                     report.start_id = report.start_id.max(scan.start_id);

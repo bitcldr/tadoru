@@ -13,6 +13,7 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use rustix::fs::{FileType, Mode, OFlags};
 use rustix::io::Errno;
@@ -110,13 +111,18 @@ impl Reading {
     /// The device, the inode and the size of the file now, from its descriptor: a read that must
     /// know that the file did not change while it read takes it before and after.
     pub(crate) fn stat(&self) -> Result<(u64, u64, u64), SegmentError> {
-        let stat = rustix::fs::fstat(&self.file).map_err(|errno| SegmentError::Read {
-            path: self.path.clone(),
-            source: io::Error::from(errno),
-        })?;
+        let stat = self.fstat()?;
         let size = u64::try_from(stat.st_size).unwrap_or(0);
         #[allow(clippy::useless_conversion, reason = "the types differ by platform")]
         Ok((u64::from(stat.st_dev), u64::from(stat.st_ino), size))
+    }
+
+    /// The stat of the file now, from its descriptor.
+    pub(crate) fn fstat(&self) -> Result<rustix::fs::Stat, SegmentError> {
+        rustix::fs::fstat(&self.file).map_err(|errno| SegmentError::Read {
+            path: self.path.clone(),
+            source: io::Error::from(errno),
+        })
     }
 
     /// The bytes from `at` for `len`, which must be inside the size of the file.
@@ -370,6 +376,8 @@ pub(crate) struct Scan {
     /// The latest time of a valid frame of rows, also past the bounds of the index.
     pub(crate) max_at: Option<i64>,
     pub(crate) end: End,
+    /// Whether the file is a head that a cut stopped, by [`head_cut`].
+    pub(crate) head_cut: bool,
 }
 
 /// Scan the frames of `file` from the first.
@@ -391,6 +399,7 @@ pub(crate) fn scan(file: &[u8]) -> Scan {
         last_input: None,
         max_at: None,
         end: End::File,
+        head_cut: head_cut(file),
     };
     let mut before = Before::default();
     let mut at = 0;
@@ -458,6 +467,82 @@ pub(crate) fn scan(file: &[u8]) -> Scan {
         }
     }
     scan.finished()
+}
+
+/// The least and the most bytes of a frame of a head. The least is a head that packs well: a store
+/// of one byte, and the numbers of one byte. The most is the raw form of the longest body, which
+/// the packer takes where nothing packs: stores and numbers of the longest varints with no bytes
+/// that repeat, so at least one of them packs to nothing smaller.
+fn head_bounds() -> (usize, usize) {
+    static BOUNDS: OnceLock<(usize, usize)> = OnceLock::new();
+    *BOUNDS.get_or_init(|| {
+        let len = |store, segment, opened_at| {
+            let head = Head {
+                store,
+                segment,
+                opened_at,
+            };
+            frame::write(0, &Body::Head(head)).map_or(0, |frame| frame.len())
+        };
+        let least = [[0; 16], [0xff; 16]]
+            .into_iter()
+            .map(|store| len(store, 0, 0))
+            .min()
+            .unwrap_or(0);
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let most = (0..64)
+            .map(|_| {
+                let mut store = [0; 16];
+                for half in store.chunks_mut(8) {
+                    half.copy_from_slice(&next().to_le_bytes());
+                }
+                // The top bit set gives a varint of 10 bytes, and so does a sign that is set.
+                let segment = next() | 1 << 63;
+                let opened_at = (next() | 1 << 63).cast_signed();
+                len(store, segment, opened_at)
+            })
+            .max()
+            .unwrap_or(usize::MAX);
+        (least, most)
+    })
+}
+
+/// The least bytes of a frame of a head.
+pub(crate) fn min_head_len() -> usize {
+    head_bounds().0
+}
+
+/// The most bytes of a frame of a head, `MAX_HEAD_LEN`.
+pub(crate) fn max_head_len() -> usize {
+    head_bounds().1
+}
+
+/// Whether `file` is a head that a cut stopped, which held no input: shorter than the least frame
+/// of a head, or no longer than the largest one with only zeros or a first frame that runs past
+/// the end. A cut can leave the size of a head write on the disk with none of its bytes, so a
+/// file of zeros within that bound is a cut. A longer file that does not read is no cut, as a
+/// head never runs past [`max_head_len`].
+pub(crate) fn head_cut(file: &[u8]) -> bool {
+    if file.len() < min_head_len() {
+        return true;
+    }
+    if file.len() > max_head_len() {
+        return false;
+    }
+    if file.iter().all(|byte| *byte == 0) {
+        return true;
+    }
+    let mut unpacked = Vec::new();
+    matches!(
+        frame::read(file, 0, Before::default(), &mut unpacked),
+        Err(Refusal::PastEnd)
+    )
 }
 
 /// Whether the bytes at the start of `rest` begin a trailer part: the magic of the log and the

@@ -15,6 +15,7 @@
 //! seal, `folders` the delete of a segment and the removal of empty folders. `files` and `read` read
 //! the folders and the segments, and `start` gives the log after a start.
 
+mod damaged;
 mod files;
 mod folders;
 mod newest;
@@ -23,6 +24,10 @@ mod read;
 mod seal;
 mod start;
 
+#[cfg(test)]
+mod damage_tests;
+#[cfg(test)]
+mod damaged_tests;
 #[cfg(test)]
 mod gap_tests;
 #[cfg(test)]
@@ -42,15 +47,22 @@ mod start_tests;
 #[cfg(test)]
 mod tests;
 
+pub use damaged::{
+    ASIDES_LISTED, Aside, DAMAGE_KEYS, DAMAGE_LISTED, Damage, Damaged, Evidence, More, Stayed,
+};
 pub(crate) use files::{Entry as FileEntry, list as list_files, stat_files};
-pub use folders::{remove_empty_folders, remove_segment};
+pub use folders::{
+    SET_ASIDE, SET_ASIDE_FILES, Source, remove_empty_folders, remove_segment, set_aside,
+    set_aside_bytes, stamp,
+};
 pub(crate) use open::entry;
 pub use open::{AppendError, OpenSegment, SegmentError};
 pub(crate) use read::after_panic;
 pub(crate) use read::{First, Footing, Reading, first, footing};
 pub use seal::Sealed;
 pub use start::{
-    DAMAGED_INPUT, Kept, Known, Log, Report, Shape, Start, of_sealed, open_next, start, survey,
+    DAMAGED_INPUT, Kept, Known, Log, Report, Shape, Start, of_sealed, open_next, start, start_into,
+    survey,
 };
 
 use crate::frame::NAME_BLOOM_BYTES;

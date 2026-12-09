@@ -8,6 +8,7 @@
 //! form 2. So a cut of the power never leaves a torn trailer in a segment that is not the newest,
 //! and never loses a gap whose tail is gone.
 
+use super::damaged::{Damaged, Evidence};
 use super::open::{AppendError, OpenSegment};
 use super::read::{self, First, Reading, Scan};
 use super::start::{
@@ -28,6 +29,7 @@ pub(super) fn newest_segment(
     start: &Start,
     newest: Found,
     next_number: u64,
+    sink: &Damaged,
     segments: &mut Vec<Known>,
     report: &mut Report,
 ) -> Result<OpenSegment, SegmentError> {
@@ -39,6 +41,9 @@ pub(super) fn newest_segment(
     let (scan, bytes) = match read_one(&newest)? {
         Read::Scanned(scan, bytes) => (scan, bytes),
         Read::Sealed(entries, marked) => {
+            if marked {
+                sink.record_footer(&path, Some(head.segment));
+            }
             let file = tree.reopen(&path)?;
             file.cut(newest.reading.size())?;
             file.sync_data()?;
@@ -53,7 +58,7 @@ pub(super) fn newest_segment(
         // a segment that takes no write. Each is sealed again by form 2 where it can be, as a
         // segment that is not the newest, and takes no append.
         other => {
-            let Some(known) = settle(tree, start, &newest, other, report)? else {
+            let Some(known) = settle(tree, start, &newest, other, sink, report)? else {
                 return open_owing(tree, start, next_number, segments, report);
             };
             return settled(tree, start, known, next_number, segments, report);
@@ -61,6 +66,13 @@ pub(super) fn newest_segment(
     };
     report.last_id = report.last_id.max(scan.rows.last_id);
     report.start_id = report.start_id.max(scan.start_id);
+    for (from, to) in &scan.damaged {
+        let evidence = Evidence::Bytes {
+            from: *from,
+            to: *to,
+        };
+        sink.record(&path, Some(head.segment), evidence, None);
+    }
     report.damaged.extend(
         scan.damaged
             .iter()

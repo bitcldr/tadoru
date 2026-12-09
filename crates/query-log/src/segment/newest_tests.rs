@@ -328,33 +328,36 @@ fn a_seal_at_the_last_frame_of_the_newest_segment_lets_it_go_on() {
     assert_eq!((log.open.number(), log.report.gaps.len()), (3, 0));
 }
 
+/// An empty file and a file shorter than the least head are cuts before a head, and go. A file of
+/// bytes with no frame that is longer moves into `set-aside/` with its bytes. Break: keep a file
+/// shorter than the least head.
 #[test]
-fn an_empty_segment_is_deleted_and_a_file_of_bytes_with_no_frame_stays() {
+fn an_empty_segment_and_a_cut_head_are_deleted_and_a_file_of_bytes_with_no_frame_is_set_aside() {
     let (root, _recorder, tree) = store();
     let segment = opened(&tree, DAY, 1);
     drop(segment);
-    std::fs::write(root.path().join("telemetry/log/2026/12/03/002.seg"), b"").unwrap();
-    std::fs::write(
-        root.path().join("telemetry/log/2026/12/03/003.seg"),
-        [9; 70],
-    )
-    .unwrap();
+    let day = root.path().join("telemetry/log/2026/12/03");
+    std::fs::write(day.join("002.seg"), b"").unwrap();
+    std::fs::write(day.join("003.seg"), [9; 70]).unwrap();
+    std::fs::write(day.join("004.seg"), [9; 4096]).unwrap();
     let log = begin(&tree, DAY + HOUR, None);
-    assert_eq!(log.report.empty_deleted, ["log/2026/12/03/002.seg"]);
-    assert!(
-        !root
-            .path()
-            .join("telemetry/log/2026/12/03/002.seg")
-            .exists()
+    assert_eq!(
+        log.report.empty_deleted,
+        ["log/2026/12/03/002.seg", "log/2026/12/03/003.seg"]
+    );
+    assert!(!day.join("002.seg").exists());
+    assert!(!day.join("003.seg").exists());
+    assert!(!day.join("004.seg").exists());
+    let to = "set-aside/log-2026-12-03-004.seg.damaged-20261203T010000Z";
+    assert_eq!(
+        log.report.set_aside,
+        [("log/2026/12/03/004.seg".to_owned(), to.to_owned())]
     );
     assert_eq!(
-        shape_of(&log, "log/2026/12/03/003.seg"),
-        Shape::Kept(Kept::NoHead)
+        std::fs::read(root.path().join("telemetry").join(to)).unwrap(),
+        [9; 4096]
     );
-    assert_eq!(
-        std::fs::read(root.path().join("telemetry/log/2026/12/03/003.seg")).unwrap(),
-        [9; 70]
-    );
+    assert!(log.segments.is_empty());
     assert_eq!(log.open.number(), 1);
 }
 

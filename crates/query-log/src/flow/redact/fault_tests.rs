@@ -443,9 +443,10 @@ pub(super) fn later_frame(number: u32, at: i64) -> Vec<u8> {
 }
 
 /// Step 1 deletes the files that no build can clear: a segment of a later version, a segment
-/// with no head and so no number, and a file whose name is not UTF-8. Each holds a raw value,
-/// and no file holds it after step 1. The rollups were off for the segment of a later version,
-/// and run again. Break: leave the segments that no build can clear.
+/// with no head and so no number, which the start sets aside, and a file whose name is not
+/// UTF-8. Each holds a raw value, and no file holds it after step 1. The rollups were off for
+/// the segment of a later version, and run again. Break: leave the segments that no build can
+/// clear.
 #[test]
 fn step_1_deletes_the_segments_that_no_build_clears() {
     use std::os::unix::ffi::OsStrExt;
@@ -461,8 +462,8 @@ fn step_1_deletes_the_segments_that_no_build_clears() {
     first.extend_from_slice(&later);
     first.extend_from_slice(RAW_VALUE);
     std::fs::write(log.join("001.seg"), &first).unwrap();
-    // A segment whose head does not read.
-    let mut no_head = vec![0x5a; 64];
+    // A segment whose head does not read, longer than any head, so not a cut write.
+    let mut no_head = vec![0x5a; 4096];
     no_head.extend_from_slice(RAW_VALUE);
     std::fs::write(log.join("007.seg"), &no_head).unwrap();
     let aside = run.telemetry().join("set-aside");
