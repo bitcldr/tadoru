@@ -12,6 +12,7 @@
 #   --binary PATH   the tadoru to run. Default target/release/tadoru
 #   --ours PORT     where this server answers on 127.0.0.1. Default 5300
 #   --theirs PORT   where BIND answers on 127.0.0.1. Default 5301
+#   --second PORT   where the second BIND of --bind-primary answers on 127.0.0.1. Default 5302
 #   --base IMAGE    the image BIND is installed on. Default the Debian of bind/Dockerfile
 #   --exports       BIND serves what `tadoru zone export` prints for each zone, rather than the
 #                   files. named-checkzone reads each export, and it must warn about nothing that
@@ -31,6 +32,25 @@
 #                   the change, BIND must keep the old serial for the 10 seconds and log no NOTIFY,
 #                   since its refresh is a day away. The exit status is 0 where it does, before any
 #                   question is asked.
+#   --bind-primary  BIND is the primary of every zone it can serve, and this server is its secondary,
+#                   on loopback. BIND answers on 127.0.0.1:THEIRS, notifies this server, and
+#                   transfers the zones to it. The run asks for: the first copy by AXFR; a change
+#                   on BIND that arrives by IXFR, brought by the NOTIFY within 10 seconds; the
+#                   chain of BIND, this server and a second BIND on 127.0.0.1:SECOND, whose refresh
+#                   is a day, where the same change must reach the second BIND within 10 seconds;
+#                   the answers to questions.txt, which must agree; BIND stopped, so that the copy
+#                   turns retrying and then expired and answers SERVFAIL, and BIND started again;
+#                   EDNS EXPIRE; and a primary behind the copy, beside what the second BIND does
+#                   in the same case. The exit status is 0 where each holds. differential/README.md
+#                   has each step.
+#   --bind-notify-control
+#                   The control of the chain of --bind-primary: example.test of this server has no
+#                   notify list. This server must still follow BIND, and the second BIND must keep
+#                   its old serial for 10 seconds and log no NOTIFY. The exit status is 0 where it
+#                   does, before any question is asked.
+#   --bind-control  The control of the run of --bind-primary: BIND does not let this server transfer
+#                   sub.example.test. The copy must stay unloaded, last_try must name the refusal,
+#                   and the other zone must load. The exit status is 0 where it does.
 #
 # A zone whose records hold an ANAME is never served by BIND: BIND reads no ANAME in a file, and no
 # transfer carries one. As a primary, BIND leaves it out of named.conf. compare.py leaves its names
@@ -43,11 +63,14 @@ repo=$(cd "$here/.." && pwd)
 BINARY="$repo/target/release/tadoru"
 OURS=5300
 THEIRS=5301
+SECOND=5302
 BASE=""
 EXPORTS=""
 SECONDARY=""
 CONTROL=""
 QUIET=""
+BINDPRIMARY=""
+BIND_RUN=""
 # The zone whose transfer rule the control drops, and how long BIND has to load each zone.
 DROPPED="sub-example-test"
 WAIT=30
@@ -59,6 +82,7 @@ NOTIFIED_WAIT=10
 REFRESH=86400
 IMAGE="tadoru-differential-bind"
 CONTAINER="tadoru-differential-bind-$$"
+SECOND_CONTAINER="tadoru-differential-bind2-$$"
 
 die() {
 	echo "run.sh: $*" >&2
@@ -70,11 +94,15 @@ while [ $# -gt 0 ]; do
 	--binary) BINARY="$2"; shift 2 ;;
 	--ours) OURS="$2"; shift 2 ;;
 	--theirs) THEIRS="$2"; shift 2 ;;
+	--second) SECOND="$2"; shift 2 ;;
 	--base) BASE="$2"; shift 2 ;;
 	--exports) EXPORTS=1; shift ;;
 	--secondary) SECONDARY=1; shift ;;
 	--control) SECONDARY=1; CONTROL=1; shift ;;
 	--notify-control) SECONDARY=1; QUIET=1; shift ;;
+	--bind-primary) BINDPRIMARY=1; shift ;;
+	--bind-notify-control) BINDPRIMARY=1; BIND_RUN=notify; shift ;;
+	--bind-control) BINDPRIMARY=1; BIND_RUN=refused; shift ;;
 	*) die "unknown option $1" ;;
 	esac
 done
@@ -88,6 +116,8 @@ command -v python3 >/dev/null || die "python3 is needed to compare the answers"
 	die "--exports serves BIND files, and --secondary has it transfer the zones, so not both"
 [ -z "$CONTROL" ] || [ -z "$QUIET" ] ||
 	die "--control stops before the change that --notify-control watches, so not both"
+[ -z "$BINDPRIMARY" ] || { [ -z "$EXPORTS" ] && [ -z "$SECONDARY" ]; } ||
+	die "--bind-primary has BIND serve the zones, and --exports and --secondary have it serve other things, so not together"
 
 # Whether a records file holds an ANAME, on a line that is not a comment.
 holds_aname() {
@@ -141,11 +171,19 @@ stop() {
 		kill "$PID" 2>/dev/null || true
 		wait "$PID" 2>/dev/null || true
 	fi
-	docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+	docker rm -f "$CONTAINER" "$SECOND_CONTAINER" >/dev/null 2>&1 || true
 	rm -rf "${SCRATCH:?}"
 }
 trap stop EXIT
 trap 'stop; exit 130' INT TERM
+
+# BIND as the primary, and this server as its secondary: a run of its own, in bind-primary.sh.
+if [ -n "$BINDPRIMARY" ]; then
+	# shellcheck source=differential/bind-primary.sh
+	. "$here/bind-primary.sh"
+	bind_primary
+	exit 0
+fi
 
 # This server: the fixture configuration, and the zones beside it as a config root holds them.
 mkdir -p "$SCRATCH/config" "$SCRATCH/state" "$SCRATCH/run"

@@ -11,7 +11,7 @@ validates, the zones read as one set, and every question reads.
 
 ## Run it
 
-You need `docker`, `dig` and `python3`.
+You need `docker`, `dig` and `python3`. The forms with BIND as the primary also need `nsupdate` and `curl`.
 
 ```bash
 cargo build --release --bin tadoru
@@ -72,6 +72,59 @@ rest is the same. This server must serve the new serial, and BIND must keep the 
 BIND must then load every other zone that it can serve, and not that one, within the 30 seconds,
 and log the refusal. The exit status is 0 where it does, and no question is asked.
 
+## BIND as the primary
+
+```bash
+./differential/run.sh --bind-primary
+./differential/run.sh --bind-notify-control
+./differential/run.sh --bind-control
+```
+
+`--bind-primary` turns the other forms round: BIND serves each zone of the fixture from a copy of its
+files, and this server is a secondary of each, with `primaries` set to BIND on 127.0.0.1 and the port
+of `--theirs`. The zone with an ANAME is left out, as in the other forms. Both servers and a second
+BIND run on loopback. The second BIND listens on the port of `--second` (5302), in its own container,
+and `sockets.py` holds all three to loopback. `nsupdate` changes the zones of BIND, and this server
+answers over its API socket, which takes the user of the server as an operator, so `curl` is needed
+too. A run takes about four minutes. Each step stops the run at its first failure and prints the
+logs of all three.
+
+- The first copy. Each zone loads from BIND by AXFR, and its serial is BIND's.
+- The change. `example.test` has a REFRESH of a day, so only a NOTIFY moves it. A record added on BIND
+  arrives within 10 seconds of the update, with the NOTIFY in the log of BIND. The log of BIND must
+  show an IXFR from the old serial to the new one, and not an AXFR-style IXFR, because this server
+  asks for IXFR and BIND can answer with the whole zone. The same change reaches the second BIND
+  through this server, which holds `example.test` from this server with a REFRESH of a day too and
+  logs its NOTIFY. One clock serves both: each server has 10 seconds from the update, and the run prints the seconds that
+  each took. One change serves both checks: this
+  server sends to one address a burst of two NOTIFY, then one in 15 seconds, and the start of the
+  server has used the first.
+- The answers. Both servers answer every question of `questions.txt`, as in the other forms.
+- BIND stopped. `sub.example.test` has a REFRESH of 60 seconds, a RETRY of 10 and an EXPIRE of 100,
+  the shortest timers that the bounds of a secondary allow. With BIND stopped, the copy must go
+  through `retrying` and then `expired`, and this server must answer SERVFAIL. With BIND started,
+  the copy serves again.
+- EDNS EXPIRE. BIND 9.20 as a primary sends the option in the answer to a check, and not in the first
+  message of a transfer. The EXPIRE of the SOA of BIND goes to 40, below the 70 seconds that this
+  server holds as the least, and the run waits until the copy is loaded and its row says so. The
+  load takes 70, which the run checks. The next check finds the same serial, and must set the
+  deadline 40 seconds from the check, which is what BIND sent, and not 70. Then the EXPIRE goes
+  back to 100. The run does not test the other side, where this server sends the option to a BIND.
+- A primary behind the copy. BIND starts again with `sub.example.test` at serial 1, behind the copy.
+  This server must fail the check with `behind`, keep the copy and go on serving it. The second BIND
+  follows the same primary. BIND holds a refresh to 300 seconds at the least by default, so its
+  options set `min-refresh-time 60` and `min-retry-time 10`. The run waits for both of its lines at
+  the level info: the NOTIFY taken as up to date, and at its refresh the serial of the primary
+  behind its own. BIND keeps its copy and serves it. The run reads the log of the second BIND from
+  the start of the step only, and checks that this server is `retrying` with its deadline unmoved.
+  It does not observe the expire timer of the second BIND.
+
+`--bind-notify-control` is the control of the chain. `example.test` has no notify list on this
+server. This server must still follow BIND, and the second BIND must keep its old serial for 10
+seconds and log no NOTIFY. `--bind-control` is the control of the run. BIND does not let this server
+transfer `sub.example.test`. The copy must stay unloaded with its last try naming the refusal, the
+other zone must load, and BIND must log the denial. Neither control asks a question.
+
 ## The zone with an ANAME
 
 `zones/aname-test` holds an ANAME, which BIND reads in no file and which no transfer carries. So
@@ -93,7 +146,8 @@ records file, and holds it to what the zone reader finds.
 | `bind/`         | The image BIND runs in                                                    |
 | `run.sh`        | Starts both servers, writes `named.conf`, and runs the comparison         |
 | `compare.py`    | Asks both servers with `dig` and compares the answers                     |
-| `sockets.py`    | Reads where a server listens, for `--secondary`, and refuses beyond loopback |
+| `bind-primary.sh` | The steps of the forms with BIND as the primary, which `run.sh` reads    |
+| `sockets.py`    | Reads where a server listens, for `--secondary` and `--bind-primary`, and refuses beyond loopback |
 
 ## The policy of both servers
 

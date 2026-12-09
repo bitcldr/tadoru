@@ -1073,14 +1073,15 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'differential') }}
     name: the answers agree with BIND
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The forms with BIND as the primary add about 12 minutes of runs to the earlier forms.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # BIND runs in a container that `differential/run.sh` builds and removes, on ports 5300 and
-      # 5301 of the loopback. The image of the runner may lack dig.
+      # BIND runs in a container that `differential/run.sh` builds and removes, on ports 5300, 5301
+      # and 5302 of the loopback. The image of the runner may lack dig.
       - name: Install dig
         run: |
           command -v dig >/dev/null || {
@@ -1113,6 +1114,15 @@ jobs:
 
       - name: Check that BIND keeps the old serial when no NOTIFY tells it of a change
         run: ./differential/run.sh --notify-control
+
+      - name: Ask both servers, with BIND the primary and this server its secondary
+        run: ./differential/run.sh --bind-primary
+
+      - name: Check that the second BIND keeps its serial when this server has no notify list
+        run: ./differential/run.sh --bind-notify-control
+
+      - name: Check that a copy stays unloaded when BIND refuses this server
+        run: ./differential/run.sh --bind-control
 
   bounds:
     if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bounds') }}
