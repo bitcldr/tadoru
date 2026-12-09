@@ -3,13 +3,15 @@
 //! the corrections beside it.
 //!
 //! A counting allocator replaces the global one of the test binary of the crate. It counts only
-//! on a thread that turned it on, so every other test allocates as before. To read the counts,
+//! on a thread that turned it on, so every other test allocates as before. A process that runs one
+//! test alone can also count every thread at once. To read the counts,
 //! run `cargo test -p query-log --lib -- stats::peak_tests --nocapture`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use super::catalog_tests::{seal, sealed, store, write};
 use super::hourly_tests::{DAY, tree as tree_of, view_of};
@@ -27,8 +29,18 @@ thread_local! {
     static MOST: Cell<i64> = const { Cell::new(0) };
 }
 
-/// Count `bytes` more held on this thread, where it has the count on.
+/// Whether every thread counts, into [`ALL_HELD`] and [`ALL_MOST`].
+static ALL: AtomicBool = AtomicBool::new(false);
+static ALL_HELD: AtomicI64 = AtomicI64::new(0);
+static ALL_MOST: AtomicI64 = AtomicI64::new(0);
+
+/// Count `bytes` more held on this thread, where it has the count on, and for every thread, where
+/// that count is on.
 fn count(bytes: i64) {
+    if ALL.load(Ordering::Relaxed) {
+        let held = ALL_HELD.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        ALL_MOST.fetch_max(held, Ordering::Relaxed);
+    }
     if ON.with(Cell::get) {
         let held = HELD.with(|held| {
             held.set(held.get() + bytes);
@@ -44,7 +56,7 @@ fn size(layout: Layout) -> i64 {
 }
 
 // SAFETY: every call goes to `System` unchanged; the count only reads and writes cells of the
-// thread, which allocate nothing.
+// thread and atomics, which allocate nothing.
 #[allow(unsafe_code)]
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -70,7 +82,7 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOCATOR: Counting = Counting;
 
 /// The most bytes that this thread held above what it held before, while `run` ran.
-pub(super) fn most_of<T>(run: impl FnOnce() -> T) -> (T, i64) {
+pub(crate) fn most_of<T>(run: impl FnOnce() -> T) -> (T, i64) {
     HELD.with(|held| held.set(0));
     MOST.with(|most| most.set(0));
     ON.with(|on| on.set(true));
@@ -79,9 +91,53 @@ pub(super) fn most_of<T>(run: impl FnOnce() -> T) -> (T, i64) {
     (out, MOST.with(Cell::get))
 }
 
+/// The most bytes that every thread of the process held at once above what they held before,
+/// while `run` ran. Only a process that runs one test alone, as a child of a test, gives a figure
+/// of that test.
+pub(crate) fn most_of_all<T>(run: impl FnOnce() -> T) -> (T, i64) {
+    ALL_HELD.store(0, Ordering::Relaxed);
+    ALL_MOST.store(0, Ordering::Relaxed);
+    ALL.store(true, Ordering::SeqCst);
+    let out = run();
+    ALL.store(false, Ordering::SeqCst);
+    (out, ALL_MOST.load(Ordering::Relaxed))
+}
+
 /// The most bytes that this thread held while [`most_of`] counts, so far.
 pub(super) fn most_now() -> usize {
     usize::try_from(MOST.with(Cell::get)).unwrap_or(0)
+}
+
+/// Two merges of the top lists, held at once.
+pub(crate) struct Merges([super::merge::Merger; 2]);
+
+impl Merges {
+    /// A key went to `other` at the bound, in both merges.
+    pub(crate) fn over(&self) -> bool {
+        self.0.iter().all(super::merge::Merger::over)
+    }
+}
+
+/// Two merges of the top lists at [`super::MERGE_BYTES`], each given names of 1,024 bytes of four
+/// times its bound, one name at a time, so the names given are not held beside them.
+pub(crate) fn two_merges_past_their_bound() -> Merges {
+    let mut merges = [(); 2].map(|()| super::merge::Merger::new(super::MERGE_BYTES));
+    let mut name = String::with_capacity(1_024);
+    for (at, merger) in merges.iter_mut().enumerate() {
+        for n in 0..4 * super::MERGE_BYTES / 1_024 {
+            let head = format!("{at}-{n:08}.");
+            name.clear();
+            name.push_str(&head);
+            name.extend(std::iter::repeat_n('a', 1_024 - head.len()));
+            merger.list(
+                super::top::ListKind::Names,
+                std::iter::once((name.as_str(), 1, 0)),
+                0,
+                true,
+            );
+        }
+    }
+    Merges(merges)
 }
 
 /// Counters of `queries` questions with every type and every code that they can hold.

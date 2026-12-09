@@ -27,7 +27,7 @@ mod catalog_tests;
 #[cfg(test)]
 mod hourly_tests;
 #[cfg(test)]
-mod peak_tests;
+pub(crate) mod peak_tests;
 #[cfg(test)]
 mod top_day_tests;
 #[cfg(test)]

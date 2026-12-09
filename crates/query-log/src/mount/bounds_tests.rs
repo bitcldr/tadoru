@@ -47,7 +47,7 @@ fn queue_of(run: &Run) -> (usize, usize, u64) {
 
 /// A run whose disk is held still, with the rows that wait at the bound of the intake and the
 /// writer waiting on the disk. A probe row then stays in the queue: the intake takes nothing more.
-fn at_the_bound() -> (Run, Still) {
+pub(super) fn at_the_bound() -> (Run, Still) {
     let run = Run::started();
     let still = run.recorder.hold();
     let feed = run.flow().feed();

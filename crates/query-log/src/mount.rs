@@ -43,6 +43,8 @@ mod tree_tests;
 #[cfg(test)]
 mod bounds_figures_tests;
 #[cfg(test)]
+mod bounds_peak_tests;
+#[cfg(test)]
 mod bounds_reads_tests;
 #[cfg(test)]
 mod bounds_rollup_tests;
@@ -50,6 +52,8 @@ mod bounds_rollup_tests;
 mod bounds_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod flood_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod peak_tests;
 
 /// Where a start asks the store to run, read from the running revision (`node.toml` and the
 /// retention of `server.toml`), with the two roots.
