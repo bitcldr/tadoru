@@ -701,8 +701,7 @@ pub struct Server {
     /// transfer and `notify` on each change of a serial. `default_ttl` and `ns_ttl` act on each
     /// record change and on `POST /api/zones`. `min_refresh`, `max_refresh`, `min_retry` and
     /// `max_retry` bound the timers of a secondary zone, and `zonemd` says what its copy needs of
-    /// its ZONEMD record. This build reads a secondary and does not serve one yet. The rest act on
-    /// `POST /api/zones`.
+    /// its ZONEMD record. The rest act on `POST /api/zones`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zones: Option<ZoneDefaults>,
 }
@@ -1285,7 +1284,7 @@ pub struct Zone {
     /// `secondary`, whose records this server copies from its primaries by zone transfer,
     /// `catalog`, a catalog zone (RFC 9432) whose records this server builds, or `local_root`, a
     /// copy of the root zone for the walk of this server alone (RFC 8806). This build reads a
-    /// secondary, a catalog zone and a local root and does not serve any of them yet.
+    /// catalog zone and a local root and does not serve either of them yet.
     pub kind: Option<String>,
     /// Whether the zone is served. `false` keeps the zone checked and out of the answers. On
     /// unless set. This build reads `false` and does not serve such a zone yet.

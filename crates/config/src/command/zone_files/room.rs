@@ -736,8 +736,10 @@ impl crate::command::Locked<'_> {
                 .filter(|(_, head)| matches!(head, Head::Unsettled { .. }))
                 .map(|(zone, _)| zone.clone()),
         );
-        // Only the zones that this generation serves: a zone that it deletes takes no room.
-        held_back.retain(|zone| served.contains_key(zone));
+        // Only the zones that this generation serves: a zone that it deletes takes no room. A
+        // secondary keeps no journal, so its stop holds back no journal to come: a secondary with
+        // no copy yet, or with an expired copy, takes no room of a held zone.
+        held_back.retain(|zone| served.contains_key(zone) && !snapshot.secondaries.contains(zone));
         // The zones held back by this process, which hold back the running revision as much.
         let held_by_process: std::collections::BTreeSet<zone::ZoneId> = {
             self.zone_book().with_stopped(|stopped| {

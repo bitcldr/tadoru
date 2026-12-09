@@ -521,11 +521,8 @@ fn a_plain_thaw_with_an_edit_ahead_of_the_row_ends_the_wait() {
 fn a_move_that_waits_for_a_secondary_passes_it_over() {
     let (dir, manager, _live) = serving();
     drop(manager);
-    // A manager that takes the kind writes the secondary, and the start that follows serves it
-    // with no copy, as a start does not judge the kind.
-    let writer = ConfigManager::open(&roots_of(&dir))
-        .unwrap()
-        .with_secondaries();
+    // A manager writes the secondary, and the start that follows serves it with no copy.
+    let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
     writer.recover(NOW).unwrap();
     generation(
         &writer,
@@ -581,8 +578,7 @@ pub(super) fn started_taking(dir: &tempfile::TempDir, now: i64) -> (ConfigManage
     let live = Arc::new(Live::starting());
     let manager = ConfigManager::open(&roots_of(dir))
         .unwrap()
-        .with_live(Arc::clone(&live))
-        .with_secondaries();
+        .with_live(Arc::clone(&live));
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     replay(&manager, &live, true).unwrap();
@@ -607,9 +603,7 @@ fn copy_test() -> Payload {
 fn a_start_writes_no_row_for_a_zone_with_no_copy() {
     let (dir, manager, _live) = serving();
     drop(manager);
-    let writer = ConfigManager::open(&roots_of(&dir))
-        .unwrap()
-        .with_secondaries();
+    let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
     writer.recover(NOW).unwrap();
     generation(&writer, "secondary", copy_test(), NOW + 10);
     drop(writer);
@@ -652,9 +646,7 @@ fn a_revision_and_the_zones_at_the_head_pass_a_zone_with_no_copy_over() {
 fn a_start_with_a_lost_witness_keeps_a_zone_with_no_copy_unloaded() {
     let (dir, manager, _live) = serving();
     drop(manager);
-    let writer = ConfigManager::open(&roots_of(&dir))
-        .unwrap()
-        .with_secondaries();
+    let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
     writer.recover(NOW).unwrap();
     generation(&writer, "secondary", copy_test(), NOW + 10);
     drop(writer);
@@ -684,9 +676,7 @@ fn a_start_with_a_lost_witness_keeps_a_zone_with_no_copy_unloaded() {
 fn a_raise_at_a_secondary_with_no_copy_asks_for_the_expire() {
     let (dir, manager, _live) = serving();
     drop(manager);
-    let writer = ConfigManager::open(&roots_of(&dir))
-        .unwrap()
-        .with_secondaries();
+    let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
     writer.recover(NOW).unwrap();
     generation(&writer, "secondary", copy_test(), NOW + 10);
     drop(writer);

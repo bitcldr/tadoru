@@ -60,14 +60,13 @@ impl crate::command::Locked<'_> {
         #[cfg_attr(not(test), allow(unused_mut))]
         let mut checked = validate(files, &self.roots, revision, judged, &self.rows())?;
         // The secondary zones of the set, with the bounds of their timers beside `[zones]`, and
-        // the refusal of the kind where this manager keeps it refused, and so for catalog zones
-        // and a local root.
+        // the refusals of a secondary and of a catalog zone over a journal, and of a local root.
         let secondaries = crate::zones::secondaries_in_set(
             &self.roots.config.path,
             files,
             checked.server.zone_defaults(),
         )?;
-        self.refuse_secondaries(&secondaries)?;
+        self.refuse_secondaries_over_journals(&secondaries)?;
         self.refuse_catalogs(files)?;
         self.refuse_local_roots(files)?;
         #[cfg(test)]
@@ -126,12 +125,16 @@ impl crate::command::Locked<'_> {
             )
             .map_err(CommandError::Invalid)?;
         }
-        // The zones of an operator, whose journals the generation marks.
+        // The zones of an operator, whose journals the generation marks. A secondary keeps no
+        // journal, so the generation marks none for it, and keeps no mark of its parent: a journal
+        // of a primary under its id never becomes its own, and a later change of the secondary
+        // meets no marks that it does not hold.
         let zone_ids: Vec<zone::ZoneId> = checked
             .zones
             .iter()
             .filter(|zone| zone.origin() == zone::Origin::Operator)
             .map(|zone| zone.id().clone())
+            .filter(|id| !secondaries.iter().any(|secondary| secondary.id() == id))
             .collect();
 
         // Where the journal of each zone stands, with the base of the parent generation where the

@@ -13,16 +13,6 @@ impl ConfigManager {
         self
     }
 
-    /// Take a revision that holds a secondary zone, which a manager refuses unless this turns it
-    /// on. The server does not turn it on yet: it reads a secondary and does not serve one. A test
-    /// of this crate turns it on to make such a zone.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn with_secondaries(mut self) -> Self {
-        self.takes.secondaries = true;
-        self
-    }
-
     /// Take a revision that holds a local root, which a manager refuses unless this turns it on.
     /// The server does not turn it on yet: it reads a local root and does not serve one. A test of
     /// this crate turns it on to make such a zone.
@@ -38,8 +28,6 @@ impl ConfigManager {
 /// only where a test turns it on: a revision with such a zone is refused otherwise.
 #[derive(Debug, Default, Clone, Copy)]
 pub(in crate::command) struct Unserved {
-    /// Whether a revision can hold a secondary zone ([`ConfigManager::with_secondaries`]).
-    pub(in crate::command) secondaries: bool,
     /// Whether a revision can hold a local root ([`ConfigManager::with_local_roots`]).
     pub(in crate::command) local_roots: bool,
 }

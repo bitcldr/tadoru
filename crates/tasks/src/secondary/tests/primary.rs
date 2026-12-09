@@ -265,6 +265,7 @@ impl Primary {
     }
 
     /// How many queries for `apex` came over TCP.
+    #[cfg(debug_assertions)]
     pub(super) fn transfers_of(&self, apex: &str) -> usize {
         self.asked
             .lock()

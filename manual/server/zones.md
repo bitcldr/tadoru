@@ -76,10 +76,11 @@ This build has no way to delete that journal yet.
   servers](#a-stub-zone-that-learns-its-servers)).
 - `catalog`: the zone lists your primary zones for the secondaries of this server. The server
   builds its records from the zones that name it ([Catalog zones](#catalog-zones)).
+- `secondary`: the records are on other servers, its primaries. This server copies the zone from
+  them by zone transfer, checks their serial at the times of the SOA record, and answers from its
+  copy ([A secondary zone](configuration.md#a-secondary-zone)).
 
-`secondary` reads, and the server does not serve it yet: a change that writes one is refused
-([A secondary zone](configuration.md#a-secondary-zone)). Any other word is refused as no kind of
-zone. A key of the other kind is refused too: `[[update.allow]]` and the defaults `default_ttl`,
+Any other word is refused as no kind of zone. A key of the other kind is refused too: `[[update.allow]]` and the defaults `default_ttl`,
 `ns_ttl`, `serial`, `query_from`, `notify` and `transfer` are keys of a primary.
 `primaries`, `dnssec` and `rebind_protection` are keys of a stub. `tadoru zone list` shows
 the kind of each zone that the server runs. A zone changes its kind, and a stub its source, in one
@@ -1799,13 +1800,7 @@ says what each refusal means.
 
 ## What this build does not do
 
-- No secondary zones. `kind` takes `primary`, `stub` or `catalog`. A zone of yours transfers out to a
-  secondary, as [Zone transfers](#zone-transfers) says, and no zone transfers in.
 - No changes kept across a restart. After one, an IXFR gets the whole zone once.
-- No NOTIFY is taken in, since this build has no secondary zone. A well-formed NOTIFY over plain
-  DNS meets the refusal of a stranger: no answer over UDP, and REFUSED over TCP, with code 18 only
-  where the NOTIFY carries an OPT record. It sends NOTIFY to the secondaries of its own zones, as
-  [NOTIFY](#notify) says.
 - No TSIG. An update is trusted by the address of its sender alone. A rule in `[[update.allow]]`
   trusts a network, and does not prove who sent the update. See [Updates:
   `[[update.allow]]`](configuration.md#updates-updateallow).

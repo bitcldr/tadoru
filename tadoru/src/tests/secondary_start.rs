@@ -183,7 +183,7 @@ fn started(
         "name = \"copy.test\"\nkind = \"secondary\"\nprimaries = [\"{primary}\"]\n\
          min_refresh = 3600\nmax_refresh = 3600\nmin_retry = 3600\nmax_retry = 3600\n"
     );
-    let writer = config::take_secondaries_for_tests(config::ConfigManager::open(&roots).unwrap());
+    let writer = config::ConfigManager::open(&roots).unwrap();
     let file = config::Payload::CreateFile {
         path: std::path::PathBuf::from("zones/copy-test/zone.toml"),
         content: meta,
@@ -191,7 +191,8 @@ fn started(
     writer.submit(command("secondary", file), NOW).unwrap();
     drop(writer);
     let live = Arc::new(config::Live::starting());
-    let manager = config::take_secondaries_for_tests(config::ConfigManager::open(&roots).unwrap())
+    let manager = config::ConfigManager::open(&roots)
+        .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(NOW + 10).unwrap();
     manager.recover(NOW + 10).unwrap();

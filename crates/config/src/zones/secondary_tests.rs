@@ -518,25 +518,16 @@ fn the_ids_of_the_secondaries_of_a_set_come_from_the_kind() {
     assert_eq!(ids, [ZoneId::new("corp").unwrap()].into_iter().collect());
 }
 
-/// `tadoru config validate` of the folder of a secondary refuses the kind, naming `kind`, as the
-/// write path of this build does, and names a fault of its files first. Break: the refusal of the
-/// kind taken out of the check of one zone.
+/// Test 32. `tadoru config validate` of the folder of a secondary passes, and a fault of its files
+/// is still named. Break: keep the refusal of the kind in the check of one zone.
 #[test]
-fn the_check_of_one_zone_refuses_a_secondary() {
+fn the_check_of_one_zone_takes_a_secondary() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join(DIR).join("corp");
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join(META), SECONDARY_TEXT).unwrap();
-    let refused = check_one(&directory).expect_err("a secondary");
-    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
-    assert!(
-        refused.to_string().contains("does not serve yet"),
-        "{refused}"
-    );
-    assert!(
-        refused.to_string().contains("make it again as a primary"),
-        "{refused}"
-    );
+    let checked = check_one(&directory);
+    assert!(checked.is_ok(), "{checked:?}");
     std::fs::write(
         directory.join(META),
         format!("{SECONDARY_TEXT}serial = \"increment\"\n"),
@@ -546,11 +537,11 @@ fn the_check_of_one_zone_refuses_a_secondary() {
     assert_eq!(refused.setting.as_deref(), Some("serial"), "{refused}");
 }
 
-/// The check of the set that a restore makes active refuses a secondary, naming `kind` of its
-/// `zone.toml`, before anything is replaced. A generation of the history keeps it, which the
-/// judge of a rollback refuses. Break: the refusal of the kind taken out of the check of a set.
+/// Test 31. The check of the set that a restore makes active takes a secondary, and a generation
+/// of the history does too. A local root in the same set is still refused, naming `kind` of its
+/// `zone.toml`, with its own words. Break: keep the secondary arm of the check of a set.
 #[test]
-fn the_check_of_a_restored_set_refuses_a_secondary() {
+fn the_check_of_a_restored_set_takes_a_secondary() {
     let meta = format!("{DIR}/corp/{META}");
     let files = [
         ("node.toml", ""),
@@ -558,10 +549,25 @@ fn the_check_of_a_restored_set_refuses_a_secondary() {
         (meta.as_str(), SECONDARY_TEXT),
     ];
     let root = Path::new("/staged");
-    let refused = crate::check_set_of_running(root, &files).expect_err("a secondary");
-    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
-    assert_eq!(refused.file, root.join(&meta));
+    let checked = crate::check_set_of_running(root, &files);
+    assert!(checked.is_ok(), "{checked:?}");
     crate::check_set_of_history(root, &files).expect("a secondary in the history");
+    let root_meta = format!("{DIR}/root/{META}");
+    let with_root = [
+        ("node.toml", ""),
+        ("server.toml", ""),
+        (meta.as_str(), SECONDARY_TEXT),
+        (root_meta.as_str(), "name = \".\"\nkind = \"local_root\"\n"),
+    ];
+    let refused = crate::check_set_of_running(root, &with_root).expect_err("a local root");
+    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
+    assert_eq!(refused.file, root.join(&root_meta));
+    assert!(
+        refused
+            .to_string()
+            .contains("the walk asks the root servers"),
+        "{refused}"
+    );
 }
 
 /// The zone of the `zone.toml` of the secondary `corp.example` with `lines` after its name and its

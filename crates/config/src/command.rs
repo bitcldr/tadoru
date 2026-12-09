@@ -426,8 +426,6 @@ pub use handles::{StoppedHandle, WitnessHandle, ZonesHandle};
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use hooks::older_build_for_tests;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub use hooks::take_secondaries_for_tests;
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{
     hold_witness_for_tests, note_due_for_tests, publish_view_for_tests,
     set_checkpoint_limits_for_tests,

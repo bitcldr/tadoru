@@ -46,11 +46,11 @@ The web console lives in the `console/` directory of this repository. [Tadoru Co
 - Backup and restore, with a checksum for every file and the secrets encrypted under a passphrase.
 - A container image and a systemd unit.
 
-Not built yet: secondary zones, incremental zone transfers and TSIG.
+Not built yet: TSIG, and the changes of a zone kept across a restart. After a restart, an incremental zone transfer sends the whole zone once.
 
 ## Supported RFCs
 
-Tadoru implements 99 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](manual/server/rfcs.md) lists each one
+Tadoru implements 100 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](manual/server/rfcs.md) lists each one
 with a link, what it defines, and its state.
 
 ## Installation

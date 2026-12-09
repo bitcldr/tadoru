@@ -1391,10 +1391,9 @@ pub(crate) fn catalogs_in_set(
 
 /// The refusal of a set that holds the zones `ids` of the kind `kind`, the word of a kind of zone
 /// that this build reads and does not serve yet, naming `kind` of the `zone.toml` of the first
-/// under `root`: a secondary and a local root. A manager that keeps the kind
-/// refused, a restore before it replaces anything, and `tadoru config validate` of a zone each
-/// refuse with it. A start does not judge the kind: a start that refused would take every answer
-/// down.
+/// under `root`: a local root. A manager that keeps the kind refused, a restore before it
+/// replaces anything, and `tadoru config validate` of a zone each refuse with it. A start does not
+/// judge the kind: a start that refused would take every answer down.
 ///
 /// # Errors
 ///
@@ -2540,7 +2539,7 @@ fn text_in(
 /// more zones than this build holds, are refusals the write path makes. A target that is an alias
 /// inside the zone is checked here, against the zone alone. The bounds of a secondary are checked
 /// against each other where the file writes both, and against `[zones]` only by the write path,
-/// with the `server.toml` of the set. A secondary is refused, as this build serves none yet.
+/// with the `server.toml` of the set.
 ///
 /// An empty directory is half a zone here and no zone to [`read`]. The two answers are both right
 /// for who asks: a sweep over the config root passes a directory an operator made and has not
@@ -2573,11 +2572,6 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
             .map_err(|error| refused(&directory_of.join(file), &error))?;
     }
     let entry = read_entry(root, &id, &parts, false, Logging::Warn, Key::Written)?;
-    // A secondary or a catalog zone that reads is still refused, as the write path of this build
-    // refuses it, after every other fault of its files is named.
-    if parts.meta.as_deref().is_some_and(says_secondary) {
-        refuse_unserved_kind(root, SECONDARY, &[&id])?;
-    }
     let read = match entry {
         Entry::Zone(read, _) => read,
         // A stub zone, read and checked with its servers. It holds no records to check.

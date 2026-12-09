@@ -837,7 +837,6 @@ mod tests {
     #[test]
     fn a_rollback_from_a_secondary_keeps_the_serial_of_its_files() {
         let (_dir, manager) = manager();
-        let manager = manager.with_secondaries();
         let file = |name: &str, content: String| Payload::CreateFile {
             path: zone_file(name),
             content,
@@ -874,7 +873,6 @@ mod tests {
     #[test]
     fn a_rollback_to_a_secondary_notes_no_serial() {
         let (_dir, manager) = manager();
-        let manager = manager.with_secondaries();
         let made = submit(
             &manager,
             "made",

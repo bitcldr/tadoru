@@ -88,9 +88,7 @@ use zone::copy::{
 mod attempt;
 mod meters;
 mod notified;
-// The tests make a manager that takes a secondary, through a hook of `config` that a build with
-// debug assertions alone holds.
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
 mod zonemd;
@@ -2004,7 +2002,7 @@ impl Watching {
 }
 
 /// [`spawned`] with no handle of the task, for the tests that let it run to the end of the test.
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 fn run(
     live: &Arc<config::Live>,
     shared: Arc<Shared>,

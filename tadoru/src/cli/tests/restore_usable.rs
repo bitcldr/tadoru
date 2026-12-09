@@ -387,13 +387,14 @@ fn an_archive_holding_a_note_called_zone_toml_is_restorable() {
     usable(&staged).expect("a note called zone.toml");
 }
 
-/// An archive whose generation holds a secondary zone is refused before anything is replaced,
-/// naming `kind` of its `zone.toml`: this build serves no secondary, and the start after a restore
-/// does not judge the kind, so the adoption of the restore was the first to refuse it, after the
-/// state root was replaced. Break: the refusal of the kind taken out of the check of the set that
-/// a restore makes active.
-#[test]
-fn an_archive_whose_generation_holds_a_secondary_is_refused() {
+/// The staged archive of a server whose generation holds the zone `corp` of `adopted`, its
+/// `zone.toml`, with that file in the generation that the restore makes active replaced by
+/// `staged` where it is given. Gives the staged archive, the directory of the server, and the
+/// `zone.toml` of the zone in its state root.
+fn staged_with_zone(
+    adopted: &str,
+    staged: Option<&str>,
+) -> (state::backup::Staged, tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let decided = |name: &str| Decided {
         path: dir.path().join(name),
@@ -405,12 +406,11 @@ fn an_archive_whose_generation_holds_a_secondary_is_refused() {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
-    // A stub that learns its servers holds `zone.toml` alone, as a secondary does, so the staged
-    // generation differs in that one file.
-    let stub = "name = \"corp.example\"\nkind = \"stub\"\nprimaries = [\"192.0.2.53\"]\n";
+    // A stub that learns its servers holds `zone.toml` alone, as a secondary and a local root do,
+    // so a staged generation of another kind differs in that one file.
     let zone = roots.config.path.join("zones").join("corp");
     std::fs::create_dir_all(&zone).unwrap();
-    std::fs::write(zone.join("zone.toml"), stub).unwrap();
+    std::fs::write(zone.join("zone.toml"), adopted).unwrap();
     let manager = ConfigManager::open(&roots).unwrap();
     manager.adopt(100).unwrap();
 
@@ -426,34 +426,46 @@ fn an_archive_whose_generation_holds_a_secondary_is_refused() {
     };
     state::backup::write(&what, &archive).unwrap();
 
-    let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
-    let meta = staged
-        .directory
-        .path()
-        .join("state")
-        .join("generations")
-        .join("1")
-        .join("zones")
-        .join("corp")
-        .join("zone.toml");
-    assert!(meta.is_file(), "the archive carries the zone");
-    std::fs::write(
-        &meta,
-        "name = \"corp.example\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n",
-    )
-    .unwrap();
+    let staging = state::backup::stage(&archive, "0.1.0", None).unwrap();
+    let in_generation = |root: &Path| {
+        root.join("generations")
+            .join("1")
+            .join("zones")
+            .join("corp")
+            .join("zone.toml")
+    };
+    let staged_meta = in_generation(&staging.directory.path().join("state"));
+    assert!(staged_meta.is_file(), "the archive carries the zone");
+    if let Some(meta) = staged {
+        std::fs::write(&staged_meta, meta).unwrap();
+    }
+    let running = in_generation(&roots.state.path);
+    (staging, dir, running)
+}
 
-    let refused = usable(&staged).expect_err("a secondary cannot be served");
+/// A stub that learns its servers.
+const STUB: &str = "name = \"corp.example\"\nkind = \"stub\"\nprimaries = [\"192.0.2.53\"]\n";
+
+/// Test 33. An archive whose generation holds a secondary zone, which a manager adopted, restores:
+/// the check of the set that a restore makes active takes the kind. One whose generation holds a
+/// local root, written into the staged archive, is refused before anything is replaced, naming
+/// `kind` of its `zone.toml`, because the walk of this build does not read a local root, and the
+/// state root keeps its stub. Break: keep the refusal of a secondary in the check of the set that a
+/// restore makes active.
+#[test]
+fn an_archive_with_a_secondary_restores_and_one_with_a_local_root_is_refused() {
+    let secondary = "name = \"corp.example\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n";
+    let (staged, _dir, _) = staged_with_zone(secondary, None);
+    usable(&staged).expect("an archive with a secondary");
+
+    let (staged, _dir, running) =
+        staged_with_zone(STUB, Some("name = \".\"\nkind = \"local_root\"\n"));
+    let refused = usable(&staged).expect_err("a local root is not served");
     assert!(refused.contains("setting kind"), "{refused}");
-    assert!(refused.contains("does not serve yet"), "{refused}");
+    assert!(
+        refused.contains("the walk asks the root servers"),
+        "{refused}"
+    );
     assert!(refused.contains("nothing was replaced"), "{refused}");
-    let running = roots
-        .state
-        .path
-        .join("generations")
-        .join("1")
-        .join("zones")
-        .join("corp")
-        .join("zone.toml");
-    assert_eq!(std::fs::read_to_string(running).unwrap(), stub);
+    assert_eq!(std::fs::read_to_string(running).unwrap(), STUB);
 }

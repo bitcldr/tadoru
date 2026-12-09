@@ -1675,6 +1675,8 @@ impl ZonesHandle<'_> {
     ///   a torn append, counts the whole transactions before it, which a start replays.
     /// - A zone that the running revision lists with no anchor is unknown, because it serves its
     ///   files and its journal is not replayed.
+    /// - A secondary and a catalog zone count 0, and nothing under their id is read: they keep no
+    ///   journal, and a start replays none onto them, a journal of a primary under the id too.
     ///
     /// The file is read through one handle, and the read is kept under the device, the inode, the
     /// length and the times of change of that handle after the read. A sample that finds the same
@@ -1695,6 +1697,14 @@ impl ZonesHandle<'_> {
             .filter(|held| held.origin() == zone::Origin::Operator)
             .map(|held| held.id().clone())
             .collect();
+        let journalless = |zone: &zone::ZoneId| {
+            snapshot.secondaries.contains(zone) || snapshot.catalogs.contains(zone)
+        };
+        let journalless: std::collections::BTreeSet<zone::ZoneId> = zones
+            .iter()
+            .filter(|zone| journalless(zone))
+            .cloned()
+            .collect();
         drop(snapshot);
         let (mut cached, settle) = {
             let mut checkpoints = self
@@ -1711,6 +1721,10 @@ impl ZonesHandle<'_> {
         let mut record: Option<Option<ConfigGeneration>> = None;
         for zone in &zones {
             let entry = cached.remove(zone);
+            if journalless.contains(zone) {
+                counts.insert(zone.clone(), JournalCount::Count(0));
+                continue;
+            }
             let (count, entry) =
                 self.manager
                     .gauge_count(zone, revision, settle, entry, &mut record);

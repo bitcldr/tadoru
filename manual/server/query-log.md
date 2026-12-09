@@ -392,10 +392,7 @@ because only that answer carries the AA bit. `source` is `local`.
 A NOTIFY that gets no answer has no row. Over UDP that is every refusal, because the source of a
 datagram can be forged, and a row for each would let anybody fill the log. The metric
 `dns_notify_received_total` counts every NOTIFY, as [Logs and metrics](observability.md) says. A
-NOTIFY is always a row, as an update is, and does not move the counter of `keep_one_row_in`. This
-build has no secondary zone yet, so a well-formed NOTIFY over plain DNS meets the refusal of a
-stranger: no answer over UDP, and REFUSED over TCP, with code 18 only where the NOTIFY carries an
-OPT record.
+NOTIFY is always a row, as an update is, and does not move the counter of `keep_one_row_in`.
 
 ## Reading it
 

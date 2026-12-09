@@ -1,25 +1,30 @@
-//! A secondary zone through the built binary. A manager of the test, which takes the kind, writes
-//! a generation that holds one, as a later build writes it, and the binary starts on it. The route
-//! of the refresh on demand hands its ask to the refresh task of the binary, and the read of the
-//! zone shows the report of that task.
-//!
-//! A build with debug assertions alone holds the hook of `config` that makes the manager take the
-//! kind.
+//! A secondary zone through the built binary. The route of the refresh on demand hands its ask to
+//! the refresh task of the binary, and the read of the zone shows the report of that task. A zone
+//! that `POST /api/zones` makes copies its records from a fake primary on loopback and answers
+//! with them, and a start that fails asks no primary.
 
-#![cfg(debug_assertions)]
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
 #![allow(clippy::expect_used)]
 
 use std::io::{Read as _, Write as _};
-use std::net::{TcpListener, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(debug_assertions)]
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use dns_proto::{
+    Class, Message, Name, Opcode, Question, RData, Record, RecordType, Serial, Soa, Ttl,
+};
 
 mod common;
 mod witness;
 
+#[cfg(debug_assertions)]
+use witness::BINARY;
 use witness::{logged, started_on, stop};
 
 /// The answer of `method path` with `body` on the socket of the API in the runtime root
@@ -125,9 +130,7 @@ fn a_refresh_of_a_secondary_reaches_the_task_of_the_binary() {
         .expect("a clock after 1970")
         .as_secs();
     {
-        let manager = config::take_secondaries_for_tests(
-            config::ConfigManager::open(&roots).expect("the manager opens"),
-        );
+        let manager = config::ConfigManager::open(&roots).expect("the manager opens");
         let adopted = manager
             .adopt(i64::try_from(now).expect("a clock before 2262"))
             .expect("the adoption");
@@ -176,4 +179,460 @@ fn a_refresh_of_a_secondary_reaches_the_task_of_the_binary() {
         "neither a try that runs nor one against the silent primary: {read}"
     );
     stop(server);
+}
+
+/// The apex of the secondary of tests 35 and 36.
+const APEX: &str = "copy.test.";
+
+/// The serial of the zone that the fake primary serves.
+const SERIAL: u32 = 10;
+
+/// Longer than the start of a try after the start of the task: a try that starts too early comes
+/// inside it.
+#[cfg(debug_assertions)]
+const QUIET: Duration = Duration::from_secs(4);
+
+/// How long the first try of a start can take to come.
+const COMES: Duration = Duration::from_secs(10);
+
+fn name(text: &str) -> Name<'static> {
+    Name::from_text(text).expect("a name")
+}
+
+fn soa() -> Record<'static> {
+    Record::new(
+        name(APEX),
+        Class::IN,
+        Ttl::new(300).expect("a lifetime"),
+        RData::Soa(Soa {
+            mname: name("ns.copy.test."),
+            rname: name("admin.copy.test."),
+            serial: Serial::new(SERIAL),
+            refresh: 3600,
+            retry: 3600,
+            expire: 604_800,
+            minimum: 300,
+        }),
+    )
+}
+
+/// The answer of the fake primary to `query`: the SOA of [`APEX`], and over TCP the whole zone in
+/// one message, from its SOA to its SOA again.
+fn answer(query: &[u8], stream: bool) -> Option<Vec<u8>> {
+    let query = Message::parse(query).ok()?.into_owned();
+    let mut reply = Message::response_to(&query, 1232).into_owned();
+    reply.flags = reply.flags.with_authoritative(true);
+    reply.answers.push(soa());
+    if stream {
+        let ttl = Ttl::new(300).expect("a lifetime");
+        reply.answers.push(Record::new(
+            name(APEX),
+            Class::IN,
+            ttl,
+            RData::Ns(name("ns.copy.test.")),
+        ));
+        reply.answers.push(Record::new(
+            name("ns.copy.test."),
+            Class::IN,
+            ttl,
+            RData::A(Ipv4Addr::new(192, 0, 2, 250)),
+        ));
+        reply.answers.push(soa());
+    }
+    let mut out = Vec::new();
+    reply.write(&mut out).ok()?;
+    Some(out)
+}
+
+/// The type of the question of `query`.
+fn qtype_of(query: &[u8]) -> Option<RecordType> {
+    let query = Message::parse(query).ok()?;
+    query.questions.first().map(|question| question.qtype)
+}
+
+/// What the fake primary got, in order: the transport and the type of each query.
+type Asked = Arc<Mutex<Vec<(&'static str, RecordType)>>>;
+
+/// A fake primary on a port of `127.0.0.1`, over UDP and TCP, that serves [`APEX`] at [`SERIAL`]
+/// for the whole test.
+struct Primary {
+    address: SocketAddr,
+    asked: Asked,
+}
+
+impl Primary {
+    fn new() -> Self {
+        let (udp, tcp) = loop {
+            let tcp = TcpListener::bind("127.0.0.1:0").expect("a TCP socket on loopback");
+            let address = tcp.local_addr().expect("its address");
+            if let Ok(udp) = UdpSocket::bind(address) {
+                break (udp, tcp);
+            }
+        };
+        let address = tcp.local_addr().expect("its address");
+        let asked = Asked::default();
+        let noted = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((length, sender)) = udp.recv_from(&mut buffer) {
+                let query = &buffer[..length];
+                if let Some(qtype) = qtype_of(query) {
+                    noted.lock().expect("the list").push(("udp", qtype));
+                }
+                if let Some(reply) = answer(query, false) {
+                    let _ = udp.send_to(&reply, sender);
+                }
+            }
+        });
+        let noted = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for stream in tcp.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let noted = Arc::clone(&noted);
+                std::thread::spawn(move || {
+                    let mut length = [0u8; 2];
+                    if stream.read_exact(&mut length).is_err() {
+                        return;
+                    }
+                    let mut query = vec![0u8; usize::from(u16::from_be_bytes(length))];
+                    if stream.read_exact(&mut query).is_err() {
+                        return;
+                    }
+                    if let Some(qtype) = qtype_of(&query) {
+                        noted.lock().expect("the list").push(("tcp", qtype));
+                    }
+                    let Some(reply) = answer(&query, true) else {
+                        return;
+                    };
+                    let mut framed = u16::try_from(reply.len())
+                        .expect("a short zone")
+                        .to_be_bytes()
+                        .to_vec();
+                    framed.extend(reply);
+                    let _ = stream.write_all(&framed);
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                });
+            }
+        });
+        Self { address, asked }
+    }
+
+    /// Every query that the fake got.
+    fn asked(&self) -> Vec<(&'static str, RecordType)> {
+        self.asked.lock().expect("the list").clone()
+    }
+
+    /// Whether the fake gets a query within `wait`.
+    #[cfg(debug_assertions)]
+    fn asked_within(&self, wait: Duration) -> bool {
+        let end = Instant::now() + wait;
+        while Instant::now() < end {
+            if !self.asked().is_empty() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        !self.asked().is_empty()
+    }
+}
+
+/// A data directory with its config root prepared and its runtime root made.
+fn data_dir() -> (tempfile::TempDir, config::Roots) {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let decided = |name: &str| config::Decided {
+        path: dir.path().join(name),
+        source: config::Source::Flag,
+    };
+    let roots = config::Roots {
+        config: decided("config"),
+        state: decided("state"),
+        runtime: decided("run"),
+    };
+    config::prepare(&roots).expect("the roots are prepared");
+    std::fs::create_dir_all(&roots.runtime.path).expect("the runtime root can be made");
+    (dir, roots)
+}
+
+/// The seconds of the wall clock now.
+fn wall() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("a clock after 1970")
+        .as_secs()
+}
+
+/// The answer of the server at `listen` to the query of the SOA of [`APEX`] over UDP.
+fn soa_from(listen: &str) -> Message<'static> {
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("a client socket");
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("a read timeout");
+    let question = Question {
+        name: name(APEX),
+        qtype: RecordType::SOA,
+        qclass: Class::IN,
+    };
+    let mut query = Vec::new();
+    Message::query(0x5a35, Opcode::QUERY, question)
+        .write(&mut query)
+        .expect("the query writes");
+    socket.send_to(&query, listen).expect("the query goes out");
+    let mut reply = [0u8; 1232];
+    let (read, _) = socket.recv_from(&mut reply).expect("an answer");
+    Message::parse(&reply[..read])
+        .expect("an answer that reads")
+        .into_owned()
+}
+
+/// The read of `copy-test` once its copy loads, within 20 seconds.
+fn loaded(runtime: &Path) -> serde_json::Value {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let read = reported(runtime);
+        if read["secondary"]["state"] == "fresh" {
+            return read;
+        }
+        assert!(Instant::now() < end, "no copy loaded: {read}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Test 35. The binary serves a secondary. `POST /api/zones` over the socket makes the secondary
+/// `copy-test` of the fake primary, and its copy loads: a query of its SOA over UDP gets the
+/// answer of an authority with serial 10, and the read of the zone gives `fresh`, a last try that
+/// loaded the copy by AXFR, and the end of the floor. Past the floor, a refresh with `full` starts
+/// a try, and the fake gets a second AXFR with no query of the serial before it. Break: keep the
+/// switch of the kind in the judge, and the create is `422` with the setting `kind`.
+#[test]
+fn the_binary_serves_a_secondary_that_the_api_makes() {
+    let primary = Primary::new();
+    let (dir, roots) = data_dir();
+    let (server, listen) = started_on(dir.path(), 0, None);
+    let runtime = &roots.runtime.path;
+    let body = format!(
+        r#"{{"id": "copy-test", "name": "copy.test", "kind": "secondary", "primaries": ["{}"]}}"#,
+        primary.address
+    );
+    let (status, answer) = on_socket(runtime, "POST", "/api/zones", &body);
+    assert!(status.contains(" 200 "), "{status} {answer}");
+
+    let read = loaded(runtime);
+    let secondary = &read["secondary"];
+    assert_eq!(secondary["last_try"]["outcome"], "loaded", "{read}");
+    assert_eq!(secondary["last_try"]["transfer"], "axfr", "{read}");
+    assert_eq!(secondary["copy"]["serial"], SERIAL, "{read}");
+    let floor = secondary["next_refresh_at"]
+        .as_u64()
+        .expect("the end of the floor");
+    let reply = soa_from(&listen);
+    assert!(reply.flags.authoritative(), "{reply:?}");
+    let serial = reply.answers.iter().find_map(|record| match &record.rdata {
+        RData::Soa(soa) => Some(soa.serial.value()),
+        _ => None,
+    });
+    assert_eq!(serial, Some(SERIAL), "{reply:?}");
+    let first = primary.asked();
+    assert!(
+        first.contains(&("tcp", RecordType::AXFR)),
+        "the copy loaded with no AXFR: {first:?}"
+    );
+
+    // Past the floor, a second ask starts a try. The floor is on the monotonic clock of the task,
+    // so an ask in the second of its end can still be inside it, and the next one is not.
+    // The floor is 60 seconds from the first try, so its end comes within 75 seconds of now.
+    let floor_by = Instant::now() + Duration::from_secs(75);
+    while wall() <= floor {
+        assert!(
+            Instant::now() < floor_by,
+            "the floor at {floor} did not pass, at {}",
+            wall()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let end = Instant::now() + Duration::from_secs(5);
+    let started = loop {
+        let (status, answer) = on_socket(
+            runtime,
+            "POST",
+            "/api/zones/copy-test/refresh",
+            r#"{"full": true}"#,
+        );
+        assert!(status.contains(" 202 "), "{status} {answer}");
+        let answer = json(&answer);
+        if answer["started"] == true || Instant::now() > end {
+            break answer;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(started["started"], true, "{started}");
+    let end = Instant::now() + COMES;
+    let after = loop {
+        let after = primary.asked().split_off(first.len());
+        if after.contains(&("tcp", RecordType::AXFR)) || Instant::now() > end {
+            break after;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(
+        after.first(),
+        Some(&("tcp", RecordType::AXFR)),
+        "a full refresh starts with its AXFR: {after:?}"
+    );
+    stop(server);
+}
+
+/// What the binary logged in run `run`, with no colors.
+#[cfg(debug_assertions)]
+fn plain(dir: &Path, run: usize) -> String {
+    let text = logged(dir, run);
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(one) = chars.next() {
+        if one == '\u{1b}' {
+            chars.by_ref().find(|&mark| mark == 'm');
+        } else {
+            out.push(one);
+        }
+    }
+    out
+}
+
+/// A process of the binary that is killed and reaped when the test drops it, so a test that fails
+/// before the process ends leaves no process behind.
+#[cfg(debug_assertions)]
+struct Reaped(std::process::Child);
+
+#[cfg(debug_assertions)]
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
+}
+
+/// Start the binary on the roots of `dir`, with its log in `run-<n>.log` and the debug hold of its
+/// stop at the file `hold`.
+#[cfg(debug_assertions)]
+fn spawned(dir: &Path, run: usize, hold: &Path) -> Reaped {
+    let log = std::fs::File::create(dir.join(format!("run-{run}.log"))).expect("a log file");
+    let process = Command::new(BINARY)
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(dir.join("run"))
+        .env("TADORU_LOG", "info")
+        .env("TADORU_TEST_HOLD_IN_STOP", hold)
+        .env_remove("TADORU_LOG_FORMAT")
+        .env_remove("RUST_LOG")
+        .stdout(log.try_clone().expect("the log file again"))
+        .stderr(log)
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("the server starts");
+    Reaped(process)
+}
+
+/// Whether the file `path` appears within [`BOUND`].
+#[cfg(debug_assertions)]
+fn appears(path: &Path) -> bool {
+    let until = Instant::now() + BOUND;
+    while Instant::now() < until {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+/// The status of `process` once it ends, within [`BOUND`]. Past it, the test kills the process
+/// and fails with what run `run` of `dir` logged.
+#[cfg(debug_assertions)]
+fn ended(process: &mut Reaped, dir: &Path, run: usize) -> std::process::ExitStatus {
+    let until = Instant::now() + BOUND;
+    while Instant::now() < until {
+        if let Some(status) = process.0.try_wait().expect("a status") {
+            return status;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = process.0.kill();
+    let _ = process.0.wait();
+    panic!(
+        "run {run} did not end within {BOUND:?}:\n{}",
+        logged(dir, run)
+    );
+}
+
+/// The most time that a step of a process of test 36 takes: its stop to come, and its end.
+#[cfg(debug_assertions)]
+const BOUND: Duration = Duration::from_secs(30);
+
+/// Test 36. A start that fails after its listeners asks no primary. The secondary `copy-test` is
+/// in a generation from before the start. A directory where the setup token goes fails the start
+/// after the listeners serve. The debug hold of the stop keeps the process alive for the time of a
+/// first try before the stop goes on, so a refresh task that started before the failure is seen
+/// every time, not only where it wins the race with the exit: the fake gets no query in that time,
+/// and the server ends with an error. Control: with the directory gone, the start asks the fake
+/// within the time of a first try. Break: start the refresh task above the setup token, and the
+/// fake gets a query during the hold.
+#[cfg(debug_assertions)]
+#[test]
+fn a_start_that_fails_asks_no_primary() {
+    let primary = Primary::new();
+    let (dir, roots) = data_dir();
+    let listen = format!("127.0.0.1:{}", common::port());
+    std::fs::write(
+        roots.config.path.join("node.toml"),
+        format!("listen = [\"{listen}\"]\nmetrics_listen = \"\"\nclock_grace_minutes = 0\n"),
+    )
+    .expect("node.toml can be written");
+    let zone = roots.config.path.join("zones").join("copy-test");
+    std::fs::create_dir_all(&zone).expect("the zone directory can be made");
+    std::fs::write(
+        zone.join("zone.toml"),
+        format!(
+            "name = \"copy.test\"\nkind = \"secondary\"\nprimaries = [\"{}\"]\n",
+            primary.address
+        ),
+    )
+    .expect("zone.toml can be written");
+    {
+        let manager = config::ConfigManager::open(&roots).expect("the manager opens");
+        let adopted = manager
+            .adopt(i64::try_from(wall()).expect("a clock before 2262"))
+            .expect("the adoption");
+        assert_eq!(adopted, Some(1), "the first revision holds the secondary");
+    }
+    let token = roots.state.path.join("setup-token");
+    std::fs::create_dir_all(&token).expect("a directory where the token goes");
+    let hold = dir.path().join("hold-stop");
+    let mut process = spawned(dir.path(), 1, &hold);
+    assert!(
+        appears(&hold),
+        "the stop was not reached: {}",
+        logged(dir.path(), 1)
+    );
+    let asked = primary.asked_within(QUIET);
+    std::fs::remove_file(&hold).expect("the hold goes");
+    let status = ended(&mut process, dir.path(), 1);
+    assert!(!status.success(), "{}", logged(dir.path(), 1));
+    assert!(
+        plain(dir.path(), 1).contains("listening address="),
+        "the start failed before its listeners: {}",
+        logged(dir.path(), 1)
+    );
+    assert!(
+        !asked,
+        "a query of a start that failed: {:?}",
+        primary.asked()
+    );
+
+    std::fs::remove_dir(&token).expect("the directory goes");
+    let (server, _) = started_on(dir.path(), 2, Some(&listen));
+    let asked = primary.asked_within(COMES);
+    stop(server);
+    assert!(asked, "the control: {}", logged(dir.path(), 2));
 }

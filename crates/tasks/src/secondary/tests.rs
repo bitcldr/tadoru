@@ -16,10 +16,14 @@ use zone::copy::{CopyOutcome, CopyState, CopyTransferKind, CopyTries, CopyTry};
 use super::{Asks, Hooks, Places, Shared, Stop, TRY_LIMIT, Wall, run};
 
 mod again;
+// These tests hold the lock of the witness through a hook of `config` that a build with debug
+// assertions alone holds.
+#[cfg(debug_assertions)]
 mod asked;
 mod asks;
 mod deadline;
 mod downstream;
+#[cfg(debug_assertions)]
 mod flows;
 mod metrics;
 mod moved;
@@ -27,6 +31,7 @@ mod notified;
 mod primary;
 mod retries;
 mod stop;
+#[cfg(debug_assertions)]
 mod waits;
 mod zonemd;
 
@@ -113,7 +118,7 @@ fn started_with(
     let dir = tempfile::tempdir().unwrap();
     let roots = roots(&dir);
     config::prepare(&roots).unwrap();
-    let writer = config::take_secondaries_for_tests(ConfigManager::open(&roots).unwrap());
+    let writer = ConfigManager::open(&roots).unwrap();
     let files = zones
         .iter()
         .map(|(apex, text)| Payload::CreateFile {
@@ -137,7 +142,8 @@ fn boot(
 ) -> Running {
     let roots = roots(&dir);
     let live = Arc::new(Live::starting());
-    let manager = config::take_secondaries_for_tests(ConfigManager::open(&roots).unwrap())
+    let manager = ConfigManager::open(&roots)
+        .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();

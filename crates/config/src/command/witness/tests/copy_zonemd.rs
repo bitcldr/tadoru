@@ -62,9 +62,7 @@ fn secondary_with(lines: &str) -> tempfile::TempDir {
     let (dir, manager, _live) = secondary();
     drop(manager);
     if !lines.is_empty() {
-        let writer = ConfigManager::open(&roots_of(&dir))
-            .unwrap()
-            .with_secondaries();
+        let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
         writer.recover(NOW + 150).unwrap();
         generation(
             &writer,
@@ -379,9 +377,7 @@ fn the_start_counts_each_verification() {
         hold_the_caller_until_a_spawn_verifies, set_workers,
     };
     let dir = secondary_with("");
-    let writer = ConfigManager::open(&roots_of(&dir))
-        .unwrap()
-        .with_secondaries();
+    let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
     writer.recover(NOW + 150).unwrap();
     let files = (1..=ZM)
         .map(|n| Payload::CreateFile {
@@ -542,8 +538,7 @@ fn a_read_that_panics_stops_the_start_before_its_publish() {
     let live = Arc::new(Live::starting());
     let manager = ConfigManager::open(&roots_of(&dir))
         .unwrap()
-        .with_live(Arc::clone(&live))
-        .with_secondaries();
+        .with_live(Arc::clone(&live));
     manager.witness().open_witness(NOW + 300).unwrap();
     manager.recover(NOW + 300).unwrap();
     crate::command::copies::start::hooks_of_the_start::panic_next_read(&state_root(&dir));

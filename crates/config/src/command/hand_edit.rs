@@ -891,6 +891,21 @@ impl crate::command::Locked<'_> {
         // refusal names the way back to a journal rather than the freeze.
         // The reason is taken out of the lock, which the check of the cut below must not hold.
         let stopped = self.zone_book().stop_reason(id);
+        // A secondary keeps no journal, and each journal command refuses it, so a secondary stopped
+        // over a journal under its id is given the way out of its id: the words alone differ.
+        if let Some(reason) = &stopped
+            && matches!(
+                self.journalless(id),
+                Ok(Some(super::secondaries::Journalless::Secondary))
+            )
+        {
+            let problem = format!(
+                "zone {id} is stopped ({reason}), so it takes no hand edit. A secondary zone keeps \
+                 no journal, so no journal command brings this one back. Delete the zone first, \
+                 then make the secondary under another id, or make a primary at this id"
+            );
+            return Err(refusal(self, id, &problem));
+        }
         if let Some(reason) = stopped {
             // A journal that ends in a freeze takes no remake, and a stopped zone takes no thaw,
             // but a cut back to the freeze keeps it, so the next start finds the zone frozen. The

@@ -753,8 +753,7 @@ say what a copy needs of its ZONEMD record:
 The line under each field gives its limits and its default from the server. A longest time must
 be at least its shortest time. If the server refuses a value, the review gives the reason under its
 row. A secondary zone that names its own value in its `zone.toml` uses that value. A change needs
-no restart. This build of the server reads the five settings, but it serves no secondary zone
-yet, so they change nothing now.
+no restart.
 
 ### Transfers and NOTIFY
 

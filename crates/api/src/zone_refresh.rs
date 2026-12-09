@@ -216,8 +216,9 @@ async fn refreshed(
         Refreshed::Stub => state.stub_refresh.is_none(),
         Refreshed::Secondary => state.secondary_refresh.is_none(),
     };
+    // With no end of the task of the kind, no task refreshes the zones of the kind.
     if ended {
-        return Err(kind.no_end(&id));
+        return Err(kind.unanswered(Unanswered::NotRunning));
     }
     tracing::info!(
         actor = caller.id.as_str(),
@@ -328,25 +329,6 @@ impl Refreshed {
         match self {
             Self::Stub => "the stub zones that learn their servers",
             Self::Secondary => "the secondary zones",
-        }
-    }
-
-    /// The problem of an ask of zone `id` where the API holds no end of the refresh of the kind.
-    /// A stub then has no refresh task. The timers of a secondary and each NOTIFY of its
-    /// primaries still refresh it in this build, which takes no ask for it yet.
-    fn no_end(self, id: &zone::ZoneId) -> Problem {
-        match self {
-            Self::Stub => self.unanswered(Unanswered::NotRunning),
-            Self::Secondary => Problem::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "refresh-not-running",
-                "No refresh task runs",
-                format!(
-                    "this build takes no refresh on demand of the secondary zone {id} yet, so \
-                     nothing can take the ask. Its timers and each NOTIFY of its primaries still \
-                     refresh it, and secondary in GET /api/zones/{id} shows where its copy stands"
-                ),
-            ),
         }
     }
 

@@ -1215,9 +1215,7 @@ fn a_refusal_counts_the_records_that_the_bound_left() {
 #[test]
 fn the_sweep_passes_a_secondary_over() {
     let (dir, manager) = crate::command::tests::manager();
-    let manager = manager
-        .with_live(Arc::new(Live::starting()))
-        .with_secondaries();
+    let manager = manager.with_live(Arc::new(Live::starting()));
     let meta = "name = \"example.test\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n";
     let create = Payload::CreateFile {
         path: std::path::PathBuf::from("zones/example-test/zone.toml"),

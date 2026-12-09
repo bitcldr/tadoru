@@ -14,7 +14,7 @@ fn watching(
     let dir = tempfile::tempdir().unwrap();
     let roots = roots(&dir);
     config::prepare(&roots).unwrap();
-    let writer = config::take_secondaries_for_tests(ConfigManager::open(&roots).unwrap());
+    let writer = ConfigManager::open(&roots).unwrap();
     let files = zones
         .iter()
         .map(|(apex, text)| Payload::CreateFile {
@@ -27,7 +27,8 @@ fn watching(
         .unwrap();
     drop(writer);
     let live = Arc::new(Live::starting());
-    let manager = config::take_secondaries_for_tests(ConfigManager::open(&roots).unwrap())
+    let manager = ConfigManager::open(&roots)
+        .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(NOW + 10).unwrap();
     manager.recover(NOW + 10).unwrap();

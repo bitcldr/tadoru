@@ -580,14 +580,15 @@ before you apply anything. It reads the zone alone: a bound of a secondary again
 
 | The refusal says                                    | What to change                                                          |
 | --------------------------------------------------- | ----------------------------------------------------------------------- |
-| `that this build reads and does not serve yet`      | Delete the zone, or make it again as a primary. The server serves no secondary zone or local root yet. A local root has one way out: delete it, and the walk asks the root servers |
+| `that this build reads and does not serve yet`      | Delete the local root, and the walk asks the root servers. The server serves no local root yet |
 | `is not a kind of zone`                             | Write `primary`, `stub`, `secondary`, `catalog` or `local_root`         |
 | `is a key of a stub zone`                           | Delete the key, or set `kind = "stub"` (on a local root: delete the key) |
 | `is a key of a primary zone`                        | Delete the key, or set `kind = "primary"` (on a local root: delete the key) |
 | `is a key of a secondary zone`                      | Delete the key, or set `kind = "secondary"` (on a local root: delete the key) |
 | `the refresh of a secondary is held between`        | Write a `min_refresh` at most the `max_refresh`, here or in `[zones]`   |
 | `the retry of a secondary is held between`          | Write a `min_retry` at most the `max_retry`, here or in `[zones]`       |
-| `whose records come from its primaries alone`       | Delete the zone, or make it again as a primary. Every write of records onto a secondary zone is refused: a change of records, an update, an ACME record, the expiry sweep, a move of the serial, a freeze, a thaw and a checkpoint |
+| `whose records come from its primaries alone`       | Delete the zone, or make it again as a primary. Every write of records onto a secondary zone is refused: a change of records, an update, an ACME record, the expiry sweep, a move of the serial, a freeze, a thaw and a checkpoint. A secondary at the id of a primary that kept a journal needs another id: see the next row |
+| `this secondary zone is at an id that holds the journal of a primary zone` | Make the secondary under another id. A deleted primary keeps its journal under its id, and the server replays no journal onto a secondary. A secondary that runs at such an id already is stopped, and a new copy does not lift that stop. Such a secondary takes no change of its records or of its apex, and it cannot be turned into a primary. A change of its settings alone, such as `primaries`, still lands. No journal command works on it: delete it, then make it under another id, or make a primary at this id |
 | `which takes its records from its primaries`        | The `409 zone-kind` of a route that changes records. Change the records on the primary of the zone |
 | `converts no secondary zone yet`, or `converts no zone into a secondary zone yet` | The `409 zone-kind` of a convert. Delete the zone and make it again as the kind you want |
 | `from its primaries and holds`                      | Delete `records.zone` and each other master file of the secondary       |
@@ -726,10 +727,10 @@ copy that it holds. The `type` in the answer says why:
 | Status | `type`             | Means                                                                                                   | Do                                                                                |
 | ------ | ------------------ | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | 409    | `zone-kind`        | A change of records, an import, a merge, a freeze, a thaw or a checkpoint of a secondary zone. `setting` is `kind`, or `rule` is `kind` on a change of records and a merge | Change the records on its primary. The next copy brings them                      |
-| 409    | `zone-kind`        | A convert of a secondary zone, or a convert to `kind` `secondary`, with `setting` `kind`. This build converts no secondary zone yet | Delete the zone and make it again as the kind you want, or make the secondary with `POST /api/zones` |
+| 409    | `zone-kind`        | A convert of a secondary zone, or a convert to `kind` `secondary`, with `setting` `kind`. This build converts no secondary zone yet | Delete the zone and make it again as the kind you want, or make the secondary with `POST /api/zones`. Where the primary kept a journal, make the secondary under another id |
 | 409    | `zone-unloaded`    | The export of a secondary zone that holds no copy yet                                                   | Read it again once a copy from its primaries loads. `GET /api/zones/{id}` shows `serving` `unloaded` |
+| 422    | `invalid-configuration` | `POST /api/zones` of a secondary zone at an id that holds the journal of a primary zone, with `setting` `kind` | Make the secondary under another id. [A zone whose kind or keys this build refuses](#a-zone-whose-kind-or-keys-this-build-refuses) says why |
 | 422    | `invalid-zone`     | `POST /api/zones` of a secondary zone with a key of another kind, such as `name_server` or `servers`, or with no primaries, an empty list or more than 8. `setting` names the key | Send `id`, `name`, `kind` and one to eight `primaries` alone                      |
-| 422    | `invalid-configuration` | `POST /api/zones` of a secondary zone where this build does not serve the kind yet, with `setting` `kind` | Make the zone as a primary, or wait for a build that serves secondary zones       |
 | 503    | `unavailable`      | The records or the export of a secondary zone whose copy expired, or whose copy passed its deadline a moment before the server stopped it | Make a primary answer, or wait for the next check of the primaries. The health report names the zone `expired` once the server publishes the stop, and not in the moment before it |
 | 503    | `unavailable`      | The records or the export of a secondary zone that is stopped for another reason, such as the serial witness. The `detail` names the reason | Read the reason in `detail` and in `GET /api/zones/{id}`                          |
 
@@ -5339,9 +5340,7 @@ A secondary zone of this server takes a NOTIFY from its primaries, and from the 
 `notify_from` ([A secondary zone](configuration.md#a-secondary-zone)). A NOTIFY that it takes starts a
 check of the serial at the primaries at once. A NOTIFY that it refuses gets no answer over UDP, so
 the primary sends it again a few times and then gives up. The zone still checks at its refresh
-time. This build has no secondary zone yet, so a well-formed NOTIFY over plain DNS meets the
-refusal of a stranger: no answer over UDP, and REFUSED over TCP, with code 18 only where the
-NOTIFY carries an OPT record.
+time.
 
 Each refused NOTIFY writes the line `refused a NOTIFY` at the level `debug`, with the name, the
 sender, the transport and the reason, and counts as `refused` or `malformed` in
@@ -5354,7 +5353,7 @@ a forged datagram can come at any rate. To read it, set `log_level = "debug"` in
 | `an encrypted transport`                           | The NOTIFY came over DNS over TLS, HTTPS or QUIC, and got REFUSED. A primary sends a NOTIFY over plain DNS                                                                                       |
 | `a datagram behind a PROXY header`                 | A load balancer relayed the NOTIFY over UDP. Anybody can forge the address that such a header names, so the server drops it. Send the NOTIFY to the server itself                                |
 | `signed`                                           | The NOTIFY carries a TSIG signature, and got FORMERR. This build checks no signature of a NOTIFY. Send it unsigned                                                                               |
-| `no refresh`                                       | Nothing in the server takes the check of a secondary yet. The zone checks at its refresh time                                                                                                    |
+| `no refresh`                                       | No task refreshes the secondary zones, so nothing takes the check. Read the log for why that task ended. A restart starts it again                                                              |
 | `no room for the NOTIFY`                           | Checks of 400 zones wait already. The server answers no more NOTIFY until the refresh takes them                                                                                                 |
 
 A NOTIFY with no line came with a bit or a code that RFC 1996 does not allow, such as RD set or an

@@ -2121,8 +2121,6 @@ Every value of the table acts, with no restart:
   and of a [local root](#a-local-root).
 - `zonemd` says what a copy of a secondary zone needs of its ZONEMD record.
 
-This build reads a secondary zone and does not serve one yet.
-
 The API uses the rest when it creates a primary zone (`POST /api/zones`). `default_ttl`, `name_server`,
 `responsible`, `soa_ttl`, `refresh`, `retry`, `expire` and `minimum` give the SOA record and the NS
 record of the new zone, and `ns_ttl` gives the lifetime of that NS record. `serial` gives its first serial too, unless the request names a scheme of
@@ -2282,8 +2280,7 @@ notify = ["192.0.2.53", "[2001:db8::53]:5300"]
 `notify_from` names the senders, beside its primaries, whose NOTIFY a secondary zone takes. A
 NOTIFY tells a secondary that the zone changed on its primary, so that it checks the serial at once
 instead of at its next refresh. The primaries of a secondary can always notify it, from any port.
-The list adds other senders, such as a hidden primary behind a load balancer. This build reads and
-checks the list, and does not take a NOTIFY yet.
+The list adds other senders, such as a hidden primary behind a load balancer.
 
 ```toml
 [zones]
@@ -3241,10 +3238,9 @@ the limit while the file looks small.
 
 ### A secondary zone
 
-A `secondary` zone copies its records from its `primaries` by zone transfer. This build reads and
-checks the kind, and the server does not serve one yet: a change that writes one is refused, a
-hand edit and the first start that adopts the configuration root too. `tadoru config validate`
-takes it.
+A `secondary` zone copies its records from its `primaries` by zone transfer, and the server
+answers from that copy. A change through the API, a hand edit and `tadoru config validate` take
+the kind. The zone answers SERVFAIL until its first copy loads.
 
 ```toml
 # zones/corp-example/zone.toml: a copy of corp.example from the domain controller

@@ -79,8 +79,6 @@ pub use command::fail_journal_step_for_tests;
 pub use command::fail_next_thaw_append_for_tests;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use command::older_build_for_tests;
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub use command::take_secondaries_for_tests;
 pub use command::{
     Against, Applied, CheckedChange, Checkpointed, Command, CommandError, CommandOutcome,
     ConfigManager, Cut, CutDecision, DifferenceLists, DryRun, Freeze, Gone, Granting,
@@ -647,19 +645,17 @@ fn check_set_as(
     // the built-in zones add no refusal of their own, but a check that reads the setting stays
     // right when that stops being true.
     let (stubs, _) = zones::stubs_in(root, &zone_parts)?;
-    let secondaries = zones::secondaries_in(root, &zone_parts, server.zone_defaults())?;
+    // The secondaries of the set, with the bounds of their timers beside `[zones]`.
+    zones::secondaries_in(root, &zone_parts, server.zone_defaults())?;
     let local_roots = zones::local_root_ids(&zone_parts);
     // Built with no witness: a check of a set judges no serial, so the serial of a catalog zone
     // never decides a refusal.
     let built = zones::Catalogs::of(server.zone_defaults());
     let zones = zones::assemble(root, zone_parts, server.local_zones(), &built)?;
-    // A secondary or a local root in the set that a restore makes active is refused here, before
-    // the restore replaces anything: this build serves neither, and the start after it does not
-    // judge the kind. A generation of the history keeps it, and the judge
-    // of a rollback to it refuses it.
+    // A local root in the set that a restore makes active is refused here, before the restore
+    // replaces anything: this build does not serve one, and the start after it does not judge the
+    // kind. A generation of the history keeps it, and the judge of a rollback to it refuses it.
     if held == Held::Active {
-        let ids: Vec<&zone::ZoneId> = secondaries.iter().map(zones::SecondaryZone::id).collect();
-        zones::refuse_unserved_kind(root, zones::SECONDARY, &ids)?;
         let ids: Vec<&zone::ZoneId> = local_roots.iter().collect();
         zones::refuse_unserved_kind(root, zones::LOCAL_ROOT, &ids)?;
     }

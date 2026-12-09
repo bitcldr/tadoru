@@ -248,7 +248,8 @@ fn watched(
 ) -> (Running, Watching) {
     let roots = roots(&dir);
     let live = Arc::new(Live::starting());
-    let manager = config::take_secondaries_for_tests(ConfigManager::open(&roots).unwrap())
+    let manager = ConfigManager::open(&roots)
+        .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
@@ -309,7 +310,7 @@ fn made(zones: &[(&str, String)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots(&dir);
     config::prepare(&roots).unwrap();
-    let writer = config::take_secondaries_for_tests(ConfigManager::open(&roots).unwrap());
+    let writer = ConfigManager::open(&roots).unwrap();
     let files = zones
         .iter()
         .map(|(apex, text)| Payload::CreateFile {

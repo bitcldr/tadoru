@@ -203,8 +203,7 @@ async fn query_from_is_the_value_of_the_file_and_has_no_default() {
     assert!(read(&router, "lan").await.get("query_from").is_none());
 }
 
-/// A stub zone takes no member key and no `query_from`. Control: this build serves no secondary
-/// zone, so none can reach a read.
+/// A stub zone takes no member key and no `query_from`.
 /// Break: the keys of a stub filled from its overrides.
 #[tokio::test]
 async fn a_stub_zone_has_none_of_the_keys() {

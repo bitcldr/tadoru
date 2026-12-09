@@ -111,13 +111,13 @@ impl Held {
     }
 
     /// How many zones wait.
-    #[cfg(all(test, debug_assertions))]
+    #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.by_zone.len()
     }
 
     /// The apex, the revision and the senders that wait for `zone`.
-    #[cfg(all(test, debug_assertions))]
+    #[cfg(test)]
     pub(super) fn entry(&self, zone: &ZoneId) -> Option<(String, u64, Vec<SocketAddr>)> {
         self.by_zone.get(zone).map(|waiting| {
             (

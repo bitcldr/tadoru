@@ -102,18 +102,3 @@ pub fn older_build_for_tests(manager: &ConfigManager, on: bool) {
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 #[allow(dead_code)]
 fn older_build_for_tests() {}
-
-/// Make `manager` take a revision that holds a secondary zone, which the server does not do yet,
-/// for a test of another crate that runs the refresh task of a secondary on such a revision.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-#[must_use]
-pub fn take_secondaries_for_tests(mut manager: ConfigManager) -> ConfigManager {
-    manager.takes.secondaries = true;
-    manager
-}
-
-/// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-fn take_secondaries_for_tests() {}

@@ -45,8 +45,7 @@ fn now_seconds() -> u64 {
         .as_secs()
 }
 
-/// A server over its own roots, which takes the kind secondary, beside the auth store of a server
-/// of the tests.
+/// A server over its own roots, beside the auth store of a server of the tests.
 pub(crate) struct Served {
     _auth: tempfile::TempDir,
     own: tempfile::TempDir,
@@ -95,7 +94,7 @@ pub(crate) fn served_with(role: Role, secondaries: &[(&str, &str)]) -> Served {
     for (id, text) in secondaries {
         files.push(file(format!("zones/{id}/zone.toml"), (*text).to_owned()));
     }
-    let writer = config::take_secondaries_for_tests(config::ConfigManager::open(&roots).unwrap());
+    let writer = config::ConfigManager::open(&roots).unwrap();
     writer
         .submit(
             config::Command {
@@ -109,7 +108,8 @@ pub(crate) fn served_with(role: Role, secondaries: &[(&str, &str)]) -> Served {
         .unwrap();
     drop(writer);
     let live = Arc::new(config::Live::starting());
-    let manager = config::take_secondaries_for_tests(config::ConfigManager::open(&roots).unwrap())
+    let manager = config::ConfigManager::open(&roots)
+        .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();

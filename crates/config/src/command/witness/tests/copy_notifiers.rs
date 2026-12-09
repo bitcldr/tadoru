@@ -159,9 +159,7 @@ fn a_restart_serves_the_stored_copy_with_the_notifiers_in_force() {
     load(&manager, copy_of(5, ""), NOW + 200).unwrap();
     assert_eq!(served(&live), expect(&["192.0.2.53"], None));
     drop(manager);
-    let writer = ConfigManager::open(&roots_of(&dir))
-        .unwrap()
-        .with_secondaries();
+    let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
     writer.recover(NOW + 300).unwrap();
     generation(
         &writer,

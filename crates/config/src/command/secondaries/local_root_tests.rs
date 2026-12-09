@@ -38,9 +38,9 @@ fn refusal(answer: Result<u64, CommandError>) -> crate::error::ConfigError {
 }
 
 /// A manager that keeps the kind refused refuses a revision with a local root, naming `kind` of
-/// its `zone.toml`, and writes nothing. The switch of the secondaries does not take it. With its
-/// own switch on, the same revision is taken, and the set of zones of the revision holds no zone
-/// at its id. Break: the refusal of the kind dropped from the judge of a revision.
+/// its `zone.toml`, and writes nothing, though the manager takes a secondary. With its own switch
+/// on, the same revision is taken, and the set of zones of the revision holds no zone at its id.
+/// Break: the refusal of the kind dropped from the judge of a revision.
 #[test]
 fn the_switch_keeps_a_local_root_out_of_a_revision() {
     let (_dir, manager) = manager();
@@ -55,11 +55,6 @@ fn the_switch_keeps_a_local_root_out_of_a_revision() {
             ),
         "{refused}"
     );
-    assert_eq!(manager.generations.current().unwrap(), before);
-
-    let manager = manager.with_secondaries();
-    let refused = refusal(write(&manager, "add-root-secondaries", "root", LOCAL_ROOT));
-    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
     assert_eq!(manager.generations.current().unwrap(), before);
 
     let manager = manager.with_local_roots();

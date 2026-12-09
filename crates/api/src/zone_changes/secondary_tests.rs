@@ -78,20 +78,24 @@ async fn a_secondary_is_made_with_its_primaries() {
     );
 }
 
-/// A build that does not serve the kind yet refuses a secondary as its applier judges it, and
-/// writes nothing. Break: a route that writes the file past the judge.
+/// Test 34. The server of the tests, whose manager has no hook of the tests, makes a secondary:
+/// the answer is a success, and `zone.toml` lands with the primaries of the request. Break: keep
+/// the switch of the kind in the judge, and the answer is `422` with the setting `kind`.
 #[tokio::test]
-async fn the_build_that_does_not_serve_the_kind_refuses_a_secondary() {
+async fn a_manager_with_no_hook_makes_a_secondary() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
     let body = r#"{"id": "made-test", "name": "made.test", "kind": "secondary", "primaries": ["192.0.2.53"]}"#;
     let (status, answer) = json_of(&router, post(body, &[])).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let meta = manager
+        .roots()
+        .config
+        .path
+        .join("zones/made-test/zone.toml");
     assert_eq!(
-        answer["type"], "/problems/invalid-configuration",
-        "{answer}"
+        std::fs::read_to_string(meta).ok().as_deref(),
+        Some("name = \"made.test\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n")
     );
-    assert_eq!(answer["setting"], "kind", "{answer}");
-    assert!(!manager.roots().config.path.join("zones/made-test").exists());
 }
 
 /// The refusal of a body of a secondary, its status, its type, its setting and its words.

@@ -6,11 +6,10 @@ use zone::Emptied;
 use super::*;
 use crate::command::witness::lists::EmptiedLists;
 
-/// A manager that keeps the lists and takes secondaries, serving `example.test`, padded, at serial
-/// 2, beside the secondary `copy.test`, which holds no copy.
+/// A manager that keeps the lists, serving `example.test`, padded, at serial 2, beside the
+/// secondary `copy.test`, which holds no copy.
 fn beside_a_secondary() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, live) = manager_with(DifferenceLists::Kept);
-    let manager = manager.with_secondaries();
     let meta = policy("example.test", "");
     let records = padded("example.test", 2);
     generation(

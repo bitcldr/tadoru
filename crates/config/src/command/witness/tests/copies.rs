@@ -134,7 +134,6 @@ fn opened(dir: &tempfile::TempDir, now: i64) -> (ConfigManager, Arc<Live>) {
     let manager = ConfigManager::open(&roots_of(dir))
         .unwrap()
         .with_live(Arc::clone(&live))
-        .with_secondaries()
         .with_difference_lists(DifferenceLists::Kept);
     START_WALL.with(|wall| wall.set(now));
     manager.set_wall_clock_for_tests(start_wall);
@@ -148,9 +147,7 @@ fn opened(dir: &tempfile::TempDir, now: i64) -> (ConfigManager, Arc<Live>) {
 pub(super) fn secondary() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, _live) = serving();
     drop(manager);
-    let writer = ConfigManager::open(&roots_of(&dir))
-        .unwrap()
-        .with_secondaries();
+    let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
     writer.recover(NOW).unwrap();
     generation(&writer, "secondary", copy_meta(&["192.0.2.53"]), NOW + 10);
     drop(writer);

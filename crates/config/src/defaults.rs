@@ -1368,7 +1368,7 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: zone.toml names none of them. The refresh of the SOA of its copy is held
 #: between min_refresh and max_refresh, and its retry between min_retry and
 #: max_retry, then to at most the refresh. A key of a zone.toml takes the place
-#: of the key here. This build reads a secondary and does not serve one yet.
+#: of the key here.
 #:
 #: The least time between two checks of the serial, in seconds. Between 60 and
 #: 2147483647.

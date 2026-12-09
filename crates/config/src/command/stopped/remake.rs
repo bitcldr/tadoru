@@ -522,7 +522,8 @@ impl ConfigManager {
     /// zone of `read` as the next start reads it after the command: at its files after a remake,
     /// or replayed to the point of a cut. Each other zone of an operator is read as the start reads
     /// it, without a write ([`crate::command::journal::updates::ReadFor::Generation`]), and one stopped for its
-    /// journal counts by its name. The rules of a set run on that set, and then the checks across
+    /// journal counts by its name, as does a catalog zone or a secondary over a trace of a journal
+    /// under its id. The rules of a set run on that set, and then the checks across
     /// the files.
     ///
     /// A refusal names the rule. It also covers a set that the start would serve with another
@@ -553,6 +554,12 @@ impl ConfigManager {
             .filter(|zone| zone.origin() == Origin::Operator && *zone.id() != id);
         for other in others {
             let name = other.id().as_str();
+            // A catalog zone or a secondary over a trace of a journal under its id stops, as the
+            // start stops it, and nothing of that place is read.
+            if let Some(reason) = self.over_a_journal(&read.unserved, other.id()) {
+                stops.push((other.id().clone(), std::sync::Arc::from(reason.as_str())));
+                continue;
+            }
             let reading = self.replay_one(
                 &read.zones_dir,
                 other,

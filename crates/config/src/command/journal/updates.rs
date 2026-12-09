@@ -17,6 +17,7 @@ use zone::{Origin, ZoneId};
 
 use crate::command::ZonesHandle;
 use crate::command::applying::Applying;
+use crate::command::secondaries::Journalless;
 use crate::command::zone_files::{checkpoint, room};
 use crate::command::{Command, CommandError, ConfigManager, Payload, Run, summarize, witness};
 use crate::live::Snapshot;
@@ -1554,8 +1555,21 @@ impl ConfigManager {
         else {
             return Ok(Held::default());
         };
+        // A load does not lift the stop of a secondary over a trace of a journal under its id, which
+        // holds until that journal is gone: the zone stays stopped, as the start and each
+        // generation stop it, and does not turn from stopped to served and back.
+        if matches!(writing, Writing::Load)
+            && served.stopped().is_some()
+            && let Some(kind) = Journalless::in_snapshot(&published, updated)
+            && let Some(trace) = self.journal_trace(updated)
+        {
+            let reason = super::super::secondaries::journalless_with_journal(kind, updated, &trace);
+            return Err(UpdateFailed::failed(format!(
+                "zone {updated} is stopped: {reason}"
+            )));
+        }
         // The stop of a zone that waits for its `SerialMove` is the move's own.
-        // A load serves a zone that is stopped `unloaded` or `expired`.
+        // A load serves a zone that a stop of its copy holds, such as `unloaded` or `expired`.
         let own = matches!(writing, Writing::Load)
             || (matches!(writing, Writing::SerialMove)
                 && served.stopped().is_some()
@@ -1614,6 +1628,19 @@ impl ConfigManager {
                 && let Some(trace) = self.journal_trace(&id)
             {
                 let reason = super::super::secondaries::catalog_with_journal(&id, &trace);
+                out.stops.push((id, Arc::from(reason.as_str())));
+                continue;
+            }
+            // A secondary keeps no journal either: over a trace of a journal under its id it stops
+            // as the start stops it, and nothing of that place is read.
+            if Journalless::in_snapshot(&published, &id) == Some(Journalless::Secondary)
+                && let Some(trace) = self.journal_trace(&id)
+            {
+                let reason = super::super::secondaries::journalless_with_journal(
+                    Journalless::Secondary,
+                    &id,
+                    &trace,
+                );
                 out.stops.push((id, Arc::from(reason.as_str())));
                 continue;
             }
@@ -1762,18 +1789,17 @@ impl ConfigManager {
         for served in operators {
             let id = served.id().clone();
             let recorded = ZoneRecord::in_generation(&record, &id);
-            if reader == ReadFor::Start {
-                replayed.read.push(id.clone());
-            }
-            // A catalog zone takes no journal, so a journal of a primary under its id stops it
-            // rather than replay onto the records that the server builds.
-            if unserved.catalogs.contains(&id)
-                && let Some(trace) = self.journal_trace(&id)
-            {
-                let reason = super::super::secondaries::catalog_with_journal(&id, &trace);
+            // A catalog zone and a secondary take no journal, so a journal of a primary under its
+            // id stops it rather than replay onto the records that the server builds or copies.
+            // The start reads no freeze state there, so the id is not read: a later turn of the
+            // zone into a primary reads that journal for its doubt.
+            if let Some(reason) = self.over_a_journal(&unserved, &id) {
                 tracing::error!(zone = %id, %reason, "the zone is stopped");
                 replayed.stopped.push((id, reason));
                 continue;
+            }
+            if reader == ReadFor::Start {
+                replayed.read.push(id.clone());
             }
             match self.replay_one(&zones_dir, served, recorded, revision, reader) {
                 Ok(one) => {
@@ -2041,17 +2067,11 @@ impl crate::command::Locked<'_> {
                     Stop::Differs(reason.to_string()).refusal()
                 )));
             }
-            // A catalog zone over a trace of a journal under its id is stopped, as the start stops
-            // it, and nothing of that place is read as its journal.
-            let catalog_trace = unserved
-                .catalogs
-                .contains(id)
-                .then(|| self.journal_trace(id))
-                .flatten();
-            let reading = match &catalog_trace {
-                Some(trace) => Err(Stop::Journal(
-                    super::super::secondaries::catalog_with_journal(id, trace),
-                )),
+            // A catalog zone or a secondary over a trace of a journal under its id is stopped, as
+            // the start stops it, and nothing of that place is read as its journal.
+            let over = self.over_a_journal(&unserved, id);
+            let reading = match &over {
+                Some(reason) => Err(Stop::Journal(reason.clone())),
                 None => self.replay_one(
                     &zones_dir,
                     served,
@@ -2063,7 +2083,7 @@ impl crate::command::Locked<'_> {
             // A zone under an id that this process has not read, such as one made again over a
             // kept journal, gets the doubt of its freeze state from this reading. An id
             // that the start read keeps its answer: only this process wrote its journal since.
-            if catalog_trace.is_none() && !self.freeze_state_read(id) {
+            if over.is_none() && !self.freeze_state_read(id) {
                 let doubt = match &reading {
                     Ok(one) => {
                         self.doubt_of_reading(id, one.gone, one.journal, ReadFor::Generation)

@@ -266,8 +266,9 @@ async fn a_viewer_is_refused_the_refresh_of_a_secondary() {
 }
 
 /// The words of `zone-pending`, `refresh-not-running` and `refresh-busy` name a secondary zone for
-/// a secondary, and a stub zone for a stub. With no end of the refresh of the secondaries, a
-/// secondary reads that its timers still refresh it. Break: one set of words for both kinds.
+/// a secondary, and a stub zone for a stub. With no end of the refresh of the secondaries, or with
+/// a closed one, a secondary reads that no task refreshes the secondary zones. Break: one set of
+/// words for both kinds. Break: the words of a build with no refresh on demand of a secondary.
 #[tokio::test]
 async fn the_words_of_each_answer_name_the_kind() {
     let mut served = server(Role::Operator);
@@ -294,9 +295,7 @@ async fn the_words_of_each_answer_name_the_kind() {
     let (_, _, body) = call(&router, post_refresh("copy-test", "")).await;
     assert_eq!(
         detail(&body),
-        "this build takes no refresh on demand of the secondary zone copy-test yet, so nothing \
-         can take the ask. Its timers and each NOTIFY of its primaries still refresh it, and \
-         secondary in GET /api/zones/copy-test shows where its copy stands"
+        "no task refreshes the secondary zones, so nothing can take the ask"
     );
     let (sender, asks) = tokio::sync::mpsc::channel::<zone::RefreshAsk>(1);
     drop(asks);
