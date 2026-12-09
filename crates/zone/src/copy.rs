@@ -65,11 +65,13 @@ use crate::{
 mod file;
 mod root;
 mod set;
+mod stamp;
 mod timers;
 mod tries;
 
 pub use file::{COPY_FILE, CopyField, CopyHeader, CopyHeaderError, CopyMark, CopyReadError};
 pub use root::RootRecords;
+pub use stamp::CopyStamp;
 pub use timers::{CopyBounds, CopyBoundsError, CopyDeadline, CopyTimers};
 pub use tries::{
     CopyLastTry, CopyOutcome, CopyState, CopyTransferKind, CopyTries, CopyTry, CopyVerification,

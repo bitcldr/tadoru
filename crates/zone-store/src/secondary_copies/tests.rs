@@ -259,6 +259,30 @@ fn a_check_that_does_not_read_counts_for_nothing() {
     assert_eq!(stored.deadline(), at(2_000));
 }
 
+/// The last check of a stored copy is the `checked` of `secondary.checked` where that file gave the
+/// deadline, and none where the file is absent, names another serial, or names a check before the
+/// transfer, so a start never shows a check that the deadline does not follow.
+#[test]
+fn the_last_check_follows_the_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    load(root, 2, at(2_000));
+    let checked = |root: &Path| read(root, &id(), &apex()).unwrap().unwrap().checked();
+    assert_eq!(checked(root), None, "no secondary.checked");
+    check(root, 2, at(3_000));
+    assert_eq!(checked(root), Some(at(60)));
+    check(root, 3, at(3_000));
+    assert_eq!(checked(root), None, "another serial");
+    stage(root, &id(), &copy(2), from(), at(100), at(2_000), MARK)
+        .unwrap()
+        .install()
+        .unwrap();
+    check(root, 2, at(3_000));
+    let stored = read(root, &id(), &apex()).unwrap().unwrap();
+    assert_eq!(stored.checked(), None, "a check before the transfer");
+    assert_eq!(stored.deadline(), at(2_000));
+}
+
 /// A copy whose header does not read, whose records break a rule of a copy, or which is not UTF-8
 /// is damaged: its read fails, it goes aside over an older one, and the next read finds no copy.
 /// So are a mark that does not read, a form that this build does not know, such as one that a

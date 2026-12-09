@@ -40,7 +40,7 @@ use std::time::{Instant, SystemTime};
 
 use dns_proto::transfer::Difference;
 use dns_proto::{Name, Serial};
-use zone::copy::{Copy, CopyDeadline, CopyTimers};
+use zone::copy::{Copy, CopyDeadline, CopyStamp, CopyTimers};
 use zone::{ContentDigest, Origin, ZoneId, ZoneWarning};
 use zone_store::secondary_copies::{Checked, PlaceError, Staged};
 
@@ -237,7 +237,8 @@ pub enum LoadRefused {
 }
 
 /// The copy of a secondary that the applier holds, with the deadline that it serves to, which the
-/// task of the zone shares, the primary that gave it, and what the start found of it.
+/// task of the zone shares, its stamp, which names the primary that gave it, and what the start
+/// found of it.
 #[derive(Debug, Clone)]
 pub struct HeldCopy {
     copy: Arc<Copy>,
@@ -247,7 +248,10 @@ pub struct HeldCopy {
     /// ([`zone::Zone::copy_deadline`]). Each copy has its own: a load of a new copy never moves
     /// the cell of the copy before, which a query that holds the zone before still reads.
     deadline: CopyDeadline,
-    from: SocketAddr,
+    /// The stamp of this copy, the very stamp that its zone carries ([`zone::Zone::copy_stamp`]):
+    /// the primary that gave it, its transfer, and the cell of its last check. It is the only
+    /// place that names the primary of the copy.
+    stamp: CopyStamp,
     /// What the start found of the copy that it read from the disk, and `None` for a copy that a
     /// load put in place.
     start: Option<StartCheck>,
@@ -324,9 +328,14 @@ impl HeldCopy {
         &self.deadline
     }
 
-    /// The primary that gave the copy.
+    /// The primary that gave the copy, as its stamp names it.
     pub fn from(&self) -> SocketAddr {
-        self.from
+        self.stamp.from()
+    }
+
+    /// The stamp of the copy, which its zone carries too.
+    pub fn stamp(&self) -> &CopyStamp {
+        &self.stamp
     }
 
     /// What the start found of the copy, where the start read it from the disk.
@@ -335,7 +344,7 @@ impl HeldCopy {
     }
 
     /// This copy of the book with `copy` in its place, the same copy with other values of
-    /// `zone.toml`: the digest, the deadline and the primary stay.
+    /// `zone.toml`: the digest, the deadline and the stamp stay.
     pub(in crate::command) fn with_copy(self, copy: Arc<Copy>) -> Self {
         Self { copy, ..self }
     }
@@ -487,13 +496,16 @@ impl ConfigManager {
                 .map_err(LoadRefused::Source)?;
         }
         // The values of the revision in force, which a revision that landed since the read above
-        // changed, and a cell of its own for the deadline of the new copy, which its zone answers
-        // by. The copy of a transfer holds its zone alone, so the zone takes both in place. The
-        // cell of the copy before stays as it is, so a query that still holds that zone reads its
-        // own deadline, and a load that fails below moves no deadline.
+        // changed, a cell of its own for the deadline of the new copy, which its zone answers by,
+        // and a stamp of its own. The copy of a transfer holds its zone alone, so the zone takes
+        // them in place. The cells of the copy before stay as they are, so a query that still
+        // holds that zone reads its own deadline, and a load that fails below moves nothing.
+        let stamp = CopyStamp::new(load.from, load.transferred, load.transferred);
+        let ended = Kept::of(&load);
         let copy = Arc::new(
             with_served_values(&published, id, load.copy)
-                .with_deadline(&CopyDeadline::new(load.expires)),
+                .with_deadline(&CopyDeadline::new(load.expires))
+                .with_stamp(&stamp),
         );
         let zone = copy.zone();
         // Step 2: the serial witness judges the copy. The row covers the expire of the copy after
@@ -528,9 +540,10 @@ impl ConfigManager {
                 };
                 installed.map_err(LoadRefused::Source)?;
                 checked.map_err(LoadRefused::Check)?;
+                // The copy that serves stays, with its primary and its transfer, and the transfer
+                // counts as a check that found it current: its last check moves.
                 let kept = served_copy(&published, locked.held_copy(id).as_ref(), id);
-                let held =
-                    locked.keep_copy(id, kept.unwrap_or(copy), digest, load.expires, load.from);
+                let held = locked.keep_copy(id, kept.unwrap_or(copy), digest, ended);
                 return Ok(Committed::new(CopyLoaded::Current { serial }, held));
             }
             // The zone in force serves the serial with other records than its row names, and one
@@ -595,7 +608,7 @@ impl ConfigManager {
         }
         // Step 7: the publish.
         locked.publish_copy_zones(zones);
-        let held = locked.keep_copy(id, copy, digest, load.expires, load.from);
+        let held = locked.keep_copy(id, copy, digest, ended);
         emptied.log(locked);
         tracing::info!(
             zone = %id,
@@ -710,30 +723,32 @@ impl Locked<'_> {
         self.zone_book().held_copy(id)
     }
 
-    /// Hold `copy`, whose zone has the digest `digest`, as the copy of zone `id`, which `from`
-    /// gave, serving to `expires`, and give the copy that the book holds now. The deadline is the
-    /// cell that the zone of the copy answers by, which takes `expires`: a new copy brings a cell
-    /// of its own, and a load that finds its copy served moves the cell of that copy, as a check
-    /// does. Where that move brings the deadline earlier, the count of the zones moves, so a
-    /// reader of the published cells, which no publish wakes here, reads it again.
+    /// Hold `copy`, whose zone has the digest `digest`, as the copy of zone `id` that a load
+    /// committed, with what `load` kept of it, and give the copy that the book holds now. The
+    /// deadline is the cell that the zone of the copy answers by, which takes the `expires` of the
+    /// load: a new copy brings a cell of its own, and a load that finds its copy served moves the
+    /// cell of that copy, as a check does. Where that move brings the deadline earlier, the count
+    /// of the zones moves, so a reader of the published cells, which no publish wakes here, reads
+    /// it again. The stamp is the one that the zone of the copy carries, whose last check then
+    /// takes the end of the transfer of the load, after the deadline, as a check moves the two.
     fn keep_copy(
         &self,
         id: &ZoneId,
         copy: Arc<Copy>,
         digest: ContentDigest,
-        expires: SystemTime,
-        from: SocketAddr,
+        load: Kept,
     ) -> HeldCopy {
         let before = copy.zone().copy_deadline().map(CopyDeadline::at);
-        let deadline = cell_of(&copy, expires);
+        let deadline = cell_of(&copy, load.expires);
         if before.is_some_and(|before| deadline.at() < before) {
             self.moved_deadline();
         }
+        let stamp = stamp_of(&copy, &load);
         let held = HeldCopy {
             copy,
             digest,
             deadline,
-            from,
+            stamp,
             start: None,
         };
         self.zone_book().keep_copy(id, held.clone());
@@ -798,6 +813,44 @@ fn cell_of(copy: &Copy, expires: SystemTime) -> CopyDeadline {
             cell.clone()
         }
         None => CopyDeadline::new(expires),
+    }
+}
+
+/// What a load gives the copy that the book keeps: the primary of the transfer, its end, and the
+/// deadline that the load set. The parts of a load that it does not move out.
+struct Kept {
+    from: SocketAddr,
+    transferred: SystemTime,
+    expires: SystemTime,
+}
+
+impl Kept {
+    fn of(load: &CopyLoad) -> Self {
+        Self {
+            from: load.from,
+            transferred: load.transferred,
+            expires: load.expires,
+        }
+    }
+}
+
+/// The stamp that the zone of `copy` carries, with its last check moved to the end of the transfer
+/// of `load`. Every copy that a load keeps has one, which the load gave it or the copy that serves
+/// carries. A copy with none gets a stamp of `load` that its zone does not carry.
+fn stamp_of(copy: &Copy, load: &Kept) -> CopyStamp {
+    debug_assert!(
+        copy.zone().copy_stamp().is_some(),
+        "a copy that a load keeps carries a stamp of its own"
+    );
+    match copy.zone().copy_stamp() {
+        Some(stamp) => {
+            // The header on the disk now names this transfer, so a check before it counts for
+            // nothing there, and the floor of the last check follows it.
+            stamp.raise_floor(load.transferred);
+            stamp.set_checked(load.transferred);
+            stamp.clone()
+        }
+        None => CopyStamp::new(load.from, load.transferred, load.transferred),
     }
 }
 

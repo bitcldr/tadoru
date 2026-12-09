@@ -328,8 +328,9 @@ fn a_rename_that_fails_keeps_the_copy_before() {
 /// its try, as the file that stands holds the same serial and digest: the install deletes the
 /// check before its rename. The load fails, the zone and the book keep the copy, and no temporary
 /// file stays. Both a failure that the test asks for before the install, and a rename over a
-/// directory that stands at `secondary.zone`, after the deletion of the check. The control: the
-/// check before the load. Break: the check written only where the install worked.
+/// directory that stands at `secondary.zone`, after the deletion of the check. The last check of
+/// the stamp stays. The control: the check before the load. Break: the check written only where
+/// the install worked, or the last check moved before the writes.
 #[test]
 fn a_current_copy_whose_install_fails_keeps_a_check() {
     for real in [false, true] {
@@ -337,6 +338,12 @@ fn a_current_copy_whose_install_fails_keeps_a_check() {
         load(&manager, copy_of(5, ""), NOW + 200).unwrap();
         let before = check_on_disk(&manager);
         assert!(before.is_some(), "{real}");
+        let last_check = manager
+            .zones()
+            .held_copy(&copy_id())
+            .unwrap()
+            .stamp()
+            .checked();
         let path = zone_store::secondary_copies::path(&manager.roots.state.path, &copy_id());
         if real {
             std::fs::remove_file(&path).unwrap();
@@ -363,6 +370,7 @@ fn a_current_copy_whose_install_fails_keeps_a_check() {
         assert_eq!(row.map(|row| row.serial.value()), Some(5), "{real}");
         let held = manager.zones().held_copy(&copy_id()).unwrap();
         assert_eq!(held.copy().zone().soa().serial.value(), 5, "{real}");
+        assert_eq!(held.stamp().checked(), last_check, "{real}");
         assert_eq!(temporaries(&manager), Vec::<String>::new(), "{real}");
     }
 }

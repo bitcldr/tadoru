@@ -60,6 +60,7 @@ mod refreshed;
 mod replay;
 mod serial;
 mod served;
+mod stopped;
 mod stub;
 mod stub_learn;
 mod stub_set;
@@ -1475,6 +1476,9 @@ pub struct Zone {
     /// EDNS EXPIRE of an answer reads: one cell for each copy, shared by every clone of the zone,
     /// so a check moves it with no publish. `None` for every other zone, and for a stopped one.
     deadline: Option<copy::CopyDeadline>,
+    /// The stamp of the copy that this zone serves or served ([`copy::Copy::with_stamp`]): its
+    /// primary, its transfer and its last check, which the API reads. A stop keeps it.
+    stamp: Option<copy::CopyStamp>,
 }
 
 /// The values that a zone's `zone.toml` sets in place of `[zones]` of `server.toml`.
@@ -2081,6 +2085,7 @@ impl Zone {
             unloaded: false,
             copied: rules == Rules::Copy,
             deadline: None,
+            stamp: None,
         };
         // `cuts` took names out of `names`, which leaves room and tombstones that the capacity of a
         // map does not report. The charge of the memory of a version reads the capacity, so each
@@ -2770,51 +2775,6 @@ impl Zone {
     /// Who can change the zone with an update, or `None` where nobody can.
     pub fn policy(&self) -> Option<&UpdatePolicy> {
         self.policy.as_ref()
-    }
-
-    /// The zone stopped with `reason`: the query path answers SERVFAIL for every name in it.
-    ///
-    /// A stopped zone keeps its name alone: its id, apex, SOA, shape, origin and policy. Its
-    /// records, its names, its ANAMEs and its warnings go, so [`Zone::records`] and [`Zone::names`]
-    /// give 0. It never holds records again: [`Zone::update`] and [`Zone::replay`] refuse it. A
-    /// stopped zone at its files could otherwise double the memory of a set.
-    pub fn with_stopped(self, reason: Arc<str>) -> Self {
-        self.stopped_from(reason)
-    }
-
-    /// [`Zone::with_stopped`] from a shared zone, which copies none of its records.
-    pub fn stopped_from(&self, reason: Arc<str>) -> Self {
-        Self {
-            id: self.id.clone(),
-            apex: self.apex.clone(),
-            soa: self.soa.clone(),
-            soa_ttl: self.soa_ttl,
-            names: HashMap::new(),
-            empty: HashSet::new(),
-            cuts: HashMap::new(),
-            dnames: HashMap::new(),
-            glue: HashMap::new(),
-            warnings: Vec::new(),
-            shape: self.shape,
-            origin: self.origin,
-            anames: HashMap::new(),
-            policy: self.policy.clone(),
-            stopped: Some(reason),
-            frozen: None,
-            enabled: self.enabled,
-            off: Vec::new(),
-            overrides: self.overrides.clone(),
-            split: self.split,
-            record_expiry: self.record_expiry,
-            // A stopped zone holds no record, so it holds no time and no note.
-            times: HashMap::new(),
-            notes: HashMap::new(),
-            soa_comment: None,
-            unloaded: self.unloaded,
-            copied: self.copied,
-            // A stopped zone answers nothing, so it carries no deadline to answer by.
-            deadline: None,
-        }
     }
 
     /// Whether every time of this zone is the time of a record that it serves and that is no SOA,

@@ -33,13 +33,15 @@ fn read(id: &str, apex: &str) -> Read {
     let copy = Copy::read(id.clone(), apex, &text).unwrap().1;
     let digest = copy.zone().digest();
     let cell = CopyDeadline::new(std::time::SystemTime::UNIX_EPOCH);
+    let epoch = std::time::SystemTime::UNIX_EPOCH;
+    let stamp = zone::copy::CopyStamp::new("192.0.2.53:53".parse().unwrap(), epoch, epoch);
     Read {
         id,
         held: HeldCopy {
-            copy: Arc::new(copy.with_deadline(&cell)),
+            copy: Arc::new(copy.with_deadline(&cell).with_stamp(&stamp)),
             digest,
             deadline: cell,
-            from: "192.0.2.53:53".parse().unwrap(),
+            stamp,
             start: None,
         },
         fate: Fate::Serves(None),

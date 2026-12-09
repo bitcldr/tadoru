@@ -173,9 +173,23 @@ impl Served {
     /// with the deadline of a week. The deadline, in seconds since 1970.
     pub(crate) fn load(&self, serial: u32, lines: &str) -> u64 {
         let now = now_seconds();
+        let from: SocketAddr = "192.0.2.53:53".parse().unwrap();
+        self.load_with(serial, lines, from, now, config::CopyTransfer::Whole);
+        now + WEEK
+    }
+
+    /// Load the copy at `serial` with `lines` through the load of the applier, from `from` by
+    /// `transfer`, transferred at `now` with the deadline of a week, and give what the load did.
+    pub(crate) fn load_with(
+        &self,
+        serial: u32,
+        lines: &str,
+        from: SocketAddr,
+        now: u64,
+        transfer: config::CopyTransfer,
+    ) -> config::CopyLoaded {
         let expires = now + WEEK;
         let copy = copy_of(serial, lines);
-        let from: SocketAddr = "192.0.2.53:53".parse().unwrap();
         let snapshot = Arc::clone(&self.manager.zones().zone_view().unwrap().snapshot);
         let zonemd = self
             .manager
@@ -204,14 +218,13 @@ impl Served {
                     from,
                     transferred: whole(now),
                     expires: whole(expires),
-                    transfer: config::CopyTransfer::Whole,
+                    transfer,
                     deadline: Instant::now() + Duration::from_secs(600),
                     zonemd,
                 },
-                i64::try_from(now).unwrap(),
+                i64::try_from(now_seconds()).unwrap(),
             )
-            .unwrap();
-        expires
+            .unwrap()
     }
 
     /// The zone `copy-test` that the view serves.
@@ -354,7 +367,13 @@ async fn one_secondary_with_a_copy_gives_each_field() {
             "notify_from": ["198.51.100.0/24"],
             "bounds": {"min_refresh": 600, "max_refresh": 86400, "min_retry": 60, "max_retry": 1800},
             "state": "fresh",
-            "copy": {"serial": 5, "expires": expires},
+            "copy": {
+                "serial": 5,
+                "from": "192.0.2.53:53",
+                "transferred": expires - WEEK,
+                "checked": expires - WEEK,
+                "expires": expires,
+            },
             "timers": {"refresh": 600, "retry": 600, "expire": WEEK},
             "next_check_at": at + 600,
             "last_try": {
@@ -446,9 +465,11 @@ async fn a_copy_read_after_a_real_expiry_keeps_its_serial_and_timers() {
     let expires = served.load(7, "");
     let before = served.one().await;
     assert!(before.get("serving").is_none(), "{before}");
+    let stamp =
+        json!({"from": "192.0.2.53:53", "transferred": expires - WEEK, "checked": expires - WEEK});
     assert_eq!(
         before["secondary"]["copy"],
-        json!({"serial": 7, "expires": expires}),
+        json!({"serial": 7, "from": stamp["from"], "transferred": stamp["transferred"], "checked": stamp["checked"], "expires": expires}),
         "{before}"
     );
     served.expire();
@@ -458,7 +479,11 @@ async fn a_copy_read_after_a_real_expiry_keeps_its_serial_and_timers() {
     assert_eq!(row["serial"], 7, "{row}");
     assert!(row.get("records").is_none(), "{row}");
     let secondary = &row["secondary"];
-    assert_eq!(secondary["copy"], json!({"serial": 7}), "{secondary}");
+    assert_eq!(
+        secondary["copy"],
+        json!({"serial": 7, "from": stamp["from"], "transferred": stamp["transferred"], "checked": stamp["checked"]}),
+        "{secondary}"
+    );
     assert_eq!(
         secondary["timers"],
         json!({"refresh": 600, "retry": 600, "expire": WEEK}),
@@ -495,7 +520,7 @@ async fn the_records_of_an_expired_copy_are_a_503_that_says_so() {
 #[tokio::test]
 async fn a_witness_behind_stop_stays_stopped_and_keeps_its_copy() {
     let served = served();
-    served.load(7, "");
+    let expires = served.load(7, "");
     let view = served.manager.zones().zone_view().unwrap();
     let mut statuses = view.zones().unwrap().clone();
     let reason: Arc<str> = Arc::from(config::STOP_WITNESS_BEHIND);
@@ -515,7 +540,12 @@ async fn a_witness_behind_stop_stays_stopped_and_keeps_its_copy() {
     let row = served.one().await;
     assert_eq!(row["serving"], "stopped", "{row}");
     assert_eq!(row["reason"], config::STOP_WITNESS_BEHIND, "{row}");
-    assert_eq!(row["secondary"]["copy"], json!({"serial": 7}), "{row}");
+    let transferred = expires - WEEK;
+    assert_eq!(
+        row["secondary"]["copy"],
+        json!({"serial": 7, "from": "192.0.2.53:53", "transferred": transferred, "checked": transferred}),
+        "{row}"
+    );
     let (status, _, body) = call(&served.router(), get("/api/zones/copy-test/records")).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     let problem: Value = serde_json::from_str(&body).unwrap();
@@ -907,3 +937,5 @@ fn the_values_of_a_secondary_are_named_by_literal() {
         schemas["CopyRow"]
     );
 }
+
+mod stamp;

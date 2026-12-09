@@ -328,9 +328,10 @@ fn an_expired_copy_serves_again_after_a_check_that_works() {
 }
 
 /// A check whose row fails writes nothing more: the check on the disk, the deadline in memory and
-/// the row stay as they were, for a zone that serves its copy with the row lowered by hand, and for
-/// one whose revision raised its bounds. The control: the same checks with no failure take. Break:
-/// the deadline or the check written before the row.
+/// the row stay as they were, and so does the last check of the stamp, for a zone that serves its
+/// copy with the row lowered by hand, and for one whose revision raised its bounds. The control:
+/// the same checks with no failure take. Break: the deadline, the last check or the check written
+/// before the row.
 #[cfg(debug_assertions)]
 #[test]
 fn a_check_whose_row_fails_writes_nothing_more() {
@@ -350,12 +351,8 @@ fn a_check_whose_row_fails_writes_nothing_more() {
         }
         let row = held_row(&manager);
         let text = check_on_disk(&manager);
-        let deadline = manager
-            .zones()
-            .held_copy(&copy_id())
-            .unwrap()
-            .deadline()
-            .at();
+        let held = manager.zones().held_copy(&copy_id()).unwrap();
+        let (deadline, last_check) = (held.deadline().at(), held.stamp().checked());
         let before = standing(&manager, &live);
         super::copies::fail_next_row(&manager);
         let check = check_from(5, NOW + 300, primary());
@@ -368,6 +365,7 @@ fn a_check_whose_row_fails_writes_nothing_more() {
         assert_eq!(held_row(&manager), row, "{raised}");
         let held = manager.zones().held_copy(&copy_id()).unwrap();
         assert_eq!(held.deadline().at(), deadline, "{raised}");
+        assert_eq!(held.stamp().checked(), last_check, "{raised}");
         assert_eq!(standing(&manager, &live), before, "{raised}");
         let taken = manager.zones().checked(&copy_id(), &check, NOW + 400);
         assert!(taken.is_ok(), "{raised}: {taken:?}");

@@ -85,6 +85,10 @@ impl Zone {
             self.soa_comment
                 .as_ref()
                 .map_or(0, |comment| heap_block(comment.len())),
+            // The cell of the last check of a copy, which every clone of its stamp shares.
+            self.stamp
+                .as_ref()
+                .map_or(0, |_| heap_block(16 + size_of::<u64>())),
         ];
         let held = sum(parts);
         held.saturating_add(held / SLACK)

@@ -35,7 +35,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use dns_proto::Name;
-use zone::copy::{CopyDeadline, CopyMark};
+use zone::copy::{CopyDeadline, CopyMark, CopyStamp};
 use zone::zonemd::ZonemdOutcome;
 use zone::{ZoneId, Zones};
 use zone_store::secondary_copies::{CopyUnread, PlaceError, Stored};
@@ -428,20 +428,22 @@ impl Locked<'_> {
         let header = stored.header();
         let (from, transferred, expires) = (header.from(), header.transferred(), header.expires());
         let deadline = stored.deadline();
+        // The last check where `secondary.checked` gave the deadline, and else the transfer.
+        let stamp = CopyStamp::new(from, transferred, stored.checked().unwrap_or(transferred));
         let mut copy = stored.into_copy();
         let served = served_zone(snapshot, id);
         if let Some(served) = served {
             copy = copy.with_values_of(served);
         }
         let digest = copy.zone().digest();
-        // The cell of the deadline that the zone of the copy answers by, before any set takes
-        // the zone, so the set and the book share it.
+        // The cell of the deadline that the zone of the copy answers by, and its stamp, before
+        // any set takes the zone, so the set and the book share them.
         let cell = CopyDeadline::new(deadline);
         let held = HeldCopy {
-            copy: Arc::new(copy.with_deadline(&cell)),
+            copy: Arc::new(copy.with_deadline(&cell).with_stamp(&stamp)),
             digest,
             deadline: cell,
-            from,
+            stamp,
             start,
         };
         let zone = held.copy.zone();

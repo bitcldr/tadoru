@@ -61,6 +61,7 @@ impl Zone {
             unloaded: true,
             copied: false,
             deadline: None,
+            stamp: None,
         }
     }
 

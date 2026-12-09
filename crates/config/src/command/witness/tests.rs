@@ -1031,6 +1031,7 @@ mod copy_journals;
 #[cfg(debug_assertions)]
 mod copy_lists;
 mod copy_notifiers;
+mod copy_stamps;
 mod copy_start;
 mod copy_steps;
 mod copy_zonemd;

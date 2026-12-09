@@ -3266,6 +3266,22 @@ The refresh is held between `min_refresh` and `max_refresh`. The retry is held b
 `min_refresh` here above the `max_refresh` of the table is refused, and the refusal names the key
 of this file. A primary and a stub refuse the four keys.
 
+`GET /api/zones/{id}` shows the copy that a secondary holds in `secondary.copy`. `serial` is the
+serial of the copy. `from` is the primary that sent it, and `transferred` is the end of its
+transfer. `checked` is the last check of the primaries that found the copy current, or the transfer
+where no check came after it. `expires` is the deadline of the copy. Each time is in seconds since
+1970.
+
+- A check of another primary moves `checked` and `expires`, and `from` stays. `last_try` names the
+  primary of the last try.
+- A whole transfer of the serial and the records that the zone serves keeps the copy. So `from` and
+  `transferred` stay, and `checked` moves. After a restart, the read shows the `from` and
+  `transferred` of that later transfer, because the copy on the disk holds them.
+- A copy that stopped, such as one that expired, keeps `serial`, `from`, `transferred` and
+  `checked`, and shows no `expires`.
+- A check moves `expires` first and `checked` next, with no lock. So a read while a check ends can
+  show the `expires` of that check beside the `checked` of the check before it.
+
 ### ZONEMD of a secondary
 
 A ZONEMD record (RFC 8976) at the apex of a zone holds a digest of every other record of the

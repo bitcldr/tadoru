@@ -135,7 +135,7 @@ pub struct SecondaryRow {
     #[schema(nullable = false)]
     pub state: Option<SecondaryState>,
     /// The copy that the zone holds. Absent before the first copy. A copy that stopped, as one
-    /// that expired, keeps its `serial`.
+    /// that expired, keeps its `serial`, `from`, `transferred` and `checked`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub copy: Option<CopyRow>,
@@ -182,6 +182,22 @@ pub struct CopyRow {
     #[serde(with = "config::serial_number")]
     #[schema(value_type = u32)]
     pub serial: Serial,
+    /// The primary that sent the copy, as an address and a port. A later check of another
+    /// primary does not change it: `last_try` names the primary of the last try.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub from: Option<String>,
+    /// When the transfer of the copy ended, in seconds since 1970. A whole transfer that brings
+    /// the same serial and the same records keeps the copy, so this stays, and `checked` moves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<u64>, nullable = false)]
+    pub transferred: Option<UnixSeconds>,
+    /// The last check of the primaries that found the copy current, in seconds since 1970, or its
+    /// transfer where no check came after it. A check moves it after `expires`, so a read while a
+    /// check ends can show the `expires` of that check beside the `checked` of the check before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<u64>, nullable = false)]
+    pub checked: Option<UnixSeconds>,
     /// The deadline of the copy, in seconds since 1970: a check of its primaries that works before
     /// it moves it, and past it the zone answers SERVFAIL. Absent where the zone is stopped, as a
     /// copy that expired is: `serving` then says why.
@@ -324,11 +340,23 @@ pub(crate) fn row_of(
         .and_then(zone::Notifiers::from)
         .map(|nets| nets.iter().map(ToString::to_string).collect());
     let bounds = settings.map(config::zones::SecondaryZone::bounds);
-    let copy = zone.held_soa().map(|soa| CopyRow {
-        serial: soa.serial,
-        expires: zone
+    // A check moves the deadline first and the last check next, with no lock. The last check is
+    // read first, with acquire order, so a read that shows the last check of a check shows its
+    // deadline too, and a read while a check ends shows at most its deadline beside the last check
+    // before it.
+    let copy = zone.held_soa().map(|soa| {
+        let stamp = zone.copy_stamp();
+        let checked = stamp.map(|stamp| UnixSeconds::of(stamp.checked()));
+        let expires = zone
             .copy_deadline()
-            .map(|deadline| UnixSeconds::of(deadline.at())),
+            .map(|deadline| UnixSeconds::of(deadline.at()));
+        CopyRow {
+            serial: soa.serial,
+            from: stamp.map(|stamp| stamp.from().to_string()),
+            transferred: stamp.map(|stamp| UnixSeconds::of(stamp.transferred())),
+            checked,
+            expires,
+        }
     });
     let timers = zone
         .held_soa()

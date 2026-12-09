@@ -17,8 +17,10 @@
 //! reads both with [`read`]. The deadline of the copy is the `expires` of `secondary.checked`
 //! where that file names the serial of the copy and a check at or after its transfer, and else the
 //! `expires` of the header of the copy. So each deadline is one that a load or a check of this copy
-//! set, and a restart never moves it. A check of an older copy at the same serial never counts:
-//! the install of a copy and its move aside delete `secondary.checked` first.
+//! set, and a restart never moves it. The last check of the copy follows the same rule: the
+//! `checked` of that file where it gives the deadline ([`Stored::checked`]), and else the transfer.
+//! A check of an older copy at the same serial never counts: the install of a copy and its move
+//! aside delete `secondary.checked` first.
 //!
 //! Each file of the state root opens through the held directories of [`place`]: no link is
 //! followed, nothing waits on a named pipe, and only a regular file is read. The files are node
@@ -229,6 +231,7 @@ pub struct Stored {
     copy: Copy,
     header: CopyHeader,
     deadline: SystemTime,
+    checked: Option<SystemTime>,
     unchecked: Option<Unchecked>,
 }
 
@@ -252,6 +255,13 @@ impl Stored {
     /// the copy and a check at or after its transfer, and else the `expires` of the header.
     pub fn deadline(&self) -> SystemTime {
         self.deadline
+    }
+
+    /// The last check of the copy that worked: the `checked` of `secondary.checked` where it
+    /// gave the deadline ([`Stored::deadline`]), and else `None`, where the transfer is the last
+    /// moment that found the copy current.
+    pub fn checked(&self) -> Option<SystemTime> {
+        self.checked
     }
 
     /// Why a `secondary.checked` that stands counted for nothing, for a warning. `None` where it
@@ -513,26 +523,30 @@ pub fn read(
             .map_err(Unchecked::Invalid),
         Err(place) => Err(Unchecked::Place(place)),
     };
-    let (deadline, unchecked) = match checked {
+    let (deadline, last_check, unchecked) = match checked {
         Ok(Some(checked))
             if checked.serial == header.serial() && checked.checked >= header.transferred() =>
         {
-            (checked.expires, None)
+            (checked.expires, Some(checked.checked), None)
         }
-        Ok(Some(checked)) if checked.serial == header.serial() => {
-            (header.expires(), Some(Unchecked::Before(checked.checked)))
-        }
+        Ok(Some(checked)) if checked.serial == header.serial() => (
+            header.expires(),
+            None,
+            Some(Unchecked::Before(checked.checked)),
+        ),
         Ok(Some(checked)) => (
             header.expires(),
+            None,
             Some(Unchecked::OtherSerial(checked.serial)),
         ),
-        Ok(None) => (header.expires(), None),
-        Err(unchecked) => (header.expires(), Some(unchecked)),
+        Ok(None) => (header.expires(), None, None),
+        Err(unchecked) => (header.expires(), None, Some(unchecked)),
     };
     Ok(Some(Stored {
         copy,
         header,
         deadline,
+        checked: last_check,
         unchecked,
     }))
 }

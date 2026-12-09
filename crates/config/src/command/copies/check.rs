@@ -159,8 +159,9 @@ impl ZonesHandle<'_> {
             CopyJudged::Same { expire: Some(row) } | CopyJudged::Row(row) => Some(row),
         };
         let refused = |refused: LoadRefused| CheckRefused::Refused(refused);
-        // The row first, then the check, then the deadline in memory: a failure leaves no
-        // deadline that the disk does not hold.
+        // The row first, then the check, then the deadline and the last check in memory: a
+        // failure leaves no time that the disk does not hold. A reader between the two moves sees
+        // the deadline of this check beside the last check before it.
         let write = |row: Option<&CopyRow>| -> Result<(), CheckRefused> {
             if let Some(row) = row {
                 locked.write_copy_row(id, row).map_err(CheckRefused::Row)?;
@@ -174,6 +175,7 @@ impl ZonesHandle<'_> {
             if held.deadline.at() < before {
                 locked.moved_deadline();
             }
+            held.stamp.set_checked(checked.checked());
             Ok(())
         };
         match serving_under_lock(&published, early.as_deref(), early_serving, id, serial) {
