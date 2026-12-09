@@ -1,5 +1,6 @@
 //! The checks of a store in memory, on Linux alone. [`settle`] runs them in order and makes
-//! `telemetry-<id>` last.
+//! `telemetry-<id>` last. [`settle_tree`] runs the same checks for a tree of the segment log, and
+//! counts the files of the tree in place of the files of `telemetry.sqlite`.
 
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,49 @@ const RAMFS_MAGIC: u64 = 0x8584_58f6;
 
 /// The checks of a store in memory, in order, and its directory made last.
 pub(super) fn settle(asked: &Asked) -> Result<Placed, Off> {
+    let (found, path, runtime) = checked(asked, Files::Store)?;
+    Ok(placed(found, &path, &runtime, asked.room))
+}
+
+/// The checks of [`settle`], in its order, for a tree of the segment log: the directory held, the
+/// canonical path of the runtime root, its name in it, and whether this start made it.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "only the tests settle a tree until the switch to the new store"
+    )
+)]
+pub(super) fn settle_tree(asked: &Asked) -> Result<(Arc<Held>, PathBuf, String, bool), Off> {
+    let (found, path, runtime) = checked(asked, Files::Tree)?;
+    let made = found.made;
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let held = held(found, &path, &runtime, asked.room);
+    Ok((Arc::new(held), runtime.path, name, made))
+}
+
+/// The files of the directory that the room counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Files {
+    /// `telemetry.sqlite` and the files beside it.
+    Store,
+    /// The files of a tree of the segment log, by a walk of the tree.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "only the tests settle a tree until the switch to the new store"
+        )
+    )]
+    Tree,
+}
+
+/// The checks, in order, and the directory made last: the directory found or made, its path, and
+/// the runtime root.
+fn checked(asked: &Asked, files: Files) -> Result<(Found, PathBuf, Root), Off> {
     let super::IdFrom::Given(id) = asked.id else {
         return Err(Off::NoStoreId);
     };
@@ -62,18 +106,22 @@ pub(super) fn settle(asked: &Asked) -> Result<Placed, Off> {
         path: &path,
         euid,
         room: asked.room,
+        files,
         fake: fake.as_ref(),
     };
     // A directory that a race made between the look and the make is checked as one that was
     // there, once. A second race gives up.
     for _ in 0..2 {
-        if let Some(held) = checks.found(&name)? {
-            checks.room(figures, held.bytes)?;
-            return Ok(placed(held, &path, &runtime, asked.room, false));
+        if let Some(found) = checks.found(&name)? {
+            checks.room(figures, found.bytes)?;
+            return Ok((found, path, runtime));
         }
         checks.room(figures, 0)?;
         match rustix::fs::mkdirat(&runtime.fd, &name, crate::open::rustix_mode(DIRECTORY_MODE)) {
-            Ok(()) => return checks.made(&name),
+            Ok(()) => {
+                let made = checks.made(&name)?;
+                return Ok((made, path, runtime));
+            }
             Err(rustix::io::Errno::EXIST) => {}
             Err(error) => {
                 return Err(Off::Directory {
@@ -222,14 +270,17 @@ struct Checks<'a> {
     path: &'a Path,
     euid: u32,
     room: Room,
+    files: Files,
     fake: Option<&'a fake::Faked>,
 }
 
-/// A directory of a store that passed its checks, and the octets that its files hold.
+/// A directory of a store that passed its checks, the octets that its files hold, and whether
+/// this start made it.
 struct Found {
     fd: OwnedFd,
     identity: (u64, u64),
     bytes: u64,
+    made: bool,
 }
 
 impl Checks<'_> {
@@ -281,11 +332,15 @@ impl Checks<'_> {
             return Err(self.refused("it is a mount of its own, apart from the runtime root"));
         }
         memory_kind(&fd, self.path, self.fake)?;
-        let bytes = self.held_bytes(&fd, device_of(&stat))?;
+        let bytes = match self.files {
+            Files::Store => self.held_bytes(&fd, device_of(&stat))?,
+            Files::Tree => tree::held_bytes(&fd, self.path, device_of(&stat), self.euid)?,
+        };
         Ok(Some(Found {
             fd,
             identity,
             bytes,
+            made: false,
         }))
     }
 
@@ -332,7 +387,7 @@ impl Checks<'_> {
     /// any of that fails, the directory is left as it is. Nothing proves that what has the name now
     /// is the directory that was made, so no start removes a directory by its name. An empty
     /// `telemetry-<id>` costs no room, and the next start with this id takes it.
-    fn made(&self, name: &str) -> Result<Placed, Off> {
+    fn made(&self, name: &str) -> Result<Found, Off> {
         fake::after_make(self.fake, &self.runtime.fd, name)
             .map_err(|problem| self.refused(problem))?;
         let Some(found) = self.found(name)? else {
@@ -345,25 +400,33 @@ impl Checks<'_> {
             ))
         })?;
         self.room(figures, found.bytes)?;
-        Ok(placed(found, self.path, self.runtime, self.room, true))
+        Ok(Found {
+            made: true,
+            ..found
+        })
     }
 }
 
-fn placed(found: Found, path: &Path, runtime: &Root, room: Room, made: bool) -> Placed {
+fn placed(found: Found, path: &Path, runtime: &Root, room: Room) -> Placed {
+    let made = found.made;
     Placed {
         file: StoreFile {
             path: path.join(FILE),
-            held: Some(Arc::new(Held {
-                directory: found.fd,
-                path: path.to_path_buf(),
-                identity: found.identity,
-                runtime_root: runtime.identity,
-                room,
-                readers: Arc::default(),
-            })),
+            held: Some(Arc::new(held(found, path, runtime, room))),
         },
         room: Some(room),
         made,
+    }
+}
+
+fn held(found: Found, path: &Path, runtime: &Root, room: Room) -> Held {
+    Held {
+        directory: found.fd,
+        path: path.to_path_buf(),
+        identity: found.identity,
+        runtime_root: runtime.identity,
+        room,
+        readers: Arc::default(),
     }
 }
 
@@ -401,6 +464,18 @@ impl Entry {
 /// file of `euid`, with one link, on `device`. A link to another store, or a second name of one
 /// file, would lend room that is not this store's.
 pub(crate) fn credit(entry: &Entry, device: u64, euid: u32) -> Result<u64, String> {
+    let bytes = owned_bytes(entry, device, euid)?;
+    match entry.links {
+        1 => Ok(bytes),
+        links => Err(format!(
+            "it has {links} names, so its room may be another file's"
+        )),
+    }
+}
+
+/// The octets of a regular file of `euid` on `device`, whatever its count of names: the walk of a
+/// tree checks the names of each file itself.
+pub(crate) fn owned_bytes(entry: &Entry, device: u64, euid: u32) -> Result<u64, String> {
     if entry.link {
         return Err(String::from("it is a link, and a store follows none"));
     }
@@ -411,12 +486,6 @@ pub(crate) fn credit(entry: &Entry, device: u64, euid: u32) -> Result<u64, Strin
         return Err(format!(
             "it belongs to user {}, not to this server",
             entry.owner
-        ));
-    }
-    if entry.links != 1 {
-        return Err(format!(
-            "it has {} names, so its room may be another file's",
-            entry.links
         ));
     }
     if entry.device != device {
@@ -442,6 +511,12 @@ fn device_of(stat: &rustix::fs::Stat) -> u64 {
 #[cfg(test)]
 #[path = "fake.rs"]
 pub(crate) mod fake;
+
+/// The walk of a tree of the segment log, for its held bytes.
+#[path = "tree.rs"]
+mod tree;
+#[cfg(test)]
+pub(crate) use tree::MOST_ENTRIES;
 
 /// Outside the tests nothing gives a fake, and the file system answers.
 #[cfg(not(test))]
