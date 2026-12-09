@@ -1155,7 +1155,8 @@ of the server.
   stop and a start of the packaged service keep them. The kernel can still move their pages to a
   swap device.
 - "Memory for the query log", from 16 to 4096 MiB, 64 by default: the room that a query log in
-  memory can take on its tmpfs. With `disk`, it does nothing.
+  memory can take on its tmpfs. In memory, it must be 128 MiB at least, so the 64 MiB by default
+  is too small. With `disk`, it does nothing.
 
 Memory works on Linux alone. It needs a tmpfs with a size at the runtime root, such as the shared
 `/run` of the machine, or a tmpfs of its own for room of its own. Its free room, with the store that
@@ -1166,8 +1167,15 @@ their place.
 The rows and the counts take three quarters of the memory, or "Room for the query log" where that
 is smaller. The hourly counts of "Keep the hourly counts for" take a quarter of that, at about
 60 KiB a day. So 64 MiB holds 204 days of counts, and the 1826 days by default need 571 MiB. The
-server refuses a move to memory, or a new room, where the days do not fit. The refusal names the
-room that the days need and the days that fit. Lower the days on the DNS page, or raise the room.
+server refuses a move to memory, or a new room in memory, where the days do not fit. The refusal
+names the room that the days need and the days that fit. Lower the days on the DNS page, or raise
+the room.
+
+The server also refuses a move to memory, or a new room in memory, under 128 MiB, such as a move
+to memory with the 64 MiB by default. The refusal names the setting that the change moved, and
+its words show under that field. Raise the room to the one that the refusal names, 128 MiB at
+least, or keep `disk`. A smaller room that the node runs with already stays, and a change of
+another setting keeps it.
 
 After a change of "Where the query log lives", the copy at the old place stays until you delete
 it, and the health reports it. A backup carries no query log in memory.

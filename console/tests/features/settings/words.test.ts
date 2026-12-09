@@ -622,6 +622,19 @@ test("the help of the query log store and of the days of counts say how the two 
     assert.ok(help.includes("64 MiB") && help.includes("204 days"), help)
     assert.ok(help.includes("1826 days") && help.includes("571 MiB"), help)
   }
+  // A change to memory, or of the room in memory, needs 128 MiB at least, so the
+  // default of 64 MiB is refused on such a change, and a smaller room that runs stays.
+  for (const key of ["telemetry_storage", "telemetry_memory_mib"]) {
+    assert.ok(node(key).includes("128 MiB at least"), key)
+  }
+  assert.ok(node("telemetry_storage").includes("A change to memory needs"))
+  assert.ok(node("telemetry_storage").includes("refuses one with the 64 MiB by default"))
+  assert.ok(node("telemetry_memory_mib").includes("so the 64 MiB by default is too small"))
+  assert.ok(node("telemetry_memory_mib").includes("under 128 MiB or where the days do not fit"))
+  assert.ok(node("telemetry_memory_mib").includes('or "disk" in its place'))
+  for (const key of ["telemetry_storage", "telemetry_memory_mib"]) {
+    assert.ok(node(key).includes("A smaller room that the node runs with already stays"), key)
+  }
   assert.ok(node("telemetry_memory_mib").includes(label("server", "stats_retention_days")))
   assert.ok(node("telemetry_memory_mib").includes(label("node", "telemetry_storage")))
   assert.ok(days.includes(label("node", "telemetry_memory_mib")))

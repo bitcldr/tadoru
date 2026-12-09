@@ -1358,7 +1358,8 @@ export const list = <ThrowOnError extends boolean = false>(options?: Options<Lis
  * the step of the scheme from 0. A stub with `servers` gets its `zone.toml` and a `records.zone`
  * of those servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers
  * from them. A catalog zone gets its `zone.toml` alone, and the server builds its records from
- * the zones that name it.
+ * the zones that name it. A secondary zone gets its `zone.toml` alone, with its primaries, and
+ * holds no copy until the first transfer from them.
  *
  * Role: `operator` or `admin`, or the server's own uid or root on the socket.
  */
@@ -1661,12 +1662,13 @@ export const merge = <ThrowOnError extends boolean = false>(options: Options<Mer
 });
 
 /**
- * Refresh a stub zone that learns its servers now: ask its primaries the questions of its timers
- * before the timers say, at most once a minute.
+ * Refresh a stub zone that learns its servers, or a secondary zone, now: ask its primaries the
+ * questions of its timers before the timers say, at most once a minute.
  *
  * The minute counts from the start of the last try, whatever started it: the timers, a revision
- * or an ask. Inside it, and while a refresh of the zone runs, an ask starts nothing. The answer
- * says what the ask did. Read the zone again for the result.
+ * or an ask. Inside it, and while a refresh of the zone runs, an ask starts nothing. For a
+ * secondary zone, `{"full": true}` asks for a whole transfer with no check of the serial first.
+ * The answer says what the ask did. Read the zone again for the result.
  *
  * Role: `operator` or `admin`, or the server's own uid or root on the socket.
  */

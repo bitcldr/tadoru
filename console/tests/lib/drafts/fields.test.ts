@@ -240,6 +240,7 @@ const WAITING: Record<SettingsFile, Record<string, string>> = {
   server: {
     rate_stranger_answers_per_minute: "a rate limit of a stranger, in DNS, waits for a later console task",
     rate_stranger_answers_per_second: "a rate limit of a stranger, in DNS, waits for a later console task",
+    "zones.notify_from": "the senders of NOTIFY of a secondary zone, on the Zones tab, wait for a later console task",
   },
   node: {
     recursion_private_on_global: "the switch beside allow_recursion, in This node, waits for a later console task",

@@ -222,6 +222,19 @@ test("a 422 is refused with the field of its setting", () => {
   assert.equal(check?.kind === "refused" && check.provisional, false)
 })
 
+// The server refuses a change to memory under 128 MiB in node.toml, and names the
+// setting that the change moved. The form shows the refusal under that field.
+test("a 422 of node.toml that names a setting of the query log store goes under its field", () => {
+  const detail =
+    'a query log in memory needs telemetry_memory_mib of 128 MiB or more, and this change asks for 64 MiB. Raise telemetry_memory_mib to 128, or set telemetry_storage = "disk"'
+  for (const setting of ["telemetry_storage", "telemetry_memory_mib"]) {
+    const check = checkOutcome("node", refused({ status: 422, setting, file: "/etc/tadoru/node.toml", detail }))
+    assert.equal(check?.kind === "refused" && check.field, setting)
+    assert.equal(checkRefusal(check)?.field, setting)
+    assert.equal(checkRefusal(check)?.problem.detail, detail)
+  }
+})
+
 test("a 422 of the other file, or of a setting no field holds, has no field", () => {
   const other = checkOutcome("server", refused({ status: 422, setting: "udp_workers", file: "node.toml" }))
   assert.equal(other?.kind === "refused" && other.field, null)
