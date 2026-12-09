@@ -25,6 +25,8 @@ toml.workspace = true
 # a replay and of the readers of a journal, and the cost of the digest of a zone, of the footprint
 # of a zone, of the lists of differences and of the ZONEMD digest of a zone.
 criterion.workspace = true
+# The root zone file of `tests/zonemd_real.rs`, which the repository keeps as gzip.
+flate2.workspace = true
 
 [features]
 # `journal::with_writer_bound`, which lets a test of another crate hold the writer of a journal to a

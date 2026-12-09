@@ -81,6 +81,8 @@ criterion.workspace = true
 metrics-exporter-prometheus.workspace = true
 # To read the log line of a reply in another case, which names the question only with `store_names`.
 tracing-subscriber.workspace = true
+# The root zone file of `tests/zonemd_real.rs`, which the repository keeps as gzip.
+flate2.workspace = true
 
 [lints]
 workspace = true
