@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use query_log::{Room, Storage};
+use tadoru_core::query_log_settings::{Room, Storage};
 
 use super::{RunningPlace, telemetry_counts_fit, telemetry_memory_holds_log};
 use crate::error::ConfigError;

@@ -188,8 +188,8 @@ pub struct Node {
     log_file_mib: u32,
     log_local_time: bool,
     log_resolution_errors: bool,
-    telemetry_storage: query_log::Storage,
-    telemetry_memory_mib: query_log::Room,
+    telemetry_storage: tadoru_core::query_log_settings::Storage,
+    telemetry_memory_mib: tadoru_core::query_log_settings::Room,
 }
 
 impl Node {
@@ -235,13 +235,13 @@ impl Node {
 
     /// Where this node asks the telemetry store to run: the disk by default, and memory where
     /// `telemetry_storage` says so.
-    pub fn telemetry_storage(&self) -> query_log::Storage {
+    pub fn telemetry_storage(&self) -> tadoru_core::query_log_settings::Storage {
         self.telemetry_storage
     }
 
     /// The room of the mount that a store in memory may take. 64 MiB for every file until the
     /// setting comes.
-    pub fn telemetry_memory_mib(&self) -> query_log::Room {
+    pub fn telemetry_memory_mib(&self) -> tadoru_core::query_log_settings::Room {
         self.telemetry_memory_mib
     }
 
@@ -249,17 +249,23 @@ impl Node {
     /// for [`Self::waits_for_restart`].
     pub fn telemetry_served(&self) -> tadoru_core::TelemetryServed {
         match self.telemetry_storage {
-            query_log::Storage::Disk => tadoru_core::TelemetryServed::Disk,
-            query_log::Storage::Memory => tadoru_core::TelemetryServed::Memory {
-                mib: self.telemetry_memory_mib.mib(),
-            },
+            tadoru_core::query_log_settings::Storage::Disk => tadoru_core::TelemetryServed::Disk,
+            tadoru_core::query_log_settings::Storage::Memory => {
+                tadoru_core::TelemetryServed::Memory {
+                    mib: self.telemetry_memory_mib.mib(),
+                }
+            }
         }
     }
 
     /// This node with the place of the telemetry store given, so a test of the write path judges
     /// a place without the text of its keys.
     #[cfg(test)]
-    pub(crate) fn with_telemetry(self, storage: query_log::Storage, room: query_log::Room) -> Self {
+    pub(crate) fn with_telemetry(
+        self,
+        storage: tadoru_core::query_log_settings::Storage,
+        room: tadoru_core::query_log_settings::Room,
+    ) -> Self {
         Self {
             telemetry_storage: storage,
             telemetry_memory_mib: room,
@@ -675,8 +681,8 @@ impl Node {
         &self,
         served: Option<tadoru_core::TelemetryServed>,
     ) -> impl Iterator<Item = &'static str> {
-        use query_log::Storage;
         use tadoru_core::TelemetryServed;
+        use tadoru_core::query_log_settings::Storage;
         let (storage, room) = (self.telemetry_storage, self.telemetry_memory_mib.mib());
         let (storage_waits, room_waits) = match served {
             None => (false, false),
@@ -899,7 +905,10 @@ impl Node {
             .with_applies(Applies::SometimesAfterRestart),
         Rule::of(
             "telemetry_memory_mib",
-            &[between((query_log::Room::LEAST, query_log::Room::MOST))],
+            &[between((
+                tadoru_core::query_log_settings::Room::LEAST,
+                tadoru_core::query_log_settings::Room::MOST,
+            ))],
         )
         .with_applies(Applies::SometimesAfterRestart),
     ];
@@ -1216,8 +1225,14 @@ impl Node {
 pub(crate) fn requested_place(
     raw: &raw::Node,
     file: &Path,
-) -> Result<(query_log::Storage, query_log::Room), ConfigError> {
-    use query_log::{Room, Storage};
+) -> Result<
+    (
+        tadoru_core::query_log_settings::Storage,
+        tadoru_core::query_log_settings::Room,
+    ),
+    ConfigError,
+> {
+    use tadoru_core::query_log_settings::{Room, Storage};
     let storage = match raw.telemetry_storage.as_deref() {
         None => Storage::default(),
         Some(word) => Storage::from_word(word).ok_or_else(|| {
@@ -1364,8 +1379,8 @@ impl Default for Node {
             // The four lines have always been written.
             log_resolution_errors: true,
             // The state root, where the store has always been.
-            telemetry_storage: query_log::Storage::Disk,
-            telemetry_memory_mib: query_log::Room::DEFAULT,
+            telemetry_storage: tadoru_core::query_log_settings::Storage::Disk,
+            telemetry_memory_mib: tadoru_core::query_log_settings::Room::DEFAULT,
         }
     }
 }

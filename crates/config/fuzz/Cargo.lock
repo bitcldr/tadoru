@@ -202,7 +202,6 @@ dependencies = [
  "file-io",
  "metrics",
  "notify",
- "query-log",
  "rand",
  "rustix",
  "serde",

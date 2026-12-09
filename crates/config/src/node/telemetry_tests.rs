@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
-use query_log::{Room, Storage};
 use tadoru_core::TelemetryServed;
+use tadoru_core::query_log_settings::{Room, Storage};
 
 use super::{Node, requested_place};
 use crate::raw;

@@ -683,7 +683,6 @@ dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
  "notify",
- "query-log",
  "rand 0.9.5",
  "rusqlite",
  "rustix",

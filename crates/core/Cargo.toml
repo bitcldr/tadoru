@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Domain types more than one Tadoru crate needs, so that the dependencies point one way: cache keys, secrets, the keys of TSIG and their HMAC, who asked, and what an account can do."
+description = "Domain types more than one Tadoru crate needs, so that the dependencies point one way: cache keys, secrets, the keys of TSIG and their HMAC, who asked, what an account can do, and the values of the settings of the query log."
 
 [dependencies]
 dns-proto.workspace = true

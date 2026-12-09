@@ -1,10 +1,10 @@
 //! The rule for a store in memory, judged on the node ([`super::telemetry_counts_fit`]). The
-//! figures are worked by hand in the tests of `query_log::place`: at 64 MiB, 204 days fit
-//! and 205 do not, and 1826 days need 571 MiB.
+//! figures are worked by hand in the tests of `tadoru_core::query_log_settings`: at 64 MiB, 204
+//! days fit and 205 do not, and 1826 days need 571 MiB.
 
 use std::path::Path;
 
-use query_log::{Retention, Room, Storage};
+use tadoru_core::query_log_settings::{Retention, Room, Storage};
 
 use super::{RunningPlace, telemetry_counts_fit};
 use crate::error::ConfigError;

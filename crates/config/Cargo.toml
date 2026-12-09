@@ -52,9 +52,6 @@ zone.workspace = true
 # For the apex name of a zone, which `zone.toml` carries as text.
 dns-proto.workspace = true
 state.workspace = true
-# The values of the settings of the query log, `telemetry_storage` and `telemetry_memory_mib`
-# (`Storage`, `Room`), and `Retention`, which the checked configuration gives to the store.
-query-log.workspace = true
 notify.workspace = true
 # The published snapshot: one pointer the query path reads
 # without a lock, and a `watch` channel that says a new revision exists.

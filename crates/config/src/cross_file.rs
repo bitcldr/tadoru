@@ -187,7 +187,10 @@ pub(crate) enum RunningPlace {
     /// A revision runs, and its `node.toml` does not read, so its place is not known.
     Unknown,
     /// The place that the `node.toml` of the running revision asks for.
-    Asked(query_log::Storage, query_log::Room),
+    Asked(
+        tadoru_core::query_log_settings::Storage,
+        tadoru_core::query_log_settings::Room,
+    ),
 }
 
 /// The rule for a store in memory, judged on the node.
@@ -198,7 +201,7 @@ pub(crate) enum RunningPlace {
 /// `stats_retention_days` of `server`. A place that the change keeps passes, and so does a running
 /// place that is not known, because a place not known is not a place that changed. A node whose
 /// memory a later `server.toml` outgrew will run with telemetry off, with the reason
-/// that [`query_log::Unfit`] gives, and can still change its other settings.
+/// that [`tadoru_core::query_log_settings::Unfit`] gives, and can still change its other settings.
 ///
 /// The check reads the place that the revision asks for, never the place where the store runs, so a
 /// revision that waits for a restart is judged as the next start runs it. It is not part of
@@ -225,9 +228,9 @@ pub(crate) fn telemetry_counts_fit(
             format!(
                 "{unfit}. Raise telemetry_memory_mib to {needed}, lower stats_retention_days to \
                  {fit}, or set telemetry_storage = \"disk\"",
-                needed = unfit
-                    .room_needed_mib()
-                    .max(u64::from(query_log::Room::LEAST_IN_MEMORY)),
+                needed = unfit.room_needed_mib().max(u64::from(
+                    tadoru_core::query_log_settings::Room::LEAST_IN_MEMORY
+                )),
                 fit = unfit.days_that_fit(),
             ),
         )),
@@ -236,15 +239,15 @@ pub(crate) fn telemetry_counts_fit(
 
 /// The retention of the store that `server` asks for: its `retention_mib` and the days of its
 /// counts.
-fn retention_of(server: &Server) -> query_log::Retention {
+fn retention_of(server: &Server) -> tadoru_core::query_log_settings::Retention {
     const MIB: u64 = 1024 * 1024;
     const DAY: u64 = 24 * 60 * 60;
-    query_log::Retention {
+    tadoru_core::query_log_settings::Retention {
         max_bytes: u64::from(server.retention_mib()) * MIB,
         stats_max_age: std::time::Duration::from_secs(
             u64::from(server.stats_retention_days()) * DAY,
         ),
-        ..query_log::Retention::default()
+        ..tadoru_core::query_log_settings::Retention::default()
     }
 }
 
@@ -253,8 +256,8 @@ fn retention_of(server: &Server) -> query_log::Retention {
 /// moved, alone or with the storage, and the storage where it moved alone or no revision runs.
 fn changed_setting(
     running: RunningPlace,
-    storage: query_log::Storage,
-    room: query_log::Room,
+    storage: tadoru_core::query_log_settings::Storage,
+    room: tadoru_core::query_log_settings::Room,
 ) -> Option<&'static str> {
     match running {
         RunningPlace::Unknown => None,
@@ -267,10 +270,10 @@ fn changed_setting(
 /// The least room of a store in memory, judged on the node at the same moments as
 /// [`telemetry_counts_fit`]: a change of the place that `node` asks for, and never a place that the
 /// change keeps or a running place that is not known. A change to memory, or of the room in memory,
-/// under [`query_log::Room::LEAST_IN_MEMORY`] is refused. On the disk the room does nothing, so any
-/// room passes. The parse of `node.toml` keeps its range, so a file that holds a smaller room
-/// still loads and runs. The room that the refusal advises also holds the counts of the days of
-/// `server`, so the advice passes [`telemetry_counts_fit`] too.
+/// under [`tadoru_core::query_log_settings::Room::LEAST_IN_MEMORY`] is refused. On the disk the
+/// room does nothing, so any room passes. The parse of `node.toml` keeps its range, so a file that
+/// holds a smaller room still loads and runs. The room that the refusal advises also holds the
+/// counts of the days of `server`, so the advice passes [`telemetry_counts_fit`] too.
 pub(crate) fn telemetry_memory_holds_log(
     root: &Path,
     running: RunningPlace,
@@ -278,13 +281,15 @@ pub(crate) fn telemetry_memory_holds_log(
     server: &Server,
 ) -> Result<(), ConfigError> {
     let (storage, room) = (node.telemetry_storage(), node.telemetry_memory_mib());
-    if storage != query_log::Storage::Memory || room.mib() >= query_log::Room::LEAST_IN_MEMORY {
+    if storage != tadoru_core::query_log_settings::Storage::Memory
+        || room.mib() >= tadoru_core::query_log_settings::Room::LEAST_IN_MEMORY
+    {
         return Ok(());
     }
     let Some(setting) = changed_setting(running, storage, room) else {
         return Ok(());
     };
-    let least = query_log::Room::LEAST_IN_MEMORY;
+    let least = tadoru_core::query_log_settings::Room::LEAST_IN_MEMORY;
     let advised = match retention_of(server).at(storage, room) {
         Ok(_) => u64::from(least),
         Err(unfit) => unfit.room_needed_mib().max(u64::from(least)),

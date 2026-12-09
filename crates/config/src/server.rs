@@ -1200,10 +1200,10 @@ fn statistics_room(
             " days",
         )?,
     };
-    let room = query_log::Retention {
+    let room = tadoru_core::query_log_settings::Retention {
         max_bytes: u64::from(mib) * MIB,
         stats_max_age: Duration::from_secs(u64::from(days) * DAY_SECONDS),
-        ..query_log::Retention::default()
+        ..tadoru_core::query_log_settings::Retention::default()
     };
     if room.counts_fit() {
         return Ok((mib, days));

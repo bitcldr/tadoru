@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use tadoru_core::query_log_settings::{Room, Storage};
 use tadoru_core::{Revision, UnixSeconds};
 
 use dns_proto::Serial;
@@ -2916,7 +2917,7 @@ impl ConfigManager {
     /// the TOML of `node.toml`, and where `telemetry_storage` and `telemetry_memory_mib` validate.
     /// Another value of the file that does not validate leaves the place known, and one of the two
     /// that does not makes it not known.
-    fn place_asked_by(&self, text: &[u8]) -> Option<(query_log::Storage, query_log::Room)> {
+    fn place_asked_by(&self, text: &[u8]) -> Option<(Storage, Room)> {
         #[cfg(test)]
         if let Some(place) = self.places_for_tests.get() {
             return place(text);
@@ -3771,7 +3772,7 @@ enum BaseNode {
 
 /// What reads the place of the telemetry store from the bytes of a `node.toml`, in a test.
 #[cfg(test)]
-pub(crate) type PlaceOfText = fn(&[u8]) -> Option<(query_log::Storage, query_log::Room)>;
+pub(crate) type PlaceOfText = fn(&[u8]) -> Option<(Storage, Room)>;
 
 /// The file set of a command, what a rollback logs of the serials, each zone that it stops, and
 /// the `node.toml` that the set was built on ([`NextSet`]).
