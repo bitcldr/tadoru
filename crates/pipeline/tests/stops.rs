@@ -9,6 +9,10 @@
 //! for a build that keeps the deadline of a copy beside what it builds and judges it later, at the
 //! clock of each use. The guard refuses it outside the functions of such builds, which it names.
 //!
+//! The read of a published stop that marks the clock of the work, `stop::published`, is for the
+//! read of a route past a cut alone, `past_a_cut`, which the guard names too. It matches the path
+//! and an import of the name in a group after `stop::`, so a local value of the same name passes.
+//!
 //! The scan reads each production file of `src`, with comments, string literals and char literals
 //! blanked first. It leaves out the files that only a test builds and the inline test modules, as
 //! the test of the file sizes of the workspace tells them. It finds both in the blanked source, so a
@@ -44,6 +48,13 @@ const ALONE_IN: [(&str, &str); 2] = [
     ("designation.rs", "local_answer"),
 ];
 
+/// The read of a published stop that marks the clock, by its path in the module `stop`.
+const MARKS: &str = "published";
+
+/// The one function that may take [`MARKS`]: the read of a route past a cut, where a zone under a
+/// published stop holds no cut.
+const MARKS_IN: [(&str, &str); 1] = [("route.rs", "past_a_cut")];
+
 #[test]
 fn the_pipeline_reads_the_stop_of_a_zone_through_stop_alone() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -52,7 +63,8 @@ fn the_pipeline_reads_the_stop_of_a_zone_through_stop_alone() {
         found.is_empty(),
         "a read of the stop of a zone outside `stop.rs`. Read it through `stop::served` or \
          `stop::stopped`, at the clock of the query, so a copy past its deadline reads as \
-         stopped. `stop::published_alone` is for the builds that the guard names:\n{}",
+         stopped. `stop::published_alone` is for the builds that the guard names, and \
+         `stop::published` is for `past_a_cut` alone:\n{}",
         found.join("\n")
     );
 }
@@ -92,6 +104,10 @@ fn each_form_of_a_read_of_the_stop_is_refused() {
         "fn addresses_in() {}\n\nfn read() {\n    crate::stop::published_alone(zone);\n}\n",
         "use crate::stop::{self, published_alone};\n",
         "fn local_answer() {\n    stop::published_alone(zone);\n}\n",
+        "fn route_kind() {\n    let _ = stop::published(zone, &clock);\n}\n",
+        "fn past_a_cut() {}\n\nfn read() {\n    crate::stop :: published(zone, clock);\n}\n",
+        "use crate::stop::{self, published};\n\nfn past_a_cut() {\n    published(zone, clock);\n}\n",
+        "use crate::stop::{\n    self,\n    published,\n};\n",
     ];
     for text in alone {
         let tree = Scratch::new(&[("lib.rs", "mod route;\n"), ("route.rs", text)]);
@@ -128,7 +144,7 @@ fn each_form_of_a_read_of_the_stop_is_refused() {
 #[test]
 fn a_read_through_stop_and_the_reads_of_tests_pass() {
     let refused = "fn read() {\n    zone.stopped();\n    zones.exit(&name);\n}\n";
-    let controls: [&[(&str, &str)]; 11] = [
+    let controls: [&[(&str, &str)]; 13] = [
         &[
             ("lib.rs", "mod route;\nmod designation;\n"),
             (
@@ -145,6 +161,22 @@ fn a_read_through_stop_and_the_reads_of_tests_pass() {
         &[
             ("lib.rs", "mod stop;\n"),
             ("stop.rs", "pub(crate) fn published_alone() {}\n"),
+        ],
+        &[
+            ("lib.rs", "mod route;\n"),
+            (
+                "route.rs",
+                "fn past_a_cut(zone: &Zone, clock: &Clock) -> bool {\n    \
+                 !stop::published(zone, clock)\n}\n",
+            ),
+        ],
+        &[
+            ("lib.rs", "mod rate;\n"),
+            (
+                "rate.rs",
+                "use crate::stop::{self, Clock};\n\nfn read() {\n    let published = later();\n    \
+                 let _ = published;\n    stops::published_by(x);\n}\n",
+            ),
         ],
         &[
             ("lib.rs", "mod route;\n"),
@@ -273,6 +305,16 @@ fn scan(src: &Path) -> Vec<String> {
                 })
                 .map(|(line, _)| line),
         );
+        lines.extend(
+            mark_reads(&production)
+                .into_iter()
+                .filter(|(_, function)| {
+                    !MARKS_IN
+                        .iter()
+                        .any(|(file, name)| file == path && Some(*name) == function.as_deref())
+                })
+                .map(|(line, _)| line),
+        );
         lines.sort_unstable();
         lines.dedup();
         for line in lines {
@@ -300,6 +342,80 @@ fn alone_reads(text: &str) -> Vec<(usize, Option<String>)> {
         }
     }
     found
+}
+
+/// Each read of the path `stop::published` ([`MARKS`]) in `text`, which is blanked, with spaces
+/// allowed around the `::`, and each import of it in a group after `stop::`, such as
+/// `use crate::stop::{self, published};`, which lets a bare call read it: its line, and the name
+/// of the function that holds it, if one does. A bare `published` elsewhere, such as a local value,
+/// is no read.
+fn mark_reads(text: &str) -> Vec<(usize, Option<String>)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let module: Vec<char> = "stop".chars().collect();
+    let word: Vec<char> = MARKS.chars().collect();
+    let mut found = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        let chars: Vec<char> = line.chars().collect();
+        let held = (0..chars.len()).any(|start| {
+            if !chars[start..].starts_with(&module) || (start > 0 && is_ident(chars[start - 1])) {
+                return false;
+            }
+            let mut i = start + module.len();
+            while chars.get(i) == Some(&' ') {
+                i += 1;
+            }
+            if chars.get(i) != Some(&':') || chars.get(i + 1) != Some(&':') {
+                return false;
+            }
+            i += 2;
+            while chars.get(i) == Some(&' ') {
+                i += 1;
+            }
+            match chars.get(i) {
+                Some('{') => group_names(&lines, at, i, &word),
+                _ => {
+                    chars[i.min(chars.len())..].starts_with(&word)
+                        && chars.get(i + word.len()).is_none_or(|&c| !is_ident(c))
+                }
+            }
+        });
+        if held {
+            found.push((at + 1, function_of(&lines, at)));
+        }
+    }
+    found
+}
+
+/// Whether the group that opens at column `open` of line `at`, `{` up to its matching `}` and over
+/// as many lines as it takes, holds `word` as a whole name.
+fn group_names(lines: &[&str], at: usize, open: usize, word: &[char]) -> bool {
+    let mut depth = 0usize;
+    let mut name = String::new();
+    let target: String = word.iter().collect();
+    for (k, line) in lines.iter().enumerate().skip(at) {
+        let skip = if k == at { open } else { 0 };
+        for c in line.chars().skip(skip).chain(['\n']) {
+            if is_ident(c) {
+                name.push(c);
+                continue;
+            }
+            if name == target {
+                return true;
+            }
+            name.clear();
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 /// The name of the function whose body holds line `at`: the nearest `fn` above it whose body has

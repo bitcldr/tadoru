@@ -150,8 +150,9 @@ impl DnsService {
             )
             .await;
         // A later half that ran out of its own question's budget holds no prefix off: the failure
-        // is that question's, not this client's. Nor does work that read the deadline of a copy,
-        // the resolution or this query: the deadline moves with no publish.
+        // is that question's, not this client's. Nor does touched work, the resolution or this
+        // query: the deadline of a copy moves with no publish, and the lift of the stop of a
+        // primary moves no generation.
         if let Some(client) = suppressible
             && answer.costly.is_some()
             && !answer.spent
@@ -451,7 +452,7 @@ impl DnsService {
             }
             // A costly failure holds this client's prefix off, as it holds a waiter's that asked
             // with no stale data. A prefetch leader holds none, because no client asked. Found by
-            // review. Work that read the deadline of a copy holds none either.
+            // review. Touched work holds none either.
             Ok(Ok(Some(fetched))) => {
                 if fetched.costly.is_some()
                     && !fetched.spent

@@ -170,7 +170,7 @@ pub(crate) fn forwarder_on(
         health,
         epoch: 0,
         concurrency: forwarding.concurrency,
-        rests_on_copy: false,
+        rests_on_stop: false,
     }
 }
 
@@ -223,9 +223,11 @@ pub(crate) struct Forwarder {
     /// Whether a question that a client waits for races two upstreams of this route.
     pub(crate) concurrency: Concurrency,
     /// Whether the walk of this route can reach a server through the route that a secondary copy
-    /// gave it, which serves only until the deadline of the copy. Work that sends through such a
-    /// route marks its clock, so its answer goes into no store that another query reads.
-    pub(crate) rests_on_copy: bool,
+    /// gave it, which serves only until the deadline of the copy, or names a server in a zone with
+    /// a published stop, whose lift moves no cache generation for a primary. Work that sends
+    /// through such a route marks its clock, so its answer goes into no store that another query
+    /// reads.
+    pub(crate) rests_on_stop: bool,
 }
 
 /// What one probe of a negative trust anchor found.
@@ -376,7 +378,7 @@ impl Forwarder {
         (traced, waited): (bool, bool),
         clock: &Clock,
     ) -> Answer<'static> {
-        if self.rests_on_copy {
+        if self.rests_on_stop {
             clock.touch();
         }
         let path = || match traced {
@@ -1001,10 +1003,12 @@ impl DnsService {
     /// zones, which can change while the cache holds the answer, so it runs again as each answer
     /// leaves (`DnsService::guarded`).
     ///
-    /// `clock` is the clock of the work. Where the work read the deadline of a secondary copy, or
-    /// sent through a route that a copy gave, the clock is touched: the answer carries `touched`,
-    /// and none of it goes into a store that another query reads. Such a decision holds only at
-    /// the clock that made it, and the deadline can move with no publish.
+    /// `clock` is the clock of the work. Where the work read the deadline of a secondary copy, sent
+    /// through a route that a copy or a stopped zone gave, or read a route past a cut of a zone with
+    /// a published stop, the clock is touched: the answer carries `touched`, and none of it goes
+    /// into a store that another query reads. Such a decision holds only at the clock that made
+    /// it: the deadline can move with no publish, and the lift of the stop of a primary moves no
+    /// cache generation.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn fetch(
         &self,
