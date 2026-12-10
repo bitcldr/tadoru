@@ -123,8 +123,8 @@ pub enum NewZoneKind {
     /// other servers transfer it to learn the list. Only `POST /api/zones` makes one: a convert
     /// refuses it.
     Catalog,
-    /// A zone whose records this server copies from its primaries by zone transfer. Only `POST
-    /// /api/zones` makes one: a convert refuses it.
+    /// A zone whose records this server copies from its primaries by zone transfer. `POST
+    /// /api/zones` makes one, and a convert makes one of a primary or a stub.
     Secondary,
 }
 

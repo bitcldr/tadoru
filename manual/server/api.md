@@ -2310,8 +2310,9 @@ curl -s -X POST --unix-socket $S -H "$A" \
 
 ### POST /api/zones/{id}/convert
 
-Change the kind of a zone between a primary and a stub, or the source of a stub between its
-servers and its primaries, in one revision. The zone keeps its apex and the row of its serial
+Change the kind of a zone between a primary, a stub and a secondary, or the source of a stub
+between its servers and its primaries, in one revision. A secondary made a primary takes the
+records of its copy. The zone keeps its apex and the row of its serial
 witness. With `id`, the zone moves to that id in the same revision, and what a journal left
 under the old id stays there.
 
@@ -2325,9 +2326,9 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `addresses` | array of string | no | The addresses of the name server of a primary, as `POST /api/zones` takes them. |
 | body | `id` | string | no | A new id for the zone, in the form of the `id` of `POST /api/zones`. Left out, or equal to the id of the path, the zone keeps its id. |
-| body | `kind` | [`NewZoneKind`](#schema-newzonekind) | yes | The kind of the zone after the change: `primary` or `stub`. A static and a learned stub are one kind with two sources, so a stub that changes its source names `stub` again. |
+| body | `kind` | [`NewZoneKind`](#schema-newzonekind) | yes | The kind of the zone after the change: `primary`, `stub` or `secondary`. A static and a learned stub are one kind with two sources, so a stub that changes its source names `stub` again. |
 | body | `name_server` | string | no | The name server of the NS set of a primary, as `POST /api/zones` takes it. |
-| body | `primaries` | array of string | no | The primaries of a stub that learns its servers from them, as `POST /api/zones` takes them. |
+| body | `primaries` | array of string | no | The primaries of a stub that learns its servers from them, or of a secondary that copies its records from them, as `POST /api/zones` takes them. |
 | body | `serial` | [`SerialScheme`](#schema-serialscheme) | no | How the server moves the serial of a primary, as `POST /api/zones` takes it. |
 | body | `servers` | array of [`NewStubServer`](#schema-newstubserver) | no | The servers of a static stub, as `POST /api/zones` takes them. |
 
@@ -2337,12 +2338,12 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator and no stub zone with this id |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no secondary and no stub zone with this id |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. The zone is a catalog zone, which no convert changes, or a secondary zone, or the body asks for `kind` `secondary`: this build converts no secondary zone yet (`zone-kind`, with `setting` `kind`). A record of the revision that does not read never hides this refusal. Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. The kind of the zone takes no convert (`zone-kind`, with `setting` `kind`): a catalog zone, a secondary catalog zone, the local root, a member of a secondary catalog, a kind that this build does not know, or a convert into or out of a secondary of a zone that a catalog zone of this server lists by `catalog`, `catalog_groups`, `catalog_leaving` or `catalog_epoch`. A record of the revision that does not read never hides the refusal of a catalog zone. A secondary that holds no copy yet, converted to a primary (`zone-unloaded`). Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
-| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body names no zone this server can make (`invalid-zone`, with the key in `setting`): a key of another kind, an empty list, both lists of a stub or neither, `kind` `catalog` (with `setting` `kind`: make a catalog zone with `POST /api/zones`), a list past its bound, a name that does not read, or an `id` that is not an id. The zone is of that kind and source already (`same-kind`, with `setting` `kind`), with a new `id` too. A trace of a journal is in the way (`zone-journal`, with `setting` `id`): under the id with no new `id`, under the new `id`, or a look for one that failed. The defaults write no `records.zone` for a primary (`new-zone`). Or `invalid-configuration`: the record of the running revision or the old `zone.toml` does not read, the freeze state of a primary is in doubt, or the configuration with the new zone would not be valid |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body names no zone this server can make (`invalid-zone`, with the key in `setting`): a key of another kind, an empty list, both lists of a stub or neither, `kind` `catalog` (with `setting` `kind`: make a catalog zone with `POST /api/zones`), a list past its bound, a name that does not read, an `id` that is not an id, or `name_server` or `addresses` in the convert of a secondary to a primary. The zone is of that kind and source already (`same-kind`, with `setting` `kind`), with a new `id` too: a secondary changes its primaries with `PATCH`. A trace of a journal is in the way (`zone-journal`, with `setting` `id`): under the id with no new `id`, under the new `id`, or a look for one that failed. The defaults write no `records.zone` for a primary (`new-zone`). Or `invalid-configuration`: the record of the running revision or the old `zone.toml` does not read, the freeze state of a primary is in doubt, or the configuration with the new zone would not be valid |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, reading the credential failed, the files of the zone could not be listed, in which case nothing was submitted, or the convert landed and its lists could not be read from its record, in which case the words name its revision and its command |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
@@ -2384,9 +2385,9 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token |
 | body | `addresses` | array of string | no | The addresses of the name server of a primary, as `POST /api/zones` takes them. |
 | body | `id` | string | no | A new id for the zone, in the form of the `id` of `POST /api/zones`. Left out, or equal to the id of the path, the zone keeps its id. |
-| body | `kind` | [`NewZoneKind`](#schema-newzonekind) | yes | The kind of the zone after the change: `primary` or `stub`. A static and a learned stub are one kind with two sources, so a stub that changes its source names `stub` again. |
+| body | `kind` | [`NewZoneKind`](#schema-newzonekind) | yes | The kind of the zone after the change: `primary`, `stub` or `secondary`. A static and a learned stub are one kind with two sources, so a stub that changes its source names `stub` again. |
 | body | `name_server` | string | no | The name server of the NS set of a primary, as `POST /api/zones` takes it. |
-| body | `primaries` | array of string | no | The primaries of a stub that learns its servers from them, as `POST /api/zones` takes them. |
+| body | `primaries` | array of string | no | The primaries of a stub that learns its servers from them, or of a secondary that copies its records from them, as `POST /api/zones` takes them. |
 | body | `serial` | [`SerialScheme`](#schema-serialscheme) | no | How the server moves the serial of a primary, as `POST /api/zones` takes it. |
 | body | `servers` | array of [`NewStubServer`](#schema-newstubserver) | no | The servers of a static stub, as `POST /api/zones` takes them. |
 
@@ -2396,9 +2397,9 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator and no stub zone with this id, as the convert answers |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no secondary and no stub zone with this id, as the convert answers |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The refusals of the convert: `zone-frozen`, `zone-kind`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The refusals of the convert: `zone-frozen`, `zone-kind`, `zone-unloaded`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The refusals of the convert: `invalid-zone`, `same-kind`, `zone-journal`, `new-zone` and `invalid-configuration`, each as the convert gives it. Where a zone owes a result of a change of records that the save tries first, a refusal of the checks carries `"results_owed": true` |
@@ -5378,9 +5379,9 @@ A change of the kind of a zone, or of the source of a stub. The keys are those o
 | --- | --- | --- | --- |
 | `addresses` | array of string | no | The addresses of the name server of a primary, as `POST /api/zones` takes them. |
 | `id` | string | no | A new id for the zone, in the form of the `id` of `POST /api/zones`. Left out, or equal to the id of the path, the zone keeps its id. |
-| `kind` | [`NewZoneKind`](#schema-newzonekind) | yes | The kind of the zone after the change: `primary` or `stub`. A static and a learned stub are one kind with two sources, so a stub that changes its source names `stub` again. |
+| `kind` | [`NewZoneKind`](#schema-newzonekind) | yes | The kind of the zone after the change: `primary`, `stub` or `secondary`. A static and a learned stub are one kind with two sources, so a stub that changes its source names `stub` again. |
 | `name_server` | string | no | The name server of the NS set of a primary, as `POST /api/zones` takes it. |
-| `primaries` | array of string | no | The primaries of a stub that learns its servers from them, as `POST /api/zones` takes them. |
+| `primaries` | array of string | no | The primaries of a stub that learns its servers from them, or of a secondary that copies its records from them, as `POST /api/zones` takes them. |
 | `serial` | [`SerialScheme`](#schema-serialscheme) | no | How the server moves the serial of a primary, as `POST /api/zones` takes it. |
 | `servers` | array of [`NewStubServer`](#schema-newstubserver) | no | The servers of a static stub, as `POST /api/zones` takes them. |
 

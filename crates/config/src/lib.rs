@@ -104,7 +104,10 @@ pub use command::{
     set_checkpoint_limits_for_tests,
 };
 // The change of the kind of a zone, which the routes of the API send.
-pub use command::convert::{ConvertLists, ConvertZone, Target, convert_lists};
+pub use command::convert::{
+    ConvertLists, ConvertZone, NoPair, Source as ConvertSource, Target, convert_lists,
+    convert_source,
+};
 // The deletion of the files of a copy, which the task of a secondary calls.
 pub use command::copies::CopyFiles;
 // The load and the check that the refresh task of a secondary asks for.

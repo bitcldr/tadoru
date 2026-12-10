@@ -1,0 +1,506 @@
+//! A convert of a secondary that holds a copy, and of a primary into a secondary, with the serial
+//! witness held: the promotion reads the copy of the book under the lock of the applier, takes out
+//! the ZONEMD of its apex, and meets the gate as a new zone; a copy that expired or that the witness
+//! stopped is promoted past the row; the reader of a zone file judges the records; a primary made
+//! a secondary keeps its row; and a promotion moves to a new id under a trace of a journal.
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
+
+use zone::zonemd::HashAlgorithm;
+
+use super::copies::*;
+use super::*;
+use crate::command::convert::{ConvertZone, Target};
+use crate::command::copies::{CopyExpired, LoadRefused};
+
+/// The convert of the zone `copy-test` into `target`, at the new id `to` where one is named, with
+/// the files that the running revision records for it and no records: a promotion takes those of
+/// the copy, and a secondary holds none.
+fn convert_of(manager: &ConfigManager, target: Target, to: Option<&str>) -> Payload {
+    let revision = manager.generations.current().unwrap().unwrap();
+    let record = manager.recorded_generation(revision).unwrap().unwrap();
+    let files = record
+        .manifest
+        .iter()
+        .map(|entry| entry.path.clone())
+        .filter(|path| path.starts_with("zones/copy-test"))
+        .collect();
+    Payload::ConvertZone(ConvertZone {
+        zone: copy_id(),
+        to: to.map(|to| zone::ZoneId::new(to).unwrap()),
+        target,
+        records: None,
+        files,
+    })
+}
+
+fn to_primary() -> Target {
+    Target::Primary { serial: None }
+}
+
+/// Submit `payload` as the command `name` at `now`.
+fn submitted(
+    manager: &ConfigManager,
+    name: &str,
+    payload: Payload,
+    now: i64,
+) -> Result<u64, CommandError> {
+    manager
+        .submit(crate::command::tests::command(name, payload), now)
+        .map(|applied| applied.revision)
+}
+
+/// The text of the file `name` of the zone `id` in the running revision, or `None`.
+fn file_of(manager: &ConfigManager, id: &str, name: &str) -> Option<String> {
+    let revision = manager.generations.current().unwrap().unwrap();
+    let path = std::path::Path::new("zones").join(id).join(name);
+    manager
+        .file_of(revision, &path)
+        .unwrap()
+        .map(|bytes| String::from_utf8(bytes).unwrap())
+}
+
+/// Whether `live` serves the zone `id` as a secondary.
+fn is_secondary(live: &Live, id: &str) -> bool {
+    live.load()
+        .secondaries
+        .iter()
+        .any(|held| held.as_str() == id)
+}
+
+/// What the row of command `name` says that it changed, by file.
+fn changed_files(manager: &ConfigManager, name: &str) -> Vec<(String, crate::changes::Change)> {
+    let recorded = manager
+        .control
+        .get(&crate::command::tests::id(name))
+        .unwrap()
+        .unwrap();
+    let changes = crate::changes::Changes::from_text(recorded.changes.as_deref().unwrap()).unwrap();
+    changes
+        .files
+        .into_iter()
+        .map(|file| (file.file.display().to_string(), file.change))
+        .collect()
+}
+
+/// One set that the primary sent at two lifetimes, which the zone of the copy holds at the lowest.
+const MIXED: &str = "www.copy.test. 300 IN A 192.0.2.80\nwww.copy.test. 600 IN A 192.0.2.81\n";
+
+/// A copy with no ZONEMD that the gate judges `Same` is promoted with nothing moved: the new
+/// `records.zone` reads to the zone of the copy, its set at one lifetime; the zone serves as a
+/// primary at the serial and the digest of the copy; the row stays as it was; the row of the
+/// command names the new `records.zone` as added; and a restart serves the same. Break: the
+/// records built from `Copy::received()` with the lifetimes as sent, which the reader of a zone
+/// file refuses as a set at two lifetimes, so the convert is a 422. The export of the set in place
+/// of the book gives the same records for a healthy copy, so the copies that expired or that the
+/// witness stopped hold that break.
+#[test]
+fn a_promotion_that_the_gate_judges_same_moves_nothing() {
+    let (dir, manager, live) = secondary();
+    load(&manager, copy_of(7, MIXED), NOW + 200).unwrap();
+    let row = held_row(&manager).unwrap();
+    let digest = manager.zones().held_copy(&copy_id()).unwrap().digest();
+    submitted(
+        &manager,
+        "promote",
+        convert_of(&manager, to_primary(), None),
+        NOW + 300,
+    )
+    .unwrap();
+    let text = file_of(&manager, "copy-test", "records.zone").expect("records.zone");
+    let set: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("192.0.2.8"))
+        .collect();
+    assert_eq!(set.len(), 2, "{text}");
+    assert!(set.iter().all(|line| !line.contains("600")), "{text}");
+    assert_eq!(served(&live, "copy-test"), (7, digest.octets()));
+    assert_eq!(stop_in(&live, "copy-test"), Some(None));
+    assert!(!is_secondary(&live, "copy-test"));
+    assert_eq!(held_row(&manager).as_ref(), Some(&row));
+    let meta: toml::Table = file_of(&manager, "copy-test", "zone.toml")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(meta["kind"].as_str(), Some("primary"));
+    assert!(!meta.contains_key("primaries"), "{meta:?}");
+    let changed = changed_files(&manager, "promote");
+    assert!(
+        changed.contains(&(
+            String::from("zones/copy-test/records.zone"),
+            crate::changes::Change::Added
+        )),
+        "{changed:?}"
+    );
+    drop(manager);
+    let (manager, live) = start(&dir, NOW + 400);
+    assert_eq!(served(&live, "copy-test"), (7, digest.octets()));
+    assert_eq!(held_row(&manager).as_ref(), Some(&row));
+}
+
+/// A copy that expired is promoted: the book keeps it beside the stopped zone, and the primary
+/// serves its records. Break: the step reads the zone of the set, which holds the SOA of a stopped
+/// zone alone, or refuses a zone that the set holds stopped.
+#[test]
+fn an_expired_copy_is_promoted() {
+    let (_dir, manager, live) = secondary();
+    load(
+        &manager,
+        copy_of(7, "www.copy.test. 300 IN A 192.0.2.80\n"),
+        NOW + 200,
+    )
+    .unwrap();
+    let deadline = manager
+        .zones()
+        .held_copy(&copy_id())
+        .unwrap()
+        .deadline()
+        .at();
+    assert_eq!(
+        manager.zones().expire_copy(&copy_id(), deadline),
+        CopyExpired::Stopped
+    );
+    assert!(stop_in(&live, "copy-test").unwrap().is_some());
+    submitted(
+        &manager,
+        "promote",
+        convert_of(&manager, to_primary(), None),
+        NOW + 300,
+    )
+    .unwrap();
+    assert_eq!(stop_in(&live, "copy-test"), Some(None));
+    let text = file_of(&manager, "copy-test", "records.zone").unwrap();
+    assert!(text.contains("192.0.2.80"), "{text}");
+    assert_eq!(served(&live, "copy-test").0, 7);
+}
+
+/// A secondary that verifies its copies by ZONEMD loads a copy whose apex ZONEMD verifies. Its
+/// promotion takes the ZONEMD out of `records.zone`, the gate moves the serial past the row, which
+/// moves to it, and the new `zone.toml` holds no `zonemd`. Break: the ZONEMD of the apex kept,
+/// which leaves it in the records of the primary with the serial unmoved.
+#[test]
+fn a_promotion_takes_out_the_zonemd_of_the_copy() {
+    let (_dir, manager, live) = secondary();
+    generation(
+        &manager,
+        "verify",
+        meta_with("name = \"copy.test\"\nprimaries = [\"192.0.2.53\"]\nzonemd = \"verify\"\n"),
+        NOW + 150,
+    );
+    let www = "www.copy.test. 300 IN A 192.0.2.9\n";
+    let copy = super::copy_zonemd::digested(www, HashAlgorithm::Sha384, true);
+    load(&manager, copy, NOW + 200).unwrap();
+    assert_eq!(held_row(&manager).unwrap().serial.value(), 5);
+    submitted(
+        &manager,
+        "promote",
+        convert_of(&manager, to_primary(), None),
+        NOW + 300,
+    )
+    .unwrap();
+    let text = file_of(&manager, "copy-test", "records.zone").unwrap();
+    assert!(!text.contains("ZONEMD"), "{text}");
+    let (serial, _) = served(&live, "copy-test");
+    assert!(
+        dns_proto::Serial::new(serial).is_ahead_of(dns_proto::Serial::new(5)),
+        "{serial}"
+    );
+    assert_eq!(held_row(&manager).unwrap().serial.value(), serial);
+    let meta = file_of(&manager, "copy-test", "zone.toml").unwrap();
+    assert!(!meta.contains("zonemd"), "{meta}");
+}
+
+/// A copy whose NS target is an alias loads, and its promotion is refused by the reader of a zone
+/// file with its words, writes nothing, and the secondary still serves its copy. With a new id the
+/// refusal names the `records.zone` of the new id. Breaks: a step that writes the SOA and the NS of
+/// the copy alone where the reader refuses, which lands; and the path of the refusal under the old
+/// id.
+#[test]
+fn a_promotion_that_the_reader_of_a_zone_file_refuses_is_invalid_configuration() {
+    let (_dir, manager, live) = secondary();
+    let alias =
+        "copy.test. 300 IN NS alias.copy.test.\nalias.copy.test. 300 IN CNAME ns.copy.test.\n";
+    load(&manager, copy_of(7, alias), NOW + 200).unwrap();
+    let before = manager.generations.current().unwrap().unwrap();
+    let refused = submitted(
+        &manager,
+        "promote",
+        convert_of(&manager, to_primary(), None),
+        NOW + 300,
+    );
+    match &refused {
+        Err(CommandError::Invalid(error)) => {
+            assert_eq!(error.rule, None, "{error}");
+            assert!(error.to_string().contains("alias"), "{error}");
+            assert!(
+                error.file.ends_with("zones/copy-test/records.zone"),
+                "{error:?}"
+            );
+        }
+        other => panic!("not a refusal of the configuration: {other:?}"),
+    }
+    let moved = submitted(
+        &manager,
+        "promote-moved",
+        convert_of(&manager, to_primary(), Some("copy-two")),
+        NOW + 310,
+    );
+    match &moved {
+        Err(CommandError::Invalid(error)) => assert!(
+            error.file.ends_with("zones/copy-two/records.zone"),
+            "{error:?}"
+        ),
+        other => panic!("not a refusal of the configuration: {other:?}"),
+    }
+    assert_eq!(manager.generations.current().unwrap().unwrap(), before);
+    assert!(is_secondary(&live, "copy-test"));
+    assert_eq!(standing(&manager, &live).0, Some((7, None)));
+}
+
+/// A primary at serial 10 that writes `query_from` and `notify`, made a secondary at its id, keeps
+/// both keys and the row of its apex, also after a restart: the zone has no copy, a copy at 9 is
+/// refused as behind the row and nothing is published, and a copy at 11 loads. Break: the convert
+/// deletes the row of the apex, so the copy at 9 loads.
+#[test]
+fn a_primary_made_a_secondary_refuses_a_copy_behind_its_row() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let (manager, _live) = start(&dir, NOW + 100);
+    let file = |name: &str, content: &str| Payload::CreateFile {
+        path: std::path::PathBuf::from(format!("zones/copy-test/{name}")),
+        content: content.to_owned(),
+    };
+    generation(
+        &manager,
+        "primary",
+        Payload::Batch(vec![
+            file(
+                "zone.toml",
+                "name = \"copy.test\"\nkind = \"primary\"\nquery_from = [\"192.168.0.0/16\"]\n\
+                 notify = [\"192.0.2.53\"]\n",
+            ),
+            file(
+                "records.zone",
+                "$TTL 300\n@ IN SOA ns.copy.test. admin.copy.test. (10 3600 600 604800 300)\n\
+                 @ IN NS ns.copy.test.\nns IN A 192.0.2.5\n",
+            ),
+        ]),
+        NOW + 110,
+    );
+    assert_eq!(held_row(&manager).unwrap().serial.value(), 10);
+    let secondary = Target::Secondary {
+        primaries: vec![String::from("192.0.2.53")],
+    };
+    submitted(
+        &manager,
+        "demote",
+        convert_of(&manager, secondary, None),
+        NOW + 120,
+    )
+    .unwrap();
+    let meta: toml::Table = file_of(&manager, "copy-test", "zone.toml")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        meta.contains_key("query_from") && meta.contains_key("notify"),
+        "{meta:?}"
+    );
+    drop(manager);
+    let (manager, live) = start(&dir, NOW + 150);
+    assert!(is_secondary(&live, "copy-test"));
+    assert_eq!(
+        stop_in(&live, "copy-test"),
+        Some(Some(String::from(zone::Zone::UNLOADED)))
+    );
+    assert_eq!(held_row(&manager).unwrap().serial.value(), 10);
+    let behind = load(&manager, copy_of(9, ""), NOW + 200);
+    assert!(
+        matches!(behind, Err(LoadRefused::Behind { .. })),
+        "{behind:?}"
+    );
+    assert_eq!(
+        stop_in(&live, "copy-test"),
+        Some(Some(String::from(zone::Zone::UNLOADED)))
+    );
+    load(&manager, copy_of(11, ""), NOW + 300).unwrap();
+    assert_eq!(standing(&manager, &live).0, Some((11, None)));
+}
+
+/// The row of `copy.test` on the disk of `dir` changed by `change`, with the server stopped.
+#[cfg(debug_assertions)]
+fn change_row(dir: &tempfile::TempDir, change: impl FnOnce(WitnessRow) -> WitnessRow) {
+    let store = state::testing::witness(&state_root(dir)).unwrap();
+    let rows = store.read_all().unwrap();
+    let row = row(&rows, "copy.test").unwrap().clone();
+    store.write_row_as_is(&change(row)).unwrap();
+}
+
+/// A copy that the witness stopped at a start, its serial behind the row, is promoted with a serial
+/// past the row, so no serial goes back, and the zone serves. Break: the step reads the zone of
+/// the set, which a stop of the witness holds as its SOA alone.
+#[cfg(debug_assertions)]
+#[test]
+fn a_promotion_of_a_copy_behind_its_row_moves_past_the_row() {
+    let (dir, manager, _live) = secondary();
+    load(
+        &manager,
+        copy_of(5, "www.copy.test. 300 IN A 192.0.2.80\n"),
+        NOW + 200,
+    )
+    .unwrap();
+    drop(manager);
+    change_row(&dir, |row| WitnessRow {
+        serial: Serial::new(7),
+        ..row
+    });
+    let (manager, live) = start(&dir, NOW + 300);
+    let stop = stop_in(&live, "copy-test").unwrap().unwrap();
+    assert!(
+        stop.starts_with(crate::command::copies::STOP_WITNESS_BEHIND),
+        "{stop}"
+    );
+    submitted(
+        &manager,
+        "promote",
+        convert_of(&manager, to_primary(), None),
+        NOW + 400,
+    )
+    .unwrap();
+    assert_eq!(stop_in(&live, "copy-test"), Some(None));
+    let (serial, _) = served(&live, "copy-test");
+    assert!(
+        dns_proto::Serial::new(serial).is_ahead_of(dns_proto::Serial::new(7)),
+        "{serial}"
+    );
+    let text = file_of(&manager, "copy-test", "records.zone").unwrap();
+    assert!(text.contains("192.0.2.80"), "{text}");
+}
+
+/// A promotion under a trace of a journal at the id of the secondary moves to a new id: the copy
+/// of the old id becomes `zones/<new>/records.zone`, the trace stays under the old id, and the row
+/// of the apex stays as it was. At the old id the promotion is `zone-journal`. Break: the copy read
+/// from the book at the new id, which holds none, so the promotion is `zone-unloaded`.
+#[test]
+fn a_promotion_moves_to_a_new_id_under_a_trace() {
+    let (_dir, manager, live) = secondary();
+    load(
+        &manager,
+        copy_of(7, "www.copy.test. 300 IN A 192.0.2.80\n"),
+        NOW + 200,
+    )
+    .unwrap();
+    let row = held_row(&manager).expect("the row of the apex");
+    let journal = manager.journal_path(&copy_id());
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    std::fs::write(&journal, b"not a journal").unwrap();
+    let refused = submitted(
+        &manager,
+        "at-id",
+        convert_of(&manager, to_primary(), None),
+        NOW + 300,
+    );
+    match &refused {
+        Err(CommandError::Invalid(error)) => {
+            assert_eq!(error.rule, Some(crate::error::Rule::ZoneJournal), "{error}");
+        }
+        other => panic!("not the refusal of a journal: {other:?}"),
+    }
+    submitted(
+        &manager,
+        "moved",
+        convert_of(&manager, to_primary(), Some("copy-two")),
+        NOW + 310,
+    )
+    .unwrap();
+    let text = file_of(&manager, "copy-two", "records.zone").expect("the new records.zone");
+    assert!(text.contains("192.0.2.80"), "{text}");
+    assert_eq!(served(&live, "copy-two").0, 7);
+    assert_eq!(stop_in(&live, "copy-test"), None);
+    assert!(journal.exists());
+    assert_eq!(held_row(&manager), Some(row));
+}
+
+/// Submit `payload` as the command `name` at `now` with a crash at `at`, which ends the manager,
+/// then start again at `now + 50`.
+fn crashed_then_started(
+    dir: &tempfile::TempDir,
+    manager: ConfigManager,
+    at: crate::command::CrashBefore,
+    payload: Payload,
+    now: i64,
+) -> (ConfigManager, Arc<Live>) {
+    crate::command::CRASH_BEFORE.with(|crash| crash.set(Some(at)));
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        submitted(&manager, "crashed", payload, now)
+    }));
+    crate::command::CRASH_BEFORE.with(|crash| crash.set(None));
+    assert!(crashed.is_err(), "the crash came at {at:?}");
+    drop(manager);
+    start(dir, now + 50)
+}
+
+/// A secondary made a primary and a secondary again at its id, under other primaries, with the
+/// deletion of its files that the refresh task asks for not run, starts after a restart with no
+/// copy: the convert into a secondary deletes the copy of the first secondary before its stage,
+/// though the row of the apex, which the copy matches, stays. A crash past that delete, before the
+/// row says `staged` or before the flip, leaves no copy on the disk: the start serves the primary
+/// with the records of the copy, or the new secondary with no copy, and the convert sent again
+/// ends the same. Break: the convert keeps the copy, so the start judges it `Same` against the row
+/// and serves the old copy at serial 7.
+#[test]
+fn a_secondary_made_again_at_its_id_starts_with_no_old_copy() {
+    use crate::command::CrashBefore;
+    let again = || Target::Secondary {
+        primaries: vec![String::from("192.0.2.54")],
+    };
+    for crash in [None, Some(CrashBefore::Mark), Some(CrashBefore::Flip)] {
+        let (dir, manager, live) = secondary();
+        load(
+            &manager,
+            copy_of(7, "www.copy.test. 300 IN A 192.0.2.80\n"),
+            NOW + 200,
+        )
+        .unwrap();
+        submitted(
+            &manager,
+            "promote",
+            convert_of(&manager, to_primary(), None),
+            NOW + 300,
+        )
+        .unwrap();
+        assert!(!is_secondary(&live, "copy-test"));
+        assert_eq!(copy_on_disk(&manager), Some(7), "{crash:?}");
+        let (manager, live) = match crash {
+            None => (manager, live),
+            Some(at) => {
+                let payload = convert_of(&manager, again(), None);
+                let (manager, live) = crashed_then_started(&dir, manager, at, payload, NOW + 400);
+                assert_eq!(copy_on_disk(&manager), None, "{at:?}");
+                match is_secondary(&live, "copy-test") {
+                    true => assert_eq!(
+                        stop_in(&live, "copy-test"),
+                        Some(Some(String::from(zone::Zone::UNLOADED))),
+                        "{at:?}"
+                    ),
+                    false => assert_eq!(served(&live, "copy-test").0, 7, "{at:?}"),
+                }
+                (manager, live)
+            }
+        };
+        if !is_secondary(&live, "copy-test") {
+            let payload = convert_of(&manager, again(), None);
+            submitted(&manager, "again", payload, NOW + 500).unwrap();
+        }
+        assert_eq!(copy_on_disk(&manager), None, "{crash:?}");
+        drop(manager);
+        let (manager, live) = start(&dir, NOW + 600);
+        assert!(is_secondary(&live, "copy-test"), "{crash:?}");
+        assert_eq!(
+            stop_in(&live, "copy-test"),
+            Some(Some(String::from(zone::Zone::UNLOADED))),
+            "{crash:?}"
+        );
+        assert!(manager.zones().held_copy(&copy_id()).is_none(), "{crash:?}");
+        assert_eq!(copy_on_disk(&manager), None, "{crash:?}");
+    }
+}

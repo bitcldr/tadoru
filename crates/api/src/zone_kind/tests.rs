@@ -1,6 +1,8 @@
 //! The `409 zone-kind` of a secondary zone: each route that writes its records, freezes, thaws or
-//! checkpoints it, and the convert from it or into it, which answer before anything is submitted.
-//! The catalog zones keep their own tests and their words.
+//! checkpoints it, which answer before anything is submitted. The convert of a catalog zone, which
+//! is `409 zone-kind` before the record is read, and the `409 zone-unloaded` of a secondary with no
+//! copy under a key. The catalog zones keep their other tests and their words, and the convert of
+//! a secondary has its own tests beside the route.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -218,48 +220,40 @@ async fn a_refresh_of_a_secondary_reaches_its_task() {
     );
 }
 
-/// The words of a convert of the secondary `copy-test`.
-const FROM_WORDS: &str = "zone copy-test is a secondary zone, and this build converts no secondary \
-                          zone yet. Delete it and make it again as the kind you want";
+/// A server whose caller is `role`, with the primary `plain-test`, the secondary `copy-test`, which
+/// holds no copy, and the catalog zone `cat-test`.
+fn with_catalog(role: Role) -> Served {
+    served_with(
+        role,
+        &[
+            ("copy-test", PLAIN_META),
+            ("cat-test", "name = \"cat.test\"\nkind = \"catalog\"\n"),
+        ],
+    )
+}
 
-/// The words of a convert into a secondary zone.
-const INTO_WORDS: &str = "this build converts no zone into a secondary zone yet. Make the \
-                          secondary with POST /api/zones";
-
-/// A convert from a secondary, or into one, is `409 zone-kind` with the setting `kind`, on the
-/// convert and on its check, with a key of another kind in the body too. Control: a convert of
-/// the primary into a stub still checks. Break: the check of the target after the keys, which
-/// names `name_server`.
+/// A convert of a catalog zone is `409 zone-kind` with the setting `kind` and the words of a
+/// catalog, on the convert and on its check, with a key of another kind in the body too. Control: a
+/// convert of the primary into a stub still checks. Break: the check of a catalog after the keys,
+/// which names `name_server`.
 #[tokio::test]
-async fn a_convert_from_or_to_a_secondary_is_409_zone_kind() {
-    let served = operator();
+async fn a_convert_of_a_catalog_is_409_zone_kind() {
+    let served = with_catalog(Role::Operator);
     let router = served.router();
     let json = [("content-type", "application/json")];
+    let words = crate::zone_catalog::kind_words(&zone::ZoneId::new("cat-test").unwrap());
     for route in ["convert", "convert/check"] {
-        for (zone, body, words) in [
-            (
-                "copy-test",
-                json!({"kind": "stub", "primaries": ["192.0.2.9"]}),
-                FROM_WORDS,
-            ),
-            (
-                "plain-test",
-                json!({"kind": "secondary", "primaries": ["192.0.2.9"]}),
-                INTO_WORDS,
-            ),
-            (
-                "plain-test",
-                json!({"kind": "secondary", "name_server": "ns.plain.test"}),
-                INTO_WORDS,
-            ),
+        for body in [
+            json!({"kind": "stub", "primaries": ["192.0.2.9"]}),
+            json!({"kind": "secondary", "name_server": "ns.cat.test"}),
         ] {
-            let path = format!("/api/zones/{zone}/{route}");
+            let path = format!("/api/zones/cat-test/{route}");
             let (status, answer) =
                 json_of(&router, ask("POST", &path, &json, &body.to_string())).await;
             assert_eq!(status, StatusCode::CONFLICT, "{path} {body}: {answer}");
             assert_eq!(answer["type"], "/problems/zone-kind", "{answer}");
             assert_eq!(answer["setting"], "kind", "{answer}");
-            assert_eq!(answer["detail"], words, "{path} {body}");
+            assert_eq!(answer["detail"], words.as_str(), "{path} {body}");
         }
     }
     let stub = json!({"kind": "stub", "primaries": ["192.0.2.9"]}).to_string();
@@ -271,25 +265,25 @@ async fn a_convert_from_or_to_a_secondary_is_409_zone_kind() {
     assert_eq!(status, StatusCode::OK, "{answer}");
 }
 
-/// Where the record of the running revision does not read, a convert into a secondary is still
-/// `409 zone-kind` on both routes, and not the refusal of the record, which a convert into a stub
-/// meets. With a key the convert records it, so the same key again is `already-refused` with the
-/// same words. A caller with no credential is a 401, and a viewer a 403. Break: the check of the
-/// target in the plan, after the read of the record.
+/// Where the record of the running revision does not read, a convert of a catalog zone is still
+/// `409 zone-kind` on both routes, and not the refusal of the record, which a convert of the
+/// primary into a stub meets. With a key the convert records it, so the same key again is
+/// `already-refused` with the same words. A caller with no credential is a 401, and a viewer a
+/// 403. Break: the check of a catalog after the read of the record.
 #[cfg(debug_assertions)]
 #[tokio::test]
-async fn a_convert_to_a_secondary_is_409_before_the_files_are_read() {
-    let served = operator();
+async fn a_convert_of_a_catalog_is_409_before_the_files_are_read() {
+    let served = with_catalog(Role::Operator);
     let router = served.router();
     crate::zone_convert::tests::damage_the_running_record(&served.manager, "NULL");
     let json = [("content-type", "application/json")];
-    let secondary = json!({"kind": "secondary", "primaries": ["192.0.2.9"]}).to_string();
     let stub = json!({"kind": "stub", "primaries": ["192.0.2.9"]}).to_string();
     for route in ["convert", "convert/check"] {
-        let path = format!("/api/zones/plain-test/{route}");
-        let (status, answer) = json_of(&router, ask("POST", &path, &json, &secondary)).await;
+        let path = format!("/api/zones/cat-test/{route}");
+        let (status, answer) = json_of(&router, ask("POST", &path, &json, &stub)).await;
         assert_eq!(status, StatusCode::CONFLICT, "{path}: {answer}");
-        assert_eq!(answer["detail"], INTO_WORDS, "{path}");
+        assert_eq!(answer["type"], "/problems/zone-kind", "{path}");
+        let path = format!("/api/zones/plain-test/{route}");
         let (status, answer) = json_of(&router, ask("POST", &path, &json, &stub)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {answer}");
         assert_eq!(
@@ -299,13 +293,13 @@ async fn a_convert_to_a_secondary_is_409_before_the_files_are_read() {
     }
     let keyed = [
         ("content-type", "application/json"),
-        ("idempotency-key", "into-secondary"),
+        ("idempotency-key", "of-a-catalog"),
     ];
-    let path = "/api/zones/plain-test/convert";
-    let (status, first) = json_of(&router, ask("POST", path, &keyed, &secondary)).await;
+    let path = "/api/zones/cat-test/convert";
+    let (status, first) = json_of(&router, ask("POST", path, &keyed, &stub)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{first}");
     assert_eq!(first["type"], "/problems/zone-kind", "{first}");
-    let (status, again) = json_of(&router, ask("POST", path, &keyed, &secondary)).await;
+    let (status, again) = json_of(&router, ask("POST", path, &keyed, &stub)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{again}");
     assert_eq!(again["type"], "/problems/already-refused", "{again}");
     assert_eq!(again["detail"], first["detail"], "{again}");
@@ -314,19 +308,19 @@ async fn a_convert_to_a_secondary_is_409_before_the_files_are_read() {
         .method("POST")
         .uri(path)
         .header("content-type", "application/json")
-        .body(Body::from(secondary.clone()))
+        .body(Body::from(stub.clone()))
         .unwrap();
     let (status, answer) = json_of(&router, bare).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
-    let viewer = served_with(Role::Viewer, &[("copy-test", PLAIN_META)]);
-    let (status, answer) = json_of(&viewer.router(), ask("POST", path, &json, &secondary)).await;
+    let viewer = with_catalog(Role::Viewer);
+    let (status, answer) = json_of(&viewer.router(), ask("POST", path, &json, &stub)).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
 }
 
-/// A keyed check of a convert of a secondary that is refused records nothing, so the key is not
-/// spent: the convert with the same key then gets the `409 zone-kind` itself and records it, and
-/// its repeat is `already-refused`. Break: a check that records its refusal under the key, which
-/// makes the convert answer `already-refused` at once.
+/// A keyed check of a promotion of a secondary with no copy, which is `409 zone-unloaded`, records
+/// nothing, so the key is not spent: the convert with the same key then gets the `409
+/// zone-unloaded` itself and records it, and its repeat is `already-refused`. Break: a check that
+/// records its refusal under the key, which makes the convert answer `already-refused` at once.
 #[tokio::test]
 async fn a_refused_keyed_check_leaves_no_ledger_entry() {
     let served = operator();
@@ -335,7 +329,7 @@ async fn a_refused_keyed_check_leaves_no_ledger_entry() {
         ("content-type", "application/json"),
         ("idempotency-key", "checked-kind"),
     ];
-    let body = json!({"kind": "stub", "primaries": ["192.0.2.9"]}).to_string();
+    let body = json!({"kind": "primary"}).to_string();
     let before = rows(&served);
     let (status, checked) = json_of(
         &router,
@@ -343,13 +337,13 @@ async fn a_refused_keyed_check_leaves_no_ledger_entry() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{checked}");
-    assert_eq!(checked["type"], "/problems/zone-kind", "{checked}");
+    assert_eq!(checked["type"], "/problems/zone-unloaded", "{checked}");
     assert_eq!(rows(&served), before, "the check records no row");
     let path = "/api/zones/copy-test/convert";
     let (status, saved) = json_of(&router, ask("POST", path, &keyed, &body)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{saved}");
-    assert_eq!(saved["type"], "/problems/zone-kind", "{saved}");
-    assert_eq!(saved["detail"], FROM_WORDS, "{saved}");
+    assert_eq!(saved["type"], "/problems/zone-unloaded", "{saved}");
+    assert_eq!(saved["detail"], checked["detail"], "{saved}");
     assert_eq!(rows(&served), before + 1, "the convert records its refusal");
     let (status, again) = json_of(&router, ask("POST", path, &keyed, &body)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{again}");

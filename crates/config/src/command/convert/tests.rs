@@ -170,41 +170,60 @@ fn write_table(
 
 /// The keys that a zone of the kind `from` can hold, other than `name`, `kind`, `update`,
 /// `transfer` and `primaries`, each with the line that writes it.
-fn scalars(from: Before) -> Vec<(&'static str, &'static str)> {
+fn scalars(from: Source) -> Vec<(&'static str, &'static str)> {
+    let query_from = (
+        "query_from",
+        "query_from = [\n  # the home network\n  \"192.168.0.0/16\",\n]",
+    );
+    let notify = ("notify", "notify = [\"192.0.2.53\"]");
     match from {
-        Before::Primary => vec![
+        Source::Primary => vec![
             ("enabled", "enabled = false"),
             ("default_ttl", "default_ttl = 600"),
             ("ns_ttl", "ns_ttl = 3600"),
             ("record_expiry", "record_expiry = true"),
             ("serial", "serial = \"date\""),
-            (
-                "query_from",
-                "query_from = [\n  # the home network\n  \"192.168.0.0/16\",\n]",
-            ),
-            ("notify", "notify = [\"192.0.2.53\"]"),
+            query_from,
+            notify,
         ],
-        Before::StaticStub | Before::LearnedStub => vec![
+        Source::StaticStub | Source::LearnedStub => vec![
             ("enabled", "enabled = false"),
             ("dnssec", "dnssec = \"insecure\""),
             ("rebind_protection", "rebind_protection = false"),
         ],
+        Source::Secondary => vec![
+            ("enabled", "enabled = false"),
+            query_from,
+            notify,
+            ("notify_from", "notify_from = [\"192.0.2.9\"]"),
+            ("min_refresh", "min_refresh = \"5m\""),
+            ("max_refresh", "max_refresh = \"1d\""),
+            ("min_retry", "min_retry = \"1m\""),
+            ("max_retry", "max_retry = \"1h\""),
+            ("zonemd", "zonemd = \"verify\""),
+        ],
+    }
+}
+
+/// The word of `kind` of a zone that is `from`.
+fn was_word(from: Source) -> &'static str {
+    match from {
+        Source::Primary => "primary",
+        Source::StaticStub | Source::LearnedStub => "stub",
+        Source::Secondary => "secondary",
     }
 }
 
 /// A random old `zone.toml` of the kind `from`, drawn from `random`.
-fn drawn(random: &mut Random, from: Before) -> File {
+fn drawn(random: &mut Random, from: Source) -> File {
     let mut file = File::default();
     let name = (String::from("name = \"example.test\""), Fate::Of("name"));
     let mut lines = vec![name];
     match from {
-        Before::Primary if random.chance() => {}
-        Before::Primary => lines.push((String::from("kind = \"primary\""), Fate::Of("kind"))),
-        Before::StaticStub | Before::LearnedStub => {
-            lines.push((String::from("kind = \"stub\""), Fate::Of("kind")));
-        }
+        Source::Primary if random.chance() => {}
+        from => lines.push((format!("kind = \"{}\"", was_word(from)), Fate::Of("kind"))),
     }
-    if from == Before::LearnedStub {
+    if matches!(from, Source::LearnedStub | Source::Secondary) {
         lines.push((
             String::from("primaries = [\"192.0.2.9\"]"),
             Fate::Of("primaries"),
@@ -218,14 +237,17 @@ fn drawn(random: &mut Random, from: Before) -> File {
             }
         }
     }
-    // A primary holds `update` and `transfer` in any form, or not at all. The split form puts the
-    // lines of the keys that stay between its dotted keys.
-    if from == Before::Primary {
-        for key in ["update", "transfer"] {
-            match random.below(FORMS.len() + 1) {
-                0 => {}
-                form => write_table(&mut file, key, FORMS[form - 1], &mut lines),
-            }
+    // A primary holds `update` and `transfer` in any form, or not at all, and a secondary
+    // `transfer`. The split form puts the lines of the keys that stay between its dotted keys.
+    let tables: &[&'static str] = match from {
+        Source::Primary => &["update", "transfer"],
+        Source::Secondary => &["transfer"],
+        Source::StaticStub | Source::LearnedStub => &[],
+    };
+    for key in tables {
+        match random.below(FORMS.len() + 1) {
+            0 => {}
+            form => write_table(&mut file, key, FORMS[form - 1], &mut lines),
         }
     }
     let mut top = std::mem::take(&mut file.top);
@@ -234,46 +256,107 @@ fn drawn(random: &mut Random, from: Before) -> File {
     file
 }
 
-/// The targets of a zone of the kind `from`, drawn from `random`.
-fn target_of(random: &mut Random, from: Before) -> Target {
-    let learned = || Target::LearnedStub {
-        primaries: vec![String::from("10.0.0.53"), String::from("10.0.0.54:5353")],
-    };
+/// The targets of a zone of the kind `from`, drawn from `random`: each kind or source that it
+/// has a pair with.
+fn target_of(random: &mut Random, from: Source) -> Target {
+    let primaries = || vec![String::from("10.0.0.53"), String::from("10.0.0.54:5353")];
     let serial = match random.below(3) {
         0 => None,
         1 => Some(zone::SerialScheme::Increment),
         _ => Some(zone::SerialScheme::UnixTime),
     };
-    match (from, random.chance()) {
-        (Before::Primary, true) => Target::StaticStub,
-        (Before::Primary, false) => learned(),
-        (Before::StaticStub, true) => Target::Primary { serial },
-        (Before::StaticStub, false) => learned(),
-        (Before::LearnedStub, true) => Target::Primary { serial },
-        (Before::LearnedStub, false) => Target::StaticStub,
+    let all = [
+        Target::Primary { serial },
+        Target::StaticStub,
+        Target::LearnedStub {
+            primaries: primaries(),
+        },
+        Target::Secondary {
+            primaries: primaries(),
+        },
+    ];
+    let pairs: Vec<Target> = all
+        .into_iter()
+        .filter(|target| {
+            !matches!(
+                (target, from),
+                (Target::Primary { .. }, Source::Primary)
+                    | (Target::StaticStub, Source::StaticStub)
+                    | (Target::LearnedStub { .. }, Source::LearnedStub)
+                    | (Target::Secondary { .. }, Source::Secondary)
+            )
+        })
+        .collect();
+    pairs[random.below(pairs.len())].clone()
+}
+
+/// The keys that go over, by the tables of the pairs of a convert, written again here: `enabled`
+/// always; `dnssec` and `rebind_protection` between two stubs; `query_from`, `notify` and
+/// `transfer` between a primary and a secondary; `primaries` between a learned stub and a
+/// secondary. No other key.
+fn goes_over(from: Source, target: &Target, key: &str) -> bool {
+    let pair = (from, target);
+    match key {
+        "enabled" => true,
+        "dnssec" | "rebind_protection" => matches!(
+            pair,
+            (
+                Source::StaticStub | Source::LearnedStub,
+                Target::StaticStub | Target::LearnedStub { .. }
+            )
+        ),
+        "query_from" | "notify" | "transfer" => matches!(
+            pair,
+            (Source::Primary, Target::Secondary { .. })
+                | (Source::Secondary, Target::Primary { .. })
+        ),
+        "primaries" => matches!(
+            pair,
+            (Source::LearnedStub, Target::Secondary { .. })
+                | (Source::Secondary, Target::LearnedStub { .. })
+        ),
+        _ => false,
     }
 }
 
-/// The keys that go over, by the table of each pair.
-fn goes_over(from: Before, target: &Target, key: &str) -> bool {
-    let stubs = from != Before::Primary && !matches!(target, Target::Primary { .. });
-    key == "enabled" || (stubs && matches!(key, "dnssec" | "rebind_protection"))
+/// The primaries that `target` writes, where it names them.
+fn primaries_of(target: &Target) -> Option<&Vec<String>> {
+    match target {
+        Target::LearnedStub { primaries } | Target::Secondary { primaries } => Some(primaries),
+        Target::Primary { .. } | Target::StaticStub => None,
+    }
 }
 
-/// Each pair, each set of keys of the old file, and each written form of `update` and `transfer`
-/// meet the tables: the new `zone.toml` holds `name`, `kind`, the keys of the request and the keys
-/// that go over, and no other key; `carried` and `dropped` name the other keys of the old file in
-/// its order; every line that stays is there in its order and byte for byte; and no line of a
-/// dropped key, nor a comment line inside one, is left. Breaks: a comment line inside a table
-/// left (the rule of the comment lines turned off), and `dnssec` dropped between two stubs.
+/// Each pair, with a secondary too, each set of keys of the old file, and each written form of
+/// `update` and `transfer` meet the tables: the new `zone.toml` holds `name`, `kind`, the keys of
+/// the request and the keys that go over, and no other key; `carried` and `dropped` name the other
+/// keys of the old file in its order; every line that stays is there in its order and byte for
+/// byte; and no line of a dropped key, nor a comment line inside one, is left. `primaries` that
+/// goes over keeps its place with the value of the request. The four keys of a member of a catalog
+/// are not drawn: [`convert_source`] refuses them with a secondary. Breaks: a comment line inside a
+/// table left (the rule of the comment lines turned off), `dnssec` dropped between two stubs,
+/// `query_from` dropped from a primary to a secondary, `transfer` kept from a secondary to a stub,
+/// and `primaries` dropped from a learned stub to a secondary.
 #[test]
 fn a_convert_holds_the_table_of_the_keys_for_each_pair_and_form() {
     let mut random = Random(0x5eed_c0de);
     let mut forms_seen = std::collections::BTreeSet::new();
-    for case in 0..3_000 {
-        let from = [Before::Primary, Before::StaticStub, Before::LearnedStub][case % 3];
+    let mut pairs_seen = std::collections::BTreeSet::new();
+    let froms = [
+        Source::Primary,
+        Source::StaticStub,
+        Source::LearnedStub,
+        Source::Secondary,
+    ];
+    for case in 0..4_000 {
+        let from = froms[case % 4];
         let file = drawn(&mut random, from);
         let target = target_of(&mut random, from);
+        pairs_seen.insert((
+            format!("{from:?}"),
+            kind_word(&target),
+            primaries_of(&target).is_some(),
+        ));
         let text = file.text();
         let table: toml::Table = text
             .parse()
@@ -286,20 +369,14 @@ fn a_convert_holds_the_table_of_the_keys_for_each_pair_and_form() {
             .filter(|(key, _)| *key == "name" || goes_over(from, &target, key))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
-        match &target {
-            Target::Primary { serial } => {
-                if from != Before::Primary {
-                    expected.insert("kind".into(), "primary".into());
-                }
-                if let Some(serial) = serial {
-                    expected.insert("serial".into(), serial_word(*serial).into());
-                }
-            }
-            Target::StaticStub | Target::LearnedStub { .. } => {
-                expected.insert("kind".into(), "stub".into());
-            }
+        expected.insert("kind".into(), kind_word(&target).into());
+        if let Target::Primary {
+            serial: Some(serial),
+        } = &target
+        {
+            expected.insert("serial".into(), serial_word(*serial).into());
         }
-        if let Target::LearnedStub { primaries } = &target {
+        if let Some(primaries) = primaries_of(&target) {
             let primaries = primaries.iter().map(|p| toml::Value::from(p.as_str()));
             expected.insert("primaries".into(), toml::Value::Array(primaries.collect()));
         }
@@ -321,21 +398,37 @@ fn a_convert_holds_the_table_of_the_keys_for_each_pair_and_form() {
             .collect();
         assert_eq!(lists.carried, carried, "case {case}:\n{text}");
         assert_eq!(lists.dropped, dropped, "case {case}:\n{text}");
-        // Every line that stays, in its order, and none that goes.
+        // Every line that stays, in its order, and none that goes. A `primaries` that goes over
+        // takes the value of the request, so its line changes and is not looked for. A table that
+        // goes over in dotted keys split by another key is written again by the writer of a
+        // setting, which puts its dotted keys together: each line that stays is there, and the
+        // order is not looked at.
+        let regrouped = file.forms.iter().any(|(key, form)| {
+            *form == "dotted keys split by a key that stays" && goes_over(from, &target, key)
+        });
         let out: Vec<&str> = written.lines().collect();
         let mut at = 0;
         for (line, fate) in file.top.iter().chain(&file.tables) {
-            let stubs = from != Before::Primary && !matches!(target, Target::Primary { .. });
             let stays = match fate {
-                Fate::Stays => true,
-                Fate::Of("kind") => stubs,
-                Fate::Of(key) => *key == "name" || goes_over(from, &target, key),
-                Fate::Inside(_) => false,
+                Fate::Stays => Some(true),
+                Fate::Of("kind") => Some(was_word(from) == kind_word(&target)),
+                Fate::Of("primaries") if goes_over(from, &target, "primaries") => None,
+                Fate::Of(key) => Some(*key == "name" || goes_over(from, &target, key)),
+                Fate::Inside(key) => Some(goes_over(from, &target, key)),
             };
+            if regrouped {
+                if let Some(stays) = stays {
+                    assert_eq!(out.contains(&line.as_str()), stays, "case {case}: {line:?}");
+                }
+                continue;
+            }
             match (stays, out[at..].iter().position(|seen| seen == line)) {
-                (true, Some(found)) => at += found + 1,
-                (true, None) => panic!("case {case}: {line:?} is gone\n{text}\n---\n{written}"),
-                (false, found) => assert!(
+                (None, _) => {}
+                (Some(true), Some(found)) => at += found + 1,
+                (Some(true), None) => {
+                    panic!("case {case}: {line:?} is gone\n{text}\n---\n{written}")
+                }
+                (Some(false), found) => assert!(
                     found.is_none() && !out[..at].contains(&line.as_str()),
                     "case {case}: {line:?} is left\n{text}\n---\n{written}"
                 ),
@@ -346,6 +439,119 @@ fn a_convert_holds_the_table_of_the_keys_for_each_pair_and_form() {
     for key in ["update", "transfer"] {
         for form in FORMS {
             assert!(forms_seen.contains(&(key, form)), "{key} as {form}");
+        }
+    }
+    // Each of the 12 pairs: 4 kinds before, each with its 3 targets.
+    assert_eq!(pairs_seen.len(), 12, "{pairs_seen:?}");
+}
+
+/// The kind of a zone with no pair, a member of a secondary catalog, and a member of a catalog
+/// zone that this server produces converted into or out of a secondary take no convert, each with
+/// its words; every other kind reads to its source. Breaks: the arm of an unknown word back to a
+/// primary, which reads a secondary catalog as a primary; the check of `member_of` taken out; the
+/// check of the four keys of a member of a catalog taken out.
+#[test]
+fn the_kind_of_a_zone_with_no_pair_takes_no_convert() {
+    let id = zone::ZoneId::new("a-test").unwrap();
+    let meta = |text: &str| -> toml::Table { text.parse().unwrap() };
+    for (text, source) in [
+        ("name = \"a.test\"", Source::Primary),
+        ("name = \"a.test\"\nkind = \"primary\"", Source::Primary),
+        ("name = \"a.test\"\nkind = \"stub\"", Source::StaticStub),
+        (
+            "name = \"a.test\"\nkind = \"stub\"\nprimaries = [\"10.0.0.53\"]",
+            Source::LearnedStub,
+        ),
+        (
+            "name = \"a.test\"\nkind = \"secondary\"\nprimaries = [\"10.0.0.53\"]",
+            Source::Secondary,
+        ),
+    ] {
+        for to_secondary in [false, true] {
+            assert_eq!(
+                convert_source(&id, &meta(text), to_secondary),
+                Ok(source),
+                "{text}"
+            );
+        }
+    }
+    for (word, which) in [
+        (
+            "secondary_catalog",
+            "a zone of the kind \"secondary_catalog\"",
+        ),
+        ("catalog", "a catalog zone"),
+        ("local_root", "the local root"),
+        ("nonsense", "a zone of the kind \"nonsense\""),
+    ] {
+        let text = format!("name = \"a.test\"\nkind = \"{word}\"");
+        for to_secondary in [false, true] {
+            let NoPair(words) = convert_source(&id, &meta(&text), to_secondary).unwrap_err();
+            assert!(
+                words.starts_with(&format!("zone a-test is {which}, ")),
+                "{words}"
+            );
+        }
+    }
+    // A member of a secondary catalog, to each kind.
+    let member = meta(
+        "name = \"a.test\"\nkind = \"secondary\"\nprimaries = [\"10.0.0.53\"]\n\
+         member_of = \"cat-test\"",
+    );
+    for to_secondary in [false, true] {
+        let NoPair(words) = convert_source(&id, &member, to_secondary).unwrap_err();
+        assert!(
+            words.contains("a member of the secondary catalog cat-test"),
+            "{words}"
+        );
+    }
+}
+
+/// A member of a catalog zone that this server produces, by each of its four keys alone and with
+/// `catalog`, takes no convert into a secondary, and a secondary that holds one takes no convert to
+/// any kind, each naming the key. A primary that holds them converts to a stub and drops them, as
+/// before. Break: the check of the four keys taken out, so each pair reads and the convert drops
+/// the keys.
+#[test]
+fn a_member_of_a_produced_catalog_takes_no_convert_with_a_secondary() {
+    let id = zone::ZoneId::new("a-test").unwrap();
+    let lines = [
+        ("catalog", "catalog = \"cat-test\""),
+        ("catalog_groups", "catalog_groups = [\"red\"]"),
+        ("catalog_leaving", "catalog_leaving = \"old-cat\""),
+        ("catalog_epoch", "catalog_epoch = 3"),
+    ];
+    for (key, line) in lines {
+        let mut sets = vec![(key, line.to_string())];
+        if key != "catalog" {
+            sets.push(("catalog", format!("catalog = \"cat-test\"\n{line}")));
+        }
+        for (named, keys) in sets {
+            let primary: toml::Table = format!("name = \"a.test\"\n{keys}").parse().unwrap();
+            let secondary: toml::Table = format!(
+                "name = \"a.test\"\nkind = \"secondary\"\nprimaries = [\"10.0.0.53\"]\n{keys}"
+            )
+            .parse()
+            .unwrap();
+            let NoPair(words) = convert_source(&id, &primary, true).unwrap_err();
+            assert!(words.contains(&format!("holds {named}, ")), "{words}");
+            for to_secondary in [false, true] {
+                let NoPair(words) = convert_source(&id, &secondary, to_secondary).unwrap_err();
+                assert!(words.contains(&format!("holds {named}, ")), "{words}");
+            }
+            // The control: a primary to a stub.
+            assert_eq!(convert_source(&id, &primary, false), Ok(Source::Primary));
+            let text = format!("name = \"a.test\"\n{keys}\n");
+            let (written, lists) = converted_text(
+                Path::new("zone.toml"),
+                &text,
+                &primary,
+                Source::Primary,
+                &Target::StaticStub,
+            )
+            .unwrap();
+            assert!(!written.contains("catalog"), "{written}");
+            assert!(lists.dropped.contains(&named.to_string()), "{lists:?}");
         }
     }
 }
@@ -437,7 +643,8 @@ fn the_lists_read_back_beside_the_changes() {
 }
 
 /// The identity of a convert holds each part of the request, so two requests that differ in one
-/// part are two commands under one key. Break: the new id or a primary left out of the hash.
+/// part are two commands under one key, and a secondary is not the learned stub of the same
+/// primaries. Break: the new id or a primary left out of the hash, or one tag for both kinds.
 #[test]
 fn the_identity_of_a_convert_holds_each_part() {
     let zone = zone::ZoneId::new("a-test").unwrap();
@@ -486,6 +693,12 @@ fn the_identity_of_a_convert_holds_each_part() {
             files: vec![],
             ..base.clone()
         },
+        ConvertZone {
+            target: Target::Secondary {
+                primaries: vec!["10.0.0.53".into()],
+            },
+            ..base.clone()
+        },
     ];
     let id_of = |convert: &ConvertZone| {
         crate::command::command_id_for_key("api", "key", &Payload::ConvertZone(convert.clone()))
@@ -495,4 +708,35 @@ fn the_identity_of_a_convert_holds_each_part() {
     for other in &others {
         assert!(seen.insert(id_of(other).to_string()), "{other:?}");
     }
+}
+
+/// A primary made of a secondary names its `records.zone` among the files that it writes and
+/// touches, though the request carries no records: the applier makes them from the copy. Each
+/// reader of the files of a payload sees it, such as the files of a pass and the hand-edit rule.
+/// A secondary names its `zone.toml` alone. Break: the files written by `records` alone.
+#[test]
+fn a_promotion_names_its_records_among_the_files_that_it_writes() {
+    let promotion = ConvertZone {
+        zone: zone::ZoneId::new("copy-test").unwrap(),
+        to: None,
+        target: Target::Primary { serial: None },
+        records: None,
+        files: vec!["zones/copy-test/zone.toml".into()],
+    };
+    let records = Path::new("zones/copy-test/records.zone");
+    assert!(promotion.written().iter().any(|path| path == records));
+    let mut touched = Vec::new();
+    crate::command::touched_paths_of(&Payload::ConvertZone(promotion.clone()), &mut touched);
+    assert!(touched.iter().any(|path| path == records), "{touched:?}");
+    assert!(!promotion.deleted().iter().any(|path| path == records));
+    let secondary = ConvertZone {
+        target: Target::Secondary {
+            primaries: vec!["192.0.2.53".into()],
+        },
+        ..promotion
+    };
+    assert_eq!(
+        secondary.written(),
+        vec![Path::new("zones/copy-test/zone.toml").to_path_buf()]
+    );
 }

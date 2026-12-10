@@ -6,6 +6,7 @@ mod asks;
 mod catalog_journals;
 mod checkpoints;
 mod convert;
+mod convert_secondary;
 mod cut_frames;
 mod cuts;
 mod expiry_key;
