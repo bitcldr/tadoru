@@ -9,6 +9,7 @@ use std::collections::HashSet;
 
 use super::read::Scan;
 use super::{MAX_INDEX_BYTES, MAX_SPAN_MS, Place, ROOM_STEP, Rule, name_bloom_add};
+use crate::Column;
 use crate::bands::{BANDS, band_of};
 use crate::durable::{Appending, DurableError, Room, Tree};
 use crate::frame::{
@@ -678,12 +679,35 @@ pub(crate) fn entry(offset: u64, header: &frame::Header, body: &Body<'_>) -> Ind
         entry.client_bloom = header.client_bloom;
         for row in rows {
             if let Some(name) = row.name {
-                entry.with_name += 1;
                 name_bloom_add(&mut entry.name_bloom, name);
             }
-            entry.with_client += u32::from(row.client.is_some());
+            entry.with_name += u32::from(holds(row, Column::Name));
+            entry.with_client += u32::from(holds(row, Column::Client));
             entry.bands[band_of(row.elapsed_us.into())] += 1;
         }
     }
     entry
+}
+
+/// Whether `row` holds a field of `column`. The name is the name, the upstream, the rule and the
+/// name of a block, the chain and the path. The client is the client with its address, its name
+/// and its group, the address it came through, the group of a block and the transport. Every
+/// other field, the list of a block too, is of neither.
+pub(crate) const fn holds(row: &frame::Row<'_>, column: Column) -> bool {
+    match column {
+        Column::Name => {
+            row.name.is_some()
+                || row.upstream.is_some()
+                || row.block_rule.is_some()
+                || row.block_name.is_some()
+                || row.chain.is_some()
+                || row.path.is_some()
+        }
+        Column::Client => {
+            row.client.is_some()
+                || row.via.is_some()
+                || row.block_group.is_some()
+                || row.transport.is_some()
+        }
+    }
 }

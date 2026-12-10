@@ -54,6 +54,9 @@ pub const OWED_TRIES: u32 = 3;
 /// The most hours whose hourly lists the rollups keep in memory for the daily lists.
 pub const HOURLY_KEPT: usize = 48;
 
+/// Why the repair of a torn month file waits: a backup holds the lock that keeps it out.
+const BACKUP_HOLDS: &str = "a backup holds the month files";
+
 /// Why a step of the log did not end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogFault {
@@ -183,6 +186,8 @@ pub struct Rollups {
     pub(super) purging: bool,
     /// The hours that a purge of the clients took keys from: their next seal says so.
     pub(super) purged_hours: BTreeSet<i64>,
+    /// The error of the month file that held a seal or a mark at the last close, where one did.
+    pub(super) waits_on: Option<MonthError>,
 }
 
 /// A seal whose commit was tried and waits. It goes again as it is, into the same month file,
@@ -231,6 +236,26 @@ impl Rollups {
     #[must_use]
     pub const fn full(&self) -> bool {
         self.full
+    }
+
+    /// Whether the seal that waits after the last close waits for a backup that holds the lock
+    /// for the repair of its month file: no step failed.
+    #[must_use]
+    pub fn waits_for_backup(&self) -> bool {
+        matches!(&self.waits_on, Some(MonthError::Kept(_, why)) if *why == BACKUP_HOLDS)
+    }
+
+    /// The error of the layer of files that holds the seal that waits after the last close, where
+    /// one does.
+    #[must_use]
+    pub const fn waits_on_files(&self) -> Option<&DurableError> {
+        match &self.waits_on {
+            Some(
+                MonthError::Durable(error)
+                | MonthError::Read(crate::segment::SegmentError::Durable(error)),
+            ) => Some(error),
+            _ => None,
+        }
     }
 
     /// Whether a seal waits.
@@ -371,6 +396,7 @@ impl Rollups {
     /// month file of its first try. Where the start has frames left to count, they count first,
     /// and the close goes on only once they did.
     pub fn close_to(&mut self, log: &mut dyn Log, now: i64, target: i64) -> Closed {
+        self.waits_on = None;
         if self.replay.is_some() {
             match self.replay_on(log, now) {
                 Ok(Closed::Done) => {}
@@ -441,7 +467,9 @@ impl Rollups {
             self.full |= error.no_space();
             tracing::warn!(target: TARGET, hour = pending.seal.hour, %error, "the seal of an hour was not written, and waits");
             self.pending = Some(pending);
-            return Err(Closed::Waits(error.to_string()));
+            let why = error.to_string();
+            self.waits_on = Some(error);
+            return Err(Closed::Waits(why));
         }
         let Pending {
             plan,
@@ -662,7 +690,9 @@ impl Rollups {
         });
         marked.map_err(|error| {
             self.full |= error.no_space();
-            Closed::Waits(error.to_string())
+            let why = error.to_string();
+            self.waits_on = Some(error);
+            Closed::Waits(why)
         })
     }
 
@@ -905,9 +935,7 @@ fn open_month(
                 let out = tree
                     .backups_out()
                     .map_err(|error| MonthError::Backups(error.to_string()))?
-                    .ok_or_else(|| {
-                        MonthError::Kept(found.path.clone(), "a backup holds the month files")
-                    })?;
+                    .ok_or_else(|| MonthError::Kept(found.path.clone(), BACKUP_HOLDS))?;
                 repair(tree, &out, found)?;
             }
         }

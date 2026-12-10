@@ -382,6 +382,41 @@ fn a_frame_of_rows_whose_ids_do_not_follow_is_refused_and_nothing_is_written() {
     segment.append(&rows(13, 1, DAY)).unwrap();
 }
 
+/// A row with no name but a field of the name, and a row with no client but a field of the
+/// client: each counts for its column, as the clear of a redaction empties each such field.
+/// Break: count the name alone and the client alone.
+#[test]
+fn an_entry_counts_each_field_of_the_name_and_of_the_client() {
+    let (_root, _recorder, tree) = store();
+    let mut segment = opened(&tree, DAY, 1);
+    let fields: [fn(&mut Row<'static>); 9] = [
+        |row| row.upstream = Some("192.0.2.1:53"),
+        |row| row.block_rule = Some("||a.example^"),
+        |row| row.block_name = Some("a.example"),
+        |row| row.chain = Some("b.example"),
+        |row| row.path = Some("/dns-query"),
+        |row| row.via = Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9))),
+        |row| row.block_group = Some("kids"),
+        |row| row.transport = Some(tadoru_core::Transport::Udp),
+        |row| row.block_list = Some("ads"),
+    ];
+    for (n, set) in fields.iter().enumerate() {
+        let id = n as u64 + 1;
+        let mut row = row(id, DAY + n as i64, None, 1);
+        row.client = None;
+        set(&mut row);
+        segment.append(&Body::Rows(vec![row])).unwrap();
+    }
+    let counts: Vec<(u32, u32)> = segment.entries()[1..]
+        .iter()
+        .map(|entry| (entry.with_name, entry.with_client))
+        .collect();
+    let name = [(1, 0); 5];
+    let client = [(0, 1); 3];
+    let expected: Vec<(u32, u32)> = name.into_iter().chain(client).chain([(0, 0)]).collect();
+    assert_eq!(counts, expected);
+}
+
 #[test]
 fn an_entry_counts_the_names_the_clients_and_the_bands_of_its_rows() {
     let (_root, _recorder, tree) = store();

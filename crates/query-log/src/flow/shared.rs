@@ -410,12 +410,16 @@ pub(crate) struct RedactionHooks {
     pub(crate) after_boundary: Hook,
     /// In step 3.3, under the hold and with the intake paused, before its flushes.
     pub(crate) in_step_three: Hook,
+    /// In step 3.6, after the seal and its open of the next segment, before the boundary.
+    pub(crate) after_seal: Hook,
     /// The numbers of the segments that the rollups knew before and after the last delete of a
     /// numbered segment by step 1 while they ran.
     pub(crate) step_one_forgot: Mutex<Option<(Vec<u64>, Vec<u64>)>>,
     /// For each start of the rollups that step 1 owed: whether the health still gave the reason
     /// of their stop as it began.
     pub(crate) owed_starts: Mutex<Vec<bool>>,
+    /// The operation of each failed try of a job after its seal, in order.
+    pub(crate) tries: Mutex<Vec<String>>,
 }
 
 /// A step that a test runs on a thread of the flow: once, or at each turn until the test clears it.

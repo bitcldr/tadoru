@@ -48,7 +48,7 @@ pub struct IndexEntry {
     pub min_elapsed_us: u32,
     pub max_elapsed_us: u32,
     pub rows: u32,
-    /// The rows that carry a name, and those that carry a client.
+    /// The rows that carry a field of the name, and those that carry a field of the client.
     pub with_name: u32,
     pub with_client: u32,
     /// The bloom of the names of its rows, four bits of 8,192 each from a hash of the bytes of the
