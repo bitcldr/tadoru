@@ -97,7 +97,7 @@ pub(super) fn validate(file: &Path, roots: &Roots, json: bool, alone: bool) -> O
         } else {
             Alone::NotServed("a zone")
         };
-        return report(&name, json, &why, config::zones::check_one(&file));
+        return report(&name, json, &why, config::zone_root::check_one(&file));
     }
     if file
         .file_name()

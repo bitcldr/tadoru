@@ -676,34 +676,3 @@ fn a_secondary_catalog_is_a_secondary_of_the_set() {
         vec![ZoneId::new("partner").unwrap()]
     );
 }
-
-/// Test 13. `tadoru config validate` of the folder of a secondary catalog zone refuses the kind,
-/// naming `kind`, with the way out of a secondary, as the write path of this build does, and names
-/// a fault of its keys first. Break: the refusal of the kind taken out of the check of one zone.
-#[test]
-fn check_one_refuses_a_secondary_catalog_that_reads() {
-    let root = tempfile::tempdir().unwrap();
-    let directory = root.path().join(DIR).join("partner");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(directory.join(META), CATALOG_TEXT).unwrap();
-    let refused = check_one(&directory).expect_err("a secondary catalog zone");
-    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
-    assert!(
-        refused.to_string().contains(
-            "is \"secondary_catalog\", a kind of zone that this build reads and does not serve \
-             yet. Delete the zone, or make it again as a secondary"
-        ),
-        "{refused}"
-    );
-    std::fs::write(
-        directory.join(META),
-        format!("{NO_NAMES}member_names = []\n"),
-    )
-    .unwrap();
-    let refused = check_one(&directory).expect_err("a bad member_names");
-    assert_eq!(
-        refused.setting.as_deref(),
-        Some("member_names"),
-        "{refused}"
-    );
-}

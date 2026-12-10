@@ -1026,7 +1026,7 @@ pub(super) fn import_zone(
         let set = manager.generations().directory(revision);
         let mine =
             config::zones::parts_in_set(&set, &running, &id).map_err(|error| error.to_string())?;
-        let checkout = config::zones::parts_in_root(&roots.config.path, &id)
+        let checkout = config::zone_root::parts_in_root(&roots.config.path, &id)
             .map_err(|error| error.to_string())?;
         if mine != checkout {
             return Err(format!(
