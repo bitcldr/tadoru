@@ -627,8 +627,9 @@ impl ConfigManager {
     }
 
     /// The secondary zone `id` of the revision of `published`, with its primaries and the bounds
-    /// of its timers, from its `zone.toml` and the `[zones]` of that revision, or `None` where the
-    /// revision holds no secondary at the id.
+    /// of its timers, from its `zone.toml`, the `zone.toml` of the secondary catalog zone of a
+    /// member, and the `[zones]` of that revision, or `None` where the revision holds no secondary
+    /// at the id.
     pub(in crate::command) fn secondary_of(
         &self,
         published: &Snapshot,
@@ -644,15 +645,33 @@ impl ConfigManager {
             return Ok(None);
         };
         let text = String::from_utf8_lossy(&bytes);
+        // A member takes its primaries, its bounds and its `notify_from` from its secondary
+        // catalog zone where it writes none, so the catalog's `zone.toml` of the same revision
+        // reads beside it. A revision that holds no such file refuses the member at `member_of`.
+        let catalog = toml::from_str::<crate::raw::Zone>(&text)
+            .ok()
+            .and_then(|raw| raw.member_of)
+            .and_then(|of| ZoneId::new(&of).ok())
+            .filter(|of| of != id);
+        let part = |meta| crate::zones::Parts {
+            meta: Some(meta),
+            records: None,
+            included: BTreeMap::new(),
+        };
         let mut parts = BTreeMap::new();
-        parts.insert(
-            id.clone(),
-            crate::zones::Parts {
-                meta: Some(text),
-                records: None,
-                included: BTreeMap::new(),
-            },
-        );
+        if let Some(catalog) = catalog {
+            let meta = std::path::Path::new(crate::zones::DIR)
+                .join(catalog.as_str())
+                .join(crate::zones::META);
+            if let Some(bytes) = self
+                .file_of(published.revision, &meta)
+                .map_err(LoadRefused::Revision)?
+            {
+                let owned = String::from_utf8_lossy(&bytes).into_owned();
+                parts.insert(catalog, part(std::borrow::Cow::Owned(owned)));
+            }
+        }
+        parts.insert(id.clone(), part(text));
         let found = crate::zones::secondaries_in(
             &self.roots.config.path,
             &parts,
@@ -957,8 +976,9 @@ impl ZonesHandle<'_> {
     }
 
     /// The secondary zone `id` of the revision of `published`, as [`ZonesHandle::secondaries`]
-    /// gives it, with the `zone.toml` of that zone alone read. `None` where the revision holds no
-    /// secondary at the id. It takes no lock of the applier.
+    /// gives it, with the `zone.toml` of that zone read, and for a member of a secondary catalog
+    /// zone the `zone.toml` of its catalog too. `None` where the revision holds no secondary at the
+    /// id. It takes no lock of the applier.
     ///
     /// # Errors
     ///

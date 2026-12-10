@@ -94,19 +94,14 @@ pub(super) fn member_of(
         return Ok(None);
     };
     let word = match kind {
-        ZoneKind::Primary => None,
+        ZoneKind::Primary | ZoneKind::Secondary(_) => None,
         ZoneKind::Stub(_) => Some(super::STUB),
-        ZoneKind::Secondary(_) => Some(super::SECONDARY),
         ZoneKind::Catalog => Some(CATALOG),
         ZoneKind::LocalRoot(_) => Some(super::LOCAL_ROOT),
         ZoneKind::SecondaryCatalog(_) => Some(super::SECONDARY_CATALOG),
     };
     if let Some(word) = word {
         let why = match kind {
-            ZoneKind::Secondary(_) => String::from(
-                "This build lists a primary alone in a catalog zone, and a secondary not yet. \
-                 Delete it",
-            ),
             ZoneKind::LocalRoot(_) => String::from(
                 "A local root answers no client. It serves the walk of this server alone, so no \
                  catalog lists it. Delete it",
@@ -162,7 +157,11 @@ pub(super) fn member_of(
             ),
         ));
     }
-    let groups = groups_of(raw.catalog_groups.as_deref().unwrap_or_default(), meta)?;
+    let groups = groups_of(
+        raw.catalog_groups.as_deref().unwrap_or_default(),
+        meta,
+        "catalog_groups",
+    )?;
     Ok(Some(CatalogMember {
         catalog,
         groups,
@@ -176,7 +175,7 @@ pub(super) fn member_of(
 }
 
 /// The id of a zone that `key` writes as `text`.
-fn id_of(text: &str, meta: &Path, key: &str) -> Result<ZoneId, ConfigError> {
+pub(super) fn id_of(text: &str, meta: &Path, key: &str) -> Result<ZoneId, ConfigError> {
     ZoneId::new(text).map_err(|problem| {
         ConfigError::invalid(
             meta,
@@ -198,10 +197,14 @@ fn epoch_of(written: Option<u32>, meta: &Path) -> Result<Epoch, ConfigError> {
     })
 }
 
-/// `catalog_groups`: at most [`MAX_GROUPS`] values, each 1 to 255 characters of printable ASCII,
-/// and each once.
-fn groups_of(written: &[String], meta: &Path) -> Result<Vec<GroupValue>, ConfigError> {
-    let refused = |problem: String| ConfigError::invalid(meta, "catalog_groups", problem);
+/// The groups of a member at the key `key`, `catalog_groups` or `member_groups`: at most
+/// [`MAX_GROUPS`] values, each 1 to 255 characters of printable ASCII, and each once.
+pub(super) fn groups_of(
+    written: &[String],
+    meta: &Path,
+    key: &str,
+) -> Result<Vec<GroupValue>, ConfigError> {
+    let refused = |problem: String| ConfigError::invalid(meta, key, problem);
     if written.len() > MAX_GROUPS {
         return Err(refused(format!(
             "holds {} values, and a member has at most {MAX_GROUPS} groups",

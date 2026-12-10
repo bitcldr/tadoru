@@ -218,8 +218,8 @@ fn catalog_leaving_alone_and_equal_to_catalog_are_refused() {
 }
 
 /// A stub and a catalog zone refuse each member key with the words "a catalog lists a primary or a
-/// secondary", and this build refuses them on a secondary. A primary takes them. Break: let a stub
-/// or a catalog zone take a member key, or refuse it on a primary.
+/// secondary". A primary and a secondary take them. Break: let a stub or a catalog zone take a
+/// member key, or refuse it on a primary or a secondary.
 #[test]
 fn a_stub_that_names_a_catalog_is_refused() {
     for key in [
@@ -238,11 +238,18 @@ fn a_stub_that_names_a_catalog_is_refused() {
             );
             assert!(words.contains(&format!("this zone is {kind:?}")), "{words}");
         }
-        let (setting, words) = judged("secondary", key).expect_err("a member key");
-        assert_eq!(setting.as_deref(), Some(named));
-        assert!(words.contains("a primary alone"), "{words}");
     }
     assert!(judged("primary", "catalog = \"catalog\"\n").is_ok());
+    let member = judged(
+        "secondary",
+        "catalog = \"catalog\"\ncatalog_groups = [\"a\"]\ncatalog_leaving = \"other\"\n\
+         catalog_epoch = 1\n",
+    )
+    .expect("a secondary takes the member keys")
+    .expect("the member keys");
+    assert_eq!(member.catalog().as_str(), "catalog");
+    assert_eq!(member.leaving().map(ZoneId::as_str), Some("other"));
+    assert_eq!(member.epoch().value(), 1);
     // A stub in a set is refused in the same words.
     let stub = |lines: &str| {
         vec![
