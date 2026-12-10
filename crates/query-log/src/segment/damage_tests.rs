@@ -1106,3 +1106,344 @@ fn the_names_of_one_second_run_from_the_first_to_sixteen() {
     assert_eq!(stamp(NOW), STAMP);
     assert_eq!(stamp(-1), "19691231T235959Z");
 }
+
+/// The ten kinds of structure that the seeded loop over the log and the month files hits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hit {
+    Rows,
+    Counts,
+    Gap,
+    Start,
+    Head,
+    TrailerPart,
+    Footer,
+    Seal,
+    DailyLists,
+    Mark,
+}
+
+/// A place that the loop can hit: the file, and the range of its bytes.
+#[derive(Debug, Clone)]
+struct Target {
+    path: String,
+    from: usize,
+    to: usize,
+}
+
+/// The rows of a bench that start at `at`, one a second.
+fn bench_rows(count: u64, at: i64) -> Vec<crate::frame::Row<'static>> {
+    match rows(1, count, at) {
+        Body::Rows(rows) => rows,
+        _ => unreachable!(),
+    }
+}
+
+/// A log of three segments, one for each of three days, and the month files of November and
+/// December, written by the bench of the rollups under `root`. Each segment holds frames of rows,
+/// a counts frame, a gap and a start frame. The first two are sealed. The month files hold seals
+/// and daily lists, and December holds the mark of a day of a late question.
+fn three_segments(root: &Path) {
+    use crate::frame::{CountGroup, Counters};
+    use crate::rollup::Log as _;
+    use crate::rollup::bench::Bench;
+    let first = DAY - 3 * 24 * HOUR;
+    let mut bench = Bench::fresh(root, first + 9 * HOUR);
+    for day in 0..3 {
+        let base = first + day * 24 * HOUR + 9 * HOUR;
+        bench.log.now = base;
+        for hour in 0..3 {
+            let at = base + hour * HOUR + 5 * 60_000;
+            bench.rows(bench_rows(4, at), crate::OneIn::EVERY);
+            bench.counts(vec![CountGroup {
+                hour: base + hour * HOUR,
+                counters: Counters {
+                    queries: 3,
+                    ..Counters::default()
+                },
+            }]);
+            bench.log.append(&super::tests::gap(at + 10_000)).unwrap();
+            let next = bench.next_id;
+            let open = bench.log.open.as_mut().unwrap();
+            open.append_start(next, at + 20_000).unwrap();
+            if day == 1 && hour == 1 {
+                // A late question of the first hour of the day: a mark of the day.
+                bench.rows(bench_rows(1, base + 30 * 60_000), crate::OneIn::EVERY);
+            }
+            bench.flush(at + HOUR);
+        }
+    }
+    bench.flush(first + 2 * 24 * HOUR + 14 * HOUR);
+}
+
+/// The places of the files under `root` that the hits of `kind` take.
+fn targets(root: &Path, kind: Hit) -> Vec<Target> {
+    let tree = Tree::make(root, "telemetry", free()).unwrap();
+    let mut found = Vec::new();
+    match kind {
+        Hit::Seal | Hit::DailyLists | Hit::Mark => {
+            let want = match kind {
+                Hit::Seal => Kind::Seal,
+                Hit::DailyLists => Kind::DailyLists,
+                _ => Kind::Mark,
+            };
+            for month in [11, 12] {
+                let read = crate::rollup::read_month(&tree, 2026, month)
+                    .unwrap()
+                    .unwrap();
+                let mut at = 0;
+                for (bytes, one) in read.valid_frames() {
+                    if one == want {
+                        found.push(Target {
+                            path: read.path.clone(),
+                            from: at,
+                            to: at + bytes.len(),
+                        });
+                    }
+                    at += bytes.len();
+                }
+            }
+        }
+        _ => {
+            let paths = segment_paths(&tree);
+            let sealed = paths.len() - 1;
+            for (n, path) in paths.iter().enumerate() {
+                let bytes = read_file(root, path);
+                let entries = read::scan(&bytes).entries;
+                let mut take = |from: usize, to: usize| {
+                    found.push(Target {
+                        path: path.clone(),
+                        from,
+                        to,
+                    });
+                };
+                let want = match kind {
+                    Hit::Rows => Kind::Rows,
+                    Hit::Counts => Kind::Counts,
+                    Hit::Gap => Kind::Gap,
+                    Hit::Start => Kind::Start,
+                    // A head, a trailer part and a footer of the two sealed segments.
+                    _ if n == sealed => continue,
+                    Hit::Head => Kind::Head,
+                    _ => {
+                        let end = entries
+                            .iter()
+                            .filter(|entry| entry.kind != Kind::TrailerPart)
+                            .map(|entry| (entry.offset + u64::from(entry.length)) as usize)
+                            .max()
+                            .unwrap();
+                        let footer = bytes.len() - frame::FOOTER_BYTES;
+                        match kind {
+                            Hit::TrailerPart => take(end, footer),
+                            _ => take(footer, bytes.len()),
+                        }
+                        continue;
+                    }
+                };
+                for entry in entries.iter().filter(|entry| entry.kind == want) {
+                    let from = entry.offset as usize;
+                    take(from, from + entry.length as usize);
+                }
+            }
+        }
+    }
+    assert!(!found.is_empty(), "{kind:?}");
+    found
+}
+
+/// The ids of the rows of the frames of rows of each segment under `root` that meet the bytes
+/// from `from` to `to` of `path`.
+fn rows_met(root: &Path, path: &str, (from, to): (usize, usize)) -> BTreeSet<u64> {
+    read::scan(&read_file(root, path))
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == Kind::Rows)
+        .filter(|entry| {
+            let start = entry.offset as usize;
+            start < to && from < start + entry.length as usize
+        })
+        .flat_map(|entry| entry.first_id..=entry.last_id)
+        .collect()
+}
+
+/// The ids of every frame of rows of each segment under `root`, by segment.
+fn ids_by_segment(root: &Path) -> Vec<(String, BTreeSet<u64>)> {
+    let tree = Tree::make(root, "telemetry", free()).unwrap();
+    segment_paths(&tree)
+        .into_iter()
+        .map(|path| {
+            let ids = rows_met(root, &path, (0, usize::MAX));
+            (path, ids)
+        })
+        .collect()
+}
+
+/// Copy the files and the folders under `from` into `to`.
+fn copy_tree(from: &Path, to: &Path) {
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            std::fs::create_dir_all(&target).unwrap();
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// A seeded loop over ten kinds of structure of a log of three segments and two month files:
+/// a frame of rows, a counts frame, a gap and a start frame of any segment, a head, a trailer
+/// part and a footer of a sealed segment, and a seal, a daily lists frame and a mark of a month file. Each kind takes
+/// eight hits, each of 1 to 64 seeded bytes at a seeded place. Each case runs a start, ten new
+/// rows and a stop. Each start gives a log, and cuts at no frame that an intact frame follows,
+/// and the new rows read. A hit of a frame of rows, a counts frame, a gap or a start frame: each
+/// row of the other frames reads once, and the rows that do not read are at most the rows that
+/// the hit met. A head: its file stays as it is, and the other segments read. A trailer part or
+/// a footer: every row reads once. A seal, daily lists or a mark: no day of that month file is
+/// exact. Break: end the scan of a segment as a torn tail at a frame that does not read, with an
+/// intact frame after it.
+#[test]
+fn a_seeded_loop_of_hits_over_every_structure_keeps_the_rest_of_the_log() {
+    use crate::rollup::bench::{Bench, STORE as BENCH_STORE};
+    let base = tempfile::tempdir().unwrap();
+    three_segments(base.path());
+    let all = ids_by_segment(base.path());
+    let every: BTreeSet<u64> = all.iter().flat_map(|(_, ids)| ids.clone()).collect();
+    assert!(every.len() > 30, "{}", every.len());
+    let kinds = [
+        Hit::Rows,
+        Hit::Counts,
+        Hit::Gap,
+        Hit::Start,
+        Hit::Head,
+        Hit::TrailerPart,
+        Hit::Footer,
+        Hit::Seal,
+        Hit::DailyLists,
+        Hit::Mark,
+    ];
+    let now = DAY + 10 * HOUR;
+    for (k, kind) in kinds.into_iter().enumerate() {
+        let places = targets(base.path(), kind);
+        for n in 0..8u64 {
+            let seed = junk(24, (k as u64) * 1_000 + n + 1);
+            let pick = |at: usize| u64::from_le_bytes(seed[at..at + 8].try_into().unwrap());
+            let target = &places[(pick(0) % places.len() as u64) as usize];
+            let span = target.to - target.from;
+            let at = target.from + (pick(8) % span as u64) as usize;
+            let case = tempfile::tempdir().unwrap();
+            copy_tree(base.path(), case.path());
+            let full = case.path().join("telemetry").join(&target.path);
+            let size = std::fs::metadata(&full).unwrap().len() as usize;
+            let len = (1 + (pick(16) % 64) as usize).min(size - at);
+            let what = format!("{kind:?} {n}: {} at {at} for {len}", target.path);
+            let met = rows_met(case.path(), &target.path, (at, at + len));
+            overwrite(case.path(), &target.path, at, len);
+            let hit_bytes = read_file(case.path(), &target.path);
+            // The start of the log, and its reads with ten new rows.
+            let tree = Arc::new(Tree::make(case.path(), "telemetry", free()).unwrap());
+            let begin = Start {
+                store: BENCH_STORE,
+                now,
+                covered: None,
+                size_bound: segment_bytes(1024),
+            };
+            let started = super::start(&tree, &begin).unwrap();
+            // A cut only of the file hit, and with no frame after it that the hit did not touch:
+            // the frames of the file before the hit, past the cut and clear of the bytes hit.
+            for (path, from, _) in &started.report.cut {
+                assert_eq!(*path, target.path, "{what}");
+                let intact = read_file(base.path(), &target.path);
+                let after = read::scan(&intact)
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.offset >= *from)
+                    .filter(|entry| {
+                        let end = entry.offset + u64::from(entry.length);
+                        end <= at as u64 || entry.offset >= (at + len) as u64
+                    })
+                    .count();
+                assert_eq!(after, 0, "{what}: a cut at {from} of {path}");
+            }
+            let first = started.report.newest().map_or(1, |newest| newest + 1);
+            let reads = Arc::new(crate::reads::Reads::new(
+                Arc::clone(&tree),
+                crate::index::Catalog::of_start(&started),
+            ));
+            let mut open = started.open;
+            open.append(&rows(first, 10, now)).unwrap();
+            open.sync().unwrap();
+            let last = first + 9;
+            let snapshots = Arc::new(std::sync::Mutex::new(Arc::new(crate::reads::Published {
+                open: Some(open.number()),
+                frames: vec![Arc::from(open.entries().to_vec())],
+                synced: Some(last),
+                chunks: Vec::new(),
+                issued: last,
+            })));
+            let page = read_page(
+                &reads,
+                &snapshots,
+                Asked::every(OLDEST, Cursor::Newest, 1000),
+            )
+            .unwrap();
+            drop(open);
+            let read: Vec<u64> = page_ids(&page);
+            let once: BTreeSet<u64> = read.iter().copied().collect();
+            assert_eq!(once.len(), read.len(), "{what}: a row read twice");
+            assert!((first..=last).all(|id| once.contains(&id)), "{what}");
+            let old: BTreeSet<u64> = once.iter().copied().filter(|id| *id < first).collect();
+            match kind {
+                Hit::Rows | Hit::Counts | Hit::Gap | Hit::Start => {
+                    let want: BTreeSet<u64> = every.difference(&met).copied().collect();
+                    assert!(
+                        old.is_superset(&want),
+                        "{what}: {:?}",
+                        want.difference(&old)
+                    );
+                    assert!(old.is_subset(&every), "{what}");
+                    assert!(
+                        page.unreadable <= met.len() as u64,
+                        "{what}: {}",
+                        page.unreadable
+                    );
+                }
+                Hit::Head => {
+                    assert_eq!(read_file(case.path(), &target.path), hit_bytes, "{what}");
+                    let others: BTreeSet<u64> = all
+                        .iter()
+                        .filter(|(path, _)| *path != target.path)
+                        .flat_map(|(_, ids)| ids.clone())
+                        .collect();
+                    assert!(old.is_superset(&others), "{what}");
+                }
+                Hit::TrailerPart | Hit::Footer => assert_eq!(old, every, "{what}"),
+                Hit::Seal | Hit::DailyLists | Hit::Mark => assert_eq!(old, every, "{what}"),
+            }
+            drop((reads, tree));
+            // The start of the rollups, ten new rows and a stop.
+            let (mut bench, _) = Bench::try_start_into(
+                case.path(),
+                (now + 60_000, crate::rollup::OPEN_HOUR, 400),
+                free(),
+                None,
+                &Damaged::new(),
+            )
+            .unwrap();
+            bench.rows(bench_rows(10, now + 120_000), crate::OneIn::EVERY);
+            bench.flush(now + 180_000);
+            drop(bench);
+            if matches!(kind, Hit::Seal | Hit::DailyLists | Hit::Mark) {
+                let tree = Tree::make(case.path(), "telemetry", free()).unwrap();
+                let months = crate::rollup::Months::read(&tree).unwrap();
+                let month: u8 = target.path[13..15].parse().unwrap();
+                let (from, to) = crate::rollup::month_days(2026, month);
+                let exact: Vec<i64> = (from..to)
+                    .step_by(24 * HOUR as usize)
+                    .filter(|day| !months.day_not_exact(*day))
+                    .collect();
+                assert!(exact.is_empty(), "{what}: {exact:?}");
+            }
+        }
+    }
+}

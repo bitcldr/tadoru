@@ -63,7 +63,9 @@ use crate::part::{Ids, Part};
 use crate::rollup::{
     Closed, Found, LogFault, OPEN_HOUR, Rollups, Runs, Segment, StartError, hour_of, target_before,
 };
-use crate::segment::{self, AppendError, MAX_SPAN_MS, OpenSegment, Rule, SegmentError, Start};
+use crate::segment::{
+    self, AppendError, Damaged, MAX_SPAN_MS, OpenSegment, Rule, SegmentError, Start,
+};
 use crate::writer::{Loss, Window};
 use crate::{HOUR_MS, OneIn, Privacy};
 pub(crate) use redact::TICK;
@@ -384,12 +386,16 @@ impl Writer {
         let now = self.shared.clock.wall_ms();
         self.closing = true;
         let purge = purge.map(|(columns, boundary)| (columns.as_slice(), *boundary));
-        let started = Rollups::start_purging(
+        // A job in work keeps no copy of a month file in `set-aside/`, with a purge or not: a
+        // request that purges can still join it, and its step 1 does not run again.
+        let copy = !self.redaction.in_work();
+        let started = Rollups::start_into(
             found,
             segments,
             (now, OPEN_HOUR, self.stats_days),
-            purge,
+            (purge, copy),
             self,
+            &Damaged::new(),
         );
         self.closing = false;
         let forgotten = std::mem::take(&mut self.forgotten);

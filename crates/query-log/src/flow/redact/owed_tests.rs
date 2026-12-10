@@ -132,3 +132,167 @@ fn an_owed_start_after_the_boundary_keeps_the_names_past_the_line() {
         })
     });
 }
+
+/// A job with `purge` of the names, on a store whose rollups a segment of a later version holds
+/// off, with `set-aside/` full and a month file of October with no valid frame. Step 1 deletes
+/// the segment and the files of `set-aside/`, and the start of the rollups that it owes writes
+/// the month file again with one mark of its month and no copy. After that start, and after the
+/// boundary and the seal of the hour of the job, `set-aside/` is empty, and the month file no
+/// longer holds its old bytes. Break: keep a copy in `set-aside/` also in a start with a purge.
+#[test]
+fn an_owed_start_with_a_purge_keeps_no_copy_of_a_month_file() {
+    use super::fault_tests::{attach_again, hour_of, seal_of};
+    use crate::durable::Tree;
+    use crate::rollup::{month_path, read_month};
+    let mut run = Run::started();
+    later_segment(&mut run);
+    let aside = run.telemetry().join("set-aside");
+    for n in 0..15 {
+        std::fs::write(aside.join(format!("other-{n}")), b"other").unwrap();
+    }
+    // Bytes with no magic of a frame: no frame starts in them, and their tail is no cut.
+    let old: Vec<u8> = (0..2048u32).map(|n| 0x80 | (n * 7 % 113) as u8).collect();
+    let month = run.telemetry().join(month_path(2026, 10));
+    std::fs::create_dir_all(month.parent().unwrap()).unwrap();
+    std::fs::write(&month, &old).unwrap();
+    attach_again(&mut run);
+    run.start(free());
+    run.until_started();
+    assert!(run.flow().health().rollups_stopped.is_some());
+    run.flow()
+        .redact(
+            crate::Column::Name,
+            true,
+            "admin",
+            crate::flow::testing::NOW,
+            PATIENCE,
+        )
+        .unwrap();
+    run.step_until("the rollups run again", Duration::from_secs(10), |flow| {
+        flow.health().rollups_stopped.is_none()
+    });
+    let check = |when: &str| {
+        let left: Vec<_> = std::fs::read_dir(&aside)
+            .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "{when}: {left:?}");
+        let tree = Tree::make(run.root.path(), "telemetry", free()).unwrap();
+        let october = read_month(&tree, 2026, 10).unwrap().unwrap();
+        assert!(
+            october.month_marked && !october.torn && !october.damaged,
+            "{when}"
+        );
+        assert_ne!(std::fs::read(&month).unwrap(), old, "{when}");
+    };
+    check("the owed start");
+    // The job goes on to its boundary and to the seal of its hour, which writes the month files.
+    step_until_job(&run, "the boundary", |job| job.boundary.is_some());
+    run.step(Duration::from_secs(3_600));
+    let hour = hour_of(crate::flow::testing::NOW);
+    run.step_until(
+        "the seal of the hour of the job",
+        Duration::from_secs(60),
+        |_| seal_of(&run.telemetry(), hour),
+    );
+    check("the seal of the hour of the job");
+}
+
+/// A job that clears the names with no purge, on the store of the test above. Step 1 empties
+/// `set-aside/`, and the start of the rollups that it owes writes the month file of October
+/// again. Right after that write, before step 2, a request of the same asker to clear the names
+/// with a purge comes, and it joins the job. After the boundary and the seal of the hour of the
+/// job, `set-aside/` is empty: the start kept no copy, as a job was in work. Break: decide the
+/// copy by the purge of the job at the start.
+#[test]
+fn an_owed_start_keeps_no_copy_where_a_purge_joins_the_job_later() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread::JoinHandle;
+    use std::time::Instant;
+
+    use super::fault_tests::{attach_again, hour_of, seal_of};
+    use crate::flow::redact::{RedactError, Ticket};
+    use crate::flow::testing::NOW;
+    use crate::rollup::month_path;
+    let mut run = Run::started();
+    later_segment(&mut run);
+    let aside = run.telemetry().join("set-aside");
+    for n in 0..15 {
+        std::fs::write(aside.join(format!("other-{n}")), b"other").unwrap();
+    }
+    // Bytes with no magic of a frame: no frame starts in them, and their tail is no cut.
+    let old: Vec<u8> = (0..2048u32).map(|n| 0x80 | (n * 7 % 113) as u8).collect();
+    let month = run.telemetry().join(month_path(2026, 10));
+    std::fs::create_dir_all(month.parent().unwrap()).unwrap();
+    std::fs::write(&month, &old).unwrap();
+    attach_again(&mut run);
+    run.start(free());
+    run.until_started();
+    assert!(run.flow().health().rollups_stopped.is_some());
+    // Once the owed start wrote the month file again, a request with a purge comes, and the
+    // writer goes on only once it waits.
+    type Asked = Option<JoinHandle<Result<Ticket, RedactError>>>;
+    let later: Arc<Mutex<Asked>> = Arc::default();
+    let fired = Arc::new(AtomicBool::new(false));
+    {
+        let shared = Arc::clone(run.flow().shared());
+        let (month, old) = (month.clone(), old.clone());
+        let (later, fired) = (Arc::clone(&later), Arc::clone(&fired));
+        run.recorder.after_each(Some(Arc::new(move || {
+            if fired.load(Ordering::Acquire)
+                || !std::fs::read(&month).is_ok_and(|bytes| bytes != old)
+                || fired.swap(true, Ordering::AcqRel)
+            {
+                return;
+            }
+            let asker = Arc::clone(&shared);
+            *later.lock().unwrap() = Some(std::thread::spawn(move || {
+                super::ask(
+                    &asker,
+                    (crate::Column::Name, true),
+                    ("admin", NOW),
+                    PATIENCE,
+                )
+            }));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if shared
+                    .state
+                    .try_lock()
+                    .is_ok_and(|state| state.redaction.waiting())
+                {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })));
+    }
+    let first = run
+        .flow()
+        .redact(crate::Column::Name, false, "admin", NOW, PATIENCE)
+        .unwrap();
+    run.step_until("the rollups run again", Duration::from_secs(10), |flow| {
+        flow.health().rollups_stopped.is_none()
+    });
+    let asked = later.lock().unwrap().take();
+    run.recorder.after_each(None);
+    let second = asked
+        .expect("a request after the owed start")
+        .join()
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.job(), first.job(), "the request joined the job");
+    step_until_job(&run, "the boundary", |job| job.boundary.is_some());
+    run.step(Duration::from_secs(3_600));
+    let hour = hour_of(NOW);
+    run.step_until(
+        "the seal of the hour of the job",
+        Duration::from_secs(60),
+        |_| seal_of(&run.telemetry(), hour),
+    );
+    let left: Vec<_> = std::fs::read_dir(&aside)
+        .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "{left:?}");
+    assert_ne!(std::fs::read(&month).unwrap(), old);
+}

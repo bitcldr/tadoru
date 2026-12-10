@@ -200,6 +200,14 @@ fn taken(stat: &rustix::fs::Stat) -> u64 {
         .max(retention::blocks(stat))
 }
 
+/// What a set aside does with the file: a segment leaves `log/` by form 5, and a month file takes
+/// a second name in `set-aside/` alone, so that its repair can replace the first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Move,
+    Link,
+}
+
 /// Set aside the segment at `path`, the file `source`, into `set-aside/` by form 5, under the hold
 /// `out`. `bytes` is the bound of the bytes of `set-aside/`, where the log has an account.
 ///
@@ -222,7 +230,39 @@ pub fn set_aside(
     bytes: Option<u64>,
     sink: &Damaged,
 ) -> Result<Aside, DurableError> {
-    let aside = match move_aside(tree, out, path, source, now, bytes, sink) {
+    aside(tree, out, (path, source), now, bytes, sink, Act::Move)
+}
+
+/// Give the month file at `path`, the file `source`, a second name in `set-aside/` by
+/// [`Tree::link_aside`], under the hold `out`, by the bounds and the names of [`set_aside`]. The
+/// file keeps its name, for its repair. Where `set-aside/` holds a name of the same file, the link
+/// ends at that name.
+///
+/// # Errors
+///
+/// As [`set_aside`]: only [`DurableError::Stopped`].
+pub fn link_aside(
+    tree: &Tree,
+    out: &BackupsOut,
+    path: &str,
+    source: Source,
+    now: i64,
+    bytes: Option<u64>,
+    sink: &Damaged,
+) -> Result<Aside, DurableError> {
+    aside(tree, out, (path, source), now, bytes, sink, Act::Link)
+}
+
+fn aside(
+    tree: &Tree,
+    out: &BackupsOut,
+    (path, source): (&str, Source),
+    now: i64,
+    bytes: Option<u64>,
+    sink: &Damaged,
+    act: Act,
+) -> Result<Aside, DurableError> {
+    let aside = match move_aside(tree, out, (path, source), now, bytes, sink, act) {
         Err((error, to)) => {
             // A tree that stopped fails the start, also one that a sync of this move stopped
             // after the link: the move is not done.
@@ -235,28 +275,34 @@ pub fn set_aside(
         }
         Ok(aside) => aside,
     };
-    match (&aside.to, &aside.stayed) {
-        (Some(to), None) => {
+    match (act, &aside.to, &aside.stayed) {
+        (Act::Move, Some(to), None) => {
             tracing::warn!(target: TARGET, segment = %path, to = %to, "a segment of the query log with no valid frame is set aside");
         }
-        (to, stayed) => {
+        (Act::Move, to, stayed) => {
             tracing::warn!(target: TARGET, segment = %path, to = ?to, why = ?stayed, "a segment of the query log with no valid frame stays in log/");
+        }
+        (Act::Link, Some(to), None) => {
+            tracing::warn!(target: TARGET, file = %path, to = %to, "a month file of the rollups with no valid frame is set aside");
+        }
+        (Act::Link, to, stayed) => {
+            tracing::warn!(target: TARGET, file = %path, to = ?to, why = ?stayed, "a month file of the rollups with no valid frame is not set aside, and keeps its bytes until a write of its month");
         }
     }
     sink.aside(aside.clone());
     Ok(aside)
 }
 
-/// The steps of [`set_aside`]. An error comes with the name that the move tried, where it tried
-/// one: the file can have both names.
+/// The steps of [`set_aside`] and [`link_aside`]. An error comes with the name that the act
+/// tried, where it tried one: the file can have both names.
 fn move_aside(
     tree: &Tree,
     out: &BackupsOut,
-    path: &str,
-    source: Source,
+    (path, source): (&str, Source),
     now: i64,
     bytes: Option<u64>,
     sink: &Damaged,
+    act: Act,
 ) -> Result<Aside, (DurableError, Option<String>)> {
     let stayed = |stayed, to: Option<String>| Aside {
         path: path.to_owned(),
@@ -289,7 +335,11 @@ fn move_aside(
     };
     for to in names {
         sink.aside(stayed(Stayed::Unfinished, Some(to.clone())));
-        match tree.set_aside(out, path, &to) {
+        let done = match act {
+            Act::Move => tree.set_aside(out, path, &to),
+            Act::Link => tree.link_aside(out, path, &to),
+        };
+        match done {
             Ok(SetAside::Moved) => {
                 return Ok(Aside {
                     path: path.to_owned(),

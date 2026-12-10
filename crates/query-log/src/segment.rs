@@ -52,8 +52,8 @@ pub use damaged::{
 };
 pub(crate) use files::{Entry as FileEntry, list as list_files, stat_files};
 pub use folders::{
-    SET_ASIDE, SET_ASIDE_FILES, Source, remove_empty_folders, remove_segment, set_aside,
-    set_aside_bytes, stamp,
+    SET_ASIDE, SET_ASIDE_FILES, Source, link_aside, remove_empty_folders, remove_segment,
+    set_aside, set_aside_bytes, stamp,
 };
 pub(crate) use open::entry;
 pub use open::{AppendError, OpenSegment, SegmentError};

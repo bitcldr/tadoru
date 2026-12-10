@@ -306,6 +306,12 @@ impl Redaction {
         let columns = purge_columns(file);
         (!columns.is_empty()).then(|| (columns, file.boundary.map(|boundary| boundary.segment)))
     }
+
+    /// Whether a job is in work. Its purge can still grow, and only its step 1 empties
+    /// `set-aside/`, so a start of the rollups while it is in work keeps no copy there.
+    pub(crate) const fn in_work(&self) -> bool {
+        self.work.is_some()
+    }
 }
 
 /// A hold of `prune.lock` for one step of the writer: the hold of the job, or one of its own.
