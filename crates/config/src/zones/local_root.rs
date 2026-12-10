@@ -131,7 +131,7 @@ pub fn local_root_in(
 /// refuses. A file of a zone that is not text is refused, as the write path refuses it.
 pub(crate) fn local_roots_in_set(
     root: &Path,
-    files: &crate::generation::FileSet,
+    files: &crate::file_set::FileSet,
 ) -> Result<Vec<ZoneId>, ConfigError> {
     Ok(local_root_ids(&super::metas_of_set(root, files)?))
 }

@@ -2986,15 +2986,15 @@ fn a_file_is_opened_without_following_a_link() {
     let linked = config.join("linked.toml");
     std::os::unix::fs::symlink(dir.path().join("outside.toml"), &linked).unwrap();
 
-    let refused =
-        super::open_without_following(&linked).expect_err("a link is not a file this walk reads");
+    let refused = crate::read::open_without_following(&linked)
+        .expect_err("a link is not a file this walk reads");
     assert!(refused.to_string().contains("linked.toml"), "{refused}");
 
     // The real file beside it opens and reads.
     let plain = config.join("server.toml");
     std::fs::write(&plain, "# mine\n").unwrap();
-    let file = super::open_without_following(&plain).expect("a plain file");
-    let bytes = super::read_open(file, &plain, 64).expect("it reads");
+    let file = crate::read::open_without_following(&plain).expect("a plain file");
+    let bytes = crate::read::read_open(file, &plain, 64).expect("it reads");
     assert_eq!(bytes, b"# mine\n");
 }
 

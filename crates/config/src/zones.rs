@@ -35,7 +35,7 @@ use zone::{
 use crate::error::{ConfigError, Rule};
 use crate::raw;
 
-pub(crate) use zone_store::zones::DIR;
+pub(crate) use tadoru_core::zone_folder::DIR;
 
 mod catalog_member;
 #[cfg(test)]
@@ -639,7 +639,7 @@ pub fn assemble_salted(
 /// is not text is refused, as the write path refuses it.
 pub fn zone_of(
     root: &Path,
-    files: &crate::generation::FileSet,
+    files: &crate::file_set::FileSet,
     id: &ZoneId,
 ) -> Result<Option<Zone>, ConfigError> {
     let parts = parts_in_set(root, files, id)?;
@@ -655,7 +655,7 @@ pub fn zone_of(
 /// refusal names.
 pub(crate) fn catalog_in_set(
     root: &Path,
-    files: &crate::generation::FileSet,
+    files: &crate::file_set::FileSet,
     id: &ZoneId,
     catalogs: &Catalogs<'_>,
 ) -> Result<Option<Zone>, ConfigError> {
@@ -677,7 +677,7 @@ pub(crate) fn catalog_in_set(
 /// write path refuses it.
 pub fn parts_in_set<'a>(
     root: &Path,
-    files: &'a crate::generation::FileSet,
+    files: &'a crate::file_set::FileSet,
     id: &ZoneId,
 ) -> Result<Parts<'a>, ConfigError> {
     let mut parts: BTreeMap<ZoneId, Parts<'a>> = BTreeMap::new();
@@ -1309,7 +1309,7 @@ pub fn secondaries_in(
 /// set. A file of a zone that is not text is refused, as the write path refuses it.
 pub(crate) fn secondaries_in_set(
     root: &Path,
-    files: &crate::generation::FileSet,
+    files: &crate::file_set::FileSet,
     defaults: &crate::zone_defaults::ZoneDefaults,
 ) -> Result<Vec<SecondaryZone>, ConfigError> {
     secondaries_in(root, &metas_of_set(root, files)?, defaults)
@@ -1319,7 +1319,7 @@ pub(crate) fn secondaries_in_set(
 /// that is not text is refused, as the write path refuses it.
 fn metas_of_set<'a>(
     root: &Path,
-    files: &'a crate::generation::FileSet,
+    files: &'a crate::file_set::FileSet,
 ) -> Result<BTreeMap<ZoneId, Parts<'a>>, ConfigError> {
     let mut parts: BTreeMap<ZoneId, Parts<'_>> = BTreeMap::new();
     for (path, (contents, _)) in files {
@@ -1391,7 +1391,7 @@ pub fn catalog_ids(parts: &BTreeMap<ZoneId, Parts<'_>>) -> Vec<ZoneId> {
 /// not text is refused, as the write path refuses it.
 pub(crate) fn catalogs_in_set(
     root: &Path,
-    files: &crate::generation::FileSet,
+    files: &crate::file_set::FileSet,
 ) -> Result<Vec<ZoneId>, ConfigError> {
     Ok(catalog_ids(&metas_of_set(root, files)?))
 }
@@ -2345,9 +2345,9 @@ pub fn parts_under(root: &Path) -> Result<BTreeMap<ZoneId, Parts<'static>>, Conf
         let name = name.map_err(|refused| refused.into_config("zones"))?;
         let path = directory.join(&name);
         // An editor's leavings are skipped, the same as everywhere else this walks a directory a
-        // person writes into (`crate::watcher::skipped_name`). The name rather than the path,
+        // person writes into (`crate::skipped::skipped_name`). The name rather than the path,
         // because the path rule holds one file at the top of the config root.
-        if crate::watcher::skipped_name(&name).is_some() {
+        if crate::skipped::skipped_name(&name).is_some() {
             continue;
         }
         match zones
@@ -2443,7 +2443,7 @@ fn parts_in(
         .map_err(|refused| refused.into_config("zones"))?
     {
         let name = name.map_err(|refused| refused.into_config("zones"))?;
-        if crate::watcher::skipped_name(&name).is_some() {
+        if crate::skipped::skipped_name(&name).is_some() {
             continue;
         }
         // Judged before it is read, the same order the write path uses: a file that is not one
@@ -4547,12 +4547,12 @@ pub(crate) mod tests {
             .expect("manual/server/zones.md does not say which name ending is skipped");
         assert_eq!(
             spans(starts),
-            crate::watcher::SKIPPED_STARTS,
+            crate::skipped::SKIPPED_STARTS,
             "manual/server/zones.md names the wrong name starts"
         );
         assert_eq!(
             spans(ends),
-            crate::watcher::SKIPPED_ENDS,
+            crate::skipped::SKIPPED_ENDS,
             "manual/server/zones.md names the wrong name endings"
         );
     }

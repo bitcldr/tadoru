@@ -18,6 +18,10 @@ use dns_proto::Serial;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+// The set of files, its digests and the scope of a file, which the checks of a set read too.
+pub(crate) use crate::file_set::digest_of;
+pub use crate::file_set::{Digests, FileSet, Scope};
+
 use crate::atomic;
 use crate::error::ConfigError;
 use zone_store::journal::exactly;
@@ -46,21 +50,6 @@ const STAGING_PREFIX: &str = ".staging.";
 /// the kept generations share a zone or a list that did not change. Keeping all
 /// of them is unbounded growth in a directory nobody looks at.
 pub const KEEP: usize = 10;
-
-/// Whether a file travels with the node or with the cluster.
-///
-/// Every file carries this because a generation holds both. One holding only
-/// shared files could not describe what this node runs, and one that travelled
-/// whole would carry `node.toml` to a peer and tell it to listen on this node's
-/// addresses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Scope {
-    /// Stays on this machine. `node.toml` and `bootstrap.toml`.
-    Local,
-    /// Replicated to every node in a cluster. Everything else.
-    Shared,
-}
 
 /// Whether the process opening the store owns the state root.
 ///
@@ -300,12 +289,6 @@ impl ConfigGeneration {
         })
     }
 }
-
-/// The files a generation is made from: a relative path, its bytes, its scope.
-pub type FileSet = BTreeMap<PathBuf, (Vec<u8>, Scope)>;
-
-/// The SHA-256 digest of each file of a set, by its path, as a manifest holds it.
-pub type Digests = BTreeMap<PathBuf, [u8; 32]>;
 
 #[cfg(test)]
 thread_local! {
@@ -1404,10 +1387,6 @@ fn has_acl(path: &Path, name: &str) -> bool {
 #[cfg(not(target_os = "linux"))]
 fn has_acl(_: &Path, _: &str) -> bool {
     false
-}
-
-pub(crate) fn digest_of(contents: &[u8]) -> [u8; 32] {
-    Sha256::digest(contents).into()
 }
 
 /// The entry of one file in the manifest of a generation, as the stage records it.

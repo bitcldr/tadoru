@@ -32,7 +32,7 @@ pub struct Bootstrap {
 
 impl Bootstrap {
     /// The name this file always has, inside the config root.
-    pub const FILE: &'static str = "bootstrap.toml";
+    pub const FILE: &'static str = crate::skipped::BOOTSTRAP;
 
     /// Read it, or return the empty one when it is not there.
     ///

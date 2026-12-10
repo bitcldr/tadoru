@@ -935,7 +935,7 @@ impl Node {
         if named.file_type().is_symlink() {
             return Err(ConfigError::invalid(path, "content", "is a symbolic link"));
         }
-        let bytes = crate::command::read_regular(path, crate::MAX_FILE_BYTES)?;
+        let bytes = crate::read::read_regular(path, crate::MAX_FILE_BYTES)?;
         let text = String::from_utf8(bytes).map_err(|_| {
             ConfigError::invalid(
                 path,

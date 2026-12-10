@@ -23,6 +23,7 @@ pub const DIRECTORY_MODE: u32 = 0o750;
 /// The folder of the zones, which has the same name under the config root and under the state
 /// root.
 pub mod zones {
-    /// The directory under the config root that holds every zone.
-    pub const DIR: &str = "zones";
+    // The name lives in `tadoru-core`, so that the reads of the config root name it with no edge
+    // to this crate. Its path here stays.
+    pub use tadoru_core::zone_folder::DIR;
 }

@@ -51,6 +51,7 @@ pub mod tsig;
 pub mod value;
 pub mod verifier;
 pub mod wall_time;
+pub mod zone_folder;
 
 pub use access::{AccessEntry, AccessList, AccessProblem, Sign};
 pub use account::{Role, check_display, check_name};

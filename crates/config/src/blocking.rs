@@ -452,7 +452,7 @@ impl Blocking {
     /// at the path, so the refusal names the spelling that the set holds.
     pub(crate) fn record_list_digests(
         &mut self,
-        files: &crate::generation::FileSet,
+        files: &crate::file_set::FileSet,
         file: &Path,
     ) -> Result<(), ConfigError> {
         let mut digests: std::collections::BTreeMap<PathBuf, Option<[u8; 32]>> =
@@ -466,7 +466,7 @@ impl Blocking {
                 continue;
             }
             let digest = match files.get(&path) {
-                Some((contents, _)) => Some(crate::generation::digest_of(contents)),
+                Some((contents, _)) => Some(crate::file_set::digest_of(contents)),
                 None => {
                     if let Some(held) = case_alias_in(files, &path) {
                         return Err(ConfigError::invalid(
@@ -1354,16 +1354,16 @@ fn plain_parts(path: &Path) -> PathBuf {
 /// file. The check is on a copy in lower case, and the path keeps its spelling.
 fn skipped_path_refusal(file: &Path, id: &SourceId, named: &Path) -> Option<ConfigError> {
     let plain = plain_parts(named);
-    let (skipped, alias) = match crate::watcher::skipped(&plain) {
+    let (skipped, alias) = match crate::skipped::skipped(&plain) {
         Some(skipped) => (skipped, false),
         None => {
             let lower = PathBuf::from(plain.to_string_lossy().to_ascii_lowercase());
-            (crate::watcher::skipped(&lower)?, true)
+            (crate::skipped::skipped(&lower)?, true)
         }
     };
     let why = match skipped {
-        crate::watcher::Skipped::Bootstrap => "as the file that says where the roots are",
-        crate::watcher::Skipped::Starts(_) | crate::watcher::Skipped::Ends(_) => {
+        crate::skipped::Skipped::Bootstrap => "as the file that says where the roots are",
+        crate::skipped::Skipped::Starts(_) | crate::skipped::Skipped::Ends(_) => {
             "as an editor's file"
         }
     };
@@ -1386,7 +1386,7 @@ fn skipped_path_refusal(file: &Path, id: &SourceId, named: &Path) -> Option<Conf
 /// `path` itself, or `None`. An exact name wins. A volume that ignores case reads that file at
 /// `path`, and the set has no digest there. Always `None` inside
 /// [`without_list_path_refusals`].
-fn case_alias_in<'f>(files: &'f crate::generation::FileSet, path: &Path) -> Option<&'f PathBuf> {
+fn case_alias_in<'f>(files: &'f crate::file_set::FileSet, path: &Path) -> Option<&'f PathBuf> {
     if skipped_paths_taken() || files.contains_key(path) {
         return None;
     }
@@ -1402,7 +1402,7 @@ fn case_alias_in<'f>(files: &'f crate::generation::FileSet, path: &Path) -> Opti
 /// cannot change, so the words say to choose another revision, or to write the path again in a new
 /// one, rather than to rename a file.
 pub(crate) fn rollback_refusal(
-    files: &crate::generation::FileSet,
+    files: &crate::file_set::FileSet,
     revision: u64,
 ) -> Option<ConfigError> {
     if skipped_paths_taken() {

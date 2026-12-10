@@ -29,6 +29,7 @@ pub mod command;
 pub mod cross_file;
 pub mod defaults;
 pub mod error;
+pub(crate) mod file_set;
 pub mod gate;
 pub mod generation;
 pub mod grants;
@@ -40,10 +41,12 @@ pub mod notify;
 pub mod patterns;
 pub mod projected;
 pub mod raw;
+pub(crate) mod read;
 pub mod roots;
 pub mod rules;
 pub mod serial_number;
 pub mod server;
+pub(crate) mod skipped;
 pub mod telemetry;
 pub mod toml_text;
 pub mod transfer;
@@ -565,7 +568,7 @@ pub fn check_set_of_history(root: &Path, files: &[(&str, &str)]) -> Result<(), C
 /// the texts alone, so a restore runs this too, before it replaces anything. A generation of the
 /// history needs no such check: a rollback to it refuses it. A `blocking.toml` that does not read
 /// is refused by the other checks, so it passes here. `file` is what a refusal names.
-pub fn check_list_paths(file: &Path, files: &generation::FileSet) -> Result<(), ConfigError> {
+pub fn check_list_paths(file: &Path, files: &file_set::FileSet) -> Result<(), ConfigError> {
     let Some(text) = files
         .get(Path::new(blocking::FILE))
         .and_then(|(bytes, _)| std::str::from_utf8(bytes).ok())

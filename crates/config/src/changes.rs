@@ -15,7 +15,7 @@ use toml::{Table, Value};
 
 use crate::defaults::ConfigFile;
 use crate::error::ConfigError;
-use crate::generation::{FileSet, digest_of};
+use crate::file_set::{FileSet, digest_of};
 use crate::zones::{self, Part, Placement};
 
 /// One side of a comparison: each file by its digest, and its text where the caller read it.
@@ -461,7 +461,7 @@ fn same(a: &Value, b: &Value) -> bool {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::generation::Scope;
+    use crate::file_set::Scope;
 
     fn side<'a>(files: &[(&str, &'a str)]) -> Side<'a> {
         let mut side = Side::new();
