@@ -54,6 +54,7 @@ mod walk;
 pub mod watcher;
 pub mod zone_defaults;
 pub mod zone_import;
+pub mod zone_root;
 pub mod zonemd_check;
 pub mod zones;
 // How far a step raises the resident memory, for the tests that bound what a reader holds. The
@@ -275,7 +276,7 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
     // need `local_zones` of the `Server` that they make.
     let node = Node::read(&roots.config.path.join(node::FILE))?;
     let server = cross_file::routed(server, node.routes(), cross_file::Judged::New)?;
-    let parts = zones::parts_under(&roots.config.path)?;
+    let parts = zone_root::parts_under(&roots.config.path)?;
     let (stubs, stub_rules) = zones::stubs_in(&roots.config.path, &parts)?;
     // The bounds of each secondary against `[zones]`, the one check of a secondary across files.
     zones::secondaries_in(&roots.config.path, &parts, server.zone_defaults())?;
@@ -494,7 +495,7 @@ fn check_file_as(
             clients::validate(raw, path)?;
         }
         // What a zone is called, what kind it is, and who can update it. The records beside it are
-        // not read here, because a zone is the pair and this call has one file. `zones::check_one`
+        // not read here, because a zone is the pair and this call has one file. `zone_root::check_one`
         // takes the directory and reads both, which is what the command line uses. A zone turned
         // off is refused once its records read, which this call does not do.
         zones::META => {

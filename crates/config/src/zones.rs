@@ -75,6 +75,8 @@ pub(crate) use secondary_catalog::{secondary_catalog_ids, secondary_catalogs_in_
 pub use zonemd::ZonemdPolicy;
 pub(crate) use zonemd::policy_of as zonemd_of;
 
+pub use crate::zone_root::{check_one, parts_in_root, parts_under, read};
+
 /// What one zone is, inside its own directory.
 pub const META: &str = "zone.toml";
 
@@ -392,7 +394,7 @@ pub fn directory_allowed(relative: &Path) -> Result<(), ConfigError> {
 /// write path called `Zones/home-arpa/zone.toml` an ordinary file, wrote it, and the filesystem
 /// put it in the real zone. Review found it. Every path that names it must refuse it, so a
 /// generation cannot hold two names for one file.
-fn spelled_like_dir(first: &std::ffi::OsStr) -> bool {
+pub(crate) fn spelled_like_dir(first: &std::ffi::OsStr) -> bool {
     first != std::ffi::OsStr::new(DIR)
         && first
             .to_str()
@@ -400,7 +402,7 @@ fn spelled_like_dir(first: &std::ffi::OsStr) -> bool {
 }
 
 /// What every path says about the zones directory spelled another way.
-fn another_spelling(relative: &Path) -> ConfigError {
+pub(crate) fn another_spelling(relative: &Path) -> ConfigError {
     ConfigError::invalid(
         relative,
         "zones",
@@ -426,7 +428,7 @@ pub fn is_zone_file(relative: &Path) -> bool {
 /// and refuse another with the same words. Review found the two paths disagreeing. A master file
 /// beside `records.zone` is any name an `$INCLUDE` line can give ([`Files::is_file_name`]), so a
 /// file the zone holds is a file an include can read.
-fn part_of(path: &Path, name: &std::ffi::OsStr) -> Result<Part, ConfigError> {
+pub(crate) fn part_of(path: &Path, name: &std::ffi::OsStr) -> Result<Part, ConfigError> {
     match name.to_str() {
         Some(META) => Ok(Part::Meta),
         Some(RECORDS) => Ok(Part::Records),
@@ -696,112 +698,6 @@ pub fn parts_in_set<'a>(
         put(&placement, text, &mut parts);
     }
     Ok(parts.remove(id).unwrap_or_default())
-}
-
-/// The files of zone `id` in a config root, read from its directory alone, or no files where the
-/// root holds no directory for it.
-///
-/// For a command that compares one zone of the config root with a generation. A file of another
-/// zone, or outside `zones/`, does not stop it. The directory is read as the start reads it: no
-/// link, no file that is not a zone's, and the bound of each part. `zones/` itself is no link
-/// either, as [`read`] holds it, or the comparison reads a tree that the projection then refuses to
-/// write into. Review found that. Both directories are found among the entries of their parent by
-/// their exact names, as [`read`] finds `zones/`, so `Zones/` or `Home-Arpa/` on a filesystem that
-/// folds case is refused here as the start refuses it. Review found that too.
-pub fn parts_in_root(root: &Path, id: &ZoneId) -> Result<Parts<'static>, ConfigError> {
-    // Each directory opens relative to the one before it with no link followed, so a directory
-    // swapped for a link between a look and the reads leads nowhere outside the root. The reads by
-    // path that came before followed one, and the comparison then missed an edit that the import
-    // wrote over. The plan pass of the walk through held directories found it.
-    let top = match crate::walk::Directory::root(root) {
-        Ok(top) => top,
-        Err(crate::walk::Refused::Missing(_)) => return Ok(Parts::default()),
-        Err(refused) => return Err(refused.into_config("zones")),
-    };
-    let Some(zones) = step(&top, DIR)? else {
-        return Ok(Parts::default());
-    };
-    let Some(directory) = step(&zones, id.as_str())? else {
-        return Ok(Parts::default());
-    };
-    let parts = parts_in(&directory, &mut 0)?;
-    held_still(&directory, &zones, id.as_str())?;
-    held_still(&zones, &top, DIR)?;
-    Ok(parts)
-}
-
-/// The directory `name` in `parent`, found among its entries by its exact name and opened relative
-/// to it, or `None` where it is not there. A link or anything that is not a directory is refused.
-fn step(
-    parent: &crate::walk::Directory,
-    name: &str,
-) -> Result<Option<crate::walk::Directory>, ConfigError> {
-    if !spelled_exactly(parent, name)? {
-        return Ok(None);
-    }
-    let each = parent.path().join(name);
-    match parent.kind(std::ffi::OsStr::new(name)) {
-        Ok(crate::walk::Kind::Directory) => {}
-        Ok(crate::walk::Kind::Link) => {
-            return Err(crate::walk::Refused::Link(each).into_config("zones"));
-        }
-        Ok(_) => {
-            let problem = match name {
-                DIR => format!("is not a directory, and it is where a zone holding {META} sits"),
-                _ => format!(
-                    "is not a directory, and a zone is a directory holding {META} and {RECORDS}"
-                ),
-            };
-            return Err(ConfigError::invalid(&each, "zones", problem));
-        }
-        Err(crate::walk::Refused::Missing(_)) => return Ok(None),
-        Err(refused) => return Err(refused.into_config("zones")),
-    }
-    parent
-        .open(std::ffi::OsStr::new(name))
-        .map(Some)
-        .map_err(|refused| refused.into_config("zones"))
-}
-
-/// That `name` in `parent` still names `held`, once the files under it were read.
-fn held_still(
-    held: &crate::walk::Directory,
-    parent: &crate::walk::Directory,
-    name: &str,
-) -> Result<(), ConfigError> {
-    held.still_named(parent, std::ffi::OsStr::new(name))
-        .map_err(|refused| refused.into_config("zones"))
-}
-
-/// Whether `parent` holds an entry called `name`, letter for letter. An entry that is `name` in
-/// another case is refused: the start refuses it, as `zones` spelled another way or as a name
-/// that is not a zone id. No entry at all, or no `parent`, is `false`.
-fn spelled_exactly(parent: &crate::walk::Directory, name: &str) -> Result<bool, ConfigError> {
-    let names = match parent.names() {
-        Err(crate::walk::Refused::Missing(_)) => return Ok(false),
-        Err(refused) => return Err(refused.into_config("zones")),
-        Ok(names) => names,
-    };
-    for found in names {
-        let found = found.map_err(|refused| refused.into_config("zones"))?;
-        if found == std::ffi::OsStr::new(name) {
-            return Ok(true);
-        }
-        if found
-            .to_str()
-            .is_some_and(|text| text.eq_ignore_ascii_case(name))
-        {
-            return Err(match name {
-                DIR => another_spelling(Path::new(&found)),
-                _ => ConfigError::invalid(
-                    &parent.path().join(&found),
-                    "zones",
-                    format!("is the zone directory {name} spelled another way. Write it as {name}"),
-                ),
-            });
-        }
-    }
-    Ok(false)
 }
 
 /// One zone, from the text of its files.
@@ -2321,298 +2217,14 @@ fn stub_refused(file: &Path, error: &zone::StubError) -> ConfigError {
     }
 }
 
-/// Read every zone under a config root.
-///
-/// For a start that reads the config root rather than a generation ([`crate::load`]). Each
-/// directory under `zones/` is one zone, and every entry in it goes through [`part_of`], which
-/// is what a file set goes through. So the root and the set accept the same trees: a third file,
-/// a directory inside a zone and a name that is not a zone id are refused on both paths. The
-/// first version of this read the two files by name and looked at nothing else, which accepted
-/// on the start what the write path refuses. Review found that.
-///
-/// A catalog zone takes the timers of the `[zones]` that a `server.toml` with no such table gives,
-/// and no row of the serial witness, as this reads no `server.toml`.
-pub fn read(root: &Path, served: Served) -> Result<Zones, ConfigError> {
-    assemble(root, parts_under(root)?, served, &Catalogs::default())
-}
-
-/// The files of every zone under a config root, by zone, as [`read`] reads them.
-pub fn parts_under(root: &Path) -> Result<BTreeMap<ZoneId, Parts<'static>>, ConfigError> {
-    // The name has to be `zones` letter for letter. `root.join(DIR)` opens `Zones/` on a
-    // case-insensitive filesystem, which macOS has by default, while the write path keeps the
-    // name it read and calls `Zones/home-arpa/zone.toml` an ordinary file. So one path served a
-    // zone the other never validated. Review found it. Looking the name up in the root's own
-    // entries makes both paths use the same string comparison, on every filesystem.
-    // Each directory opens relative to the one before it with no link followed, so a directory
-    // swapped for a link between the look at it and the reads under it leads nowhere outside the
-    // root.
-    let directory = root.join(DIR);
-    let top = match crate::walk::Directory::root(root) {
-        // No config root here is no zones. `crate::load` reads the files it needs by name and
-        // says what is missing, so this is not the place to refuse it.
-        Err(crate::walk::Refused::Missing(_)) => return Ok(BTreeMap::new()),
-        Err(refused) => return Err(refused.into_config("zones")),
-        Ok(top) => top,
-    };
-    let mut named = false;
-    for name in top
-        .names()
-        .map_err(|refused| refused.into_config("zones"))?
-    {
-        let name = name.map_err(|refused| refused.into_config("zones"))?;
-        if name == std::ffi::OsStr::new(DIR) {
-            named = true;
-            break;
-        }
-        // And the same name spelled another way is refused rather than ignored, which is what
-        // the write path does with it. Ignoring it left the start silent about a directory that
-        // holds the zones on this filesystem. Found by review.
-        if spelled_like_dir(&name) {
-            return Err(another_spelling(Path::new(&name)));
-        }
-    }
-    // No zones directory is no zones. A config root written before this build has none, and a
-    // server with no local zone is the ordinary case.
-    if !named {
-        return Ok(BTreeMap::new());
-    }
-    // The zones directory itself, before anything in it is read, and not a link to one. Without
-    // this a `zones` symbolic link read a tree from anywhere on the machine while the write path
-    // refused the same config root. Review found it.
-    let Some(zones) = step(&top, DIR)? else {
-        return Ok(BTreeMap::new());
-    };
-
-    // What every zone's files come to, against the bound a file set carries. A per-file bound
-    // alone let fifty zones of four megabytes each pass a start that no revision could hold,
-    // which review found. A config root over the bound is refused either way, because the zones
-    // are part of it.
-    let mut total = 0u64;
-    let mut parts: BTreeMap<ZoneId, Parts<'static>> = BTreeMap::new();
-    for name in zones
-        .names()
-        .map_err(|refused| refused.into_config("zones"))?
-    {
-        let name = name.map_err(|refused| refused.into_config("zones"))?;
-        let path = directory.join(&name);
-        // An editor's leavings are skipped, the same as everywhere else this walks a directory a
-        // person writes into (`crate::skipped::skipped_name`). The name rather than the path,
-        // because the path rule holds one file at the top of the config root.
-        if crate::skipped::skipped_name(&name).is_some() {
-            continue;
-        }
-        match zones
-            .kind(&name)
-            .map_err(|refused| refused.into_config("zones"))?
-        {
-            crate::walk::Kind::Directory => {}
-            crate::walk::Kind::Link => {
-                return Err(crate::walk::Refused::Link(path).into_config("zones"));
-            }
-            // The words `placement_of` uses for the same path in a file set. A zone is a
-            // directory, so a file here is a zone that answers nothing.
-            _ => {
-                return Err(ConfigError::invalid(
-                    &path,
-                    "zones",
-                    format!(
-                        "sits directly in the zones directory, and a zone is a directory holding \
-                         {META} and {RECORDS}"
-                    ),
-                ));
-            }
-        }
-        let id = id_of(&path)?;
-        let held = zones
-            .open(&name)
-            .map_err(|refused| refused.into_config("zones"))?;
-        let found = parts_in(&held, &mut total)?;
-        held.still_named(&zones, &name)
-            .map_err(|refused| refused.into_config("zones"))?;
-        // An empty zone directory is not a zone here, because it is not one on the write path
-        // either: a file set holds files, so `mkdir zones/home-arpa` reaches no revision and
-        // nothing refuses it. A version of this refused the start instead, which stopped a
-        // server over a directory an operator made and had not filled in. Review found it. One
-        // of the two files is still half a zone, and still a refusal.
-        if found.meta.is_none() && found.records.is_none() && found.included.is_empty() {
-            continue;
-        }
-        parts.insert(id, found);
-    }
-    held_still(&zones, &top, DIR)?;
-    Ok(parts)
-}
-
-/// The zone id a directory's name is, or a refusal naming the directory.
-fn id_of(directory: &Path) -> Result<ZoneId, ConfigError> {
-    let name = directory
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .unwrap_or_default();
-    ZoneId::new(name).map_err(|problem| {
-        ConfigError::invalid(
-            directory,
-            "zones",
-            format!("is not a zone id, because {problem}"),
-        )
-    })
-}
-
-/// The files of one zone, read from the directory that holds them.
-///
-/// Every entry is judged, rather than the two known names being opened and the rest ignored. A
-/// third file in a zone directory is a refused revision on the write path, so it must be a
-/// refused start here as well.
-///
-/// `total` is what every zone read so far came to, because the bound is on the set and not on
-/// one file.
-fn parts_of(directory: &Path, total: &mut u64) -> Result<Parts<'static>, ConfigError> {
-    // A directory, and not a link to one. `check_one` reaches here with whatever path an operator
-    // typed. The write path refuses a linked zone directory, so a zone behind one cannot be
-    // committed and must not read as valid. Review found it. The open refuses a link as well, so a
-    // swap after this look is refused too, and this look gives the message.
-    if !kind_of(directory)?.is_dir() {
-        return Err(ConfigError::invalid(
-            directory,
-            "zones",
-            format!("is not a directory, and a zone is a directory holding {META} and {RECORDS}"),
-        ));
-    }
-    let held =
-        crate::walk::Directory::root(directory).map_err(|refused| refused.into_config("zones"))?;
-    parts_in(&held, total)
-}
-
-/// The files of one zone, read from the held directory that holds them, each relative to it.
-fn parts_in(
-    directory: &crate::walk::Directory,
-    total: &mut u64,
-) -> Result<Parts<'static>, ConfigError> {
-    let mut parts = Parts::default();
-    for name in directory
-        .names()
-        .map_err(|refused| refused.into_config("zones"))?
-    {
-        let name = name.map_err(|refused| refused.into_config("zones"))?;
-        if crate::skipped::skipped_name(&name).is_some() {
-            continue;
-        }
-        // Judged before it is read, the same order the write path uses: a file that is not one
-        // of a zone's two is refused whatever is in it.
-        let part = part_of(directory.path(), &name)?;
-        let text = text_in(directory, &name, &part, total)?;
-        match part {
-            Part::Meta => parts.meta = Some(Cow::Owned(text)),
-            Part::Records => parts.records = Some(Cow::Owned(text)),
-            Part::Included(name) => {
-                parts.included.insert(name, Cow::Owned(text));
-            }
-        }
-    }
-    Ok(parts)
-}
-
-/// What a path is, without following a link.
-///
-/// A symbolic link is refused rather than followed, and the config root's own walk refuses one
-/// for the same reason: what it leads to is outside what this server manages, and a generation
-/// refuses one anyway. Following one here would
-/// let a zone directory read a file from anywhere on the machine.
-fn kind_of(path: &Path) -> Result<std::fs::FileType, ConfigError> {
-    let metadata =
-        std::fs::symlink_metadata(path).map_err(|error| ConfigError::unreadable(path, &error))?;
-    let kind = metadata.file_type();
-    if kind.is_symlink() {
-        return Err(ConfigError::invalid(
-            path,
-            "zones",
-            "is a symbolic link. A configuration file is one this server wrote or a person \
-             edited in place, not a pointer somewhere else",
-        ));
-    }
-    Ok(kind)
-}
-
-/// One file's text, read under the bound the write path applies.
-///
-/// The same two bounds, so a master file that passes the command line passes the write path. An
-/// unbounded read here accepted a file the next revision would refuse, which review found.
-/// Not a pipe and not a socket either: reading one can block for as long as nobody writes to
-/// it, and this runs while the server starts.
-fn text_in(
-    directory: &crate::walk::Directory,
-    name: &std::ffi::OsStr,
-    part: &Part,
-    total: &mut u64,
-) -> Result<String, ConfigError> {
-    let path = &directory.path().join(name);
-    match directory
-        .kind(name)
-        .map_err(|refused| refused.into_config("zones"))?
-    {
-        crate::walk::Kind::File(_) => {}
-        crate::walk::Kind::Link => {
-            return Err(crate::walk::Refused::Link(path.clone()).into_config("zones"));
-        }
-        _ => return Err(ConfigError::invalid(path, "zones", "is not a regular file")),
-    }
-    // The bound of the part, the one `crate::max_bytes_of` gives on the write path. The look above
-    // gives the message about a link, and this read opens relative to the held directory without
-    // following one, so a swap between the two reads nothing from outside the directory.
-    let bytes = directory
-        .read_file(name, part.max_bytes())
-        .map_err(|refused| match refused {
-            crate::walk::Refused::NotRegular(path) => {
-                ConfigError::invalid(&path, "zones", "is not a regular file")
-            }
-            other => other.into_config("configuration"),
-        })?;
-    *total = total.saturating_add(bytes.len() as u64);
-    if *total > crate::command::MAX_TOTAL_BYTES {
-        return Err(ConfigError::invalid(
-            path,
-            "zones",
-            format!(
-                "brings the zones past {} bytes, which is what a whole configuration holds",
-                crate::command::MAX_TOTAL_BYTES
-            ),
-        ));
-    }
-    String::from_utf8(bytes).map_err(|_| {
-        ConfigError::invalid(
-            path,
-            "content",
-            "is not text, so it cannot be a configuration file",
-        )
-    })
-}
-
-/// Check the files of one zone, from the directory that holds them.
-///
-/// What `tadoru config validate` calls for a path that is a directory. One file of a zone
-/// cannot be checked alone: the records are read against the apex that `zone.toml` names, so a
-/// pass over the records without it would report nothing about the rule that matters.
-///
-/// The set is not checked, because one directory is not the set. Two zones with one name, and
-/// more zones than this build holds, are refusals the write path makes. A target that is an alias
-/// inside the zone is checked here, against the zone alone. The bounds of a secondary are checked
-/// against each other where the file writes both, and against `[zones]` only by the write path,
-/// with the `server.toml` of the set.
-///
-/// An empty directory is half a zone here and no zone to [`read`]. The two answers are both right
-/// for who asks: a sweep over the config root passes a directory an operator made and has not
-/// filled in, and an operator who names that directory asked about it and gets the missing file.
-/// Review read the difference as a disagreement, so it is written down.
-pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
-    let id = id_of(directory)?;
-    let mut total = 0u64;
-    let parts = parts_of(directory, &mut total)?;
-    // The parent of the directory stands in for the config root, so a refusal names the path the
-    // operator typed rather than a path built from a root this call does not know.
-    let root = directory
-        .parent()
-        .and_then(Path::parent)
-        .unwrap_or(Path::new(""));
+/// The checks of one zone that `tadoru config validate` reads from its directory, with `root`
+/// in place of the config root: the text of each master file, the read with every check of its
+/// kind, and each target inside the zone.
+pub(crate) fn check_without_set(
+    root: &Path,
+    id: &ZoneId,
+    parts: &Parts<'_>,
+) -> Result<(), ConfigError> {
     // Each `.zone` file of the directory is a text that the operator asks about before a command
     // brings it, read by the zone or not yet, so it meets the check of a new text: a backslash
     // before a line end, a CRLF or an LF, and one at the very end. A stub holds `records.zone`
@@ -2626,10 +2238,10 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
             .map(|(name, text)| (name.as_str(), text)),
     );
     for (file, text) in texts {
-        Zone::check_new_text(&id, file, text)
+        Zone::check_new_text(id, file, text)
             .map_err(|error| refused(&directory_of.join(file), &error))?;
     }
-    let entry = read_entry(root, &id, &parts, false, Logging::Warn, Key::Written)?;
+    let entry = read_entry(root, id, parts, false, Logging::Warn, Key::Written)?;
     // A secondary catalog zone that reads is still refused, as the write path of this build
     // refuses it.
     if parts
@@ -2637,7 +2249,7 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
         .as_deref()
         .is_some_and(|meta| says_kind(meta, SECONDARY_CATALOG))
     {
-        return refuse_unserved_kind(root, SECONDARY_CATALOG, &[&id]);
+        return refuse_unserved_kind(root, SECONDARY_CATALOG, &[id]);
     }
     let read = match entry {
         Entry::Zone(read, _) => read,
@@ -2651,7 +2263,7 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
             return Ok(());
         }
         // A local root that reads is still refused, as the write path of this build refuses it.
-        Entry::LocalRoot(_) => return refuse_unserved_kind(root, LOCAL_ROOT, &[&id]),
+        Entry::LocalRoot(_) => return refuse_unserved_kind(root, LOCAL_ROOT, &[id]),
     };
     let (zone, _) = *read;
     // A target inside the zone is checked against the zone alone. The set checks it again, where
@@ -2898,8 +2510,6 @@ pub(crate) fn same_records(one: &Zone, other: &Zone) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod tests {
-    use std::path::PathBuf;
-
     use dns_proto::Serial;
 
     use super::*;
@@ -3670,127 +3280,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn check_one_refuses_a_target_that_is_an_alias_inside_the_zone() {
-        let dir = tempfile::tempdir().unwrap();
-        let directory = dir.path().join(DIR).join("home");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join(META), META_TEXT).unwrap();
-        std::fs::write(
-            directory.join(RECORDS),
-            format!("{RECORDS_TEXT}files IN CNAME nas\n@ IN MX 10 files\n"),
-        )
-        .unwrap();
-        let refused = check_one(&directory).expect_err("an MX target that is an alias");
-        assert!(refused.to_string().contains("is an alias"), "{refused}");
-        std::fs::write(
-            directory.join(RECORDS),
-            format!("{RECORDS_TEXT}@ IN MX 10 nas\n"),
-        )
-        .unwrap();
-        check_one(&directory).expect("an MX target that is a host");
-    }
-
-    #[test]
-    fn check_one_refuses_a_zone_at_localhost() {
-        let dir = tempfile::tempdir().unwrap();
-        let directory = dir.path().join(DIR).join("mine");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join(META), "name = \"localhost\"\n").unwrap();
-        // Every address in it is loopback, so the records alone hold no mistake.
-        std::fs::write(
-            directory.join(RECORDS),
-            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n@ IN A 127.0.0.1\n",
-        )
-        .unwrap();
-        let refused = check_one(&directory).expect_err("a zone at localhost");
-        assert_eq!(refused.setting.as_deref(), Some("name"), "{refused}");
-    }
-
-    /// `tadoru config validate` of a zone directory refuses a backslash at the very end of any
-    /// `.zone` file in it, read by the zone or not yet, with the file and the line, though the zone
-    /// loads it. Two backslashes pass.
-    #[test]
-    fn check_one_refuses_a_backslash_at_the_end_of_a_zone_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let directory = dir.path().join(DIR).join("home");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join(META), META_TEXT).unwrap();
-        let ended = format!("{RECORDS_TEXT}note IN TXT a\\");
-        std::fs::write(directory.join(RECORDS), &ended).unwrap();
-        let refused = check_one(&directory).expect_err("a backslash at the end");
-        assert_eq!(refused.file, directory.join(RECORDS));
-        assert_eq!(refused.line, Some(6));
-        assert!(
-            refused
-                .problem
-                .starts_with("the file ends in a backslash that escapes nothing"),
-            "{refused}"
-        );
-        std::fs::write(directory.join(RECORDS), format!("{ended}\\")).unwrap();
-        check_one(&directory).expect("an escaped backslash");
-        std::fs::write(directory.join("spare.zone"), "spare IN A 192.0.2.8\\").unwrap();
-        let refused = check_one(&directory).expect_err("a file that no line reads");
-        assert_eq!(
-            (refused.file, refused.line),
-            (directory.join("spare.zone"), Some(1))
-        );
-        // An error before the end hides nothing.
-        let earlier = "bad IN TXT \"open\nspare IN A 192.0.2.8\\";
-        std::fs::write(directory.join("spare.zone"), earlier).unwrap();
-        let refused = check_one(&directory).expect_err("an earlier error");
-        assert_eq!(
-            (refused.file, refused.line),
-            (directory.join("spare.zone"), Some(2))
-        );
-    }
-
-    /// `tadoru config validate` of a zone directory refuses a backslash right before a CRLF line end
-    /// in any of its `.zone` files, read by the zone or not, as the text that a command brings.
-    /// The same file with `\013` passes.
-    #[test]
-    fn check_one_refuses_a_backslash_before_a_crlf_line_end() {
-        let dir = tempfile::tempdir().unwrap();
-        let directory = dir.path().join(DIR).join("home");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join(META), META_TEXT).unwrap();
-        std::fs::write(directory.join(RECORDS), RECORDS_TEXT).unwrap();
-        std::fs::write(directory.join("spare.zone"), "spare IN TXT a\\\r\n").unwrap();
-        let refused = check_one(&directory).expect_err("a file that no line reads");
-        assert_eq!(
-            (refused.file, refused.line, refused.problem.as_str()),
-            (
-                directory.join("spare.zone"),
-                Some(1),
-                "a backslash escapes the end of the line"
-            )
-        );
-        std::fs::write(directory.join("spare.zone"), "spare IN TXT a\\013\r\n").unwrap();
-        check_one(&directory).expect("a decimal escape");
-        // A backslash before an LF too, at the first line of either line end.
-        let both = "ok IN A 192.0.2.8\nspare IN TXT a\\\nmore IN TXT b\\\r\n";
-        std::fs::write(directory.join("spare.zone"), both).unwrap();
-        let refused = check_one(&directory).expect_err("both line ends");
-        assert_eq!(
-            (refused.file, refused.line),
-            (directory.join("spare.zone"), Some(2))
-        );
-        // A `records.zone` that the zone reads, with the CRLF case on line 6 and an LF case on line
-        // 7: the reader would refuse line 7, so the check comes first and names line 6.
-        std::fs::remove_file(directory.join("spare.zone")).unwrap();
-        let read = format!("{RECORDS_TEXT}note IN TXT a\\\r\nmore IN TXT b\\\n");
-        std::fs::write(directory.join(RECORDS), read).unwrap();
-        let refused = check_one(&directory).expect_err("both line ends in the read file");
-        assert_eq!(
-            (refused.file, refused.line, refused.problem.as_str()),
-            (
-                directory.join(RECORDS),
-                Some(6),
-                "a backslash escapes the end of the line"
-            )
-        );
-    }
-
-    #[test]
     fn a_zone_with_no_name_is_refused() {
         let refused = set(&[
             (&format!("{DIR}/home-arpa/{META}"), "kind = \"primary\"\n"),
@@ -4037,38 +3526,6 @@ pub(crate) mod tests {
         assert!(warnings[0].contains("old.zone"), "{warnings:?}");
     }
 
-    /// The start reads the included files from the directory as the write path reads them from a
-    /// file set, and refuses a link in place of one.
-    #[test]
-    fn an_included_file_reads_on_both_paths_and_a_link_is_refused() {
-        let root = tempfile::tempdir().expect("a temporary directory");
-        let directory = good_zone(root.path());
-        std::fs::write(
-            directory.join(RECORDS),
-            format!("{RECORDS_TEXT}$INCLUDE iot.zone iot\n"),
-        )
-        .expect("the records");
-        std::fs::write(directory.join("iot.zone"), "plug IN A 192.168.2.1\n").expect("iot.zone");
-        let zones = read(root.path(), Served::Upstream).expect("a zone of three files");
-        let zone = zones.iter().find(|zone| zone.id().as_str() == "home-arpa");
-        assert_eq!(zone.expect("the zone").records(), 5);
-        written(root.path()).expect("the write path reads it too");
-        check_one(&directory).expect("and the check of one directory");
-
-        #[cfg(unix)]
-        {
-            let elsewhere = tempfile::tempdir().expect("another temporary directory");
-            let target = elsewhere.path().join("iot.zone");
-            std::fs::write(&target, "plug IN A 192.168.2.1\n").expect("the target");
-            std::fs::remove_file(directory.join("iot.zone")).expect("the file goes");
-            std::os::unix::fs::symlink(&target, directory.join("iot.zone")).expect("a link");
-            let refused = read(root.path(), Served::Upstream).expect_err("a linked file");
-            assert!(refused.to_string().contains("symbolic link"), "{refused}");
-            let refused = check_one(&directory).expect_err("a linked file");
-            assert!(refused.to_string().contains("symbolic link"), "{refused}");
-        }
-    }
-
     #[test]
     fn a_file_outside_the_zones_directory_is_not_a_zone_file() {
         assert_eq!(
@@ -4130,310 +3587,6 @@ pub(crate) mod tests {
                 "{path} was taken as a zone"
             );
         }
-    }
-
-    /// No `zones/` directory is not an error, and the set is the built-in zones alone.
-    #[test]
-    fn a_config_root_with_no_zones_directory_has_only_the_built_in_ones() {
-        let root = tempfile::tempdir().expect("a temporary directory");
-        for served in [Served::Upstream, Served::Locally] {
-            let zones = read(root.path(), served).expect("no zones is not an error");
-            assert_eq!(zones.len(), built_in(served));
-        }
-    }
-
-    #[test]
-    fn a_config_root_is_read_the_way_a_file_set_is() {
-        let root = tempfile::tempdir().expect("a temporary directory");
-        let directory = root.path().join(DIR).join("home-arpa");
-        std::fs::create_dir_all(&directory).expect("the zone directory");
-        std::fs::write(directory.join(META), META_TEXT).expect("the metadata");
-        std::fs::write(directory.join(RECORDS), RECORDS_TEXT).expect("the records");
-
-        let zones = read(root.path(), Served::Upstream).expect("one zone on disk");
-        assert_eq!(zones.len(), with_one_zone(Served::Upstream));
-        assert_eq!(
-            zones
-                .iter()
-                .next()
-                .expect("the one zone")
-                .apex()
-                .to_string(),
-            "home.arpa."
-        );
-    }
-
-    /// The start and the write path accept the same trees.
-    ///
-    /// A third file in a zone directory, a directory inside one, a file directly in `zones/` and
-    /// a symbolic link are each a refused revision. So each must be a refused start, or a config
-    /// root somebody hand-edited runs until the next revision, which is then refused for a file
-    /// the start said nothing about.
-    #[test]
-    fn the_start_refuses_the_trees_a_file_set_refuses() {
-        let root = tempfile::tempdir().expect("a temporary directory");
-        let directory = root.path().join(DIR).join("home-arpa");
-        std::fs::create_dir_all(&directory).expect("the zone directory");
-        std::fs::write(directory.join(META), META_TEXT).expect("the metadata");
-        std::fs::write(directory.join(RECORDS), RECORDS_TEXT).expect("the records");
-        read(root.path(), Served::Upstream).expect("a zone of two files");
-
-        // A third file in the zone directory. The write path refuses it, so this does.
-        let third = directory.join("notes.txt");
-        std::fs::write(&third, "mine\n").expect("a third file");
-        let refused =
-            read(root.path(), Served::Upstream).expect_err("a third file in a zone directory");
-        assert!(refused.to_string().contains("notes.txt"), "{refused}");
-        assert!(refused.to_string().contains(RECORDS), "{refused}");
-        // And the command line's own pass over the directory refuses it too.
-        let refused = check_one(&directory).expect_err("a third file in a zone directory");
-        assert!(refused.to_string().contains("notes.txt"), "{refused}");
-        std::fs::remove_file(&third).expect("the third file goes");
-
-        // A directory inside the zone directory.
-        std::fs::create_dir(directory.join("sub")).expect("a directory inside it");
-        let refused =
-            read(root.path(), Served::Upstream).expect_err("a directory inside a zone directory");
-        assert!(refused.to_string().contains("sub"), "{refused}");
-        std::fs::remove_dir(directory.join("sub")).expect("it goes");
-
-        // A file directly in `zones/`, which is not a zone because a zone is a directory.
-        let loose = root.path().join(DIR).join("home.arpa");
-        std::fs::write(&loose, META_TEXT).expect("a loose file");
-        let refused = read(root.path(), Served::Upstream)
-            .expect_err("a file directly in the zones directory");
-        assert!(
-            refused.to_string().contains("sits directly in the zones"),
-            "{refused}"
-        );
-        std::fs::remove_file(&loose).expect("it goes");
-
-        // A symbolic link, which would read a file from anywhere on the machine.
-        let elsewhere = root.path().join("elsewhere.zone");
-        std::fs::write(&elsewhere, RECORDS_TEXT).expect("a file outside the zone");
-        std::fs::remove_file(directory.join(RECORDS)).expect("the records go");
-        std::os::unix::fs::symlink(&elsewhere, directory.join(RECORDS)).expect("the link");
-        let refused = read(root.path(), Served::Upstream).expect_err("a linked records file");
-        assert!(
-            refused.to_string().contains("is a symbolic link"),
-            "{refused}"
-        );
-    }
-
-    /// One file of a zone is read under the bound the write path applies.
-    ///
-    /// A master file over the bound passed the command line and was then refused by the write
-    /// path, which is the worst order: the operator is told the zone is good and the revision
-    /// carrying it is refused.
-    #[test]
-    fn a_zone_file_past_the_size_bound_is_refused_on_both_paths() {
-        let root = tempfile::tempdir().expect("a temporary directory");
-        let directory = root.path().join(DIR).join("home-arpa");
-        std::fs::create_dir_all(&directory).expect("the zone directory");
-        std::fs::write(directory.join(META), META_TEXT).expect("the metadata");
-        let mut records = String::from(RECORDS_TEXT);
-        while records.len() as u64 <= crate::MAX_ZONE_FILE_BYTES {
-            records.push_str("; a comment nobody reads\n");
-        }
-        std::fs::write(directory.join(RECORDS), &records).expect("a large records file");
-
-        let refused =
-            read(root.path(), Served::Upstream).expect_err("a records file past the bound");
-        assert!(
-            refused
-                .to_string()
-                .contains(&crate::MAX_ZONE_FILE_BYTES.to_string()),
-            "{refused}"
-        );
-        let refused = check_one(&directory).expect_err("a records file past the bound");
-        assert!(
-            refused
-                .to_string()
-                .contains(&crate::MAX_ZONE_FILE_BYTES.to_string()),
-            "{refused}"
-        );
-    }
-
-    /// `zone.toml` keeps the bound of every configuration file, on both paths: the master file
-    /// beside it holds more, and the metadata does not.
-    #[test]
-    fn a_zone_toml_keeps_the_bound_of_a_configuration_file() {
-        let root = tempfile::tempdir().expect("a temporary directory");
-        let directory = root.path().join(DIR).join("home-arpa");
-        std::fs::create_dir_all(&directory).expect("the zone directory");
-        let mut meta = String::from(META_TEXT);
-        while meta.len() as u64 <= crate::MAX_FILE_BYTES {
-            meta.push_str("# a comment nobody reads\n");
-        }
-        std::fs::write(directory.join(META), &meta).expect("a large metadata file");
-        std::fs::write(directory.join(RECORDS), RECORDS_TEXT).expect("the records");
-        let limit = crate::MAX_FILE_BYTES.to_string();
-        let refused = check_one(&directory).expect_err("a zone.toml past its bound");
-        assert!(refused.to_string().contains(&limit), "{refused}");
-        let refused = read(root.path(), Served::Upstream).expect_err("a zone.toml past its bound");
-        assert!(refused.to_string().contains(&limit), "{refused}");
-        let meta_path = Path::new("zones/home-arpa/zone.toml");
-        assert_eq!(crate::max_bytes_of(meta_path), crate::MAX_FILE_BYTES);
-        let records_path = Path::new("zones/home-arpa/records.zone");
-        assert_eq!(
-            crate::max_bytes_of(records_path),
-            crate::MAX_ZONE_FILE_BYTES
-        );
-    }
-
-    #[test]
-    fn one_zone_directory_is_checked_on_its_own() {
-        let root = tempfile::tempdir().expect("a temporary directory");
-        let directory: PathBuf = root.path().join(DIR).join("home-arpa");
-        std::fs::create_dir_all(&directory).expect("the zone directory");
-        std::fs::write(directory.join(META), META_TEXT).expect("the metadata");
-        std::fs::write(directory.join(RECORDS), RECORDS_TEXT).expect("the records");
-        check_one(&directory).expect("a zone of two good files");
-
-        // And the same directory with one file gone.
-        std::fs::remove_file(directory.join(RECORDS)).expect("the records go");
-        let refused = check_one(&directory).expect_err("half a zone");
-        assert!(refused.to_string().contains(RECORDS), "{refused}");
-    }
-
-    /// What the write path says about a whole config root: the walk, then the set.
-    ///
-    /// The start reads the root with [`read`], and a revision reads it with this. A tree one
-    /// accepts and the other refuses is the bug the three tests below exist to catch, because
-    /// the server then either refuses every change or refuses to start.
-    fn written(root: &Path) -> Result<(), ConfigError> {
-        let files = crate::command::read_set(root)?;
-        let pairs: Vec<(String, String)> = files
-            .iter()
-            .filter_map(|(path, (bytes, _))| {
-                let name = path.to_str()?;
-                let text = std::str::from_utf8(bytes).ok()?;
-                Some((String::from(name), String::from(text)))
-            })
-            .collect();
-        let pairs: Vec<(&str, &str)> = pairs
-            .iter()
-            .map(|(name, text)| (name.as_str(), text.as_str()))
-            .collect();
-        crate::check_set(root, &pairs)
-    }
-
-    /// A zone directory this build writes, for a test that then breaks the tree around it.
-    fn good_zone(root: &Path) -> PathBuf {
-        let directory = root.join(DIR).join("home-arpa");
-        std::fs::create_dir_all(&directory).expect("the zone directory");
-        std::fs::write(directory.join(META), META_TEXT).expect("the metadata");
-        std::fs::write(directory.join(RECORDS), RECORDS_TEXT).expect("the records");
-        directory
-    }
-
-    #[test]
-    fn a_zones_directory_that_is_a_link_is_refused_on_both_paths() {
-        let root = tempfile::tempdir().expect("a temporary directory");
-        let elsewhere = tempfile::tempdir().expect("another temporary directory");
-        good_zone(elsewhere.path());
-        std::os::unix::fs::symlink(elsewhere.path().join(DIR), root.path().join(DIR))
-            .expect("the link");
-
-        let refused = read(root.path(), Served::Upstream).expect_err("a linked zones directory");
-        assert!(refused.to_string().contains("symbolic link"), "{refused}");
-        let refused = written(root.path()).expect_err("a linked zones directory");
-        assert!(refused.to_string().contains("symbolic link"), "{refused}");
-    }
-
-    #[test]
-    fn a_directory_inside_a_zone_is_refused_on_both_paths() {
-        let root = tempfile::tempdir().expect("a temporary directory");
-        let directory = good_zone(root.path());
-        // Empty, which is the case a file set cannot see.
-        std::fs::create_dir(directory.join("junk")).expect("a directory inside the zone");
-
-        let refused = read(root.path(), Served::Upstream).expect_err("a directory inside a zone");
-        assert!(refused.to_string().contains("junk"), "{refused}");
-        let refused = written(root.path()).expect_err("a directory inside a zone");
-        assert!(refused.to_string().contains("junk"), "{refused}");
-    }
-
-    #[test]
-    fn an_empty_zone_directory_is_no_zone_on_both_paths() {
-        let root = tempfile::tempdir().expect("a temporary directory");
-        good_zone(root.path());
-        // `mkdir zones/later` and nothing else, which is where an operator starts.
-        std::fs::create_dir(root.path().join(DIR).join("later")).expect("an empty zone directory");
-
-        let zones = read(root.path(), Served::Upstream).expect("an empty directory is not a zone");
-        assert_eq!(
-            zones.len(),
-            with_one_zone(Served::Upstream),
-            "only the zone with files in it"
-        );
-        // The count alone passes if the zone with files in it disappeared too, because this build
-        // serves `home.arpa` and the two counts are the same. Review asked for the zone itself.
-        let mine = zones
-            .iter()
-            .find(|zone| zone.origin() == zone::Origin::Operator)
-            .expect("the zone with files in it");
-        assert_eq!(mine.id().as_str(), "home-arpa");
-        assert!(mine.records() > 0, "and it holds what its file holds");
-        written(root.path()).expect("an empty directory is not a zone");
-
-        // And one file in it is still half a zone, on both paths.
-        std::fs::write(root.path().join(DIR).join("later").join(META), META_TEXT)
-            .expect("half a zone");
-        let refused = read(root.path(), Served::Upstream).expect_err("half a zone");
-        assert!(refused.to_string().contains(RECORDS), "{refused}");
-        let refused = written(root.path()).expect_err("half a zone");
-        assert!(refused.to_string().contains(RECORDS), "{refused}");
-    }
-
-    /// The zones directory spelled another way is refused on every path.
-    ///
-    /// A capital Z. On a case-insensitive filesystem, which macOS has by default, `root/zones`
-    /// opens this directory. So a read path that joined the name served a zone that the write path
-    /// called an ordinary file and never checked. Ignoring the name was the first fix, and review
-    /// showed it leaves the write path writing `Zones/home-arpa/zone.toml` into the real zone.
-    #[test]
-    fn a_zones_directory_spelled_another_way_is_refused_on_both_paths() {
-        let root = tempfile::tempdir().expect("a temporary directory");
-        let directory = root.path().join("Zones").join("home-arpa");
-        std::fs::create_dir_all(&directory).expect("the zone directory");
-        std::fs::write(directory.join(META), META_TEXT).expect("the metadata");
-        std::fs::write(directory.join(RECORDS), RECORDS_TEXT).expect("the records");
-
-        let refused = read(root.path(), Served::Upstream)
-            .expect_err("another spelling of the zones directory");
-        assert!(refused.to_string().contains("another way"), "{refused}");
-        let refused = written(root.path()).expect_err("another spelling of the zones directory");
-        assert!(refused.to_string().contains("another way"), "{refused}");
-
-        // And the path rules say the same about one path, which is what a command carries.
-        let inside = Path::new("Zones").join("home-arpa").join(META);
-        let refused = placement_of(&inside).expect_err("another spelling in a command");
-        assert!(refused.to_string().contains("another way"), "{refused}");
-        let refused =
-            directory_allowed(Path::new("Zones/home-arpa")).expect_err("another spelling walked");
-        assert!(refused.to_string().contains("another way"), "{refused}");
-    }
-
-    #[test]
-    fn a_stray_file_in_a_zone_is_refused_on_both_paths() {
-        let root = tempfile::tempdir().expect("a temporary directory");
-        let directory = good_zone(root.path());
-        // `bootstrap.toml` on purpose: it is the one name the config root itself skips, and a
-        // rule written for the root and reused inside a zone skipped it here as well.
-        std::fs::write(directory.join(crate::Bootstrap::FILE), "roots = {}\n")
-            .expect("a stray file in the zone");
-
-        let refused = read(root.path(), Served::Upstream).expect_err("a stray file in a zone");
-        assert!(
-            refused.to_string().contains(crate::Bootstrap::FILE),
-            "{refused}"
-        );
-        let refused = written(root.path()).expect_err("a stray file in a zone");
-        assert!(
-            refused.to_string().contains(crate::Bootstrap::FILE),
-            "{refused}"
-        );
     }
 
     /// The whole manual page for zones.
@@ -4819,109 +3972,6 @@ pub(crate) mod tests {
         .unwrap_err();
         assert_eq!(refused.line(), Some(3));
         assert!(refused.to_string().contains("never age"), "{refused}");
-    }
-
-    /// A zone read through the configuration carries the policy of its `zone.toml`, and a check of
-    /// `zone.toml` alone refuses what the read refuses.
-    #[test]
-    fn a_zone_read_carries_its_policy() {
-        let dir = tempfile::tempdir().unwrap();
-        let directory = dir.path().join(DIR).join("home");
-        std::fs::create_dir_all(&directory).unwrap();
-        let rules = "[[update.allow]]\nfrom = [\"192.168.1.2\"]\nnames = [\"*.dhcp.home.arpa\"]\n\
-                     types = [\"A\"]\n";
-        std::fs::write(directory.join(META), format!("{META_TEXT}{rules}")).unwrap();
-        std::fs::write(directory.join(RECORDS), RECORDS_TEXT).unwrap();
-        let zones = read(dir.path(), Served::Upstream).unwrap();
-        let held = zones
-            .covering(&Name::from_text("home.arpa").unwrap())
-            .expect("the zone");
-        assert_eq!(held.policy().map(|policy| policy.rules().len()), Some(1));
-
-        let empty = format!("{META_TEXT}[update]\nallow = []\n");
-        let refused = crate::check_file(&directory.join(META), &empty).unwrap_err();
-        assert_eq!(refused.setting.as_deref(), Some("update.allow"));
-    }
-
-    /// The three keys of `[zones]` that a zone can set are read into its overrides, each `None`
-    /// where the file writes none, and an empty `query_from` reads as a list of no network. A zone
-    /// read through the configuration carries them.
-    #[test]
-    fn the_keys_of_the_zone_defaults_are_read() {
-        let read_meta = |lines: &str| {
-            let raw = meta_of(lines);
-            let checked = validate_meta(&raw, Path::new(META)).unwrap();
-            overrides_of(&raw, &checked, Path::new(META)).unwrap()
-        };
-        assert_eq!(read_meta(""), zone::Overrides::default());
-        let all = read_meta(
-            "default_ttl = 600\nns_ttl = 86400\nserial = \"date\"\n\
-             query_from = [\"192.168.1.0/24\", \"fd00::/8\"]\n",
-        );
-        assert_eq!(all.default_ttl(), Some(600));
-        assert_eq!(all.ns_ttl(), Some(86400));
-        assert_eq!(read_meta("default_ttl = 600\n").ns_ttl(), None);
-        assert_eq!(all.serial(), Some(zone::SerialScheme::Date));
-        assert_eq!(all.query_from().map(<[_]>::len), Some(2));
-        assert_eq!(read_meta("query_from = []\n").query_from(), Some(&[][..]));
-        // No table lets `[zones]` decide. A table, with rules or with none, names the rules of the
-        // zone, so `[transfer]` alone closes it as `allow = []` does.
-        assert_eq!(read_meta("").transfer(), None);
-        let one = read_meta("[[transfer.allow]]\nfrom = [\"192.0.2.53\"]\n");
-        assert_eq!(one.transfer().map(|rules| rules.rules().len()), Some(1));
-        for closed in ["[transfer]\nallow = []\n", "[transfer]\n"] {
-            assert_eq!(
-                read_meta(closed).transfer(),
-                Some(&zone::TransferRules::default()),
-                "{closed:?}"
-            );
-        }
-        // No key lets `[zones]` decide, and `notify = []` names a list of nobody.
-        assert_eq!(read_meta("").notify(), None);
-        assert_eq!(
-            read_meta("notify = []\n").notify(),
-            Some(&zone::NotifyTargets::default())
-        );
-        // A link-local target keeps its link here too, so one address on two links is two.
-        let linked = read_meta("notify = [\"[fe80::53%2]:53\", \"fe80::53%3\"]\n");
-        assert_eq!(
-            linked
-                .notify()
-                .map(|list| list.targets().iter().map(ToString::to_string).collect()),
-            Some(vec![
-                String::from("[fe80::53%2]:53"),
-                String::from("[fe80::53%3]:53")
-            ])
-        );
-        let two = read_meta("notify = [\"192.0.2.53\", \"[2001:db8::53]:5300\"]\n");
-        assert_eq!(
-            two.notify().map(zone::NotifyTargets::targets),
-            Some(
-                &[
-                    "192.0.2.53:53".parse().unwrap(),
-                    "[2001:db8::53]:5300".parse().unwrap()
-                ][..]
-            )
-        );
-
-        let dir = tempfile::tempdir().unwrap();
-        let directory = dir.path().join(DIR).join("home");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(
-            directory.join(META),
-            format!("{META_TEXT}serial = \"unixtime\"\n"),
-        )
-        .unwrap();
-        std::fs::write(directory.join(RECORDS), RECORDS_TEXT).unwrap();
-        let zones = read(dir.path(), Served::Upstream).unwrap();
-        let held = zones
-            .covering(&Name::from_text("home.arpa").unwrap())
-            .expect("the zone");
-        assert_eq!(
-            held.overrides().serial(),
-            Some(zone::SerialScheme::UnixTime)
-        );
-        assert_eq!(held.overrides().query_from(), None, "the table decides");
     }
 
     /// Each key is held to the bound of the table, and a stub takes none of them. A check of
@@ -5940,107 +4990,6 @@ pub(crate) mod tests {
             read.comment_of(&txt).map(|c| c.as_str()),
             Some("the set"),
             "{text}"
-        );
-    }
-}
-
-/// The readers of the zones of a config root, through held directories. A hook makes
-/// each change between two steps of the read.
-#[cfg(all(test, unix))]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod held_tests {
-    use std::os::unix::fs::symlink;
-    use std::path::{Path, PathBuf};
-
-    use super::{ZoneId, parts_in_root, parts_under};
-    use crate::walk::{Point, hook};
-
-    const RECORDS: &str = "$TTL 300\n@ IN SOA ns.home.arpa. admin.home.arpa. ( 1 3600 600 \
-                           604800 300 )\n@ IN NS ns.home.arpa.\nns IN A 192.168.1.2\n";
-
-    /// A config root with the zone `home-arpa`, and beside it a directory outside the root with
-    /// the files of a zone of the same names and other text.
-    fn tree() -> (tempfile::TempDir, PathBuf, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("config");
-        let zone = root.join("zones/home-arpa");
-        std::fs::create_dir_all(&zone).unwrap();
-        std::fs::write(zone.join("zone.toml"), "name = \"home.arpa\"\n").unwrap();
-        std::fs::write(zone.join("records.zone"), RECORDS).unwrap();
-        let outside = dir.path().join("outside");
-        std::fs::create_dir(&outside).unwrap();
-        std::fs::write(outside.join("zone.toml"), "name = \"home.arpa\"\n").unwrap();
-        std::fs::write(
-            outside.join("records.zone"),
-            format!("; outside\n{RECORDS}"),
-        )
-        .unwrap();
-        (dir, root, outside)
-    }
-
-    /// Swap the zone directory for a link to `outside` once, at `point` of the step `at`.
-    fn swap_at(
-        dir: &Path,
-        root: &Path,
-        outside: &Path,
-        at: PathBuf,
-        point: Point,
-    ) -> crate::walk::Hooked {
-        let zone = root.join("zones/home-arpa");
-        let moved = dir.join("moved");
-        let outside = outside.to_path_buf();
-        let mut once = true;
-        hook(move |path, reached| {
-            if once && reached == point && path == at {
-                once = false;
-                std::fs::rename(&zone, &moved).unwrap();
-                symlink(&outside, &zone).unwrap();
-            }
-        })
-    }
-
-    /// The reader of the import refuses a zone directory swapped for a link, before its open or
-    /// after its listing, and the same tree with no swap reads the zone. The reads by path read the
-    /// zone outside the root, so the import compared a text nobody wrote there.
-    #[test]
-    fn the_reader_of_one_zone_refuses_a_directory_swapped_for_a_link() {
-        let id = ZoneId::new("home-arpa").unwrap();
-        let (_dir, root, _) = tree();
-        let parts = parts_in_root(&root, &id).unwrap();
-        assert_eq!(parts.records.as_deref(), Some(RECORDS));
-
-        let zone = PathBuf::from("zones/home-arpa");
-        for (at, point) in [
-            (zone.clone(), Point::Directory),
-            (zone.join("records.zone"), Point::File),
-        ] {
-            let (dir, root, outside) = tree();
-            let _hooked = swap_at(dir.path(), &root, &outside, root.join(&at), point);
-            let error = parts_in_root(&root, &id)
-                .expect_err("the link was followed")
-                .to_string();
-            assert!(
-                error.contains("zones/home-arpa") && error.contains("symbolic link"),
-                "{point:?}: {error}"
-            );
-        }
-    }
-
-    /// The reader of every zone refuses a zone directory swapped for a link after its listing.
-    #[test]
-    fn the_reader_of_every_zone_refuses_a_directory_swapped_for_a_link() {
-        let (_dir, root, _) = tree();
-        assert_eq!(parts_under(&root).unwrap().len(), 1);
-
-        let (dir, root, outside) = tree();
-        let at = root.join("zones/home-arpa/records.zone");
-        let _hooked = swap_at(dir.path(), &root, &outside, at, Point::File);
-        let error = parts_under(&root)
-            .expect_err("the link was followed")
-            .to_string();
-        assert!(
-            error.contains("zones/home-arpa") && error.contains("symbolic link"),
-            "{error}"
         );
     }
 }

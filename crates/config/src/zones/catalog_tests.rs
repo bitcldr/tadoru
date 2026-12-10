@@ -540,21 +540,6 @@ fn a_catalog_counts_toward_the_zones_of_an_operator() {
     );
 }
 
-/// The check of one zone, `tadoru config validate zones/<id>`, takes a catalog zone that reads,
-/// as the server serves the kind, and still refuses a fault of its files. Break: keep the refusal
-/// of the kind in the check of one zone.
-#[test]
-fn the_check_of_one_zone_takes_a_catalog() {
-    let dir = tempfile::tempdir().unwrap();
-    let directory = dir.path().join(DIR).join("catalog");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(directory.join(META), CATALOG_TEXT).unwrap();
-    check_one(&directory).expect("a catalog zone");
-    std::fs::write(directory.join(RECORDS), "@ 0 IN NS invalid.\n").unwrap();
-    let refused = check_one(&directory).expect_err("a records.zone beside it");
-    assert_eq!(refused.setting.as_deref(), Some("zones"));
-}
-
 /// The check of a set that a restore makes active takes a catalog zone, and so does the check of a
 /// generation of the history, whatever the time: a check of a set reads no witness, so the serial
 /// of a catalog never decides a refusal there. The set builds the same catalog whatever serial its
