@@ -113,8 +113,9 @@ impl Reading {
     pub(crate) fn stat(&self) -> Result<(u64, u64, u64), SegmentError> {
         let stat = self.fstat()?;
         let size = u64::try_from(stat.st_size).unwrap_or(0);
-        #[allow(clippy::useless_conversion, reason = "the types differ by platform")]
-        Ok((u64::from(stat.st_dev), u64::from(stat.st_ino), size))
+        // The types of `st_dev` and `st_ino` differ between the backends of rustix.
+        #[allow(clippy::unnecessary_cast)]
+        Ok((stat.st_dev as u64, stat.st_ino as u64, size))
     }
 
     /// The stat of the file now, from its descriptor.
