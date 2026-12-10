@@ -18,6 +18,9 @@ use crate::durable::{DurableError, Tree};
 use crate::frame::{self, Before, Body, Budget, Job, State as FrameState};
 use crate::segment::Reading;
 
+pub(in crate::flow) mod clear;
+#[cfg(test)]
+mod clear_tests;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
@@ -26,6 +29,8 @@ mod forget_tests;
 mod lock_tests;
 #[cfg(test)]
 mod owed_tests;
+#[cfg(test)]
+mod rewrite_tests;
 #[cfg(test)]
 mod step_one_tests;
 #[cfg(test)]

@@ -90,6 +90,24 @@ impl Retain {
             .collect()
     }
 
+    /// The place of the segment `number`, where retention knows it.
+    pub(crate) fn place_of(&self, number: u64) -> Option<Place> {
+        self.segments
+            .iter()
+            .find(|known| known.number == Some(number))
+            .map(|known| known.place)
+    }
+
+    /// The segment with the least number past `after` and up to `through`, for step 4 of a
+    /// redaction: its place and its number.
+    pub(crate) fn next_segment(&self, after: Option<u64>, through: u64) -> Option<(Place, u64)> {
+        self.segments
+            .iter()
+            .filter_map(|known| known.number.map(|number| (known.place, number)))
+            .filter(|(_, number)| *number <= through && after.is_none_or(|after| *number > after))
+            .min_by_key(|(_, number)| *number)
+    }
+
     /// Step 1 of a redaction deleted the segment at `path`.
     pub(crate) fn deleted(&mut self, path: &str) {
         self.segments.retain(|known| known.place.path() != path);

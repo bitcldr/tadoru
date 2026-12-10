@@ -45,6 +45,8 @@ use crate::frame::{
 use crate::rollup::{Closed, Due, hour_of};
 use crate::segment::Rule;
 
+mod rewrite;
+
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.
 const TARGET: &str = "state::telemetry::flow::writer::redact";
@@ -156,8 +158,11 @@ enum Step {
     Sealed(Boundary),
     /// Step 3.8: the hour that still needs a seal.
     Close(JobDue),
-    /// Step 4 and after, which a later stage of the redaction turns.
+    /// Step 4: the segments up to the boundary, one at a time past the cursor, by rising number.
     Rewrite,
+    /// Step 4 ended for the segments. The month files and steps 5 and 6 are not built yet, so
+    /// the job has no turn but the owed start of the rollups.
+    Cleared,
     /// Step 1 could not end in this run: a folder that the layer does not trust, or a list, a
     /// write of the job file or a delete that failed in each try. The job goes on from step 1 at
     /// the next start.
@@ -175,6 +180,23 @@ enum Operation {
     Boundary,
     /// The close of step 3.8.
     Close,
+    /// One write of step 4 on the segment of this number.
+    Segment(u64, Write),
+}
+
+/// A write of step 4 on one file, which the rule of tries counts apart from each other write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Write {
+    Hold,
+    Read,
+    Clear,
+    InWork,
+    New,
+    Check,
+    Delete,
+    Remove,
+    Rename,
+    Cursor,
 }
 
 impl std::fmt::Display for Operation {
@@ -182,6 +204,21 @@ impl std::fmt::Display for Operation {
         f.write_str(match self {
             Self::Boundary => "the write of the boundary",
             Self::Close => "the close of the hour of the boundary",
+            Self::Segment(number, write) => {
+                let write = match write {
+                    Write::Hold => "the hold",
+                    Write::Read => "the read",
+                    Write::Clear => "the clear",
+                    Write::InWork => "the write of the file in work",
+                    Write::New => "the write of the .new",
+                    Write::Check => "the check of the path",
+                    Write::Delete => "the delete of the .new",
+                    Write::Remove => "the delete of the segment",
+                    Write::Rename => "the rename",
+                    Write::Cursor => "the write of the cursor",
+                };
+                return write!(f, "{write} of segment {number}");
+            }
         })
     }
 }
@@ -274,7 +311,7 @@ impl Redaction {
         match work.step {
             Step::Drain(old) => shared.epoch_drained(old) || now >= self.next_look,
             Step::Pausing => acked || now >= self.next_look,
-            Step::Rewrite | Step::Stopped => work.rollups_owed && now >= self.next_look,
+            Step::Cleared | Step::Stopped => work.rollups_owed && now >= self.next_look,
             Step::Stalled => false,
             _ => now >= self.next_look,
         }
@@ -292,7 +329,7 @@ impl Redaction {
             .as_ref()
             .filter(|work| match work.step {
                 Step::Stalled => false,
-                Step::Rewrite | Step::Stopped => work.rollups_owed,
+                Step::Cleared | Step::Stopped => work.rollups_owed,
                 _ => true,
             })
             .map(|_| self.next_look);
@@ -379,6 +416,7 @@ const fn owed_start_runs(step: Step) -> bool {
             | Step::Hold
             | Step::Close(_)
             | Step::Rewrite
+            | Step::Cleared
             | Step::Stopped
     )
 }
@@ -836,7 +874,8 @@ impl Writer {
             Step::Pausing => self.step_pause(),
             Step::Sealed(boundary) => self.step_sealed(boundary),
             Step::Close(due) => self.step_close(due),
-            Step::Rewrite | Step::Stopped => {
+            Step::Rewrite => self.step_rewrite(),
+            Step::Cleared | Step::Stopped => {
                 if let Some(work) = self.redaction.work.as_ref()
                     && work.rollups_owed
                 {
@@ -997,9 +1036,9 @@ impl Writer {
         }
     }
 
-    /// Step 1 deleted the segment at `path`, with its number where it has one: retention and the
-    /// rollups forget it, as a prune makes them do. Where the rollups are off, they start again
-    /// once step 1 ends.
+    /// Step 1 or step 4 deleted the segment at `path`, with its number where it has one:
+    /// retention and the rollups forget it, as a prune makes them do. Where the rollups are off,
+    /// they start again once step 1 ends.
     fn segment_gone(&mut self, path: &str, number: Option<u64>) {
         self.retain.deleted(path);
         #[cfg(test)]

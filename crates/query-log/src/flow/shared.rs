@@ -410,6 +410,10 @@ pub(crate) struct RedactionHooks {
     pub(crate) after_boundary: Hook,
     /// In step 3.3, under the hold and with the intake paused, before its flushes.
     pub(crate) in_step_three: Hook,
+    /// In step 4, after the `.new` of a segment, before the check of its path.
+    pub(crate) before_check: Hook,
+    /// In step 4, before the check of the path of a segment of a later version and its delete.
+    pub(crate) before_remove: Hook,
     /// In step 3.6, after the seal and its open of the next segment, before the boundary.
     pub(crate) after_seal: Hook,
     /// The numbers of the segments that the rollups knew before and after the last delete of a
