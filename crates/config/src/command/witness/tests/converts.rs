@@ -28,7 +28,7 @@ fn convert_of(manager: &ConfigManager, id: &str, target: Target, to: Option<&str
         Target::StaticStub => Some(format!(
             "{apex}.test. 300 IN NS ns.{apex}.test.\nns.{apex}.test. 300 IN A 192.0.2.9\n"
         )),
-        Target::LearnedStub { .. } => None,
+        Target::LearnedStub { .. } | Target::Secondary { .. } => None,
     };
     Payload::ConvertZone(ConvertZone {
         zone: zone::ZoneId::new(id).unwrap(),

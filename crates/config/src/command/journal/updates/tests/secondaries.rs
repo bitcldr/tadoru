@@ -1,6 +1,6 @@
 //! A secondary zone through the applier: a manager takes the kind, by a command and by a hand
-//! edit, the revision serves the zone with no copy, and the convert of a secondary, which no pair
-//! takes yet.
+//! edit, the revision serves the zone with no copy, and a convert of a secondary whose payload does
+//! not match it.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::stub_patch::{create, delete, replace, running, submitted};
@@ -80,29 +80,30 @@ fn a_manager_that_takes_the_kind_serves_a_secondary_with_no_copy() {
     assert_eq!(zone.holds().count(), 0);
 }
 
-/// A convert of a secondary is refused, whatever its target: no pair takes a secondary yet, and
-/// the reader of the kind of a stub takes the word for a primary. Break: the refusal taken out of
-/// the convert, which then converts the secondary as if it were a primary.
+/// A convert whose payload does not match the zone writes nothing: a secondary made a primary with
+/// records of the request, whose records come from the copy alone, a primary made a secondary with
+/// records, and a static stub with none. Break: the check of the records of the payload taken out,
+/// so the promotion writes the records of the request.
 #[test]
-fn a_convert_of_a_secondary_is_refused() {
+fn a_convert_whose_records_do_not_match_the_zone_is_refused() {
     let (_dir, manager, live) = secondary();
     let before = running(&manager);
     let files = vec![std::path::PathBuf::from("zones/example-test/zone.toml")];
-    for (name, target) in [
-        ("to-primary", Target::Primary { serial: None }),
-        ("to-static", Target::StaticStub),
+    for (name, target, records) in [
         (
-            "to-learned",
-            Target::LearnedStub {
-                primaries: vec![String::from("192.0.2.53")],
-            },
+            "to-primary",
+            Target::Primary { serial: None },
+            Some(String::from(ZONE_RECORDS)),
         ),
+        (
+            "to-secondary",
+            Target::Secondary {
+                primaries: vec![String::from("192.0.2.54")],
+            },
+            Some(String::from(ZONE_RECORDS)),
+        ),
+        ("to-static", Target::StaticStub, None),
     ] {
-        let records = match &target {
-            Target::Primary { .. } => Some(String::from(ZONE_RECORDS)),
-            Target::StaticStub => Some(String::from(super::stub_patch::SERVERS)),
-            Target::LearnedStub { .. } => None,
-        };
         let payload = Payload::ConvertZone(ConvertZone {
             zone: zone::ZoneId::new("example-test").unwrap(),
             to: None,
@@ -110,9 +111,14 @@ fn a_convert_of_a_secondary_is_refused() {
             records,
             files: files.clone(),
         });
-        let (setting, said) = refusal(submitted(&manager, name, payload, 200));
-        assert_eq!(setting.as_deref(), Some("kind"));
-        assert!(said.contains("is a secondary zone"), "{said}");
+        let refused = submitted(&manager, name, payload, 200);
+        let words = refused.unwrap_err().to_string();
+        // A secondary to a secondary is the same kind before the records are looked at.
+        let expected = match name {
+            "to-secondary" => "is a secondary zone already",
+            _ => "the request does not match zone example-test",
+        };
+        assert!(words.contains(expected), "{name}: {words}");
         assert_eq!(running(&manager), before);
     }
     let snapshot = live.load();

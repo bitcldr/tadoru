@@ -300,7 +300,7 @@ fn a_convert_of_a_catalog_is_refused() {
         let records = match &target {
             Target::Primary { .. } => Some(String::from(ZONE_RECORDS)),
             Target::StaticStub => Some(String::from(super::stub_patch::SERVERS)),
-            Target::LearnedStub { .. } => None,
+            Target::LearnedStub { .. } | Target::Secondary { .. } => None,
         };
         let payload = Payload::ConvertZone(ConvertZone {
             zone: example_test(),

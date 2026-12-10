@@ -2329,6 +2329,7 @@ impl crate::command::Locked<'_> {
         {
             return Err(self.hook_refusal(&problem));
         }
+        self.left_copy_removed(&command.payload)?;
         let staged = self
             .generations
             .stage_with_marks(revision, current, &files, deletions, marks)?;
@@ -2487,7 +2488,7 @@ impl crate::command::Locked<'_> {
             // A convert builds its files from the running revision under this lock, and meets the
             // freeze of the zone in its own step, so it does not meet the check below.
             Payload::ConvertZone(convert) => {
-                let (payload, lists) = self.convert_step(convert, current)?;
+                let (payload, lists) = self.convert_step(convert, current, self.zone_book())?;
                 let lowered = Command {
                     payload,
                     ..command.clone()

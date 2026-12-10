@@ -265,11 +265,11 @@ impl ConfigManager {
     /// a primary left any trace under its id, and passes where none did. Any other change of a
     /// stub's files meets the checks of any zone and the check of a hand edit, which refuse it.
     ///
-    /// A convert out of a stub passes for the stub that it leaves, as its deletion does, so no
-    /// check of a freeze judges that stub and no refusal of it names a thaw: the convert looks for
-    /// the trace itself, under its lock. It judges the zone by the running record `parent` alone,
-    /// never by the files that the command makes, so with no record it is refused. The refusal of
-    /// a hand edit of a stub is not reached for that zone either.
+    /// A convert out of a stub or out of a secondary passes for the zone that it leaves, as its
+    /// deletion does, so no check of a freeze judges that zone and no refusal of it names a thaw:
+    /// the convert looks for the trace itself, under its lock. It judges the zone by the running
+    /// record `parent` alone, never by the files that the command makes, so with no record it is
+    /// refused. The refusal of a hand edit of a stub is not reached for that zone either.
     fn stub_rule(
         &self,
         payload: &Payload,
@@ -281,10 +281,11 @@ impl ConfigManager {
             if convert.zone != *id {
                 return None;
             }
-            return match parent.map(|parent| self.kind_in(parent, id)) {
-                Some(Running::Stub) => Some(Ok(())),
-                Some(Running::Primary) => None,
-                Some(Running::Unread(_)) | None => {
+            return match parent.map(|parent| (self.kind_in(parent, id), parent)) {
+                Some((Running::Stub, _)) => Some(Ok(())),
+                Some((Running::Primary, parent)) if self.secondary_in(parent, id) => Some(Ok(())),
+                Some((Running::Primary, _)) => None,
+                Some((Running::Unread(_), _)) | None => {
                     Some(Err(super::convert::unread_record_refusal(self, id)))
                 }
             };
@@ -371,6 +372,24 @@ impl ConfigManager {
             Ok(None) => Running::Primary,
             Err(error) => Running::Unread(error.to_string()),
         }
+    }
+
+    /// Whether the running generation `parent` holds zone `id` as a secondary, by the `kind` of its
+    /// `zone.toml` alone, read as [`ConfigManager::kind_in`] reads it. A file that does not read
+    /// says no.
+    fn secondary_in(&self, parent: &ConfigGeneration, id: &zone::ZoneId) -> bool {
+        let meta = Path::new(crate::zones::DIR)
+            .join(id.as_str())
+            .join(crate::zones::META);
+        let Ok(Some(bytes)) = self.file_of(parent.revision, &meta) else {
+            return false;
+        };
+        std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+            .is_some_and(|table| {
+                table.get("kind").and_then(toml::Value::as_str) == Some(crate::zones::SECONDARY)
+            })
     }
 
     /// Whether the running revision holds zone `id` as a stub, by its `zone.toml` alone. `false`

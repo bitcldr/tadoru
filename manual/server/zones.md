@@ -1733,7 +1733,8 @@ has the refusals.
 
 `POST /api/zones/{id}/convert` changes the kind of a zone in one revision, so the apex never stops
 answering. It turns a primary into a stub and a stub into a primary. It also turns a static stub
-into a stub that learns its servers, and back. The zone keeps its apex. It also keeps the row of its
+into a stub that learns its servers, and back. It turns a primary or a stub into a secondary, and a
+secondary into a primary or a stub. The zone keeps its apex. It also keeps the row of its
 apex in the serial witness, so a secondary of the apex never sees the serial go back. `PATCH
 /api/zones/{id}` does not change `kind`.
 
@@ -1743,20 +1744,36 @@ The body names the new kind and its keys, as `POST /api/zones` takes them, with 
 {"kind": "stub", "primaries": ["10.0.0.53"]}
 {"kind": "stub", "servers": [{"name": "dc1.corp.example", "addresses": ["10.0.0.53"]}]}
 {"kind": "primary", "name_server": "ns.home.arpa", "addresses": ["192.168.1.2"], "serial": "date"}
+{"kind": "secondary", "primaries": ["192.0.2.53"]}
+{"kind": "primary"}
 ```
+
+The last body makes a primary of a secondary, which takes its records from its copy.
 
 The server writes the new `zone.toml` from the old one, and nothing of the old file comes from the
 body. These keys go over:
 
 - `name` and `enabled`, for every change.
 - `dnssec` and `rebind_protection`, where a stub changes its source.
+- `query_from`, `notify` and `transfer`, between a primary and a secondary.
+- `primaries`, between a stub that learns its servers and a secondary. It takes the value of the
+  body in its old place, and `carried` names it.
 
 Each key that the new kind does not take is dropped. A primary that becomes a stub loses `update`,
 `default_ttl`, `ns_ttl`, `record_expiry`, `serial`, `query_from`, `notify` and `transfer`. A stub
-that becomes a primary loses `primaries`, `dnssec` and `rebind_protection`. A stub made of a primary
-takes the defaults of `dnssec` and `rebind_protection`, and a `PATCH` sets them after. Every other
-line of the file stays as it was, its comments included. The answer names the keys of the old file
-that went over in `carried`, and those that were dropped in `dropped`:
+that becomes a primary loses `primaries`, `dnssec` and `rebind_protection`. A primary that becomes a
+secondary loses `update`, `default_ttl`, `ns_ttl`, `record_expiry` and `serial`. A secondary that
+becomes a primary or a stub loses `notify_from`, `min_refresh`, `max_refresh`, `min_retry`,
+`max_retry` and `zonemd`, and `primaries` too, except where it becomes a stub that learns its
+servers. A secondary that becomes a stub also loses `query_from`, `notify` and `transfer`. A stub
+that becomes a secondary loses `dnssec` and `rebind_protection`. A stub made of a primary takes the
+defaults of `dnssec` and `rebind_protection`, and a `PATCH` sets them after. A new secondary takes
+`zonemd` from `[zones]`, and a `PATCH` sets its own. Every other line of the file stays as it was,
+its comments included. There is one exception. If a key that goes over is a table that the file
+writes as dotted keys, such as `transfer.allow`, and another key stands between its lines, the
+server writes its lines together. The keys and the values stay, and the order of those lines can
+change. The answer names the keys of the old file that went over in `carried`, and those that were
+dropped in `dropped`:
 
 ```json
 {"revision": 412, "command": "api:9f31c0a7de54b18e2b7ac641", "zone": "corp-example", "carried": ["enabled"], "dropped": ["update", "notify", "transfer"]}
@@ -1765,12 +1782,46 @@ that went over in `carried`, and those that were dropped in `dropped`:
 The files follow the new kind. A new primary gets a `records.zone` from the defaults of `[zones]`,
 as `POST /api/zones` writes one. A static stub gets a `records.zone` of its servers. A stub that
 learns its servers holds no `records.zone`. A stub that stops learning its servers loses its
-`stub.zone` in the state root. Every other file of the old directory, such as a file of
-`$INCLUDE`, is deleted.
+`stub.zone` in the state root. A secondary holds no `records.zone`, and its copy is in the state
+root. A primary made of a secondary gets a `records.zone` of its copy. Every other file of the old
+directory, such as a file of `$INCLUDE`, is deleted.
 
 A frozen primary takes no convert. Thaw it with `tadoru zone thaw <zone-id>` first, then convert
 it. Over the socket, the server's own uid and root convert a zone with no account. On a TCP
 [door](glossary.md#door), an account with the role `operator` or `admin` is needed.
+
+### A secondary and a convert
+
+A secondary made a primary takes the records of the copy that it serves, read as the convert
+lands. They are written to `records.zone` with one lifetime for each set and the SOA of the copy.
+A ZONEMD record at the apex is left out, because the records of a primary no longer match it. The
+new primary meets the serial witness as a new zone. Where its records are those of the row of its
+apex, its serial stays. Where they differ, for example with the ZONEMD left out, or where the copy
+was behind the row, the server moves the serial past the row. A copy that expired, or that the
+witness stopped, is made a primary in the same way. The `records.zone` is read as any zone file,
+so a copy that this server serves with a warning, such as an NS target that is an alias, is
+refused with `422 invalid-configuration` and the words of the reader. The secondary then keeps its
+copy.
+
+These refusals are particular to a secondary:
+
+- A secondary that holds no copy yet, converted to a primary, is refused with `409
+  zone-unloaded`. Wait for its first transfer, or delete it and make a primary.
+- A secondary converted to a secondary is `422 same-kind`. Change its primaries with `PATCH
+  /api/zones/{id}`.
+- The body of a primary made of a secondary takes no `name_server` and no `addresses`, because
+  the records come from the copy. Either is `422 invalid-zone` with the key in `setting`.
+
+A primary or a stub made a secondary answers SERVFAIL until its first transfer, which starts at
+once. The row of its apex in the serial witness stays, so a copy behind that row is refused, and
+`last_try` says why.
+
+A zone of a kind that takes no convert is refused with `409 zone-kind`, with `setting` `kind`: a
+catalog zone, a secondary catalog zone, the local root, a member of a secondary catalog, and a kind
+that this build does not know. So is a convert into or out of a secondary of a zone that a catalog
+zone of this server lists, by `catalog`, `catalog_groups`, `catalog_leaving` or `catalog_epoch`, so
+that no member leaves its catalog or loses its label. Take such a zone out of its catalog with
+`PATCH /api/zones/{id}` first, then convert it.
 
 ### A zone with a journal under its id
 

@@ -14,12 +14,12 @@ use crate::error::Rule;
 use tadoru_core::{Revision, UnixSeconds};
 
 /// A primary of `example.test` that takes no update, with a key and a table that a stub drops.
-const PRIMARY: &str = "name = \"example.test\"\nkind = \"primary\"\n# the lifetime of a new record\n\
+pub(super) const PRIMARY: &str = "name = \"example.test\"\nkind = \"primary\"\n# the lifetime of a new record\n\
                        default_ttl = 600\n\n[transfer]\nallow = []\n";
 
 /// What `example-test` is before a convert.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Was {
+pub(super) enum Was {
     Primary,
     Static,
     Learned,
@@ -27,7 +27,7 @@ enum Was {
 
 /// A manager that serves `example-test` as `kind`: [`PRIMARY`], or a stub of that source whose
 /// validation is `insecure`, which a change of source carries.
-fn made(kind: Was) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+pub(super) fn made(kind: Was) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, live) = empty();
     let payload = match kind {
         Was::Primary => Payload::Batch(vec![
@@ -47,19 +47,19 @@ fn made(kind: Was) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     (dir, manager, live)
 }
 
-fn learned() -> Target {
+pub(super) fn learned() -> Target {
     Target::LearnedStub {
         primaries: vec![String::from("192.0.2.53")],
     }
 }
 
-fn primary() -> Target {
+pub(super) fn primary() -> Target {
     Target::Primary { serial: None }
 }
 
 /// The convert of `example-test` into `target`, at the new id `to` where one is named, with the
 /// files that the running revision records for it, as the route sends it.
-fn convert_of(manager: &ConfigManager, target: Target, to: Option<&str>) -> Payload {
+pub(super) fn convert_of(manager: &ConfigManager, target: Target, to: Option<&str>) -> Payload {
     let record = manager
         .recorded_generation(running(manager))
         .unwrap()
@@ -73,7 +73,7 @@ fn convert_of(manager: &ConfigManager, target: Target, to: Option<&str>) -> Payl
     let records = match &target {
         Target::Primary { .. } => Some(ZONE_RECORDS),
         Target::StaticStub => Some(SERVERS),
-        Target::LearnedStub { .. } => None,
+        Target::LearnedStub { .. } | Target::Secondary { .. } => None,
     };
     Payload::ConvertZone(ConvertZone {
         zone: example_test(),
@@ -85,7 +85,10 @@ fn convert_of(manager: &ConfigManager, target: Target, to: Option<&str>) -> Payl
 }
 
 /// The files of the zone `id` in the running revision, by name, as text.
-fn files_of(manager: &ConfigManager, id: &str) -> std::collections::BTreeMap<String, String> {
+pub(super) fn files_of(
+    manager: &ConfigManager,
+    id: &str,
+) -> std::collections::BTreeMap<String, String> {
     let directory = std::path::Path::new("zones").join(id);
     manager
         .files_of(running(manager))
@@ -112,7 +115,7 @@ fn served(live: &Live, id: &str) -> Option<&'static str> {
 }
 
 /// The rule and the setting of a refusal of the configuration, or the words of any other answer.
-fn rule_of(answer: &Result<u64, CommandError>) -> (Option<Rule>, Option<String>) {
+pub(super) fn rule_of(answer: &Result<u64, CommandError>) -> (Option<Rule>, Option<String>) {
     match answer {
         Err(CommandError::Invalid(error)) => (error.rule, error.setting.clone()),
         other => panic!("not a refusal of the configuration: {other:?}"),
@@ -121,7 +124,7 @@ fn rule_of(answer: &Result<u64, CommandError>) -> (Option<Rule>, Option<String>)
 
 /// The text of each zone directory of the running revision and of the config root, to show that a
 /// refusal wrote nothing.
-fn written(dir: &tempfile::TempDir, manager: &ConfigManager) -> (u64, Vec<String>) {
+pub(super) fn written(dir: &tempfile::TempDir, manager: &ConfigManager) -> (u64, Vec<String>) {
     let mut texts: Vec<String> = Vec::new();
     for id in ["example-test", "example-two"] {
         texts.extend(
@@ -207,6 +210,7 @@ fn each_pair_converts_at_its_id_with_no_trace() {
                 );
                 assert_eq!(served(&live, "example-test"), Some("stub"));
             }
+            Target::Secondary { .. } => unreachable!("the pairs of this test hold no secondary"),
         }
         for key in dropped {
             assert!(
@@ -902,40 +906,4 @@ fn history_that_no_zone_is_tied_to_names_no_other_id() {
         );
         assert_eq!(written(&dir, &manager), before);
     }
-}
-
-/// A secondary that writes `zonemd` is refused a convert to each kind, naming `kind`, and its
-/// `zone.toml` runs as it was, with the key. No pair takes a secondary yet, so the key neither goes
-/// over to the new kind nor is dropped from the old file. Break: the refusal of a secondary taken
-/// out of the convert, which then writes a primary or a stub that drops the key.
-#[test]
-fn a_secondary_with_zonemd_keeps_its_kind_and_its_key() {
-    let (_dir, manager, live) = super::secondaries::taking();
-    let meta = format!("{}zonemd = \"require\"\n", super::secondaries::SECONDARY);
-    generation(&manager, "made", create("zone.toml", &meta), 100);
-    let before = files_of(&manager, "example-test");
-    assert_eq!(before.get("zone.toml"), Some(&meta));
-    for (id, target) in [
-        ("to-primary", primary()),
-        ("to-static", Target::StaticStub),
-        ("to-learned", learned()),
-    ] {
-        let refused = submitted(
-            &manager,
-            id,
-            convert_of(&manager, target.clone(), None),
-            200,
-        );
-        assert_eq!(rule_of(&refused).1.as_deref(), Some("kind"), "{target:?}");
-        let words = refused.unwrap_err().to_string();
-        assert!(words.contains("is a secondary zone"), "{target:?}: {words}");
-        assert_eq!(files_of(&manager, "example-test"), before, "{target:?}");
-    }
-    let snapshot = live.load();
-    let zone = snapshot
-        .zones
-        .iter()
-        .find(|zone| zone.id().as_str() == "example-test")
-        .expect("the secondary still serves");
-    assert_eq!(zone.stopped(), Some(zone::Zone::UNLOADED));
 }

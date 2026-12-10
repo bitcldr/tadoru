@@ -4,7 +4,7 @@
 use zone::ZoneId;
 use zone_store::secondary_copies::PlaceError;
 
-use crate::command::ZonesHandle;
+use crate::command::{ConfigManager, ZonesHandle};
 
 /// What [`ZonesHandle::remove_copy_files`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,5 +36,19 @@ impl ZonesHandle<'_> {
         }
         zone_store::secondary_copies::remove(&self.manager.roots.state.path, id)
             .map(CopyFiles::Removed)
+    }
+}
+
+impl ConfigManager {
+    /// Delete the copy of zone `id`, its `secondary.checked` and its temporary files, which an
+    /// earlier secondary at the id left, for a convert that makes a secondary there. The caller
+    /// holds the lock of the applier and calls it before the stage of the revision, so no start
+    /// ever reads that copy for the new secondary. Whether any file went.
+    ///
+    /// # Errors
+    ///
+    /// A deletion of a file that failed.
+    pub(in crate::command) fn remove_left_copy(&self, id: &ZoneId) -> Result<bool, PlaceError> {
+        zone_store::secondary_copies::remove(&self.roots.state.path, id)
     }
 }

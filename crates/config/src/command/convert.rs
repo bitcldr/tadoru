@@ -1,5 +1,7 @@
-//! The change of the kind of a zone: a primary to a stub, a stub to a primary, and a stub from
-//! one source of its servers to the other. A zone is its apex, so a convert keeps the apex and the
+//! The change of the kind of a zone: a primary to a stub, a stub to a primary, a stub from one
+//! source of its servers to the other, and each of them to a secondary and back. A secondary made a
+//! primary takes the records of the copy that the applier holds, read under its lock. A zone is
+//! its apex, so a convert keeps the apex and the
 //! row of its serial witness, and is the deletion of the old zone and the making of the new one in
 //! one revision. Where the id of the zone holds a trace of a journal, the zone moves to a new id
 //! in the same revision, and the trace stays under the old id.
@@ -15,6 +17,7 @@ use super::hand_edit::{Running, doubted, frozen, kind_of_meta, refusal, unreplay
 use super::stub_trace::Trace;
 use super::zone_files::freeze::Held;
 use super::{CommandError, ConfigManager, Payload, set_in_text, unset_in_text};
+use crate::command::journal::book::ZoneBook;
 use crate::error::{ConfigError, Rule};
 
 /// A change of the kind of zone `zone`, or of the source of a stub, as `POST
@@ -45,6 +48,8 @@ pub enum Target {
     StaticStub,
     /// A stub that learns its servers from these primaries, each as `zone.toml` writes it.
     LearnedStub { primaries: Vec<String> },
+    /// A secondary that takes its records from these primaries, each as `zone.toml` writes it.
+    Secondary { primaries: Vec<String> },
 }
 
 /// The keys of the old `zone.toml`, other than `name` and `kind`, in the order of the file: those
@@ -57,10 +62,82 @@ pub struct ConvertLists {
 
 /// What a zone is before a convert, from its `zone.toml` alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Before {
+pub enum Source {
     Primary,
     StaticStub,
     LearnedStub,
+    Secondary,
+}
+
+/// Why the zone of a `zone.toml` takes no convert, or not this one: the words of a `409
+/// zone-kind`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoPair(pub String);
+
+/// The keys of a member of a catalog zone that this server produces.
+const CATALOG_KEYS: [&str; 4] = [
+    "catalog",
+    "catalog_groups",
+    "catalog_leaving",
+    "catalog_epoch",
+];
+
+/// What zone `id`, whose old `zone.toml` reads as `meta`, is before a convert, or why it takes no
+/// convert: a kind with no pair (a catalog zone, a local root, or any word this does not name), a
+/// member of a secondary catalog, whose sync writes its `zone.toml`, or a member of a catalog zone
+/// that this server produces, converted into a secondary (`to_secondary`) or out of one, which
+/// would leave its catalog and lose its label. The applier and the API both judge by it, so a
+/// kind that takes no convert is the same refusal on both sides. A `kind` that is not a text is
+/// refused too: the callers read that first, in the words of a file that does not read.
+pub fn convert_source(
+    id: &zone::ZoneId,
+    meta: &toml::Table,
+    to_secondary: bool,
+) -> Result<Source, NoPair> {
+    let kind = match meta.get("kind") {
+        None => crate::zones::KIND,
+        Some(toml::Value::String(kind)) => kind.as_str(),
+        Some(_) => return Err(NoPair(format!("zone {id} names its kind with no text"))),
+    };
+    let source = match kind {
+        crate::zones::KIND => Source::Primary,
+        crate::zones::STUB if meta.contains_key("primaries") => Source::LearnedStub,
+        crate::zones::STUB => Source::StaticStub,
+        crate::zones::SECONDARY => Source::Secondary,
+        other => {
+            let which = match other {
+                crate::zones::CATALOG => String::from("a catalog zone"),
+                crate::zones::LOCAL_ROOT => String::from("the local root"),
+                other => format!("a zone of the kind {other:?}"),
+            };
+            return Err(NoPair(format!(
+                "zone {id} is {which}, and a convert takes a primary, a stub or a secondary. \
+                 Delete the zone and make it again as the kind you want"
+            )));
+        }
+    };
+    if source == Source::Secondary
+        && let Some(member_of) = meta.get("member_of")
+    {
+        let of = member_of
+            .as_str()
+            .map_or_else(|| member_of.to_string(), str::to_owned);
+        return Err(NoPair(format!(
+            "zone {id} is a member of the secondary catalog {of}, whose sync writes its \
+             zone.toml, so no convert changes it"
+        )));
+    }
+    let with_secondary = to_secondary || source == Source::Secondary;
+    if with_secondary
+        && let Some(key) = CATALOG_KEYS.into_iter().find(|key| meta.contains_key(*key))
+    {
+        return Err(NoPair(format!(
+            "zone {id} holds {key}, a key of a member of a catalog zone, and a convert into or out \
+             of a secondary would take it out of that catalog and give it a new label. Take the \
+             zone out of its catalog with PATCH /api/zones/{id} first, then convert it"
+        )));
+    }
+    Ok(source)
 }
 
 impl ConvertZone {
@@ -75,11 +152,12 @@ impl ConvertZone {
     }
 
     /// The files that the new zone writes: its `zone.toml`, and its `records.zone` where it holds
-    /// one.
+    /// one. A primary always holds one: a primary made of a secondary takes the text that the
+    /// applier makes from the copy, which no payload carries.
     pub(super) fn written(&self) -> Vec<PathBuf> {
         let directory = Path::new(crate::zones::DIR).join(self.arrives_at().as_str());
         let mut written = vec![directory.join(crate::zones::META)];
-        if self.records.is_some() {
+        if self.records.is_some() || matches!(self.target, Target::Primary { .. }) {
             written.push(directory.join(crate::zones::RECORDS));
         }
         written
@@ -109,8 +187,11 @@ impl ConvertZone {
                 field(serial.map_or("", serial_word).as_bytes(), hasher);
             }
             Target::StaticStub => hasher.update(b"static-stub"),
-            Target::LearnedStub { primaries } => {
-                hasher.update(b"learned-stub");
+            Target::LearnedStub { primaries } | Target::Secondary { primaries } => {
+                hasher.update(match &self.target {
+                    Target::Secondary { .. } => b"secondary".as_slice(),
+                    _ => b"learned-stub".as_slice(),
+                });
                 hasher.update((primaries.len() as u64).to_le_bytes());
                 for primary in primaries {
                     field(primary.as_bytes(), hasher);
@@ -136,6 +217,7 @@ impl ConvertZone {
             Target::Primary { .. } => "a primary",
             Target::StaticStub => "a static stub",
             Target::LearnedStub { .. } => "a learned stub",
+            Target::Secondary { .. } => "a secondary zone",
         };
         match self.moved_to() {
             Some(to) => format!("convert zone {} into {kind} at the id {to}", self.zone),
@@ -157,14 +239,16 @@ impl ConfigManager {
     /// The step of a convert under the lock of the applier, against the running revision
     /// `current`: the change of each file of the revision, as one batch, and the keys of the old
     /// `zone.toml` that went over and that were dropped. It writes nothing. It refuses in this
-    /// order: a zone that does not run, a record or a `zone.toml` that does not read, the same kind
-    /// with the same source, the freeze state of a primary that the zone leaves, a new id that a
-    /// zone holds, and the trace of a journal under either id. The checks of every revision follow
-    /// on the files.
+    /// order: a zone that does not run, a record or a `zone.toml` that does not read, a kind that
+    /// takes no convert ([`convert_source`]), the same kind with the same source, a secondary with
+    /// no copy in `book` made a primary, the freeze state of a primary that the zone leaves, a new
+    /// id that a zone holds, and the trace of a journal under either id. The checks of every
+    /// revision follow on the files.
     pub(super) fn convert_step(
         &self,
         convert: &ConvertZone,
         current: Option<u64>,
+        book: &ZoneBook,
     ) -> Result<(Payload, ConvertLists), CommandError> {
         let id = &convert.zone;
         let directory = Path::new(crate::zones::DIR).join(id.as_str());
@@ -209,31 +293,18 @@ impl ConfigManager {
         let table: toml::Table = text
             .parse()
             .map_err(|error: toml::de::Error| unread_meta(error.message()))?;
-        // A secondary and a catalog zone have no pair of a convert yet, so each keeps its kind.
-        // Read here, before the kind of a stub or a primary, which takes any other word for a
-        // primary.
-        let kind = table.get("kind").and_then(toml::Value::as_str);
-        let which = match kind {
-            Some(crate::zones::SECONDARY) => Some("a secondary zone"),
-            Some(crate::zones::CATALOG) => Some("a catalog zone"),
-            _ => None,
-        };
-        if let Some(which) = which {
-            return Err(CommandError::Invalid(ConfigError::invalid(
-                &self.roots.config.path.join(&meta),
-                "kind",
-                format!(
-                    "zone {id} is {which}, and a convert takes a primary or a stub. Delete the \
-                     zone and make it again as the kind you want"
-                ),
-            )));
+        if let Running::Unread(why) = kind_of_meta(&bytes) {
+            return Err(unread_meta(&why));
         }
-        let from = match kind_of_meta(&bytes) {
-            Running::Primary => Before::Primary,
-            Running::Stub if table.contains_key("primaries") => Before::LearnedStub,
-            Running::Stub => Before::StaticStub,
-            Running::Unread(why) => return Err(unread_meta(&why)),
-        };
+        // The kind, before the refusals of a secondary, so a kind with no pair is never answered
+        // as one of them.
+        let to_secondary = matches!(convert.target, Target::Secondary { .. });
+        let from = convert_source(id, &table, to_secondary).map_err(|NoPair(words)| {
+            CommandError::Invalid(
+                ConfigError::invalid(&self.roots.config.path.join(&meta), "kind", words)
+                    .with_rule(Rule::ZoneKind),
+            )
+        })?;
         let mut recorded: Vec<&Path> = parent
             .manifest
             .iter()
@@ -254,30 +325,43 @@ impl ConfigManager {
             ));
         }
         // 2. The kind and the source.
-        let same = match (&convert.target, from) {
-            (Target::Primary { .. }, Before::Primary) => Some("a primary"),
-            (Target::StaticStub, Before::StaticStub) => Some("a static stub"),
-            (Target::LearnedStub { .. }, Before::LearnedStub) => Some("a learned stub"),
-            _ => None,
-        };
-        if let Some(kind) = same {
+        if let Some(words) = same_kind(id, &convert.target, from) {
             return Err(CommandError::Invalid(
-                ConfigError::invalid(
-                    &self.roots.config.path.join(&meta),
-                    "kind",
-                    format!(
-                        "zone {id} is {kind} already. A convert changes the kind of a zone or the \
-                         source of a stub, and a move to a new id alone is no convert"
-                    ),
-                )
-                .with_rule(Rule::SameKind),
+                ConfigError::invalid(&self.roots.config.path.join(&meta), "kind", words)
+                    .with_rule(Rule::SameKind),
             ));
         }
+        // 2b. The records of a secondary made a primary: the copy that the book holds, read under
+        // the lock, with no ZONEMD at its apex, which the records of a primary no longer match.
+        let promoted =
+            matches!(convert.target, Target::Primary { .. }) && from == Source::Secondary;
+        let mismatch = match (&convert.target, from) {
+            (Target::Primary { .. }, Source::Secondary) | (Target::Secondary { .. }, _) => {
+                convert.records.is_some()
+            }
+            (Target::Primary { .. } | Target::StaticStub, _) => convert.records.is_none(),
+            (Target::LearnedStub { .. }, _) => false,
+        };
+        if mismatch {
+            return Err(refusal(
+                self,
+                id,
+                &format!(
+                    "the request does not match zone {id}: the records of the new zone come from \
+                     the request for a primary made of a stub and for a static stub alone. Read \
+                     the zone again, then convert it"
+                ),
+            ));
+        }
+        let records = match promoted {
+            true => Some(self.promoted_records(id, convert.arrives_at(), &table, &meta, book)?),
+            false => convert.records.clone(),
+        };
         let moved_to = convert.moved_to();
         // 3. The freeze state of a primary that the zone leaves, before the trace, as for every
         // writer. A stub meets none: a freeze state under its id is a trace of step 5, and no
         // refusal of a stub names a thaw.
-        if from == Before::Primary {
+        if from == Source::Primary {
             let what = "takes no change of its kind";
             match self.files_held(id) {
                 Held::Frozen(_) => {
@@ -346,10 +430,94 @@ impl ConfigManager {
             .map(|path| Payload::DeleteFile { path })
             .collect();
         members.push(write(arrives.join(crate::zones::META), new_meta));
-        if let Some(records) = &convert.records {
-            members.push(write(arrives.join(crate::zones::RECORDS), records.clone()));
+        if let Some(records) = records {
+            members.push(write(arrives.join(crate::zones::RECORDS), records));
         }
         Ok((Payload::Batch(members), lists))
+    }
+
+    /// Before the stage of a convert into a secondary, under the lock of the applier: delete the
+    /// copy that an earlier secondary at the id where it arrives left, such as a secondary made a
+    /// primary and back before the deletion that the refresh task asks for. The row of the serial
+    /// witness stays with the apex, so a start would judge that copy `Same` and serve it for the new
+    /// secondary, under other primaries too. A crash after the delete and before the flip leaves the
+    /// revision before, which uses no copy at the id, or a start that finishes the convert, which
+    /// finds no copy. A delete that fails refuses the convert, which names the directory of the
+    /// zone. Any other payload passes.
+    pub(super) fn left_copy_removed(&self, payload: &Payload) -> Result<(), CommandError> {
+        let Payload::ConvertZone(convert) = payload else {
+            return Ok(());
+        };
+        if !matches!(convert.target, Target::Secondary { .. }) {
+            return Ok(());
+        }
+        let id = convert.arrives_at();
+        match self.remove_left_copy(id) {
+            Ok(_) => Ok(()),
+            Err(error) => Err(CommandError::ZoneState(ConfigError::invalid(
+                &self
+                    .roots
+                    .config
+                    .path
+                    .join(crate::zones::DIR)
+                    .join(id.as_str()),
+                "zone",
+                format!(
+                    "the copy that an earlier secondary zone {id} left on the state root could not \
+                     be deleted ({error}), and the new secondary would serve it after a restart. \
+                     Make the directory of the zone on the state root writable, then convert again"
+                ),
+            ))),
+        }
+    }
+
+    /// The text of the `records.zone` of the secondary `id` made a primary at the id `at`, from
+    /// the copy that `book` holds at `id`: the records of the zone that the copy serves, one
+    /// lifetime for each set, the SOA of the copy as it is, and no ZONEMD at the apex. No copy, or a
+    /// copy of another apex than the `name` of `table`, the old `zone.toml` at `meta`, is
+    /// `zone-unloaded`, with no setting. Records that do not read name the new `records.zone`,
+    /// under `at`.
+    fn promoted_records(
+        &self,
+        id: &zone::ZoneId,
+        at: &zone::ZoneId,
+        table: &toml::Table,
+        meta: &Path,
+        book: &ZoneBook,
+    ) -> Result<String, CommandError> {
+        let file = self.roots.config.path.join(meta);
+        let apex = table
+            .get("name")
+            .and_then(toml::Value::as_str)
+            .and_then(|name| dns_proto::Name::from_text(name));
+        let held = book
+            .held_copy(id)
+            .filter(|held| apex.as_ref() == Some(held.copy().zone().apex()));
+        let Some(held) = held else {
+            let mut error = ConfigError::invalid(
+                &file,
+                "kind",
+                format!(
+                    "zone {id} is a secondary zone that holds no copy yet, so there are no records \
+                     to make a primary of. Wait for its first transfer, or delete it and make a \
+                     primary"
+                ),
+            )
+            .with_rule(Rule::ZoneUnloaded);
+            error.setting = None;
+            return Err(CommandError::Invalid(error));
+        };
+        let records = Path::new(crate::zones::DIR)
+            .join(at.as_str())
+            .join(crate::zones::RECORDS);
+        let zone = held.copy().zone().without_apex_zonemd().map_err(|error| {
+            CommandError::Invalid(ConfigError::invalid(
+                &self.roots.config.path.join(&records),
+                "zones",
+                error.to_string(),
+            ))
+        })?;
+        Ok(zone.export())
     }
 
     /// Step 5 of [`ConfigManager::convert_step`]: refuse where the look of the trace of a journal
@@ -450,13 +618,10 @@ fn converted_text(
     file: &Path,
     text: &str,
     table: &toml::Table,
-    from: Before,
+    from: Source,
     target: &Target,
 ) -> Result<(String, ConvertLists), CommandError> {
-    let stub_to_stub = from != Before::Primary && !matches!(target, Target::Primary { .. });
-    let goes_over = |key: &str| {
-        key == "enabled" || (stub_to_stub && matches!(key, "dnssec" | "rebind_protection"))
-    };
+    let goes_over = |key: &str| goes_over(from, target, key);
     let document = crate::toml_text::spanned(text)
         .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
     let mut keys: Vec<(usize, &str, bool)> = Vec::new();
@@ -502,15 +667,17 @@ fn converted_text(
         expected.insert(key.to_string(), value);
         Ok(())
     };
-    let kind = match target {
-        Target::Primary { .. } => crate::zones::KIND,
-        Target::StaticStub | Target::LearnedStub { .. } => crate::zones::STUB,
+    let kind = kind_word(target);
+    let was = match from {
+        Source::Primary => crate::zones::KIND,
+        Source::StaticStub | Source::LearnedStub => crate::zones::STUB,
+        Source::Secondary => crate::zones::SECONDARY,
     };
-    if (from == Before::Primary) != (kind == crate::zones::KIND) {
+    if was != kind {
         set("kind", toml::Value::String(kind.to_string()))?;
     }
     match target {
-        Target::LearnedStub { primaries } => set(
+        Target::LearnedStub { primaries } | Target::Secondary { primaries } => set(
             "primaries",
             toml::Value::Array(primaries.iter().cloned().map(toml::Value::String).collect()),
         )?,
@@ -533,6 +700,61 @@ fn converted_text(
         )));
     }
     Ok((changed, lists))
+}
+
+/// The word of `kind` in the `zone.toml` of a zone of the kind `target`.
+fn kind_word(target: &Target) -> &'static str {
+    match target {
+        Target::Primary { .. } => crate::zones::KIND,
+        Target::StaticStub | Target::LearnedStub { .. } => crate::zones::STUB,
+        Target::Secondary { .. } => crate::zones::SECONDARY,
+    }
+}
+
+/// Whether the key `key` of the old `zone.toml` of a zone that is `from` goes over to the new one
+/// of the kind `target`. `enabled` always does. `dnssec` and `rebind_protection` between two stubs.
+/// The keys of the queries, the NOTIFY and the transfers of a zone between a primary and a
+/// secondary, which both serve them. `primaries` between a learned stub and a secondary, with the
+/// value of the request. Every other key is dropped. The keys of a member of a catalog never reach
+/// here with a secondary: [`convert_source`] refuses them.
+fn goes_over(from: Source, target: &Target, key: &str) -> bool {
+    let stub = |source: Source| matches!(source, Source::StaticStub | Source::LearnedStub);
+    let to_stub = matches!(target, Target::StaticStub | Target::LearnedStub { .. });
+    let to_secondary = matches!(target, Target::Secondary { .. });
+    let to_primary = matches!(target, Target::Primary { .. });
+    match key {
+        "enabled" => true,
+        "dnssec" | "rebind_protection" => stub(from) && to_stub,
+        "query_from" | "notify" | "transfer" => {
+            (from == Source::Primary && to_secondary) || (from == Source::Secondary && to_primary)
+        }
+        "primaries" => {
+            (from == Source::LearnedStub && to_secondary)
+                || (from == Source::Secondary && matches!(target, Target::LearnedStub { .. }))
+        }
+        _ => false,
+    }
+}
+
+/// The words of a `same-kind` of zone `id`, which is `from`, converted to `target`, or `None`
+/// where the kind or the source changes.
+fn same_kind(id: &zone::ZoneId, target: &Target, from: Source) -> Option<String> {
+    let kind = match (target, from) {
+        (Target::Primary { .. }, Source::Primary) => "a primary",
+        (Target::StaticStub, Source::StaticStub) => "a static stub",
+        (Target::LearnedStub { .. }, Source::LearnedStub) => "a learned stub",
+        (Target::Secondary { .. }, Source::Secondary) => {
+            return Some(format!(
+                "zone {id} is a secondary zone already. Change its primaries with PATCH \
+                 /api/zones/{id}, and a move to a new id alone is no convert"
+            ));
+        }
+        _ => return None,
+    };
+    Some(format!(
+        "zone {id} is {kind} already. A convert changes the kind of a zone or the source of a \
+         stub, and a move to a new id alone is no convert"
+    ))
 }
 
 /// The refusal of a key of `file` that the parser gave no place.

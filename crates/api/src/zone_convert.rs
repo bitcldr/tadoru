@@ -9,11 +9,17 @@
 //! revision, under its lock, and keeps the keys that went over and that were dropped in the record
 //! of the command.
 //!
-//! The route checks what it can against the view of the zones, in this order: no zone, the keys of
-//! the body, the same kind, a new id that a zone holds, and the files of the defaults. The applier
-//! decides last, under its lock, and refuses a frozen primary and the trace of a journal under
-//! either id, which the view does not hold. A request with a key is first looked up in the ledger,
-//! and a refusal with a key is recorded under its command, as for every change of a zone.
+//! A secondary converts to a primary, a static stub or a learned stub, and each of them to a
+//! secondary. A primary made of a secondary takes the records of the copy that the applier holds,
+//! which the applier reads under its lock, so the body names no `name_server` and no `addresses`.
+//!
+//! The route checks what it can against the view of the zones and the old `zone.toml` of the
+//! record, in this order: no zone, a kind that takes no convert, the keys of the body, the same
+//! kind, a secondary with no copy made a primary, a new id that a zone holds, and the files of the
+//! defaults. The applier decides last, under its lock, and refuses a frozen primary and the trace
+//! of a journal under either id, which the view does not hold. A request with a key is first
+//! looked up in the ledger, and a refusal with a key is recorded under its command, as for every
+//! change of a zone.
 //!
 //! The caller needs the role `operator` or `admin`. The kernel's word on the socket proves an
 //! operator here too, for the server's own uid and root, and a credential that arrives wins over
@@ -44,8 +50,9 @@ use crate::{ApiState, auth};
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConvertZone {
-    /// The kind of the zone after the change: `primary` or `stub`. A static and a learned stub are
-    /// one kind with two sources, so a stub that changes its source names `stub` again.
+    /// The kind of the zone after the change: `primary`, `stub` or `secondary`. A static and a
+    /// learned stub are one kind with two sources, so a stub that changes its source names `stub`
+    /// again.
     pub kind: NewZoneKind,
     /// The name server of the NS set of a primary, as `POST /api/zones` takes it.
     #[serde(default)]
@@ -55,7 +62,8 @@ pub struct ConvertZone {
     #[serde(default)]
     #[schema(value_type = Option<Vec<String>>, example = json!(["192.168.1.2"]))]
     pub addresses: Option<Vec<std::net::IpAddr>>,
-    /// The primaries of a stub that learns its servers from them, as `POST /api/zones` takes them.
+    /// The primaries of a stub that learns its servers from them, or of a secondary that copies its
+    /// records from them, as `POST /api/zones` takes them.
     #[serde(default)]
     #[schema(example = json!(["10.0.0.53"]))]
     pub primaries: Option<Vec<String>>,
@@ -98,8 +106,9 @@ const LISTS_READ: std::time::Duration = std::time::Duration::from_secs(3);
 /// The most bytes of an answer of the write path that a convert reads back.
 const ANSWER_BYTES: usize = 64 * 1024;
 
-/// Change the kind of a zone between a primary and a stub, or the source of a stub between its
-/// servers and its primaries, in one revision. The zone keeps its apex and the row of its serial
+/// Change the kind of a zone between a primary, a stub and a secondary, or the source of a stub
+/// between its servers and its primaries, in one revision. A secondary made a primary takes the
+/// records of its copy. The zone keeps its apex and the row of its serial
 /// witness. With `id`, the zone moves to that id in the same revision, and what a journal left
 /// under the old id stays there.
 ///
@@ -116,7 +125,7 @@ const ANSWER_BYTES: usize = 64 * 1024;
     ),
     request_body(
         content = ConvertZone,
-        description = "The kind after the change and its keys, as `POST /api/zones` takes them, with an optional new `id`. `name`, `dnssec`, `rebind_protection` and any other key this route does not know are refused. A stub made of a primary takes the defaults of `dnssec` and `rebind_protection`, which a `PATCH` sets after",
+        description = "The kind after the change and its keys, as `POST /api/zones` takes them, with an optional new `id`. `name`, `dnssec`, `rebind_protection`, `zonemd` and any other key this route does not know are refused. A stub made of a primary takes the defaults of `dnssec` and `rebind_protection`, which a `PATCH` sets after. A secondary takes `primaries`, and the value of `zonemd` of `[zones]`. A primary made of a secondary takes no `name_server` and no `addresses`: its records come from the copy",
         example = json!({"kind": "stub", "primaries": ["10.0.0.53"], "id": "corp-example-2"}),
     ),
     responses(
@@ -124,10 +133,10 @@ const ANSWER_BYTES: usize = 64 * 1024;
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator and no stub zone with this id"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. The zone is a catalog zone, which no convert changes, or a secondary zone, or the body asks for `kind` `secondary`: this build converts no secondary zone yet (`zone-kind`, with `setting` `kind`). A record of the revision that does not read never hides this refusal. Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no secondary and no stub zone with this id"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. The kind of the zone takes no convert (`zone-kind`, with `setting` `kind`): a catalog zone, a secondary catalog zone, the local root, a member of a secondary catalog, a kind that this build does not know, or a convert into or out of a secondary of a zone that a catalog zone of this server lists by `catalog`, `catalog_groups`, `catalog_leaving` or `catalog_epoch`. A record of the revision that does not read never hides the refusal of a catalog zone. A secondary that holds no copy yet, converted to a primary (`zone-unloaded`). Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`, with the key in `setting`): a key of another kind, an empty list, both lists of a stub or neither, `kind` `catalog` (with `setting` `kind`: make a catalog zone with `POST /api/zones`), a list past its bound, a name that does not read, or an `id` that is not an id. The zone is of that kind and source already (`same-kind`, with `setting` `kind`), with a new `id` too. A trace of a journal is in the way (`zone-journal`, with `setting` `id`): under the id with no new `id`, under the new `id`, or a look for one that failed. The defaults write no `records.zone` for a primary (`new-zone`). Or `invalid-configuration`: the record of the running revision or the old `zone.toml` does not read, the freeze state of a primary is in doubt, or the configuration with the new zone would not be valid"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`, with the key in `setting`): a key of another kind, an empty list, both lists of a stub or neither, `kind` `catalog` (with `setting` `kind`: make a catalog zone with `POST /api/zones`), a list past its bound, a name that does not read, an `id` that is not an id, or `name_server` or `addresses` in the convert of a secondary to a primary. The zone is of that kind and source already (`same-kind`, with `setting` `kind`), with a new `id` too: a secondary changes its primaries with `PATCH`. A trace of a journal is in the way (`zone-journal`, with `setting` `id`): under the id with no new `id`, under the new `id`, or a look for one that failed. The defaults write no `records.zone` for a primary (`new-zone`). Or `invalid-configuration`: the record of the running revision or the old `zone.toml` does not read, the freeze state of a primary is in doubt, or the configuration with the new zone would not be valid"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, reading the credential failed, the files of the zone could not be listed, in which case nothing was submitted, or the convert landed and its lists could not be read from its record, in which case the words name its revision and its command"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
@@ -257,8 +266,8 @@ pub struct ConvertChecked {
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator and no stub zone with this id, as the convert answers"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The refusals of the convert: `zone-frozen`, `zone-kind`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no secondary and no stub zone with this id, as the convert answers"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The refusals of the convert: `zone-frozen`, `zone-kind`, `zone-unloaded`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The refusals of the convert: `invalid-zone`, `same-kind`, `zone-journal`, `new-zone` and `invalid-configuration`, each as the convert gives it. Where a zone owes a result of a change of records that the save tries first, a refusal of the checks carries `\"results_owed\": true`"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -600,22 +609,20 @@ struct Planned {
     records: Option<String>,
 }
 
-/// The kind and source of a zone before a convert, as the view holds it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Before {
-    Primary,
-    StaticStub,
-    LearnedStub,
-}
+/// The kind and source of a zone before a convert, as the old `zone.toml` of the record says.
+type Before = config::ConvertSource;
 
 /// The payload of the convert that `asked` makes of zone `id`, against `snapshot`, the view of the
-/// revision that it is applied on, or why there is none. It refuses no zone first, then a zone of a
-/// kind that no convert takes, a catalog or a secondary zone, then a convert into a secondary zone,
-/// then a record of the revision that does not read, then the checks of [`planned`]. So a record
-/// that does not read never hides the `409 zone-kind` of a secondary. That is the order of the
+/// revision that it is applied on, or why there is none. It refuses in this order: a zone that the
+/// view does not hold, unless the old `zone.toml` of the record names a kind that takes no convert,
+/// such as the local root, which the set keeps outside its zones; a catalog zone of the view; a
+/// record of the revision that does not read; a kind that takes no convert by the old `zone.toml`
+/// of the record ([`config::convert_source`]), as the applier judges it, so a secondary catalog or
+/// a member of one is never answered as a secondary; then the checks of [`planned`]. So a record
+/// that does not read never hides the `409 zone-kind` of a catalog zone. That is the order of the
 /// applier wherever the view and its record agree. The applier reads the record first, so for a
 /// zone that the view does not hold and a record that does not read it answers 422 where this
-/// answers 404. The 404 comes first on purpose: the view decides it before any read.
+/// answers 404.
 pub(crate) async fn built_on(
     state: &ApiState,
     asked: &ConvertZone,
@@ -623,23 +630,50 @@ pub(crate) async fn built_on(
     snapshot: &config::Snapshot,
     deadline: tokio::time::Instant,
 ) -> Built {
-    let Some((before, apex)) = before_of(snapshot, id) else {
+    let to_secondary = asked.kind == NewZoneKind::Secondary;
+    let Some(apex) = apex_of(snapshot, id) else {
+        // A kind outside the zones of the view, such as the local root, is still the kind of a
+        // zone: its refusal comes before the answer that no zone is there. Any read that fails
+        // leaves that answer.
+        if let Ok(Some(meta)) = old_meta(state, id, snapshot.revision, deadline).await
+            && let Err(config::NoPair(words)) = config::convert_source(id, &meta, to_secondary)
+        {
+            return Built::Refused(kind_refused(words));
+        }
         return Built::Refused(Problem::not_found(format!("no zone {id}")));
     };
-    // A catalog zone has no pair of a convert: the server builds its records. This build converts
-    // no secondary zone yet, from it or into it.
-    if let Some(problem) = secondary_refused(snapshot, id)
-        .or_else(|| crate::zone_kind::refused(snapshot, id))
-        .or_else(|| (asked.kind == NewZoneKind::Secondary).then(into_secondary))
-    {
-        return Built::Refused(problem);
+    // A catalog zone has no pair of a convert: the server builds its records. Before the record is
+    // read, so a record that does not read never hides it.
+    if crate::zone_catalog::is_catalog(snapshot, id) {
+        return Built::Refused(kind_refused(crate::zone_catalog::kind_words(id)));
     }
     let files = match files_of(state, id, snapshot.revision, deadline).await {
         Ok(files) => files,
         Err(built) => return built,
     };
+    let meta = match old_meta(state, id, snapshot.revision, deadline).await {
+        Ok(Some(meta)) => meta,
+        // The record holds no such zone, as the applier answers.
+        Ok(None) => return Built::Refused(Problem::not_found(format!("no zone {id}"))),
+        Err(built) => return built,
+    };
+    let before = match config::convert_source(id, &meta, to_secondary) {
+        Ok(before) => before,
+        Err(config::NoPair(words)) => return Built::Refused(kind_refused(words)),
+    };
+    // A secondary that the view serves with no SOA holds no copy yet.
+    let unloaded = snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.id() == id)
+        .is_some_and(|zone| zone.held_soa().is_none());
     let now = std::time::SystemTime::now();
-    match planned(asked, id, before, &apex, snapshot, now) {
+    let view = View {
+        before,
+        apex: &apex,
+        unloaded,
+    };
+    match planned(asked, id, &view, snapshot, now) {
         Ok(Planned {
             target,
             to,
@@ -655,48 +689,41 @@ pub(crate) async fn built_on(
     }
 }
 
-/// The `409 zone-kind` of a convert of zone `id`, where `snapshot` holds it as a secondary zone.
-fn secondary_refused(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Option<Problem> {
-    snapshot.secondaries.contains(id).then(|| Problem {
-        setting: Some(String::from("kind")),
-        ..Problem::new(
-            StatusCode::CONFLICT,
-            "zone-kind",
-            crate::zone_kind::TITLE,
-            format!(
-                "zone {id} is a secondary zone, and this build converts no secondary zone yet. \
-                 Delete it and make it again as the kind you want"
-            ),
-        )
-    })
-}
-
-/// The `409 zone-kind` of a convert into a secondary zone.
-fn into_secondary() -> Problem {
+/// The `409 zone-kind` of a convert, with `words` and the setting `kind`.
+fn kind_refused(words: String) -> Problem {
     Problem {
         setting: Some(String::from("kind")),
         ..Problem::new(
             StatusCode::CONFLICT,
             "zone-kind",
             crate::zone_kind::TITLE,
-            "this build converts no zone into a secondary zone yet. Make the secondary with POST \
-             /api/zones",
+            words,
         )
     }
 }
 
-/// The convert that `asked` makes of zone `id`, which `snapshot` holds as `before` at `apex`, or
-/// the refusal, in this order: the keys of the body, their bounds, their names and the new id; the
-/// same kind and source; a new id that a zone holds; and a refusal of the defaults. The first
-/// serial of a new primary is the step of its scheme from 0 at `now`.
+/// What the view and the record say of the zone of a convert: its kind and source before it, by
+/// the old `zone.toml` of the record; its apex; and whether it serves a secondary with no copy.
+struct View<'a> {
+    before: Before,
+    apex: &'a dns_proto::Name<'static>,
+    unloaded: bool,
+}
+
+/// The convert that `asked` makes of zone `id`, which `view` says is `before` at its apex, or the
+/// refusal, in this order: the keys of the body, their bounds, their names and the new id; the
+/// keys of a primary on a secondary made a primary, whose records come from its copy; the same
+/// kind and source; a secondary with no copy made a primary; a new id that a zone holds; and a
+/// refusal of the defaults. The first serial of a new primary is the step of its scheme from 0 at
+/// `now`.
 fn planned(
     asked: &ConvertZone,
     id: &zone::ZoneId,
-    before: Before,
-    apex: &dns_proto::Name<'static>,
+    view: &View<'_>,
     snapshot: &config::Snapshot,
     now: std::time::SystemTime,
 ) -> Result<Planned, Problem> {
+    let (before, apex) = (view.before, view.apex);
     let unusable = |key: &str, detail: String| Problem {
         setting: Some(key.to_owned()),
         ..Problem::new(
@@ -720,8 +747,9 @@ fn planned(
         unusable(
             "kind",
             String::from(
-                "a convert makes a primary or a stub, and no zone turns into a catalog zone, whose \
-                 records the server builds. Make a catalog zone with POST /api/zones",
+                "a convert makes a primary, a stub or a secondary, and no zone turns into a \
+                 catalog zone, whose records the server builds. Make a catalog zone with POST \
+                 /api/zones",
             ),
         )
     };
@@ -754,8 +782,12 @@ fn planned(
         };
     let (target, kind) = match made {
         Made::Catalog => return Err(to_catalog()),
-        // [`built_on`] refuses a convert into a secondary before it plans.
-        Made::Secondary(_) => return Err(into_secondary()),
+        Made::Secondary(primaries) => (
+            config::Target::Secondary {
+                primaries: primaries.to_vec(),
+            },
+            Before::Secondary,
+        ),
         Made::Primary { .. } => (
             config::Target::Primary {
                 serial: asked.serial.map(Into::into),
@@ -770,11 +802,43 @@ fn planned(
             Before::LearnedStub,
         ),
     };
+    // A secondary made a primary takes its records from its copy, so the keys that make the
+    // records of a new primary have nothing to make.
+    let promoted = before == Before::Secondary && kind == Before::Primary;
+    if promoted {
+        let key = [
+            ("name_server", asked.name_server.is_some()),
+            ("addresses", asked.addresses.is_some()),
+        ]
+        .into_iter()
+        .find_map(|(key, there)| there.then_some(key));
+        if let Some(key) = key {
+            return Err(unusable(
+                key,
+                format!(
+                    "a primary made of a secondary takes its records from the copy, so {key} has \
+                     nothing to make. Leave it out"
+                ),
+            ));
+        }
+    }
     if kind == before {
-        let words = match before {
-            Before::Primary => "a primary",
-            Before::StaticStub => "a static stub",
-            Before::LearnedStub => "a learned stub",
+        let detail = match before {
+            Before::Secondary => format!(
+                "zone {id} is a secondary zone already. Change its primaries with PATCH \
+                 /api/zones/{id}, and a move to a new id alone is no convert"
+            ),
+            _ => {
+                let words = match before {
+                    Before::Primary => "a primary",
+                    Before::StaticStub => "a static stub",
+                    _ => "a learned stub",
+                };
+                format!(
+                    "zone {id} is {words} already. A convert changes the kind of a zone or the \
+                     source of a stub, and a move to a new id alone is no convert"
+                )
+            }
         };
         return Err(Problem {
             setting: Some(String::from("kind")),
@@ -782,12 +846,21 @@ fn planned(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "same-kind",
                 "The zone is of that kind already",
-                format!(
-                    "zone {id} is {words} already. A convert changes the kind of a zone or the \
-                     source of a stub, and a move to a new id alone is no convert"
-                ),
+                detail,
             )
         });
+    }
+    // Without a copy no other way out helps, so this comes before the new id.
+    if promoted && view.unloaded {
+        return Err(Problem::new(
+            StatusCode::CONFLICT,
+            "zone-unloaded",
+            crate::problem::UNLOADED_TITLE,
+            format!(
+                "zone {id} is a secondary zone that holds no copy yet, so there are no records to \
+                 make a primary of. Wait for its first transfer, or delete it and make a primary"
+            ),
+        ));
     }
     // An id equal to the id of the path names no move. A race with another writer is decided
     // under the lock.
@@ -800,6 +873,7 @@ fn planned(
         });
     }
     let records = match made {
+        Made::Primary { .. } if promoted => None,
         Made::Primary { addresses } => Some(
             snapshot
                 .server
@@ -825,25 +899,18 @@ fn planned(
     })
 }
 
-/// The kind and source of zone `id` in `snapshot`, with its apex, or `None` where it holds no
-/// zone of an operator and no stub of that id.
-fn before_of(
-    snapshot: &config::Snapshot,
-    id: &zone::ZoneId,
-) -> Option<(Before, dns_proto::Name<'static>)> {
+/// The apex of zone `id` in `snapshot`, or `None` where it holds no zone of an operator, a
+/// secondary among them, and no stub of that id.
+fn apex_of(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Option<dns_proto::Name<'static>> {
     if let Some(zone) = snapshot
         .zones
         .iter()
         .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id)
     {
-        return Some((Before::Primary, zone.apex().clone()));
+        return Some(zone.apex().clone());
     }
     let stub = snapshot.stubs.iter().find(|stub| stub.id() == id)?;
-    let before = match stub.source() {
-        zone::StubSource::Static(_) => Before::StaticStub,
-        zone::StubSource::Learned { .. } => Before::LearnedStub,
-    };
-    Some((before, stub.apex().clone()))
+    Some(stub.apex().clone())
 }
 
 /// The payload of a convert, or why there is none: a refusal that a key records, or an answer that
@@ -880,6 +947,61 @@ async fn files_of(
             &format!("does not read ({error})"),
         ))),
         Err(answer) => Err(Built::Answer(answer)),
+    }
+}
+
+/// The old `zone.toml` of zone `id` in the record of revision `base`, read on a blocking thread by
+/// `deadline`, as the applier reads it: `None` where the record names none. A text that does not
+/// read, or whose `kind` is not a text, is the refusal of a record that does not read. A read of
+/// the store that fails, that runs out of time, or whose task ends without an answer is its own
+/// answer.
+async fn old_meta(
+    state: &ApiState,
+    id: &zone::ZoneId,
+    base: u64,
+    deadline: tokio::time::Instant,
+) -> Result<Option<toml::Table>, Built> {
+    let read = |bytes: Vec<u8>| -> Result<toml::Table, Built> {
+        let refused = |why: String| {
+            Built::Refused(unread_record(
+                state,
+                id,
+                &format!("holds a zone.toml that does not read ({why})"),
+            ))
+        };
+        let text = String::from_utf8(bytes).map_err(|error| refused(error.to_string()))?;
+        let table: toml::Table = text
+            .parse()
+            .map_err(|error: toml::de::Error| refused(error.message().to_owned()))?;
+        match table.get("kind") {
+            None | Some(toml::Value::String(_)) => Ok(table),
+            Some(_) => Err(refused(String::from("its kind is not a text"))),
+        }
+    };
+    #[cfg(all(test, debug_assertions))]
+    if let Some(text) = secondary_tests::planted(id) {
+        return read(text.into_bytes()).map(Some);
+    }
+    let config = Arc::clone(&state.config);
+    let path = FilePath::new(zone_store::zones::DIR)
+        .join(id.as_str())
+        .join(config::zones::META);
+    let reading = tokio::task::spawn_blocking(move || config.file_of(base, &path));
+    match tokio::time::timeout_at(deadline, reading).await {
+        Ok(Ok(Ok(Some(bytes)))) => read(bytes).map(Some),
+        Ok(Ok(Ok(None))) => Ok(None),
+        Ok(Ok(Err(error @ config::CommandError::Storage(_)))) => Err(Built::Answer(
+            crate::zone_changes::unlisted(&error.to_string()),
+        )),
+        Ok(Ok(Err(error))) => Err(Built::Refused(unread_record(
+            state,
+            id,
+            &format!("does not read ({error})"),
+        ))),
+        Ok(Err(error)) => Err(Built::Answer(crate::zone_changes::unlisted(
+            &crate::problem::ended(&error).to_string(),
+        ))),
+        Err(_) => Err(Built::Answer(crate::routes::out_of_time().into_response())),
     }
 }
 
@@ -1137,3 +1259,8 @@ pub(crate) mod tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "zone_convert/check_tests.rs"]
 mod check_tests;
+
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "zone_convert/secondary_tests.rs"]
+pub(crate) mod secondary_tests;

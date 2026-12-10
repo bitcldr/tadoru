@@ -61,6 +61,9 @@ pub struct Problem {
 // rather than as that lint in another file. Box the field, or the `Problem` of that enum.
 const _: () = assert!(std::mem::size_of::<Problem>() <= 200);
 
+/// The title of each `409 zone-unloaded`: a secondary that holds no copy, converted to a primary.
+pub(crate) const UNLOADED_TITLE: &str = "The secondary zone holds no copy yet";
+
 /// One source of a `403 needs-admin`: its id, and what the change gives that an admin alone gives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct GrantedSource {
@@ -211,7 +214,10 @@ impl Problem {
     /// A configuration that will not do, with the setting and the line it names.
     pub fn invalid(error: &ConfigError) -> Self {
         // A rule with a name of its own gives its own type, so a client tells it from the other
-        // refusals of the same setting without reading `detail`.
+        // refusals of the same setting without reading `detail`. The kind of a zone and a
+        // secondary with no copy are conflicts with the state of the zone, as the view answers
+        // them, so the save and the check answer them alike.
+        let mut status = StatusCode::UNPROCESSABLE_ENTITY;
         let (kind, title) = match error.rule {
             None => (
                 "invalid-configuration",
@@ -234,17 +240,20 @@ impl Problem {
             Some(rule @ config::Rule::ZoneJournal) => {
                 (rule.token(), "A journal is in the way of the convert")
             }
+            Some(rule @ config::Rule::ZoneKind) => {
+                status = StatusCode::CONFLICT;
+                (rule.token(), crate::zone_kind::TITLE)
+            }
+            Some(rule @ config::Rule::ZoneUnloaded) => {
+                status = StatusCode::CONFLICT;
+                (rule.token(), UNLOADED_TITLE)
+            }
         };
         Self {
             file: Some(error.file.display().to_string()),
             setting: error.setting.clone(),
             line: error.line,
-            ..Self::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                kind,
-                title,
-                error.problem.clone(),
-            )
+            ..Self::new(status, kind, title, error.problem.clone())
         }
     }
 
@@ -682,6 +691,33 @@ mod tests {
         assert!(frozen.detail.contains("is frozen"), "{}", frozen.detail);
         let invalid = Problem::from(&CommandError::Invalid(refused()));
         assert_eq!(invalid.status, 422);
+    }
+
+    /// The rules of a convert that conflict with the state of the zone are a 409 with their own
+    /// type, the file and the setting of the error, and the other rules of a convert stay a 422.
+    /// Break: either rule left at 422.
+    #[test]
+    fn the_rules_of_the_applier_are_409_with_their_types() {
+        let refused = |rule: config::Rule, setting: Option<&str>| {
+            let mut error = ConfigError::invalid(
+                std::path::Path::new("zones/home-arpa/zone.toml"),
+                "kind",
+                "refused",
+            )
+            .with_rule(rule);
+            error.setting = setting.map(str::to_owned);
+            Problem::from(&CommandError::Invalid(error))
+        };
+        let kind = refused(config::Rule::ZoneKind, Some("kind"));
+        assert_eq!(kind.status, 409);
+        assert_eq!(kind.kind, "/problems/zone-kind");
+        assert_eq!(kind.setting.as_deref(), Some("kind"));
+        assert_eq!(kind.file.as_deref(), Some("zones/home-arpa/zone.toml"));
+        let unloaded = refused(config::Rule::ZoneUnloaded, None);
+        assert_eq!(unloaded.status, 409);
+        assert_eq!(unloaded.kind, "/problems/zone-unloaded");
+        assert_eq!(unloaded.setting, None);
+        assert_eq!(refused(config::Rule::SameKind, Some("kind")).status, 422);
     }
 
     /// A change of a file under a name that the walk of the config root skips is a 422 of an
