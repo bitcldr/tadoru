@@ -45,6 +45,10 @@ mod catalog_member_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod catalog_tests;
 mod catalog_zone;
+mod consumer_member;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod consumer_member_tests;
 mod local_root;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -63,6 +67,7 @@ mod zonemd_tests;
 
 pub use catalog_member::{CatalogMember, SaltedMember};
 pub use catalog_zone::{Catalogs, MAX_APEX, QUERY_FROM, Rows, no_row, serial_without_row};
+use consumer_member::{ConsumerMember, Consumers};
 pub(crate) use local_root::local_roots_in_set;
 pub use local_root::{
     LocalRoot, LocalRootZone, MAX_SOURCES, RootSources, local_root_ids, local_root_in,
@@ -184,19 +189,23 @@ pub enum ZoneKind {
 }
 
 /// What a secondary zone says about where it copies its records from, and the bounds of its
-/// timers and the value of `zonemd` that its `zone.toml` writes.
+/// timers and the value of `zonemd` that its `zone.toml` writes. A member of a secondary catalog
+/// zone takes each setting that its file leaves out from its catalog, in the read of a set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Secondary {
-    primaries: Primaries,
+    primaries: Option<Primaries>,
     bounds: WrittenBounds,
     zonemd: Option<ZonemdPolicy>,
-    notifiers: zone::Notifiers,
+    notify_from: Option<Vec<IpNet>>,
+    notifiers: Option<zone::Notifiers>,
+    member: Option<ConsumerMember>,
 }
 
 impl Secondary {
-    /// The servers that the zone copies its records from, in the order of the file.
-    pub fn primaries(&self) -> &Primaries {
-        &self.primaries
+    /// The servers that the zone copies its records from, in the order of the file, or `None` for
+    /// a member of a secondary catalog zone whose file writes none.
+    pub fn primaries(&self) -> Option<&Primaries> {
+        self.primaries.as_ref()
     }
 
     /// The `zonemd` that `zone.toml` writes, or `None` where the zone takes the one of `[zones]`.
@@ -204,10 +213,11 @@ impl Secondary {
         self.zonemd
     }
 
-    /// Who can notify the zone: its primaries, and the `notify_from` that `zone.toml` writes, or
-    /// `None` where the zone takes the one of `[zones]`, which the query path reads.
-    pub fn notifiers(&self) -> &zone::Notifiers {
-        &self.notifiers
+    /// Who can notify the zone, by its file alone: its primaries, and the `notify_from` that
+    /// `zone.toml` writes, or `None` where the zone takes the one of `[zones]`, which the query
+    /// path reads. `None` for a member whose file writes no `primaries`.
+    pub fn notifiers(&self) -> Option<&zone::Notifiers> {
+        self.notifiers.as_ref()
     }
 }
 
@@ -564,13 +574,16 @@ pub fn assemble_salted(
     // The local root of the set, which counts toward the zones of an operator and has no place in
     // the set.
     let mut local_root: Option<ZoneId> = None;
+    // Each member takes the settings that its file leaves out from its secondary catalog zone.
+    let consumers = Consumers::of(root, &parts)?;
     for (id, parts) in parts {
         // A stub zone holds no records here, and [`stubs_in`] reads it, once, so its warnings are
         // logged once. Review found each stub read twice.
         if is_a_stub(root, &id, &parts)? {
             continue;
         }
-        match read_entry(root, &id, &parts, false, Logging::Warn, Key::Written)? {
+        let read = (false, Logging::Warn, Key::Written);
+        match read_entry_with(root, &id, &parts, read, &consumers)? {
             Entry::Zone(read, member) => {
                 let zone = read.0;
                 budget.add(&zone).map_err(|error| refused(root, &error))?;
@@ -835,7 +848,8 @@ enum Entry {
     LocalRoot(ZoneId),
 }
 
-/// Read one entry of the zones directory from the text of its files, with every check of its kind.
+/// Read one entry of the zones directory from the text of its files, with every check of its kind,
+/// alone: a member of a secondary catalog zone reads with the settings of its own file.
 fn read_entry(
     root: &Path,
     id: &ZoneId,
@@ -843,6 +857,19 @@ fn read_entry(
     document: bool,
     logging: Logging,
     key: Key,
+) -> Result<Entry, ConfigError> {
+    let read = (document, logging, key);
+    read_entry_with(root, id, parts, read, &Consumers::Alone)
+}
+
+/// [`read_entry`], where a member takes the settings that its file leaves out from its secondary
+/// catalog zone of `consumers`.
+fn read_entry_with(
+    root: &Path,
+    id: &ZoneId,
+    parts: &Parts<'_>,
+    (document, logging, key): (bool, Logging, Key),
+    consumers: &Consumers,
 ) -> Result<Entry, ConfigError> {
     let directory = root.join(DIR).join(id.as_str());
     let meta_path = directory.join(META);
@@ -861,8 +888,9 @@ fn read_entry(
     let raw: raw::Zone =
         toml::from_str(meta).map_err(|error| ConfigError::unparsable(&meta_path, &error, meta))?;
     let checked = validate_meta(&raw, &meta_path)?;
+    let taken = consumers.taken(root, &meta_path, checked.kind())?;
     let policy = policy_of(&raw, &meta_path, checked.apex())?;
-    let overrides = overrides_of(&raw, &checked, &meta_path)?;
+    let overrides = overrides_with(&raw, &checked, &meta_path, taken.as_ref())?;
     // The kind decides the pair. A stub that learns its servers holds no records, because the
     // server reads only one of the two.
     let records = match (checked.has_records(), parts.records.as_deref()) {
@@ -1045,14 +1073,25 @@ fn read_entry(
             tracing::warn!(path = %meta_path.display(), "{warning}");
         }
         // Who can notify it rides with the zone, so the query path reads its primaries and its
-        // `notify_from` from the zone that it finds at the apex, and a copy keeps them.
-        let notifiers = checked.kind().copy().map(|copy| copy.notifiers.clone());
-        let overrides = overrides.with_notifiers(notifiers);
+        // `notify_from` in force from the zone that it finds at the apex, and a copy keeps them.
+        let notifiers = match &taken {
+            Some(taken) => Some(taken.notifiers(&meta_path)?),
+            None => checked
+                .kind()
+                .copy()
+                .and_then(|copy| copy.notifiers.cloned()),
+        };
+        let overrides = overrides
+            .with_notifiers(notifiers)
+            .with_member(checked.member().map(CatalogMember::keys));
         let zone = Zone::unloaded(id.clone(), checked.apex().clone())
             .with_policy(policy)
             .with_enabled(checked.enabled())
             .with_overrides(overrides);
-        return Ok(Entry::Zone(Box::new((zone, None)), None));
+        return Ok(Entry::Zone(
+            Box::new((zone, None)),
+            checked.member().cloned(),
+        ));
     }
     let Some(records) = records else {
         return Err(ConfigError::invalid(
@@ -1187,6 +1226,7 @@ pub fn secondaries_in(
     parts: &BTreeMap<ZoneId, Parts<'_>>,
     defaults: &crate::zone_defaults::ZoneDefaults,
 ) -> Result<Vec<SecondaryZone>, ConfigError> {
+    let consumers = Consumers::of(root, parts)?;
     let mut secondaries = Vec::new();
     for (id, parts) in parts {
         let Some(meta) = parts.meta.as_deref() else {
@@ -1199,11 +1239,28 @@ pub fn secondaries_in(
         let Some(copy) = checked.kind().copy() else {
             continue;
         };
+        // A member takes its primaries and its bounds in force from its catalog too.
+        let (primaries, bounds) = match consumers.taken(root, &meta_path, checked.kind())? {
+            Some(taken) => (
+                taken.primaries().clone(),
+                taken.bounds(&meta_path, defaults.copy_bounds())?,
+            ),
+            None => (
+                copy.primaries.cloned().ok_or_else(|| {
+                    ConfigError::invalid(
+                        &meta_path,
+                        "primaries",
+                        "is missing, which the read of a set refuses first",
+                    )
+                })?,
+                copy.bounds(defaults, &meta_path)?,
+            ),
+        };
         secondaries.push(SecondaryZone {
             id: id.clone(),
             apex: checked.apex().clone(),
-            primaries: copy.primaries.clone(),
-            bounds: copy.bounds(defaults, &meta_path)?,
+            primaries,
+            bounds,
             zonemd: copy.zonemd(defaults),
             written_zonemd: copy.written_zonemd,
         });
@@ -1378,6 +1435,18 @@ pub fn overrides_of(
     checked: &ZoneMeta,
     meta: &Path,
 ) -> Result<zone::Overrides, ConfigError> {
+    overrides_with(raw, checked, meta, None)
+}
+
+/// [`overrides_of`], where a member of a secondary catalog zone takes each of `query_from`,
+/// `notify` and `transfer` that its file leaves out from `taken`, the tables of its catalog. A
+/// `query_from` of the catalog is not one that the member's file writes.
+fn overrides_with(
+    raw: &raw::Zone,
+    checked: &ZoneMeta,
+    meta: &Path,
+    taken: Option<&consumer_member::Taken<'_>>,
+) -> Result<zone::Overrides, ConfigError> {
     let stub = matches!(checked.kind(), ZoneKind::Stub(_));
     for (key, set) in [
         ("default_ttl", raw.default_ttl.is_some()),
@@ -1427,15 +1496,19 @@ pub fn overrides_of(
         {
             Some(catalog_zone::loopback())
         }
-        None => None,
+        None => taken
+            .and_then(|taken| taken.query_from())
+            .map(<[IpNet]>::to_vec),
     };
     let default_query_from = raw.query_from.is_none() && query_from.is_some();
     let notify = raw
         .notify
         .as_deref()
         .map(|entries| crate::notify::list_of(meta, "notify", entries))
-        .transpose()?;
-    let transfer = crate::transfer::rules_of(meta, "transfer.allow", raw.transfer.as_ref())?;
+        .transpose()?
+        .or_else(|| taken.and_then(|taken| taken.notify()).cloned());
+    let transfer = crate::transfer::rules_of(meta, "transfer.allow", raw.transfer.as_ref())?
+        .or_else(|| taken.and_then(|taken| taken.transfer()).cloned());
     let overrides = zone::Overrides::new(default_ttl, serial, query_from)
         .with_ns_ttl(ns_ttl)
         .with_transfer(transfer)
@@ -1559,6 +1632,9 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigErr
     };
     if word != SECONDARY_CATALOG {
         secondary_catalog::refuse_keys(raw, meta, word)?;
+    }
+    if word != SECONDARY {
+        consumer_member::refuse_keys(raw, meta, word)?;
     }
     let member = catalog_member::member_of(raw, meta, &kind)?;
     Ok(ZoneMeta {
@@ -1696,6 +1772,8 @@ fn catalog_of(raw: &raw::Zone, meta: &Path) -> Result<(), ConfigError> {
 /// The keys of a secondary zone, checked: `primaries`, one at least, the four bounds of its timers,
 /// each within its range, and each pair in order where the file writes both, `zonemd`, one of
 /// its words, and `notify_from`, 64 networks at most. The keys of a primary and of a stub are refused, each with the words of its kind.
+/// A secondary takes the member keys of a secondary catalog zone, and with `member_of` it can
+/// leave `primaries` out, which its catalog gives in the read of a set.
 /// `word` is the kind of the zone, a secondary or a secondary catalog zone, and `kind` the same
 /// in the words of a refusal, such as "a secondary".
 fn secondary_of(
@@ -1712,29 +1790,37 @@ fn secondary_of(
         None,
     )?;
     refuse_stub_keys(raw, meta, word, None)?;
-    let Some(written) = raw.primaries.as_deref() else {
-        return Err(ConfigError::invalid(
-            meta,
-            "primaries",
-            "is missing, and a secondary zone copies its records from the servers it names. \
-             Write the addresses of its primaries",
-        ));
+    // A member of a secondary catalog zone takes the primaries of its catalog where it writes none.
+    let member = match word {
+        SECONDARY => consumer_member::member_of(raw, meta)?,
+        _ => None,
     };
-    if written.is_empty() {
-        return Err(ConfigError::invalid(
+    let primaries = match raw.primaries.as_deref() {
+        None if member.is_some() => None,
+        None => {
+            return Err(ConfigError::invalid(
+                meta,
+                "primaries",
+                "is missing, and a secondary zone copies its records from the servers it names. \
+                 Write the addresses of its primaries",
+            ));
+        }
+        Some([]) => {
+            return Err(ConfigError::invalid(
+                meta,
+                "primaries",
+                "holds no address, and a secondary zone copies its records from the servers it \
+                 names. Write the addresses of its primaries",
+            ));
+        }
+        Some(written) => Some(primaries_of(
+            written,
             meta,
             "primaries",
-            "holds no address, and a secondary zone copies its records from the servers it \
-             names. Write the addresses of its primaries",
-        ));
-    }
-    let primaries = primaries_of(
-        written,
-        meta,
-        "primaries",
-        kind,
-        crate::server::Server::MAX_DESTINATIONS,
-    )?;
+            kind,
+            crate::server::Server::MAX_DESTINATIONS,
+        )?),
+    };
     let bounds = written_bounds(raw);
     // A key that the file leaves out takes the key of `[zones]`, so such a pair is judged beside
     // `server.toml` (the bounds of [`ZoneKind::copy`]).
@@ -1751,22 +1837,29 @@ fn secondary_of(
         .transpose()?;
     // `primaries_of` refused a list with no address, and `networks_of` one past 64 networks, so
     // `new` refuses nothing that reaches it.
-    let notifiers = zone::Notifiers::new(primaries.iter().copied().collect(), notify_from)
-        .ok_or_else(|| {
-            ConfigError::invalid(
-                meta,
-                "notify_from",
-                format!(
-                    "names more than {} networks, or the zone names no primary",
-                    zone::Notifiers::MAX_FROM
-                ),
-            )
-        })?;
+    let notifiers = primaries
+        .as_ref()
+        .map(|primaries| {
+            zone::Notifiers::new(primaries.iter().copied().collect(), notify_from.clone())
+                .ok_or_else(|| {
+                    ConfigError::invalid(
+                        meta,
+                        "notify_from",
+                        format!(
+                            "names more than {} networks, or the zone names no primary",
+                            zone::Notifiers::MAX_FROM
+                        ),
+                    )
+                })
+        })
+        .transpose()?;
     Ok(Secondary {
         primaries,
         bounds,
         zonemd,
+        notify_from,
         notifiers,
+        member,
     })
 }
 

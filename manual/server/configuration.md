@@ -3419,8 +3419,8 @@ the catalog do not show, such as a new `query_from`, keeps the serial.
 
 ### A member of a catalog zone
 
-A primary joins a catalog zone of this server with `catalog`, the id of the catalog zone, in its
-own `zone.toml`:
+A primary or a secondary joins a catalog zone of this server with `catalog`, the id of the catalog
+zone, in its own `zone.toml`:
 
 ```toml
 # zones/example-com/zone.toml: a primary that the catalog lists
@@ -3449,8 +3449,7 @@ the change is refused, and the refusal names the key. A catalog zone that a zone
 deleted while the zone names it. A zone at or below the name of a catalog zone that lists it is
 refused: a consumer cannot tell such a zone from a property of the catalog. A stub and a catalog
 zone refuse the four keys, because a consumer makes a secondary of each member, and those kinds
-hold no zone to transfer. This build refuses them on a secondary too. These checks run on a zone
-that is turned off as well.
+hold no zone to transfer. These checks run on a zone that is turned off as well.
 
 The revision warns, and does not refuse:
 
@@ -3549,6 +3548,62 @@ Each `[[group]]` is a profile for one value of the `group` property of the membe
 
 `name` is required in a `[[group]]`, and `[member]` refuses `name` and `take`. Two names that
 differ in case are two groups, as the `group` property of a catalog compares them octet by octet.
+
+### A member of a secondary catalog zone
+
+Each member that a secondary catalog zone makes is a zone of kind `secondary`. Its `zone.toml`
+names its catalog with three keys:
+
+```toml
+# zones/example-com-k3j9a2bq/zone.toml: a member of the catalog partner-catalog
+name = "example.com"
+kind = "secondary"
+member_of = "partner-catalog"
+member_label = "xcagvnti"
+member_groups = ["fast"]
+```
+
+| Key             | Default | Range                                         | What it does                          |
+| --------------- | ------- | --------------------------------------------- | ------------------------------------- |
+| `member_of`     |         | The id of a zone of kind `secondary_catalog`  | The catalog that made the zone        |
+| `member_label`  |         | One label of 1 to 63 octets                   | The label of the zone in its catalog  |
+| `member_groups` |         | 0 to 8 groups, each once                      | The groups of the zone in its catalog |
+
+`member_label` is required with `member_of`, and `member_groups` needs `member_of`. `member_label`
+is one label in the text form of a master file: `\.` is a dot inside the label, and `\DDD` is one
+octet. A dot at the end that no backslash escapes is refused, and case does not count. Each value
+of `member_groups` is 1 to 255 characters of printable ASCII. Every kind but a secondary refuses
+the three keys.
+
+`member_of` names a zone of kind `secondary_catalog` of the same configuration, or the change is
+refused at `member_of`. So a hand edit that deletes a catalog and keeps its members is refused, and
+the configuration in force stays. Delete the members in the same change. The check runs on a
+member that is turned off too. A group that no `[[group]]` of the catalog names is kept, and
+refuses nothing.
+
+A member takes each setting from the first place that writes it:
+
+1. its own `zone.toml`
+2. the first `[[group]]` of its catalog, in the order of the file, whose `name` is in
+   `member_groups`
+3. `[member]` of its catalog
+4. for `primaries` alone, the `primaries` of its catalog
+5. `[zones]` of `server.toml`
+
+So `primaries` is optional in the `zone.toml` of a member. A key replaces the key of a later place
+whole: an own `query_from` of one network under a `[member]` of two networks gives the one network
+alone. The first profile decides, also where it has `take = false`, and the order of
+`member_groups` does not decide. The API shows the `query_from` that the member's own file writes,
+not one that comes from its catalog.
+
+The bounds of the timers are judged on the values in force. A pair out of order is refused at the
+member's `zone.toml` where it writes a key of the pair, the upper key first. Else the refusal names
+the catalog's `zone.toml`, at the table of the upper key, or else of the lower key, such as
+`member.max_refresh`. A table that writes both keys of a pair reversed is refused at that table.
+
+`tadoru config validate` of the directory of a member checks its own file alone, so a member with
+no `primaries` passes there. This build reads the three keys and makes no member yet, because a
+change that writes a secondary catalog zone is refused.
 
 ### Updates: `[[update.allow]]`
 

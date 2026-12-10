@@ -211,6 +211,11 @@ pub(super) fn local_root_of(
         max_members: _,
         member: _,
         group: _,
+        // The member keys of a secondary catalog zone, refused by the caller through
+        // `consumer_member::refuse_keys`.
+        member_of: _,
+        member_label: _,
+        member_groups: _,
         transfer,
     } = raw;
     if !apex.is_root() {

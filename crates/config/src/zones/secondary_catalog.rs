@@ -165,12 +165,21 @@ pub(super) fn secondary_catalog_of(
     raw: &raw::Zone,
     meta: &Path,
 ) -> Result<SecondaryCatalog, ConfigError> {
+    // A secondary catalog zone is no member, so its primaries and its notifiers are its own.
     let Secondary {
-        primaries,
+        primaries: Some(primaries),
         bounds,
         zonemd,
-        notifiers,
-    } = super::secondary_of(raw, meta, SECONDARY_CATALOG, "a secondary catalog zone")?;
+        notifiers: Some(notifiers),
+        ..
+    } = super::secondary_of(raw, meta, SECONDARY_CATALOG, "a secondary catalog zone")?
+    else {
+        return Err(ConfigError::invalid(
+            meta,
+            "primaries",
+            "is missing, which the check of a secondary refuses first",
+        ));
+    };
     let member_names = member_names_of(raw.member_names.as_deref(), meta)?;
     let max_members = raw
         .max_members
@@ -442,8 +451,10 @@ pub(crate) fn secondary_catalog_ids(parts: &BTreeMap<ZoneId, Parts<'_>>) -> Vec<
 /// writes them.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CopyKeys<'a> {
-    pub(crate) primaries: &'a Primaries,
-    pub(crate) notifiers: &'a zone::Notifiers,
+    /// `None` for a member of a secondary catalog zone that writes none, which its catalog gives.
+    pub(crate) primaries: Option<&'a Primaries>,
+    /// `None` where `primaries` is.
+    pub(crate) notifiers: Option<&'a zone::Notifiers>,
     bounds: WrittenBounds,
     /// The `zonemd` that `zone.toml` writes, or `None` where the zone takes the one of `[zones]`.
     pub(crate) written_zonemd: Option<ZonemdPolicy>,
@@ -479,14 +490,14 @@ impl ZoneKind {
     pub(crate) fn copy(&self) -> Option<CopyKeys<'_>> {
         match self {
             Self::Secondary(secondary) => Some(CopyKeys {
-                primaries: &secondary.primaries,
-                notifiers: &secondary.notifiers,
+                primaries: secondary.primaries.as_ref(),
+                notifiers: secondary.notifiers.as_ref(),
                 bounds: secondary.bounds,
                 written_zonemd: secondary.zonemd,
             }),
             Self::SecondaryCatalog(catalog) => Some(CopyKeys {
-                primaries: &catalog.primaries,
-                notifiers: &catalog.notifiers,
+                primaries: Some(&catalog.primaries),
+                notifiers: Some(&catalog.notifiers),
                 bounds: catalog.bounds,
                 written_zonemd: catalog.zonemd,
             }),

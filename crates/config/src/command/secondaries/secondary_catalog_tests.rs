@@ -1,6 +1,7 @@
 //! A secondary catalog zone through the manager: the switch that keeps the kind out of a revision,
 //! a hand edit, a restore, a change of records onto it, and the commands of the witness with the
-//! server stopped, which see its copy as the copy of a secondary.
+//! server stopped, which see its copy as the copy of a secondary. Its members: a hand edit that
+//! deletes the catalog and keeps them, and the reader of one secondary, which reads the catalog.
 
 #[cfg(debug_assertions)]
 use std::sync::Arc;
@@ -230,5 +231,206 @@ fn the_witness_commands_list_the_copy_of_a_secondary_catalog() {
         copies[0].copy,
         Err(String::from("holds no copy on the disk")),
         "{copies:?}"
+    );
+}
+
+/// The `zone.toml` of the secondary catalog zone `catalog`, whose `[member]` writes a bound.
+const PARENT: &str = "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
+                      primaries = [\"192.0.2.53\"]\nmember_names = [\"partner.example\"]\n\
+                      [member]\nmin_refresh = 900\n";
+
+/// The `zone.toml` of a member of `catalog` at `name`, with `lines` after its member keys.
+fn member_text(name: &str, lines: &str) -> String {
+    format!(
+        "name = {name:?}\nkind = \"secondary\"\nmember_of = \"catalog\"\nmember_label = \
+         \"xcagvnti\"\n{lines}"
+    )
+}
+
+/// The command `name` from `origin` with `payload`.
+fn from(name: &str, origin: ChangeOrigin, payload: Payload) -> Command {
+    Command {
+        id: id(name),
+        origin,
+        revision: None,
+        payload,
+    }
+}
+
+/// The making of the file `path` with `content`.
+fn made(path: &str, content: &str) -> Payload {
+    Payload::CreateFile {
+        path: std::path::PathBuf::from(path),
+        content: String::from(content),
+    }
+}
+
+/// The deletion of the file `path`.
+fn gone(path: &str) -> Payload {
+    Payload::DeleteFile {
+        path: std::path::PathBuf::from(path),
+    }
+}
+
+/// A revision of a manager with the kind on: the catalog `catalog` and its members `shop-a` and
+/// `shop-b`, the first with primaries of its own.
+fn with_members(manager: &ConfigManager) -> u64 {
+    let batch = Payload::Batch(vec![
+        made("zones/catalog/zone.toml", PARENT),
+        made(
+            "zones/shop-a/zone.toml",
+            &member_text("a.partner.example", "primaries = [\"10.0.0.1\"]\n"),
+        ),
+        made(
+            "zones/shop-b/zone.toml",
+            &member_text("b.partner.example", ""),
+        ),
+    ]);
+    manager
+        .submit(from("members", api(), batch), NOW)
+        .expect("a catalog and its members")
+        .revision
+}
+
+/// Test 30. With the switch on, a hand edit that deletes the `zone.toml` of a catalog and keeps its
+/// members is refused at the first member, at `member_of`, and the revision in force stays. The
+/// control: the same edit that deletes the members too lands. Break: the check of `member_of`
+/// dropped, so the members read with their own files alone.
+#[test]
+fn a_hand_edit_that_deletes_a_catalog_and_leaves_its_members_is_refused() {
+    let (_dir, manager) = manager();
+    let manager = manager.with_secondary_catalogs();
+    let before = with_members(&manager);
+    let edit = Payload::Batch(vec![gone("zones/catalog/zone.toml")]);
+    let answer = manager
+        .submit(from("edit", ChangeOrigin::Filesystem, edit), NOW + 10)
+        .map(|done| done.revision);
+    let refused = refusal(answer);
+    assert_eq!(refused.setting.as_deref(), Some("member_of"), "{refused}");
+    let said = refused.to_string();
+    assert!(said.contains("zones/shop-a/zone.toml"), "{said}");
+    assert!(
+        said.contains("and this configuration holds no zone of that id"),
+        "{said}"
+    );
+    assert_eq!(manager.generations.current().unwrap(), Some(before));
+    let edit = Payload::Batch(vec![
+        gone("zones/catalog/zone.toml"),
+        gone("zones/shop-a/zone.toml"),
+        gone("zones/shop-b/zone.toml"),
+    ]);
+    let landed = manager
+        .submit(from("all", ChangeOrigin::Filesystem, edit), NOW + 20)
+        .expect("the catalog with its members");
+    assert_ne!(landed.revision, before);
+}
+
+/// Test 31. The reader of one secondary of a running revision reads its catalog too: a member with
+/// primaries of its own keeps them and takes the `min_refresh` of `[member]` of its catalog, and
+/// the answer is the member, not the catalog. The list of the refresh task holds the catalog and
+/// both members, each with its own values. Break: the catalog read only for a member with no
+/// primaries (the bound is then 300 seconds), or the find by id dropped (the answer is then the
+/// catalog).
+#[test]
+fn the_reader_of_one_secondary_reads_its_catalog() {
+    let (_dir, manager) = manager();
+    let live = std::sync::Arc::new(crate::live::Live::starting());
+    let manager = manager
+        .with_live(std::sync::Arc::clone(&live))
+        .with_secondary_catalogs();
+    with_members(&manager);
+    let snapshot = live.snapshot();
+    let shop = zone::ZoneId::new("shop-a").unwrap();
+    let found = manager
+        .zones()
+        .secondary(&snapshot, &shop)
+        .expect("the files read")
+        .expect("a secondary");
+    assert_eq!(found.id(), &shop);
+    let primaries: Vec<String> = found.primaries().iter().map(ToString::to_string).collect();
+    assert_eq!(primaries, ["10.0.0.1:53"]);
+    assert_eq!(
+        found.bounds().min_refresh(),
+        std::time::Duration::from_secs(900)
+    );
+    let all = manager
+        .zones()
+        .secondaries(&snapshot)
+        .expect("the files read");
+    let listed: Vec<(String, Vec<String>, u64)> = all
+        .iter()
+        .map(|secondary| {
+            (
+                secondary.id().to_string(),
+                secondary
+                    .primaries()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                secondary.bounds().min_refresh().as_secs(),
+            )
+        })
+        .collect();
+    let one = |primary: &str| vec![String::from(primary)];
+    let default = crate::zone_defaults::ZoneDefaults::default()
+        .copy_bounds()
+        .min_refresh()
+        .as_secs();
+    assert_eq!(
+        listed,
+        [
+            (String::from("catalog"), one("192.0.2.53:53"), default),
+            (String::from("shop-a"), one("10.0.0.1:53"), 900),
+            (String::from("shop-b"), one("192.0.2.53:53"), 900),
+        ]
+    );
+}
+
+/// Test 27. With the switch on, a change of `[member]` in the catalog's `zone.toml` alone, and of
+/// no file of a member, changes the member in force: the zone that the revision serves takes the
+/// new `query_from`, and the reader of one secondary the new `min_refresh`. Break: the reader of
+/// one secondary reads the catalog's file of the revision before.
+#[test]
+fn a_change_of_member_in_the_catalog_changes_its_members() {
+    let (_dir, manager) = manager();
+    let live = std::sync::Arc::new(crate::live::Live::starting());
+    let manager = manager
+        .with_live(std::sync::Arc::clone(&live))
+        .with_secondary_catalogs();
+    with_members(&manager);
+    let changed = PARENT.replace(
+        "[member]\nmin_refresh = 900\n",
+        "[member]\nmin_refresh = 1200\nquery_from = [\"10.9.0.0/16\"]\n",
+    );
+    let payload = Payload::ReplaceFile {
+        path: std::path::PathBuf::from("zones/catalog/zone.toml"),
+        content: changed,
+    };
+    manager
+        .submit(from("member", api(), payload), NOW + 10)
+        .expect("a change of [member]");
+    let snapshot = live.snapshot();
+    let zone = snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.id().as_str() == "shop-b")
+        .expect("the member is served");
+    let nets: Vec<String> = zone
+        .overrides()
+        .query_from()
+        .expect("the query_from of [member]")
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(nets, ["10.9.0.0/16"]);
+    let shop = zone::ZoneId::new("shop-b").unwrap();
+    let found = manager
+        .zones()
+        .secondary(&snapshot, &shop)
+        .expect("the files read")
+        .expect("a secondary");
+    assert_eq!(
+        found.bounds().min_refresh(),
+        std::time::Duration::from_secs(1200)
     );
 }

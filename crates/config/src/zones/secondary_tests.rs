@@ -77,7 +77,12 @@ fn a_secondary_compiles_to_a_zone_with_no_copy() {
     let ZoneKind::Secondary(read) = meta.kind() else {
         panic!("a secondary read as {:?}", meta.kind());
     };
-    let primaries: Vec<std::net::SocketAddr> = read.primaries().iter().copied().collect();
+    let primaries: Vec<std::net::SocketAddr> = read
+        .primaries()
+        .expect("the primaries of its file")
+        .iter()
+        .copied()
+        .collect();
     assert_eq!(primaries, vec!["10.0.0.53:53".parse().unwrap()]);
     let two = of_kind(
         "secondary",
@@ -86,7 +91,12 @@ fn a_secondary_compiles_to_a_zone_with_no_copy() {
     let ZoneKind::Secondary(two) = two.expect("two primaries").kind().clone() else {
         panic!("not a secondary");
     };
-    let two: Vec<std::net::SocketAddr> = two.primaries().iter().copied().collect();
+    let two: Vec<std::net::SocketAddr> = two
+        .primaries()
+        .expect("the primaries of its file")
+        .iter()
+        .copied()
+        .collect();
     assert_eq!(
         two,
         vec![
@@ -652,7 +662,8 @@ fn notify_from_holds_64_entries() {
     let ZoneKind::Secondary(read) = held.kind() else {
         panic!("not a secondary");
     };
-    assert_eq!(read.notifiers().from().map(<[_]>::len), Some(64));
+    let notifiers = read.notifiers().expect("the notifiers of its file");
+    assert_eq!(notifiers.from().map(<[_]>::len), Some(64));
     let refused = secondary(&list(65)).expect_err("65 networks");
     assert_eq!(refused.setting.as_deref(), Some("notify_from"));
     assert!(
@@ -715,6 +726,7 @@ fn a_link_local_primary_needs_its_link() {
     };
     let primaries: Vec<String> = read
         .notifiers()
+        .expect("the notifiers of its file")
         .primaries()
         .iter()
         .map(ToString::to_string)

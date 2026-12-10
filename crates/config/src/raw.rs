@@ -1390,6 +1390,19 @@ pub struct Zone {
     /// profiles at most, each with its own `name`. A member takes the first profile, in the order
     /// of the file, that names one of its groups. On a secondary catalog zone alone.
     pub group: Option<Vec<MemberSettings>>,
+    /// The id of the secondary catalog zone of this server that made this zone, a zone of kind
+    /// `secondary_catalog` in the same revision. The zone then takes each setting that its own
+    /// file leaves out from that catalog, and `primaries` is optional. On a secondary alone, with
+    /// `member_label`. The catalog writes it in each member that it makes.
+    pub member_of: Option<String>,
+    /// The label of this zone in its secondary catalog zone: one label in the text form of a
+    /// master file, with `\.` and `\DDD` escapes, 1 to 63 octets, in any case. Required with
+    /// `member_of`, and on a secondary alone.
+    pub member_label: Option<String>,
+    /// The groups of this zone in its secondary catalog zone: 0 to 8 values, each 1 to 255
+    /// characters of printable ASCII, and each once. The member takes the first `[[group]]` of
+    /// the catalog, in the order of its file, that names one of them. Needs `member_of`.
+    pub member_groups: Option<Vec<String>>,
 }
 
 /// `[member]` and each `[[group]]` of the `zone.toml` of a secondary catalog zone: the settings of
@@ -1817,6 +1830,9 @@ mod tests {
             transfer: Some(ZoneTransfer { allow: None }),
             member: Some(MemberSettings::default()),
             group: Some(Vec::new()),
+            member_of: Some(String::from("catalog-example")),
+            member_label: Some(String::from("xcagvnti")),
+            member_groups: Some(vec![String::from("operator-x-foo")]),
         };
         // The nine settings that `[member]` and a `[[group]]` take. The keys that they refuse
         // are left `None`, and so are left out: they have no row of their own.
