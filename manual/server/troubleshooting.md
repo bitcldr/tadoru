@@ -580,8 +580,9 @@ before you apply anything. It reads the zone alone: a bound of a secondary again
 
 | The refusal says                                    | What to change                                                          |
 | --------------------------------------------------- | ----------------------------------------------------------------------- |
-| `that this build reads and does not serve yet`      | Delete the local root, and the walk asks the root servers. The server serves no local root yet |
-| `is not a kind of zone`                             | Write `primary`, `stub`, `secondary`, `catalog` or `local_root`         |
+| `that this build reads and does not serve yet`      | Delete the local root, and the walk asks the root servers. The server serves no local root yet. For a secondary catalog zone, delete the zone, or make it again as a secondary. The server serves no secondary catalog zone yet |
+| `is not a kind of zone`                             | Write `primary`, `stub`, `secondary`, `catalog`, `local_root` or `secondary_catalog` |
+| `is a key of a secondary catalog zone`              | Delete the key, or set `kind = "secondary_catalog"` (on a local root: delete the key) |
 | `is a key of a stub zone`                           | Delete the key, or set `kind = "stub"` (on a local root: delete the key) |
 | `is a key of a primary zone`                        | Delete the key, or set `kind = "primary"` (on a local root: delete the key) |
 | `is a key of a secondary zone`                      | Delete the key, or set `kind = "secondary"` (on a local root: delete the key) |

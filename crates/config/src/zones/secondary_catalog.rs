@@ -1,0 +1,505 @@
+//! The kind `secondary_catalog` in `zone.toml`: a secondary whose records are a catalog zone of
+//! another server (RFC 9432), from which this server makes its members.
+//!
+//! It takes the keys of a secondary, with the same checks, and four more: `member_names`,
+//! `max_members`, `[member]` and `[[group]]`. Its copy is the copy of a secondary: the read of a
+//! set compiles it and lists it as one ([`ZoneKind::copies`], [`ZoneKind::copy`]), and each barrier
+//! of a journal refuses a write onto it by its word (`says_secondary`). Each of the four keys is
+//! refused on every other kind. This build reads the kind and does not serve it yet.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use dns_proto::{IpNet, Name};
+use zone::catalog::GroupValue;
+use zone::{NotifyTargets, TransferRules, ZoneId};
+
+use super::{
+    LOCAL_ROOT, META, Parts, Primaries, SECONDARY_CATALOG, Secondary, WrittenBounds, ZoneKind,
+    ZonemdPolicy,
+};
+use crate::error::ConfigError;
+use crate::raw;
+
+/// The most names that `member_names` holds.
+pub const MAX_MEMBER_NAMES: usize = 64;
+
+/// The most members that `max_members` allows: the zones of an operator.
+pub const MAX_MEMBERS: u32 = 200;
+const _: () = assert!(MAX_MEMBERS as usize == zone::MAX_ZONES);
+
+/// The members that a secondary catalog zone makes where `max_members` is left out.
+pub const DEFAULT_MAX_MEMBERS: u32 = 50;
+
+/// The most `[[group]]` profiles of one secondary catalog zone.
+pub const MAX_PROFILES: usize = 16;
+
+/// What a secondary catalog zone says: the keys of the copy of its own records, as a secondary
+/// holds them, and the keys that say which members it makes and with which settings. Only
+/// [`super::validate_meta`] makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecondaryCatalog {
+    primaries: Primaries,
+    notifiers: zone::Notifiers,
+    bounds: WrittenBounds,
+    zonemd: Option<ZonemdPolicy>,
+    member_names: Vec<Name<'static>>,
+    max_members: u32,
+    member: MemberSettings,
+    groups: Vec<Profile>,
+}
+
+impl SecondaryCatalog {
+    /// The servers that the catalog copies its own records from, in the order of the file.
+    pub fn primaries(&self) -> &Primaries {
+        &self.primaries
+    }
+
+    /// Who can notify the catalog: its primaries, and the `notify_from` of its `zone.toml`.
+    pub fn notifiers(&self) -> &zone::Notifiers {
+        &self.notifiers
+    }
+
+    /// The `zonemd` that `zone.toml` writes for the copy of the catalog, or `None` where it takes
+    /// the one of `[zones]`.
+    pub fn written_zonemd(&self) -> Option<ZonemdPolicy> {
+        self.zonemd
+    }
+
+    /// The names under which the catalog makes its members, each once, in the order of the file.
+    pub fn member_names(&self) -> &[Name<'static>] {
+        &self.member_names
+    }
+
+    /// The most members that the catalog makes.
+    pub fn max_members(&self) -> u32 {
+        self.max_members
+    }
+
+    /// `[member]`: the settings of each member, where its own file and its profile write none.
+    pub fn member(&self) -> &MemberSettings {
+        &self.member
+    }
+
+    /// The `[[group]]` profiles, in the order of the file.
+    pub fn groups(&self) -> &[Profile] {
+        &self.groups
+    }
+
+    /// Whether `member_names` holds the root, so the catalog can make a member of any name.
+    pub(super) fn covers_every_name(&self) -> bool {
+        self.member_names.iter().any(Name::is_root)
+    }
+}
+
+/// The settings of `[member]` or of one `[[group]]`, each checked as the key of the same name of
+/// `zone.toml` is, and each `None` where the table writes none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemberSettings {
+    primaries: Option<Primaries>,
+    query_from: Option<Vec<IpNet>>,
+    notify: Option<NotifyTargets>,
+    transfer: Option<TransferRules>,
+    notify_from: Option<Vec<IpNet>>,
+    bounds: [Option<u32>; 4],
+}
+
+impl MemberSettings {
+    pub fn primaries(&self) -> Option<&Primaries> {
+        self.primaries.as_ref()
+    }
+
+    pub fn query_from(&self) -> Option<&[IpNet]> {
+        self.query_from.as_deref()
+    }
+
+    pub fn notify(&self) -> Option<&NotifyTargets> {
+        self.notify.as_ref()
+    }
+
+    /// The rules of `[[member.transfer.allow]]` or `[[group.transfer.allow]]`, where the table
+    /// writes `transfer`.
+    pub fn transfer(&self) -> Option<&TransferRules> {
+        self.transfer.as_ref()
+    }
+
+    pub fn notify_from(&self) -> Option<&[IpNet]> {
+        self.notify_from.as_deref()
+    }
+
+    /// `min_refresh`, `max_refresh`, `min_retry` and `max_retry`, in that order, each `None` where
+    /// the table writes none.
+    pub fn bounds(&self) -> [Option<u32>; 4] {
+        self.bounds
+    }
+}
+
+/// One `[[group]]` profile: the group that it is for, whether a member of that group is made, and
+/// its settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    name: GroupValue,
+    take: bool,
+    settings: MemberSettings,
+}
+
+impl Profile {
+    /// The value of `group` that the profile is for.
+    pub fn name(&self) -> &GroupValue {
+        &self.name
+    }
+
+    /// Whether a member of the group is made.
+    pub fn take(&self) -> bool {
+        self.take
+    }
+
+    pub fn settings(&self) -> &MemberSettings {
+        &self.settings
+    }
+}
+
+/// The keys of a secondary catalog zone, checked: those of a secondary, as a secondary checks
+/// them, then `member_names`, `max_members`, `[member]` and each `[[group]]`.
+pub(super) fn secondary_catalog_of(
+    raw: &raw::Zone,
+    meta: &Path,
+) -> Result<SecondaryCatalog, ConfigError> {
+    let Secondary {
+        primaries,
+        bounds,
+        zonemd,
+        notifiers,
+    } = super::secondary_of(raw, meta, SECONDARY_CATALOG, "a secondary catalog zone")?;
+    let member_names = member_names_of(raw.member_names.as_deref(), meta)?;
+    let max_members = raw
+        .max_members
+        .map(|value| crate::check::in_range(meta, "max_members", value, (1, MAX_MEMBERS), ""))
+        .transpose()?
+        .unwrap_or(DEFAULT_MAX_MEMBERS);
+    let member = match raw.member.as_ref() {
+        Some(table) => settings_of(table, meta, "member", false)?,
+        None => MemberSettings::default(),
+    };
+    let groups = groups_of(raw.group.as_deref().unwrap_or_default(), meta)?;
+    Ok(SecondaryCatalog {
+        primaries,
+        notifiers,
+        bounds,
+        zonemd,
+        member_names,
+        max_members,
+        member,
+        groups,
+    })
+}
+
+/// `member_names`: required, 1 to [`MAX_MEMBER_NAMES`] names, each a name, and each once in any
+/// case. The root is a name here: it covers every name, and the read of the zone warns of it.
+fn member_names_of(
+    written: Option<&[String]>,
+    meta: &Path,
+) -> Result<Vec<Name<'static>>, ConfigError> {
+    let refused = |setting: &str, problem: String| ConfigError::invalid(meta, setting, problem);
+    let why = "a secondary catalog zone makes members only at or below the names that it lists";
+    let written = match written {
+        None => {
+            return Err(refused(
+                "member_names",
+                format!("is missing, and {why}. Write the names, such as [\"example.com\"]"),
+            ));
+        }
+        Some([]) => return Err(refused("member_names", format!("holds no name, and {why}"))),
+        Some(written) => written,
+    };
+    if written.len() > MAX_MEMBER_NAMES {
+        return Err(refused(
+            "member_names",
+            format!(
+                "holds {} names, and a secondary catalog zone holds {MAX_MEMBER_NAMES} at most",
+                written.len()
+            ),
+        ));
+    }
+    let mut names: Vec<Name<'static>> = Vec::with_capacity(written.len());
+    for (at, text) in written.iter().enumerate() {
+        let setting = format!("member_names[{at}]");
+        let name = Name::from_text(text)
+            .ok_or_else(|| refused(&setting, format!("{text:?} is not a name")))?;
+        // Two names that differ in case alone are one name in the DNS.
+        if names.contains(&name) {
+            return Err(refused(
+                &setting,
+                format!("names {name} twice, in any case, and the list names each name once"),
+            ));
+        }
+        names.push(name);
+    }
+    Ok(names)
+}
+
+/// The `[[group]]` profiles: at most [`MAX_PROFILES`], each with a `name` of its own.
+fn groups_of(written: &[raw::MemberSettings], meta: &Path) -> Result<Vec<Profile>, ConfigError> {
+    if written.len() > MAX_PROFILES {
+        return Err(ConfigError::invalid(
+            meta,
+            "group",
+            format!(
+                "holds {} profiles, and a secondary catalog zone holds {MAX_PROFILES} at most",
+                written.len()
+            ),
+        ));
+    }
+    let mut groups: Vec<Profile> = Vec::with_capacity(written.len());
+    for (at, table) in written.iter().enumerate() {
+        let place = format!("group[{at}]");
+        let setting = format!("{place}.name");
+        let Some(text) = table.name.as_deref() else {
+            return Err(ConfigError::invalid(
+                meta,
+                &setting,
+                "is missing, and a profile names the group of the members that take it",
+            ));
+        };
+        let name = GroupValue::new(text.as_bytes()).ok_or_else(|| {
+            ConfigError::invalid(
+                meta,
+                &setting,
+                format!(
+                    "holds {text:?}, and a group is 1 to 255 characters of printable ASCII, from \
+                     the space to ~"
+                ),
+            )
+        })?;
+        // A value of `group` is compared octet by octet, so two cases are two groups.
+        if let Some(first) = groups.iter().position(|profile| profile.name == name) {
+            return Err(ConfigError::invalid(
+                meta,
+                &setting,
+                format!(
+                    "holds {text:?}, the name of group[{first}] too, and a file names each group \
+                     once"
+                ),
+            ));
+        }
+        let settings = settings_of(table, meta, &place, true)?;
+        groups.push(Profile {
+            name,
+            take: table.take.unwrap_or(true),
+            settings,
+        });
+    }
+    Ok(groups)
+}
+
+/// The settings of the table `place` of `meta`, `member` or `group[i]`, each checked by the check
+/// of the key of the same name of `zone.toml`, with its setting named under `place`. A key that a
+/// member takes from no such table is refused with the words of its kind. `name` and `take` are
+/// read by the caller where `profile` is true, and refused in `[member]`.
+fn settings_of(
+    table: &raw::MemberSettings,
+    meta: &Path,
+    place: &str,
+    profile: bool,
+) -> Result<MemberSettings, ConfigError> {
+    let primary = "is a key of a primary zone, and each member of a secondary catalog zone is a \
+                   secondary. Delete it";
+    let stub = "is a key of a stub zone, and each member of a secondary catalog zone is a \
+                secondary. Delete it";
+    let group = "is a key of a [[group]] profile, and [member] holds the settings of every member. \
+                 Delete it, or move it into a [[group]]";
+    let refused = [
+        ("update", table.update.is_some(), primary),
+        ("default_ttl", table.default_ttl.is_some(), primary),
+        ("ns_ttl", table.ns_ttl.is_some(), primary),
+        ("serial", table.serial.is_some(), primary),
+        ("record_expiry", table.record_expiry.is_some(), primary),
+        ("dnssec", table.dnssec.is_some(), stub),
+        ("rebind_protection", table.rebind_protection.is_some(), stub),
+        (
+            "enabled",
+            table.enabled.is_some(),
+            "is a key of a zone, and a member turns off in its own zone.toml. Delete it",
+        ),
+        (
+            "zonemd",
+            table.zonemd.is_some(),
+            "is a key of a secondary zone, and a member takes zonemd from its own zone.toml or \
+             from [zones] of server.toml. Delete it",
+        ),
+        ("name", !profile && table.name.is_some(), group),
+        ("take", !profile && table.take.is_some(), group),
+    ];
+    if let Some((key, _, why)) = refused.iter().find(|(_, set, _)| *set) {
+        return Err(ConfigError::invalid(meta, &format!("{place}.{key}"), *why));
+    }
+    let setting = |key: &str| format!("{place}.{key}");
+    let primaries = match table.primaries.as_deref() {
+        None => None,
+        Some([]) => {
+            return Err(ConfigError::invalid(
+                meta,
+                &setting("primaries"),
+                "holds no address. Write the addresses of the primaries of the members, or \
+                 delete it to take the primaries of the catalog",
+            ));
+        }
+        Some(written) => Some(super::primaries_of(
+            written,
+            meta,
+            &setting("primaries"),
+            "a member",
+            crate::server::Server::MAX_DESTINATIONS,
+        )?),
+    };
+    let query_from = table
+        .query_from
+        .as_deref()
+        .map(|entries| crate::node::client_ranges(meta, &setting("query_from"), entries))
+        .transpose()?;
+    let notify = table
+        .notify
+        .as_deref()
+        .map(|entries| crate::notify::list_of(meta, &setting("notify"), entries))
+        .transpose()?;
+    let transfer =
+        crate::transfer::rules_of(meta, &setting("transfer.allow"), table.transfer.as_ref())?;
+    let notify_from = table
+        .notify_from
+        .as_deref()
+        .map(|entries| crate::notify::networks_of(meta, &setting("notify_from"), entries))
+        .transpose()?;
+    let bounds = WrittenBounds([
+        table.min_refresh,
+        table.max_refresh,
+        table.min_retry,
+        table.max_retry,
+    ]);
+    super::check_bounds(meta, &format!("{place}."), bounds)?;
+    Ok(MemberSettings {
+        primaries,
+        query_from,
+        notify,
+        transfer,
+        notify_from,
+        bounds: bounds.0,
+    })
+}
+
+/// The refusal of a key of a secondary catalog zone, `member_names`, `max_members`, `[member]`
+/// or `[[group]]`, on a zone of the kind `kind`, which reads none of them.
+pub(super) fn refuse_keys(raw: &raw::Zone, meta: &Path, kind: &str) -> Result<(), ConfigError> {
+    let way_out = match kind {
+        // No secondary catalog zone is at the root, so a local root has one way out.
+        LOCAL_ROOT => String::from("Delete it"),
+        _ => format!("Delete it, or set kind = {SECONDARY_CATALOG:?}"),
+    };
+    for (key, set) in [
+        ("member_names", raw.member_names.is_some()),
+        ("max_members", raw.max_members.is_some()),
+        ("member", raw.member.is_some()),
+        ("group", raw.group.is_some()),
+    ] {
+        if set {
+            return Err(ConfigError::invalid(
+                meta,
+                key,
+                format!(
+                    "is a key of a secondary catalog zone, and this zone is {kind:?}. {way_out}"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The ids of the secondary catalog zones of the files of a set, as the applier holds them, by the
+/// `kind` of each `zone.toml`, in the order of the ids, with no other check: what the switch of
+/// the manager refuses. A file of a zone that is not text is refused, as the write path refuses it.
+pub(crate) fn secondary_catalogs_in_set(
+    root: &Path,
+    files: &crate::generation::FileSet,
+) -> Result<Vec<ZoneId>, ConfigError> {
+    Ok(secondary_catalog_ids(&super::metas_of_set(root, files)?))
+}
+
+/// The ids of the secondary catalog zones of `parts`, by the `kind` of each `zone.toml`, in the
+/// order of the ids, with no other check. A text that does not read says no kind.
+pub(crate) fn secondary_catalog_ids(parts: &BTreeMap<ZoneId, Parts<'_>>) -> Vec<ZoneId> {
+    parts
+        .iter()
+        .filter(|(_, parts)| {
+            parts
+                .meta
+                .as_deref()
+                .is_some_and(|meta| super::says_kind(meta, SECONDARY_CATALOG))
+        })
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// The keys of the copy of a zone that copies its records from its primaries, as its `zone.toml`
+/// writes them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CopyKeys<'a> {
+    pub(crate) primaries: &'a Primaries,
+    pub(crate) notifiers: &'a zone::Notifiers,
+    bounds: WrittenBounds,
+    /// The `zonemd` that `zone.toml` writes, or `None` where the zone takes the one of `[zones]`.
+    pub(crate) written_zonemd: Option<ZonemdPolicy>,
+}
+
+impl CopyKeys<'_> {
+    /// What a copy needs of its ZONEMD record to load: the `zonemd` of `zone.toml`, in place of
+    /// the `zonemd` of `[zones]` in `defaults`, which gives it where the file writes none.
+    pub(crate) fn zonemd(&self, defaults: &crate::zone_defaults::ZoneDefaults) -> ZonemdPolicy {
+        self.written_zonemd.unwrap_or(defaults.zonemd())
+    }
+
+    /// The bounds of the timers of the copy: each key that `zone.toml` writes, in place of the key
+    /// of `[zones]` in `defaults`. A pair out of order is refused, naming the key of `meta`.
+    pub(crate) fn bounds(
+        &self,
+        defaults: &crate::zone_defaults::ZoneDefaults,
+        meta: &Path,
+    ) -> Result<zone::copy::CopyBounds, ConfigError> {
+        crate::zone_defaults::copy_bounds_of(meta, "", self.bounds.0, defaults.copy_bounds())
+    }
+}
+
+impl ZoneKind {
+    /// Whether the kind copies its records from its primaries: a secondary and a secondary catalog
+    /// zone. It reads the kind alone, whatever keys the zone writes.
+    pub(crate) fn copies(&self) -> bool {
+        matches!(self, Self::Secondary(_) | Self::SecondaryCatalog(_))
+    }
+
+    /// The keys of the copy of the zone, where its kind copies its records from its primaries: a
+    /// secondary and a secondary catalog zone. `None` for every other kind.
+    pub(crate) fn copy(&self) -> Option<CopyKeys<'_>> {
+        match self {
+            Self::Secondary(secondary) => Some(CopyKeys {
+                primaries: &secondary.primaries,
+                notifiers: &secondary.notifiers,
+                bounds: secondary.bounds,
+                written_zonemd: secondary.zonemd,
+            }),
+            Self::SecondaryCatalog(catalog) => Some(CopyKeys {
+                primaries: &catalog.primaries,
+                notifiers: &catalog.notifiers,
+                bounds: catalog.bounds,
+                written_zonemd: catalog.zonemd,
+            }),
+            Self::Primary | Self::Stub(_) | Self::Catalog | Self::LocalRoot(_) => None,
+        }
+    }
+}
+
+/// The words of the warning of a secondary catalog zone whose `member_names` holds the root.
+pub(super) fn every_name_warning() -> String {
+    format!(
+        "member_names holds \".\", so the catalog can make a member of every name that no zone \
+         and no forward of this server covers. Name the domains of its members in {META} where \
+         that is not meant"
+    )
+}

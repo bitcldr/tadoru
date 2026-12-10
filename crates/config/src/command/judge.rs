@@ -69,6 +69,7 @@ impl crate::command::Locked<'_> {
         self.refuse_secondaries_over_journals(&secondaries)?;
         self.refuse_catalogs(files)?;
         self.refuse_local_roots(files)?;
+        self.refuse_secondary_catalogs(files)?;
         #[cfg(test)]
         if let Some(place) = self.places_for_tests.get()
             && let Some((contents, _)) = files.get(std::path::Path::new(crate::node::FILE))

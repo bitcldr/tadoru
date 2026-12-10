@@ -49,6 +49,10 @@ mod local_root;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod local_root_tests;
+mod secondary_catalog;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod secondary_catalog_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod secondary_tests;
@@ -63,6 +67,11 @@ pub(crate) use local_root::local_roots_in_set;
 pub use local_root::{
     LocalRoot, LocalRootZone, MAX_SOURCES, RootSources, local_root_ids, local_root_in,
 };
+pub use secondary_catalog::{
+    DEFAULT_MAX_MEMBERS, MAX_MEMBER_NAMES, MAX_MEMBERS, MAX_PROFILES, MemberSettings, Profile,
+    SecondaryCatalog,
+};
+pub(crate) use secondary_catalog::{secondary_catalog_ids, secondary_catalogs_in_set};
 pub use zonemd::ZonemdPolicy;
 pub(crate) use zonemd::policy_of as zonemd_of;
 
@@ -93,6 +102,10 @@ pub const CATALOG: &str = "catalog";
 /// The word of a local root in `kind`: a copy of the root zone for the walk of this server alone
 /// (RFC 8806), the one zone at the name `.`.
 pub const LOCAL_ROOT: &str = "local_root";
+
+/// The word of a secondary catalog zone in `kind`: a secondary whose records are a catalog zone of
+/// another server (RFC 9432), from which this server makes its members.
+pub const SECONDARY_CATALOG: &str = "secondary_catalog";
 
 /// The keys of `zone.toml` that a primary alone takes, which every other kind refuses.
 const PRIMARY_KEYS: [&str; 5] = ["update", "default_ttl", "ns_ttl", "serial", "record_expiry"];
@@ -133,7 +146,8 @@ impl ZoneMeta {
     }
 
     /// Whether the zone keeps its records in `records.zone`: a primary and a static stub do, and a
-    /// stub that learns its servers, a secondary, a catalog zone and a local root do not.
+    /// stub that learns its servers, a secondary, a catalog zone, a local root and a secondary
+    /// catalog zone do not.
     pub fn has_records(&self) -> bool {
         !matches!(
             self.kind,
@@ -143,6 +157,7 @@ impl ZoneMeta {
             }) | ZoneKind::Secondary(_)
                 | ZoneKind::Catalog
                 | ZoneKind::LocalRoot(_)
+                | ZoneKind::SecondaryCatalog(_)
         )
     }
 }
@@ -161,6 +176,9 @@ pub enum ZoneKind {
     /// A copy of the root zone for the walk of this server, which answers no client and has no
     /// place in the set of zones.
     LocalRoot(LocalRoot),
+    /// A secondary whose records are a catalog zone of another server, from which this server
+    /// makes its members.
+    SecondaryCatalog(Box<SecondaryCatalog>),
 }
 
 /// What a secondary zone says about where it copies its records from, and the bounds of its
@@ -179,12 +197,6 @@ impl Secondary {
         &self.primaries
     }
 
-    /// What a copy needs of its ZONEMD record to load: the `zonemd` of `zone.toml`, in place of
-    /// the `zonemd` of `[zones]` in `defaults`, which gives it where the file writes none.
-    pub fn zonemd(&self, defaults: &crate::zone_defaults::ZoneDefaults) -> ZonemdPolicy {
-        self.zonemd.unwrap_or(defaults.zonemd())
-    }
-
     /// The `zonemd` that `zone.toml` writes, or `None` where the zone takes the one of `[zones]`.
     pub fn written_zonemd(&self) -> Option<ZonemdPolicy> {
         self.zonemd
@@ -194,18 +206,6 @@ impl Secondary {
     /// `None` where the zone takes the one of `[zones]`, which the query path reads.
     pub fn notifiers(&self) -> &zone::Notifiers {
         &self.notifiers
-    }
-
-    /// The bounds of the timers of the copy: each key that `zone.toml` writes, in place of the key
-    /// of `[zones]` in `defaults`, which gives the rest. A pair out of order, such as a
-    /// `min_refresh` of the file above the `max_refresh` of `[zones]`, is refused, naming the key
-    /// of the file. `meta` is what a refusal names.
-    pub fn bounds(
-        &self,
-        defaults: &crate::zone_defaults::ZoneDefaults,
-        meta: &Path,
-    ) -> Result<zone::copy::CopyBounds, ConfigError> {
-        crate::zone_defaults::copy_bounds_of(meta, "", self.bounds.0, defaults.copy_bounds())
     }
 }
 
@@ -981,7 +981,8 @@ fn read_entry(
                 ZoneKind::Primary
                 | ZoneKind::Secondary(_)
                 | ZoneKind::Catalog
-                | ZoneKind::LocalRoot(_) => {
+                | ZoneKind::LocalRoot(_)
+                | ZoneKind::SecondaryCatalog(_) => {
                     format!("is missing, and a zone is {META} with {RECORDS}")
                 }
             };
@@ -1009,14 +1010,15 @@ fn read_entry(
                 ),
             ));
         }
-        (false, Some(_)) if matches!(checked.kind(), ZoneKind::Secondary(_)) => {
+        (false, Some(_)) if checked.kind().copies() => {
+            let word = copy_word(checked.kind());
             return Err(ConfigError::invalid(
                 &records_path,
                 "zones",
                 format!(
-                    "is here beside kind = {SECONDARY:?} in {META}, and a secondary zone copies \
-                     its records from its primaries and holds no {RECORDS}. Delete {RECORDS}, or \
-                     set kind = {KIND:?} to serve the records of this file"
+                    "is here beside kind = {word:?} in {META}, and a secondary zone copies its \
+                     records from its primaries and holds no {RECORDS}. Delete {RECORDS}, or set \
+                     kind = {KIND:?} to serve the records of this file"
                 ),
             ));
         }
@@ -1063,7 +1065,7 @@ fn read_entry(
         }
         return Ok(Entry::LocalRoot(id.clone()));
     }
-    if let ZoneKind::Secondary(_) = checked.kind()
+    if checked.kind().copies()
         && let Some(name) = parts.included.keys().next()
     {
         return Err(ConfigError::invalid(
@@ -1138,10 +1140,18 @@ fn read_entry(
     // A secondary is in the set before it holds a copy, so it answers SERVFAIL for its names, and
     // counts toward the zones of an operator. Its copy comes from its primaries, never from the
     // configuration.
-    if let ZoneKind::Secondary(secondary) = checked.kind() {
+    if checked.kind().copies() {
+        if let ZoneKind::SecondaryCatalog(catalog) = checked.kind()
+            && catalog.covers_every_name()
+            && logging == Logging::Warn
+        {
+            let warning = secondary_catalog::every_name_warning();
+            tracing::warn!(path = %meta_path.display(), "{warning}");
+        }
         // Who can notify it rides with the zone, so the query path reads its primaries and its
         // `notify_from` from the zone that it finds at the apex, and a copy keeps them.
-        let overrides = overrides.with_notifiers(Some(secondary.notifiers().clone()));
+        let notifiers = checked.kind().copy().map(|copy| copy.notifiers.clone());
+        let overrides = overrides.with_notifiers(notifiers);
         let zone = Zone::unloaded(id.clone(), checked.apex().clone())
             .with_policy(policy)
             .with_enabled(checked.enabled())
@@ -1271,11 +1281,11 @@ impl SecondaryZone {
 }
 
 /// The secondary zones of a set, in the order of the ids: each entry whose `zone.toml` says
-/// `kind = "secondary"`, with the bounds of its timers and its `zonemd` taken from it and else from
-/// `defaults`, the `[zones]` of the `server.toml` of the set. A pair of bounds out of order, such
-/// as a `min_refresh` of the zone above the `max_refresh` of `[zones]`, is refused, naming the key
-/// of the `zone.toml`. The rest of the zone, the refusal of a `records.zone` beside it too, is
-/// [`assemble`]'s.
+/// `kind = "secondary"` or `kind = "secondary_catalog"`, with the bounds of its timers and its
+/// `zonemd` taken from it and else from `defaults`, the `[zones]` of the `server.toml` of the set.
+/// A pair of bounds out of order, such as a `min_refresh` of the zone above the `max_refresh` of
+/// `[zones]`, is refused, naming the key of the `zone.toml`. The rest of the zone, the refusal of a
+/// `records.zone` beside it too, is [`assemble`]'s.
 pub fn secondaries_in(
     root: &Path,
     parts: &BTreeMap<ZoneId, Parts<'_>>,
@@ -1290,16 +1300,16 @@ pub fn secondaries_in(
         let raw: raw::Zone = toml::from_str(meta)
             .map_err(|error| ConfigError::unparsable(&meta_path, &error, meta))?;
         let checked = validate_meta(&raw, &meta_path)?;
-        let ZoneKind::Secondary(secondary) = checked.kind() else {
+        let Some(copy) = checked.kind().copy() else {
             continue;
         };
         secondaries.push(SecondaryZone {
             id: id.clone(),
             apex: checked.apex().clone(),
-            primaries: secondary.primaries().clone(),
-            bounds: secondary.bounds(defaults, &meta_path)?,
-            zonemd: secondary.zonemd(defaults),
-            written_zonemd: secondary.written_zonemd(),
+            primaries: copy.primaries.clone(),
+            bounds: copy.bounds(defaults, &meta_path)?,
+            zonemd: copy.zonemd(defaults),
+            written_zonemd: copy.written_zonemd,
         });
     }
     Ok(secondaries)
@@ -1353,10 +1363,18 @@ pub(crate) fn secondary_ids(
         .collect()
 }
 
-/// Whether the text of a `zone.toml` says `kind = "secondary"`. A text that does not read says
-/// no kind.
+/// Whether the text of a `zone.toml` says `kind = "secondary"` or `kind = "secondary_catalog"`,
+/// a kind whose records come from its primaries. A text that does not read says no kind.
 pub(crate) fn says_secondary(meta: &str) -> bool {
-    says_kind(meta, SECONDARY)
+    says_kind(meta, SECONDARY) || says_kind(meta, SECONDARY_CATALOG)
+}
+
+/// The word of the kind of a zone whose kind copies its records from its primaries.
+fn copy_word(kind: &ZoneKind) -> &'static str {
+    match kind {
+        ZoneKind::SecondaryCatalog(_) => SECONDARY_CATALOG,
+        _ => SECONDARY,
+    }
 }
 
 /// Whether the text of a `zone.toml` says `kind = "catalog"`. A text that does not read says no
@@ -1398,9 +1416,9 @@ pub(crate) fn catalogs_in_set(
 
 /// The refusal of a set that holds the zones `ids` of the kind `kind`, the word of a kind of zone
 /// that this build reads and does not serve yet, naming `kind` of the `zone.toml` of the first
-/// under `root`: a local root. A manager that keeps the kind refused, a restore before it
-/// replaces anything, and `tadoru config validate` of a zone each refuse with it. A start does not
-/// judge the kind: a start that refused would take every answer down.
+/// under `root`: a local root or a secondary catalog zone. A manager that keeps the kind refused,
+/// a restore before it replaces anything, and `tadoru config validate` of a zone each refuse with
+/// it. A start does not judge the kind: a start that refused would take every answer down.
 ///
 /// # Errors
 ///
@@ -1412,6 +1430,7 @@ pub fn refuse_unserved_kind(root: &Path, kind: &str, ids: &[&ZoneId]) -> Result<
     // A primary at the root is refused, so a local root has one way out.
     let way_out = match kind {
         LOCAL_ROOT => "Delete the zone, and the walk asks the root servers",
+        SECONDARY_CATALOG => "Delete the zone, or make it again as a secondary",
         _ => "Delete the zone, or make it again as a primary",
     };
     Err(ConfigError::invalid(
@@ -1456,8 +1475,8 @@ pub fn stub_set_refused(root: &Path, error: &zone::StubSetError) -> ConfigError 
 /// and it has nothing to transfer. A secondary and a catalog zone take `query_from`, `notify` and
 /// `transfer`, and [`validate_meta`] refuses the keys of a primary on them. The rules of
 /// `[[transfer.allow]]` replace those of `[zones]` whole, and so does the list of `notify`. A
-/// catalog zone whose file writes no `query_from` answers loopback alone ([`QUERY_FROM`]), not the
-/// `query_from` of `[zones]`.
+/// catalog zone and a secondary catalog zone whose file writes no `query_from` answer loopback
+/// alone ([`QUERY_FROM`]), not the `query_from` of `[zones]`.
 pub fn overrides_of(
     raw: &raw::Zone,
     checked: &ZoneMeta,
@@ -1505,7 +1524,13 @@ pub fn overrides_of(
         .transpose()?;
     let query_from = match raw.query_from.as_deref() {
         Some(entries) => Some(crate::node::client_ranges(meta, "query_from", entries)?),
-        None if matches!(checked.kind(), ZoneKind::Catalog) => Some(catalog_zone::loopback()),
+        None if matches!(
+            checked.kind(),
+            ZoneKind::Catalog | ZoneKind::SecondaryCatalog(_)
+        ) =>
+        {
+            Some(catalog_zone::loopback())
+        }
         None => None,
     };
     let default_query_from = raw.query_from.is_none() && query_from.is_some();
@@ -1588,7 +1613,8 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigErr
         ));
     }
 
-    let kind = match raw.kind.as_deref().unwrap_or(KIND) {
+    let word = raw.kind.as_deref().unwrap_or(KIND);
+    let kind = match word {
         KIND => {
             // The keys of a stub on a primary say something that nothing reads.
             for (key, set) in [
@@ -1614,7 +1640,10 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigErr
             refuse_secondary_keys(raw, meta, STUB)?;
             ZoneKind::Stub(stub_of(raw, meta)?)
         }
-        SECONDARY => ZoneKind::Secondary(secondary_of(raw, meta)?),
+        SECONDARY => ZoneKind::Secondary(secondary_of(raw, meta, SECONDARY, "a secondary")?),
+        SECONDARY_CATALOG => ZoneKind::SecondaryCatalog(Box::new(
+            secondary_catalog::secondary_catalog_of(raw, meta)?,
+        )),
         CATALOG => {
             catalog_zone::check_apex(&apex, meta)?;
             catalog_of(raw, meta)?;
@@ -1627,11 +1656,14 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigErr
                 "kind",
                 format!(
                     "{other:?} is not a kind of zone. The kinds are {KIND:?}, {STUB:?}, \
-                     {SECONDARY:?}, {CATALOG:?} and {LOCAL_ROOT:?}"
+                     {SECONDARY:?}, {CATALOG:?}, {LOCAL_ROOT:?} and {SECONDARY_CATALOG:?}"
                 ),
             ));
         }
     };
+    if word != SECONDARY_CATALOG {
+        secondary_catalog::refuse_keys(raw, meta, word)?;
+    }
     let member = catalog_member::member_of(raw, meta, &kind)?;
     Ok(ZoneMeta {
         apex,
@@ -1768,15 +1800,22 @@ fn catalog_of(raw: &raw::Zone, meta: &Path) -> Result<(), ConfigError> {
 /// The keys of a secondary zone, checked: `primaries`, one at least, the four bounds of its timers,
 /// each within its range, and each pair in order where the file writes both, `zonemd`, one of
 /// its words, and `notify_from`, 64 networks at most. The keys of a primary and of a stub are refused, each with the words of its kind.
-fn secondary_of(raw: &raw::Zone, meta: &Path) -> Result<Secondary, ConfigError> {
+/// `word` is the kind of the zone, a secondary or a secondary catalog zone, and `kind` the same
+/// in the words of a refusal, such as "a secondary".
+fn secondary_of(
+    raw: &raw::Zone,
+    meta: &Path,
+    word: &str,
+    kind: &str,
+) -> Result<Secondary, ConfigError> {
     refuse_primary_keys(
         raw,
         meta,
-        SECONDARY,
+        word,
         "A secondary copies its records and its serial from its primaries",
         None,
     )?;
-    refuse_stub_keys(raw, meta, SECONDARY, None)?;
+    refuse_stub_keys(raw, meta, word, None)?;
     let Some(written) = raw.primaries.as_deref() else {
         return Err(ConfigError::invalid(
             meta,
@@ -1796,46 +1835,14 @@ fn secondary_of(raw: &raw::Zone, meta: &Path) -> Result<Secondary, ConfigError> 
     let primaries = primaries_of(
         written,
         meta,
-        "a secondary",
+        "primaries",
+        kind,
         crate::server::Server::MAX_DESTINATIONS,
     )?;
     let bounds = written_bounds(raw);
-    // Each key in its range, and each pair that the file writes whole in order. A key that it
-    // leaves out takes the key of `[zones]`, so such a pair is judged beside `server.toml`
-    // ([`Secondary::bounds`]).
-    let ranges = [
-        crate::zone_defaults::COPY_REFRESH,
-        crate::zone_defaults::COPY_REFRESH,
-        crate::zone_defaults::COPY_RETRY,
-        crate::zone_defaults::COPY_RETRY,
-    ];
-    for ((key, value), range) in SECONDARY_KEYS.iter().zip(bounds.0).zip(ranges) {
-        if let Some(value) = value {
-            crate::check::in_range(meta, key, value, range, " seconds")?;
-        }
-    }
-    let [min_refresh, max_refresh, min_retry, max_retry] = bounds.0;
-    for (what, low, high) in [
-        (
-            "refresh",
-            ("min_refresh", min_refresh),
-            ("max_refresh", max_refresh),
-        ),
-        ("retry", ("min_retry", min_retry), ("max_retry", max_retry)),
-    ] {
-        if let ((low_key, Some(low)), (high_key, Some(high))) = (low, high)
-            && high < low
-        {
-            return Err(ConfigError::invalid(
-                meta,
-                high_key,
-                format!(
-                    "is {high} seconds, below the {low_key} of {low} seconds, and the {what} of a \
-                     secondary is held between the two"
-                ),
-            ));
-        }
-    }
+    // A key that the file leaves out takes the key of `[zones]`, so such a pair is judged beside
+    // `server.toml` (the bounds of [`ZoneKind::copy`]).
+    check_bounds(meta, "", bounds)?;
     let zonemd = raw
         .zonemd
         .as_deref()
@@ -1865,6 +1872,46 @@ fn secondary_of(raw: &raw::Zone, meta: &Path) -> Result<Secondary, ConfigError> 
         zonemd,
         notifiers,
     })
+}
+
+/// Each bound of `bounds` in its range, and each pair that one table writes whole in order. Each
+/// refusal names the key with `prefix` before it, such as `member.`, and a pair out of order names
+/// its upper key.
+fn check_bounds(meta: &Path, prefix: &str, bounds: WrittenBounds) -> Result<(), ConfigError> {
+    let ranges = [
+        crate::zone_defaults::COPY_REFRESH,
+        crate::zone_defaults::COPY_REFRESH,
+        crate::zone_defaults::COPY_RETRY,
+        crate::zone_defaults::COPY_RETRY,
+    ];
+    for ((key, value), range) in SECONDARY_KEYS.iter().zip(bounds.0).zip(ranges) {
+        if let Some(value) = value {
+            crate::check::in_range(meta, &format!("{prefix}{key}"), value, range, " seconds")?;
+        }
+    }
+    let [min_refresh, max_refresh, min_retry, max_retry] = bounds.0;
+    for (what, low, high) in [
+        (
+            "refresh",
+            ("min_refresh", min_refresh),
+            ("max_refresh", max_refresh),
+        ),
+        ("retry", ("min_retry", min_retry), ("max_retry", max_retry)),
+    ] {
+        if let ((low_key, Some(low)), (high_key, Some(high))) = (low, high)
+            && high < low
+        {
+            return Err(ConfigError::invalid(
+                meta,
+                &format!("{prefix}{high_key}"),
+                format!(
+                    "is {high} seconds, below the {prefix}{low_key} of {low} seconds, and the \
+                     {what} of a secondary is held between the two"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The keys of a stub zone, checked: `primaries`, `dnssec` and `rebind_protection`.
@@ -1898,6 +1945,7 @@ fn stub_of(raw: &raw::Zone, meta: &Path) -> Result<Stub, ConfigError> {
         Some(written) => StubSource::Learned(primaries_of(
             written,
             meta,
+            "primaries",
             "a stub",
             crate::server::Server::MAX_DESTINATIONS,
         )?),
@@ -1923,26 +1971,29 @@ fn stub_of(raw: &raw::Zone, meta: &Path) -> Result<Stub, ConfigError> {
     })
 }
 
-/// The primaries of a stub, a secondary or a local root, `kind` in the words of a refusal, such as
-/// "a stub": one address at least and `most` at most, each a plain address with a port after it,
-/// or without one for 53, as the destination of a `[[forward]]` takes. A caller refuses an empty
-/// list with its own words first.
+/// The primaries of a stub, a secondary, a local root or a member of a secondary catalog zone,
+/// written at the setting `setting`, such as `primaries` or `member.primaries`, and `kind` in the
+/// words of a refusal, such as "a stub": one address at least and `most` at most, each a plain
+/// address with a port after it, or without one for 53, as the destination of a `[[forward]]`
+/// takes. A caller refuses an empty list with its own words first.
 fn primaries_of(
     written: &[String],
     meta: &Path,
+    setting: &str,
     kind: &str,
     most: usize,
 ) -> Result<Primaries, ConfigError> {
+    let list = setting;
     if written.len() > most {
         return Err(ConfigError::invalid(
             meta,
-            "primaries",
+            list,
             format!("holds {} addresses, and {kind} holds {most}", written.len()),
         ));
     }
     let mut primaries: Vec<std::net::SocketAddr> = Vec::with_capacity(written.len());
     for (at, text) in written.iter().enumerate() {
-        let setting = format!("primaries[{at}]");
+        let setting = format!("{list}[{at}]");
         // A primary answers the plain questions of a refresh, as the destination of a
         // `[[forward]]` does. Any text with a scheme is a URL, which can carry a credential, so it
         // is shown by its scheme and host alone, whatever the scheme and its case.
@@ -1979,7 +2030,7 @@ fn primaries_of(
     let Some(first) = primaries.next() else {
         return Err(ConfigError::invalid(
             meta,
-            "primaries",
+            list,
             "holds no address, which the caller refuses first",
         ));
     };
@@ -2579,6 +2630,15 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
             .map_err(|error| refused(&directory_of.join(file), &error))?;
     }
     let entry = read_entry(root, &id, &parts, false, Logging::Warn, Key::Written)?;
+    // A secondary catalog zone that reads is still refused, as the write path of this build
+    // refuses it.
+    if parts
+        .meta
+        .as_deref()
+        .is_some_and(|meta| says_kind(meta, SECONDARY_CATALOG))
+    {
+        return refuse_unserved_kind(root, SECONDARY_CATALOG, &[&id]);
+    }
     let read = match entry {
         Entry::Zone(read, _) => read,
         // A stub zone, read and checked with its servers. It holds no records to check.
@@ -3000,7 +3060,10 @@ pub(crate) mod tests {
         );
         let (setting, said) = refusal_of("kind = \"master\"\n");
         assert_eq!(setting.as_deref(), Some("kind"));
-        assert!(said.contains("\"catalog\" and \"local_root\""), "{said}");
+        assert!(
+            said.contains("\"local_root\" and \"secondary_catalog\""),
+            "{said}"
+        );
     }
 
     /// The keys of a stub: `primaries` as the addresses of a `[[forward]]`, eight at most,

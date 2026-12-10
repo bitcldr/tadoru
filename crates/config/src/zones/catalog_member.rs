@@ -99,6 +99,7 @@ pub(super) fn member_of(
         ZoneKind::Secondary(_) => Some(super::SECONDARY),
         ZoneKind::Catalog => Some(CATALOG),
         ZoneKind::LocalRoot(_) => Some(super::LOCAL_ROOT),
+        ZoneKind::SecondaryCatalog(_) => Some(super::SECONDARY_CATALOG),
     };
     if let Some(word) = word {
         let why = match kind {
@@ -109,6 +110,10 @@ pub(super) fn member_of(
             ZoneKind::LocalRoot(_) => String::from(
                 "A local root answers no client. It serves the walk of this server alone, so no \
                  catalog lists it. Delete it",
+            ),
+            ZoneKind::SecondaryCatalog(_) => String::from(
+                "A catalog lists a primary or a secondary, and a secondary catalog zone is the \
+                 list of another server, which each consumer reads from that server. Delete it",
             ),
             _ => format!(
                 "A catalog lists a primary or a secondary: each consumer makes a secondary of \

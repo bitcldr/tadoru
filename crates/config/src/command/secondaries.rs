@@ -1,7 +1,7 @@
 //! The refusals of the applier that keep a secondary zone and a catalog zone out of what they
 //! cannot hold: a revision with a new secondary or a new catalog zone at an id that holds a trace
 //! of a journal, and each journal command onto either. A revision with a local root is refused
-//! where the manager keeps that kind refused.
+//! where the manager keeps that kind refused, and so is a revision with a secondary catalog zone.
 //!
 //! A secondary takes its records from its primaries alone, so no writer of this server makes a
 //! journal under its id: an update, a change of records, the record of an ACME challenge, the
@@ -21,6 +21,9 @@ mod catalog_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod local_root_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod secondary_catalog_tests;
 use crate::error::ConfigError;
 
 impl ConfigManager {
@@ -108,6 +111,25 @@ impl ConfigManager {
         let ids = crate::zones::local_roots_in_set(root, files).map_err(CommandError::Invalid)?;
         let ids: Vec<&zone::ZoneId> = ids.iter().collect();
         crate::zones::refuse_unserved_kind(root, crate::zones::LOCAL_ROOT, &ids)
+            .map_err(CommandError::Invalid)
+    }
+
+    /// The refusal of a revision whose files `files` hold a secondary catalog zone, where this
+    /// manager does not take the kind ([`ConfigManager::with_secondary_catalogs`]). It names the
+    /// `zone.toml` of the first. Every write of a revision passes here, a hand edit and an adoption
+    /// too.
+    pub(in crate::command) fn refuse_secondary_catalogs(
+        &self,
+        files: &crate::generation::FileSet,
+    ) -> Result<(), CommandError> {
+        if self.takes.secondary_catalogs {
+            return Ok(());
+        }
+        let root = &self.roots.config.path;
+        let ids =
+            crate::zones::secondary_catalogs_in_set(root, files).map_err(CommandError::Invalid)?;
+        let ids: Vec<&zone::ZoneId> = ids.iter().collect();
+        crate::zones::refuse_unserved_kind(root, crate::zones::SECONDARY_CATALOG, &ids)
             .map_err(CommandError::Invalid)
     }
 

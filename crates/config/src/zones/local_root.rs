@@ -166,8 +166,8 @@ pub(super) fn second_local_root(root: &Path, first: &ZoneId, second: &ZoneId) ->
 
 /// The keys of a local root, checked: the name `.`, and `primaries`, 1 to [`MAX_SOURCES`]
 /// addresses or none for the built-in list. Each other key is refused with the words of why a
-/// local root takes none of it. `enabled` and the member keys of a catalog zone are checked by the
-/// caller, as for every kind.
+/// local root takes none of it. `enabled`, the member keys of a catalog zone and the keys of a
+/// secondary catalog zone are checked by the caller, as for every kind.
 ///
 /// Every field of `raw::Zone` is named here, so a key that a later build adds does not compile
 /// until it is decided for a local root.
@@ -205,6 +205,12 @@ pub(super) fn local_root_of(
         catalog_groups: _,
         catalog_leaving: _,
         catalog_epoch: _,
+        // The keys of a secondary catalog zone, refused by the caller through
+        // `secondary_catalog::refuse_keys`.
+        member_names: _,
+        max_members: _,
+        member: _,
+        group: _,
         transfer,
     } = raw;
     if !apex.is_root() {
@@ -280,6 +286,7 @@ pub(super) fn local_root_of(
         Some(written) => RootSources::Listed(super::primaries_of(
             written,
             meta,
+            "primaries",
             "a local root",
             MAX_SOURCES,
         )?),

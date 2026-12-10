@@ -1282,9 +1282,11 @@ pub struct Zone {
     /// What kind of zone it is: `primary`, which is the default, where the records are here,
     /// `stub`, where the zone is on other servers and this server knows its name servers,
     /// `secondary`, whose records this server copies from its primaries by zone transfer,
-    /// `catalog`, a catalog zone (RFC 9432) whose records this server builds, or `local_root`, a
-    /// copy of the root zone for the walk of this server alone (RFC 8806). This build reads a
-    /// catalog zone and a local root and does not serve either of them yet.
+    /// `catalog`, a catalog zone (RFC 9432) whose records this server builds, `local_root`, a
+    /// copy of the root zone for the walk of this server alone (RFC 8806), or
+    /// `secondary_catalog`, a secondary whose records are a catalog zone of another server, from
+    /// which this server makes its members. This build reads a catalog zone, a local root and a
+    /// secondary catalog zone and does not serve any of them yet.
     pub kind: Option<String>,
     /// Whether the zone is served. `false` keeps the zone checked and out of the answers. On
     /// unless set. This build reads `false` and does not serve such a zone yet.
@@ -1293,8 +1295,9 @@ pub struct Zone {
     /// copies its records from, each an address with a port after it or without one for 53, eight
     /// at most, and sixteen for a local root. Without it, a stub keeps its NS set and the
     /// addresses in `records.zone`, and with it, the zone has no `records.zone`. A secondary needs
-    /// one at least, and has no `records.zone`. A local root without it copies the root zone from
-    /// the built-in list of sources. On a stub, a secondary or a local root alone.
+    /// one at least, and has no `records.zone`, and so does a secondary catalog zone. A local root
+    /// without it copies the root zone from the built-in list of sources. On a stub, a secondary,
+    /// a secondary catalog zone or a local root alone.
     pub primaries: Option<Vec<String>>,
     /// Whether the answers under a stub are validated: `validate`, which is the default, or
     /// `insecure`, as in `[[forward]]`. On a stub alone.
@@ -1322,36 +1325,38 @@ pub struct Zone {
     /// `increment`, `unixtime` or `date`. On a primary alone.
     pub serial: Option<String>,
     /// The networks whose clients get answers from this zone, in place of `query_from` of
-    /// `[zones]`, up to 64 entries. On a primary, a secondary or a catalog zone. A catalog zone
-    /// without it answers loopback alone, `127.0.0.0/8` and `::1/128`.
+    /// `[zones]`, up to 64 entries. On a primary, a secondary, a catalog zone or a secondary
+    /// catalog zone. A catalog zone and a secondary catalog zone without it answer loopback alone,
+    /// `127.0.0.0/8` and `::1/128`.
     pub query_from: Option<Vec<String>>,
     /// The secondaries that this zone notifies when its serial changes, in place of `notify` of
     /// `[zones]` whole. Up to 16 entries, in the forms of `notify` of `[zones]`. `[]` notifies
-    /// nobody. On a primary, a secondary or a catalog zone. A NOTIFY goes to each entry at a change
-    /// of the serial and at each start, over UDP.
+    /// nobody. On a primary, a secondary, a catalog zone or a secondary catalog zone. A NOTIFY goes
+    /// to each entry at a change of the serial and at each start, over UDP.
     pub notify: Option<Vec<String>>,
     /// The networks whose hosts can notify this secondary, beside its primaries, in place of
     /// `notify_from` of `[zones]` whole. Up to 64 entries, each an address or a subnet. `[]` lets
-    /// the primaries alone notify it. On a secondary alone.
+    /// the primaries alone notify it. On a secondary or a secondary catalog zone alone.
     pub notify_from: Option<Vec<String>>,
     /// The least time between two checks of the serial of a secondary, in seconds, in place of
     /// `min_refresh` of `[zones]`. The refresh of the SOA of the copy is held to it. Between 60 and
-    /// 2147483647. On a secondary alone.
+    /// 2147483647. On a secondary or a secondary catalog zone alone.
     pub min_refresh: Option<u32>,
     /// The most time between two checks of the serial of a secondary, in seconds, in place of
     /// `max_refresh` of `[zones]`. At least the `min_refresh` in force, and at most 2147483647. On a
-    /// secondary alone.
+    /// secondary or a secondary catalog zone alone.
     pub max_refresh: Option<u32>,
     /// The least time before a secondary tries again after a failed check, in seconds, in place of
     /// `min_retry` of `[zones]`. The retry of the SOA of the copy is held to it. Between 10 and
-    /// 2147483647. On a secondary alone.
+    /// 2147483647. On a secondary or a secondary catalog zone alone.
     pub min_retry: Option<u32>,
     /// The most time before a secondary tries again after a failed check, in seconds, in place of
     /// `max_retry` of `[zones]`. At least the `min_retry` in force, and at most 2147483647. On a
-    /// secondary alone.
+    /// secondary or a secondary catalog zone alone.
     pub max_retry: Option<u32>,
     /// What a copy of this secondary needs of its ZONEMD record (RFC 8976) to load, in place of
-    /// `zonemd` of `[zones]`: `off`, `verify` or `require`. On a secondary alone.
+    /// `zonemd` of `[zones]`: `off`, `verify` or `require`. On a secondary or a secondary catalog
+    /// zone alone.
     pub zonemd: Option<String>,
     /// The id of the catalog zone of this server that lists this zone, a zone of kind `catalog`.
     /// On a primary alone. This build builds the catalog zone and does not serve one yet.
@@ -1367,9 +1372,79 @@ pub struct Zone {
     /// default. A new number gives the zone a new label, so each consumer removes the zone with
     /// its state and makes it again. Needs `catalog`.
     pub catalog_epoch: Option<u32>,
+    /// The names under which a secondary catalog zone makes its members: 1 to 64 names, each
+    /// once in any case. A member is a zone at or below one of them. `"."` covers every name, and
+    /// warns. Required on a secondary catalog zone, and on it alone.
+    pub member_names: Option<Vec<String>>,
+    /// The most members that a secondary catalog zone makes, 1 to 200, and 50 by default. On a
+    /// secondary catalog zone alone.
+    pub max_members: Option<u32>,
     /// Who can transfer this zone, as `[[transfer.allow]]` rules, in place of those of `[zones]`
     /// whole. A `[transfer]` table with no rule, or `allow = []`, closes the zone. On a primary, a
-    /// secondary or a catalog zone.
+    /// secondary, a catalog zone or a secondary catalog zone.
+    pub transfer: Option<ZoneTransfer>,
+    /// `[member]`: the settings that each member of a secondary catalog zone takes where its own
+    /// `zone.toml` and its first `[[group]]` write none. On a secondary catalog zone alone.
+    pub member: Option<MemberSettings>,
+    /// `[[group]]`: the settings of the members of one group of a secondary catalog zone, 16
+    /// profiles at most, each with its own `name`. A member takes the first profile, in the order
+    /// of the file, that names one of its groups. On a secondary catalog zone alone.
+    pub group: Option<Vec<MemberSettings>>,
+}
+
+/// `[member]` and each `[[group]]` of the `zone.toml` of a secondary catalog zone: the settings of
+/// its members. Each takes the range of the key of the same name of `zone.toml`, and replaces the
+/// value of a later place whole: the own `zone.toml` of a member first, then its first
+/// `[[group]]`, then `[member]`, then `[zones]` of `server.toml`. Each other key of `zone.toml` is
+/// refused here with the words of its kind.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemberSettings {
+    /// The value of `group` that this profile is for: 1 to 255 characters of printable ASCII,
+    /// each name once in the file, two cases two names. Required in a `[[group]]`, and refused
+    /// in `[member]`.
+    pub name: Option<String>,
+    /// Whether a member of this group is made. On unless set. In a `[[group]]` alone.
+    pub take: Option<bool>,
+    /// The servers that a member copies its records from, as `primaries` of `zone.toml`, 1 to 8.
+    /// Where no place writes them, a member takes the `primaries` of its catalog.
+    pub primaries: Option<Vec<String>>,
+    /// The networks whose clients get answers from a member, as `query_from` of `zone.toml`.
+    pub query_from: Option<Vec<String>>,
+    /// The secondaries that a member notifies, as `notify` of `zone.toml`.
+    pub notify: Option<Vec<String>>,
+    /// Who, beside its primaries, can notify a member, as `notify_from` of `zone.toml`.
+    pub notify_from: Option<Vec<String>>,
+    /// As `min_refresh` of `zone.toml`, for a member.
+    pub min_refresh: Option<u32>,
+    /// As `max_refresh` of `zone.toml`, for a member.
+    pub max_refresh: Option<u32>,
+    /// As `min_retry` of `zone.toml`, for a member.
+    pub min_retry: Option<u32>,
+    /// As `max_retry` of `zone.toml`, for a member.
+    pub max_retry: Option<u32>,
+    /// Refused: a member turns off in its own `zone.toml`.
+    pub enabled: Option<bool>,
+    /// Refused: a member takes `zonemd` from its own `zone.toml` or from `[zones]`.
+    pub zonemd: Option<String>,
+    /// Refused: a key of a stub, and a member is a secondary.
+    pub dnssec: Option<String>,
+    /// Refused: a key of a stub, and a member is a secondary.
+    pub rebind_protection: Option<bool>,
+    /// Refused: a key of a primary, and a member is a secondary. Any value is refused, so it is
+    /// read as a value of TOML of any shape.
+    #[schema(value_type = Object)]
+    pub update: Option<toml::Value>,
+    /// Refused: a key of a primary, and a member is a secondary.
+    pub default_ttl: Option<u32>,
+    /// Refused: a key of a primary, and a member is a secondary.
+    pub ns_ttl: Option<u32>,
+    /// Refused: a key of a primary, and a member is a secondary.
+    pub record_expiry: Option<bool>,
+    /// Refused: a key of a primary, and a member is a secondary.
+    pub serial: Option<String>,
+    /// Who can transfer a member, as `[[member.transfer.allow]]` or `[[group.transfer.allow]]`
+    /// rules, in the form of `[[transfer.allow]]` of `zone.toml`.
     pub transfer: Option<ZoneTransfer>,
 }
 
@@ -1438,6 +1513,18 @@ mod tests {
             .expect("a configuration file is an object")
             .keys()
             .cloned()
+            .collect()
+    }
+
+    /// The keys of `file` that hold a value, as TOML spells them: a key left `None` is left out.
+    fn written<T: serde::Serialize>(file: &T) -> Vec<String> {
+        let value = serde_json::to_value(file).unwrap();
+        value
+            .as_object()
+            .expect("a table is an object")
+            .iter()
+            .filter(|(_, value)| !value.is_null())
+            .map(|(key, _)| key.clone())
             .collect()
     }
 
@@ -1693,8 +1780,10 @@ mod tests {
     /// Every key a zone's `zone.toml` can carry.
     ///
     /// `name` and `kind`, `update`, the keys of one `[[update.allow]]` under it, the keys of
-    /// `[update.aging]`, and `transfer` with the keys of one `[[transfer.allow]]`. The records
-    /// beside it are a master file rather than TOML, so no key of this list is about them.
+    /// `[update.aging]`, `transfer` with the keys of one `[[transfer.allow]]`, and the settings that
+    /// `[member]` and a `[[group]]` of a secondary catalog zone take, with `name` and `take` of a
+    /// profile. The records beside it are a master file rather than TOML, so no key of this list is
+    /// about them.
     fn zones_keys() -> Vec<String> {
         let example = Zone {
             name: Some(String::from("home.arpa")),
@@ -1723,7 +1812,25 @@ mod tests {
             catalog_groups: Some(vec![String::from("operator-x-foo")]),
             catalog_leaving: Some(String::from("old-catalog")),
             catalog_epoch: Some(0),
+            member_names: Some(vec![String::from("example.com")]),
+            max_members: Some(50),
             transfer: Some(ZoneTransfer { allow: None }),
+            member: Some(MemberSettings::default()),
+            group: Some(Vec::new()),
+        };
+        // The nine settings that `[member]` and a `[[group]]` take. The keys that they refuse
+        // are left `None`, and so are left out: they have no row of their own.
+        let member = MemberSettings {
+            primaries: Some(vec![String::from("192.0.2.53")]),
+            query_from: Some(vec![String::from("192.168.1.0/24")]),
+            notify: Some(vec![String::from("192.0.2.53")]),
+            notify_from: Some(vec![String::from("10.0.0.0/24")]),
+            min_refresh: Some(300),
+            max_refresh: Some(86400),
+            min_retry: Some(60),
+            max_retry: Some(3600),
+            transfer: Some(ZoneTransfer { allow: None }),
+            ..MemberSettings::default()
         };
         let rule = UpdateAllow {
             from: Some(vec![String::from("192.168.1.2")]),
@@ -1736,6 +1843,10 @@ mod tests {
             refresh_interval: Some(String::from("7d")),
         };
         let mut out = settings(&example);
+        out.extend(written(&member));
+        // The two keys of a profile alone.
+        out.push(String::from("name"));
+        out.push(String::from("take"));
         out.push(String::from("update.allow"));
         out.extend(settings(&rule));
         out.push(String::from("update.aging"));

@@ -187,15 +187,15 @@ fn the_key_of_a_zone_replaces_the_key_of_zones() {
         "primaries = [\"10.0.0.53\"]\nzonemd = \"off\"\n",
     )
     .expect("a secondary");
-    let ZoneKind::Secondary(secondary) = meta.kind() else {
-        panic!("not a secondary");
-    };
+    assert!(
+        matches!(meta.kind(), ZoneKind::Secondary(_)),
+        "not a secondary"
+    );
+    let copy = meta.kind().copy().expect("the keys of a copy");
     let require = table("zonemd = \"require\"\n").expect("a table");
-    assert_eq!(secondary.zonemd(&require), Off);
+    assert_eq!(copy.zonemd(&require), Off);
     let plain = of_kind("secondary", "primaries = [\"10.0.0.53\"]\n").expect("a secondary");
-    let ZoneKind::Secondary(plain) = plain.kind() else {
-        panic!("not a secondary");
-    };
+    let plain = plain.kind().copy().expect("the keys of a copy");
     assert_eq!(plain.zonemd(&require), Require);
 }
 

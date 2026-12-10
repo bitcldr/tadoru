@@ -150,9 +150,10 @@ pub(in crate::command) fn raise_way(apex: &str, primaries: &[SocketAddr]) -> Str
 }
 
 /// The secondary zones of the generation in `generation`, the directory of a revision, by the
-/// `zone.toml` of each zone that says `kind = "secondary"`, each with its apex. Each zone opens
-/// through held directories with no link followed, and a `zone.toml` that does not read is no
-/// secondary. `None` where the directory of the generation or of its zones does not read.
+/// `zone.toml` of each zone that says `kind = "secondary"` or `kind = "secondary_catalog"`, each
+/// with its apex. Each zone opens through held directories with no link followed, and a
+/// `zone.toml` that does not read is no secondary. `None` where the directory of the generation
+/// or of its zones does not read.
 pub(in crate::command) fn secondaries_in_generation(
     generation: &Path,
 ) -> Option<Vec<(ZoneId, Name<'static>)>> {
@@ -192,14 +193,17 @@ pub(in crate::command) fn secondaries_in_generation(
     Some(found)
 }
 
-/// The apex of the `zone.toml` with the bytes `meta`, where it says `kind = "secondary"` and names
-/// a zone.
+/// The apex of the `zone.toml` with the bytes `meta`, where it says `kind = "secondary"` or
+/// `kind = "secondary_catalog"`, a kind whose copy comes from its primaries, and names a zone.
 fn secondary_apex(meta: &[u8]) -> Option<Name<'static>> {
     let table = std::str::from_utf8(meta)
         .ok()?
         .parse::<toml::Table>()
         .ok()?;
-    if table.get("kind")?.as_str()? != crate::zones::SECONDARY {
+    if !matches!(
+        table.get("kind")?.as_str()?,
+        crate::zones::SECONDARY | crate::zones::SECONDARY_CATALOG
+    ) {
         return None;
     }
     Name::from_text(table.get("name")?.as_str()?)

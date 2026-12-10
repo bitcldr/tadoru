@@ -3103,9 +3103,9 @@ kind = "primary"
 | Key                 | Default        | Range                                                        | What it does                                   |
 | ------------------- | -------------- | ------------------------------------------------------------ | ---------------------------------------------- |
 | `name`              |                | A domain name. The root for a local root alone               | What this zone answers for. Required           |
-| `kind`              | `"primary"`    | `primary`, `stub`, `secondary`, `catalog` or `local_root`    | Where the records are                          |
+| `kind`              | `"primary"`    | `primary`, `stub`, `secondary`, `catalog`, `local_root` or `secondary_catalog` | Where the records are |
 | `enabled`           | `true`         | `true` or `false`                                            | Whether the zone is served                     |
-| `primaries`         |                | 1 to 8 addresses, 16 for a local root, port 53 when left out | Where a stub, a secondary or a local root asks |
+| `primaries`         |                | 1 to 8 addresses, 16 for a local root, port 53 when left out | Where a stub, a secondary, a secondary catalog zone or a local root asks |
 | `dnssec`            | `"validate"`   | `validate` or `insecure`                                     | Whether the answers under a stub are validated |
 | `rebind_protection` | `true`         | `true` or `false`                                            | Whether a stub refuses private addresses       |
 | `default_ttl`       | From `[zones]` | 0 to 2147483647 seconds                                      | The lifetime of a record that the API adds     |
@@ -3127,8 +3127,9 @@ kind = "primary"
 `default_ttl`, `ns_ttl`, `serial` and `query_from` are the keys of the same names in the `[zones]`
 table of `server.toml`, for this zone alone. The value here wins over the table
 ([Defaults of a zone](#defaults-of-a-zone)). A key you leave out takes the value of the table. They
-are keys of a primary alone, but `query_from` is a key of a secondary and of a catalog zone too. A
-[catalog zone](#a-catalog-zone) without `query_from` answers loopback alone.
+are keys of a primary alone, but `query_from` is a key of a secondary, of a catalog zone and of a
+secondary catalog zone too. A [catalog zone](#a-catalog-zone) and a
+[secondary catalog zone](#a-secondary-catalog-zone) without `query_from` answer loopback alone.
 
 `serial` acts on the next dynamic update and the next `zone thaw --serial-bump`. `query_from` acts
 on the next query. `default_ttl` and `ns_ttl` act on the next `POST /api/zones/{id}/records`. A new NS set
@@ -3467,6 +3468,87 @@ The member whose name comes later then takes a salt, which gives it another labe
 that makes it runs, the log names it at `warn` with `a catalog zone gave a member a salt`, the
 catalog, the name, the salt, and the member whose label it meets. A new member can then
 move that label, and each consumer resets the zone.
+
+### A secondary catalog zone
+
+A `secondary_catalog` zone is a secondary whose records are a catalog zone of another server, as
+RFC 9432 says. The server copies the catalog from its `primaries` and makes a member, a secondary
+zone of its own, for each zone that the catalog lists. This build reads and checks the kind, and
+the server does not serve one yet: a change that writes one is refused, a hand edit and the first
+start that adopts the configuration root too. `tadoru config validate` of its directory refuses it
+in the same words. This build makes no member yet.
+
+```toml
+# zones/partner-catalog/zone.toml: the catalog of a partner, and the members that it lists
+name = "catalog.partner.example"
+kind = "secondary_catalog"
+primaries = ["192.0.2.53"]
+member_names = ["partner.example"]
+max_members = 20
+
+[member]
+min_refresh = 600
+
+[[group]]
+name = "fast"
+min_refresh = 60
+
+[[group]]
+name = "skip"
+take = false
+```
+
+A secondary catalog zone takes every key of a [secondary zone](#a-secondary-zone), with the same
+ranges, for its own copy: `primaries`, `enabled`, `query_from`, `notify`, `[[transfer.allow]]`,
+`notify_from`, the four bounds of its timers and `zonemd`. Without `query_from`, it answers
+loopback alone, `127.0.0.0/8` and `::1/128`, as a catalog zone does. It holds `zone.toml` alone,
+and refuses the keys of a primary and of a stub as a secondary does. It refuses the keys of a
+member of a catalog zone, because a catalog lists a primary or a secondary. It counts toward the
+200 zones.
+
+| Key            | Default | Range                                    | What it does                                  |
+| -------------- | ------- | ---------------------------------------- | --------------------------------------------- |
+| `member_names` |         | 1 to 64 names, each once in any case     | The names at or below which members are made  |
+| `max_members`  | `50`    | 1 to 200                                 | The most members that the catalog makes       |
+| `member`       |         | A table of the settings below            | The settings of each member                   |
+| `group`        |         | 0 to 16 profiles                         | The settings of the members of one group      |
+
+`member_names` is required. A member is a zone at or below one of the names. `member_names =
+["."]` is taken, and each read of the zone warns at `warn`: the catalog can then make a member of
+every name that no zone and no forward of this server covers. Every other kind refuses the four
+keys.
+
+`[member]` and each `[[group]]` take these settings, each with the range of the key of the same
+name of a secondary:
+
+| Key           | Range                                                   | What it does                                 |
+| ------------- | ------------------------------------------------------- | -------------------------------------------- |
+| `primaries`   | 1 to 8 addresses, port 53 when left out                 | Where a member copies its records from       |
+| `query_from`  | Up to 64 entries                                        | The networks whose clients get answers there |
+| `notify`      | Up to 16 entries                                        | The secondaries that a member notifies       |
+| `transfer`    | `[[member.transfer.allow]]` or `[[group.transfer.allow]]` rules, 16 at most | Who can transfer a member |
+| `notify_from` | Up to 64 entries                                        | Who, beside its primaries, can notify it     |
+| `min_refresh` | 60 to 2147483647 seconds                                | The least time between two checks of a copy  |
+| `max_refresh` | `min_refresh` to 2147483647 seconds                     | The most time between two checks of a copy   |
+| `min_retry`   | 10 to 2147483647 seconds                                | The least wait after a failed check          |
+| `max_retry`   | `min_retry` to 2147483647 seconds                       | The most wait after a failed check           |
+
+A refusal names the place of the setting, such as `member.min_refresh` or `group[1].notify`. A
+`max_refresh` below the `min_refresh` of the same table is refused at the `max_refresh`, and so is
+a `max_retry` below the `min_retry`. `[member]` and a `[[group]]` refuse every other key of
+`zone.toml`: a key of a primary or of a stub with the words of its kind, `enabled`, because a
+member turns off in its own `zone.toml`, and `zonemd`, because a member takes it from its own
+`zone.toml` or from `[zones]`.
+
+Each `[[group]]` is a profile for one value of the `group` property of the members:
+
+| Key    | Default | Range                                                  | What it does                        |
+| ------ | ------- | ------------------------------------------------------ | ----------------------------------- |
+| `name` |         | 1 to 255 characters of printable ASCII, each name once | The group that the profile is for   |
+| `take` | `true`  | `true` or `false`                                      | Whether a member of the group is made |
+
+`name` is required in a `[[group]]`, and `[member]` refuses `name` and `take`. Two names that
+differ in case are two groups, as the `group` property of a catalog compares them octet by octet.
 
 ### Updates: `[[update.allow]]`
 

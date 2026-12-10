@@ -22,6 +22,16 @@ impl ConfigManager {
         self.takes.local_roots = true;
         self
     }
+
+    /// Take a revision that holds a secondary catalog zone, which a manager refuses unless this
+    /// turns it on. The server does not turn it on yet: it reads the kind and makes no member. A
+    /// test of this crate turns it on to make such a zone.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_secondary_catalogs(mut self) -> Self {
+        self.takes.secondary_catalogs = true;
+        self
+    }
 }
 
 /// The kinds of zone that this build reads and does not serve yet, each of which a manager takes
@@ -30,4 +40,7 @@ impl ConfigManager {
 pub(in crate::command) struct Unserved {
     /// Whether a revision can hold a local root ([`ConfigManager::with_local_roots`]).
     pub(in crate::command) local_roots: bool,
+    /// Whether a revision can hold a secondary catalog zone
+    /// ([`ConfigManager::with_secondary_catalogs`]).
+    pub(in crate::command) secondary_catalogs: bool,
 }
