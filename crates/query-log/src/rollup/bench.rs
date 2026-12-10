@@ -24,10 +24,10 @@ use crate::OneIn;
 use crate::durable::Tree;
 use crate::frame::{Body, CountGroup, Counters, Position, Row, Run, Sampling};
 use crate::keep_out::{Hold, KeepBackupsOut};
-use crate::segment::{self, AppendError, OpenSegment, Start, segment_bytes};
+use crate::segment::{self, AppendError, Damaged, OpenSegment, Start, segment_bytes};
 
 /// The store of the bench.
-const STORE: [u8; 16] = [9; 16];
+pub(crate) const STORE: [u8; 16] = [9; 16];
 
 fn free() -> Arc<dyn KeepBackupsOut> {
     Arc::new(|| Ok(Some(Box::new(()) as Hold)))
@@ -216,9 +216,21 @@ impl Bench {
     /// its columns and the segment of its boundary.
     pub(crate) fn try_start_purging(
         root: &Path,
+        at: (i64, Bounds, u32),
+        keep_out: Arc<dyn KeepBackupsOut>,
+        purge: Option<(&[crate::Column], Option<u64>)>,
+    ) -> Result<(Self, Closed), StartError> {
+        Self::try_start_into(root, at, keep_out, purge, &Damaged::new())
+    }
+
+    /// The start of a run, as [`Self::try_start_purging`], with the evidence of damage of the
+    /// rollups into `sink`.
+    pub(crate) fn try_start_into(
+        root: &Path,
         (now, bounds, stats_days): (i64, Bounds, u32),
         keep_out: Arc<dyn KeepBackupsOut>,
         purge: Option<(&[crate::Column], Option<u64>)>,
+        sink: &Damaged,
     ) -> Result<(Self, Closed), StartError> {
         let tree = Tree::make(root, "telemetry", keep_out).unwrap();
         let found = Found::read(&tree).unwrap();
@@ -257,8 +269,14 @@ impl Bench {
             runs: Runs::new(),
             now,
         };
-        let mut rollups =
-            Rollups::start_purging(found, segments, (now, bounds, stats_days), purge, &mut log)?;
+        let mut rollups = Rollups::start_into(
+            found,
+            segments,
+            (now, bounds, stats_days),
+            (purge, purge.is_none()),
+            &mut log,
+            sink,
+        )?;
         log.take_runs(&mut rollups);
         let mut bench = Self {
             log,

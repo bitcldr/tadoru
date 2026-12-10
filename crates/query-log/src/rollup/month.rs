@@ -13,6 +13,11 @@
 //! of the tail. The marks of its days go, as the mark of the month says the same of each day. A
 //! frame that does not read can be a mark too, so a file with one is not exact in any of its days.
 //! A file with a frame of a later version takes no write.
+//!
+//! A file with no valid frame whose bytes do not read as a cut is damage: before it writes the file
+//! again, the start gives it a second name in `set-aside/`, so its bytes stay. Where that link
+//! does not happen, the start leaves the file as it is, and the open of its month writes it again
+//! as any torn file, with no copy of its bytes.
 
 use std::collections::BTreeSet;
 
@@ -20,13 +25,18 @@ use crate::durable::{Appending, BackupsOut, DurableError, Tree};
 use crate::frame::{
     self, After, Before, Body, Budget, Kind, Magic, Mark, Position, Seal, State, Unwritable,
 };
-use crate::segment::{FileEntry, Reading, SegmentError, list_files};
+use crate::segment::{
+    self, Aside, Damaged, FileEntry, Reading, SegmentError, Source, Stayed, list_files,
+};
 
 use super::DAY_MS;
 use super::lists::OwnedLists;
 
 /// The folder of the month files, below the root of the store.
 pub const FOLDER: &str = "rollups";
+
+/// The most ranges of frames that do not read that the read of one month file keeps.
+pub const DAMAGED_KEPT: usize = 16;
 
 /// Why a step of a month file did not end.
 #[derive(Debug, thiserror::Error)]
@@ -166,6 +176,11 @@ pub struct MonthRead {
     pub damaged: bool,
     /// The file ends in a torn tail.
     pub torn: bool,
+    /// The torn tail reads as a cut: an append that the power cut, as `frame::state` reads it.
+    pub cut: bool,
+    /// The place and the end of each frame that does not read and is no cut, in the order of
+    /// the file, [`DAMAGED_KEPT`] at most.
+    pub damaged_at: Vec<(u64, u64)>,
     /// The file holds a frame of a later version.
     pub later: bool,
     /// The budget of the scan ran out: nothing past that place is known.
@@ -195,6 +210,13 @@ impl MonthRead {
         self.month_not_exact() || self.marked_days.contains(&day)
     }
 
+    /// Whether the file holds no valid frame, and its bytes do not read as a cut: damage, which a
+    /// start sets aside before it writes the file again.
+    #[must_use]
+    pub const fn no_valid_frame(&self) -> bool {
+        self.torn && !self.cut && self.next_number == 0
+    }
+
     /// Whether a start writes the file again: it ends in a torn tail, and holds no frame of a
     /// later version.
     #[must_use]
@@ -221,7 +243,7 @@ impl MonthRead {
 
     /// Each valid frame of the file, in its order: its bytes and its kind. Empty where the read
     /// kept no bytes.
-    pub(super) fn valid_frames(&self) -> impl Iterator<Item = (&[u8], Kind)> {
+    pub(crate) fn valid_frames(&self) -> impl Iterator<Item = (&[u8], Kind)> {
         self.frames
             .iter()
             .filter_map(|(at, len, kind, _)| Some((self.bytes.get(*at..*at + *len)?, *kind)))
@@ -273,6 +295,8 @@ fn read_month_as(
         month_marked: false,
         damaged: false,
         torn: false,
+        cut: false,
+        damaged_at: Vec::new(),
         later: false,
         unknown: false,
         next_number: 0,
@@ -320,6 +344,7 @@ fn scan(file: &[u8], read: &mut MonthRead, summary: bool) {
                 ..
             } => {
                 read.damaged = true;
+                keep_damaged(read, at, next);
                 at = next;
             }
             State::Corrupt {
@@ -329,15 +354,27 @@ fn scan(file: &[u8], read: &mut MonthRead, summary: bool) {
                 read.unknown = true;
                 return;
             }
-            State::TornTail
-            | State::Corrupt {
+            State::TornTail => {
+                read.torn = true;
+                read.cut = true;
+                return;
+            }
+            State::Corrupt {
                 after: After::Nothing,
                 ..
             } => {
                 read.torn = true;
+                keep_damaged(read, at, file.len());
                 return;
             }
         }
+    }
+}
+
+/// Keep the range from `at` to `end` of a frame that does not read, within [`DAMAGED_KEPT`].
+fn keep_damaged(read: &mut MonthRead, at: usize, end: usize) {
+    if read.damaged_at.len() < DAMAGED_KEPT {
+        read.damaged_at.push((at as u64, end as u64));
     }
 }
 
@@ -431,6 +468,99 @@ pub fn repair(tree: &Tree, out: &BackupsOut, read: &MonthRead) -> Result<(), Mon
     }
     rewrite.finish(out)?;
     Ok(())
+}
+
+/// Set aside each month file of `months` with no valid frame, under the hold `out`, at `now`: a
+/// second name in `set-aside/` by [`segment::link_aside`], with its bounds and its names, then a
+/// write of the file again by [`repair`], and a read of it again into `months`. Where the link does
+/// not happen, the file keeps its bytes and its read, and `sink` holds the reason. With no `copy`,
+/// as in a start while a job of a redaction is in work, no file goes to `set-aside/`: the job
+/// empties that folder only in its step 1, and its purge can still grow after it, so a copy there
+/// could keep the values that it purges. Each file is then written again with no copy, and `sink`
+/// says why. A repair that fails leaves the file and its read as they were, with a warning: the
+/// next open of its month, or the next start, writes it again.
+///
+/// # Errors
+///
+/// A tree that stopped, or a read again that failed.
+pub fn set_aside_unreadable(
+    tree: &Tree,
+    out: &BackupsOut,
+    months: &mut Months,
+    now: i64,
+    copy: bool,
+    sink: &Damaged,
+) -> Result<(), MonthError> {
+    let bytes = tree
+        .account()
+        .map(|account| segment::set_aside_bytes(account.policy().limit));
+    for file in &mut months.files {
+        if !file.no_valid_frame() {
+            continue;
+        }
+        match copy {
+            true => {
+                if !link_unreadable(tree, out, file, (now, bytes), sink)? {
+                    continue;
+                }
+            }
+            false => sink.aside(Aside {
+                path: file.path.clone(),
+                to: None,
+                stayed: Some(Stayed::Failed(NO_COPY.to_owned())),
+            }),
+        }
+        if let Err(error) = repair(tree, out, file) {
+            tree.live()?;
+            tracing::warn!(target: TARGET, file = %file.path, %error, "a month file of the rollups with no valid frame is not written again yet");
+            continue;
+        }
+        match copy {
+            true => {
+                tracing::info!(target: TARGET, file = %file.path, "a month file of the rollups that is set aside is written again with a mark of its month");
+            }
+            false => {
+                tracing::warn!(target: TARGET, file = %file.path, "a month file of the rollups with no valid frame is written again with a mark of its month and no copy, as a redaction is in progress");
+            }
+        }
+        if let Some(again) = read_month_as(tree, file.year, file.month, true)? {
+            *file = again;
+        }
+    }
+    Ok(())
+}
+
+/// The reason in the sink of a month file that a start writes again with no copy.
+pub(crate) const NO_COPY: &str = "a redaction is in progress, so no copy is kept";
+
+/// Give the month file of `file` its second name in `set-aside/`, at `now` and within `bytes`.
+/// Whether it has that name: where it does not, the sink holds the reason.
+fn link_unreadable(
+    tree: &Tree,
+    out: &BackupsOut,
+    file: &MonthRead,
+    (now, bytes): (i64, Option<u64>),
+    sink: &Damaged,
+) -> Result<bool, MonthError> {
+    let stat = match Reading::open(tree, &file.path) {
+        Ok(Some(reading)) => reading.fstat().map(Some),
+        Ok(None) => Ok(None),
+        Err(error) => Err(SegmentError::from(error)),
+    };
+    let source = match stat {
+        Ok(Some(stat)) => Source::of(&stat),
+        Ok(None) => return Ok(false),
+        Err(error) => {
+            tracing::warn!(target: TARGET, file = %file.path, %error, "a month file of the rollups with no valid frame is not set aside, as its stat failed");
+            sink.aside(Aside {
+                path: file.path.clone(),
+                to: None,
+                stayed: Some(Stayed::Failed(error.to_string())),
+            });
+            return Ok(false);
+        }
+    };
+    Ok(segment::link_aside(tree, out, &file.path, source, now, bytes, sink)?.moved())
 }
 
 /// A month file that takes appends.

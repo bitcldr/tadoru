@@ -31,11 +31,15 @@ mod close_tests;
 #[cfg(test)]
 mod count_tests;
 #[cfg(test)]
+mod damage_tests;
+#[cfg(test)]
 mod fields_tests;
 #[cfg(test)]
 mod hour_tests;
 #[cfg(test)]
 mod lists_tests;
+#[cfg(test)]
+mod mark_damage_tests;
 #[cfg(test)]
 mod month_tests;
 #[cfg(test)]
@@ -46,6 +50,8 @@ mod redact_tests;
 mod retry_tests;
 #[cfg(test)]
 mod runs_tests;
+#[cfg(test)]
+mod seal_damage_tests;
 #[cfg(test)]
 mod start_tests;
 
@@ -63,8 +69,9 @@ pub use lists::{
     fit_hourly,
 };
 pub use month::{
-    DailyRead, FOLDER as MONTH_FOLDER, MonthError, MonthFile, MonthRead, Months, SealKey,
-    corrections_len, month_days, month_of, month_path, months, parse_month, read_month, repair,
+    DAMAGED_KEPT, DailyRead, FOLDER as MONTH_FOLDER, MonthError, MonthFile, MonthRead, Months,
+    SealKey, corrections_len, month_days, month_of, month_path, months, parse_month, read_month,
+    repair, set_aside_unreadable,
 };
 pub use redact::{Due, EARLY_SEALS_A_DAY, NoShare, Rewritten, SealWaits};
 pub use runs::Runs;

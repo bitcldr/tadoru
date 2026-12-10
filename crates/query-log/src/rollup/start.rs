@@ -55,16 +55,20 @@ use std::collections::BTreeSet;
 
 use crate::durable::Tree;
 use crate::frame::{Body, Position, Seal, UNKNOWN_PARTS};
-use crate::segment::SegmentError;
+use crate::segment::{Aside, Damaged, Evidence, SegmentError, Stayed};
 use crate::{Column, Kind};
 
 use super::close::{Closed, Log, Origin, Rollups, target_before};
 use super::count::Counting;
 use super::frames::{Scan, Segment, frames_checked, load};
 use super::hour::Bounds;
-use super::month::{MonthError, Months, SealKey};
+use super::month::{self, MonthError, Months, SealKey};
 use super::runs::Runs;
 use super::{DAY_MS, HOUR_MS, day_of, hour_of};
+
+/// The target of the events here. It is fixed, so that a move of the module keeps it, and the
+/// tests of the targets hold it to the path of this file.
+const TARGET: &str = "state::telemetry::rollup::start";
 
 /// The month files as the start reads them, before the log.
 #[derive(Debug)]
@@ -136,6 +140,67 @@ pub enum StartError {
     #[error("{0}")]
     Stop(String),
 }
+
+/// Set aside each month file of `months` with no valid frame, under the hold of `log` or a hold
+/// of its own, with a copy where `copy`, which is false while a job of a redaction is in work.
+/// A backup that holds the lock, or a hold that does not take, leaves each file as it is, with a
+/// warning that names it and its reason in `sink`. A write of its month later in the run writes
+/// it again with no copy, and else the next start tries again. A step that fails and leaves the
+/// tree live leaves the start going.
+fn set_aside_unreadable(
+    months: &mut Months,
+    now: i64,
+    log: &dyn Log,
+    copy: bool,
+    sink: &Damaged,
+) -> Result<(), StartError> {
+    if !months.files.iter().any(month::MonthRead::no_valid_frame) {
+        return Ok(());
+    }
+    let tree = log.tree();
+    let held = |why: String| {
+        for file in months.files.iter().filter(|file| file.no_valid_frame()) {
+            tracing::warn!(target: TARGET, file = %file.path, %why, "a month file of the rollups with no valid frame is not set aside in this start, and keeps its bytes until a write of its month");
+            sink.aside(Aside {
+                path: file.path.clone(),
+                to: None,
+                stayed: Some(Stayed::Failed(why.clone())),
+            });
+        }
+    };
+    let own;
+    let out = match log.held() {
+        Some(out) => out,
+        None => match tree.backups_out() {
+            Ok(Some(out)) => {
+                own = out;
+                &own
+            }
+            Ok(None) => {
+                held(HELD.to_owned());
+                return Ok(());
+            }
+            Err(error) => {
+                held(format!("the hold of the backups did not take: {error}"));
+                return Ok(());
+            }
+        },
+    };
+    match month::set_aside_unreadable(tree, out, months, now, copy, sink) {
+        Err(error) if tree.live().is_err() => Err(StartError::Stop(format!(
+            "the set aside of a month file: {error}"
+        ))),
+        Err(error) => {
+            tracing::warn!(target: TARGET, %error, "a month file of the rollups is not set aside in this start");
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    }
+}
+
+/// The reason in the sink of a month file that a start leaves as it is, as a backup holds the
+/// lock.
+pub(crate) const HELD: &str = "a backup holds the lock";
 
 /// The floor of coverage of the seals `ends`, each the hour after its hours and the position that
 /// it covers, where `open` is the open hour: the last position that a seal covers whose hours end
@@ -267,7 +332,9 @@ impl Rollups {
 
     /// [`Self::start`], with the purge of a job of a redaction: its columns and the segment of
     /// its boundary. The replay purges before each close of a frame up to the boundary, and once
-    /// after the last such frame. No daily lists are written until [`Self::purged`].
+    /// after the last such frame. No daily lists are written until [`Self::purged`]. A purge means
+    /// that a job is in work, so the start keeps no copy in `set-aside/`. A caller with a job in
+    /// work that does not purge calls [`Self::start_into`] with no copy.
     ///
     /// # Errors
     ///
@@ -279,8 +346,51 @@ impl Rollups {
         purge: StartPurge<'_>,
         log: &mut dyn Log,
     ) -> Result<Self, StartError> {
+        Self::start_into(
+            found,
+            segments,
+            at,
+            (purge, purge.is_none()),
+            log,
+            &Damaged::new(),
+        )
+    }
+
+    /// [`Self::start_purging`], with the evidence of damage of the month files into `sink`: each
+    /// frame that does not read and is no cut. Before it reads the seals, under a hold that keeps a
+    /// backup out, it sets aside each month file with no valid frame, and writes it again with a
+    /// mark of its month, with a copy in `set-aside/` only where `copy`. The caller gives no copy
+    /// while a job of a redaction is in work, with a purge or not: a request that purges can still
+    /// join the job after its step 1 emptied that folder. With no hold, the file keeps its bytes,
+    /// with a warning: a write of its month later in the run writes it again with no copy, and else
+    /// the next start tries again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start`], and a tree that stopped in a set aside.
+    pub fn start_into(
+        found: Found,
+        segments: Vec<Segment>,
+        at: (i64, Bounds, u32),
+        (purge, copy): (StartPurge<'_>, bool),
+        log: &mut dyn Log,
+        sink: &Damaged,
+    ) -> Result<Self, StartError> {
         let (now, bounds, stats_days) = at;
-        let Found { months, covered } = found;
+        let Found {
+            mut months,
+            covered,
+        } = found;
+        for file in &months.files {
+            for (from, to) in &file.damaged_at {
+                let evidence = Evidence::MonthFrame {
+                    from: *from,
+                    to: *to,
+                };
+                sink.record(&file.path, None, evidence, None);
+            }
+        }
+        set_aside_unreadable(&mut months, now, &*log, copy, sink)?;
         let seals = months.seals();
         let sealed = seals.iter().map(|seal| seal_end(seal)).max();
         let floor = day_of(now).saturating_sub(i64::from(stats_days).saturating_mul(DAY_MS));
