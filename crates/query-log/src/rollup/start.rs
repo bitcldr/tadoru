@@ -557,6 +557,7 @@ impl Rollups {
             early_days: Default::default(),
             purging: false,
             purged_hours: Default::default(),
+            waits_on: None,
         }
     }
 

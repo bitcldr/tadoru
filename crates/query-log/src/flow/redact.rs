@@ -28,6 +28,8 @@ mod lock_tests;
 mod owed_tests;
 #[cfg(test)]
 mod step_one_tests;
+#[cfg(test)]
+mod tries_tests;
 
 /// The file of the job, at the root of the tree.
 pub(crate) const JOB_FILE: &str = "redaction.pending";

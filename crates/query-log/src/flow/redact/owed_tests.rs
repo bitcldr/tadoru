@@ -97,8 +97,8 @@ fn an_owed_start_after_the_boundary_keeps_the_names_past_the_line() {
         )
         .unwrap();
     run.step_until("step 2", Duration::from_secs(10), |_| after_step_2(&run));
-    // The next write of the job file is the boundary.
-    for _ in 0..60 {
+    // The next write of the job file is the boundary. Its tries stay below the stall at 60.
+    for _ in 0..40 {
         run.recorder.fail(Step::Write, JOB_NEW, Errno::NOSPC);
     }
     shared.leave_epoch(epoch);

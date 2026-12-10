@@ -89,6 +89,10 @@ enum Fault {
     /// The step is tried again at the next turn: a write was cut back, or the next segment did not
     /// open.
     Again,
+    /// The next segment did not open, for this reason, which no later try clears: a folder that
+    /// the layer does not trust, a root that stopped, or a sync of a folder that failed. Each path
+    /// but the job of a redaction tries again at the next turn, as for [`Self::Again`].
+    Lasting(String),
     /// The frame cannot be encoded. Nothing was written.
     Unwritable(Unwritable),
     /// The writes stop until a restart, for this reason.
@@ -804,7 +808,9 @@ impl Writer {
                     self.prune(false);
                 }
             }
-            Err(Fault::Again | Fault::Unwritable(_) | Fault::NoRoom) => self.again = true,
+            Err(Fault::Again | Fault::Lasting(_) | Fault::Unwritable(_) | Fault::NoRoom) => {
+                self.again = true;
+            }
             Err(Fault::Stop(why)) => self.stop(why),
         }
     }
@@ -1351,6 +1357,10 @@ impl Writer {
                 tracing::debug!(target: TARGET, %error, "the next segment of the query log waits for room");
                 Fault::NoRoom
             }
+            SegmentError::Durable(error) if redact::lasting(&error) => {
+                tracing::warn!(target: TARGET, %error, "the next segment of the query log did not open, and no try clears it");
+                Fault::Lasting(error.to_string())
+            }
             error => {
                 tracing::warn!(target: TARGET, %error, "the next segment of the query log did not open, and is tried again");
                 Fault::Again
@@ -1430,7 +1440,9 @@ impl Writer {
 impl crate::rollup::Log for Writer {
     fn append(&mut self, body: &Body<'_>) -> Result<Position, LogFault> {
         Self::append(self, body).map_err(|fault| match fault {
-            Fault::Again | Fault::Unwritable(_) | Fault::NoRoom => LogFault::Again,
+            Fault::Again | Fault::Lasting(_) | Fault::Unwritable(_) | Fault::NoRoom => {
+                LogFault::Again
+            }
             Fault::Stop(why) => LogFault::Stop(why),
         })
     }

@@ -18,8 +18,16 @@
 //! pauses the intake, reads the line at the ack, writes and counts what waits, reads the hour that
 //! still needs a seal, purges, seals the open segment and writes the boundary. A step before the
 //! seal that cannot end in its turn goes back to the take of the hold. After the seal, the job
-//! never seals again in the run: it writes the same boundary at each tick until the write ends
-//! well.
+//! never seals again in the run.
+//!
+//! After the seal, each operation that stands between the job and a clean store goes by the rule
+//! of tries: the boundary, with the open of the next segment, and the close of step 3.8. A try
+//! that fails counts against that operation alone, and only its own success clears the count.
+//! The next try of the boundary comes after [`AGAIN`]. The next try of the close comes when its
+//! seal goes again, after `CLOSE_AGAIN` of the writer. At [`AGAIN_TRIES`] in a row the job stalls
+//! in the run, with the reason in the health. An error that no try clears stalls it at once, at
+//! the open, at the write of the boundary and at the close. A backup that holds the lock, also
+//! for the repair of a month file in the close, is no failure.
 
 use std::sync::mpsc::SyncSender;
 use std::time::Duration;
@@ -66,6 +74,13 @@ const OWED_AGAIN: Duration = Duration::from_secs(1);
 /// start up: the rollups then stay off in the run, with the reason in the health.
 const OWED_TRIES: u32 = 60;
 
+/// The time between two tries of an operation after the seal of step 3.
+const AGAIN: Duration = Duration::from_secs(1);
+
+/// The failed tries in a row of one operation after the seal of step 3, at which the job stalls
+/// in the run.
+const AGAIN_TRIES: u32 = 60;
+
 /// The names of deleted files that a job lists one by one. Past them, the last item counts the
 /// rest.
 const NAMED: usize = DELETED_NAMES - 1;
@@ -102,6 +117,10 @@ struct Work {
     owed_tries: u32,
     /// When the next start of the rollups that step 1 owes can run, by the monotonic clock.
     owed_next: Duration,
+    /// The failed tries in a row of each operation after the seal that did not end yet.
+    tries: Vec<(Operation, u32)>,
+    /// The last take of the hold failed: the log warns once for a run of takes that fail.
+    hold_failed: bool,
 }
 
 impl Work {
@@ -114,6 +133,8 @@ impl Work {
             rollups_owed: false,
             owed_tries: 0,
             owed_next: Duration::ZERO,
+            tries: Vec::new(),
+            hold_failed: false,
         }
     }
 }
@@ -141,6 +162,81 @@ enum Step {
     /// write of the job file or a delete that failed in each try. The job goes on from step 1 at
     /// the next start.
     Stopped,
+    /// An operation after the seal failed by the rule of tries. The job has no turn in this run,
+    /// and the owed start of the rollups never runs in it, as its purge would take frames past
+    /// the line where the boundary is not written. The next start goes on from the job file.
+    Stalled,
+}
+
+/// An operation after the seal of step 3 that the rule of tries counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    /// The open of the next segment and the write of the boundary.
+    Boundary,
+    /// The close of step 3.8.
+    Close,
+}
+
+impl std::fmt::Display for Operation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Boundary => "the write of the boundary",
+            Self::Close => "the close of the hour of the boundary",
+        })
+    }
+}
+
+/// What a take of the hold of the job came to.
+enum Held {
+    /// The job holds the hold.
+    Taken,
+    /// A backup holds the lock now: no failure.
+    Busy,
+    /// The lock could not be tried, for this reason.
+    Failed(String),
+}
+
+/// Why a write of the job file failed.
+#[derive(Debug, thiserror::Error)]
+enum JobError {
+    /// The job holds no hold of the backups.
+    #[error("the job holds no hold of the backups")]
+    NoHold,
+    /// The job does not encode, which no try changes.
+    #[error("the job file does not encode: {0}")]
+    Frame(String),
+    /// The layer of files refused the write.
+    #[error(transparent)]
+    Durable(#[from] DurableError),
+}
+
+impl JobError {
+    /// Whether no later try can clear the error.
+    fn lasting(&self) -> bool {
+        match self {
+            Self::NoHold => false,
+            Self::Frame(_) => true,
+            Self::Durable(error) => lasting(error),
+        }
+    }
+}
+
+/// Whether no later try can clear `error`: a folder that the layer does not trust, a root that
+/// stopped, or a sync of a folder that failed, which stops the root. A sync of a `.new` that
+/// failed stops nothing, and the next try writes and syncs the `.new` again.
+pub(super) fn lasting(error: &DurableError) -> bool {
+    match error {
+        DurableError::Untrusted { .. } | DurableError::Stopped { .. } => true,
+        DurableError::Failed {
+            step: crate::durable::Step::Sync,
+            path,
+            ..
+        } => !path
+            .as_os_str()
+            .as_encoded_bytes()
+            .ends_with(crate::durable::NEW.as_bytes()),
+        _ => false,
+    }
 }
 
 impl std::fmt::Debug for Redaction {
@@ -179,6 +275,7 @@ impl Redaction {
             Step::Drain(old) => shared.epoch_drained(old) || now >= self.next_look,
             Step::Pausing => acked || now >= self.next_look,
             Step::Rewrite | Step::Stopped => work.rollups_owed && now >= self.next_look,
+            Step::Stalled => false,
             _ => now >= self.next_look,
         }
     }
@@ -193,7 +290,11 @@ impl Redaction {
         let job = self
             .work
             .as_ref()
-            .filter(|work| work.rollups_owed || !matches!(work.step, Step::Rewrite | Step::Stopped))
+            .filter(|work| match work.step {
+                Step::Stalled => false,
+                Step::Rewrite | Step::Stopped => work.rollups_owed,
+                _ => true,
+            })
             .map(|_| self.next_look);
         let ask = waiting.then_some(self.ask_again);
         job.into_iter().chain(ask).min()
@@ -736,6 +837,7 @@ impl Writer {
                     self.redaction.next_look = work.owed_next;
                 }
             }
+            Step::Stalled => {}
         }
     }
 
@@ -752,34 +854,47 @@ impl Writer {
         self.redaction.next_look = self.shared.clock.mono() + TICK;
     }
 
-    /// Take the hold of the job, where it holds none. False where a backup holds the lock.
-    fn take_hold(&mut self) -> bool {
+    /// Take the hold of the job, where it holds none: taken, busy where a backup holds the lock,
+    /// or failed where the lock could not be tried. The log warns at the first take of a run of
+    /// takes that fail.
+    fn take_hold(&mut self) -> Held {
         if self.redaction.held.is_some() {
-            return true;
+            return Held::Taken;
         }
-        match self.tree.backups_out() {
+        let taken = self.tree.backups_out();
+        let failed = self
+            .redaction
+            .work
+            .as_mut()
+            .map(|work| std::mem::replace(&mut work.hold_failed, taken.is_err()));
+        match taken {
             Ok(Some(out)) => {
                 self.redaction.held = Some(out);
-                true
+                Held::Taken
             }
-            Ok(None) => false,
+            Ok(None) => Held::Busy,
             Err(error) => {
-                tracing::warn!(target: TARGET, %error, "the hold of the backups for a redaction failed");
-                false
+                match failed {
+                    Some(true) => {
+                        tracing::debug!(target: TARGET, %error, "the hold of the backups for a redaction failed again")
+                    }
+                    _ => {
+                        tracing::warn!(target: TARGET, %error, "the hold of the backups for a redaction failed")
+                    }
+                }
+                Held::Failed(format!("the hold of the backups: {error}"))
             }
         }
     }
 
     /// Write `file` as the job file by form 1, under the hold of the job. Memory takes it only
     /// after the write.
-    fn write_job(&mut self, file: Job) -> Result<(), String> {
+    fn write_job(&mut self, file: Job) -> Result<(), JobError> {
         let Some(out) = self.redaction.held.as_ref() else {
-            return Err("the job holds no hold of the backups".to_owned());
+            return Err(JobError::NoHold);
         };
-        let bytes = job_bytes(&file).map_err(|error| error.to_string())?;
-        self.tree
-            .replace(out, JOB_FILE, &bytes)
-            .map_err(|error| error.to_string())?;
+        let bytes = job_bytes(&file).map_err(|error| JobError::Frame(error.to_string()))?;
+        self.tree.replace(out, JOB_FILE, &bytes)?;
         if let Some(work) = self.redaction.work.as_mut() {
             work.file = file;
         }
@@ -797,8 +912,10 @@ impl Writer {
     /// not delete: a folder that the layer does not trust stops it in the run, and so does a list,
     /// a write of the job file or a delete that fails in each of its tries.
     fn step_files(&mut self) {
-        if !self.take_hold() {
-            return self.look_later();
+        match self.take_hold() {
+            Held::Taken => {}
+            Held::Busy => return self.look_later(),
+            Held::Failed(why) => return self.step_one_failed("the hold", &why, false),
         }
         let strays = match self.stray_files() {
             Ok(strays) => strays,
@@ -816,8 +933,9 @@ impl Writer {
         }
         let listed: Vec<String> = strays.iter().map(|stray| stray.listed.clone()).collect();
         list_batch(&mut file.deleted, &listed);
-        if let Err(why) = self.write_job(file) {
-            return self.step_one_failed("the write of the job file", &why, false);
+        if let Err(error) = self.write_job(file) {
+            let lasting = error.lasting();
+            return self.step_one_failed("the write of the job file", &error.to_string(), lasting);
         }
         if let Some(work) = self.redaction.work.as_mut() {
             work.from_start = false;
@@ -864,6 +982,7 @@ impl Writer {
     /// The job stops in this run, before its step 2, with `why` in the health: it never goes past
     /// a file that it did not delete. The next start goes on with it from step 1.
     fn stop_job(&mut self, why: String) {
+        self.redaction.held = None;
         tracing::error!(target: TARGET, %why, "the job of a redaction stops in this run");
         self.shared.stop_redaction(why);
         self.rollups_again();
@@ -1028,7 +1147,8 @@ impl Writer {
     }
 
     /// Step 3, up to the pause: the end of an hour that takes no early seal, then the hold, then
-    /// the ask of the pause. No pause comes before the hold.
+    /// the ask of the pause. No pause comes before the hold. A lock that is busy or fails holds
+    /// nothing and changes no file, so the job looks again at the next tick, with no count.
     fn step_hold(&mut self) {
         let now = self.shared.clock.wall_ms();
         if let Some(rollups) = self.rollups.as_ref()
@@ -1038,8 +1158,9 @@ impl Writer {
         {
             return self.look_later();
         }
-        if !self.take_hold() {
-            return self.look_later();
+        match self.take_hold() {
+            Held::Taken => {}
+            Held::Busy | Held::Failed(_) => return self.look_later(),
         }
         {
             let mut state = self.shared.lock();
@@ -1178,15 +1299,20 @@ impl Writer {
             .open
             .as_ref()
             .is_none_or(|open| open.number() != number);
-        match rolled {
+        #[cfg(test)]
+        self.shared.redaction_hooks.after_seal.run();
+        // An open of the next segment in the seal that no try clears stalls the job from that
+        // error: no other open comes first.
+        let lasting = match rolled {
             Err(Fault::Stop(why)) => {
                 self.redaction.held = None;
                 self.end_pause();
                 return self.stop(why);
             }
             _ if !sealed => return self.go_back("the seal of step 3 did not end"),
-            _ => {}
-        }
+            Err(Fault::Lasting(why)) => Some(why),
+            _ => None,
+        };
         let boundary = Boundary {
             line,
             due: due.map(|due| JobDue {
@@ -1199,30 +1325,51 @@ impl Writer {
             work.step = Step::Sealed(boundary);
         }
         self.end_pause();
+        if let Some(why) = lasting {
+            let why = format!("the open of the next segment: {why}");
+            return self.failed_try(Operation::Boundary, &why, true);
+        }
         self.step_sealed(boundary);
     }
 
     /// The boundary after the seal: open the next segment where none is open, then write the
     /// boundary under the hold, with the same line, hour and number at each try. The intake runs
-    /// meanwhile, and the job never seals again in this run.
+    /// meanwhile, and the job never seals again in this run. The open and the write are one
+    /// operation of the rule of tries. An open whose fault stops the writes stops them here too,
+    /// and an open that no try clears stalls the job at once.
     fn step_sealed(&mut self, boundary: Boundary) {
-        if !self.take_hold() {
-            return self.look_later();
+        match self.take_hold() {
+            Held::Taken => {}
+            Held::Busy => return self.look_later(),
+            Held::Failed(why) => return self.failed_try(Operation::Boundary, &why, false),
         }
-        if self.open.is_none() && self.open_next().is_err() {
-            self.redaction.held = None;
-            return self.look_later();
+        if self.open.is_none() {
+            match self.open_next() {
+                Ok(()) => {}
+                Err(Fault::Stop(why)) => {
+                    self.redaction.held = None;
+                    return self.stop(why);
+                }
+                Err(Fault::Lasting(why)) => {
+                    let why = format!("the open of the next segment: {why}");
+                    return self.failed_try(Operation::Boundary, &why, true);
+                }
+                Err(fault) => {
+                    let why = format!("the open of the next segment: {fault:?}");
+                    return self.failed_try(Operation::Boundary, &why, false);
+                }
+            }
         }
         let Some(mut file) = self.redaction.work.as_ref().map(|work| work.file.clone()) else {
             return;
         };
         file.boundary = Some(boundary);
-        if let Err(why) = self.write_job(file) {
-            tracing::warn!(target: TARGET, %why, "the boundary of a redaction was not written, and is tried again");
-            self.redaction.held = None;
-            return self.look_later();
+        if let Err(error) = self.write_job(file) {
+            let lasting = error.lasting();
+            return self.failed_try(Operation::Boundary, &error.to_string(), lasting);
         }
         self.redaction.held = None;
+        self.try_done(Operation::Boundary);
         #[cfg(test)]
         self.shared.redaction_hooks.after_boundary.run();
         match boundary.due {
@@ -1235,7 +1382,13 @@ impl Writer {
     }
 
     /// Step 3.8: the hour of `due` seals early, or by its ordinary close once the day has no
-    /// share left, so that a seal covers each question of the boundary.
+    /// share left, so that a seal covers each question of the boundary. Each try is an early
+    /// close, which first runs a seal that waits. A seal that waits counts a try whatever the
+    /// share, and the next try comes when that seal goes again. A seal that waits for a backup,
+    /// which holds the lock for the repair of a month file, counts none. An error of the layer of
+    /// files that no try clears stalls the job at once. A day with no share left waits for the
+    /// end of the hour with no count. Past that end, each look that no seal covers counts. With
+    /// the rollups off, no seal is written in the run.
     fn step_close(&mut self, due: JobDue) {
         let due = Due {
             hour: due.hour,
@@ -1245,22 +1398,100 @@ impl Writer {
             return self.go_to(Step::Rewrite);
         };
         if rollups.sealed_through(due) {
+            self.try_done(Operation::Close);
             return self.go_to(Step::Rewrite);
         }
-        if rollups.share_left(due.hour) == 0 || self.seal_waits.is_some() {
-            return self.look_later();
-        }
         let now = self.shared.clock.wall_ms();
-        match self.close_early(now) {
-            Some(Closed::Done)
-                if self
-                    .rollups
-                    .as_ref()
-                    .is_some_and(|rollups| rollups.sealed_through(due)) =>
-            {
-                self.go_to(Step::Rewrite);
+        match self.seal_waits {
+            // The seal goes again at this time, not before: the last try met this wait.
+            Some(again) if self.shared.clock.mono() < again => {
+                self.redaction.next_look = again;
+                return;
             }
-            _ => self.look_later(),
+            None if rollups.share_left(due.hour) == 0 && hour_of(now) <= due.hour => {
+                return self.look_later();
+            }
+            _ => {}
+        }
+        let closed = self.close_early(now);
+        if self
+            .rollups
+            .as_ref()
+            .is_some_and(|rollups| rollups.sealed_through(due))
+        {
+            self.try_done(Operation::Close);
+            return self.go_to(Step::Rewrite);
+        }
+        let waits = matches!(closed, Some(Closed::Waits(_)));
+        let rollups = self.rollups.as_ref().filter(|_| waits);
+        if rollups.is_some_and(crate::rollup::Rollups::waits_for_backup) {
+            // A backup holds the lock that the repair of the month file needs: no try failed.
+            self.redaction.next_look = self.seal_waits.unwrap_or(self.shared.clock.mono() + TICK);
+            return;
+        }
+        let lasting = rollups
+            .and_then(crate::rollup::Rollups::waits_on_files)
+            .is_some_and(lasting);
+        let why = match closed {
+            Some(Closed::Done) | None => "no seal covers the hour of the boundary".to_owned(),
+            Some(other) => format!("the close of the rollups: {other:?}"),
+        };
+        self.failed_try(Operation::Close, &why, lasting);
+        if let Some(again) = self.seal_waits {
+            self.redaction.next_look = self.redaction.next_look.max(again);
+        }
+    }
+
+    /// A try of `operation` after the seal failed for `why`. The hold drops. An error that no try
+    /// clears (`lasting`) stalls the job at once. Another counts one try of `operation` alone, and
+    /// the next comes after [`AGAIN`]: at [`AGAIN_TRIES`] in a row, the job stalls.
+    fn failed_try(&mut self, operation: Operation, why: &str, lasting: bool) {
+        self.redaction.held = None;
+        #[cfg(test)]
+        self.shared
+            .redaction_hooks
+            .tries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(operation.to_string());
+        let Some(work) = self.redaction.work.as_mut() else {
+            return;
+        };
+        let tries = match work.tries.iter_mut().find(|(of, _)| *of == operation) {
+            Some((_, tries)) => {
+                *tries = tries.saturating_add(1);
+                *tries
+            }
+            None => {
+                work.tries.push((operation, 1));
+                1
+            }
+        };
+        if lasting || tries >= AGAIN_TRIES {
+            return self.stall(format!(
+                "the job of a redaction stalled after its seal, at {operation}, after {tries} tries: {why}"
+            ));
+        }
+        tracing::warn!(target: TARGET, %operation, tries, why, "an operation of a redaction after its seal failed, and is tried again");
+        self.redaction.next_look = self.shared.clock.mono() + AGAIN;
+    }
+
+    /// `operation` ended well: the count of its failed tries goes. Only this clears it.
+    fn try_done(&mut self, operation: Operation) {
+        if let Some(work) = self.redaction.work.as_mut() {
+            work.tries.retain(|(of, _)| *of != operation);
+        }
+    }
+
+    /// The job stalls in this run after its seal, with `why` in the health. It keeps "after step
+    /// 2", so each request goes to the next job. It has no turn, and the owed start of the rollups
+    /// never runs in it. The next start goes on from the job file.
+    fn stall(&mut self, why: String) {
+        self.redaction.held = None;
+        tracing::error!(target: TARGET, %why, "the job of a redaction stalls in this run");
+        self.shared.stop_redaction(why);
+        if let Some(work) = self.redaction.work.as_mut() {
+            work.step = Step::Stalled;
         }
     }
 }

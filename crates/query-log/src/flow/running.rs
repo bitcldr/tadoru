@@ -73,11 +73,12 @@ pub struct Health {
     /// The starts of the process that went on with the job of a redaction from step 1, where
     /// they passed 3: the job restarts in a loop, and each start can cost a segment of history.
     pub redaction_restarts: Option<u32>,
-    /// Why the job of a redaction stopped in this run at its step 1, where it did: a folder that
+    /// Why the job of a redaction stopped in this run, where it did. At its step 1: a folder that
     /// the layer does not trust, or a list of its files, a write of the job file or a delete that
-    /// failed in each try. The
-    /// job never goes past a file that it did not delete, and goes on from step 1 at the next
-    /// start.
+    /// failed in each try. The job never goes past a file that it did not delete. After its seal,
+    /// the job stalls: an operation that failed 60 times in a row, as the write of its boundary
+    /// or the close of its hour, or an error that no try clears. A stalled job keeps "after step
+    /// 2", so a request goes to the next job. The next start goes on from the job file.
     pub redaction_stopped: Option<String>,
 }
 
