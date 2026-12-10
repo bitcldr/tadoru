@@ -17,9 +17,10 @@ pub struct CacheRestore {
     pub denials_dropped: usize,
     /// Names left out because they are at or below a `[[negative_trust_anchor]]` of the file.
     pub negative_dropped: usize,
-    /// Names left out because the part of the cache that a query of them reads rests on the
-    /// deadline of a secondary copy: a name past a cut of a copy.
-    pub copy_dropped: usize,
+    /// Names left out because the part of the cache that a query of them reads rests on a stop: a
+    /// name past a cut of a copy, which reads its deadline, and a name of a zone with a published
+    /// stop, which holds no cut until a publish lifts the stop.
+    pub stop_dropped: usize,
 }
 
 /// Why a snapshot of the answer cache was not restored. Each one is a cold start and a log line.
@@ -335,11 +336,13 @@ impl DnsService {
     /// The restore stops before the next name where `going` answers false, or where a flush ran
     /// since it began. A name a flush removed then never comes back from the file.
     ///
-    /// A name whose place in the cache rests on the deadline of a secondary copy, a name past one
-    /// of its cuts, is left out. Each name reads its place at a flight of one clock of the restore,
-    /// and a read of the cell of a copy marks it. The place of a name reads the cell only where the
-    /// name meets a cut of a copy, so a name of a copy above its cuts is restored. The deadline
-    /// moves with no publish, so a place past a cut can be another by the time a query reads it.
+    /// A name whose place in the cache rests on a stop is left out: a name past a cut of a copy,
+    /// which reads its deadline, and a name of a zone with a published stop, which holds no cut
+    /// until a publish lifts the stop. Each name reads its place at a flight of one clock of the
+    /// restore, and either read marks it. The place of a name reads the cell only where the name
+    /// meets a cut of a copy, so a name of a copy above its cuts is restored. The deadline moves
+    /// with no publish, and the lift of the stop of a primary moves no generation, so a place can
+    /// be another by the time a query reads it.
     ///
     /// The bytes of the file go once they are decoded, before the restore fills the cache.
     pub fn restore_cache(
@@ -393,7 +396,7 @@ impl DnsService {
             let _ = policy.part_of(&block.name, RecordType::DS, &flight);
             !flight.touched()
         });
-        let copy_dropped = before - read.blocks.len();
+        let stop_dropped = before - read.blocks.len();
         let forwards = policy.forward_parts();
         let restored = self
             .inner
@@ -406,7 +409,7 @@ impl DnsService {
             restored,
             denials_dropped: dropped,
             negative_dropped,
-            copy_dropped,
+            stop_dropped,
         })
     }
 }

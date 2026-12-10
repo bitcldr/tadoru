@@ -497,7 +497,7 @@ pub(crate) fn build_stub_routes(
                     epoch,
                     // A stub walks, and a walk never races.
                     concurrency: Concurrency::One,
-                    rests_on_copy: false,
+                    rests_on_stop: false,
                 })
             });
             StubRoute {
@@ -645,7 +645,10 @@ pub(crate) fn renew_chains(policy: &mut Policy, running: &Policy, epochs: &Epoch
 /// A route that a copy gave holds until the deadline of the copy: the build reads no clock, and the
 /// walk judges the cell at its own ([`stop::CopyGate`]). So the route closes when the cell passes,
 /// and opens again when a check moves it later, with no build. A stub with such a route is marked
-/// ([`Forwarder::rests_on_copy`]), so what its work brings back goes into no shared store.
+/// ([`Forwarder::rests_on_stop`]), so what its work brings back goes into no shared store. So is a
+/// stub whose server is in a zone with a published stop, which gives the server no address: a
+/// publish lifts the stop of a primary with no new cache generation, and the build after the lift
+/// gives the address back and drops the mark.
 pub(crate) fn route_stub_servers(policy: &mut Policy) {
     use resolver::stub::PrivateRoute;
     // The walks as they are, without routes of their own, for a server named under another stub.
@@ -666,11 +669,14 @@ pub(crate) fn route_stub_servers(policy: &mut Policy) {
         let Some(RouteWalk::Stub(walk)) = &forwarder.walk else {
             continue;
         };
+        let mut rests_on_stop = false;
         let routes: Vec<(Name<'static>, PrivateRoute)> = walk
             .start()
             .outside_servers()
             .filter_map(|server| {
                 let (route, cell) = policy.server_route_open(server);
+                rests_on_stop |=
+                    cell.is_some() || matches!(route, Route::Zone(zone) if stop::may_stop(zone));
                 let route = match route {
                     Route::Zone(zone) => PrivateRoute::Zone(addresses_in(zone, server)),
                     Route::Forwarded(forward) => {
@@ -695,12 +701,9 @@ pub(crate) fn route_stub_servers(policy: &mut Policy) {
                 Some((server.clone(), route))
             })
             .collect();
-        let rests_on_copy = routes
-            .iter()
-            .any(|(_, route)| matches!(route, PrivateRoute::Until(..)));
         let walk = RouteWalk::Stub(walk.clone().with_routes(routes));
         policy.stubs[at].forwarder = Some(Arc::new(Forwarder {
-            rests_on_copy,
+            rests_on_stop,
             ..forwarder.with_walk(walk)
         }));
     }
@@ -746,10 +749,14 @@ impl Policy {
 }
 
 /// Whether `name` is at or below a cut of `zone` for a question of `qtype`, at `clock`: a zone
-/// stopped at the clock holds no cut. The stop is read only where the zone gives a referral, so a
-/// read that meets no cut marks no clock.
+/// stopped at the clock holds no cut. A zone with a published stop holds no cut at all, so the read
+/// cannot tell a name that had one, and it marks the work for each name of such a zone
+/// ([`stop::published`]). The cell of a copy is read only where the zone gives a referral, so a
+/// read of a copy that meets no cut marks no clock.
 fn past_a_cut(zone: &zone::Zone, name: &Name<'_>, qtype: RecordType, clock: &Clock) -> bool {
-    matches!(zone.look_up(name, qtype), zone::Found::Referral(_)) && !stop::stopped(zone, clock)
+    !stop::published(zone, clock)
+        && matches!(zone.look_up(name, qtype), zone::Found::Referral(_))
+        && !stop::stopped(zone, clock)
 }
 
 /// The addresses that `zone` holds for `server`: its address sets, or the glue at a cut above it.
@@ -1078,7 +1085,8 @@ impl Policy {
 
     /// The kind of route that answers `name` for a question of `qtype`, as the chase of an alias
     /// reads it: a name below a cut of a zone takes the route of a name that no zone holds. A zone
-    /// stopped at `clock` holds no cut, so the name stays with the zone.
+    /// stopped at `clock` holds no cut, so the name stays with the zone, and a published stop marks
+    /// `clock`.
     pub(crate) fn route_kind(
         &self,
         name: &Name<'_>,
@@ -1782,7 +1790,8 @@ impl Policy {
     /// `Local`, so a route above a forward below a cut that changed went unseen, and then the
     /// route with nobody to ask answering SERVFAIL.
     ///
-    /// A zone stopped at `clock` holds no cut, so the zone answers the question, as `Local`.
+    /// A zone stopped at `clock` holds no cut, so the zone answers the question, as `Local`. A
+    /// published stop marks `clock`, as a copy past its cell does, so nothing judged on it is kept.
     pub(crate) fn chain_route(&self, question: &Question<'_>, clock: &Clock) -> ChainRoute<'_> {
         let routed = match question.qtype == RecordType::DS {
             true => Question {
@@ -1900,10 +1909,10 @@ impl Policy {
             qclass: Class::IN,
         };
         match self.chain_route(&question, clock) {
-            // A route that a copy gave marks the work that reads its store, as one that asks on it
-            // does: a step of a chase can judge by its links with no question asked.
+            // A route that a copy or a stopped zone gave marks the work that reads its store, as one
+            // that asks on it does: a step of a chase can judge by its links with no question asked.
             ChainRoute::Ask(forwarder) => {
-                if forwarder.rests_on_copy {
+                if forwarder.rests_on_stop {
                     clock.touch();
                 }
                 forwarder

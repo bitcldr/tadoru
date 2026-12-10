@@ -539,6 +539,10 @@ mod flights;
 /// The flights of an alias past a cut of a copy.
 mod cut;
 
+/// What a published stop shaped, after the stop lifts: a primary under a stop of the witness, and
+/// a learned stub before its first refresh.
+mod lifted;
+
 /// A chain across routes whose middle half read a cell.
 pub(super) mod chains;
 

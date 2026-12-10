@@ -8,6 +8,9 @@ use crate::route::{ChainRoute, RouteKind};
 /// The name past the cut of `copy.test`.
 const PAST: &str = "www.lab.copy.test.";
 
+/// A name of `home.test`, a zone that never stops.
+const HOME: &str = "www.home.test.";
+
 /// The three forms of one test of a cut. Fresh has the cell [`LEFT`] seconds ahead. Expired is
 /// the same service as fresh, with the cell moved 60 seconds into the past. Published is a service
 /// of `with_stopped`.
@@ -78,9 +81,11 @@ fn routed(form: Form, stub: bool) -> DnsService {
 /// Each read of the route of a name past the cut of a copy reads the cell at the
 /// clock of the read. Fresh goes past the cut, to the `[[forward]]` or the stub there. Expired
 /// answers as the published stop: the zone holds no cut, so the name is the zone's. Each read of
-/// a copy marks its clock, and a read of the published stop marks none. Breaks, each planted alone
-/// in its read: a `past_a_cut` that reads the published stop alone in `route_kind`, `stub_of`,
-/// `part_of` or `chain_route` gives the expired form the route of the fresh one.
+/// a copy marks its clock, and so does each read of the published stop, whose lift moves no cache
+/// generation for a primary. Breaks, each planted alone in its read: a `past_a_cut` that reads the
+/// published stop alone in `route_kind`, `stub_of`, `part_of` or `chain_route` gives the expired
+/// form the route of the fresh one. Drop the touch in `stop::published`, and the published form of
+/// each read is not marked.
 #[test]
 fn the_route_past_a_cut_of_a_copy_reads_its_cell() {
     let past = Name::from_text(PAST).unwrap();
@@ -95,11 +100,7 @@ fn the_route_past_a_cut_of_a_copy_reads_its_cell() {
             false => RouteKind::Zone,
         };
         assert_eq!(kind, want, "route_kind {form:?}");
-        assert_eq!(
-            clock.touched(),
-            form != Form::Published,
-            "route_kind {form:?}"
-        );
+        assert!(clock.touched(), "route_kind {form:?}");
 
         // `part_of`.
         let shared = tadoru_core::Partition::from(policy.cache_generation);
@@ -115,7 +116,7 @@ fn the_route_past_a_cut_of_a_copy_reads_its_cell() {
         };
         assert_eq!(&part, want, "part_of {form:?}");
         assert_ne!(forward, shared, "the forward has a part of its own");
-        assert_eq!(clock.touched(), form != Form::Published, "part_of {form:?}");
+        assert!(clock.touched(), "part_of {form:?}");
 
         // `chain_route` of the DS question of the name.
         let question = Question {
@@ -134,11 +135,7 @@ fn the_route_past_a_cut_of_a_copy_reads_its_cell() {
             (false, ChainRoute::Local) => {}
             (_, route) => panic!("chain_route {form:?}: {route:?}"),
         }
-        assert_eq!(
-            clock.touched(),
-            form != Form::Published,
-            "chain_route {form:?}"
-        );
+        assert!(clock.touched(), "chain_route {form:?}");
 
         // `stub_of`, in the set with a stub at the cut.
         let service = routed(form, true);
@@ -149,46 +146,53 @@ fn the_route_past_a_cut_of_a_copy_reads_its_cell() {
             .map(|stub| stub.apex.to_string());
         let want = form.past().then(|| "lab.copy.test.".to_owned());
         assert_eq!(stub, want, "stub_of {form:?}");
-        assert_eq!(clock.touched(), form != Form::Published, "stub_of {form:?}");
+        assert!(clock.touched(), "stub_of {form:?}");
     }
 }
 
 /// The restore of the cache: an entry of a name past the cut of a copy is left out where
 /// its place read the cell, fresh or expired, because the deadline moves with no publish. Under
-/// the published stop, the entry goes to the shared part, as today. Break: keep each block in
-/// `restore_cache` whatever its flight read, and the fresh and expired forms file the entry.
+/// the published stop it is left out too, because the lift of the stop of a primary moves no
+/// generation. The control, an entry of `www.home.test.` in a zone that never stopped, is filed in
+/// each form. Breaks: keep each block in `restore_cache` whatever its flight read, and each form
+/// files the entry past the cut. Drop the touch in `stop::published`, and the published form files
+/// it. Touch the clock in `stop::published` for a zone with no stop, and the control is left out.
 #[tokio::test]
 async fn a_restore_leaves_out_a_name_whose_place_read_a_cell() {
     for form in Form::ALL {
         let service = routed(form, true);
         let generation = service.cache_generation();
-        let set = RecordSet::new(vec![Record {
-            name: Name::from_text(PAST).unwrap(),
-            class: Class::IN,
-            ttl: Ttl::new(300).unwrap(),
-            rdata: RData::A([192, 0, 2, 70].into()),
-        }])
-        .unwrap();
-        service.cache().insert(
-            generation,
-            set,
-            tadoru_core::Kept::UNCHECKED,
-            Instant::now(),
-        );
+        for (name, last) in [(PAST, 70), (HOME, 71)] {
+            let set = RecordSet::new(vec![Record {
+                name: Name::from_text(name).unwrap(),
+                class: Class::IN,
+                ttl: Ttl::new(300).unwrap(),
+                rdata: RData::A([192, 0, 2, last].into()),
+            }])
+            .unwrap();
+            service.cache().insert(
+                generation,
+                set,
+                tadoru_core::Kept::UNCHECKED,
+                Instant::now(),
+            );
+        }
         let bytes = service.cache_snapshot().expect("store_names is on");
         // A start of the same server: the same zones and routes, and an empty cache.
         let service = routed(form, true);
         let generation = service.cache_generation();
         let restored = service.restore_cache(bytes, || true).unwrap();
-        let skipped = usize::from(form != Form::Published);
-        assert_eq!(restored.copy_dropped, skipped, "{form:?}");
-        assert_eq!(restored.restored.filed, 1 - skipped, "{form:?}");
-        let read = service.cache().get(
-            &tadoru_core::CacheKey::new(Name::from_text(PAST).unwrap(), Class::IN, generation),
-            RecordType::A,
-            Instant::now(),
-        );
-        assert_eq!(read.is_some(), form == Form::Published, "{form:?}");
+        assert_eq!(restored.stop_dropped, 1, "{form:?}");
+        assert_eq!(restored.restored.filed, 1, "{form:?}");
+        let read = |name: &str| {
+            service.cache().get(
+                &tadoru_core::CacheKey::new(Name::from_text(name).unwrap(), Class::IN, generation),
+                RecordType::A,
+                Instant::now(),
+            )
+        };
+        assert!(read(PAST).is_none(), "past the cut, {form:?}");
+        assert!(read(HOME).is_some(), "the control, {form:?}");
     }
 }
 

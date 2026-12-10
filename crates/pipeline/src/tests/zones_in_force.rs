@@ -1430,11 +1430,19 @@ async fn a_chase_into_a_stopped_zone_answers_servfail() {
 /// The refusal keeps the state of the answer: code 6, the row of the query log and the count of
 /// a Bogus answer, as the zone served gives them. A client without CD reads no held chain, so it
 /// gets the failure as it is, with code 6, served or stopped.
+///
+/// Under a published stop the chain is held nowhere: the read of the route of its target meets
+/// the stop and marks the work, because the lift of the stop of a primary moves no cache
+/// generation. So the second client with CD asks the upstream again and gets SERVFAIL with code
+/// 6, and the client with RD clear finds nothing in the cache: REFUSED with code 20, and a row
+/// with no state of DNSSEC. The upstream is asked three times. Break: drop the touch in
+/// `stop::published`, and the published form reads the held chain again.
 #[test]
 fn a_held_chain_into_a_stopped_zone_answers_servfail() {
     for how in Stop::BOTH {
         form(how);
         for (stopped, expected) in [(false, (Rcode::NOERROR, 1)), (true, (Rcode::SERVFAIL, 0))] {
+            let held_nowhere = stopped && how == Stop::Published;
             let tally = browsing::Tally::default();
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -1470,11 +1478,15 @@ fn a_held_chain_into_a_stopped_zone_answers_servfail() {
                     checking_disabled[3] |= 0x10;
                     let mut quiet = checking_disabled.clone();
                     quiet[2] &= !0x01;
-                    for (query, expected) in [
-                        (&checking_disabled, expected),
-                        (&checking_disabled, expected),
-                        (&quiet, expected),
-                        (&plain, (Rcode::SERVFAIL, 0)),
+                    let from_the_cache = match held_nowhere {
+                        true => ((Rcode::REFUSED, 0), 20),
+                        false => (expected, 6),
+                    };
+                    for (query, expected, code) in [
+                        (&checking_disabled, expected, 6),
+                        (&checking_disabled, expected, 6),
+                        (&quiet, from_the_cache.0, from_the_cache.1),
+                        (&plain, (Rcode::SERVFAIL, 0), 6),
                     ] {
                         let message = answer_from(&service, query).await;
                         let codes: Vec<u16> = message.edns.as_ref().map_or_else(Vec::new, |edns| {
@@ -1484,8 +1496,8 @@ fn a_held_chain_into_a_stopped_zone_answers_servfail() {
                         });
                         assert_eq!(
                             (sized(&message), codes),
-                            (expected, vec![6]),
-                            "stopped {stopped}"
+                            (expected, vec![code]),
+                            "{how:?}, stopped {stopped}"
                         );
                     }
                     let www = ("www.example.".to_string(), RecordType::A);
@@ -1495,14 +1507,27 @@ fn a_held_chain_into_a_stopped_zone_answers_servfail() {
                         .iter()
                         .filter(|key| **key == www)
                         .count();
-                    assert_eq!(times, 1, "stopped {stopped}");
+                    let want = match held_nowhere {
+                        true => 3,
+                        false => 1,
+                    };
+                    assert_eq!(times, want, "{how:?}, stopped {stopped}");
                     wait_for_rows(&telemetry.store, 4)
                 })
             });
-            let states: Vec<_> = rows.iter().map(|row| row.dnssec.as_deref()).collect();
-            assert_eq!(states, [Some("bogus"); 4], "stopped {stopped}");
+            let mut states: Vec<_> = rows.iter().map(|row| row.dnssec.as_deref()).collect();
+            states.sort();
             let bogus = tally.of(telemetry::DNSSEC_BOGUS, Some(("fault", "signature")));
-            assert_eq!(bogus, 4, "stopped {stopped}");
+            match held_nowhere {
+                true => {
+                    assert_eq!(states, [None, Some("bogus"), Some("bogus"), Some("bogus")]);
+                    assert_eq!(bogus, 3, "{how:?}, the published stop");
+                }
+                false => {
+                    assert_eq!(states, [Some("bogus"); 4], "{how:?}, stopped {stopped}");
+                    assert_eq!(bogus, 4, "{how:?}, stopped {stopped}");
+                }
+            }
         }
     }
 }

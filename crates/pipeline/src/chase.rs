@@ -656,7 +656,7 @@ impl Forwarder {
             health: Arc::clone(&self.health),
             epoch: self.epoch,
             concurrency: self.concurrency,
-            rests_on_copy: self.rests_on_copy,
+            rests_on_stop: self.rests_on_stop,
         }
     }
 
@@ -678,7 +678,7 @@ impl Forwarder {
             health: Arc::clone(&self.health),
             epoch,
             concurrency: self.concurrency,
-            rests_on_copy: self.rests_on_copy,
+            rests_on_stop: self.rests_on_stop,
         }
     }
 
@@ -862,10 +862,10 @@ impl Forwarder {
             // place of a signed parent, so the zone the question is about reads Insecure rather
             // than unresolvable. A route with nobody to ask leaves the chain unbuilt.
             let route = match policy.chain_route(&question, clock) {
-                // A route that a copy gave marks the work, whoever asks on it: the leader of the
-                // question, a waiter, or a read of its store.
+                // A route that a copy or a stopped zone gave marks the work, whoever asks on it:
+                // the leader of the question, a waiter, or a read of its store.
                 ChainRoute::Ask(route) => {
-                    if route.rests_on_copy {
+                    if route.rests_on_stop {
                         clock.touch();
                     }
                     route
@@ -2652,9 +2652,9 @@ impl DnsService {
     /// A failure that this server caused is not held, a spent deadline or budget among them, and
     /// neither is a refusal, which is decided again on each answer that leaves. A flush since
     /// `seen` holds nothing. `subnet` is the option that a walk from the root sends for this
-    /// client, which is part of the key ([`HoldKey`]). A chase that read the cell of a copy, in
-    /// its answer or on `clock`, holds nothing either: its failure is of one clock, and a hold
-    /// would answer it to every other.
+    /// client, which is part of the key ([`HoldKey`]). A chase that read the cell of a copy, or
+    /// that a published stop shaped, in its answer or on `clock`, holds nothing either: its failure
+    /// is of one clock, and a hold would answer it to every other.
     pub(crate) fn hold_failed_chase(
         &self,
         forwarder: &Forwarder,

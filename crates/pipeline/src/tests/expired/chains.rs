@@ -142,7 +142,7 @@ fn marked(forwarder: &Forwarder) -> Arc<Forwarder> {
         health: Arc::clone(&forwarder.health),
         epoch: forwarder.epoch,
         concurrency: forwarder.concurrency,
-        rests_on_copy: true,
+        rests_on_stop: true,
     })
 }
 

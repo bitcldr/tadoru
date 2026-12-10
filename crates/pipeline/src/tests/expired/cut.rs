@@ -8,17 +8,19 @@ use resolver::testing::Signed;
 type Table = std::collections::HashMap<(String, RecordType), Vec<Record<'static>>>;
 
 /// The fixture of the tests of a cut.
-struct Cut {
-    service: DnsService,
+pub(super) struct Cut {
+    pub(super) service: DnsService,
     /// U, the ordinary route.
-    held: Held,
+    pub(super) held: Held,
     /// The questions that F, the server of the forward past the cut, heard.
-    forward: Arc<Mutex<Vec<(String, RecordType)>>>,
+    pub(super) forward: Arc<Mutex<Vec<(String, RecordType)>>>,
+    /// The questions that U heard, those it does not hold among them.
+    pub(super) upstream: Arc<Mutex<Vec<(String, RecordType)>>>,
 }
 
 /// What U answers for `alias.example.`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Says {
+pub(super) enum Says {
     /// A CNAME to `www.lab.copy.test.`, NXDOMAIN and an SOA, as a resolver that cannot see the
     /// forward answers.
     Denial,
@@ -33,6 +35,15 @@ fn key(name: &str, rtype: RecordType) -> (String, RecordType) {
 /// A service whose ordinary route is U, with a validator, and whose `[[forward]]` of
 /// `lab.copy.test` is F, beside the zones `set`. The check of rebinding is off.
 async fn cut(set: Zones, says: Says) -> Cut {
+    cut_with(set, says, false).await
+}
+
+/// [`cut`] with the check of rebinding on or off, as `rebinding` says. Where it is on, F holds
+/// `rebind_protection = true`, so its answers meet the check too. U also answers
+/// `other.example.` with an address, and `home.example.` with a CNAME to `www.home.test.`, a name
+/// of the primary `home.test`, and an address of that name, each answered at once. The address of a
+/// name of a zone of this server is unsigned: the chain reads Insecure there.
+pub(super) async fn cut_with(set: Zones, says: Says, rebinding: bool) -> Cut {
     let root = Signed::around_now(".");
     let example = Signed::around_now("example");
     let lab = Signed::around_now("lab.copy.test");
@@ -50,7 +61,20 @@ async fn cut(set: Zones, says: Says) -> Cut {
         alias_answer.extend(address);
     }
     upstream.insert(key("alias.example.", RecordType::A), alias_answer);
+    upstream.insert(
+        key("other.example.", RecordType::A),
+        example.sign(vec![address_of("other.example", [192, 0, 2, 5])]),
+    );
+    upstream.insert(
+        key("home.example.", RecordType::A),
+        example
+            .sign(vec![alias("home.example", "www.home.test")])
+            .into_iter()
+            .chain([address_of("www.home.test", [192, 0, 2, 91])])
+            .collect(),
+    );
     let log: Arc<Mutex<Vec<(String, RecordType)>>> = Arc::default();
+    let heard = Arc::clone(&log);
     let held = Held::replying(move |bytes| {
         let mut out = scripted_reply(&upstream, &[], &log, bytes)?;
         if says == Says::Denial && super::flights::asks_the_held_name(bytes) {
@@ -87,12 +111,19 @@ async fn cut(set: Zones, says: Says) -> Cut {
         },
     );
     let (forward_at, forward) = forward_server(past).await;
+    let to_f = tadoru_core::Forward::new(
+        Name::from_text("lab.copy.test").unwrap(),
+        tadoru_core::Forwarder::Plain(forward_at),
+        Vec::new(),
+        tadoru_core::Dnssec::default(),
+        rebinding,
+    );
     let service = DnsService::new().built_with(Settings {
         forwarding: Forwarding::to(vec![held.upstream.clone()]),
-        forwards: tadoru_core::Forwards::of(vec![forward_to_router("lab.copy.test", forward_at)]),
+        forwards: tadoru_core::Forwards::of(vec![to_f]),
         dnssec: Some(validating(root.anchor())),
         zones: Arc::new(set),
-        rebinding: rebinding(false),
+        rebinding: crate::tests::rebinding(rebinding),
         recursion: everybody(),
         ..settings()
     });
@@ -100,6 +131,7 @@ async fn cut(set: Zones, says: Says) -> Cut {
         service,
         held,
         forward,
+        upstream: heard,
     }
 }
 
@@ -165,7 +197,7 @@ fn copy_at(t: SystemTime, cell: i64) -> (Zones, CopyDeadline) {
 
 impl Cut {
     /// How many times F heard the question of `rtype` for `name`.
-    fn heard(&self, name: &str, rtype: RecordType) -> usize {
+    pub(super) fn heard(&self, name: &str, rtype: RecordType) -> usize {
         let wanted = key(name, rtype);
         self.forward
             .lock()
@@ -175,14 +207,35 @@ impl Cut {
             .count()
     }
 
-    fn ask(&self, clock: Clock) -> tokio::task::JoinHandle<Message<'static>> {
+    pub(super) fn ask(&self, clock: Clock) -> tokio::task::JoinHandle<Message<'static>> {
         ask_edns_at(&self.service, "alias.example", clock)
     }
 }
 
+/// The question of `name`, type A, as a test holds its retry.
+pub(super) fn question_of(name: &str) -> Question<'static> {
+    Question {
+        name: Name::from_text(name).unwrap(),
+        qtype: RecordType::A,
+        qclass: Class::IN,
+    }
+}
+
+/// The query of `name`, type A with EDNS, at `clock`, on the thread that polls it: the hold of a
+/// retry is local to its thread.
+pub(super) async fn ask_here(service: &DnsService, name: &str, clock: Clock) -> Message<'static> {
+    let query = query_with_edns(&wire_of(name), RecordType::A, 1232);
+    let mut out = Vec::new();
+    let outcome = service
+        .handle_at(&query, context(Transport::Udp), &mut out, &clock)
+        .await;
+    assert_eq!(outcome, Response::Answered);
+    Message::parse(&out).unwrap().into_owned()
+}
+
 /// Whether `message` is the answer through the exit: NOERROR with the alias of U and the address
 /// that F gives.
-fn through_the_exit(message: &Message<'_>) -> bool {
+pub(super) fn through_the_exit(message: &Message<'_>) -> bool {
     message.rcode() == Rcode::NOERROR
         && message
             .answers
@@ -205,10 +258,13 @@ fn through_the_exit(message: &Message<'_>) -> bool {
 ///   clock T + 2,000 s. The answer is touched, so W2 takes its retry and gets SERVFAIL.
 /// - The cache: after each case, a query at T gets the address of F, and U hears the question
 ///   again. The denial was stored nowhere.
-/// - The baseline, a published stop: both get SERVFAIL, and F hears no question.
+/// - The baseline, a published stop: the read past the cut marks the flight of W1. W2 joins it,
+///   reads its touched answer and takes its retry, which the test holds and frees. Both get
+///   SERVFAIL, U hears two questions, and F hears none.
 ///
-/// Breaks: let a waiter take a touched answer, and W1 gets the SERVFAIL of W2 in the first case.
-/// Store a touched answer, and the later query asks U nothing.
+/// Breaks: let a waiter take a touched answer, and W1 gets the SERVFAIL of W2 in the first case,
+/// and in the baseline W2 takes no retry within 5 s. Store a touched answer, and the later query
+/// asks U nothing.
 #[tokio::test]
 async fn the_exit_of_an_alias_past_a_cut_reads_the_cell_at_each_clock() {
     let t = SystemTime::now();
@@ -273,12 +329,28 @@ async fn the_exit_of_an_alias_past_a_cut_reads_the_cell_at_each_clock() {
     let fixture = cut(set, Says::Denial).await;
     let w1 = fixture.ask(Clock::fixed(t));
     fixture.held.reaches(1).await;
-    let w2 = fixture.ask(Clock::fixed(moved(t, 2_000)));
-    settle().await;
+    let (retried, release) = crate::tests::hold_retry(question_of("alias.example."));
+    let mut w2 = std::pin::pin!(ask_here(
+        &fixture.service,
+        "alias.example",
+        Clock::fixed(moved(t, 2_000))
+    ));
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut w2).await;
+    assert!(early.is_err(), "baseline: W2 waits on the flight of W1");
     fixture.held.release(1);
-    let [w1, w2] = joined([w1, w2]).await;
+    let retry = async {
+        retried.notified().await;
+        release.notify_one();
+        fixture.held.reaches(2).await;
+        fixture.held.release(2);
+    };
+    let (w2, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(w2, retry) })
+        .await
+        .expect("baseline: W2 retried within 5 s, as a waiter on touched work");
+    let [w1] = joined([w1]).await;
     assert_eq!(w1.rcode(), Rcode::SERVFAIL, "baseline: W1");
     assert_eq!(w2.rcode(), Rcode::SERVFAIL, "baseline: W2");
+    assert_eq!(fixture.held.asked(), 2, "baseline: U");
     assert_eq!(
         fixture.forward.lock().unwrap().len(),
         0,
@@ -288,12 +360,11 @@ async fn the_exit_of_an_alias_past_a_cut_reads_the_cell_at_each_clock() {
 
 /// A published stop of the copy, then its recovery. U answers `alias.example.` with the
 /// CNAME to `www.lab.copy.test.`, NXDOMAIN and an SOA. Under the stop, the copy holds no cut, so the
-/// alias has no exit: the query gets SERVFAIL, and F hears nothing. The flight read no cell, so it
-/// stores the denial under the generation in force. A check publishes the copy again, fresh,
-/// through `reload_zones`, and the cache generation moves. The same query then asks U again, finds
-/// the exit, and gets the address of F, which hears one question. Break: drop the check of
-/// `stops_moved` in `reload_zones`, and the query after the recovery reads the stored denial, so U
-/// hears one question and F none.
+/// alias has no exit: the query gets SERVFAIL, and F hears nothing. The flight met a published
+/// stop past the cut, so it stored nothing. A check publishes the copy again, fresh, through
+/// `reload_zones`, and the cache generation still moves for a secondary. The same query then asks U
+/// again, finds the exit, and gets the address of F, which hears one question. Break: drop the
+/// check of `stops_moved` in `reload_zones`, and the generation stays.
 #[tokio::test]
 async fn an_answer_stored_under_a_stop_is_not_read_after_its_recovery() {
     let t = SystemTime::now();

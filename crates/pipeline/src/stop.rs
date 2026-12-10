@@ -25,7 +25,9 @@ pub(crate) const EXPIRED: &str = "expired";
 ///
 /// A clock is also the record of whether the work read a copy: [`served`] marks it touched at each
 /// read of the cell of a copy, whatever the verdict. Work that is touched writes nothing to a store
-/// that another query reads, because the deadline of a copy moves with no publish.
+/// that another query reads, because the deadline of a copy moves with no publish. A read past a
+/// cut that meets a published stop marks it too ([`published`]): the lift of the stop of a primary
+/// moves no cache generation.
 ///
 /// A clone shares the reading and the mark, so a blocking step that takes a clone keeps one moment
 /// for the query. [`Clock::for_flight`] shares the reading and has a mark of its own.
@@ -33,8 +35,8 @@ pub(crate) struct Clock {
     // One reading for every clone, allocated at the first read or the first clone. `Clone` is
     // written by hand, so a clone never gets an empty cell of its own.
     at: OnceLock<Arc<OnceLock<SystemTime>>>,
-    // Whether the work read the cell of a copy. Shared by the clones, allocated at the first touch
-    // or the first clone.
+    // Whether the work read the cell of a copy, or met a zone with a published stop past a cut.
+    // Shared by the clones, allocated at the first touch or the first clone.
     touched: OnceLock<Arc<AtomicBool>>,
     // Where a test clock reads its time.
     #[cfg(test)]
@@ -76,14 +78,15 @@ impl Clock {
         *self.cell().get_or_init(|| self.read_wall())
     }
 
-    /// Mark the work of this clock as one that read the cell of a copy.
+    /// Mark the work of this clock as one that read the cell of a copy, or that read a route past
+    /// a cut in a zone with a published stop, which holds no cut until a publish lifts the stop.
     pub(crate) fn touch(&self) {
         self.flag().store(true, Ordering::Relaxed);
     }
 
-    /// Whether the work of this clock read the cell of a copy. The mark takes a relaxed store: a
-    /// reader in another task gets the answer of the work through the channel of the flight, which
-    /// orders the two.
+    /// Whether the work of this clock read the cell of a copy, or read a route past a cut in a zone
+    /// with a published stop. The mark takes a relaxed store: a reader in another task gets the
+    /// answer of the work through the channel of the flight, which orders the two.
     pub(crate) fn touched(&self) -> bool {
         self.touched
             .get()
@@ -212,6 +215,20 @@ pub(crate) fn served<'z>(zone: &'z zone::Zone, clock: &Clock) -> Served<'z> {
             left: Some(Duration::from_secs(left)),
         },
     }
+}
+
+/// Whether `zone` holds a stop that `config` published, as the read of a route past a cut meets it
+/// for the work of `clock`. A zone under a published stop holds no cut, so the name stays with the
+/// zone, and the work takes no exit there. A publish lifts the stop of a primary with no new cache
+/// generation, so the read marks `clock` touched where the zone holds one: work that the stop
+/// shaped goes into no store that another query reads. The read takes no wall clock. Only
+/// `past_a_cut` reads it, and the guard of the stops names it.
+pub(crate) fn published(zone: &zone::Zone, clock: &Clock) -> bool {
+    let stopped = zone.stopped().is_some();
+    if stopped {
+        clock.touch();
+    }
+    stopped
 }
 
 /// Whether `zone` is stopped at `clock`: its published stop, or a copy past its deadline.

@@ -750,12 +750,13 @@ fn copy_of_a_server() -> (Arc<zone::Zones>, Arc<zone::Zones>) {
 
 /// What a published stop left behind goes with its recovery. The stub `corp.test` has one server,
 /// `ns.copy.test`, whose address is in the secondary `copy.test`, and a publish gives the copy the
-/// stop `expired`. A query of `www.corp.test` then fails. A check publishes the copy again
-/// through `reload_zones`, which moves the cache generation, and the same query gets NOERROR from
-/// the server, which hears one question. A publish of a serving copy again, and a stop of a primary,
-/// keep the generation. A snapshot taken under the stop is refused by a restore after the recovery.
-/// Breaks: drop the check of `stops_moved` in `reload_zones`, and the second query reads what the
-/// first left; drop the list of stopped secondaries from the identity, and the snapshot loads.
+/// stop `expired`. A query of `www.corp.test` then fails. The stop marks the stub, so the failure
+/// goes into no store. A check publishes the copy again through `reload_zones`, which still moves
+/// the cache generation for a secondary, and the same query gets NOERROR from the server, which
+/// hears one question. A publish of a serving copy again, and a stop of a primary, keep the
+/// generation. A snapshot taken under the stop is refused by a restore after the recovery. Breaks:
+/// drop the check of `stops_moved` in `reload_zones`, and the generation stays; drop the list of
+/// stopped secondaries from the identity, and the snapshot loads.
 #[tokio::test]
 async fn the_recovery_of_a_copy_drops_what_its_stop_left() {
     use crate::tests::expired::recovered;
@@ -852,9 +853,11 @@ async fn the_recovery_of_a_copy_drops_what_its_stop_left() {
 
 /// A flight that a published stop failed is not joined after the recovery. The hook of the flights
 /// keeps the failed flight of `www.corp.test` in the table after its send, and there the copy
-/// recovers through `reload_zones`. The same question, asked while the flight is held, leads a new
-/// flight under the new policy and gets NOERROR from the server. Break: drop the check of
-/// `stops_moved` in `reload_zones`, and the question joins the held flight and gets its SERVFAIL.
+/// recovers through `reload_zones`. The recovery gives a new table of flights and a new cache
+/// generation. The same question, asked while the flight is held, leads a new flight under the new
+/// policy and gets NOERROR from the server. The stop marks the stub, so a waiter retries a
+/// touched SERVFAIL too, and the answers alone do not prove the new table. Break: drop the check of
+/// `stops_moved` in `reload_zones`, and the table and the generation both stay.
 #[cfg(debug_assertions)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_flight_of_a_stop_is_not_joined_after_the_recovery() {
@@ -878,6 +881,7 @@ async fn a_held_flight_of_a_stop_is_not_joined_after_the_recovery() {
     let (recovered_tx, recovered_rx) = tokio::sync::oneshot::channel::<()>();
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let flights = Arc::clone(&service.inner.policy.load().asking);
+    let generation = service.cache_generation();
     let publisher = service.clone();
     flights.after_send(move || {
         tokio::task::block_in_place(|| {
@@ -900,6 +904,15 @@ async fn a_held_flight_of_a_stop_is_not_joined_after_the_recovery() {
     let _ = done_tx.send(());
     let first = first.await.expect("the first query");
     drop(cell);
+    assert!(
+        !Arc::ptr_eq(&flights, &service.inner.policy.load().asking),
+        "the recovery gave a new table of flights"
+    );
+    assert_ne!(
+        service.cache_generation(),
+        generation,
+        "the recovery moved the generation"
+    );
     assert_eq!(first.rcode(), Rcode::SERVFAIL, "the flight of the stop");
     assert_eq!(second.rcode(), Rcode::NOERROR, "a new flight: {second:?}");
     assert_eq!(asked.load(Ordering::SeqCst), 1);
@@ -908,6 +921,76 @@ async fn a_held_flight_of_a_stop_is_not_joined_after_the_recovery() {
         0,
         "the ordinary route heard nothing"
     );
+}
+
+/// The primary `copy.test`, which holds `ns.copy.test` at [`DC1`] and carries no notifiers, before
+/// any stop, and the same set with the published stop `witness`.
+fn primary_of_a_server() -> (Arc<zone::Zones>, Arc<zone::Zones>) {
+    let text = format!(
+        "$TTL 300\n\
+         @  IN SOA ns.copy.test. admin.copy.test. ( 7 3600 600 604800 300 )\n\
+         @  IN NS  ns.copy.test.\n\
+         ns IN A   {DC1}\n"
+    );
+    let before = zones_from(&[("copy-test", "copy.test.", &text)]);
+    let stop = (
+        zone::ZoneId::new("copy-test").unwrap(),
+        Arc::from("witness"),
+    );
+    let stopped = Arc::new(before.with_stopped(&[stop]));
+    (before, stopped)
+}
+
+/// What the stop of a primary shaped for a stub goes into no store. The stub `corp.test` has one
+/// server, `ns.copy.test`, whose address is in the primary `copy.test`, and a publish gives the
+/// primary the stop `witness`. A query of `www.corp.test` gets SERVFAIL, and S hears nothing. The
+/// lift publishes the set before the stop, and the cache generation stays, as for each stop of a
+/// primary. The same query then gets NOERROR, and S hears one question. A second query comes from
+/// the cache. Last, the mark: the stub is marked under the stop, and not after the lift. Break: drop
+/// the arm of a published stop from the mark in `route_stub_servers`, and the query after the lift
+/// reads the failure that the stop left.
+#[tokio::test]
+async fn the_stop_of_a_primary_leaves_no_failure_of_a_stub() {
+    let (server, asked) = dc1().await;
+    let (ordinary, forwarded) = answering_with(DC1).await;
+    let (before, stopped) = primary_of_a_server();
+    let service = corp_over(server, ordinary, Arc::clone(&before));
+    service.reload_zones(Arc::clone(&stopped), None);
+    let marked_under_the_stop = rests_on_stop(&service);
+    let www = query_for(b"\x03www\x04corp\x04test\x00", RecordType::A);
+    let failed = answer_from(&service, &www).await;
+    assert_eq!(
+        failed.rcode(),
+        Rcode::SERVFAIL,
+        "under the stop: {failed:?}"
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "S under the stop");
+
+    let generation = service.cache_generation();
+    service.reload_zones(Arc::clone(&before), None);
+    assert_eq!(
+        service.cache_generation(),
+        generation,
+        "the lift of a primary keeps the generation"
+    );
+    let answered = answer_from(&service, &www).await;
+    assert_eq!(
+        answered.rcode(),
+        Rcode::NOERROR,
+        "after the lift: {answered:?}"
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "S after the lift");
+    let again = answer_from(&service, &www).await;
+    assert_eq!(again.rcode(), Rcode::NOERROR, "{again:?}");
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        1,
+        "the second query from the cache"
+    );
+    assert_eq!(forwarded.load(Ordering::SeqCst), 0, "the ordinary route");
+
+    assert!(marked_under_the_stop, "a published stop marks the stub");
+    assert!(!rests_on_stop(&service), "the lift takes the mark away");
 }
 
 /// [`copy_of_a_server`] as a copy that serves by a deadline cell at `at`, with no stop, and the
@@ -947,14 +1030,14 @@ fn corp_over(server: SocketAddr, ordinary: SocketAddr, zones: Arc<zone::Zones>) 
     })
 }
 
-/// Whether the stub of `service` is marked as one whose work rests on a copy.
-fn rests_on_copy(service: &DnsService) -> bool {
+/// Whether the stub of `service` is marked as one whose work rests on a copy or a stopped zone.
+fn rests_on_stop(service: &DnsService) -> bool {
     let policy = service.inner.policy.load_full();
     policy.stubs[0]
         .forwarder
         .as_ref()
         .expect("the stub has a route")
-        .rests_on_copy
+        .rests_on_stop
 }
 
 /// The route that a copy gave a server of a stub follows the cell of the copy on one built policy,
@@ -963,7 +1046,7 @@ fn rests_on_copy(service: &DnsService) -> bool {
 /// the cache of the stub answers none of them: fresh, S hears one question; with the cell 60 s
 /// past, the query is SERVFAIL and S hears none; with the cell 1,000 s ahead again, S hears one
 /// more. The stub is marked. The baseline: a service built with the stop published sends S
-/// nothing, and its stub is not marked. Break: drop the deadline of `route_stub_servers`, and S
+/// nothing, and its stub is marked too. Break: drop the deadline of `route_stub_servers`, and S
 /// hears a question in the second step.
 #[tokio::test]
 async fn a_route_that_a_copy_gave_follows_its_cell() {
@@ -971,7 +1054,7 @@ async fn a_route_that_a_copy_gave_follows_its_cell() {
     let (ordinary, forwarded) = answering_with(DC1).await;
     let (zones, cell) = copy_of_a_server_until(cell_ahead());
     let service = corp_over(server, ordinary, zones);
-    assert!(rests_on_copy(&service), "the stub is marked");
+    assert!(rests_on_stop(&service), "the stub is marked");
     let www1 = query_for(b"\x04www1\x04corp\x04test\x00", RecordType::A);
     assert_eq!(answer_from(&service, &www1).await.rcode(), Rcode::NOERROR);
     assert_eq!(asked.load(Ordering::SeqCst), 1, "fresh");
@@ -988,7 +1071,7 @@ async fn a_route_that_a_copy_gave_follows_its_cell() {
 
     let (_, stopped) = copy_of_a_server();
     let published = corp_over(server, ordinary, stopped);
-    assert!(!rests_on_copy(&published), "a published stop marks nothing");
+    assert!(rests_on_stop(&published), "a published stop marks the stub");
     assert_eq!(
         answer_from(&published, &www1).await.rcode(),
         Rcode::SERVFAIL
