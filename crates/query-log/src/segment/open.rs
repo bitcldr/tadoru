@@ -711,3 +711,25 @@ pub(crate) const fn holds(row: &frame::Row<'_>, column: Column) -> bool {
         }
     }
 }
+
+/// Empty each field of `column` in `row`, as [`holds`] names them. Whether it held one.
+pub(crate) fn clear_column(row: &mut frame::Row<'_>, column: Column) -> bool {
+    let held = holds(row, column);
+    match column {
+        Column::Name => {
+            row.name = None;
+            row.upstream = None;
+            row.block_rule = None;
+            row.block_name = None;
+            row.chain = None;
+            row.path = None;
+        }
+        Column::Client => {
+            row.client = None;
+            row.via = None;
+            row.block_group = None;
+            row.transport = None;
+        }
+    }
+    held
+}

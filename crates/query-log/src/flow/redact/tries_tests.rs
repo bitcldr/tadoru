@@ -373,13 +373,14 @@ fn minutes(run: &Run, count: u32) {
 }
 
 /// The write of the month file of [`NOW`] fails while `more` says so: one fault stands at each
-/// look, so each try of the seal fails.
-fn month_fails<'a>(run: &'a Run, more: impl Fn() -> bool + 'a) -> impl FnMut() + 'a {
+/// look, so each try of the seal fails. `before` is the count of the faults on that file that the
+/// test put in before: a new fault goes in only once each fault so far fired, in whichever order
+/// the job and the test run.
+fn month_fails<'a>(run: &'a Run, before: usize, more: impl Fn() -> bool + 'a) -> impl FnMut() + 'a {
     let month = month_of_now();
-    let mut injected = 0;
+    let mut injected = before;
     move || {
-        let left = injected - failures(run, Step::Write, &month);
-        if left == 0 && more() {
+        if failures(run, Step::Write, &month) == injected && more() {
             run.recorder.fail(Step::Write, &month, Errno::NOSPC);
             injected += 1;
         }
@@ -394,6 +395,20 @@ const CLOSE: &str = "the close of the hour of the boundary";
 /// for all operations, which no success resets.
 #[test]
 fn two_operations_count_their_tries_apart() {
+    two_operations(false);
+}
+
+/// [`two_operations_count_their_tries_apart`], where the fault of the early seal fires before the
+/// first look of the helper that puts in the faults of the close. Break: the helper counts the
+/// faults that fired against its own faults alone.
+#[test]
+fn two_operations_count_their_tries_apart_when_the_early_fault_fires_first() {
+    two_operations(true);
+}
+
+/// The test of two operations, with the fault of the early seal fired before the helper starts
+/// where `early_first`.
+fn two_operations(early_first: bool) {
     let (run, epoch) = held_in_step_2(free());
     for _ in 0..30 {
         run.recorder.fail(Step::Write, JOB_NEW, Errno::NOSPC);
@@ -405,7 +420,17 @@ fn two_operations_count_their_tries_apart() {
     let job = step_until_job(&run, "the boundary", |job| job.boundary.is_some());
     assert_eq!(failures(&run, Step::Write, JOB_NEW), 30);
     let due = job.boundary.unwrap().due.unwrap();
-    let each = month_fails(&run, || tries_of(&run, CLOSE) < 40);
+    // The fault of the early seal can fire before or after the first look of the helper.
+    if early_first {
+        minutes_until(
+            &run,
+            "the early fault",
+            10,
+            || {},
+            || failures(&run, Step::Write, &month) == 1,
+        );
+    }
+    let each = month_fails(&run, 1, || tries_of(&run, CLOSE) < 40);
     minutes_until(&run, "40 tries of the close", 200, each, || {
         tries_of(&run, CLOSE) >= 40
     });
@@ -429,7 +454,7 @@ fn a_close_whose_seal_waits_at_each_try_stalls_the_job() {
     run.recorder.fail(Step::Write, &month, Errno::NOSPC);
     run.flow().shared().leave_epoch(epoch);
     step_until_job(&run, "the boundary", |job| job.boundary.is_some());
-    let each = month_fails(&run, || true);
+    let each = month_fails(&run, 1, || true);
     minutes_until(&run, "the stall", 200, each, || stalled(&run).is_some());
     let why = stalled(&run).unwrap();
     assert!(why.contains(CLOSE) && why.contains("60 tries"), "{why}");
@@ -565,13 +590,13 @@ fn a_close_with_no_share_that_waits_past_its_hour_stalls_the_job() {
         "a count before the end of the hour"
     );
     assert!(stalled(&run).is_none());
-    let each = month_fails(&run, || true);
+    let each = month_fails(&run, 0, || true);
     minutes_until(&run, "the stall", 200, each, || stalled(&run).is_some());
     assert_eq!(tries_of(&run, CLOSE), TRIES);
 }
 
 /// A lock whose mode is free, held by a backup, or failed, as `mode` says: 0, 1 or 2.
-fn moded(mode: Arc<AtomicU8>) -> Arc<dyn KeepBackupsOut> {
+pub(super) fn moded(mode: Arc<AtomicU8>) -> Arc<dyn KeepBackupsOut> {
     Arc::new(move || match mode.load(Ordering::Acquire) {
         0 => Ok(Some(Box::new(()) as Hold)),
         1 => Ok(None),

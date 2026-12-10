@@ -55,11 +55,12 @@ pub use folders::{
     SET_ASIDE, SET_ASIDE_FILES, Source, link_aside, remove_empty_folders, remove_segment,
     set_aside, set_aside_bytes, stamp,
 };
-pub(crate) use open::entry;
 pub use open::{AppendError, OpenSegment, SegmentError};
+pub(crate) use open::{clear_column, entry};
 pub(crate) use read::after_panic;
 pub(crate) use read::{First, Footing, Reading, first, footing};
 pub use seal::Sealed;
+pub(crate) use seal::trailer;
 pub use start::{
     DAMAGED_INPUT, Kept, Known, Log, Report, Shape, Start, of_sealed, open_next, start, start_into,
     survey,
