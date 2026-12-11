@@ -20,7 +20,9 @@
 //! The chain of a new ticket is known only once the handshake has finished, because rustls can
 //! take a ticket and then refuse it. So a [`Handshake`] stores its ticket in the earliest chain of
 //! the tickets it took, which can only end it sooner, and [`Handshake::finish`] then sets the
-//! chain that rustls chose. Each ticket carries the marker of the handshake that stored it, in the
+//! chain that rustls chose. Where that earliest chain ended between the take and the put, the put
+//! stores nothing and pushes out nothing, so rustls sends no ticket and no fresh session of
+//! another client goes for it. Each ticket carries the marker of the handshake that stored it, in the
 //! data that rustls keeps with a session for the server, and `received_resumption_data` hands
 //! back the marker of the ticket that resumed.
 //!
@@ -461,7 +463,8 @@ impl Sessions {
     }
 
     /// Store `value` of `address` under `key`, in the chain that began at `chain`, or in a new
-    /// chain where it is `None`, and count what it evicted.
+    /// chain where it is `None`, and count what it evicted. `None` where the chain ended before
+    /// this put: then nothing is stored and nothing is counted.
     fn put(
         &self,
         key: Key,
@@ -469,7 +472,7 @@ impl Sessions {
         chain: Option<Moment>,
         marker: u64,
         address: IpAddr,
-    ) -> Stored {
+    ) -> Option<Stored> {
         let (stored, evicted) = {
             let mut store = self.locked();
             let now = Moment::now();
@@ -480,12 +483,14 @@ impl Sessions {
                 marker,
                 address,
             };
-            let (serial, evicted) = store.put(now, put);
+            let stored = store.put(now, put);
+            // The expiry of a put can change the counts, also where it stored nothing.
             self.publish(&store);
+            let (serial, evicted) = stored?;
             (Stored { serial, at: now }, evicted)
         };
         self.count(evicted);
-        stored
+        Some(stored)
     }
 
     /// Count what one call of the store pushed out, by reason.
@@ -675,9 +680,13 @@ impl rustls::server::StoresServerSessions for Handshake {
         if value.len() > VALUE_MAX {
             return false;
         }
-        let stored = self
+        // A chain that ended during this handshake gets no ticket, so rustls sends none.
+        let Some(stored) = self
             .sessions
-            .put(key, value, self.chain(), self.marker, self.address);
+            .put(key, value, self.chain(), self.marker, self.address)
+        else {
+            return false;
+        };
         self.seen().stored.push(stored);
         true
     }
@@ -851,8 +860,17 @@ impl Store {
 
     /// Store `put` at `now` in the new part, in place of what its key held. Returns its serial,
     /// and what it pushed out to make room, by reason.
-    fn put(&mut self, now: Moment, put: Put) -> (u64, Evicted) {
+    ///
+    /// `None` where the chain of `put` ended at `now`. A handshake stores its ticket in the
+    /// earliest chain of the tickets it took, and that chain can end between the take and the put.
+    /// Such a put stores nothing, takes no serial, and pushes out nothing, also not what its key
+    /// held: a fresh session of another client must not go for a ticket that has ended. Only the
+    /// expiry that every call runs drops what ended.
+    fn put(&mut self, now: Moment, put: Put) -> Option<(u64, Evicted)> {
         self.expire(now);
+        if put.chain.age_at(now) >= LIFETIME {
+            return None;
+        }
         self.remove(&put.key);
         let mut evicted = Evicted::default();
         self.make_room(now, put.address, true, &mut evicted);
@@ -893,7 +911,7 @@ impl Store {
                 value: Zeroizing::new(put.value),
             },
         );
-        (serial, evicted)
+        Some((serial, evicted))
     }
 
     /// Make room for one more entry of `address` where it holds its limit, then in its prefix

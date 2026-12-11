@@ -571,7 +571,9 @@ counts too. Then the phone makes one full handshake, and resumes from it for the
 - A phone that speaks TLS 1.2 alone, such as Android 9, resumes by session ID.
 - A TLS 1.3 phone gets one new ticket at each connection. The new ticket ends when the session
   of the full handshake ends, not 12 hours after the connection that gave it. The ticket says 24
-  hours, and the server refuses it after 12.
+  hours, and the server refuses it after 12. Where the session ends during the handshake, the
+  phone gets no new ticket. The server stores nothing for it, so no session of another client
+  goes.
 - A client that resumes TLS 1.2 by ticket alone, with no session ID, makes a full handshake every
   time.
 

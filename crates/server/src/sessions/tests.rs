@@ -54,7 +54,7 @@ fn put_in(store: &mut Store, at: Moment, mark: u8, value: Vec<u8>, chain: Moment
         marker: 0,
         address: "192.0.2.1".parse().unwrap(),
     };
-    store.put(at, put).0
+    store.put(at, put).expect("a fresh chain").0
 }
 
 /// The value under `mark`, where the store holds a fresh one, without a take.
@@ -343,7 +343,7 @@ fn an_address_at_its_quota_pushes_out_the_one_that_ends_first_by_both_clocks() {
                 marker: 0,
                 address: home,
             };
-            store.put(later, put);
+            store.put(later, put).expect("a fresh chain");
         }
         let (_, evicted) = put_from(&mut store, now, numbered(99), home);
         assert_eq!(evicted.of(Reason::Address), 1, "{case}");
@@ -354,20 +354,270 @@ fn an_address_at_its_quota_pushes_out_the_one_that_ends_first_by_both_clocks() {
 }
 
 /// A finish moves its entries into their chains before it drops what ended. The ticket of a full
-/// handshake was stored in a chain that has ended, and the finish moves it into a chain of its
-/// put, so it stays. The control is a finish of another entry, after which the ended one goes.
-/// Break: expire before the moves in `Store::finish`.
+/// handshake was stored in a chain that ended after the put, and the finish moves it into a chain
+/// of its put, so it stays. The control is a finish of another entry, after which the ended one
+/// goes. Break: expire before the moves in `Store::finish`.
 #[test]
 fn a_finish_drops_what_ended_after_its_moves() {
     for moved in [true, false] {
         let at = start() + LIFETIME;
         let mut store = Store::new(4);
         let other = put_in(&mut store, at, 2, vec![2], at);
-        let old = put_in(&mut store, at, 1, vec![1], at - LIFETIME);
+        let old = put_in(
+            &mut store,
+            at,
+            1,
+            vec![1],
+            at - LIFETIME + Duration::from_secs(1),
+        );
         let serial = if moved { old } else { other };
-        assert_eq!(store.finish(at, vec![(serial, at, Part::New)], None), None);
+        let finished = at + Duration::from_secs(1);
+        assert_eq!(
+            store.finish(finished, vec![(serial, at, Part::New)], None),
+            None
+        );
         assert_eq!(store.keys.contains_key(&id(1)), moved, "{moved}");
         store.check();
+    }
+}
+
+/// A put whose chain ended at the put stores nothing and pushes out nothing from a full store: it
+/// takes no serial, and the store holds the four keys it held. The control is a chain a second
+/// younger, which a full store makes room for, counted as `capacity_new`. Break: take the check
+/// out of `Store::put`.
+#[test]
+fn a_put_whose_chain_ended_pushes_out_nothing_from_a_full_store() {
+    for (younger, stores) in [(Duration::ZERO, false), (Duration::from_secs(1), true)] {
+        let now = start() + LIFETIME;
+        let mut store = Store::new(4);
+        for mark in 1..=4 {
+            put(&mut store, now, mark, vec![mark]);
+        }
+        let next = store.next;
+        let put = Put {
+            key: id(9),
+            value: vec![9],
+            chain: now - LIFETIME + younger,
+            marker: 0,
+            address: stranger(),
+        };
+        let stored = store.put(now, put);
+        let held: Vec<bool> = (1..=4)
+            .map(|mark| store.keys.contains_key(&id(mark)))
+            .collect();
+        if stores {
+            let (_, evicted) = stored.expect("a fresh chain is stored");
+            assert_eq!(evicted.of(Reason::CapacityNew), 1, "the control");
+            assert_eq!(held.iter().filter(|&&kept| kept).count(), 3, "the control");
+        } else {
+            assert_eq!(held, [true; 4], "an ended put pushed out a fresh session");
+            assert_eq!(stored, None);
+            assert_eq!(store.next, next, "an ended put took a serial");
+        }
+        store.check();
+    }
+}
+
+/// A put whose chain ended pushes out nothing of an address that holds its 32 fresh sessions, nor
+/// of a prefix that holds its 256: the entries and the counts of the address and the prefix stay.
+/// The control is a chain a second younger, which pushes out one of the address, then one of the
+/// prefix. Break: move the check after `make_room`.
+#[test]
+fn a_put_whose_chain_ended_pushes_out_nothing_of_its_address_or_prefix() {
+    let home: IpAddr = "192.0.2.7".parse().unwrap();
+    for (case, owners) in [("address", 1_u32), ("prefix", 8)] {
+        for (younger, stores) in [(Duration::ZERO, false), (Duration::from_secs(1), true)] {
+            let now = start() + LIFETIME;
+            let mut store = Store::new(CAPACITY);
+            let limit = if owners == 1 { PER_ADDRESS } else { PER_PREFIX };
+            for n in 0..limit as u32 {
+                let owner = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10 + (n % owners) as u8));
+                let owner = if owners == 1 { home } else { owner };
+                put_from(&mut store, now, numbered(n), owner);
+            }
+            let before: Vec<Key> = {
+                let mut keys: Vec<Key> = store.keys.keys().copied().collect();
+                keys.sort();
+                keys
+            };
+            let counts = |store: &Store| {
+                (
+                    store.addresses.get(&home).map_or(0, Vec::len),
+                    store.prefixes.get(&prefix_of(home)).map_or(0, Vec::len),
+                )
+            };
+            let counted = counts(&store);
+            let put = Put {
+                key: numbered(9999),
+                value: vec![1],
+                chain: now - LIFETIME + younger,
+                marker: 0,
+                address: home,
+            };
+            let stored = store.put(now, put);
+            let mut after: Vec<Key> = store.keys.keys().copied().collect();
+            after.sort();
+            if stores {
+                let (_, evicted) = stored.expect("a fresh chain is stored");
+                let reason = if owners == 1 {
+                    Reason::Address
+                } else {
+                    Reason::Prefix
+                };
+                assert_eq!(evicted.of(reason), 1, "{case}: the control");
+                assert_eq!(after.len(), before.len(), "{case}: the control");
+            } else {
+                assert_eq!(
+                    after, before,
+                    "{case}: an ended put pushed out a fresh session"
+                );
+                assert_eq!(counts(&store), counted, "{case}: the counts moved");
+                assert_eq!(stored, None, "{case}");
+            }
+            store.check();
+        }
+    }
+}
+
+/// A view that took a ticket whose chain ends before its own put stores nothing: the put says no,
+/// so rustls sends no ticket, the store holds what it held, a finish moves nothing, and no
+/// eviction is counted. The control puts a second earlier, inside the 12 hours. Break:
+/// `Handshake::put` ignores what the store said and says yes.
+#[tokio::test(start_paused = true)]
+async fn a_view_whose_chain_ends_before_its_put_stores_nothing() {
+    for (late, stores) in [(Duration::from_secs(2), false), (Duration::ZERO, true)] {
+        let tally = Tally::default();
+        let _recorder = metrics::set_default_local_recorder(&tally);
+        let sessions = Arc::new(Sessions::with_capacity("tls", 2));
+        assert!(view(&sessions).put(key(1), vec![1]));
+        tokio::time::advance(LIFETIME - Duration::from_secs(1)).await;
+        assert!(view(&sessions).put(key(2), vec![2]));
+        let resuming = view(&sessions);
+        assert!(
+            resuming.take(&key(1)).is_some(),
+            "the ticket was fresh at its take"
+        );
+        assert!(view(&sessions).put(key(3), vec![3]));
+        tokio::time::advance(late).await;
+        let put = resuming.put(key(4), vec![4]);
+        resuming.settle(Outcome::Full);
+        let held = [2, 3, 4].map(|mark| value_of(&sessions, mark).is_some());
+        let evicted = tally.of(telemetry::TLS_SESSIONS_EVICTED, "transport", "tls");
+        if stores {
+            assert!(put, "the control");
+            // The full store pushed out the older put of the two that end together.
+            assert_eq!(held, [false, true, true], "the control");
+            assert_eq!(evicted, 1, "the control");
+        } else {
+            assert!(!put, "a chain that ended got a ticket");
+            assert_eq!(held, [true, true, false], "an ended put changed the store");
+            assert_eq!(evicted, 0, "an ended put counted an eviction");
+        }
+        sessions.locked().check();
+    }
+}
+
+/// The sessions of a client, with a count of the TLS 1.3 tickets it received.
+#[derive(Debug)]
+struct Received {
+    inner: ClientSessionMemoryCache,
+    tickets: std::sync::atomic::AtomicUsize,
+}
+
+impl ClientSessionStore for Received {
+    fn set_kx_hint(&self, name: ServerName<'static>, group: NamedGroup) {
+        self.inner.set_kx_hint(name, group);
+    }
+    fn kx_hint(&self, name: &ServerName<'_>) -> Option<NamedGroup> {
+        self.inner.kx_hint(name)
+    }
+    fn set_tls12_session(
+        &self,
+        name: ServerName<'static>,
+        value: rustls::client::Tls12ClientSessionValue,
+    ) {
+        self.inner.set_tls12_session(name, value);
+    }
+    fn tls12_session(
+        &self,
+        name: &ServerName<'_>,
+    ) -> Option<rustls::client::Tls12ClientSessionValue> {
+        self.inner.tls12_session(name)
+    }
+    fn remove_tls12_session(&self, name: &ServerName<'static>) {
+        self.inner.remove_tls12_session(name);
+    }
+    fn insert_tls13_ticket(
+        &self,
+        name: ServerName<'static>,
+        value: rustls::client::Tls13ClientSessionValue,
+    ) {
+        self.tickets
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.insert_tls13_ticket(name, value);
+    }
+    fn take_tls13_ticket(
+        &self,
+        name: &ServerName<'static>,
+    ) -> Option<rustls::client::Tls13ClientSessionValue> {
+        self.inner.take_tls13_ticket(name)
+    }
+}
+
+/// A resumption whose chain ends between the ClientHello, where the server takes the ticket, and
+/// the client's Finished, where it stores a new one, gets no new ticket, on DoT and on DoH: the
+/// store says no, and rustls sends none, but the handshake still resumes. The client's store
+/// decides, because the finish drops an ended entry of the server either way. The control moves
+/// no clock, and the client receives a ticket. Break: take the check out of `Store::put`.
+#[tokio::test(start_paused = true)]
+async fn a_ticket_whose_chain_ends_before_the_finished_is_not_sent() {
+    for (listener, build, alpn) in listeners() {
+        for (late, sent) in [(Duration::from_secs(2), false), (Duration::ZERO, true)] {
+            let (served, client) = pair(build, alpn, &rustls::version::TLS13);
+            let received = Arc::new(Received {
+                inner: ClientSessionMemoryCache::new(16),
+                tickets: std::sync::atomic::AtomicUsize::new(0),
+            });
+            let mut client = (*client).clone();
+            client.resumption = Resumption::store(Arc::clone(&received) as _);
+            let client = Arc::new(client);
+            assert_eq!(connect(&served, &client), HandshakeKind::Full, "{listener}");
+            let tickets = || received.tickets.load(std::sync::atomic::Ordering::SeqCst);
+            let first = tickets();
+            assert!(first > 0, "{listener}: the full handshake gave no ticket");
+            tokio::time::advance(LIFETIME - Duration::from_secs(1)).await;
+
+            let (config, view) = served.handshake(stranger());
+            let mut server = ServerConnection::new(config).unwrap();
+            view.mark(&mut server);
+            let mut connection = ClientConnection::new(Arc::clone(&client), server_name()).unwrap();
+            assert!(
+                carry(&mut connection, &mut server),
+                "{listener}: no ClientHello"
+            );
+            assert!(
+                carry(&mut server, &mut connection),
+                "{listener}: no server flight"
+            );
+            tokio::time::advance(late).await;
+            assert!(
+                carry(&mut connection, &mut server),
+                "{listener}: no Finished"
+            );
+            carry(&mut server, &mut connection);
+            assert!(!server.is_handshaking() && !connection.is_handshaking());
+            view.finish(&server);
+            assert_eq!(
+                server.handshake_kind(),
+                Some(HandshakeKind::Resumed),
+                "{listener}: {late:?}"
+            );
+            assert_eq!(
+                tickets() > first,
+                sent,
+                "{listener}: {late:?}: a chain that ended sent a ticket"
+            );
+        }
     }
 }
 
@@ -431,7 +681,7 @@ fn a_drawn_run_with_clocks_that_drift_apart_drops_by_both_clocks() {
                         marker,
                         address,
                     };
-                    let (serial, evicted) = store.put(now, put_of);
+                    let (serial, evicted) = store.put(now, put_of).expect("a fresh chain");
                     let gone = |serial: &u64| !store.entries.contains_key(serial);
                     assert!(expected.iter().all(gone), "{seed:#x} {step}: one stayed");
                     assert!(
@@ -601,7 +851,7 @@ fn put_from(store: &mut Store, at: Moment, key: Key, address: IpAddr) -> (u64, E
         marker: 0,
         address,
     };
-    store.put(at, put)
+    store.put(at, put).expect("a fresh chain")
 }
 
 /// The key numbered `n`.
@@ -2030,9 +2280,10 @@ fn check_drops(
 /// parts and addresses, and steps of the clock, on a store of 600 with 800 keys: a value comes
 /// back only under its own key, as the last one put there and not taken, and under 12 hours
 /// after its chain began; a put is read back at once; what a put or a move drops matches its
-/// counts by reason and the part rules of an address and a prefix; and after every step each
-/// index agrees with the entries and every bound holds, of the store, of an address and of a
-/// prefix.
+/// counts by reason and the part rules of an address and a prefix; a put whose chain ended
+/// changes nothing but the expiry, also where the store, the address or the key was full; and
+/// after every step each index agrees with the entries and every bound holds, of the store, of an
+/// address and of a prefix.
 #[test]
 fn a_drawn_run_of_the_store_keeps_its_bounds() {
     let mut draw = 0x9e37_79b9_7f4a_7c15_u64;
@@ -2049,6 +2300,16 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
     };
     // How often each reason came up, so the run is known to reach each rule.
     let mut seen = [0_u64; Reason::ALL.len()];
+    // How often a put of an ended chain met a full store, a full address and a key that held a
+    // fresh entry, and how many such puts came at all.
+    let mut ended = [0_u64; 4];
+    let mut beside = 0x2545_f491_4f6c_dd1d_u64;
+    let mut aside = |bound: u64| {
+        beside ^= beside << 13;
+        beside ^= beside >> 7;
+        beside ^= beside << 17;
+        (beside >> 11) % bound
+    };
     // Three profiles: the size of the store, how many of four puts end resumed, and whether one
     // busy address sends a third of the puts. Each reaches other rules.
     for (capacity, resumed, busy, steps) in [
@@ -2063,6 +2324,41 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
         let mut last: HashMap<u64, (Vec<u8>, Moment)> = HashMap::new();
         for step in 0..steps {
             let mark = below(800);
+            if aside(5) == 0 {
+                // A put of a chain that ended during its handshake, beside the drawn step, from a
+                // draw of its own, so the steps of the run stay the ones they were. It changes
+                // nothing but the expiry that every call runs first.
+                let chain = now - LIFETIME - Duration::from_secs(aside(3600));
+                let address = IpAddr::V4(Ipv4Addr::new(198, 51, 0, 1 + aside(3) as u8));
+                let fresh: Vec<_> = shadow(&store)
+                    .into_iter()
+                    .filter(|(_, (_, _, chain))| chain.age_at(now) < LIFETIME)
+                    .collect();
+                let full = fresh.len() == store.capacity;
+                let owned = fresh.iter().filter(|(_, (_, owner, _))| *owner == address);
+                let at_limit = owned.count() == PER_ADDRESS;
+                let held = fresh.iter().any(|(key, _)| *key == key_of(mark));
+                let put = Put {
+                    key: key_of(mark),
+                    value: vec![0],
+                    chain,
+                    marker: 0,
+                    address,
+                };
+                assert_eq!(
+                    store.put(now, put),
+                    None,
+                    "step {step}: an ended put stored"
+                );
+                let mut after = shadow(&store);
+                let mut fresh = fresh;
+                after.sort_by_key(|entry| entry.0);
+                fresh.sort_by_key(|entry| entry.0);
+                assert_eq!(after, fresh, "step {step}: an ended put changed the store");
+                for (count, came) in ended.iter_mut().zip([true, full, at_limit, held]) {
+                    *count += u64::from(came);
+                }
+            }
             let found = match below(6) {
                 0 | 1 => {
                     let chain = now - Duration::from_secs(below(3600));
@@ -2083,7 +2379,7 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
                         address,
                     };
                     let before = shadow(&store);
-                    let (serial, evicted) = store.put(now, put);
+                    let (serial, evicted) = store.put(now, put).expect("a fresh chain");
                     check_drops(&before, &store, evicted, (address, key_of(mark), now), step);
                     for reason in Reason::ALL {
                         seen[reason.index()] += evicted.of(reason);
@@ -2153,6 +2449,10 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
         seen.iter().all(|&count| count > 0),
         "a reason never came up: {seen:?}"
     );
+    assert!(
+        ended.iter().all(|&count| count > 0),
+        "an ended put never met a full store, address or key: {ended:?}"
+    );
 }
 
 /// The memory of eight stores of 4096 sessions, from the resident size of the process, a store at
@@ -2190,7 +2490,7 @@ fn put_sized(store: &mut Store, at: Moment, n: u32, size: usize, address: IpAddr
         marker: 0,
         address,
     };
-    let serial = store.put(at, put).0;
+    let serial = store.put(at, put).expect("a fresh chain").0;
     if n.is_multiple_of(2) {
         store.promote(at, serial, address);
     }
@@ -2330,7 +2630,7 @@ fn measure_the_store() {
                 marker: 0,
                 address: stranger(),
             };
-            store.put(at, put);
+            store.put(at, put).expect("a fresh chain");
         }
         let started = std::time::Instant::now();
         assert_eq!(read(&mut store, at + LIFETIME, 1), None);
