@@ -365,7 +365,7 @@ fn a_run_again_of_an_unfinished_restore_skips_the_stub_checks() {
     let with = archive_of(&dir, &roots, "with");
     stub_dropped(&roots, "drop");
     frozen_journal(&roots);
-    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some("after the era")));
+    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some("after the publication")));
     let stopped = restore(&roots, &with, None, true, "0.1.0");
     super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
     assert!(stopped.is_err());

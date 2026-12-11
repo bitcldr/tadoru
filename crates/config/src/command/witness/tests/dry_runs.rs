@@ -125,7 +125,8 @@ pub(super) fn dry_run_at(
     scratch: &Path,
 ) -> Result<WitnessPreflight, WitnessRestoreRefused> {
     let copies = WitnessRestore::dry_copies(root, staged, scratch)?;
-    let (here_marked, staged_marked) = copies.marks()?;
+    let mark = copies.node().mark;
+    let (here_marked, staged_marked) = copies.marks(mark)?;
     let pinned = state::backup::PinnedRoot::open(root).unwrap();
     let staging = tempfile::tempdir().unwrap();
     let witnessed = copy.is_some() || staged_marked;
@@ -146,7 +147,8 @@ pub(super) fn dry_run_at(
                 dry_run: true,
                 copied: false,
             })?;
-    WitnessRestore::dry_run(copies, here, copy, false, NOW + 10, scratch)
+    let unknown = mark == state::NodeMark::Unknown;
+    WitnessRestore::dry_run(copies, (here, unknown), copy, NOW + 10, scratch)
 }
 
 /// The dry run over `dir` with the copy of another node that served, and a staged ledger of its

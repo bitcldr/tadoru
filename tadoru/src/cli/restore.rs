@@ -5,7 +5,7 @@ use super::archive::read_passphrase;
 use super::config_command::setting_off_line;
 use super::restore_usable::usable;
 use super::restore_zones::{
-    Judged, frozen_at_restore, frozen_preview, places_readable, stubs_at_restore, stubs_preview,
+    Judged, frozen_at_restore, frozen_preview, places_readable, stubs_preview,
 };
 use super::{
     ConfigManager, Owner, Path, PathBuf, Payload, RESTORE_WAY_OUT, Roots, claim_or_make, open_made,
@@ -75,7 +75,7 @@ pub(super) fn restore_checking(
     // Bound whole: the state root, the lock of the accounts and the claim are held to the return.
     let claimed = claimed(roots)?;
     let mut staged = staged_archive(archive, passphrase_file, version, without_mac, report)?;
-    let retry = mark_checked(&claimed.pinned, &staged, roots)?;
+    let (retry, line) = mark_checked(&claimed.pinned, &staged, roots)?;
 
     // Intact is not the same as usable. The checksums say the archive is what it was
     // written as; these say the server can run on it. A configuration file that will
@@ -90,79 +90,122 @@ pub(super) fn restore_checking(
     let (query_log, query_log_lines) =
         query_log_planned(&mut staged, &claimed.pinned, roots, yes, report)?;
     warnings_reported(&staged, report)?;
-    // The copy of the serial witness, which the restore merges and puts in no place. It opens once,
-    // from its manifest entry alone, and before anything else opens it.
-    let copy = restore_witness::copy_of(&staged)?;
-    let at = state::backup::now().value();
-    // A dry run copies the ledgers first, so the plan of the times reads their marks from the
-    // copies and opens no ledger of the node.
-    let dry = match yes {
-        true => None,
-        false => Some(restore_witness::dry_copies(roots, &staged)?),
+    // The marker of a publication that stands: a preview reports it and stops, and a run finishes
+    // it. A marker of this restore with the same selection proves every other file in place.
+    let restored = state::publish::Restored {
+        fingerprint: state::backup::fingerprint(&staged.manifest),
+        selection: staged.selection(),
     };
-    let witnessed = WitnessRead {
-        staging: staged.directory.path(),
-        marks: restore_witness::marks(roots, &staged, dry.as_ref()),
-        copy: copy.is_some(),
-        now: at,
+    let finished_first = match publication(&claimed, &restored, yes, report)? {
+        Publication::Reported => return Ok(()),
+        Publication::Published => {
+            let holds = matches!(
+                state::SerialWitness::look(&roots.state.path),
+                Ok(state::WitnessLook::Store { .. } | state::WitnessLook::Older { .. })
+            );
+            let at = state::backup::now().value();
+            return after_files(roots, &claimed, &staged, (holds, at), report);
+        }
+        Publication::Build { finished } => finished,
     };
-    let (times, here) = times_planned(&claimed.pinned, staged.accounts().is_some(), &witnessed)?;
-    let blockers = sweep_listed(&staged, roots, (&claimed.pinned, &times), yes)?;
-    // The act of the plan on the state file, which the lines of the run say from here: the preflight
-    // plans it again, and says the act that it does where its decision plans another.
-    let early = times.emptying().map(|planned| planned.emptying.clone());
-    let named = refusals_named(&staged, &claimed.pinned, roots, (yes, times), report)?;
-    // The archive carries no journal, so a zone frozen here stays frozen over the restore: the
-    // projection would leave its files in the config root while the restored revision serves
-    // others, and a zone that the archive lacks would come back frozen with no files to thaw. A
-    // zone that a thaw can take refuses the restore before any file of the installation is
-    // replaced. Every other frozen journal is named, and the restore goes on, because no thaw takes
-    // it. A dry run names each frozen journal after its plan, judged as the run judges it, over the
-    // scratch copy of the ledger that its dry run of the witness settled, so it opens no database
-    // of the node.
-    if !yes {
-        let checked = DryRun {
-            blockers: &blockers,
-            query_log: query_log.as_ref(),
-            named: &named,
-            retry,
+    // A refusal after a run finished a publication that a stop cut short says that the finish
+    // changed the state file first.
+    let built = || -> Result<(), String> {
+        // The copy of the serial witness, which the restore merges and puts in no place. It opens
+        // once, from its manifest entry alone, and before anything else opens it.
+        let copy = restore_witness::copy_of(&staged)?;
+        let at = state::backup::now().value();
+        // A run first deletes the folders of a check that a crash left, which hold copies of the
+        // accounts of the node. A dry run deletes none.
+        if yes {
+            state::state_file::restore_leftovers_removed(&claimed.pinned)
+                .map_err(|error| format!("{error}. Nothing was replaced"))?;
+        }
+        // The ledgers are copied first, so the plan of the times reads their marks from the copies
+        // and opens no ledger of the node.
+        let dry = restore_witness::dry_copies(roots, &staged, line)?;
+        let witnessed = WitnessRead {
+            staging: staged.directory.path(),
+            marks: restore_witness::marks(&dry),
+            copy: copy.is_some(),
+            now: at,
         };
-        let witness = (dry, here);
-        return dry_run(roots, &staged, copy.as_ref(), at, witness, &checked, report);
-    }
-    // Whether the ledger here stays, which an archive with no ledger keeps. The check above held it
-    // to a regular file.
-    let keeps_ledger = !carries_ledger(&staged.manifest) && matches!(named.ledger_here, Ok(true));
-    // Bound by name, not to `_`, so the lock of the prune is held to the return.
-    let prune = prune_held(roots)?;
+        let (times, here) =
+            times_planned(&claimed.pinned, staged.accounts().is_some(), &witnessed)?;
+        let blockers = sweep_listed(&staged, roots, (&claimed.pinned, &times), yes)?;
+        let named = refusals_named(&staged, &claimed.pinned, roots, (yes, times), report)?;
+        // The archive carries no journal, so a zone frozen here stays frozen over the restore: the
+        // projection would leave its files in the config root while the restored revision serves
+        // others, and a zone that the archive lacks would come back frozen with no files to thaw. A
+        // zone that a thaw can take refuses the restore before any file of the installation is
+        // replaced. Every other frozen journal is named, and the restore goes on, because no thaw
+        // takes it. A dry run names each frozen journal after its plan, judged as the run judges
+        // it, over the scratch copy of the ledger that its dry run of the witness settled, so it
+        // opens no database of the node.
+        if !yes {
+            let checked = DryRun {
+                blockers: &blockers,
+                query_log: query_log.as_ref(),
+                named: &named,
+                retry,
+            };
+            let witness = (dry, here);
+            return dry_run(roots, &staged, copy.as_ref(), at, witness, &checked, report);
+        }
+        // Bound by name, not to `_`, so the lock of the prune is held to the return.
+        let prune = prune_held(roots)?;
 
-    if keeps_ledger {
-        kept_ledger_checked(roots)?;
-    }
+        // The plan of the times read the witness for its preview alone. The preflight reads it
+        // again, after the finish of a publication that waits, and decides.
+        drop(here);
+        let preflown = preflighted(roots, &claimed, &staged, copy.as_ref(), (at, line), report)?;
+        marked(
+            &claimed.pinned,
+            (archive, preflown.mark),
+            &staged,
+            &query_log_lines,
+            report,
+        )?;
+        files_placed(&claimed.pinned, prune.as_ref(), &staged, query_log.as_ref())?;
+        published(&claimed, restored, &preflown.built)?;
+        let holds = config::restore_holds_witness(&preflown.restored, &roots.state.path);
+        after_files(roots, &claimed, &staged, (holds, at), report)
+    };
+    built().map_err(|error| match finished_first {
+        true => finished_first_said(&error),
+        false => error,
+    })
+}
 
-    // The plan of the times read the witness for its preview alone. The preflight reads it again,
-    // after the finish of a publication that waits, and decides.
-    drop(here);
-    let (here, witness) = preflighted(
-        roots,
-        &claimed,
-        &staged,
-        copy.as_ref(),
-        (at, retry, early.as_ref()),
-        report,
-    )?;
-    marked(&claimed.pinned, archive, &staged, &query_log_lines, report)?;
-    files_placed(
-        &claimed.pinned,
-        (&claimed.accounts, prune.as_ref()),
-        &staged,
-        query_log.as_ref(),
-        witness,
-    )?;
-    era_moved(roots, &staged, keeps_ledger)?;
-    let restored_witness = witness_merged(roots, copy.as_ref(), here, at, report)?;
-    let manager = manager_opened(roots, &restored_witness, at)?;
-    let revision = revision_recorded(&manager, roots, &staged, report)?;
+/// `refusal` with its words that nothing changed, where a run finished the publication of a new
+/// state file that a stop cut short first: they say that the finish came first.
+fn finished_first_said(refusal: &str) -> String {
+    for words in ["Nothing was changed", "Nothing was replaced"] {
+        if let Some(at) = refusal.find(words) {
+            let end = at + words.len();
+            return format!(
+                "{} (the publication of a new state file that a stop cut short was finished \
+                 first){}",
+                &refusal[..end],
+                &refusal[end..]
+            );
+        }
+    }
+    refusal.to_owned()
+}
+
+/// The steps after the files: the manager with the witness, the revision of the restore, the
+/// reconcile, and the clear of the mark. `holds` says that the state file holds a witness, which
+/// the process of the restore opens at `at`.
+fn after_files(
+    roots: &Roots,
+    claimed: &Claimed,
+    staged: &state::backup::Staged,
+    (holds, at): (bool, i64),
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    let manager = manager_opened(roots, holds, at)?;
+    let revision = revision_recorded(&manager, roots, staged, report)?;
     // The ledger that the reconcile read stays open until the mark goes.
     let _ledger = reconciled(&manager, roots, revision, report)?;
 
@@ -173,6 +216,78 @@ pub(super) fn restore_checking(
         format!("the restore finished and the mark it left could not be cleared: {error}")
     })?;
     Ok(())
+}
+
+/// What a run does by the marker of a publication.
+enum Publication {
+    /// A preview reported the marker, and stops.
+    Reported,
+    /// A run finished the publication of this restore with the same selection: every other file
+    /// is in place, and it goes on at the steps after the files.
+    Published,
+    /// No marker of this restore stands now: the run builds. `finished` says that the run first
+    /// finished a publication of a new state file that a stop cut short, which moved files.
+    Build { finished: bool },
+}
+
+/// The marker of a publication that stands, by the rule of a restore: a preview reports it and
+/// changes nothing. A run with `--yes` finishes it, and a marker of another archive refuses. With
+/// no marker, it deletes a marker that was never placed.
+fn publication(
+    claimed: &Claimed,
+    restored: &state::publish::Restored,
+    yes: bool,
+    report: &mut dyn std::io::Write,
+) -> Result<Publication, String> {
+    let root = claimed.pinned.path();
+    if !yes {
+        let pending = state::publish::pending_report(root).map_err(|error| error.to_string())?;
+        return match pending {
+            Some(pending) => {
+                reported(report, &pending.to_string())?;
+                reported(report, "nothing was replaced")?;
+                Ok(Publication::Reported)
+            }
+            None => Ok(Publication::Build { finished: false }),
+        };
+    }
+    let finished = state::publish::finish_restore(root, &claimed.accounts, restored)
+        .map_err(|error| error.to_string())?;
+    let moved = |finished: &state::publish::Finished| {
+        matches!(finished, state::publish::Finished::Published(_))
+    };
+    let finished = match finished {
+        state::publish::RestoreFinished::Same(finished) => {
+            finished_reported(Some(finished));
+            return Ok(Publication::Published);
+        }
+        state::publish::RestoreFinished::Other(finished) => {
+            let moved = moved(&finished);
+            finished_reported(Some(finished));
+            moved
+        }
+        state::publish::RestoreFinished::Reselected { finished, .. } => {
+            let moved = moved(&finished);
+            finished_reported(Some(finished));
+            println!(
+                "the restore of this archive that a stop cut short placed another selection of \
+                 its entries, so this run builds again with its own"
+            );
+            moved
+        }
+        state::publish::RestoreFinished::Nothing => {
+            if let Some(cleared) = state::publish::clear_staged(root, &claimed.accounts)
+                .map_err(|error| error.to_string())?
+            {
+                println!(
+                    "deleted {}, a marker that was never placed",
+                    cleared.display()
+                );
+            }
+            false
+        }
+    };
+    Ok(Publication::Build { finished })
 }
 
 /// What a restore holds from its claim until it returns: the state root, held open, the lock of
@@ -271,12 +386,13 @@ fn staged_archive(
 }
 
 /// The mark of an unfinished restore here, held to the archive, and whether the mark that stands
-/// is the mark of this archive: a run again of a restore that did not finish.
+/// is the mark of this archive: a run again of a restore that did not finish. With it, the node
+/// mark that the mark holds.
 fn mark_checked(
     pinned: &state::backup::PinnedRoot,
     staged: &state::backup::Staged,
     roots: &Roots,
-) -> Result<bool, String> {
+) -> Result<(bool, Option<state::NodeMark>), String> {
     // A mark from another archive means a restore of something else started here and
     // did not finish. Finishing it with this archive would leave the files of this
     // one beside whatever of the other one this does not carry, and would clear the
@@ -287,7 +403,9 @@ fn mark_checked(
     // A mark that stands here now is the mark of this archive: a run of a restore that did not
     // finish, which skips the refusals of the stub zones.
     let retry = state::backup::unfinished(&roots.state.path);
-    Ok(retry)
+    // The node mark that the first run decided by, which a run again takes.
+    let line = state::backup::marked_node_witness(pinned).map_err(|error| error.to_string())?;
+    Ok((retry, line))
 }
 
 /// The plan of the query log of the archive, or none where a dry run holds it back, and the lines
@@ -605,10 +723,7 @@ fn dry_run(
     staged: &state::backup::Staged,
     copy: Option<&state::SerialWitness>,
     at: i64,
-    (dry, here): (
-        Option<restore_witness::DryStart>,
-        Option<state::WitnessHere>,
-    ),
+    (dry, here): (restore_witness::DryStart, Option<state::WitnessHere>),
     checked: &DryRun<'_>,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
@@ -633,7 +748,13 @@ fn dry_run(
             "nothing was replaced. Run it again with --yes to do it",
         );
     }
-    let dry = dry.ok_or("the dry run of the serial witness made no copies")?;
+    let witness = here.as_ref().map(|here| {
+        restore_witness::kept_or_lost(
+            config::decided_here(here, copy.is_some(), at),
+            dry.unknown(),
+            at,
+        )
+    });
     let preview = restore_witness::preview(roots, staged, copy, at, dry, here)?;
     // The stub zones first, as the run with `--yes` judges them before the serial witness and
     // the frozen journals: over the copy of the ledger that the dry run settled, or not at all.
@@ -663,6 +784,27 @@ fn dry_run(
         restore_witness::DryLedger::Unwritten => Judged::Unwritten,
     };
     frozen_preview(roots, judged, &preview.refused, staged, report)?;
+    // The build of the state file, in the staging directory, as the run makes it in the state root:
+    // a part of the node that the build cannot take refuses the run.
+    if let Some(witness) = witness {
+        let accounts = staged.accounts();
+        let sources = state::state_file::BuildSources {
+            accounts: accounts.as_deref(),
+            witness,
+        };
+        let built =
+            state::state_file::restore_build(staged.directory.path(), &roots.state.path, &sources)
+                .and_then(state::state_file::restore_built);
+        if let Err(error) = built {
+            reported(
+                report,
+                &format!(
+                    "with --yes, this restore is refused: {}",
+                    unread_refusal(&error)
+                ),
+            )?;
+        }
+    }
     // Replaced, rather than written. The roots and the lock file are there by now,
     // which review was right to call a write. Nothing of the installation was
     // touched, and that is what an operator is reading this line for.
@@ -692,91 +834,42 @@ fn prune_held(roots: &Roots) -> Result<Option<state::prune_lock::PruneLock>, Str
     .map_err(|error| error.to_string())
 }
 
-/// The ledger here, which a restore of an archive with no ledger keeps: it opens, and the era of
-/// its record changes can move.
-fn kept_ledger_checked(roots: &Roots) -> Result<(), String> {
-    // An archive with no ledger replaces none and deletes none, so the ledger of this state root
-    // stays with its stored answers of record changes, and the restore has to close those. The same
-    // rule as for the ledger of an archive, before the mark, so a ledger that cannot be closed
-    // refuses the restore while nothing is replaced. Review found those answers left open. Here,
-    // not in the preview, which opens no database of the installation.
-    let control = state::ControlStore::open(&roots.state.path).map_err(|error| {
-        format!(
-            "this archive carries no {}, so the restore keeps the one here, and that one \
-             cannot be opened: {error}. Nothing was replaced",
-            state::control::FILE
-        )
-    })?;
-    control.check_record_change_era().map_err(|error| {
-        format!(
-            "{error}, in the {file} of this state root, which a restore of this archive \
-             keeps, because the archive carries none. Nothing was replaced. Restore an \
-             archive that carries {file}",
-            file = state::control::FILE
-        )
-    })?;
-    Ok(())
-}
-
-/// The stub zones, the preflight of the serial witness and the frozen journals, before the mark.
-/// It gives back what the witness here is, and the decision of the restore for it.
+/// The preflight of the serial witness on its targets, with the stub zones and the build of the
+/// state file, then the frozen journals, before the mark.
 fn preflighted(
     roots: &Roots,
     claimed: &Claimed,
     staged: &state::backup::Staged,
     copy: Option<&state::SerialWitness>,
-    (at, retry, early): (i64, bool, Option<&state::state_file::Emptying>),
+    (at, line): (i64, Option<state::NodeMark>),
     report: &mut dyn std::io::Write,
-) -> Result<(config::WitnessHereKind, state::state_file::RestoreWitness), String> {
-    // The preflight of the serial witness, before the mark, and the check of the frozen journals
-    // against the rows after the restore. Then the frozen journals of
-    // the running configuration, whose warnings say that the restore goes on, so they come once
-    // nothing of the witness refuses it.
-    // The stub zones that hold the journal of a primary first: the refusals of the
-    // witness below name journal commands, which take no stub. Before them, each place of a
-    // journal must read: each check below reads it, and a way out below names a command that
-    // reads it by its path.
+) -> Result<restore_witness::Preflown, String> {
+    // Each place of a journal must read first: each check below reads it, and a way out below
+    // names a command that reads it by its path.
     places_readable(roots)?;
-    stubs_at_restore(roots, staged, retry, report)?;
     // A publication of a new state file that a stop cut short is finished first, as each start
-    // finishes it, so the preflight reads the witness of the file that the next start opens. The
-    // finish decides nothing: its marker named the new file before the stop.
+    // finishes it, so the preflight reads the witness of the file that the next start opens. It
+    // deletes a build that no marker names. The finish decides nothing: its marker named the new
+    // file before the stop.
     let finished = state::state_file::restore_finish(&claimed.pinned, &claimed.accounts)
         .map_err(|error| format!("{}. Nothing was replaced", unread_refusal(&error)))?;
     finished_reported(finished);
-    let preflight = restore_witness::preflight(roots, staged, copy, at)?;
-    let witness = preflight.decision(at);
-    // The check of the empty again, with the decision of the preflight, on the file that the
-    // finish left: a salvage that the decision plans and that would stop under the mark refuses
-    // here. Only this check removes the folders of a check that a stop left.
-    let planned =
-        state::state_file::restore_can_empty(&claimed.pinned, staged.accounts().is_some(), witness)
-            .map_err(|error| unread_refusal(&error))?;
-    // The lines above said the act on the state file that the read of the witness for the preview
-    // planned. Where the decision of the preflight plans another, the run says the act it does. The
-    // words of a problem play no part: the preview read the file before the finish of a
-    // publication, and the same damage can read in other words.
-    if let Some(early) = early
-        && !early.same_act(&planned.emptying)
-    {
-        let now = state::state_file::Planned {
-            finishing: None,
-            emptying: planned.emptying,
-        };
-        for line in times_lines(Some(&now)) {
-            println!("after the preflight of the serial witness, {line}");
-        }
+    let preflown =
+        restore_witness::preflight(roots, (&claimed.pinned, staged), copy, (at, line), report)?;
+    // The lines of the merge into the build, which the report holds, as a dry run gives them.
+    for line in preflown.restored.lines() {
+        reported(report, &line)?;
     }
-    frozen_at_restore(roots, staged, report)?;
+    frozen_at_restore(roots, (staged, &preflown.node_at), report)?;
     restore_step("after the preflight")?;
-    Ok((preflight.here, witness))
+    Ok(preflown)
 }
 
 /// The mark of an unfinished restore, and the lines of the query log that a run with `--yes` says
 /// after it.
 fn marked(
     pinned: &state::backup::PinnedRoot,
-    archive: &Path,
+    (archive, node): (&Path, state::NodeMark),
     staged: &state::backup::Staged,
     query_log_lines: &[String],
     report: &mut dyn std::io::Write,
@@ -786,7 +879,7 @@ fn marked(
     // archive beside credentials from the installation that was here. That mixture
     // starts and looks like a working server. The mark is what stops it, and it goes
     // when the revision is recorded. Found by review.
-    state::backup::mark_unfinished(pinned, archive, &staged.manifest, &staged.sealed)
+    state::backup::mark_unfinished(pinned, archive, &staged.manifest, &staged.sealed, node)
         .map_err(|error| error.to_string())?;
     for line in query_log_lines {
         writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))?;
@@ -795,97 +888,22 @@ fn marked(
     Ok(())
 }
 
-/// The deletes under the mark, the accounts of the archive, the place of the query log, and the
-/// files of the archive put in place.
+/// The files under the mark: the ledger that the restore built, the deletes, the place of the query
+/// log, and the files of the archive put in place.
 fn files_placed(
     pinned: &state::backup::PinnedRoot,
-    (accounts, backups): (
-        &state::auth_lock::AuthLock,
-        Option<&state::prune_lock::PruneLock>,
-    ),
+    backups: Option<&state::prune_lock::PruneLock>,
     staged: &state::backup::Staged,
     query_log: Option<&state::backup::QueryLogPlan>,
-    witness: state::state_file::RestoreWitness,
 ) -> Result<(), String> {
-    // The times of records first, under the mark and before any file is replaced. They are this
-    // node's, and no archive carries them, so a row of the installation that was here would stand
-    // beside the records of the archive as a time that no change gave. At each run, so a run after
-    // a crash empties what the run before left.
-    // The accounts of the archive in the same act, where it carries them and this run opened
-    // them: a new state file holds them, with no time and no session, because a session is one
-    // node's, and the file here goes aside unread. An archive whose accounts this run did not open
-    // leaves those here.
-    let emptied = state::state_file::restore_parts(
-        pinned,
-        accounts,
-        backups,
-        staged.accounts().as_deref(),
-        witness,
-    )
-    .map_err(|error| format!("putting the accounts and the times of records in place: {error}"))?;
-    finished_reported(emptied.finished);
-    let witness_marked = matches!(
-        emptied.witness,
-        state::state_file::WitnessRestored::Marked { .. }
-    );
-    match emptied.times {
-        state::state_file::TimesEmptied::NoFile | state::state_file::TimesEmptied::Points(_) => {}
-        // The new file holds the serial witness again, with the mark of a lost history.
-        state::state_file::TimesEmptied::Salvaged { moved, problem } if witness_marked => println!(
-            "a new state file took the place of the one here ({problem}), with no time of \
-             records in it and the serial witness with the mark of a lost history, and the old \
-             one went aside: {}",
-            names_of(&moved)
-        ),
-        state::state_file::TimesEmptied::Salvaged { moved, problem } => println!(
-            "the times of records in the state file did not read ({problem}), so a new state \
-             file took its place with no time in it, and the old one went aside: {}",
-            names_of(&moved)
-        ),
-        state::state_file::TimesEmptied::Replaced { moved } => {
-            // The part of the file here is copied into the new file where it stays, so that file
-            // went aside read. Else no page of it was read.
-            let (witness, read) = match &emptied.witness {
-                state::state_file::WitnessRestored::Kept => {
-                    (", the serial witness of the node", "")
-                }
-                // A copy of the part that did not read: the file was read, and the part came back
-                // with the mark.
-                state::state_file::WitnessRestored::Marked {
-                    problem: Some(_), ..
-                } => (", the serial witness with the mark of a lost history", ""),
-                state::state_file::WitnessRestored::Marked { problem: None, .. } => (
-                    ", the serial witness with the mark of a lost history",
-                    " unread",
-                ),
-                state::state_file::WitnessRestored::Unmade => ("", " unread"),
-            };
-            println!(
-                "a new state file with the accounts of the archive{witness} and no time in it \
-                 took the place of the one here, which went aside{read} to {}",
-                names_of(&moved)
-            );
-            // The file that went aside stays, so a restore that went wrong has its way back, and
-            // the person deletes it.
-            let (holds, it) = match moved.len() {
-                1 => ("holds", "it"),
-                _ => ("hold", "them"),
-            };
-            println!(
-                "{} still {holds} the accounts, the password hashes and the sessions that this \
-                 restore replaced: delete {it} once the restore checks out",
-                names_of(&moved)
-            );
-        }
-    }
-    match emptied.accounts {
-        state::state_file::AccountsRestored::Kept => {}
-        state::state_file::AccountsRestored::Put | state::state_file::AccountsRestored::Made => {
-            println!(
-                "the accounts of the archive took the place of those here, and its sessions \
-                 ended, because a session is one node's"
-            );
-        }
+    // The lock of the prune holds every backup off until the mark goes.
+    let _ = backups;
+    // The ledger that the preflight built from the ledger here, where the archive carries none: an
+    // archive with one puts its own in place with its other files.
+    if !carries_ledger(&staged.manifest) {
+        state::backup::put_kept_ledger(staged, pinned).map_err(|error| {
+            format!("the files are not restored yet, and {error}. Run the same archive again")
+        })?;
     }
     restore_step("after the accounts")?;
     // The record of the lists that a pass of the watcher owes is of the config root that this
@@ -928,68 +946,59 @@ fn files_placed(
     Ok(())
 }
 
-/// The era of the record changes of the ledger moved once, where the restore puts a ledger in place
-/// or keeps the one here.
-fn era_moved(
-    roots: &Roots,
-    staged: &state::backup::Staged,
-    keeps_ledger: bool,
+/// The marker of the restore and the publication of its build, after every other file of the
+/// archive is in place, with the lines of what went aside.
+fn published(
+    claimed: &Claimed,
+    restored: state::publish::Restored,
+    built: &state::state_file::Built,
 ) -> Result<(), String> {
-    // Right after the files are in place, before any other database of the installation opens and
-    // before the mark clears: the archive's ledger is in place with the era that it had, and a move
-    // up by one closes every stored answer of the archive. The check in `usable` held the same file
-    // to the same rule, and a run of the same archive puts it back and moves it once. Where the
-    // archive carries no ledger, the one here stays, which the check above held to the rule, and
-    // the move closes its answers. Each run of such an archive moves that era once more, which
-    // closes nothing less.
-    if carries_ledger(&staged.manifest) || keeps_ledger {
-        let control = state::ControlStore::open(&roots.state.path).map_err(|error| {
-            format!(
-                "the files are restored and the ledger could not be opened: {error}. Run the \
-                 same archive again"
-            )
+    restore_step("before the publication")?;
+    let published = state::backup::publish_restore(&claimed.pinned, &claimed.accounts, restored)
+        .map_err(|error| {
+            format!("the files are restored and the state file is not yet: {error}. Run the same archive again")
         })?;
-        control.advance_record_change_era().map_err(|error| match keeps_ledger {
-            false => format!(
-                "the files are restored and the stored answers of the archive are not closed \
-                 yet: {error}. Run the same archive again"
-            ),
-            // The ledger here stays, so a run of the same archive moves its era once more.
-            true => format!(
-                "the files are restored and the stored answers of the {} of this state root are \
-                 not closed yet: {error}",
-                state::control::FILE
-            ),
-        })?;
+    let witness = match &built.witness {
+        state::state_file::WitnessRestored::Marked { .. } => {
+            ", the serial witness with the mark of a lost history,"
+        }
+        state::state_file::WitnessRestored::Kept => ", the serial witness of the node,",
+        state::state_file::WitnessRestored::Unmade => "",
+    };
+    println!(
+        "a new state file with the accounts of {}{witness} and no time of records took the place \
+         of the one here",
+        match built.accounts {
+            state::state_file::AccountsRestored::Kept => "this node",
+            _ => "the archive",
+        }
+    );
+    if !matches!(built.accounts, state::state_file::AccountsRestored::Kept) {
+        println!(
+            "the accounts of the archive took the place of those here, and its sessions ended, \
+             because a session is one node's"
+        );
     }
-    restore_step("after the era")?;
+    // The file that went aside stays, so a restore that went wrong has its way back, and the
+    // person deletes it.
+    if !published.moved.is_empty() {
+        let (holds, it) = match published.moved.len() {
+            1 => ("holds", "it"),
+            _ => ("hold", "them"),
+        };
+        println!(
+            "the state file here went aside to {}, which still {holds} the accounts, the password \
+             hashes and the sessions that this restore replaced: delete {it} once the restore \
+             checks out",
+            names_of(&published.moved)
+        );
+    }
+    restore_step("after the publication")?;
     Ok(())
 }
 
-/// The copy of the serial witness merged into the witness of this node, with its lines.
-fn witness_merged(
-    roots: &Roots,
-    copy: Option<&state::SerialWitness>,
-    here: config::WitnessHereKind,
-    at: i64,
-    report: &mut dyn std::io::Write,
-) -> Result<config::WitnessRestored, String> {
-    // The merge of the copy into the witness of this node, after its files, which settles the
-    // restored ledger and writes the mark that the witness exists where a store stands.
-    let (restored_witness, merged) = restore_witness::merge(roots, copy, here, at)?;
-    for line in merged {
-        writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))?;
-    }
-    restore_step("after the merge")?;
-    Ok(restored_witness)
-}
-
 /// The manager of the restored configuration, with the serial witness open where a store stands.
-fn manager_opened(
-    roots: &Roots,
-    restored_witness: &config::WitnessRestored,
-    at: i64,
-) -> Result<ConfigManager, String> {
+fn manager_opened(roots: &Roots, holds: bool, at: i64) -> Result<ConfigManager, String> {
     // Over the roots that the restore made before its claim, with no look for the state file: a
     // restore into a state root that no start made is the one stopped command that makes it a
     // root, and the next start makes the state file.
@@ -1000,7 +1009,7 @@ fn manager_opened(
     // that revision moves each restored serial in its text and stops each zone that a fence or a
     // lost history stops. Only where a store stands after the merge: where the node has no witness
     // and the archive no copy, the next start is a first start.
-    if config::restore_holds_witness(restored_witness, &roots.state.path) {
+    if holds {
         manager.witness().open_restored(at).map_err(|error| {
             format!(
                 "the files are restored and the serial witness could not be opened: {error}. Run \
@@ -1294,7 +1303,8 @@ fn times_lines(times: Option<&state::state_file::Planned>) -> Vec<String> {
     match times.map(|times| &times.emptying) {
         None | Some(state::state_file::Emptying::NoFile) => {}
         Some(state::state_file::Emptying::InPlace { file }) => lines.push(format!(
-            "it empties the times of records in {}",
+            "a new state file with the accounts of this node and no time of records takes the \
+             place of {}, and the old one goes aside",
             file.display()
         )),
         Some(state::state_file::Emptying::Salvage {
@@ -1371,7 +1381,7 @@ fn times_refusal(blockers: &[PathBuf]) -> Option<String> {
 
 /// The refusal of a restore whose empty of the times of records would refuse, for the reason of
 /// `error`, with the advice of its kind.
-fn unread_refusal(error: &state::state_file::StateFileError) -> String {
+pub(super) fn unread_refusal(error: &state::state_file::StateFileError) -> String {
     use state::StoreError;
     use state::state_file::StateFileError;
     let advice = match error {

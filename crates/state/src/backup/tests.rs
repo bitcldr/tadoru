@@ -2043,7 +2043,14 @@ fn a_run_finishes_a_restore_only_where_it_restores_no_less() {
     let key = PathBuf::from("secrets/zone.key");
     let archive = Path::new("an-archive.tar.gz");
 
-    mark_unfinished(&pinned, archive, &manifest, &[]).unwrap();
+    mark_unfinished(
+        &pinned,
+        archive,
+        &manifest,
+        &[],
+        crate::control::NodeMark::Known(None),
+    )
+    .unwrap();
     mark_allows(&pinned, &manifest, &[]).unwrap();
     let refused = mark_allows(&pinned, &manifest, std::slice::from_ref(&auth))
         .expect_err("a run that restores less");
@@ -2051,7 +2058,14 @@ fn a_run_finishes_a_restore_only_where_it_restores_no_less() {
     assert!(text.contains("parts/auth.sqlite (1 in all)"), "{text}");
     assert!(text.contains("passphrase file of the first run"), "{text}");
 
-    mark_unfinished(&pinned, archive, &manifest, &[auth.clone(), key.clone()]).unwrap();
+    mark_unfinished(
+        &pinned,
+        archive,
+        &manifest,
+        &[auth.clone(), key.clone()],
+        crate::control::NodeMark::Known(None),
+    )
+    .unwrap();
     mark_allows(&pinned, &manifest, &[auth.clone(), key.clone()]).unwrap();
     mark_allows(&pinned, &manifest, std::slice::from_ref(&key)).unwrap();
     mark_allows(&pinned, &manifest, &[]).unwrap();
@@ -2088,7 +2102,14 @@ fn the_mark_a_restore_leaves_says_it_is_unfinished() {
 
     let pinned = PinnedRoot::open(&what.state_root).unwrap();
     assert!(!unfinished(&what.state_root));
-    mark_unfinished(&pinned, Path::new("an-archive.tar.gz"), &manifest, &[]).unwrap();
+    mark_unfinished(
+        &pinned,
+        Path::new("an-archive.tar.gz"),
+        &manifest,
+        &[],
+        crate::control::NodeMark::Known(None),
+    )
+    .unwrap();
     assert!(unfinished(&what.state_root));
 
     // The archive that left the mark may clear it. Another one may not, because
@@ -2114,7 +2135,14 @@ fn the_mark_a_restore_leaves_says_it_is_unfinished() {
 
     // And it never travels in an archive, because it describes this machine's
     // half-finished restore and not the installation being carried.
-    mark_unfinished(&pinned, Path::new("an-archive.tar.gz"), &manifest, &[]).unwrap();
+    mark_unfinished(
+        &pinned,
+        Path::new("an-archive.tar.gz"),
+        &manifest,
+        &[],
+        crate::control::NodeMark::Known(None),
+    )
+    .unwrap();
     let archive = dir.path().join("backup.tar.gz");
     let backed = write(&what, &archive).unwrap();
     assert!(
@@ -2146,7 +2174,14 @@ fn the_mark_goes_where_the_restore_opened() {
     std::os::unix::fs::symlink(&target, &what.state_root).unwrap();
     let theirs = tree(&target);
 
-    mark_unfinished(&pinned, Path::new("an-archive.tar.gz"), &manifest, &[]).unwrap();
+    mark_unfinished(
+        &pinned,
+        Path::new("an-archive.tar.gz"),
+        &manifest,
+        &[],
+        crate::control::NodeMark::Known(None),
+    )
+    .unwrap();
     assert!(unfinished(&moved));
     assert_eq!(tree(&target), theirs, "the mark went into the target");
     mark_allows(&pinned, &manifest, &[]).unwrap();

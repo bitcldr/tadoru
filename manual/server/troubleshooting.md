@@ -4402,7 +4402,8 @@ says. Where the restore can finish it, the restore does, under its mark.
 
 The preview and the run with `--yes` find all of this on a copy of the state file and its side
 files, in a folder of the state root, `.state-check-` and a random part, mode 0700. So the file of
-the node stays as it was. A copy that a crash left goes at the next restore.
+the node stays as it was. The next run with `--yes` deletes a copy that a crash left, before its
+checks, and a preview leaves it.
 
 A state file or a side file that the user of the restore cannot write refuses the restore before
 the mark too, with words such as `this user cannot write it: its mode is 0400, and its owner is the

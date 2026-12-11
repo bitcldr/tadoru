@@ -120,8 +120,8 @@ const DRY_RUN: &[&str] = &[
 const RUN: &[&str] = &[
     "this archive carries no MAC, so nothing checked that its files are as they were written",
     "and it writes <dir>/config from the restored configuration",
-    QUERY_LOG_LEFT_OUT,
     "1 of the rows of the copy change nothing here",
+    QUERY_LOG_LEFT_OUT,
     "warning: this revision turns blocking off for every client with the setting enabled = false of \
      blocking.toml, and the server warns of it again at its next start",
 ];
@@ -134,19 +134,20 @@ const RUN: &[&str] = &[
 /// query log before the preflight with `--yes`, and the step "after the preflight" sees one line
 /// more; move the line of the setting off in front of the
 /// step "after the adoption", and the step "after the reconcile" sees one line fewer; move the
-/// lines of the merge of the witness after the step "after the merge", and it sees one line fewer.
+/// lines of the merge of the witness into the build after the step "after the preflight", and it
+/// sees one line fewer.
 #[test]
 fn each_step_of_a_restore_comes_after_the_same_lines_of_its_report() {
     let dry: [(&str, usize); 2] = [("after the claim", 0), ("before the dry run", 3)];
     let run: [(&str, usize); 12] = [
         ("after the claim", 0),
-        ("after the preflight", 2),
-        ("after the mark", 3),
-        ("after the accounts", 3),
-        ("before the owed lists", 3),
-        ("before the files", 3),
-        ("after the era", 3),
-        ("after the merge", 4),
+        ("after the preflight", 3),
+        ("after the mark", 4),
+        ("after the accounts", 4),
+        ("before the owed lists", 4),
+        ("before the files", 4),
+        ("before the publication", 4),
+        ("after the publication", 4),
         ("after the manager", 4),
         ("after the witness", 4),
         ("after the adoption", 4),
@@ -183,8 +184,8 @@ fn each_step_of_a_restore_comes_in_its_order() {
         "after the accounts",
         "before the owed lists",
         "before the files",
-        "after the era",
-        "after the merge",
+        "before the publication",
+        "after the publication",
         "after the manager",
         "after the witness",
         "after the adoption",
@@ -216,8 +217,9 @@ fn each_step_of_a_restore_comes_in_its_order() {
 }
 
 /// A restore with `--yes` that a stub zone refuses before its mark, and one whose mark cannot be
-/// written, write the report up to the line of the config root, and no line of the plan of the
-/// query log, which a run prints only once its mark stands. The control is the run of the test
+/// written, write the report up to the line of the config root, then the lines of the merge into
+/// the build where the preflight reached it, and no line of the plan of the query log, which a run
+/// prints only once its mark stands. The control is the run of the test
 /// above, whose report holds that line. Breaks run: print the lines of the query log before the
 /// preflight, and the run that the stub refuses holds the line; print them before the mark is
 /// written, and the run whose mark fails holds it.
@@ -226,8 +228,14 @@ fn a_restore_refused_before_its_mark_prints_no_line_of_the_query_log() {
     let before_the_mark = [
         "this archive carries no MAC, so nothing checked that its files are as they were written",
         "and it writes <dir>/config from the restored configuration",
+        "1 of the rows of the copy change nothing here",
     ];
     for case in ["a stub", "no mark"] {
+        // The stub refuses in the preflight, before the merge into the build.
+        let before_the_mark = match case {
+            "a stub" => &before_the_mark[..2],
+            _ => &before_the_mark[..],
+        };
         let (dir, roots, archive) = archived_with(case == "a stub");
         if case == "no mark" {
             let partial = Path::new(state::backup::UNFINISHED).with_extension("partial");

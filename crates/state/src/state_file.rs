@@ -80,7 +80,8 @@ pub use accounts::{ACCOUNTS_ENTRY_NAME, accounts_can_restore, accounts_snapshot}
 pub use build::{BUILD_PREFIX, Build, BuildSources, Built, restore_build, restore_built};
 pub(crate) use check::Damage;
 pub use restore_check::{
-    Emptying, Finishing, HERE_FOLDER, Planned, SCRATCH_PREFIX, restore_can_empty, restore_preview,
+    Emptying, Finishing, HERE_FOLDER, Planned, SCRATCH_PREFIX, restore_can_empty,
+    restore_leftovers_removed, restore_preview,
 };
 
 /// The name of the state file in the state root, which holds the parts, for the paths that other

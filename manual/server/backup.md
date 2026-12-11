@@ -362,8 +362,8 @@ the restore cannot write the file, by its owner and its mode, and where the file
 a hard link, whose times the empty would change too. To find all of this, the preview and the run
 with `--yes` check a copy of the file and of its side files, in a folder of the state root that only
 the user of the restore can enter: `.state-check-` and a random part, mode 0700. So the file of the
-node stays as it was. The folder goes when the check ends, and the next restore deletes one that a
-crash left. Where a restore stopped, a run of the same archive empties the part again. A restore
+node stays as it was. The folder goes when the check ends. The next run with `--yes` deletes a folder
+that a crash left, before its checks, and a preview leaves it. Where a restore stopped, a run of the same archive empties the part again. A restore
 refuses an archive that holds a name that starts with `state.sqlite` in any case, in its manifest or
 not. That includes its side files and every name of a publication or a copy aside.
 
