@@ -55,9 +55,8 @@ fn role_of(roots: &Roots, name: &str) -> Option<tadoru_core::Role> {
 
 /// With its passphrase, the archive of b924d293d is refused in the preview and in the run, before
 /// a mark, and the refusal names the flag. With `--without-mac`, the preview and the run refuse it
-/// as an archive of an older build, which kept its accounts in a file of their own, and nothing
-/// lands. Break: take an archive with no MAC by default, or restore an archive that names that
-/// file.
+/// as an archive of an older build, which kept its ledger in a file of its own, and nothing lands.
+/// Break: take an archive with no MAC by default, or restore an archive that names that file.
 #[test]
 fn an_archive_with_no_mac_needs_its_flag() {
     let (dir, roots) = adopted();
@@ -75,7 +74,7 @@ fn an_archive_with_no_mac_needs_its_flag() {
         let (result, _) = restored(&roots, &old_archive(), Some(&passphrase), yes, true);
         let error = result.expect_err("an archive of an older build");
         assert!(
-            error.contains("auth.sqlite is the file of the accounts of an older build")
+            error.contains("control.sqlite is the file of the ledger of an older build")
                 && error.contains("comes from an older build"),
             "{error}"
         );

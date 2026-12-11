@@ -10,7 +10,7 @@ use tadoru_core::UnixSeconds;
 const NOW: i64 = 1_791_374_400;
 
 fn control(dir: &tempfile::TempDir) -> ControlStore {
-    ControlStore::open(dir.path()).unwrap()
+    crate::state_file::testing::control(dir.path()).unwrap()
 }
 
 /// The step of the state file at a start, then what it decided of the witness.
@@ -116,10 +116,19 @@ fn a_first_start_makes_the_part_and_the_mark_tells_the_next_ones_apart() {
     assert!(!dir.path().join(FILE).exists(), "no file of an older build");
 }
 
-/// No state file beside the mark is a lost witness: the part comes with a new lineage and the mark
-/// of a lost history from the first commit of its file, and no row. The mark stays at the next
-/// start, which finds the part marked. The control: no state file and no mark is a first start.
-/// Break: make the part with no mark where the mark `witness_since` stands.
+/// Leave the sign of a root that a server ran on, its `generations/current`, so a start that finds
+/// no state file reads it as lost.
+fn ran_here(dir: &tempfile::TempDir) {
+    let current = dir.path().join("generations/current");
+    std::fs::create_dir_all(current.parent().unwrap()).unwrap();
+    std::fs::write(current, "1\n").unwrap();
+}
+
+/// No state file on a root that a server ran on, here with its `generations/current`, is a lost
+/// witness: the part comes with a new lineage and the mark of a lost history from the first commit
+/// of its file, and no row, and the ledger with the mark `witness_since`. The mark stays at the
+/// next start, which finds the part marked. The control: a root with no sign of a start is a first
+/// start. Break: make the part with no mark where the root shows a start.
 #[test]
 fn no_state_file_beside_the_mark_makes_the_part_with_a_lost_history() {
     let dir = tempfile::tempdir().unwrap();
@@ -127,6 +136,7 @@ fn no_state_file_beside_the_mark_makes_the_part_with_a_lost_history() {
     mark(&dir);
     assert_eq!(start(&dir).found, WitnessFound::Marked);
     std::fs::remove_file(dir.path().join(part::FILE)).unwrap();
+    ran_here(&dir);
     let lost = start(&dir);
     assert_eq!(lost.found, WitnessFound::Lost { moved: vec![] });
     assert_eq!(lost.rows, WitnessRows::default());
@@ -192,6 +202,7 @@ fn a_stop_after_the_publication_of_a_lost_witness_still_reads_lost() {
     with_a_row(&dir);
     mark(&dir);
     std::fs::remove_file(dir.path().join(part::FILE)).unwrap();
+    ran_here(&dir);
     // The step publishes the new file, and the process stops before the witness opens.
     drop(crate::state_file::open_at_start(dir.path(), &mut |_| {}).unwrap());
     let next = start(&dir);
@@ -214,35 +225,31 @@ fn a_part_with_the_mark_of_a_loss_and_no_mark_reads_lost() {
     assert_eq!(found.rows.rows, [served("home.arpa", 40, 40)]);
 }
 
-/// The side files of a state file that is gone say that a file stood, so with the mark or with
-/// none they are a lost witness: they move aside before the new file takes the name, so an old log
-/// cannot replay into it. The control: no file and no side file is a first start.
+/// The side files of a state file that is gone say that a file stood, so they are a lost witness:
+/// they move aside before the new file takes the name, so an old log cannot replay into it. The
+/// control: no file and no side file is a first start.
 #[test]
 fn the_side_files_of_a_lost_state_file_read_lost() {
     for side in ["-wal", "-shm", "-journal"] {
-        for marked in [true, false] {
-            let dir = tempfile::tempdir().unwrap();
-            if marked {
-                mark(&dir);
-            }
-            let name = dir.path().join(format!("{}{side}", part::FILE));
-            std::fs::write(&name, b"an old side file").unwrap();
-            let lost = start(&dir);
-            assert!(
-                matches!(lost.found, WitnessFound::Lost { .. }),
-                "{side} marked {marked}: {:?}",
-                lost.found
-            );
-            assert!(
-                lost.store.file().unwrap().history_lost.is_some(),
-                "{side} marked {marked}"
-            );
-            assert_ne!(
-                std::fs::read(&name).ok().as_deref(),
-                Some(b"an old side file".as_slice()),
-                "{side} marked {marked}: the old side file went aside"
-            );
-        }
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir.path().join(format!("{}{side}", part::FILE));
+        std::fs::write(&name, b"an old side file").unwrap();
+        let lost = start(&dir);
+        assert!(
+            matches!(lost.found, WitnessFound::Lost { .. }),
+            "{side}: {:?}",
+            lost.found
+        );
+        assert!(lost.store.file().unwrap().history_lost.is_some(), "{side}");
+        assert!(
+            control(&dir).witness_since().unwrap().is_some(),
+            "{side}: the ledger holds the mark"
+        );
+        assert_ne!(
+            std::fs::read(&name).ok().as_deref(),
+            Some(b"an old side file".as_slice()),
+            "{side}: the old side file went aside"
+        );
     }
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(start(&dir).found, WitnessFound::First);
@@ -703,13 +710,15 @@ fn a_part_of_the_first_step_reads_and_a_gap_in_it_is_damage() {
 }
 
 /// A start beside the file of the witness of an older build reads none of it: the part of the
-/// state file is the witness, and the old file stays as it was.
+/// state file is the witness, and the old file stays as it was. With no state file, that file
+/// shows a root that a server ran on, so the new part holds the mark of a lost history.
 #[test]
 fn a_start_beside_the_file_of_an_older_build_leaves_it() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(FILE), b"the witness of an older build").unwrap();
     let first = start(&dir);
-    assert_eq!(first.found, WitnessFound::First);
+    assert_eq!(first.found, WitnessFound::Lost { moved: vec![] });
+    assert!(first.store.file().unwrap().history_lost.is_some());
     assert_eq!(
         std::fs::read(dir.path().join(FILE)).unwrap(),
         b"the witness of an older build"

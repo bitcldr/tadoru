@@ -929,10 +929,13 @@ fn the_start_checks_a_full_window() {
         // A connection of its own, because the hook of the store is not in a release build, where
         // this runs.
         let mut connection =
-            rusqlite::Connection::open(dir.path().join("state").join(state::control::FILE))
-                .unwrap();
+            rusqlite::Connection::open(dir.path().join("state").join(state::STATE_FILE)).unwrap();
         let names: Vec<String> = connection
-            .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN \
+                 ('commands', 'record_changes', 'command_zones', 'journal_places', \
+                 'journal_highest')",
+            )
             .unwrap()
             .query_map([], |row| row.get(0))
             .unwrap()

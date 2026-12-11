@@ -552,18 +552,13 @@ pub(super) fn zone_file(dir: &tempfile::TempDir, name: &str, text: &str) -> Stri
     path.to_str().unwrap().to_string()
 }
 
-/// An archive at `archive` of `roots`, a state root with no state file, as a build before the look
-/// for the state file wrote it: the stores and the generations alone, with no entry of
-/// `state.sqlite`. `tadoru backup` refuses such a root now, and a restore still meets the
-/// archives that older builds wrote of one.
-pub(super) fn archive_with_no_state_file(roots: &Roots, archive: &Path) {
-    assert!(
-        !roots.state.path.join(state::STATE_FILE).exists(),
-        "the state root holds a state file"
-    );
-    let revision = ConfigManager::open(roots)
-        .unwrap()
-        .verified_current()
+/// An archive at `archive` of `roots` that carries the ledger and no copy of the serial witness:
+/// the parts of the state file of `roots` as the first snapshot of a backup copies them, and the
+/// generations. An older build kept the ledger in a file of its own and wrote such archives of a
+/// root with no state file. `tadoru backup` copies the witness wherever its part stands.
+pub(super) fn archive_with_no_witness(roots: &Roots, archive: &Path) {
+    let revision = config::Generations::new(&roots.state.path)
+        .current()
         .unwrap()
         .expect("an adopted revision");
     let what = state::backup::What {
@@ -573,17 +568,22 @@ pub(super) fn archive_with_no_state_file(roots: &Roots, archive: &Path) {
         passphrase: None,
         revision: Revision::new(revision),
         version: String::from("0.1.0"),
-        witness: true,
+        witness: false,
     };
     let backed = state::backup::write(&what, archive).unwrap();
+    let entries: Vec<&Path> = backed
+        .manifest
+        .entries
+        .iter()
+        .map(|entry| entry.path.as_path())
+        .collect();
+    let witness = std::ffi::OsStr::new(state::state_file::WITNESS_ENTRY_NAME);
     assert!(
-        !backed
-            .manifest
-            .entries
-            .iter()
-            .any(|entry| entry.path.starts_with(state::STATE_FILE)),
-        "{:?}",
-        backed.manifest.entries
+        entries.contains(&state::backup::ledger_entry().as_path())
+            && !entries
+                .iter()
+                .any(|entry| entry.file_name() == Some(witness)),
+        "{entries:?}"
     );
 }
 
@@ -601,6 +601,7 @@ pub(super) fn adopted_with_zone(records: &str) -> (tempfile::TempDir, Roots) {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     // A start makes the lock of the state root, and the commands take it with no create.
     drop(crate::cli::tests::owned(&roots.state.path));
     let zone = roots.config.path.join("zones/home-arpa");

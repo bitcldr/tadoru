@@ -361,8 +361,8 @@ pub(super) fn stubs_at_restore(
     Ok(())
 }
 
-/// `why` with the path of the copy of the ledger in `ledger` named as the state root, which a person
-/// knows: the copy goes with the restore.
+/// `why` with the path of the copy of the ledger in `ledger` named as the state root, which a
+/// person knows: the copy goes with the restore.
 fn shown_here(roots: &Roots, ledger: &Path, why: &str) -> String {
     why.replace(
         &ledger.display().to_string(),

@@ -130,7 +130,10 @@ const RUN: &[&str] = &[
 /// table holds, for each step, how many lines the report holds when the restore reaches it, and
 /// the whole report after the restore. So a line that moves to the other side of a step, or a step
 /// that moves past a line, fails it. The line of the query log comes before the step "before the
-/// dry run" in the dry run, and after the mark with `--yes`. Breaks run: print the lines of the
+/// dry run" in the dry run, and after the mark with `--yes`. The line of the merge of the witness
+/// comes after the step "before the build is placed", because the restore prints it once the
+/// preflight that holds the step returns.
+/// Breaks run: print the lines of the
 /// query log before the preflight with `--yes`, and the step "after the preflight" sees one line
 /// more; move the line of the setting off in front of the
 /// step "after the adoption", and the step "after the reconcile" sees one line fewer; move the
@@ -139,8 +142,9 @@ const RUN: &[&str] = &[
 #[test]
 fn each_step_of_a_restore_comes_after_the_same_lines_of_its_report() {
     let dry: [(&str, usize); 2] = [("after the claim", 0), ("before the dry run", 3)];
-    let run: [(&str, usize); 12] = [
+    let run: [(&str, usize); 13] = [
         ("after the claim", 0),
+        ("before the build is placed", 2),
         ("after the preflight", 3),
         ("after the mark", 4),
         ("after the accounts", 4),
@@ -179,6 +183,7 @@ fn each_step_of_a_restore_comes_in_its_order() {
     let dry = ["after the claim", "before the dry run"];
     let run = [
         "after the claim",
+        "before the build is placed",
         "after the preflight",
         "after the mark",
         "after the accounts",
@@ -264,36 +269,30 @@ enum Obstacle {
     QueryLogPlace,
     /// A link in a directory of the generations that the sweep removes.
     Sweep,
-    /// `control.sqlite` here a link.
+    /// `state.sqlite` here, which holds the ledger, a link.
     LedgerLink,
-    /// A directory at `state.sqlite-journal`.
+    /// A directory at `state.sqlite-journal`, a side file of the state file.
     Times,
-    /// A directory at `control.sqlite-journal`, a side file of a database that the restore puts in
-    /// place.
-    Side,
     /// A directory at `pending-lists.toml`.
     Pending,
 }
 
 /// The obstacles, in the order in which the dry run names them in its report.
-const OBSTACLES: [Obstacle; 6] = [
+const OBSTACLES: [Obstacle; 5] = [
     Obstacle::QueryLogPlace,
     Obstacle::Sweep,
     Obstacle::LedgerLink,
     Obstacle::Times,
-    Obstacle::Side,
     Obstacle::Pending,
 ];
 
 /// The obstacles, in the order in which a restore with `--yes` refuses them. The check of the names
-/// of the ledger here holds each of its side files, so the run refuses the directory at
-/// `control.sqlite-journal` with the ledger, before the times. The dry run names the ledger once,
-/// for its first name that refuses, so it names that directory with the side files.
-const REFUSED: [Obstacle; 6] = [
+/// of the state file here, which holds the ledger, holds each of its side files, so the run refuses
+/// the link at `state.sqlite` first and then the directory at `state.sqlite-journal`.
+const REFUSED: [Obstacle; 5] = [
     Obstacle::QueryLogPlace,
     Obstacle::Sweep,
     Obstacle::LedgerLink,
-    Obstacle::Side,
     Obstacle::Times,
     Obstacle::Pending,
 ];
@@ -305,9 +304,8 @@ impl Obstacle {
         match self {
             Self::QueryLogPlace => root.join("telemetry.place.new"),
             Self::Sweep => root.join("generations/999/link"),
-            Self::LedgerLink => root.join(state::control::FILE),
+            Self::LedgerLink => root.join(state::STATE_FILE),
             Self::Times => root.join(format!("{}-journal", state::publish::FILE)),
-            Self::Side => root.join(format!("{}-journal", state::control::FILE)),
             Self::Pending => root.join(state::backup::PENDING_LISTS),
         }
     }
@@ -323,12 +321,12 @@ impl Obstacle {
             Self::LedgerLink => {
                 std::fs::create_dir_all(aside).unwrap();
                 for side in ["", "-wal", "-shm"] {
-                    let name = format!("{}{side}", state::control::FILE);
+                    let name = format!("{}{side}", state::STATE_FILE);
                     let _ = std::fs::rename(roots.state.path.join(&name), aside.join(&name));
                 }
-                std::os::unix::fs::symlink(aside.join(state::control::FILE), &path).unwrap();
+                std::os::unix::fs::symlink(aside.join(state::STATE_FILE), &path).unwrap();
             }
-            Self::QueryLogPlace | Self::Times | Self::Side | Self::Pending => {
+            Self::QueryLogPlace | Self::Times | Self::Pending => {
                 let _ = std::fs::remove_file(&path);
                 std::fs::create_dir(&path).unwrap();
             }
@@ -343,25 +341,24 @@ impl Obstacle {
             Self::LedgerLink => {
                 std::fs::remove_file(&path).unwrap();
                 for side in ["", "-wal", "-shm"] {
-                    let name = format!("{}{side}", state::control::FILE);
+                    let name = format!("{}{side}", state::STATE_FILE);
                     let _ = std::fs::rename(aside.join(&name), roots.state.path.join(&name));
                 }
             }
-            Self::QueryLogPlace | Self::Times | Self::Side | Self::Pending => {
+            Self::QueryLogPlace | Self::Times | Self::Pending => {
                 std::fs::remove_dir(&path).unwrap();
             }
         }
     }
 }
 
-/// With all six obstacles in the state root, a restore with `--yes` refuses with the first of
+/// With all five obstacles in the state root, a restore with `--yes` refuses with the first of
 /// them in the order of [`REFUSED`], before its mark. With that one taken away, it refuses with the
-/// next, and so on, and with none left the same archive restores. The dry run over all six names
+/// next, and so on, and with none left the same archive restores. The dry run over all five names
 /// each refusal that goes to its report, in the order of [`OBSTACLES`], and the line of the config
-/// root after them. So the order of the checks before the mark holds. Breaks run: swap the checks
-/// of the times and of the side files, and the dry run names the side file before the times; move
-/// the line of the config root above the check of the owed lists, and the dry run names it before
-/// that refusal.
+/// root after them. So the order of the checks before the mark holds. Break run: move the line of
+/// the config root above the check of the owed lists, and the dry run names it before that
+/// refusal.
 #[test]
 fn a_restore_names_its_refusals_in_their_order() {
     let (dir, roots) = adopted();
@@ -399,7 +396,13 @@ fn a_restore_names_its_refusals_in_their_order() {
         .collect();
     assert_eq!(refusals.len(), named.len(), "{said}");
     for (line, obstacle) in refusals.iter().zip(&named) {
-        let path = obstacle.path(&roots).display().to_string();
+        // The line of the times names the first name of the state file that is no regular file:
+        // with every obstacle in place, that is the link of the ledger at `state.sqlite`.
+        let named_at = match obstacle {
+            Obstacle::Times => Obstacle::LedgerLink,
+            other => *other,
+        };
+        let path = named_at.path(&roots).display().to_string();
         assert!(line.contains(&path), "{obstacle:?}: {line}\n{said}");
     }
 

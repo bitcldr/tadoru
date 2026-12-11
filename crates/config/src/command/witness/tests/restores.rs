@@ -17,10 +17,10 @@ pub(super) fn copy_of(dir: &tempfile::TempDir) -> (tempfile::TempDir, SerialWitn
     (copy, opened)
 }
 
-/// A ledger of its own, as the staged `control.sqlite` of an archive.
+/// A ledger in a state file of its own, as the staged ledger of an archive.
 pub(super) fn ledger() -> (tempfile::TempDir, ControlStore) {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = ControlStore::open(dir.path()).unwrap();
+    let ledger = state::testing::control(dir.path()).unwrap();
     (dir, ledger)
 }
 
@@ -342,10 +342,11 @@ fn a_node_with_no_witness_of_its_own_stops_each_restored_zone_until_accept() {
     }
 }
 
-/// With no copy and no witness, the restore makes no store and writes no mark, so the next start
-/// is the first start of this build. With the mark in the ledger, the witness is lost, and the
-/// restore makes it again as a start does. A store with no mark gets the mark. The control: a copy
-/// makes the store. Break: make a store for a node with neither, and the first case finds a file.
+/// With no copy and no witness, the restore makes no part `serials` and writes no mark, so the
+/// next start is the first start of this build. With the mark in the ledger that the restore puts
+/// in place, the witness is lost, and the restore makes it again as a start does. A store with no
+/// mark gets the mark. The control: a copy makes the store. Break: make a store for a node with
+/// neither, and the first case finds the part.
 #[test]
 fn a_restore_writes_the_witness_and_its_mark_only_where_a_store_stands_or_comes() {
     let origin = served_node();
@@ -353,38 +354,37 @@ fn a_restore_writes_the_witness_and_its_mark_only_where_a_store_stands_or_comes(
     for case in ["neither", "copy", "mark", "store"] {
         let (dir, manager, _live) = serving();
         drop(manager);
-        let control = ControlStore::open(&state_root(&dir)).unwrap();
+        let staged = tempfile::tempdir().unwrap();
+        let ledger = staged_ledger(&dir, staged.path());
         match case {
             "mark" => {
-                control
+                ledger
                     .mark_witness_since(UnixSeconds::new(NOW - 10))
                     .unwrap();
             }
             "store" => drop(state::testing::witness(&state_root(&dir)).unwrap()),
             _ => {}
         }
-        parts_restored(
+        drop(ledger);
+        let restored = built(
             &dir,
+            staged.path(),
+            (case == "copy").then_some(&copy),
+            NOW + 1,
             match case {
                 "neither" => state::state_file::RestoreWitness::Unmade,
                 "store" => state::state_file::RestoreWitness::Kept,
                 _ => lost_at(NOW + 1),
             },
         );
-        let restored = WitnessRestore {
-            state_root: &state_root(&dir),
-            ledger: &control,
-            copy: (case == "copy").then_some(&copy),
-            now: NOW + 1,
-        }
-        .merge()
-        .unwrap();
         let file = state_root(&dir).join(state::STATE_FILE);
+        let control = ControlStore::open(&state_root(&dir)).unwrap();
         match case {
             "neither" => {
                 assert_eq!(restored.found, None);
                 assert!(!restored.marked);
-                assert!(!file.exists());
+                assert!(file.exists());
+                assert!(!super::commands::store_stands(&dir));
                 assert_eq!(control.witness_since().unwrap(), None);
             }
             "copy" => assert!(matches!(restored.found, Some(WitnessFound::Unowned { .. }))),
@@ -409,17 +409,63 @@ fn a_restore_writes_the_witness_and_its_mark_only_where_a_store_stands_or_comes(
     }
 }
 
-/// Put the ledger at `staged` in place in the state root of `dir`, as the files of a restore go.
-fn put_ledger(dir: &tempfile::TempDir, staged: &std::path::Path) {
-    for side in ["", "-wal", "-shm"] {
-        let _ =
-            std::fs::remove_file(state_root(dir).join(format!("{}{side}", state::control::FILE)));
-    }
-    state::backup::online_backup(
-        &staged.join(state::control::FILE),
-        &state_root(dir).join(state::control::FILE),
+/// The state file that a restore of `dir` puts in place after its preflight, as `tadoru restore`
+/// makes it: the build in the state root with the witness as `witness` decides, the merge of
+/// `copy` into the build at `now` with the ledger of the state file in `ledger_root` as the one
+/// that the restore puts in place, the check of the build, and its publication. The open entries
+/// of the build settle by the audit rows of the ledger of the node. It gives what the merge did.
+pub(super) fn built(
+    dir: &tempfile::TempDir,
+    ledger_root: &std::path::Path,
+    copy: Option<&SerialWitness>,
+    now: i64,
+    witness: state::state_file::RestoreWitness,
+) -> crate::command::WitnessRestored {
+    let root = state_root(dir);
+    let held = state::auth_lock::AuthLock::take_waiting(&root, || {}).unwrap();
+    let pinned = state::backup::PinnedRoot::open(&root).unwrap();
+    let sources = state::state_file::BuildSources {
+        accounts: None,
+        witness,
+    };
+    let build = state::state_file::restore_build(&root, &root, &sources).unwrap();
+    let restored = {
+        let ledger = ControlStore::open(ledger_root).unwrap();
+        let node = ControlStore::open(&root).unwrap();
+        let restored = WitnessRestore {
+            state_root: build.folder(),
+            ledger: &ledger,
+            copy,
+            now,
+        }
+        .merge_built(&node)
+        .unwrap();
+        ledger.close().unwrap();
+        drop(node);
+        restored
+    };
+    state::state_file::restore_built(build, &ledger_root.join(state::STATE_FILE)).unwrap();
+    state::backup::publish_restore(
+        &pinned,
+        &held,
+        state::publish::Restored {
+            fingerprint: String::from("the archive of a test"),
+            selection: Vec::new(),
+        },
     )
     .unwrap();
+    restored
+}
+
+/// The ledger of the node `dir` in a state file of its own under `staged`, as the first snapshot
+/// of a backup copies it and the stage of a restore opens it.
+pub(super) fn staged_ledger(dir: &tempfile::TempDir, staged: &std::path::Path) -> ControlStore {
+    let parts = tempfile::tempdir().unwrap();
+    let ledger = state::state_file::first_snapshot(&state_root(dir), parts.path())
+        .unwrap()
+        .ledger
+        .expect("the node holds a ledger");
+    ControlStore::open_copy(&ledger, staged).unwrap()
 }
 
 /// A node whose witness is lost, restored from an archive whose ledger holds no mark and that
@@ -433,7 +479,7 @@ fn a_lost_witness_stays_lost_over_an_archive_with_no_mark() {
         let dir = match lost {
             true => {
                 let dir = served_node();
-                std::fs::remove_file(state_root(&dir).join(state::STATE_FILE)).unwrap();
+                state::testing::witness_dropped(&state_root(&dir)).unwrap();
                 dir
             }
             false => {
@@ -444,16 +490,11 @@ fn a_lost_witness_stays_lost_over_an_archive_with_no_mark() {
         };
         // The archive: the ledger of this node, with no mark, as a build before the witness left it.
         let staged_dir = tempfile::tempdir().unwrap();
-        state::backup::online_backup(
-            &state_root(&dir).join(state::control::FILE),
-            &staged_dir.path().join(state::control::FILE),
-        )
-        .unwrap();
-        rusqlite::Connection::open(staged_dir.path().join(state::control::FILE))
-            .unwrap()
+        let staged = staged_ledger(&dir, staged_dir.path());
+        staged
+            .lock_for_tests()
             .execute("DELETE FROM witness_since", [])
             .unwrap();
-        let staged = ControlStore::open(staged_dir.path()).unwrap();
         let scratch = tempfile::tempdir().unwrap();
         let preflight = {
             let control = ControlStore::open(&state_root(&dir)).unwrap();
@@ -469,18 +510,13 @@ fn a_lost_witness_stays_lost_over_an_archive_with_no_mark() {
         assert_eq!(preflight.lost, lost);
         assert_eq!(staged.witness_since().unwrap().is_some(), lost);
         drop(staged);
-        put_ledger(&dir, staged_dir.path());
-        parts_restored(&dir, preflight.decision(NOW + 1));
-        let control = ControlStore::open(&state_root(&dir)).unwrap();
-        let restored = WitnessRestore {
-            state_root: &state_root(&dir),
-            ledger: &control,
-            copy: None,
-            now: NOW + 2,
-        }
-        .merge()
-        .unwrap();
-        drop(control);
+        let restored = built(
+            &dir,
+            staged_dir.path(),
+            None,
+            NOW + 2,
+            preflight.decision(NOW + 1),
+        );
         let (manager, _live, witness, replayed) = started(&dir, NOW + 10, |_| {});
         replayed.unwrap();
         drop(manager);

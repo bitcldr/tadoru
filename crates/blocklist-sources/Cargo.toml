@@ -76,6 +76,8 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "test-util"] }
 # The log of a test, in both forms, to hold that a line quotes no value of a file.
 tracing-subscriber.workspace = true
+# The state file of a test root, made as a start makes it, which the config manager of a test opens.
+state = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

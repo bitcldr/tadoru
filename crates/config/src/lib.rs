@@ -92,7 +92,7 @@ pub use command::{
     StoppedHandle, StubAtRestore, Thaw, ThawSerial, UnjudgedStub, UpdateDone, UpdateFailed,
     UpdatesWaiting, WitnessAccepted, WitnessCommandDone, WitnessCommandError, WitnessHandle,
     WitnessListing, ZoneState, ZonesHandle, check_set_names, command_id, command_id_against,
-    command_id_for_key, command_settle_line, edit_text, holds_record, record_tag_of,
+    command_id_for_key, command_settle_line, edit_text, holds_record, open_started, record_tag_of,
     skipped_record_refusal, snapshot_in, stated_from_flags, statement_finished_line, witness_list,
 };
 pub use command::{

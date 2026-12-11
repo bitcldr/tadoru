@@ -24,9 +24,11 @@ pub(super) fn after_the_artifact(id: &blocklist::SourceId) {
     }
 }
 
-/// A config manager over `roots`, whose first revision is the config root as it is now.
+/// A config manager over `roots`, whose first revision is the config root as it is now. The state
+/// file is made first, as a start makes it, because the manager opens no root without one.
 fn adopted(roots: &Roots) -> Arc<config::ConfigManager> {
     config::prepare(roots).expect("the roots are prepared");
+    state::testing::state_file(&roots.state.path).expect("the state file is made");
     let manager = config::ConfigManager::open(roots).expect("the manager opens");
     manager
         .adopt(100)
@@ -39,6 +41,7 @@ fn adopted(roots: &Roots) -> Arc<config::ConfigManager> {
 /// it, as a running server's does, with its first revision the config root as it is now.
 fn running(roots: &Roots) -> (Arc<Live>, Arc<config::ConfigManager>) {
     config::prepare(roots).expect("the roots are prepared");
+    state::testing::state_file(&roots.state.path).expect("the state file is made");
     let live = Arc::new(Live::starting());
     let manager = config::ConfigManager::open(roots)
         .expect("the manager opens")

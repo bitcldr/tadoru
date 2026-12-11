@@ -1083,7 +1083,7 @@ impl Case {
         copy.record(&[WitnessWrite::Import(served("b.test", 2, 2))])
             .unwrap();
         let ledger_dir = tempfile::tempdir().unwrap();
-        let ledger = crate::ControlStore::open(ledger_dir.path()).unwrap();
+        let ledger = crate::state_file::testing::control(ledger_dir.path()).unwrap();
         match way {
             Way::Settle => {
                 let file = store.file().unwrap();

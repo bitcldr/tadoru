@@ -6,6 +6,7 @@
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
 #![allow(clippy::expect_used)]
+#![cfg_attr(not(debug_assertions), allow(dead_code))]
 
 mod common;
 mod witness;
@@ -48,11 +49,12 @@ fn ahead(serial: u32, past: u32) -> bool {
     (1..1 << 31).contains(&serial.wrapping_sub(past))
 }
 
-/// After the file is deleted, a start stops every zone. A `raise` of `lab.test` lifts that apex
-/// alone: the next start serves it past the raise, and the others still answer SERVFAIL. `accept`
-/// lifts the rest, and the start after it serves each zone. The control: a further start moves
-/// nothing, and keeps the rows and the revision. Break: an `accept` that also rewrites a served
-/// row, and the serial of `lab.test` goes back.
+/// After the part of the witness is dropped, a start stops every zone. A `raise` of `lab.test`
+/// lifts that apex alone: the next start serves it past the raise, and the others still answer
+/// SERVFAIL. `accept` lifts the rest, and the start after it serves each zone. The control: a
+/// further start moves nothing, and keeps the rows and the revision. Break: an `accept` that also
+/// rewrites a served row, and the serial of `lab.test` goes back.
+#[cfg(debug_assertions)]
 #[test]
 fn a_raise_lifts_one_apex_and_accept_lifts_the_rest() {
     let dir = three_zones();
@@ -61,7 +63,7 @@ fn a_raise_lifts_one_apex_and_accept_lifts_the_rest() {
     assert_eq!(others(&listen), [(0, Some(7)); 2]);
     stop(server);
 
-    std::fs::remove_file(dir.path().join("state/state.sqlite")).expect("the witness goes");
+    state::testing::witness_dropped(&dir.path().join("state")).expect("the witness goes");
     let (server, _) = started_on(dir.path(), 2, Some(&listen));
     assert_eq!(soa(&listen).0, 2, "SERVFAIL: {}", logged(dir.path(), 2));
     assert_eq!(others(&listen), [(2, None); 2], "{}", logged(dir.path(), 2));
@@ -198,7 +200,8 @@ fn the_audit_row_names_the_uid_of_the_process() {
         .output()
         .expect("the command runs");
     assert!(raised.status.success(), "{}", said(&raised));
-    let control = state::ControlStore::open(&dir.path().join("state")).expect("the ledger opens");
+    let control =
+        state::state_file::testing::control(&dir.path().join("state")).expect("the ledger opens");
     let audit = control
         .witness_command(landed(&raised))
         .expect("the ledger reads")

@@ -141,6 +141,9 @@ pub fn api_state() -> (tempfile::TempDir, api::ApiState) {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    // The state file that a start makes first. This module builds with the feature of the tests
+    // of the binary too, which does not turn on the fixtures of `state`.
+    drop(state::state_file::open_at_start(&roots.state.path, &mut |_| {}).unwrap());
     let live = Arc::new(config::Live::starting());
     let manager = Arc::new(
         config::ConfigManager::open(&roots)

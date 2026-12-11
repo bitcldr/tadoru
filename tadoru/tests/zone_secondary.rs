@@ -125,6 +125,7 @@ fn a_refresh_of_a_secondary_reaches_the_task_of_the_binary() {
     )
     .expect("zone.toml can be written");
     config::prepare(&roots).expect("the roots are prepared");
+    state::testing::state_file(&roots.state.path).expect("the state file is made");
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("a clock after 1970")
@@ -599,6 +600,7 @@ fn a_start_that_fails_asks_no_primary() {
         ),
     )
     .expect("zone.toml can be written");
+    state::testing::state_file(&roots.state.path).expect("the state file");
     {
         let manager = config::ConfigManager::open(&roots).expect("the manager opens");
         let adopted = manager

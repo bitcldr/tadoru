@@ -121,6 +121,7 @@ fn a_start_refuses_a_list_file_that_the_walk_skips_and_serves_it_after_the_way_t
     .expect("server.toml can be written");
     let source = |path: &str| format!("[[source]]\nid = \"home\"\npath = \"{path}\"\n");
     config::prepare(&roots).expect("the roots are prepared");
+    state::testing::state_file(&roots.state.path).expect("the state file is made");
     let before = {
         let manager = config::ConfigManager::open(&roots).expect("the manager opens");
         assert_eq!(manager.adopt(100).expect("the adoption"), Some(1));

@@ -34,7 +34,7 @@ pub struct ZoneAtHead {
 /// append, no command and no restore lands while this reads. `None` where the state root has
 /// adopted nothing.
 ///
-/// It writes no page of a database. The ledger is `control.sqlite` read alone
+/// It writes no page of a database. The ledger is the part `control` of `state.sqlite`, read alone
 /// ([`state::ControlStore::open_read_only`]), which can leave its `-shm` and an empty `-wal`: a
 /// missing database is refused and stays missing, a log that only a writer recovers is refused, a
 /// log that a reader reads is read, and an older schema and a ledger that the check of a start
@@ -68,7 +68,7 @@ pub fn zone_at_head(
     let manager = ConfigManager::of_store(roots, generations, store);
     let next_start = |what: String| {
         CommandError::Invalid(ConfigError::invalid(
-            &state_root.join(state::control::FILE),
+            &state_root.join(state::STATE_FILE),
             "commands",
             format!(
                 "{what}, which the next start decides, so the zone at its head is not known yet. \
@@ -316,12 +316,12 @@ mod tests {
         all
     }
 
-    /// The entries of `entries` that a read of the ledger holds: all but its `-shm` and an empty
-    /// `-wal`. Beside a file in write-ahead logging, SQLite can make those two, or build the
-    /// `-shm` of a log whose index is gone, and leave them.
+    /// The entries of `entries` that a read of the ledger holds: all but the `-shm` of the state
+    /// file and an empty `-wal`. Beside a file in write-ahead logging, SQLite can make those two,
+    /// or build the `-shm` of a log whose index is gone, and leave them.
     fn held_by_a_read(entries: Vec<Entry>) -> Vec<Entry> {
-        let wal = format!("{}-wal", state::control::FILE);
-        let shm = format!("{}-shm", state::control::FILE);
+        let wal = format!("{}-wal", state::STATE_FILE);
+        let shm = format!("{}-shm", state::STATE_FILE);
         entries
             .into_iter()
             .filter(|entry| {
@@ -350,9 +350,9 @@ mod tests {
     }
 
     /// With no server, the export writes no entry of the state root: over a zone with a journal,
-    /// over an older schema of `control.sqlite`, over a log that a crash left, which it reads, over
-    /// a ledger that the check of a start refuses, which it refuses too, and where `control.sqlite`
-    /// is missing, which stays missing. Break: no check of the ledger in its read alone, and the
+    /// over an older schema of the ledger, over a log that a crash left, which it reads, over a
+    /// ledger that the check of a start refuses, which it refuses too, and where the state file is
+    /// missing, which stays missing. Break: no check of the ledger in its read alone, and the
     /// export of the renamed table goes on to a read that fails with no part named.
     #[cfg(debug_assertions)]
     #[test]
@@ -364,7 +364,7 @@ mod tests {
         state::ControlStore::open(&state_of(&dir))
             .unwrap()
             .lock_for_tests()
-            .execute_batch("UPDATE schema_version SET version = version - 1")
+            .execute_batch("UPDATE schema_parts SET version = version - 1 WHERE part = 'control'")
             .unwrap();
         let refused = at_head_untouched(&dir, &ours()).expect_err("an older schema");
         assert!(
@@ -373,7 +373,7 @@ mod tests {
         );
 
         let (dir, _journal) = updated();
-        let control = state_of(&dir).join(state::control::FILE);
+        let control = state_of(&dir).join(state::STATE_FILE);
         let kept = tempfile::tempdir().unwrap();
         {
             let store = state::ControlStore::open(&state_of(&dir)).unwrap();
@@ -400,7 +400,7 @@ mod tests {
 
         // A ledger that the check of a start refuses, a table renamed away, is no read either.
         let (dir, _journal) = updated();
-        rusqlite::Connection::open(state_of(&dir).join(state::control::FILE))
+        rusqlite::Connection::open(state_of(&dir).join(state::STATE_FILE))
             .unwrap()
             .execute_batch("ALTER TABLE journals RENAME TO journals_gone")
             .unwrap();
@@ -413,10 +413,10 @@ mod tests {
         );
 
         let (dir, _journal) = updated();
-        std::fs::remove_file(state_of(&dir).join(state::control::FILE)).unwrap();
-        let refused = at_head_untouched(&dir, &ours()).expect_err("no control.sqlite");
+        std::fs::remove_file(state_of(&dir).join(state::STATE_FILE)).unwrap();
+        let refused = at_head_untouched(&dir, &ours()).expect_err("no state file");
         assert!(refused.to_string().contains("does not exist"), "{refused}");
-        assert!(!state_of(&dir).join(state::control::FILE).exists());
+        assert!(!state_of(&dir).join(state::STATE_FILE).exists());
     }
 
     /// A command that the last run left staged, before its pointer moved, is decided by the next

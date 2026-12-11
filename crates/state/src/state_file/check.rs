@@ -1,7 +1,8 @@
 //! Steps 5 to 8 of the open of the state file at a start, which a restore runs too: the versions of
 //! the parts, the check of the structure of each part that the salvage makes again at the version
 //! that the file holds, the migration, and the check of the rows. Damage of a part that is never
-//! made again, the accounts, refuses: [`StateFileError::PartDamaged`].
+//! made again, the accounts and the ledger, refuses: [`StateFileError::PartDamaged`]. So does a
+//! file with no ledger, which a start never makes in a file that stands.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -24,7 +25,8 @@ const MOST_LINES: usize = 8;
 pub(super) enum Reach {
     /// To step 8, for a start, which keeps the rows that it read.
     Rows,
-    /// To step 7, for a restore, which deletes the rows after it.
+    /// To step 7, for a restore, which deletes the rows after it. It judges no part `control`:
+    /// the build of a restore takes the ledger of the archive, or the copy of the ledger here.
     Migrated,
 }
 
@@ -32,13 +34,15 @@ pub(super) enum Reach {
 #[derive(Debug)]
 pub(super) enum Checked {
     /// Every part reads whole. `zones` are the rows of `record_times`, none where the checks stopped
-    /// at [`Reach::Migrated`]. `witness` holds the store row and the rows of the serial witness, `None` where the
-    /// file holds no part and [`NoWitness::Leave`] left it so. `made` says whether the migration
-    /// made the part in place, from no part.
+    /// at [`Reach::Migrated`]. `witness` holds the store row and the rows of the serial witness,
+    /// `None` where the file holds no part and [`NoWitness::Leave`] left it so. `made` says whether
+    /// the migration made the part in place, from no part. `control` is the version of the ledger
+    /// before the migration, 0 at [`Reach::Migrated`].
     Whole {
         zones: BTreeMap<String, ZoneTimes>,
         witness: Option<(WitnessFile, WitnessRows)>,
         made: bool,
+        control: u32,
     },
     /// The part `part` does not read, for the reason of `problem`. The checks stop at the first
     /// damage that they find.
@@ -80,7 +84,9 @@ impl Damage {
 
 /// Steps 5 to 8 over the state file of `state_root`, which stands, on a connection of an
 /// administrator that this closes before it returns, as far as `reach`. `no_witness` says what to
-/// do where the file holds no part `serials`, and runs only then.
+/// do where the file holds no part `serials`, and runs only then, with whether the mark
+/// `witness_since` stands in the ledger of the file. At [`Reach::Migrated`] it gets `false`, and
+/// the ledger of the file is not read.
 ///
 /// The versions of the parts are read first through an open to read alone, before any writer opens
 /// the file: a part that a later build wrote and this build refuses then keeps every page, and a
@@ -90,7 +96,7 @@ impl Damage {
 pub(super) fn parts(
     state_root: &Path,
     reach: Reach,
-    no_witness: &mut dyn FnMut() -> Result<NoWitness, StoreError>,
+    no_witness: &mut dyn FnMut(bool) -> Result<NoWitness, StoreError>,
 ) -> Result<Checked, StateFileError> {
     let path = state_root.join(part::FILE);
     later_refused(state_root)?;
@@ -133,7 +139,7 @@ fn checked(
     connection: &Connection,
     path: &Path,
     reach: Reach,
-    no_witness: &mut dyn FnMut() -> Result<NoWitness, StoreError>,
+    no_witness: &mut dyn FnMut(bool) -> Result<NoWitness, StoreError>,
 ) -> Result<Checked, StateFileError> {
     kept(connection, path)?;
     // The structure of the parts that the salvage makes again alone: the accounts are never made
@@ -145,18 +151,47 @@ fn checked(
             return Ok(Checked::Damaged { part, problem });
         }
     }
-    // A file with no witness: the question goes to the caller, which knows whether one existed.
+    // The ledger before any step runs: a file with no ledger refuses, and a schema that this build
+    // did not make at its version refuses, so no step runs on it. A restore judges no ledger of
+    // the file: its build takes the ledger of the archive, or the copy of the ledger here, which
+    // the checks of the ledger here judge.
+    let restore = reach == Reach::Migrated;
+    let control = match restore {
+        true => 0,
+        false => ledger_held(connection, path)?,
+    };
+    // A file with no witness: the question goes to the caller, which knows whether one existed. A
+    // start asks with the mark of the ledger here, and a page of the mark that does not read is
+    // damage of the ledger. A restore decided the witness by its preflight and asks with no mark,
+    // so it reads no page of the ledger here.
     let made = part::version_of(connection, path, Part::Serials)? == 0;
     let leave = match made {
-        true => match no_witness()? {
-            NoWitness::Make => false,
-            NoWitness::Lost => return Ok(Checked::WitnessLost),
-            NoWitness::Leave => true,
-        },
+        true => {
+            let marked = match restore {
+                true => false,
+                false => {
+                    super::ledger::mark_in(connection, path).map_err(|error| {
+                        match Damage::of(&error) {
+                            Some(problem) => StateFileError::PartDamaged {
+                                path: path.to_path_buf(),
+                                part: Part::Control,
+                                problem,
+                            },
+                            None => error.into(),
+                        }
+                    })?
+                }
+            };
+            match no_witness(marked)? {
+                NoWitness::Make => false,
+                NoWitness::Lost => return Ok(Checked::WitnessLost),
+                NoWitness::Leave => true,
+            }
+        }
         false => false,
     };
     for (part, steps) in PARTS {
-        if leave && part == Part::Serials {
+        if (leave && part == Part::Serials) || (restore && part == Part::Control) {
             continue;
         }
         if let Err(error) = part::migrate_part(connection, path, part, steps) {
@@ -181,6 +216,21 @@ fn checked(
             problem: format!("its table {table} does not stand"),
         });
     }
+    // Step 8 of the ledger: its schema at the build, and the rows that a start reads. A restore
+    // judges no ledger of the file, as above.
+    if !restore {
+        match crate::control::check::check(connection) {
+            Ok(()) => {}
+            Err(error @ StoreError::Unreadable { .. }) => {
+                return Err(StateFileError::PartDamaged {
+                    path: path.to_path_buf(),
+                    part: Part::Control,
+                    problem: error.to_string(),
+                });
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
     // Step 8 of the witness, for a start and for a restore: its schema, its store row and every
     // row by the rules of its read.
     let witness = match leave {
@@ -200,6 +250,7 @@ fn checked(
             zones: BTreeMap::new(),
             witness,
             made: made && !leave,
+            control,
         });
     }
     match rows(connection, path)? {
@@ -207,11 +258,50 @@ fn checked(
             zones,
             witness,
             made: made && !leave,
+            control,
         }),
         Err(problem) => Ok(Checked::Damaged {
             part: Part::RecordTimes,
             problem: format!("the part {}: {problem}", Part::RecordTimes),
         }),
+    }
+}
+
+/// The version of the ledger in the file on `connection`, with its schema held to the reference at
+/// that version, before any step runs on it. A file with no part `control` refuses, because a start
+/// never makes the ledger in a file that stands, and a schema that this build did not make refuses:
+/// [`StateFileError::PartDamaged`] for both, and the file stays as it is.
+fn ledger_held(connection: &Connection, path: &Path) -> Result<u32, StateFileError> {
+    let damaged = |problem: String| StateFileError::PartDamaged {
+        path: path.to_path_buf(),
+        part: Part::Control,
+        problem,
+    };
+    let version = part::version_of(connection, path, Part::Control)?;
+    let known = crate::control::MIGRATIONS
+        .iter()
+        .map(|step| step.version)
+        .max()
+        .unwrap_or(0);
+    if version == 0 {
+        return Err(damaged(String::from(
+            "the file holds no part control, and a start never makes the ledger in a file that \
+             stands",
+        )));
+    }
+    if version > known {
+        return Err(StoreError::PartFromTheFuture {
+            path: path.to_path_buf(),
+            part: Part::Control.name(),
+            found: version,
+            known,
+        }
+        .into());
+    }
+    match crate::control::check::held_at(connection, version) {
+        Ok(()) => Ok(version),
+        Err(error @ StoreError::Unreadable { .. }) => Err(damaged(error.to_string())),
+        Err(error) => Err(error.into()),
     }
 }
 

@@ -306,7 +306,7 @@ mod tests {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
+        let ledger = state::state_file::testing::control(&dir.path().join("state")).unwrap();
         ledger
             .lock_for_tests()
             .execute(

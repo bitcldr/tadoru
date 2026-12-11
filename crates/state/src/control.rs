@@ -11,22 +11,26 @@
 
 use std::path::{Path, PathBuf};
 
-use read_alone::{READ_WAIT, read_alone_failed, sides_plain};
+use read_alone::{no_part, read_alone_failed, readable, sides_plain};
 use rusqlite::{Connection, OptionalExtension, params};
 use sqlite_base::part::Part;
 use sqlite_base::write::WriteQueue;
 use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState, Revision, UnixSeconds};
 
 use crate::error::StoreError;
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-use crate::open::open;
-use crate::open::{Durability, Freed, Migration, open_versioned};
+#[cfg(test)]
+use crate::open::Durability;
+use crate::open::Migration;
 use crate::part_lock::{PartLock, Taken};
 
-mod check;
+pub(crate) mod check;
 mod read_alone;
+#[cfg(any(test, feature = "test-support"))]
+mod reopen;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 mod test_hooks;
+#[cfg(test)]
+use test_hooks::open;
 /// A build without debug assertions holds no hooks of the ledger. A twin of their name makes such
 /// a build fail to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
@@ -506,25 +510,66 @@ pub struct ControlStore {
 }
 
 impl ControlStore {
-    /// Open it under the state root, creating and migrating as needed.
+    /// Open the part `control` of the state file under the state root, which a start made, and
+    /// migrate it to this build. It looks first with an open to read alone, which writes no page,
+    /// and opens the part as a writer only where it stands, so no open makes the part: a start
+    /// makes it, or a restore with its build. Where this open migrates the part from below
+    /// migration 23, the space that the rebuild of that step left goes back, in the long slot of
+    /// the write queue.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NoStateFile`] where no file stands, [`StoreError::Refused`] where the file
+    /// holds no part `control`, [`StoreError::Unreadable`] for damage that the check finds, and the
+    /// errors of the look and of the open of a part.
     pub fn open(state_root: &Path) -> Result<Self, StoreError> {
-        let path = state_root.join(FILE);
-        // A schema that this build did not make refuses before a migration runs on it.
-        check::before_migrations(&path)?;
-        // FAST: the ledger holds no secret, so a delete zeroes its cells and adds no
-        // write. The pages that the prune frees keep their bytes.
-        let (mut connection, before) =
-            open_versioned(&path, Durability::Flush, Freed::ZeroedInPlace, MIGRATIONS)?;
-        // Each write waits by the handler of its own deadline in the write queue, and a busy
-        // timeout of SQLite would clear that handler: so the connection holds none.
-        connection
-            .busy_timeout(std::time::Duration::ZERO)
-            .map_err(|error| StoreError::unopenable(&path, &error))?;
+        Self::opened(state_root, 0)
+    }
+
+    /// [`ControlStore::open`] for the start, right after the step of the state file, which
+    /// migrated the part from `before`: where that is below migration 23, the space that the
+    /// rebuild of that step left goes back, as after a migration of the open itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`ControlStore::open`].
+    pub(crate) fn open_started(state_root: &Path, before: u32) -> Result<Self, StoreError> {
+        Self::opened(state_root, before)
+    }
+
+    /// The open of [`ControlStore::open`], where the step of a start migrated the part from
+    /// `before`, 0 where it ran no step.
+    fn opened(state_root: &Path, before: u32) -> Result<Self, StoreError> {
+        let path = crate::state_file::file_in(state_root);
+        let (look, found) =
+            sqlite_base::part::open_part_read_only(state_root, Part::Control, MIGRATIONS)?;
+        if found == 0 {
+            return Err(no_part(&path));
+        }
+        let known = MIGRATIONS.iter().map(|m| m.version).max().unwrap_or(0);
+        // A part below the build is held at its own version before a step runs on it, so no step
+        // runs on a schema that this build did not make. The look writes no page.
+        if found < known {
+            check::held_at(&look, found)?;
+        }
+        drop(look);
+        #[cfg(test)]
+        crate::state_file::count_a_writer_open();
+        let mut connection = sqlite_base::part::open_part(
+            state_root,
+            Part::Control,
+            MIGRATIONS,
+            sqlite_base::part::Busy::Handled,
+        )?;
         // A damaged ledger refuses the open after its migration, and nothing makes it again.
         check::check(&connection)?;
         // The rebuild of migration 23 leaves the space of the old table in the file and its log.
+        let before = match found < known {
+            true => found,
+            false => before,
+        };
         if (1..23).contains(&before) {
-            record_changes::give_back(&mut connection, &path);
+            record_changes::give_back(&mut connection, &path)?;
         }
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         test_hooks::opened(&mut connection, &path, true)?;
@@ -599,67 +644,51 @@ impl ControlStore {
         }
     }
 
-    /// Open the record under the state root to read and nothing else, for a command line that
-    /// holds the lock of the state root and reads the ledger as the start reads it: `tadoru zone
-    /// export` and `tadoru zone witness list` with the server stopped.
+    /// Open the part `control` of the state file under the state root to read and nothing else,
+    /// for a command line that holds the lock of the state root and reads the ledger as the start
+    /// reads it: `tadoru zone export` and `tadoru zone witness list` with the server stopped.
     ///
     /// The connection opens the file to read alone, with `query_only`, and runs no migration, so
-    /// every write of this store fails. It is not `immutable`, so it reads a row that stands only in
-    /// the `-wal`. Beside a file in write-ahead logging, SQLite can make an empty `-wal` and a
-    /// `-shm`, or build the `-shm` of a log whose index is gone, and leave them. The file and its
-    /// `-wal` keep each byte. A `-wal` or a `-shm` that is no regular file, or that has a second
-    /// name, refuses before SQLite opens the file, so the read writes nothing outside the root. Where SQLite reads the file only after the recovery of a writer, such
-    /// as a log with no index in a directory where it cannot make one, the open refuses and says to
-    /// start the server once.
+    /// every write of this store fails. It reads a row that stands only in the `-wal`. Beside a
+    /// file in write-ahead logging, SQLite can make an empty `-wal` and a `-shm`, or build the
+    /// `-shm` of a log whose index is gone, and leave them. The file and its `-wal` keep each byte.
+    /// Where SQLite reads the file only after the recovery of a writer, the open refuses and says
+    /// to start the server once.
     ///
     /// The store reads in one read transaction, which it holds for its whole life. So it sees the
     /// ledger as of its open, whatever a writer commits meanwhile, and its reads agree with each
-    /// other. A missing database is refused. The schema must be the newest of this build, because
-    /// the reads of the ledger name every table of it, and it passes the check of the open of a
-    /// writer, in that snapshot, so a ledger that a start refuses is no read here either.
+    /// other. A file with no part is refused. The part must be at the newest version of this build,
+    /// because the reads of the ledger name every table of it, and it passes the check of the open
+    /// of a writer, in that snapshot, so a ledger that a start refuses is no read here either.
     pub fn open_read_only(state_root: &Path) -> Result<Self, StoreError> {
-        let path = state_root.join(FILE);
+        let path = crate::state_file::file_in(state_root);
+        // A read alone writes the `-shm`, so a side file with a second name refuses first.
         readable(&path)?;
         sides_plain(&path)?;
-        let failed = |error: rusqlite::Error| read_alone_failed(&path, &error);
         #[cfg_attr(
             not(any(test, all(debug_assertions, feature = "test-support"))),
             allow(unused_mut)
         )]
-        let mut connection = Connection::open_with_flags(
-            format!("file:{}?mode=ro", uri_path(&crate::open::resolved(&path)?)),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                | rusqlite::OpenFlags::SQLITE_OPEN_URI
-                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(failed)?;
-        connection
-            .pragma_update(None, "query_only", "ON")
-            .and_then(|()| connection.busy_timeout(READ_WAIT))
-            .map_err(failed)?;
-        // The first read after the begin takes the snapshot that every later read of the store
-        // shares.
-        connection.execute_batch("BEGIN").map_err(failed)?;
-        let found: Option<u32> = connection
-            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
-                row.get(0)
-            })
-            .map_err(failed)?;
-        let found = found.unwrap_or(0);
+        let (mut connection, found) =
+            sqlite_base::part::open_part_read_only(state_root, Part::Control, MIGRATIONS)?;
+        let failed = |error: rusqlite::Error| read_alone_failed(&path, &error);
         let known = MIGRATIONS.iter().map(|m| m.version).max().unwrap_or(0);
-        if found > known {
-            return Err(StoreError::SchemaFromTheFuture { path, found, known });
+        if found == 0 {
+            return Err(no_part(&path));
         }
         if found < known {
             return Err(StoreError::Unopenable {
                 path,
                 problem: format!(
-                    "is at schema version {found}, older than version {known} of this build, \
-                     whose ledger this reads. Restart the server with this build, which brings \
-                     it forward"
+                    "holds the part control at schema version {found}, older than version {known} \
+                     of this build, whose ledger this reads. Restart the server with this build, \
+                     which brings it forward"
                 ),
             });
         }
+        // The first read after the begin takes the snapshot that every later read of the store
+        // shares.
+        connection.execute_batch("BEGIN").map_err(failed)?;
         // The ledger as the start holds it, in the snapshot of the reads: a ledger that the start
         // refuses gives no read here either.
         check::check(&connection)?;
@@ -678,11 +707,13 @@ impl ControlStore {
     ///
     /// A test can hold it beside the connection of another store of the same part, such as a
     /// second connection of the file that watches the writer lock, so it takes the mutex by the
-    /// way in of a copy. A second take of the same store still panics.
+    /// way in of a copy. A second take of the same store still panics. The guard of the part is
+    /// off while the take stands, so a test can change the schema or a pragma as a writer that
+    /// breaks the rules does, and its drop sets the guard again.
     #[doc(hidden)]
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub fn lock_for_tests(&self) -> impl std::ops::DerefMut<Target = Connection> + '_ {
-        self.connection.take_beside_a_copy()
+        test_hooks::Unguarded::of(self.connection.take_beside_a_copy(), &self.path)
     }
 
     /// Stage `id` with `generation` whatever its record holds, for a test that forges a record.
@@ -2852,43 +2883,6 @@ where
     Ok(out)
 }
 
-/// Refuse the database at `path` where it is missing, where this user cannot read it, and where it
-/// is no regular file, such as a link or a FIFO. Looked at before SQLite opens it, so a refusal
-/// says why: SQLite gives one message for the first two. The look follows no link and does not
-/// block, so a FIFO at the name, or a link to one, refuses at once rather than wait for a writer.
-fn readable(path: &Path) -> Result<(), StoreError> {
-    use rustix::fs::{FileType, Mode, OFlags};
-    let refused = |problem: String| StoreError::Unopenable {
-        path: path.to_path_buf(),
-        problem,
-    };
-    let opened = rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|error| {
-        refused(match error {
-            rustix::io::Errno::NOENT => {
-                "does not exist, so nothing records the revisions of this state root".to_string()
-            }
-            rustix::io::Errno::ACCESS | rustix::io::Errno::PERM => {
-                "cannot be read by this user. It is the server's alone: run the command as the \
-                 user of the server, or as root"
-                    .to_string()
-            }
-            rustix::io::Errno::LOOP => String::from("is a link, not a regular file"),
-            error => std::io::Error::from(error).to_string(),
-        })
-    })?;
-    let stat = rustix::fs::fstat(&opened)
-        .map_err(|error| refused(std::io::Error::from(error).to_string()))?;
-    match FileType::from_raw_mode(stat.st_mode) {
-        FileType::RegularFile => Ok(()),
-        _ => Err(refused(String::from("is not a regular file"))),
-    }
-}
-
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
     /// Set by [`ControlStore::fail_next_close_for_tests`]: the next close on this thread fails.
@@ -2904,7 +2898,7 @@ fn side_file(path: &Path, suffix: &str) -> PathBuf {
 
 /// `path` as the path of a `file:` URI: each byte outside the unreserved set of RFC 3986, and
 /// other than `/`, written as `%XX`.
-fn uri_path(path: &Path) -> String {
+pub(crate) fn uri_path(path: &Path) -> String {
     use std::os::unix::ffi::OsStrExt as _;
     let mut out = String::new();
     for &byte in path.as_os_str().as_bytes() {
@@ -2945,38 +2939,18 @@ pub mod testing {
         DRAWN.with(Cell::get)
     }
 
-    /// Make the ledger of `state_root` with its first `migrations` migrations alone, as an older
-    /// build left it, and give its connection back. A count past the last takes them all.
+    /// Make the state file of `state_root`, which holds none, with the ledger at its first
+    /// `migrations` migrations alone, as an older build left it, and every other part at this
+    /// build, and give a connection to the file back. A count past the last takes them all.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Refused`] where a state file stands, and the errors of the make and the steps.
     pub fn open_through(
         state_root: &Path,
         migrations: usize,
     ) -> Result<rusqlite::Connection, StoreError> {
-        let migrations = super::MIGRATIONS
-            .get(..migrations)
-            .unwrap_or(super::MIGRATIONS);
-        super::open(
-            &state_root.join(super::FILE),
-            super::Durability::Flush,
-            migrations,
-        )
-    }
-
-    /// The schema version of the ledger of `state_root`, through a read-only connection to a file
-    /// that nothing changes (`immutable=1`), so the read migrates nothing and writes no file. A
-    /// ledger with no schema yet reads 0.
-    pub fn version_read_only(state_root: &Path) -> Result<u32, StoreError> {
-        let path = state_root.join(super::FILE);
-        let connection = rusqlite::Connection::open_with_flags(
-            format!("file:{}?mode=ro&immutable=1", super::uri_path(&path)),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-        )
-        .map_err(|error| StoreError::unopenable(&path, &error))?;
-        let found: Option<u32> = connection
-            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
-                row.get(0)
-            })
-            .map_err(|error| StoreError::unopenable(&path, &error))?;
-        Ok(found.unwrap_or(0))
+        crate::state_file::testing::ledger_through(state_root, migrations)
     }
 }
 

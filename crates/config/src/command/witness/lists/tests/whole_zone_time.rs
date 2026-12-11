@@ -368,9 +368,7 @@ fn accepted(max_expire: Option<u32>) -> (tempfile::TempDir, Arc<ConfigManager>, 
     let (dir, manager, live) = kept();
     drop((manager, live));
     drop(start(&dir, NOW));
-    for name in ["state.sqlite", "state.sqlite-wal", "state.sqlite-shm"] {
-        let _ = std::fs::remove_file(dir.path().join("state").join(name));
-    }
+    state::testing::witness_dropped(&dir.path().join("state")).unwrap();
     // Only a start makes the witness again after a loss, with the mark of a lost history.
     ConfigManager::open(&roots_of(&dir))
         .unwrap()
@@ -558,9 +556,7 @@ fn after_accept_no_difference_starts_at_a_serial_that_no_statement_names() {
         generation(&manager, "add-example", long_lived(100), 100);
         drop((manager, live));
         drop(start(&dir, NOW));
-        for name in ["state.sqlite", "state.sqlite-wal", "state.sqlite-shm"] {
-            let _ = std::fs::remove_file(dir.path().join("state").join(name));
-        }
+        state::testing::witness_dropped(&dir.path().join("state")).unwrap();
         // Only a start makes the witness again after a loss, with the mark of a lost history.
         ConfigManager::open(&roots_of(&dir))
             .unwrap()

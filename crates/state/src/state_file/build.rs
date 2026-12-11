@@ -264,6 +264,8 @@ fn parts(
             }
             (Part::Auth, None) if node_stands => node_accounts(connection, new, read, node)?,
             (Part::Serials, _) => witness = serials::made(connection, new, serials)?,
+            // The ledger joins the build at its check, once the restore wrote and closed it.
+            (Part::Control, _) => {}
             _ => {
                 part::migrate_part(connection, new, part, steps)?;
             }
@@ -302,19 +304,22 @@ pub struct Built {
     pub witness: WitnessRestored,
 }
 
-/// Make sure that no connection of this process holds the build, then check it with
-/// `integrity_check` of the whole file and the checks of each part at a start. Fold it to
-/// rollback-journal mode, make sure that it has no side file and that no connection holds it
-/// still, rename it to `state.sqlite.restore` in its target, and sync the directory. The private
-/// folder goes. A build that does not check refuses, and goes with its folder.
+/// Copy the part `control` whole from `ledger`, the state file of the ledger that the restore put
+/// together and closed, into the build. Then make sure that no connection of this process holds the
+/// build, and check it with `integrity_check` of the whole file and the checks of each part at a
+/// start. Fold it to rollback-journal mode, make sure that it has no side file and that no
+/// connection holds it still, rename it to `state.sqlite.restore` in its target, and sync the
+/// directory. The private folder goes. A build that does not check refuses, and goes with its
+/// folder.
 ///
 /// # Errors
 ///
-/// [`StateFileError::PartDamaged`] where the build does not check, with the part where one is
-/// named, [`StoreError::NotADatabase`] where `integrity_check` fails, [`StoreError::Refused`]
-/// where a connection of this process holds the build or where `state.sqlite.restore` stands in
-/// the target, and the errors of the open, the fold, the rename and the sync.
-pub fn restore_built(build: Build) -> Result<Built, StateFileError> {
+/// [`StateFileError::PartDamaged`] where the ledger does not copy whole or the build does not
+/// check, with the part where one is named, [`StoreError::NotADatabase`] where `integrity_check`
+/// fails, [`StoreError::Refused`] where a connection of this process holds the build or where
+/// `state.sqlite.restore` stands in the target, and the errors of the open, the fold, the rename
+/// and the sync.
+pub fn restore_built(build: Build, ledger: &Path) -> Result<Built, StateFileError> {
     let file = build.file();
     let damaged = |part: Part, problem: String| StateFileError::PartDamaged {
         path: file.clone(),
@@ -322,7 +327,8 @@ pub fn restore_built(build: Build) -> Result<Built, StateFileError> {
         problem,
     };
     unheld(&file)?;
-    let mut no_witness = || Ok(NoWitness::Leave);
+    ledger_joined(build.folder(), ledger)?;
+    let mut no_witness = |_: bool| Ok(NoWitness::Leave);
     match check::parts(build.folder(), Reach::Rows, &mut no_witness)? {
         Checked::Whole { .. } => {}
         Checked::Damaged { part, problem } => return Err(damaged(part, problem)),
@@ -384,6 +390,20 @@ pub fn restore_built(build: Build) -> Result<Built, StateFileError> {
         accounts: build.accounts,
         witness: build.witness,
     })
+}
+
+/// Copy the part `control` of the state file `ledger` whole into the build in `folder`, which holds
+/// none, through a connection of an administrator that closes before this returns.
+fn ledger_joined(folder: &Path, ledger: &Path) -> Result<(), StateFileError> {
+    #[cfg(test)]
+    super::count_a_writer_open();
+    let connection = part::open_administrator(folder)?;
+    let file = folder.join(part::FILE);
+    let copied = super::ledger::copied_ledger(&connection, &file, ledger, Source::Whole);
+    connection
+        .close()
+        .map_err(|(_, error)| StoreError::unopenable(&file, &error))?;
+    copied.map(drop)
 }
 
 /// Refuse a build with a side file after its fold.

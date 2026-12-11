@@ -2,10 +2,9 @@ use std::sync::Arc;
 use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
-use state::{
-    AuditState, ControlStore, IntendedRow, IntentVersion, WitnessCommandKind, WitnessContent,
-    WitnessIntent, WitnessRow, WitnessState,
-};
+use state::{AuditState, ControlStore, WitnessCommandKind, WitnessRow, WitnessState};
+#[cfg(debug_assertions)]
+use state::{IntendedRow, IntentVersion, WitnessContent, WitnessIntent};
 
 use super::*;
 use crate::command::journal::updates::tests::{add, command, generation, journal, serving};
@@ -553,12 +552,15 @@ fn a_generation_before_the_seed_publishes_each_zone_waiting_for_its_row() {
     drop(manager);
 }
 
-/// A witness that is deleted, or whose file does not read, stops every zone of the operator with
-/// `witness-history-lost`, a zone that a generation of the process makes too, and the start logs
-/// the loss. A damaged file moves aside. Its control is the same start with the file in place.
+/// A witness whose part is dropped from the state file, or whose part does not read, stops every
+/// zone of the operator with `witness-history-lost`, a zone that a generation of the process makes
+/// too, and the start logs the loss. The file moves aside in both cases: the part is lost beside
+/// the mark `witness_since` of the ledger, which the salvage keeps. Its control is the same start
+/// with the part in place.
+#[cfg(debug_assertions)]
 #[test]
 fn a_lost_witness_stops_every_zone() {
-    for loss in ["deleted", "damaged", "none"] {
+    for loss in ["dropped", "damaged", "none"] {
         let (dir, manager, _live) = serving();
         add_zone(&manager, "other", 7, 110);
         drop(manager);
@@ -567,7 +569,7 @@ fn a_lost_witness_stops_every_zone() {
         drop(manager);
         let path = state_root(&dir).join(state::STATE_FILE);
         match loss {
-            "deleted" => std::fs::remove_file(&path).unwrap(),
+            "dropped" => state::testing::witness_dropped(&state_root(&dir)).unwrap(),
             "damaged" => rusqlite::Connection::open(&path)
                 .unwrap()
                 .execute_batch("DELETE FROM store")
@@ -612,7 +614,7 @@ fn a_lost_witness_stops_every_zone() {
         }
         drop(manager);
         let aside = state_root(&dir).join(format!("{}.damaged", state::STATE_FILE));
-        assert_eq!(aside.exists(), loss == "damaged", "{loss}");
+        assert_eq!(aside.exists(), loss != "none", "{loss}");
         if loss == "damaged" {
             assert!(matches!(witness.found, WitnessFound::Damaged { .. }));
         }
@@ -702,6 +704,7 @@ fn a_fenced_row_stops_its_zone_through_each_generation() {
 /// A crash after step 1 of an `accept` leaves its audit row at `received`. Where the witness is
 /// then lost, the start settles the row `unknown`, with its log line that names the command. Its
 /// control, with the same file, settles `failed`.
+#[cfg(debug_assertions)]
 #[test]
 fn a_crash_after_step_1_of_an_accept_then_a_lost_witness_settles_unknown() {
     for lose in [true, false] {
@@ -746,7 +749,7 @@ fn a_crash_after_step_1_of_an_accept_then_a_lost_witness_settles_unknown() {
                 .unwrap();
         }
         if lose {
-            std::fs::remove_file(state_root(&dir).join("state.sqlite")).unwrap();
+            state::testing::witness_dropped(&state_root(&dir)).unwrap();
         }
         let mut outcome = None;
         let logged = crate::zones::tests::logged(|| {
@@ -919,7 +922,7 @@ fn an_open_entry_with_no_audit_row_settles_unknown_with_its_own_line() {
         let elsewhere = tempfile::tempdir().unwrap();
         let control = match kept {
             true => ControlStore::open(&state_root(&dir)).unwrap(),
-            false => ControlStore::open(elsewhere.path()).unwrap(),
+            false => state::testing::control(elsewhere.path()).unwrap(),
         };
         raised(&dir, &control, [0x55; 16], 5, NOW + 1, false);
         drop(control);

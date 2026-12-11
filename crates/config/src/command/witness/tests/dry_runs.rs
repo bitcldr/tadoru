@@ -48,14 +48,12 @@ enum Here {
     Settles,
     /// A store that served, with an audit row at `received` whose rows landed: its entry is open.
     Landed,
-    /// The mark, and no file.
+    /// The mark, and no part `serials` in the state file.
     Missing,
     /// A store whose last write waits in its `-wal`.
     Pending,
     /// The mark, and a part that does not read: its row of the lineage is gone.
     Damaged,
-    /// The mark, and a lone `-wal`.
-    LoneLog,
     /// Neither the mark nor a store.
     Absent,
 }
@@ -74,7 +72,7 @@ fn node(here: Here) -> tempfile::TempDir {
             let control = ControlStore::open(&state_root(&dir)).unwrap();
             raised_by_hand(&dir, &control, [4; 16], 7, NOW, here == Here::Landed);
         }
-        Here::Missing => std::fs::remove_file(&file).unwrap(),
+        Here::Missing => state::testing::witness_dropped(&state_root(&dir)).unwrap(),
         Here::Pending => {
             let store = state::testing::witness(&state_root(&dir)).unwrap();
             let mut held = row(&store.read_all().unwrap(), "example.test")
@@ -96,22 +94,17 @@ fn node(here: Here) -> tempfile::TempDir {
             .unwrap()
             .execute_batch("DELETE FROM store")
             .unwrap(),
-        Here::LoneLog => {
-            std::fs::remove_file(&file).unwrap();
-            std::fs::write(state_root(&dir).join("state.sqlite-wal"), b"a log").unwrap();
-        }
         Here::Absent => {}
     }
     dir
 }
 
-const EVERY: [Here; 7] = [
+const EVERY: [Here; 6] = [
     Here::Settles,
     Here::Landed,
     Here::Missing,
     Here::Pending,
     Here::Damaged,
-    Here::LoneLog,
     Here::Absent,
 ];
 
@@ -162,11 +155,11 @@ fn dry(
     dry_run_at(&state_root(dir), staged, Some(copy), scratch.path())
 }
 
-/// The dry run changes no octet, no name and no inode of the state root, the two databases and each
-/// name of the witness included, nor of the staged ledger, for each kind of witness here: one whose
-/// audit row its settle writes, one whose last write waits in its log, a damaged file, a lone log
-/// and none. It still settles on its copies. Break: run the preflight on the stores in place, and
-/// the settle and the mark change them.
+/// The dry run changes no octet, no name and no inode of the state root, the state file and each
+/// of its names included, nor of the staged ledger, for each kind of witness here: one whose audit
+/// row its settle writes, one whose last write waits in its log, a damaged part, a part that is
+/// gone, and none. It still settles on its copies. Break: run the preflight on the stores in place,
+/// and the settle and the mark change them.
 #[test]
 fn the_dry_run_changes_no_file_of_the_node_or_of_the_staged_ledger() {
     let (_other, copy) = copy_of(&served_node());
@@ -679,10 +672,10 @@ fn the_way_out_of_a_copy_past_the_bound_serves_the_zone_for_each_scheme() {
     }
 }
 
-/// A witness here that does not read names its cause in the dry run. The run puts the parts back
-/// first, which moves the file that does not read aside and makes the part again with the mark of
-/// a lost history, so the merge says only that the witness was lost. The control: a missing file
-/// names the mark with no store, and moves nothing. Break: drop the cause of the loss.
+/// A witness here that does not read names its cause in the dry run. The run builds a new state
+/// file, with the part made again with the mark of a lost history, so the merge says only that the
+/// witness was lost. The control: a missing part names the mark with no store. Break: drop the
+/// cause of the loss.
 #[test]
 fn a_witness_that_does_not_read_names_its_cause() {
     let (_other, copy) = copy_of(&served_node());
@@ -702,23 +695,16 @@ fn a_witness_that_does_not_read_names_its_cause() {
             )),
             "{lines:?}"
         );
-        let put = parts_restored(&dir, lost_at(NOW + 10));
-        let state::state_file::WitnessRestored::Marked { moved, .. } = put.witness else {
-            panic!("{put:?}");
-        };
-        assert_eq!(
-            moved.is_empty(),
-            here == Here::Missing,
-            "{here:?}: {moved:?}"
-        );
-        let merged = WitnessRestore {
-            state_root: &state_root(&dir),
-            ledger: &control,
-            copy: Some(&copy),
-            now: NOW + 10,
-        }
-        .merge()
-        .unwrap()
+        drop(control);
+        let staged = tempfile::tempdir().unwrap();
+        drop(super::restores::staged_ledger(&dir, staged.path()));
+        let merged = super::restores::built(
+            &dir,
+            staged.path(),
+            Some(&copy),
+            NOW + 10,
+            lost_at(NOW + 10),
+        )
         .lines();
         if here == Here::Missing {
             assert!(problem.contains("no part stands"), "{problem}");
@@ -786,10 +772,10 @@ fn a_refused_dry_run_says_what_it_would_settle() {
 fn a_refused_dry_run_names_the_files_of_the_node() {
     let (_other, copy) = copy_of(&served_node());
     let dir = served_node();
-    let file = state_root(&dir).join(state::control::FILE);
+    let file = state_root(&dir).join(state::STATE_FILE);
     rusqlite::Connection::open(&file)
         .unwrap()
-        .execute_batch("INSERT INTO schema_version (version) VALUES (999)")
+        .execute_batch("UPDATE schema_parts SET version = 999 WHERE part = 'control'")
         .unwrap();
     let (staged_dir, staged) = ledger();
     let scratch = tempfile::tempdir().unwrap();
@@ -837,7 +823,7 @@ fn an_archive_with_no_ledger_takes_one_copy_of_the_ledger() {
         };
         let root = state_root(&dir);
         if lost_after {
-            std::fs::remove_file(root.join(state::STATE_FILE)).unwrap();
+            state::testing::witness_dropped(&root).unwrap();
         }
         let scratch = tempfile::tempdir().unwrap();
         let dry = dry_run_at(&root, &root, Some(&copy), scratch.path()).unwrap();
@@ -944,8 +930,8 @@ fn a_dry_run_with_no_place_for_its_merge_is_scratch() {
     }
 }
 
-/// A write on the scratch copies of the dry run that finds no room, at the open of the copy of
-/// `control.sqlite`, the settle and the two prunes, is `Scratch`, by the words of the system (os
+/// A write on the scratch copies of the dry run that finds no room, at the open of the copy of the
+/// ledger, the settle and the two prunes, is `Scratch`, by the words of the system (os
 /// error 28) and of SQLite ("database or disk is full"): the run with `--yes` writes on no copy.
 /// The control: an error of the disk that is not a lack of room keeps its kind, `Store` or `Settle`
 /// by the step, and so does no room at the settle of the preflight of the run, which writes on the

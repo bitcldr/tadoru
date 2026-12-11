@@ -28,10 +28,10 @@ const WRITES: [&str; 12] = [
 const ALLOWED: [(&str, &str, &str); 3] = [
     (
         "src/control.rs",
-        "open",
-        "runs the migrations of the open, before any store holds the connection, each in a \
-         transaction of its own that waits for another opener. The give-back after it runs in the \
-         queue",
+        "opened",
+        "runs the migrations of the open of the part, before any store holds the connection, \
+         each in a transaction of its own that waits for another opener. The give-back after it \
+         runs in the queue",
     ),
     (
         "src/control.rs",

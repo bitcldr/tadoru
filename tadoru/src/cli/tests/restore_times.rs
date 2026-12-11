@@ -321,8 +321,8 @@ fn a_damaged_schema_under_kept_accounts_says_to_give_the_passphrase() {
 }
 
 /// A backup copies neither the state file nor its side files, with the query log asked for too.
-/// The control: the archive carries `control.sqlite`. Break: list `state.sqlite` among the
-/// databases that a backup copies.
+/// The control: the archive carries the ledger, `parts/control.sqlite`. Break: list `state.sqlite`
+/// among the databases that a backup copies.
 #[test]
 fn a_backup_does_not_copy_the_times_of_records() {
     let (_dir, _roots, archive) = archived();
@@ -331,7 +331,7 @@ fn a_backup_does_not_copy_the_times_of_records() {
         manifest
             .entries
             .iter()
-            .any(|entry| entry.path == Path::new(state::control::FILE))
+            .any(|entry| entry.path == state::backup::ledger_entry())
     );
     let carried: Vec<&Path> = manifest
         .entries
@@ -475,9 +475,10 @@ fn the_preview_names_the_state_file_whose_times_it_empties() {
 }
 
 /// A directory at `state.sqlite-journal` refuses a restore with `--yes` before its mark: nothing
-/// is replaced or deleted, the part keeps its rows, and the mark is not written. The preview names
-/// it and the refusal. The control: with the directory gone, the same archive restores. Break:
-/// check the names at the empty alone, after the mark.
+/// is replaced or deleted, the part keeps its rows, and the mark is not written. The run refuses
+/// it first at the check of the names of the state file, which holds the ledger. The preview names
+/// it and the refusal of the times too. The control: with the directory gone, the same archive
+/// restores. Break: check the names at the empty alone, after the mark.
 #[test]
 fn a_directory_at_a_name_of_the_state_file_refuses_before_the_mark() {
     let (_dir, roots, archive) = archived();
@@ -500,8 +501,8 @@ fn a_directory_at_a_name_of_the_state_file_refuses_before_the_mark() {
 
     let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
     assert!(
-        refused.contains("the restore cannot empty the times of records")
-            && refused.contains(&journal.display().to_string()),
+        refused.starts_with(&format!("{} is not a regular file", journal.display()))
+            && refused.contains("Nothing was replaced"),
         "{refused}"
     );
     assert!(!state::backup::unfinished(root));
@@ -532,22 +533,22 @@ fn bytes_of_the_file(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 type AsItWas = (Vec<(String, u32)>, Vec<(PathBuf, Vec<u8>)>);
 
 /// Each name under `root` with its mode, and the bytes of each that starts with the name of the
-/// state file, less the `-shm` of the ledger and an empty `-wal` of it: what a preview or a
-/// refusal before the mark leaves as it was.
+/// state file, less its `-shm` and an empty `-wal`: what a preview or a refusal before the mark
+/// leaves as it was.
 fn as_it_was(root: &Path) -> AsItWas {
     use std::os::unix::fs::PermissionsExt as _;
-    // A read of the ledger can leave its `-shm` and an empty `-wal` beside a file in write-ahead
-    // logging, so the view leaves them out.
-    let shm = format!("{}-shm", state::control::FILE);
-    let wal = format!("{}-wal", state::control::FILE);
+    // A read of the ledger, which the state file holds, can leave its `-shm` and an empty `-wal`
+    // beside a file in write-ahead logging, so the view leaves them out.
+    let shm = format!("{FILE}-shm");
+    let wal = format!("{FILE}-wal");
+    let kept = |entry: &std::fs::DirEntry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let empty = entry.metadata().is_ok_and(|metadata| metadata.len() == 0);
+        name != shm && !(name == wal && empty)
+    };
     let mut entries: Vec<(String, u32)> = std::fs::read_dir(root)
         .unwrap()
-        .filter(|entry| {
-            let entry = entry.as_ref().unwrap();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let empty = entry.metadata().is_ok_and(|metadata| metadata.len() == 0);
-            name != shm && !(name == wal && empty)
-        })
+        .filter(|entry| kept(entry.as_ref().unwrap()))
         .map(|entry| {
             let entry = entry.unwrap();
             let mode = std::fs::symlink_metadata(entry.path())
@@ -560,7 +561,9 @@ fn as_it_was(root: &Path) -> AsItWas {
     entries.sort();
     let mut bytes: Vec<(PathBuf, Vec<u8>)> = std::fs::read_dir(root)
         .unwrap()
-        .map(|entry| entry.unwrap().path())
+        .map(|entry| entry.unwrap())
+        .filter(kept)
+        .map(|entry| entry.path())
         .filter(|path| {
             path.file_name()
                 .unwrap()
@@ -599,16 +602,34 @@ fn refused_before_the_mark(roots: &Roots, archive: &Path, words: &str) {
     assert_eq!(as_it_was(root), before, "the preview");
 
     let refused = restore(roots, archive, None, true, "0.1.0").unwrap_err();
+    run_refused(&refused, &file, words);
+    assert!(!state::backup::unfinished(root));
+    assert!(later.join("f00.toml").exists());
+    assert_eq!(as_it_was(root), before, "the run with --yes");
+}
+
+/// The refusal of a run with `--yes` of [`refused_before_the_mark`]: the refusal of the empty of
+/// the times, with `words` and the name of `file`. A second name of the file refuses first at the
+/// check of the names of the state file, which holds the ledger, with its own words.
+fn run_refused(refused: &str, file: &Path, words: &str) {
+    if words == SECOND_NAME {
+        assert!(
+            refused.starts_with(&format!("{} has 2 names", file.display()))
+                && refused.contains("Nothing was replaced"),
+            "{refused}"
+        );
+        return;
+    }
     assert!(
         refused.starts_with("the restore cannot empty the times of records, because")
             && refused.contains(&file.display().to_string())
             && refused.contains(words),
         "{refused}"
     );
-    assert!(!state::backup::unfinished(root));
-    assert!(later.join("f00.toml").exists());
-    assert_eq!(as_it_was(root), before, "the run with --yes");
 }
+
+/// The words of the empty of the times where the state file has a second name.
+const SECOND_NAME: &str = "it has 2 names";
 
 /// The state file of `root` gone, with its side files, and a database of another program in its
 /// place, application id 7, with the `-wal` and the `-shm` that it had open.
@@ -670,7 +691,7 @@ fn bytes_that_are_no_database_at_the_state_file_refuse_a_restore_before_the_mark
     );
 }
 
-/// A state file that a later build wrote, with the part `control` that this build keeps in a file
+/// A state file that a later build wrote, with the part `query_log` that this build keeps in a file
 /// of its own and the part of the times at version 9, refuses a restore before its mark: the
 /// salvage would put the part of the later build aside. Break: check the parts after the mark
 /// alone (the run stops under its mark), or count the part past the build as damage before the
@@ -682,7 +703,7 @@ fn a_state_file_of_a_later_build_refuses_a_restore_before_the_mark() {
     drop(started(root));
     let raw = rusqlite::Connection::open(root.join(FILE)).unwrap();
     raw.execute_batch(
-        "INSERT INTO schema_parts (part, version) VALUES ('control', 30); \
+        "INSERT INTO schema_parts (part, version) VALUES ('query_log', 30); \
          UPDATE schema_parts SET version = 9 WHERE part = 'record_times';",
     )
     .unwrap();
@@ -690,7 +711,7 @@ fn a_state_file_of_a_later_build_refuses_a_restore_before_the_mark() {
     refused_before_the_mark(
         &roots,
         &archive,
-        "it holds the part control, which this build keeps in a file of its own",
+        "it holds the part query_log, which this build keeps in a file of its own",
     );
     assert!(
         beside_the_file(root).is_empty(),
@@ -1022,7 +1043,7 @@ fn salvage_stopped_after_its_marker(root: &Path) {
     );
 }
 
-/// The new file of a publication that waits, which holds the part `control` of a later build,
+/// The new file of a publication that waits, which holds the part `query_log` of a later build,
 /// refuses a restore before its mark: the run first finishes that publication, as a start does, so
 /// the words name the state file, which that new file now is, and say that the finish came first.
 /// Breaks: build with no finish (the build of the old file, which reads, goes on); say nothing of
@@ -1035,13 +1056,13 @@ fn the_refusal_names_the_new_file_of_a_publication_that_waits() {
     salvage_stopped_after_its_marker(root);
     let new = root.join(state::publish::NEW_FILE);
     let raw = rusqlite::Connection::open(&new).unwrap();
-    raw.execute_batch("INSERT INTO schema_parts (part, version) VALUES ('control', 30)")
+    raw.execute_batch("INSERT INTO schema_parts (part, version) VALUES ('query_log', 30)")
         .unwrap();
     drop(raw);
     let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
     assert!(
         refused.contains(&format!(
-            "{}: it holds the part control",
+            "{}: it holds the part query_log",
             root.join(FILE).display()
         )),
         "{refused}"
@@ -1119,7 +1140,8 @@ fn a_salvage_that_waits_is_named_by_the_preview_and_finished_by_the_run() {
 }
 
 /// A state file with a second name outside the state root, a hard link, refuses a restore with
-/// `--yes` before its mark: the empty would change the file under that name too. The preview names
+/// `--yes` before its mark: the empty would change the file under that name too. The run refuses
+/// it first at the check of the names of the state file, which holds the ledger. The preview names
 /// it, and the file under the other name keeps its bytes. Break: take a file with two names (the
 /// empty deletes the rows under both).
 #[test]
@@ -1130,7 +1152,7 @@ fn a_state_file_with_a_second_name_refuses_a_restore_before_the_mark() {
     let other = dir.path().join("kept.sqlite");
     std::fs::hard_link(root.join(FILE), &other).unwrap();
     let kept = std::fs::read(&other).unwrap();
-    refused_before_the_mark(&roots, &archive, "it has 2 names");
+    refused_before_the_mark(&roots, &archive, SECOND_NAME);
     assert_eq!(std::fs::read(&other).unwrap(), kept);
     std::fs::remove_file(&other).unwrap();
     assert_eq!(rows_of_home(root), 2);

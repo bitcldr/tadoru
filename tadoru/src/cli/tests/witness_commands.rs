@@ -18,6 +18,7 @@ pub(super) fn a_start(roots: &Roots) {
     // A start takes the lock of the state root first, which makes its file.
     config::make_roots(roots).unwrap();
     let _claim = crate::cli::tests::owned(&roots.state.path);
+    state::testing::state_file(&roots.state.path).unwrap();
     let now = state::backup::now();
     let live = std::sync::Arc::new(config::Live::starting());
     let manager = ConfigManager::open(roots)

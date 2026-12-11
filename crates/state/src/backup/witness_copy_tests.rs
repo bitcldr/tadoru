@@ -27,12 +27,17 @@ const HOME: &[u8] = b"\x04home\x04arpa\x00";
 #[cfg(debug_assertions)]
 const LAB: &[u8] = b"\x03lab\x04test\x00";
 
-/// A state root with a generation, a ledger and the lock of the prune, and a serial witness with
-/// the row of `home.arpa.` where `witness` holds, and what a backup of it carries, with the copy of
-/// the witness where `copy` asks for it.
+/// A state root with a generation and the lock of the prune, and where `witness` holds a state
+/// file, whose serial witness holds the row of `home.arpa.`, and what a backup of it carries, with
+/// the copy of the witness where `copy` asks for it. A state file holds every part, so a root with
+/// no witness is a root with no state file.
 fn a_root(witness: bool, copy: bool) -> (tempfile::TempDir, What) {
     let dir = tempfile::tempdir().unwrap();
     let state_root = dir.path().join("state");
+    // The first start makes the state file before the first generation.
+    if witness {
+        drop(crate::state_file::testing::control(&state_root).unwrap());
+    }
     std::fs::create_dir_all(state_root.join("generations/1")).unwrap();
     std::fs::write(
         state_root.join("generations/1/server.toml"),
@@ -40,7 +45,6 @@ fn a_root(witness: bool, copy: bool) -> (tempfile::TempDir, What) {
     )
     .unwrap();
     std::fs::write(state_root.join("generations/current"), "1").unwrap();
-    drop(crate::ControlStore::open(&state_root).unwrap());
     crate::prune_lock::PruneLock::make(&state_root).unwrap();
     if witness {
         let store = crate::state_file::testing::witness(&state_root).unwrap();

@@ -149,7 +149,18 @@ fn built(
             & 0o777,
         0o700
     );
-    restore_built(build)
+    let ledger = ledger_file();
+    restore_built(build, &ledger.1)
+}
+
+/// A state file with the ledger alone, made by its steps, as the restore closes the ledger that
+/// it puts in place: the source of the ledger of each build here.
+fn ledger_file() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    crate::state_file::scratch_ledger(dir.path(), &crate::state_file::LedgerScratch::Steps)
+        .unwrap();
+    let file = dir.path().join(FILE);
+    (dir, file)
 }
 
 const LOST: RestoreWitness = RestoreWitness::Lost {
@@ -357,7 +368,8 @@ fn a_failure_in_the_build_leaves_no_build_and_the_node_as_it_was() {
 
     let build = restore_build(root.path(), root.path(), &sources).unwrap();
     let holder = Connection::open(build.file()).unwrap();
-    let refused = restore_built(build).unwrap_err();
+    let ledger = ledger_file();
+    let refused = restore_built(build, &ledger.1).unwrap_err();
     drop(holder);
     assert!(
         matches!(&refused, StateFileError::Store(StoreError::Refused { problem })
@@ -631,6 +643,7 @@ fn a_build_deletes_the_folders_that_a_stopped_build_left() {
         std::fs::read(elsewhere.path().join("kept")).unwrap(),
         b"kept"
     );
-    restore_built(build).unwrap();
+    let ledger = ledger_file();
+    restore_built(build, &ledger.1).unwrap();
     assert!(builds(root.path()).is_empty());
 }

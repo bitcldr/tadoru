@@ -642,6 +642,7 @@ fn a_revision_and_the_zones_at_the_head_pass_a_zone_with_no_copy_over() {
 /// A start that finds the witness lost keeps a secondary with no copy stopped `unloaded`, while
 /// it stops the primary beside it for the lost history: the witness covers no zone with no serial
 /// of its own. Break: the clause of the SOA taken out of the zones that the witness covers.
+#[cfg(debug_assertions)]
 #[test]
 fn a_start_with_a_lost_witness_keeps_a_zone_with_no_copy_unloaded() {
     let (dir, manager, _live) = serving();
@@ -653,7 +654,7 @@ fn a_start_with_a_lost_witness_keeps_a_zone_with_no_copy_unloaded() {
     let (manager, _live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
     replayed.unwrap();
     drop(manager);
-    std::fs::remove_file(state_root(&dir).join(state::STATE_FILE)).unwrap();
+    state::testing::witness_dropped(&state_root(&dir)).unwrap();
     let (_manager, live, _witness, _replayed) = started(&dir, NOW + 200, |_| {});
     assert_eq!(
         stop_in(&live, "copy-test"),

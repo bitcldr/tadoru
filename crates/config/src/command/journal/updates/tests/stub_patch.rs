@@ -237,7 +237,7 @@ fn places_sql(journal: &str, first: &str, later: &str) -> String {
 /// The ledger of `dir`, through a connection of its own with its foreign keys off, as a hand with a
 /// tool of SQLite has one.
 fn by_hand(dir: &tempfile::TempDir, sql: &str) {
-    rusqlite::Connection::open(dir.path().join("state/control.sqlite"))
+    rusqlite::Connection::open(dir.path().join("state/state.sqlite"))
         .unwrap()
         .execute_batch(&format!("PRAGMA foreign_keys = OFF; {sql};"))
         .unwrap();
@@ -331,7 +331,7 @@ pub(super) fn leave(trace: Trace, dir: &tempfile::TempDir, manager: &ConfigManag
                 .unwrap();
             if let Trace::OrphanStatement = trace {
                 // A connection of its own, as a hand with a tool of SQLite has one.
-                rusqlite::Connection::open(dir.path().join("state/control.sqlite"))
+                rusqlite::Connection::open(dir.path().join("state/state.sqlite"))
                     .unwrap()
                     .execute_batch(
                         "PRAGMA foreign_keys = OFF; DELETE FROM commands WHERE id = 'stated';",
@@ -807,7 +807,7 @@ fn a_stub_held_frozen_by_the_process_alone_takes_no_change() {
         .frozen_read
         .store(true, std::sync::atomic::Ordering::Release);
     std::fs::remove_file(manager.journal_path(&example_test())).unwrap();
-    rusqlite::Connection::open(dir.path().join("state/control.sqlite"))
+    rusqlite::Connection::open(dir.path().join("state/state.sqlite"))
         .unwrap()
         .execute_batch(
             "PRAGMA foreign_keys = OFF; DELETE FROM journals WHERE zone = 'example-test';",

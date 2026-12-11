@@ -1436,7 +1436,7 @@ fn a_journal_remake_makes_the_journal_once_with_the_server_stopped() {
         header.replacement,
         Some(zone::journal::Replacement::Remake { from: None })
     );
-    let control = state::ControlStore::open(&roots.state.path).unwrap();
+    let control = state::state_file::testing::control(&roots.state.path).unwrap();
     let row = control.journal(header.id.octets()).unwrap().unwrap();
     assert!(row.remake && row.in_place);
     let audit = control.audit(UnixSeconds::new(0), 10).unwrap();
@@ -1478,7 +1478,7 @@ fn a_zone_freeze_freezes_the_zone_with_the_server_stopped() {
         freezing.frozen().map(|frozen| frozen.serial),
         Some(Serial::new(1))
     );
-    let control = state::ControlStore::open(&roots.state.path).unwrap();
+    let control = state::state_file::testing::control(&roots.state.path).unwrap();
     let audit = control.audit(UnixSeconds::new(0), 10).unwrap();
     let rows: Vec<_> = audit
         .iter()
@@ -1670,7 +1670,7 @@ fn a_zone_checkpoint_writes_the_updates_into_the_files_with_the_server_stopped()
     checkpoint_zone(&roots, "home-arpa").unwrap();
     assert_eq!(current(), before + 1, "a revision");
     // The audit names the person who ran it.
-    let control = state::ControlStore::open(&roots.state.path).unwrap();
+    let control = state::state_file::testing::control(&roots.state.path).unwrap();
     let rows = control.audit(UnixSeconds::new(0), 50).unwrap();
     let row = rows
         .iter()
@@ -1862,7 +1862,7 @@ fn a_journal_cut_keeps_the_good_frames_once_with_the_server_stopped() {
     let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
     let bytes = std::fs::read(&journal).unwrap();
     let (header, _) = zone::journal::Header::read(&bytes).unwrap();
-    let control = state::ControlStore::open(&roots.state.path).unwrap();
+    let control = state::state_file::testing::control(&roots.state.path).unwrap();
     let row = control.journal(header.id.octets()).unwrap().unwrap();
     assert!(row.in_place && !row.remake);
     assert!(matches!(
@@ -1898,7 +1898,7 @@ fn a_journal_cut_at_the_default_point_records_its_origin_and_its_own_id() {
     assert_eq!(last_kept(&roots, "home-arpa"), 2);
     assert_eq!(last_kept(&roots, "lab"), 2);
 
-    let control = state::ControlStore::open(&roots.state.path).unwrap();
+    let control = state::state_file::testing::control(&roots.state.path).unwrap();
     let audit = control.audit(UnixSeconds::new(0), 20).unwrap();
     let rows: Vec<_> = audit
         .iter()
@@ -1947,7 +1947,7 @@ fn run_journal_command(roots: &Roots, case: &str) -> Result<String, String> {
 /// The audit rows of the journal command `case`.
 #[cfg(debug_assertions)]
 fn journal_command_rows(roots: &Roots, case: &str) -> usize {
-    let control = state::ControlStore::open(&roots.state.path).unwrap();
+    let control = state::state_file::testing::control(&roots.state.path).unwrap();
     let audit = control.audit(UnixSeconds::new(0), 10).unwrap();
     audit
         .iter()
@@ -2078,7 +2078,7 @@ fn a_journal_command_that_fails_after_its_record_says_what_it_drops() {
         let (first, _) = journal_command_lines(case);
         let mut lines = vec![first.to_string()];
         if case == "cut" {
-            let control = state::ControlStore::open(&roots.state.path).unwrap();
+            let control = state::state_file::testing::control(&roots.state.path).unwrap();
             let origin = config::ChangeOrigin::DynamicUpdate {
                 zone: "home-arpa".into(),
             };
@@ -2161,7 +2161,7 @@ fn a_journal_command_whose_record_in_place_fails_says_its_journal_is_in_place() 
             files
         };
         let before = files();
-        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        let control = state::state_file::testing::control(&roots.state.path).unwrap();
         let bytes = std::fs::read(directory.join("updates.jnl")).unwrap();
         let (header, _) = zone::journal::Header::read(&bytes).unwrap();
         let row = control.journal(header.id.octets()).unwrap().unwrap();

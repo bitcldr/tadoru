@@ -39,6 +39,7 @@ fn a_start_says_once_that_the_running_revision_records_a_skipped_name() {
     )
     .expect("node.toml can be written");
     config::prepare(&roots).expect("the roots are prepared");
+    state::testing::state_file(&roots.state.path).expect("the state file is made");
     {
         let manager = config::ConfigManager::open(&roots).expect("the manager opens");
         assert_eq!(manager.adopt(100).expect("the adoption"), Some(1));

@@ -293,26 +293,6 @@ pub(super) fn rows_read(
     }
 }
 
-/// Whether the mark `witness_since` stands in `control.sqlite` of `state_root`. The ledger is read
-/// through its own open, a writer, so a `-wal` that holds the mark is read. Where the ledger does
-/// not stand, the mark does not either. The handle is dropped before this returns, so no step
-/// holds it beside a connection to the state file.
-///
-/// # Errors
-///
-/// The errors of the open of the ledger and of the read of the mark: a ledger that does not open
-/// refuses the step.
-pub(super) fn mark_stands(state_root: &Path) -> Result<bool, StoreError> {
-    let ledger = state_root.join(crate::control::FILE);
-    match std::fs::symlink_metadata(&ledger) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(StoreError::unopenable(&ledger, &error)),
-        Ok(_) => {}
-    }
-    let control = crate::ControlStore::open(state_root)?;
-    Ok(control.witness_since()?.is_some())
-}
-
 /// The clock of a mark of a lost history that a step writes.
 pub(super) fn now() -> i64 {
     crate::backup::now().value()

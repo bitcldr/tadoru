@@ -251,8 +251,9 @@ const SECRET_DIRECTORIES: &[&str] = &["secrets", "pki", "cluster"];
 ///
 /// The cache snapshot, the compiled blocklists, the signed zone output and the
 /// secondary zone data are all left out, because the server rebuilds them.
-/// `state.sqlite` is never carried whole: its part `auth` goes in as a database of its own,
-/// `parts/auth.sqlite`, from a read of the file. Its part of the times of records is left out: the
+/// `state.sqlite` is never carried whole: its parts `auth` and `control` go in as databases of
+/// their own, `parts/auth.sqlite` and `parts/control.sqlite`, from one read of the file. Its part
+/// of the times of records is left out: the
 /// times are this node's, and a restore empties them, so every time after it is unknown rather
 /// than a time of another installation.
 /// `trust-anchors.toml` is left out too, because each machine tracks the root's keys for
@@ -260,7 +261,7 @@ const SECRET_DIRECTORIES: &[&str] = &["secrets", "pki", "cluster"];
 ///
 /// A file that no code writes is not here: it cannot be backed up wrongly, and a row here for one
 /// is a promise this code cannot keep.
-const DATABASES: &[(&str, bool)] = &[(crate::control::FILE, true), (::query_log::FILE, false)];
+const DATABASES: &[(&str, bool)] = &[(::query_log::FILE, false)];
 
 #[cfg(test)]
 thread_local! {
@@ -324,13 +325,13 @@ pub fn write_reporting(
     waiting: &mut dyn FnMut(&Path),
 ) -> Result<Backed, StoreError> {
     outside(&what.state_root, archive)?;
-    // The lock of the prune, shared, from before the copy of `control.sqlite` to after the last
-    // copy into the staging directory. A prune that holds it finishes first, and a restore that
-    // holds it keeps this waiting. The archive carries no journal today, so the hold only orders a
-    // backup against the prune. It is for a backup that copies the journals after `control.sqlite`,
-    // so that no prune raises a base between the two. Beside a running server the server made the
-    // file at its start, and a file that is missing is refused. With the lock of the state root no
-    // prune runs, so a missing file needs no hold.
+    // The lock of the prune, shared, from before the first snapshot of the state file to after the
+    // last copy into the staging directory. A prune that holds it finishes first, and a restore
+    // that holds it keeps this waiting. The archive carries no journal today, so the hold only
+    // orders a backup against the prune. It is for a backup that copies the journals after the
+    // ledger, so that no prune raises a base between the two. Beside a running server the server
+    // made the file at its start, and a file that is missing is refused. With the lock of the state
+    // root no prune runs, so a missing file needs no hold.
     let prune = match crate::prune_lock::PruneLock::share(&what.state_root)? {
         Some(held) => Some(held),
         None => match what.carry {
@@ -374,13 +375,15 @@ pub fn write_reporting(
         online_backup(&source, &copy)?;
         files.push((PathBuf::from(name), copy));
     }
-    // The first snapshot of the state file, before the generations: the accounts, copied from one
-    // read of the file into a database of the part alone. No state file, as on a state root that no
-    // start took, no accounts.
-    if let Some(copy) = crate::state_file::accounts_snapshot(
-        &what.state_root,
-        &staging.path().join(PARTS_DIRECTORY),
-    )? {
+    // The first snapshot of the state file, before the generations: the ledger and the accounts,
+    // copied from one read of the file into a database of each part alone, so the two are of one
+    // point. No state file, as on a state root that no start took, no copy.
+    let first =
+        crate::state_file::first_snapshot(&what.state_root, &staging.path().join(PARTS_DIRECTORY))?;
+    if let Some(copy) = first.ledger {
+        files.push((ledger_entry(), copy));
+    }
+    if let Some(copy) = first.accounts {
         files.push((accounts_entry(), copy));
     }
     #[cfg(test)]
@@ -901,6 +904,18 @@ impl Staged {
         .then(|| self.directory.path().join(inside(&entry)))
     }
 
+    /// The staged database of the part `control`, `parts/control.sqlite`, for
+    /// [`crate::ControlStore::open_copy`], or `None` where the manifest names none: the ledger of
+    /// the node then stays.
+    pub fn ledger(&self) -> Option<PathBuf> {
+        let entry = ledger_entry();
+        self.manifest
+            .entries
+            .iter()
+            .any(|found| found.path == entry)
+            .then(|| self.directory.path().join(inside(&entry)))
+    }
+
     /// The staged database of the part `serials`, `parts/serials.sqlite`, for
     /// [`crate::SerialWitness::open_copy`], or `None` where the manifest names none. The database is
     /// in rollback-journal mode, and the open of the copy reads it only through a copy of the part
@@ -1099,8 +1114,8 @@ pub fn stage_with(
     let mut seen = std::collections::BTreeSet::new();
     for entry in &manifest.entries {
         check_path(&entry.path)?;
-        // The parts of the state file that a backup of this build writes: the accounts alone, and
-        // no file of the accounts of an older build.
+        // The parts of the state file that a backup of this build writes, and no file of the
+        // accounts or of the ledger of an older build.
         written_part(&entry.path)?;
         // The flag says how the file is held in the archive, and the layout says which files are
         // secrets. A secret marked as plain would be restored as it stands, and a plain file marked
@@ -3229,10 +3244,10 @@ pub use mac::{
     Checked, HEAD_LIMIT, Head, Keys, MANIFEST_MAC, MOST_MEMORY_KIB, MOST_PASSES, WithoutMac,
 };
 mod node_witness;
-pub use node_witness::{marked_node_witness, publish_restore, put_kept_ledger};
+pub use node_witness::{marked_node_witness, publish_restore};
 mod parts;
-pub use parts::accounts_entry;
 use parts::{PARTS_DIRECTORY, under_parts, witness_entry, written_part};
+pub use parts::{accounts_entry, ledger_entry};
 mod query_log;
 #[cfg_attr(
     not(test),

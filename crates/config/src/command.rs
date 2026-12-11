@@ -466,7 +466,7 @@ pub use witness::{
 pub use witness::{
     MoveOutcome, OpenedWitness, STOP_BOUND, STOP_FENCED, STOP_FREEZE_UNCERTAIN, STOP_HISTORY_LOST,
     STOP_WAITS, WitnessAccepted, WitnessCommandDone, WitnessCommandError, WitnessListing,
-    WitnessStartError, WitnessStarted, command_settle_line, witness_list,
+    WitnessStartError, WitnessStarted, command_settle_line, open_started, witness_list,
 };
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use witness::{WitnessCommandStop, stop_next_witness_command_for_tests};
@@ -703,6 +703,10 @@ impl ConfigManager {
     fn opened(roots: &Roots, ownership: Ownership) -> Result<Self, CommandError> {
         let generations = Generations::new(&roots.state.path);
         generations.prepare(ownership)?;
+        #[cfg(all(test, debug_assertions))]
+        state::state_file::testing::state_file_where_none(&roots.state.path)?;
+        #[cfg(all(test, not(debug_assertions)))]
+        state::state_file::testing::state_file_made(&roots.state.path)?;
         let control = ControlStore::open(&roots.state.path)?;
         let manager = Self::of_store(roots, generations, control);
         if ownership == Ownership::Owner {

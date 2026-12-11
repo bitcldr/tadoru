@@ -97,7 +97,7 @@ fn kept(dir: &tempfile::TempDir, manager: &ConfigManager) -> String {
     }
     let journal = manager.journal_path(&example_test());
     seen.push_str(&format!("journal: {:?}\n", std::fs::read(journal).ok()));
-    let rows: String = rusqlite::Connection::open(dir.path().join("state/control.sqlite"))
+    let rows: String = rusqlite::Connection::open(dir.path().join("state/state.sqlite"))
         .unwrap()
         .query_row(
             "SELECT (SELECT COUNT(*) FROM journals) || ' ' ||

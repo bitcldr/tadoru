@@ -73,6 +73,7 @@ pub(crate) fn served_with(role: Role, secondaries: &[(&str, &str)]) -> Served {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     let now = i64::try_from(now_seconds()).unwrap();
     let file = |path: String, content: String| config::Payload::CreateFile {
         path: std::path::PathBuf::from(path),

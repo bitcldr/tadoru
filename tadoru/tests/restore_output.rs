@@ -73,8 +73,7 @@ fn backed_up() -> (tempfile::TempDir, std::path::PathBuf) {
 const DRY_RUN: &[&str] = &[
     "<dir>/backup.tar.gz holds revision 1, written by version <version>",
     "this archive carries no MAC, so nothing checked that its files are as they were written",
-    "this replaces 8 files, including:",
-    "  <dir>/state/control.sqlite",
+    "this replaces 7 files, including:",
     "  <dir>/state/generations/1/blocking.toml",
     "  <dir>/state/generations/1/clients.toml",
     "  <dir>/state/generations/1/node.toml",
@@ -97,8 +96,7 @@ const DRY_RUN: &[&str] = &[
 const RUN: &[&str] = &[
     "<dir>/backup.tar.gz holds revision 1, written by version <version>",
     "this archive carries no MAC, so nothing checked that its files are as they were written",
-    "this replaces 8 files, including:",
-    "  <dir>/state/control.sqlite",
+    "this replaces 7 files, including:",
     "  <dir>/state/generations/1/blocking.toml",
     "  <dir>/state/generations/1/clients.toml",
     "  <dir>/state/generations/1/node.toml",
@@ -114,7 +112,7 @@ const RUN: &[&str] = &[
     "and it writes <dir>/config from the restored configuration",
     "1 of the rows of the copy change nothing here",
     "1 of the rows of the copy change nothing here",
-    "restored 8 files",
+    "restored 7 files",
     "a new state file with the accounts of the archive, the serial witness of the node, and no \
      time of records took the place of the one here",
     "the accounts of the archive took the place of those here, and its sessions ended, \
@@ -157,8 +155,7 @@ fn lines(lines: &[&str]) -> Vec<String> {
 const BLOCKED: &[&str] = &[
     "<dir>/backup.tar.gz holds revision 1, written by version <version>",
     "this archive carries no MAC, so nothing checked that its files are as they were written",
-    "this replaces 8 files, including:",
-    "  <dir>/state/control.sqlite",
+    "this replaces 7 files, including:",
     "  <dir>/state/generations/1/blocking.toml",
     "  <dir>/state/generations/1/clients.toml",
     "  <dir>/state/generations/1/node.toml",
@@ -186,8 +183,7 @@ const BLOCKED: &[&str] = &[
 const BLOCKED_RUN: &[&str] = &[
     "<dir>/backup.tar.gz holds revision 1, written by version <version>",
     "this archive carries no MAC, so nothing checked that its files are as they were written",
-    "this replaces 8 files, including:",
-    "  <dir>/state/control.sqlite",
+    "this replaces 7 files, including:",
     "  <dir>/state/generations/1/blocking.toml",
     "  <dir>/state/generations/1/clients.toml",
     "  <dir>/state/generations/1/node.toml",
@@ -236,13 +232,13 @@ fn a_dry_run_over_a_blocker_of_the_sweep_prints_it_in_its_place() {
 }
 
 /// What the dry run over the link and a directory at `state.sqlite-journal` prints on
-/// standard output. The serial witness is a part of the state file, so the refusal of the times
-/// stops its dry run too, and no line of a merge comes.
+/// standard output. The ledger is a part of the state file, so the check of the names of the
+/// ledger names the directory first. The serial witness is a part of the state file too, so the
+/// refusal of the times stops its dry run, and no line of a merge comes.
 const TWO_BLOCKED: &[&str] = &[
     "<dir>/backup.tar.gz holds revision 1, written by version <version>",
     "this archive carries no MAC, so nothing checked that its files are as they were written",
-    "this replaces 8 files, including:",
-    "  <dir>/state/control.sqlite",
+    "this replaces 7 files, including:",
     "  <dir>/state/generations/1/blocking.toml",
     "  <dir>/state/generations/1/clients.toml",
     "  <dir>/state/generations/1/node.toml",
@@ -259,6 +255,9 @@ const TWO_BLOCKED: &[&str] = &[
     "with --yes, the restore cannot remove the directories that hold \
      <dir>/state/generations/999/link, because a restore follows no link and removes only files \
      and directories. Remove it by hand, then run the same archive again",
+    "with --yes, <dir>/state/state.sqlite-journal is not a regular file, so it is no part of a \
+     ledger that a restore can keep or replace. Nothing was replaced. Move it away, and run the \
+     restore again",
     "the times of records cannot be emptied beside 1 entry that is no regular file, including:",
     "  <dir>/state/state.sqlite-journal",
     "with --yes, the restore cannot empty the times of records in the state file, because \

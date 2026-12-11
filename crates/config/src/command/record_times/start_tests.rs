@@ -105,7 +105,7 @@ fn row(at: i64) -> TimedRow {
 }
 
 /// A zone with no point in the store starts known with no rows; a manager that no start opened,
-/// as the command line with the server stopped, writes no store. Break: open
+/// as the command line with the server stopped, writes no point and no time. Break: open
 /// the store with the live pointer.
 #[test]
 fn a_zone_with_no_point_starts_with_no_rows_and_no_start_writes_nothing() {
@@ -115,7 +115,19 @@ fn a_zone_with_no_point_starts_with_no_rows_and_no_start_writes_nothing() {
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     assert!(manager.locked_for_tests(|locked| locked.times_known(&example()).is_none()));
-    assert!(!dir.path().join("state").join(state::publish::FILE).exists());
+    let written: i64 =
+        rusqlite::Connection::open(dir.path().join("state").join(state::publish::FILE))
+            .unwrap()
+            .query_row(
+                "SELECT (SELECT count(*) FROM points) + (SELECT count(*) FROM times)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+    assert_eq!(
+        written, 0,
+        "a manager that no start opened writes no point and no time"
+    );
     manager.zones().start_record_times_as_a_start();
     let known = known(&manager).expect("known");
     assert!(known.rows.is_empty() && known.point.is_none());

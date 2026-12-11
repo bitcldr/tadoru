@@ -85,7 +85,7 @@ fn the_start_stamps_the_ledger_before_the_timer_of_the_ticks() {
 
     let state = dir.path().join("state");
     let row = |sql: &str| {
-        let control = state::ControlStore::open(&state).unwrap();
+        let control = state::state_file::testing::control(&state).unwrap();
         let connection = control.lock_for_tests();
         connection.execute_batch(sql).unwrap();
     };
@@ -94,7 +94,7 @@ fn the_start_stamps_the_ledger_before_the_timer_of_the_ticks() {
          VALUES ('dynamic-update:waits', 'dynamic-update', 'an update', 'failed', 1, 1)",
     );
     let kept_from = || -> Option<i64> {
-        let control = state::ControlStore::open(&state).unwrap();
+        let control = state::state_file::testing::control(&state).unwrap();
         let connection = control.lock_for_tests();
         connection
             .query_row(

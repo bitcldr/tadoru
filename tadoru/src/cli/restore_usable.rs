@@ -210,8 +210,8 @@ pub(super) fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptO
         // there.
         control.check_record_change_era().map_err(|error| {
             format!(
-                "{error}, in the {} of this archive. Nothing was replaced. Restore another archive",
-                state::control::FILE
+                "{error}, in the ledger of this archive. Nothing was replaced. Restore another \
+                 archive"
             )
         })?;
         // And the generation the archive points at has to match what the archive's own
@@ -403,6 +403,24 @@ fn verifiable(staged_state: &Path, record: &config::ConfigGeneration) -> Result<
                 record.revision
             )
         })
+}
+
+/// [`usable`] as a run of the restore reaches it, after the copy of the ledger of the archive into
+/// the stage, for a test that stages an archive by hand. A stage that holds the copy keeps it.
+#[cfg(test)]
+pub(super) fn usable_staged(
+    staged: &state::backup::Staged,
+) -> Result<Vec<config::KeptOnion>, String> {
+    if !staged
+        .directory
+        .path()
+        .join("state")
+        .join(state::STATE_FILE)
+        .exists()
+    {
+        super::restore::archive_ledger_staged(staged)?;
+    }
+    usable(staged)
 }
 
 #[cfg(test)]

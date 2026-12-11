@@ -1003,7 +1003,7 @@ mod tests {
     #[test]
     fn a_record_change_takes_no_changes() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         let started = store.start_record_change(
             &request(1),
             &WIDE,
@@ -1036,7 +1036,7 @@ mod tests {
     #[test]
     fn a_start_writes_its_command_its_zone_and_its_row() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         type Build = fn(&CommandId) -> RecordStart;
         let cases: [(u8, Build, &str, Option<&str>); 4] = [
             (1, |_| pending(), "received", None),
@@ -1108,7 +1108,7 @@ mod tests {
     #[test]
     fn texts_are_cut_and_a_refused_start_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         let long = |octet: &str| format!("{}é", octet.repeat(MAX_TEXT - 1));
         let (user, summary, problem) = (long("u"), long("s"), long("p"));
         let excerpt = format!("{}é", "a".repeat(MAX_EXCERPT - 1));
@@ -1215,7 +1215,7 @@ mod tests {
     #[test]
     fn a_key_in_its_window_is_held_and_a_key_past_it_is_new() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         let end = 100 + RECORD_CHANGE_WINDOW;
         type Build = fn(&CommandId) -> RecordStart;
         let builds: [(u8, Build, bool); 3] = [
@@ -1397,7 +1397,7 @@ mod tests {
     #[test]
     fn a_taken_command_id_is_drawn_again() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         let take = |id: &CommandId| {
             store
                 .lock_for_tests()
@@ -1501,8 +1501,8 @@ mod tests {
     /// while the first holds where `give_up` says so.
     fn two_stores_start_one_key(give_up: bool) {
         let dir = tempfile::tempdir().unwrap();
-        let first = ControlStore::open(dir.path()).unwrap();
-        let second = ControlStore::open(dir.path()).unwrap();
+        let first = crate::state_file::testing::control(dir.path()).unwrap();
+        let second = crate::state_file::testing::control(dir.path()).unwrap();
         let before = rows(&second);
         let request = request(1);
         let (first, second) = (&first, &second);
@@ -1566,7 +1566,7 @@ mod tests {
     #[test]
     fn an_expired_row_that_breaks_its_bounds_is_replaced() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         let long_command = format!("records:{}:{}", "02".repeat(16), "a".repeat(60));
         let written = [
             (

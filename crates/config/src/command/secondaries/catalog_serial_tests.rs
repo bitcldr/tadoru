@@ -303,7 +303,7 @@ fn a_lost_history_stops_the_catalog_until_accept() {
     let (manager, _live, replayed) = start(&dir, NOW + 10, true);
     replayed.unwrap();
     drop(manager);
-    std::fs::remove_file(dir.path().join("state").join("state.sqlite")).unwrap();
+    state::testing::witness_dropped(&dir.path().join("state")).unwrap();
     let (manager, live, replayed) = start(&dir, NOW + 20, true);
     replayed.unwrap();
     let (_, stop) = served(&live);

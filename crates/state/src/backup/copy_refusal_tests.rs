@@ -3,8 +3,8 @@
 use super::tests::a_server;
 use super::*;
 
-/// A backup whose copy of `control.sqlite` is refused, because another connection holds the
-/// store in exclusive locking mode, fails with the path of the store. The archive already at the
+/// A backup whose copy of the state file is refused, because another connection holds the file in
+/// exclusive locking mode, fails with the path of the file. The archive already at the
 /// output path is byte for byte as before, and no half-written archive stands beside it. Once the
 /// holder closes, a backup to the same path works. Break: write the archive at its final name
 /// before the copies, and the old archive is gone.
@@ -15,7 +15,8 @@ fn a_backup_that_fails_at_a_copy_keeps_the_old_archive() {
     write(&what, &archive).unwrap();
     let before = std::fs::read(&archive).unwrap();
 
-    let holder = rusqlite::Connection::open(what.state_root.join(crate::control::FILE)).unwrap();
+    let holder =
+        rusqlite::Connection::open(what.state_root.join(crate::state_file::STATE_FILE)).unwrap();
     holder
         .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN IMMEDIATE; COMMIT;")
         .unwrap();
@@ -30,8 +31,8 @@ fn a_backup_that_fails_at_a_copy_keeps_the_old_archive() {
         .expect("the backup answers")
         .unwrap_err()
         .to_string();
-    assert!(refused.contains("was busy or locked"), "{refused}");
-    assert!(refused.contains(crate::control::FILE), "{refused}");
+    assert!(refused.contains("locked"), "{refused}");
+    assert!(refused.contains(crate::state_file::STATE_FILE), "{refused}");
     assert_eq!(std::fs::read(&archive).unwrap(), before, "the old archive");
     let beside: Vec<String> = std::fs::read_dir(dir.path())
         .unwrap()

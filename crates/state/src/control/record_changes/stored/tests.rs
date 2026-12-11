@@ -109,7 +109,7 @@ fn record_key(octet: u8) -> RecordKey {
 #[test]
 fn each_result_reads_back_in_its_window() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let place = |octet: u8| {
         RecordPlace::new(JournalPlace {
             journal: [octet; 16],
@@ -280,7 +280,7 @@ fn each_result_reads_back_in_its_window() {
 #[test]
 fn a_row_that_breaks_a_rule_is_unreadable_and_none_past_its_window() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     store
         .lock_for_tests()
         .execute_batch(
@@ -382,7 +382,7 @@ fn a_row_that_breaks_a_rule_is_unreadable_and_none_past_its_window() {
 #[test]
 fn a_row_that_breaks_a_rule_of_its_tables_is_unreadable() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     // The rules of migration 10 alone: the prefix rule of migration 12 comes first otherwise.
     without_the_prefix_rule(&store);
     let journal = "07".repeat(16);
@@ -514,7 +514,7 @@ fn a_row_that_breaks_a_rule_of_its_tables_is_unreadable() {
 #[test]
 fn a_row_past_its_window_is_none_before_its_values_are_read() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let id = command_of(key(1));
     insert_command(&store, &id, "activated", None);
     let mut columns = whole("unchanged");
@@ -552,7 +552,7 @@ fn a_row_past_its_window_is_none_before_its_values_are_read() {
 #[test]
 fn the_read_by_key_takes_any_window_and_any_era() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     written(&store, 1, "unchanged", &[]);
     let past = 100 + RECORD_CHANGE_WINDOW;
     assert_eq!(
@@ -585,7 +585,7 @@ fn the_read_by_key_takes_any_window_and_any_era() {
 
     // A row past a bound, in a ledger of its own, whose era is the current one.
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let id = command_of(key(3));
     insert_command(&store, &id, "activated", None);
     let mut columns = whole("unchanged");
@@ -618,14 +618,14 @@ fn the_read_by_key_takes_any_window_and_any_era() {
 #[test]
 fn the_probes_and_the_read_share_one_snapshot() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let id = command_of(key(1));
     insert_command(&store, &id, "received", None);
     store
         .lock_for_tests()
         .execute(&row_sql(1, "pending", &whole("pending")), [])
         .unwrap();
-    let other = rusqlite::Connection::open(dir.path().join(super::super::super::FILE)).unwrap();
+    let other = rusqlite::Connection::open(dir.path().join(crate::state_file::STATE_FILE)).unwrap();
     // The other connection settles the row, at a time long past its window.
     let mut settle = || {
         other
@@ -659,7 +659,7 @@ fn the_probes_and_the_read_share_one_snapshot() {
 #[test]
 fn a_settled_row_whose_command_stayed_received_still_reads() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let id = command_of(key(1));
     insert_command(&store, &id, "received", None);
     let journal = "07".repeat(16);
@@ -710,7 +710,7 @@ fn a_settled_row_whose_command_stayed_received_still_reads() {
 #[test]
 fn the_read_by_key_refuses_a_row_of_an_era_to_come() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let id = command_of(key(4));
     insert_command(&store, &id, "activated", None);
     let mut columns = whole("unchanged");
@@ -741,7 +741,7 @@ fn the_read_by_key_refuses_a_row_of_an_era_to_come() {
 fn a_current_era_of_another_type_gives_no_row() {
     for (label, value) in [("TEXT", "'1'"), ("REAL", "1.0"), ("BLOB", "x'01'")] {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         written(&store, 1, "unchanged", &[]);
         {
             let connection = store.lock_for_tests();
@@ -779,7 +779,7 @@ fn a_current_era_of_another_type_gives_no_row() {
 #[test]
 fn an_import_reads_back_with_its_kind_its_counts_and_its_file_line() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let place = |octet: u8| {
         RecordPlace::new(JournalPlace {
             journal: [octet; 16],
@@ -922,7 +922,7 @@ fn an_import_reads_back_with_its_kind_its_counts_and_its_file_line() {
 #[test]
 fn a_row_that_breaks_the_pairing_of_its_kind_is_unreadable() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     store
         .lock_for_tests()
         .execute_batch(

@@ -18,7 +18,7 @@ struct Root {
 
 fn root() -> Root {
     let dir = tempfile::tempdir().unwrap();
-    let control = ControlStore::open(dir.path()).unwrap();
+    let control = crate::state_file::testing::control(dir.path()).unwrap();
     let witness = crate::state_file::testing::witness(dir.path()).unwrap();
     Root {
         dir,
@@ -244,13 +244,24 @@ fn an_orphan_entry_settles_unknown_and_keeps_it_when_its_audit_row_comes_back() 
         witness,
     } = root;
     drop(control);
-    let ledger = dir.path().join(crate::control::FILE);
-    let kept = dir.path().join("control.kept");
-    std::fs::rename(&ledger, &kept).unwrap();
-    for side in ["-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{side}", ledger.display()));
-    }
-    let fresh = ControlStore::open(dir.path()).unwrap();
+    // The ledger loses its audit, as a ledger of another history does: its rows go aside into a
+    // file of their own, and come back below.
+    let kept = dir.path().join("audit.kept");
+    let file = dir.path().join(crate::state_file::STATE_FILE);
+    let aside = |sql: &str| {
+        let connection = rusqlite::Connection::open(&file).unwrap();
+        connection
+            .execute("ATTACH DATABASE ?1 AS kept", [kept.to_string_lossy()])
+            .unwrap();
+        connection.execute_batch(sql).unwrap();
+    };
+    aside(
+        "CREATE TABLE kept.commands AS SELECT * FROM witness_commands;
+         CREATE TABLE kept.command_rows AS SELECT * FROM witness_command_rows;
+         DELETE FROM witness_command_rows;
+         DELETE FROM witness_commands;",
+    );
+    let fresh = crate::state_file::testing::control(dir.path()).unwrap();
     let blocked = witness.record_command(
         &AppliedCommand {
             command: [3; 16],
@@ -287,9 +298,14 @@ fn an_orphan_entry_settles_unknown_and_keeps_it_when_its_audit_row_comes_back() 
         witness,
     } = next;
     drop(control);
-    std::fs::rename(&kept, &ledger).unwrap();
+    aside(
+        "DELETE FROM witness_command_rows;
+         DELETE FROM witness_commands;
+         INSERT INTO witness_commands SELECT * FROM kept.commands;
+         INSERT INTO witness_command_rows SELECT * FROM kept.command_rows;",
+    );
     let restored = Root {
-        control: ControlStore::open(dir.path()).unwrap(),
+        control: crate::state_file::testing::control(dir.path()).unwrap(),
         dir,
         witness,
     };
@@ -378,7 +394,7 @@ fn an_audit_row_keeps_its_intent_whole_after_its_entry_goes() {
     assert_eq!(read.state, AuditState::Applied);
 
     let connection =
-        rusqlite::Connection::open(root.dir.path().join(crate::control::FILE)).unwrap();
+        rusqlite::Connection::open(root.dir.path().join(crate::state_file::STATE_FILE)).unwrap();
     connection
         .execute(
             "UPDATE witness_command_rows SET new_version = 2 WHERE position = 0",
@@ -557,11 +573,11 @@ fn the_mark_keeps_its_first_time() {
             .unwrap(),
         UnixSeconds::new(5)
     );
-    let again = ControlStore::open(root.dir.path()).unwrap();
+    let again = crate::state_file::testing::control(root.dir.path()).unwrap();
     assert_eq!(again.witness_since().unwrap(), Some(UnixSeconds::new(5)));
 
     let connection =
-        rusqlite::Connection::open(root.dir.path().join(crate::control::FILE)).unwrap();
+        rusqlite::Connection::open(root.dir.path().join(crate::state_file::STATE_FILE)).unwrap();
     let insert = |id: u8, state: &str, settled_at: Option<i64>| {
         connection.execute(
             "INSERT INTO witness_commands VALUES (?1, 'reset', 'uid:0', ?2, NULL, 1, ?3, '', ?4, 0,

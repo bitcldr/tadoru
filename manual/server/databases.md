@@ -1,6 +1,6 @@
 # The databases
 
-The server keeps its state in three SQLite files in the [state root](glossary.md#state-root). This page names each
+The server keeps its state in two SQLite files in the [state root](glossary.md#state-root). This page names each
 file, says what it is for, and lists the tables in it: what one row holds, why the table exists, and how long a row
 stays. Read it to know what a backup carries, what a delete costs, and where a piece of data lives.
 
@@ -10,13 +10,14 @@ You never write these files by hand. Every change goes through a command of the 
 Each file has its own database, so a busy or damaged one cannot stop another. A failed query log does not stop DNS.
 
 The state file, `state.sqlite`, is the file that takes the other stores in as parts. A part is a set of tables with
-one owner and one schema version. It holds three parts: `auth`, the accounts, `record_times`, the times of records,
-and `serials`, the [serial witness](glossary.md#serial-witness).
+one owner and one schema version. It holds four parts: `auth`, the accounts, `control`, the
+[ledger](glossary.md#ledger), `record_times`, the times of records, and `serials`, the
+[serial witness](glossary.md#serial-witness).
 
 ## The files
 
 Every file uses WAL ([write-ahead logging](https://www.sqlite.org/wal.html)), so a reader does not block the writer. Each of them has the
-side files `-wal` and `-shm` while the server runs, and mode 0600. Each file but `state.sqlite` has a
+side files `-wal` and `-shm` while the server runs, and mode 0600. `telemetry.sqlite` has a
 table `schema_version`. It holds the number of each step that made the schema. `state.sqlite` has a table
 `schema_parts` instead, with the version of each part. A build refuses a file with a newer schema than its own. A part
 of `state.sqlite` that the server can make again, such as `record_times`, comes back empty instead.
@@ -26,8 +27,7 @@ of `state.sqlite` that the server can make again, such as `record_times`, comes 
 
 | File                  | What it is for                                              | `tadoru backup`                 | `tadoru restore`                     | Secret | Journal and sync | Delete zeroes                  |
 | --------------------- | ----------------------------------------------------------- | ------------------------------- | ------------------------------------ | ------ | ---------------- | ------------------------------ |
-| `control.sqlite`      | The history of changes and the audit of the [serial witness](glossary.md#serial-witness)  | Yes                             | Replaces it with the copy            | No     | WAL, `FULL`      | Cells in pages still in use    |
-| `state.sqlite`        | The state file. Its part `auth`: the accounts, the API tokens and the sessions. Its part `record_times`: when each record of a zone last changed on this node. Its part `serials`: the serial witness of the zones of this node | The parts `auth` and `serials`, as `parts/auth.sqlite` and `parts/serials.sqlite` | Puts the part `auth` of the copy in place, merges the copy of the part `serials` into the part of the node, and empties the part `record_times` | Yes | WAL, `FULL` for `auth`, `FULL` for `serials`, `NORMAL` for `record_times` | Cells and the pages it frees   |
+| `state.sqlite`        | The state file. Its part `auth`: the accounts, the API tokens and the sessions. Its part `control`: the history of changes and the audit of the serial witness. Its part `record_times`: when each record of a zone last changed on this node. Its part `serials`: the serial witness of the zones of this node | The parts `auth`, `control` and `serials`, as `parts/auth.sqlite`, `parts/control.sqlite` and `parts/serials.sqlite` | Puts the parts `auth` and `control` of the copy in place, merges the copy of the part `serials` into the part of the node, and empties the part `record_times` | Yes | WAL, `FULL` for `auth`, `FULL` for `control`, `FULL` for `serials`, `NORMAL` for `record_times` | Cells and the pages it frees   |
 | `telemetry.sqlite`    | The query log and the hourly statistics                     | Only with `--include-telemetry` | Replaces it where the archive has it | No     | WAL, `NORMAL`    | Cells in pages still in use    |
 
 A secret file holds what proves a person. The part `auth` of `state.sqlite` keeps a verifier for each password: an
@@ -38,7 +38,7 @@ not secret, but it can hold names and client addresses. [The query log](query-lo
 
 What a delete leaves differs by file. `state.sqlite` zeroes the pages that a delete frees. The server also tries to
 cut its `-wal` after each delete of a verifier or a session. A reader or a failure can block the cut. Older copies then stay in the `-wal`, and the server
-retries at its start and every minute. The other files zero only the cells inside pages that stay in use. A freed
+retries at its start and every minute. `telemetry.sqlite` zeroes only the cells inside pages that stay in use. A freed
 page, an overflow page and an old frame of the `-wal` keep their bytes until the space is reused. A redaction of the query
 log scrubs its free pages and cuts its `-wal` ([The query log](query-log.md) says how). In every file, the unused space
 inside a page that stays in use can keep a copy of old bytes until the file is rewritten.
@@ -64,9 +64,16 @@ These names can appear next to a file. The server and `tadoru rewrite` make them
 A damaged part `record_times` of `state.sqlite` comes back empty: a start makes a new state file, and moves the
 damaged one and its side files aside as `state.sqlite.damaged`, with the part `auth` copied whole into the new file.
 A damaged part `serials` comes back the same way, in a new state file with the mark of a lost history. A damaged
-`control.sqlite` or part `auth` stops the start with a message, because those two cannot be rebuilt. So does a
-`state.sqlite` of another program, or one whose shared pages, such as its schema, do not read. So does a part that a
-later build wrote, except `record_times`. The start then changes nothing, and a restore is the way back.
+part `control` or part `auth` stops the start with a message, because those two cannot be rebuilt. So does a
+`state.sqlite` with no part `control`, a `state.sqlite` of another program, or one whose shared pages, such as its
+schema, do not read. So does a part that a later build wrote, except `record_times`. The start then changes nothing,
+and a restore is the way back.
+
+A start that finds no `state.sqlite` makes one. Where the state root shows no earlier start, this is a first start.
+The state root shows an earlier start where it holds a side file of `state.sqlite`, a `generations/current`, or the
+`control.sqlite` or `serials.sqlite` of an older build. Then the file is lost: the new file holds the mark
+`witness_since` in its part `control` and the mark of a lost history in its part `serials`, and every zone of the
+operator stops until `tadoru zone witness accept` or `raise` names it.
 
 ## The lock of the state root
 
@@ -83,39 +90,11 @@ A build before this one used `owner.sqlite`, a SQLite file, as the lock. This bu
 root that holds it. Stop each process of the older build, and delete `owner.sqlite` with every
 process stopped.
 
-## `control.sqlite`
-
-This file is the [ledger](glossary.md#ledger) of the server. It records every command that changed something, in the order it ran, with the
-configuration [revision](glossary.md#revision) it made. It also holds the marks that let a start tell a journal that was lost from one that was
-never made. Dynamic updates, ACME (Automatic Certificate Management Environment, [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)) and the serial witness write to it too.
-
-A backup copies it, and a restore replaces it whole. If you delete it, the history goes and a restore is the way back.
-A lost `witness_since` reads as a first start. A lost audit row of the serial witness settles its entry in the part
-`serials` of `state.sqlite` as `unknown`.
-
-| Table                    | What one row stores                                                                                   | Why it exists                                                                                       | How long a row stays                                                                              |
-| ------------------------ | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `schema_version`         | The number of one step that made the schema                                                           | Tells a start which steps still must run                                                            | Forever                                                                                           |
-| `commands`               | One command: its id, its origin, who sent it, a summary, its state, a problem text, the generation it made, and the times it was received and finished | The audit of every change, and the record that a start reads to settle a command that a crash cut short | A command that made a revision stays. A finished command of a dynamic update, ACME, aging, a serial witness move or an expiry sweep that made none goes 7 days or more after it ends. A record change through the API (origin `api`, no revision) is eligible after 90 days from its receipt, or when more than 200,000 stand, oldest first. It stays while a journal still needs it, while it is `received`, or while a `record_changes` row names it. An `unchanged` change goes with its `record_changes` row, after 24 hours |
-| `journal_places`         | The journal and the sequence number where a command wrote its transaction                            | Lets a start find out which command wrote which frame of a zone journal                             | Goes with its command                                                                             |
-| `journal_highest`        | The highest sequence number of one journal                                                           | A new write never takes a number that an old, pruned command used                                   | Forever                                                                                           |
-| `journal_first_revision` | The revision that was served when a journal was made                                                  | Marks which journals carry history of the parent revision                                           | Forever                                                                                           |
-| `journals`               | One journal id with its zone, the base and checksum of its header, whether it is a remake, and whether its file is in place | Lets a start tell a lost journal from one that was never made                                       | Forever                                                                                           |
-| `journal_links`          | A link from one journal to the journal that it replaces                                              | Keeps the chain of remade and cut journals                                                          | Forever                                                                                           |
-| `command_zones`          | The zones that one command touched                                                                    | Lets the audit ask which commands touched a zone, for a command that makes no revision              | Goes with its command                                                                             |
-| `acme_records`           | The ACME record of one command: add or remove, the zone, the owner, the value and whether it is held | Makes sure a challenge record is removed, and not left behind, after a crash                         | An add stays until the removal of it settles. The row goes with its command                       |
-| `record_changes`         | The stored answer of one change of records through the API, by the key of its caller, with the answer the route sent, at most 16 KiB | Lets a repeat of the same request get the first answer and never apply twice                        | 24 hours after it settles. A pending row stays until it settles. A row of an earlier era goes at the next prune after a restore. A settled row whose command stayed `received` waits for the next start |
-| `record_change_era`      | One row: the number of the current era of record changes                                              | A restore moves the era, so a key from before the restore cannot match a row of another history     | One row, forever                                                                                  |
-| `record_audit`           | One row: the count of commands of record changes                                                      | Triggers keep the count in step with the commands whose id starts with `records:`. They stop anyone from adding or deleting the row, so the audit prune has the count | One row, forever                                                                                  |
-| `witness_commands`       | The audit row of one `accept`, `raise` or `reset` of the serial witness                               | Records who changed the witness, because an operator runs those commands by hand                    | Forever. Nothing prunes it                                                                         |
-| `witness_command_rows`   | One apex of one witness command: its serial range before and after, and the EXPIRE and the quarantine it states | Holds the whole intent of the command, so a crash between the two files settles correctly           | Goes with its command row, so forever                                                              |
-| `witness_since`          | One row: the time of the first start that made the serial witness                                     | A mark with no part `serials` in `state.sqlite` means a lost witness                                | One row, forever                                                                                  |
-| `freeze_statements`      | One `tadoru zone journal settle-freeze` statement: the zone, the journal and its sequence, whether the journal read whole or was gone, `not-frozen` or `frozen-at` with a serial, the actor and the time | Records what an operator said about the freeze of a zone, so a start can trust it                  | Forever. The prune of the ledger keeps its command                                                 |
-
 ## `state.sqlite`
 
-The state file. It holds three parts. The part `auth` holds the accounts, the part `record_times` the time at which
-each record of a zone of the operator last changed on this node, and the part `serials` the serial witness. The times
+The state file. It holds four parts. The part `auth` holds the accounts, the part `control` the ledger, the part
+`record_times` the time at which each record of a zone of the operator last changed on this node, and the part
+`serials` the serial witness. The times
 belong to this node and are derived, so a backup does not carry them and a restore empties the part.
 
 A start opens the file first, before any other store and before the server answers: it finishes a publication that a
@@ -131,10 +110,11 @@ A damaged part `record_times`, or one that a newer build wrote, has the effect o
 shows no time until it changes again. A start makes a new file with the part empty as `state.sqlite.new`, and puts it in place
 through the marker `state.sqlite.aside`. The damaged file goes to `state.sqlite.damaged`, a second one to
 `state.sqlite.damaged.2`, and on. The server never reads them. The part `auth` is copied whole into the new file, and
-a part `auth` that does not copy whole stops the start with a message and changes nothing.
+the part `control` too. A part `auth` or `control` that does not copy whole stops the start with a message and
+changes nothing.
 
-Never delete `state.sqlite` by hand. It holds the accounts and the serial witness too, and its loss is not the loss
-of the times alone. A lost witness stops every zone of the operator.
+Never delete `state.sqlite` by hand. It holds the accounts, the ledger and the serial witness too, and its loss is
+not the loss of the times alone. A lost witness stops every zone of the operator.
 
 The part `auth` holds the accounts: who can log in, what each can do, and what proves it. It holds the only secrets,
 in the form of salted verifiers. The accounts are the same on every node of a cluster, and the part is the node's own.
@@ -163,9 +143,9 @@ whole, and the times of records come back empty. Every zone then stops until you
 part that a later build wrote stops the start with a message and changes nothing.
 
 A build before this one kept the witness in a file of its own, `serials.sqlite`. This build does not read that file,
-and each start logs a warning while it stands. The first start of this build finds the mark `witness_since` and no
-part, so it makes the part with the mark of a lost history, and every zone stops until `accept` or `raise`. Delete
-`serials.sqlite` once the zones serve again.
+and each start logs a warning while it stands. A start that finds that file and no `state.sqlite` reads the state
+root as one that lost its file, so it makes the part with the mark of a lost history, and every zone stops until
+`accept` or `raise`. Delete `serials.sqlite` once the zones serve again.
 
 | Table            | What one row stores                                                                                    | Why it exists                                                                           | How long a row stays                                                              |
 | ---------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
@@ -178,9 +158,44 @@ part, so it makes the part with the mark of a lost history, and every zone stops
 | `account_changes` | One change to an account: the time, who made it, the action, the account, its name at that time, and a short detail with no secret | The history of who changed which account, so a delete does not erase who did it         | Forever. Nothing deletes from it, and a deleted account leaves its rows                           |
 | `witness`        | One apex: the first and the last serial served, a digest of its records, the largest EXPIRE served, when it was served, and whether it is fenced | Stops a zone from serving a serial that goes backwards                                             | Stays after its zone goes, up to 100,000 rows. A `reset` of an apex with no zone deletes the row. A `reset` of an apex with a zone rewrites it in place                                          |
 | `store`          | One row: when the part was made, a random id of it, and whether a loss of history was found                | Tells this part from one made again after a loss                                                   | One row, forever                                                                                            |
-| `applied`        | One audited command: its id, the id of the store, a fingerprint, and how it settled                        | Lets a start settle a command that a crash cut between this part and `control.sqlite`              | A settled row stays 30 days. An open row stays until it settles. At most 100,000 rows                       |
+| `applied`        | One audited command: its id, the id of the store, a fingerprint, and how it settled                        | Lets a start settle a command that a crash cut between this part and the part `control`           | A settled row stays 30 days. An open row stays until it settles. At most 100,000 rows                       |
 | `quarantine`     | One apex after a new history: the time before which IXFR sends no differences, the EXPIRE it counts, and the old serials | Stops IXFR from sending differences that a secondary could mix with the old history                | A row stays while a witness row stands at its apex. After a `reset` deletes the witness row, it stays until its deadline passes. At most 100,000 rows |
 | `uncovered`      | One apex whose old serials no quarantine row covers                                                        | Marks that the zone must serve past every old serial before IXFR sends differences                 | Stays until an `accept`, `raise` or `reset` of the apex removes it                                                              |
+
+### The part `control`, the ledger
+
+This part is the [ledger](glossary.md#ledger) of the server. It records every command that changed something, in the order it ran, with the
+configuration [revision](glossary.md#revision) it made. It also holds the marks that let a start tell a journal that was lost from one that was
+never made. Dynamic updates, ACME (Automatic Certificate Management Environment, [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)) and the serial witness write to it too.
+
+A backup copies the part into `parts/control.sqlite` of the archive, from the same read of the file as the part
+`auth`, so the accounts and the ledger of an archive are of one point. A restore puts the ledger of the archive in
+place of the part of the node, and an archive that carries no ledger keeps the part of the node. Only a start makes
+the part, with a new state file. A damaged part stops the start, and a restore is the way back. A lost audit row of
+the serial witness settles its entry in the part `serials` as `unknown`.
+
+A build before this one kept the ledger in a file of its own, `control.sqlite`. This build does not read that file,
+and each start logs a warning while it stands. A start over a `state.sqlite` of that build, which holds no part
+`control`, stops with a message and changes nothing. An archive of that build names `control.sqlite`, and this build
+restores none of it.
+
+| Table                    | What one row stores                                                                                   | Why it exists                                                                                       | How long a row stays                                                                              |
+| ------------------------ | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `commands`               | One command: its id, its origin, who sent it, a summary, its state, a problem text, the generation it made, and the times it was received and finished | The audit of every change, and the record that a start reads to settle a command that a crash cut short | A command that made a revision stays. A finished command of a dynamic update, ACME, aging, a serial witness move or an expiry sweep that made none goes 7 days or more after it ends. A record change through the API (origin `api`, no revision) is eligible after 90 days from its receipt, or when more than 200,000 stand, oldest first. It stays while a journal still needs it, while it is `received`, or while a `record_changes` row names it. An `unchanged` change goes with its `record_changes` row, after 24 hours |
+| `journal_places`         | The journal and the sequence number where a command wrote its transaction                            | Lets a start find out which command wrote which frame of a zone journal                             | Goes with its command                                                                             |
+| `journal_highest`        | The highest sequence number of one journal                                                           | A new write never takes a number that an old, pruned command used                                   | Forever                                                                                           |
+| `journal_first_revision` | The revision that was served when a journal was made                                                  | Marks which journals carry history of the parent revision                                           | Forever                                                                                           |
+| `journals`               | One journal id with its zone, the base and checksum of its header, whether it is a remake, and whether its file is in place | Lets a start tell a lost journal from one that was never made                                       | Forever                                                                                           |
+| `journal_links`          | A link from one journal to the journal that it replaces                                              | Keeps the chain of remade and cut journals                                                          | Forever                                                                                           |
+| `command_zones`          | The zones that one command touched                                                                    | Lets the audit ask which commands touched a zone, for a command that makes no revision              | Goes with its command                                                                             |
+| `acme_records`           | The ACME record of one command: add or remove, the zone, the owner, the value and whether it is held | Makes sure a challenge record is removed, and not left behind, after a crash                         | An add stays until the removal of it settles. The row goes with its command                       |
+| `record_changes`         | The stored answer of one change of records through the API, by the key of its caller, with the answer the route sent, at most 16 KiB | Lets a repeat of the same request get the first answer and never apply twice                        | 24 hours after it settles. A pending row stays until it settles. A row of an earlier era goes at the next prune after a restore. A settled row whose command stayed `received` waits for the next start |
+| `record_change_era`      | One row: the number of the current era of record changes                                              | A restore moves the era, so a key from before the restore cannot match a row of another history     | One row, forever                                                                                  |
+| `record_audit`           | One row: the count of commands of record changes                                                      | Triggers keep the count in step with the commands whose id starts with `records:`. They stop anyone from adding or deleting the row, so the audit prune has the count | One row, forever                                                                                  |
+| `witness_commands`       | The audit row of one `accept`, `raise` or `reset` of the serial witness                               | Records who changed the witness, because an operator runs those commands by hand                    | Forever. Nothing prunes it                                                                         |
+| `witness_command_rows`   | One apex of one witness command: its serial range before and after, and the EXPIRE and the quarantine it states | Holds the whole intent of the command, so a crash between the two files settles correctly           | Goes with its command row, so forever                                                              |
+| `witness_since`          | One row: the time of the first start that made the serial witness                                     | A mark with no part `serials` beside it means a lost witness                                       | One row, forever                                                                                  |
+| `freeze_statements`      | One `tadoru zone journal settle-freeze` statement: the zone, the journal and its sequence, whether the journal read whole or was gone, `not-frozen` or `frozen-at` with a serial, the actor and the time | Records what an operator said about the freeze of a zone, so a start can trust it                  | Forever. The prune of the ledger keeps its command                                                 |
 
 ## `telemetry.sqlite`
 

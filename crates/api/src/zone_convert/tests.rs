@@ -733,7 +733,7 @@ fn the_identity_of_a_convert_holds_each_key() {
 /// not there or does not read.
 #[cfg(debug_assertions)]
 pub(crate) fn damage_the_running_record(manager: &config::ConfigManager, damage: &str) {
-    let ledger = state::ControlStore::open(&manager.roots().state.path).unwrap();
+    let ledger = state::state_file::testing::control(&manager.roots().state.path).unwrap();
     ledger
         .lock_for_tests()
         .execute(

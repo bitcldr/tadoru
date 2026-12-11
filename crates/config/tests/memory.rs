@@ -148,6 +148,7 @@ fn an_adoption_holds_one_set_at_a_time() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     // Opened once here, so the record of the first boot is written before the child, and the
     // child's open reads no set.
     drop(ConfigManager::open(&roots).unwrap());
@@ -214,6 +215,7 @@ fn an_unchanged_command_holds_the_files_it_names() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     let notes = roots.config.path.join("notes");
     std::fs::create_dir_all(&notes).unwrap();
     let contents = vec![b'#'; FILE_BYTES];
@@ -269,6 +271,7 @@ fn a_read_of_one_file_holds_that_file() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     let notes = roots.config.path.join("notes");
     std::fs::create_dir_all(&notes).unwrap();
     let contents = vec![b'#'; FILE_BYTES];

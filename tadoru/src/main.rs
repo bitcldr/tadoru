@@ -776,7 +776,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     let opened = open_node(&roots, state_opened.auth()?)?;
     let mut path = build_query_path();
     let reloading = build_reload(&roots, &opened, &path, &logged.pipe, logged.log);
-    let manager = open_manager(&roots, &path, &reloading)?;
+    let manager = open_manager(&roots, state_opened.control()?, &path, &reloading)?;
     if let Some(signal) = stops.pending() {
         return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
     }
@@ -1306,18 +1306,18 @@ struct Reloading {
 /// The config manager, with the hooks of the server, before the serial witness and the recovery.
 fn open_manager(
     roots: &Roots,
+    control: state::ControlStore,
     path: &QueryPath,
     reloading: &Reloading,
 ) -> Result<config::ConfigManager, Box<dyn std::error::Error>> {
-    // Finish what the last run left half done, before anything else writes.
-    // A command left staged is activated, which is safe to repeat. A change of
-    // records whose transaction is in a journal is finished, one whose
-    // journals or marks could not all be read waits, and any other command left recorded and never
-    // staged is written off.
+    // Finish what the last run left half done, before anything else writes. A command left staged
+    // is activated, which is safe to repeat. A change of records whose transaction is in a journal
+    // is finished, one whose journals or marks could not all be read waits, and any other command
+    // left recorded and never staged is written off.
     //
-    // It runs before anything else touches the state root, so the pointer is
-    // settled before anything reads it.
-    let manager = with_hooks(config::ConfigManager::open(roots)?, &reloading.reload)
+    // It runs before anything else touches the state root, so the pointer is settled before
+    // anything reads it. `control` is the ledger that the step of the state file opened.
+    let manager = with_hooks(config::open_started(roots, control)?, &reloading.reload)
         .with_live(Arc::clone(&reloading.live))
         .with_commit(Box::new(Served(Arc::clone(&reloading.reload))))
         // The zones that an update publishes, which reach the query path without a commit of a

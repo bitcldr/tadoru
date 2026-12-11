@@ -420,7 +420,7 @@ fn seeded(
         &CallerId::new(caller.clone()).unwrap(),
         &IdempotencyKey::new(key).unwrap(),
     );
-    let store = state::ControlStore::open(state_root).unwrap();
+    let store = state::state_file::testing::control(state_root).unwrap();
     // The running revision, which the pointer of the generations names.
     let revision: u64 = std::fs::read_to_string(state_root.join("generations/current"))
         .unwrap()
@@ -495,7 +495,7 @@ fn body() -> state::AnswerBody {
 /// The journal of zone `home` under `state_root` and its highest sequence, as the ledger holds
 /// them.
 fn journal_of(state_root: &Path) -> ([u8; 16], u64) {
-    let connection = rusqlite::Connection::open(state_root.join("control.sqlite")).unwrap();
+    let connection = rusqlite::Connection::open(state_root.join(state::STATE_FILE)).unwrap();
     let journal: Vec<u8> = connection
         .query_row(
             "SELECT journal FROM journals WHERE zone = 'home' ORDER BY recorded DESC LIMIT 1",

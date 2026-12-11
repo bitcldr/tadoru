@@ -48,16 +48,25 @@ pub(super) fn listed(dir: &tempfile::TempDir) -> Result<WitnessListing, WitnessC
     witness_list(&roots_of(dir))
 }
 
-/// Whether anything of the store stands in the state root of `dir`.
-fn store_stands(dir: &tempfile::TempDir) -> bool {
-    ["state.sqlite", "state.sqlite-wal", "state.sqlite-shm"]
-        .iter()
-        .any(|name| state_root(dir).join(name).exists())
+/// Whether the state file of `dir` holds the part `serials`, read with no write.
+pub(super) fn store_stands(dir: &tempfile::TempDir) -> bool {
+    let file = state_root(dir).join(state::STATE_FILE);
+    let connection =
+        rusqlite::Connection::open_with_flags(&file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    connection
+        .query_row(
+            "SELECT count(*) FROM schema_parts WHERE part = 'serials'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+        > 0
 }
 
-/// With no mark, `list` says that no start made the witness, and no command makes a file. The
+/// With no mark, `list` says that no start made the witness, and no command makes the part. The
 /// control: after a start, `list` reads the rows. Break: let a command open the store with no
-/// mark, and a file appears.
+/// mark, and the part appears.
 #[test]
 fn with_no_mark_no_command_makes_the_witness() {
     let (dir, manager, _live) = serving();
@@ -86,8 +95,8 @@ fn with_no_mark_no_command_makes_the_witness() {
 /// The three states that `list` tells apart. A part with no mark is a first start that did not
 /// finish: `list` and a command say so, and the command writes no mark. A part whose last rows sit
 /// in the `-wal` of the state file reads with them, and `list` changes no byte of the file or of
-/// its log. A command opens it as it stands, which is the control. A mark with no state file is a
-/// loss: `list` moves nothing, and a command refuses it and makes nothing, because only a start
+/// its log. A command opens it as it stands, which is the control. A mark with no part `serials` is
+/// a loss: `list` moves nothing, and a command refuses it and makes nothing, because only a start
 /// makes the witness again. Breaks: open the part as a writer before the look, and the part
 /// appears. Make the witness again in a command.
 #[test]
@@ -148,9 +157,7 @@ fn list_and_a_command_tell_an_unfinished_start_a_log_and_a_loss_apart() {
     assert_eq!(opened.found, WitnessFound::Marked);
     drop(opened);
 
-    for name in names {
-        let _ = std::fs::remove_file(state_root(&dir).join(name));
-    }
+    state::testing::witness_dropped(&state_root(&dir)).unwrap();
     assert!(matches!(listed(&dir).unwrap(), WitnessListing::Lost { .. }));
     assert!(!store_stands(&dir));
     let error = stopped(&dir).open_for_command("accept", NOW).unwrap_err();
@@ -184,7 +191,7 @@ fn a_state_file_with_no_part_stays_as_it_was() {
             hand.execute_batch(&statements).unwrap();
         }
         if !marked {
-            rusqlite::Connection::open(state_root(&dir).join(state::control::FILE))
+            rusqlite::Connection::open(state_root(&dir).join(state::STATE_FILE))
                 .unwrap()
                 .execute("DELETE FROM witness_since", [])
                 .unwrap();
@@ -358,14 +365,15 @@ pub(super) fn raised_by_hand(
     }
 }
 
-/// A finished witness whose mark is gone and whose part does not read, or whose file is gone and
-/// whose log stands, is refused by a command with no mark: the store may hold a whole history whose
-/// mark alone was lost. `list` names it as a loss that a start reads first, and the command leaves
-/// every name and octet of the state file and no mark. With the mark, the command refuses it too,
-/// and says that a start makes it again. Break: remake the part in a command, and the files change.
+/// A finished witness whose mark is gone and whose part does not read is refused by a command with
+/// no mark: the store may hold a whole history whose mark alone was lost. `list` names it as a loss
+/// that a start reads first, and the command leaves every name and octet of the state file and no
+/// mark. With the mark, the command refuses it too, and says that a start makes it again. A root
+/// whose state file is gone takes no command, because the open of the manager refuses it first.
+/// Break: remake the part in a command, and the files change.
 #[test]
 fn a_command_with_no_mark_refuses_a_damaged_store_and_changes_nothing() {
-    for (marked, orphan) in [(true, false), (false, false), (false, true)] {
+    for marked in [true, false] {
         let (dir, manager, _live) = serving();
         drop(manager);
         let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
@@ -379,16 +387,10 @@ fn a_command_with_no_mark_refuses_a_damaged_store_and_changes_nothing() {
                 .unwrap();
         }
         let file = state_root(&dir).join("state.sqlite");
-        match orphan {
-            true => {
-                std::fs::remove_file(&file).unwrap();
-                std::fs::write(state_root(&dir).join("state.sqlite-wal"), b"log").unwrap();
-            }
-            false => rusqlite::Connection::open(&file)
-                .unwrap()
-                .execute_batch("DELETE FROM store")
-                .unwrap(),
-        }
+        rusqlite::Connection::open(&file)
+            .unwrap()
+            .execute_batch("DELETE FROM store")
+            .unwrap();
         let before = store_files(&dir);
         let listed = listed(&dir).unwrap();
         match marked {
@@ -679,7 +681,7 @@ fn a_crash_before_step_1_after_a_remake_leaves_the_mark_of_a_lost_history() {
             (store.file().unwrap().lineage, store.read_all().unwrap())
         };
         if lost {
-            std::fs::remove_file(state_root(&dir).join("state.sqlite")).unwrap();
+            state::testing::witness_dropped(&state_root(&dir)).unwrap();
             let refused =
                 stopped(&dir)
                     .witness()
@@ -688,10 +690,7 @@ fn a_crash_before_step_1_after_a_remake_leaves_the_mark_of_a_lost_history() {
                 matches!(refused, Err(WitnessCommandError::Lost(_))),
                 "{refused:?}"
             );
-            assert!(
-                !state_root(&dir).join("state.sqlite").exists(),
-                "no command makes it"
-            );
+            assert!(!store_stands(&dir), "no command makes it");
         } else {
             stop_next_witness_command_for_tests(WitnessCommandStop::BeforeStepOne);
             let stopped_here =
@@ -918,7 +917,7 @@ fn a_raise_after_a_lost_witness_lifts_its_apex_alone() {
     let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
     replayed.unwrap();
     drop(manager);
-    std::fs::remove_file(state_root(&dir).join("state.sqlite")).unwrap();
+    state::testing::witness_dropped(&state_root(&dir)).unwrap();
     let (manager, live, _witness, replayed) = started(&dir, NOW + 10, |_| {});
     replayed.unwrap();
     for id in ["example-test", "lab-test"] {
@@ -1039,7 +1038,7 @@ pub(super) fn lost_pair() -> tempfile::TempDir {
     let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
     replayed.unwrap();
     drop(manager);
-    std::fs::remove_file(state_root(&dir).join("state.sqlite")).unwrap();
+    state::testing::witness_dropped(&state_root(&dir)).unwrap();
     let (manager, live, _witness, replayed) = started(&dir, NOW + 10, |_| {});
     replayed.unwrap();
     for id in ["example-test", "lab-test"] {

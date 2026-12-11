@@ -540,7 +540,11 @@ fn a_start_beside_an_account_command_waits_for_it_then_recovers() {
 fn an_older_part_that_reads_whole_is_migrated() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join(FILE);
-    drop(sqlite_base::part::make(&path).unwrap());
+    // A file with the ledger alone, which every file that a start took holds.
+    let made = sqlite_base::part::make(&path).unwrap();
+    sqlite_base::part::migrate_part(&made, &path, Part::Control, crate::control::MIGRATIONS)
+        .unwrap();
+    drop(made);
     let inode = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&path).unwrap());
     let found = start(root.path());
     assert_eq!(found.found, TimesFound::Read);
@@ -661,18 +665,18 @@ fn a_part_of_a_later_build_refuses_the_start() {
     written(root.path());
     unchecked(
         root.path(),
-        "INSERT INTO schema_parts (part, version) VALUES ('control', 30)",
+        "INSERT INTO schema_parts (part, version) VALUES ('query_log', 30)",
     );
     let before = bytes_of(root.path());
     let refused = opened(root.path()).unwrap_err();
     assert!(
-        matches!(&refused, StateFileError::PartOfAnotherBuild { part, .. } if part == "control"),
+        matches!(&refused, StateFileError::PartOfAnotherBuild { part, .. } if part == "query_log"),
         "{refused:?}"
     );
     assert_eq!(
         refused.to_string(),
         format!(
-            "{}: it holds the part control, which this build keeps in a file of its own, so a \
+            "{}: it holds the part query_log, which this build keeps in a file of its own, so a \
              later build wrote it. Nothing was changed. Start that build again",
             root.path().join(FILE).display()
         )
@@ -681,11 +685,11 @@ fn a_part_of_a_later_build_refuses_the_start() {
 }
 
 /// A damaged page that the parts share, here the schema on page 1 after the header, refuses the
-/// start, and is no refusal of a restore that puts the accounts of its archive in place: the
-/// restore makes the file again with them, and the old one goes aside. A restore that keeps the
-/// accounts of the node refuses, since they do not read. A file of another program, by its header,
-/// refuses both, and stays as it was. Breaks: refuse the damaged schema before the mark (the
-/// restore has no way back), or salvage the file of another program.
+/// start. The check of a restore that puts the accounts of its archive in place passes it, and one
+/// that keeps the accounts of the node refuses, since they do not read. The parts of the restore
+/// then refuse too, since the ledger of the node does not copy and nothing makes it again, and the
+/// file stays. A file of another program, by its header, refuses both, and stays as it was.
+/// Breaks: make the ledger again in the new file, or salvage the file of another program.
 #[test]
 fn a_damaged_schema_refuses_a_start_and_a_restore_makes_the_file_again() {
     let root = tempfile::tempdir().unwrap();
@@ -724,33 +728,25 @@ fn a_damaged_schema_refuses_a_start_and_a_restore_makes_the_file_again() {
     );
     assert_eq!(bytes_of(root.path()), before, "the check before the mark");
     let held = AuthLock::take_waiting(root.path(), || {}).unwrap();
-    let emptied = restore_parts(
+    let refused = restore_parts(
         &pinned(root.path()),
         &held,
         None,
         Some(&accounts),
         crate::state_file::RestoreWitness::Kept,
     )
-    .unwrap()
-    .times;
+    .unwrap_err();
     drop(held);
-    assert!(
-        matches!(&emptied, TimesEmptied::Replaced { moved } if !moved.is_empty()),
-        "{emptied:?}"
-    );
-    // The copy of the witness of the node attaches the damaged file to read alone, which can leave
-    // its -wal and its -shm, and those go aside with it.
-    let aside = beside(root.path());
-    assert!(
-        aside.contains(&String::from("state.sqlite.damaged"))
-            && aside.iter().all(|name| ["", "-wal", "-shm"]
-                .iter()
-                .any(|side| *name == format!("state.sqlite.damaged{side}"))),
-        "{aside:?}"
-    );
-    let times = start(root.path());
-    assert_eq!(times.found, TimesFound::Read);
-    assert!(times.zones.is_empty());
+    assert!(refused.to_string().contains("unable to open"), "{refused}");
+    // The copy of the ledger of the node reads the file, and a reader of a file in WAL mode can
+    // build its `-shm` and an empty `-wal`: no byte of the file changes.
+    let read: Vec<(String, Vec<u8>)> = bytes_of(root.path())
+        .into_iter()
+        .filter(|(name, bytes)| {
+            !(name.ends_with("-shm") || (name.ends_with("-wal") && bytes.is_empty()))
+        })
+        .collect();
+    assert_eq!(read, before, "the parts of the restore");
 
     let root = tempfile::tempdir().unwrap();
     raw(root.path())
@@ -895,7 +891,7 @@ fn a_hot_journal_is_copied_with_the_file() {
         let raw = Connection::open(&file).unwrap();
         raw.execute_batch(
             "PRAGMA journal_mode = DELETE; PRAGMA cache_size = 1; BEGIN IMMEDIATE; \
-             INSERT INTO schema_parts (part, version) VALUES ('control', 30); \
+             INSERT INTO schema_parts (part, version) VALUES ('query_log', 30); \
              CREATE TABLE filler (blob BLOB); \
              WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) \
              INSERT INTO filler SELECT randomblob(1000) FROM n;",
@@ -924,7 +920,7 @@ fn a_hot_journal_is_copied_with_the_file() {
                 .collect::<rusqlite::Result<_>>()
         });
     match &parts {
-        Ok(parts) => assert!(parts.contains(&String::from("control")), "{parts:?}"),
+        Ok(parts) => assert!(parts.contains(&String::from("query_log")), "{parts:?}"),
         Err(error) => assert!(error.to_string().contains("malformed"), "{error}"),
     }
     drop(connection);
@@ -1135,7 +1131,10 @@ fn with_no_file_the_dry_run_reads_the_side_files_as_the_run_does() {
     for side in [None, Some("-wal"), Some("-shm"), Some("-journal")] {
         for marked in [true, false] {
             let root = tempfile::tempdir().unwrap();
-            let control = crate::ControlStore::open(root.path()).unwrap();
+            // The ledger whose mark the restore goes by, of a state file of its own: the root of
+            // the restore holds no state file.
+            let ledger = tempfile::tempdir().unwrap();
+            let control = crate::state_file::testing::control(ledger.path()).unwrap();
             if marked {
                 control.mark_witness_since(UnixSeconds::new(1)).unwrap();
             }

@@ -514,7 +514,7 @@ mod tests {
 
     fn fresh() -> (tempfile::TempDir, ControlStore) {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         (dir, store)
     }
 
@@ -772,8 +772,8 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let first = ControlStore::open(dir.path()).unwrap();
-        let second = ControlStore::open(dir.path()).unwrap();
+        let first = crate::state_file::testing::control(dir.path()).unwrap();
+        let second = crate::state_file::testing::control(dir.path()).unwrap();
         audit(&first, &id_of(1, 0), 1, None);
         let request = RecordRequest {
             key: RecordKey::new([2; 16]),
@@ -908,7 +908,7 @@ mod tests {
     #[test]
     fn migration_12_stops_on_a_command_of_the_prefix_that_is_no_record_change() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(super::super::super::FILE);
+        let path = dir.path().join(crate::state_file::STATE_FILE);
         let foreign = [
             (id_of(1, 0), "api", Some(3), "received"),
             (id_of(2, 0), "filesystem", None, "staged"),
@@ -949,16 +949,18 @@ mod tests {
         assert!(!message.contains(&id_of(4, 0)), "{message}");
         let version: i64 = rusqlite::Connection::open(&path)
             .unwrap()
-            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT version FROM schema_parts WHERE part = 'control'",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(version, 11, "nothing written");
         rusqlite::Connection::open(&path)
             .unwrap()
             .execute("DELETE FROM commands WHERE id <> ?1", [id_of(4, 0)])
             .unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         assert_eq!(count(&store, AUDIT_COUNT), 1);
     }
 
@@ -1061,7 +1063,7 @@ mod tests {
     #[test]
     fn the_count_of_the_audit_is_exact() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(super::super::super::FILE);
+        let path = dir.path().join(crate::state_file::STATE_FILE);
         {
             let connection = super::super::super::open(
                 &path,
@@ -1079,7 +1081,7 @@ mod tests {
                     .unwrap();
             }
         }
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         let exact = |store: &ControlStore| {
             let connection = store.lock_for_tests();
             let kept: i64 = connection

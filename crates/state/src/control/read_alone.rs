@@ -1,9 +1,54 @@
-//! The open of the ledger to read alone, with the server stopped: the look at its side files, how
-//! long it waits for a lock, and the words of a log that only a writer recovers.
+//! The open of the ledger to read alone, with the server stopped: the look at the state file and
+//! its side files, the refusal of a file with no part, how long it waits for a lock, and the words
+//! of a log that only a writer recovers.
 
 use std::path::Path;
 
 use crate::error::StoreError;
+
+/// Refuse the state file at `path` for a read alone where it is no regular file, a link, or a file
+/// that this user cannot read, with what to do: looked at with no link followed and no wait, so a
+/// FIFO refuses at once. A file that does not stand is [`StoreError::NoStateFile`].
+pub(super) fn readable(path: &Path) -> Result<(), StoreError> {
+    use rustix::fs::{FileType, Mode, OFlags};
+    let refused = |problem: String| StoreError::Unopenable {
+        path: path.to_path_buf(),
+        problem,
+    };
+    let opened = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|error| match error {
+        rustix::io::Errno::NOENT => StoreError::NoStateFile {
+            path: path.to_path_buf(),
+        },
+        rustix::io::Errno::ACCESS | rustix::io::Errno::PERM => refused(String::from(
+            "cannot be read by this user. It is the server's alone: run the command as the user \
+             of the server, or as root",
+        )),
+        rustix::io::Errno::LOOP => refused(String::from("is a link, not a regular file")),
+        error => refused(std::io::Error::from(error).to_string()),
+    })?;
+    let stat = rustix::fs::fstat(&opened)
+        .map_err(|error| refused(std::io::Error::from(error).to_string()))?;
+    match FileType::from_raw_mode(stat.st_mode) {
+        FileType::RegularFile => Ok(()),
+        _ => Err(refused(String::from("is not a regular file"))),
+    }
+}
+
+/// The refusal of a state file at `path` that holds no part `control`: only a start makes it.
+pub(super) fn no_part(path: &Path) -> StoreError {
+    StoreError::Refused {
+        problem: format!(
+            "{} holds no part control, the ledger: only a start of the server makes it, and a \
+             start refuses a state file without it. Restore an archive",
+            path.display()
+        ),
+    }
+}
 
 /// How long a read of the ledger with the server stopped waits for a lock of SQLite, such as the
 /// lock of a `-shm` that another connection builds.
@@ -50,7 +95,7 @@ pub(super) fn needs_a_writer(error: &rusqlite::Error) -> bool {
 ///
 /// The state root is the bound of trust here. The look and the open of SQLite are two steps, so a
 /// process that changes the state root between them can still put a second name in place, but such
-/// a process can already replace `control.sqlite` itself. The look stops a name that stands before
+/// a process can already replace the state file itself. The look stops a name that stands before
 /// the read, such as one that an operator left.
 pub(super) fn sides_plain(path: &Path) -> Result<(), StoreError> {
     use std::os::unix::fs::MetadataExt as _;

@@ -9,10 +9,11 @@ use tadoru_core::{Revision, UnixSeconds};
 
 use tadoru_core::{CommandId, CommandState};
 
-use super::super::{ControlStore, FILE, JournalPlace};
+use super::super::{ControlStore, JournalPlace};
 use super::batch::{WALL, frame, kept_from, later, stamp};
 use super::tests::{command, fresh, snapshot};
 use crate::error::StoreError;
+use crate::state_file::STATE_FILE as FILE;
 
 fn id(text: &str) -> CommandId {
     CommandId::new(text).unwrap()

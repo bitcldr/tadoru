@@ -50,7 +50,7 @@ fn intent() -> WitnessIntent {
 /// A ledger in `root` with the mark at 77 and the audit rows of A and B, each with an actor that
 /// fills most of a page, so each lies on a leaf page of its own. `states` are their states.
 fn ledger(root: &Path, states: [AuditState; 2]) {
-    let store = ControlStore::open(root).unwrap();
+    let store = crate::state_file::testing::control(root).unwrap();
     store.mark_witness_since(UnixSeconds::new(77)).unwrap();
     let file = WitnessFile {
         made_at: UnixSeconds::new(1),
@@ -77,7 +77,7 @@ fn ledger(root: &Path, states: [AuditState; 2]) {
 /// Damage the page of the ledger in `root` that holds `needle`, or the root page of the table
 /// `table`: its type of page, so a read of it fails with `SQLITE_CORRUPT`.
 fn damage(root: &Path, at: Damage<'_>) {
-    let path = root.join(super::FILE);
+    let path = root.join(crate::state_file::STATE_FILE);
     let (page, size) = {
         let connection = rusqlite::Connection::open(&path).unwrap();
         let size: u64 = connection
@@ -129,7 +129,7 @@ fn a_damaged_page_leaves_out_only_the_rows_on_it() {
     let node = tempfile::tempdir().unwrap();
     ledger(node.path(), [AuditState::Applied, AuditState::Applied]);
     damage(node.path(), Damage::Holding("b".repeat(3000).as_bytes()));
-    let before = std::fs::read(node.path().join(super::FILE)).unwrap();
+    let before = std::fs::read(node.path().join(crate::state_file::STATE_FILE)).unwrap();
     let to = tempfile::tempdir().unwrap();
     let copy = copied(node.path(), to.path()).unwrap();
     assert!(
@@ -142,7 +142,7 @@ fn a_damaged_page_leaves_out_only_the_rows_on_it() {
     assert_eq!(state_of(&copy.store, A), Some(AuditState::Applied));
     assert_eq!(state_of(&copy.store, B), None);
     assert_eq!(
-        std::fs::read(node.path().join(super::FILE)).unwrap(),
+        std::fs::read(node.path().join(crate::state_file::STATE_FILE)).unwrap(),
         before
     );
 }
@@ -164,12 +164,34 @@ fn a_damaged_page_under_the_mark_gives_an_unknown_mark() {
     assert_eq!(state_of(&copy.store, A), Some(AuditState::Applied));
 }
 
+/// The page of the versions of the parts is damaged, so the read of the version of the ledger
+/// meets the damage before any copy. The copy takes the damaged branch: the point reads of the
+/// copy meet the same damage, so the mark is unknown and no row comes over, and the copy does not
+/// refuse. Break: refuse a read of the version that meets damage.
+#[test]
+fn a_damaged_page_under_the_versions_of_the_parts_takes_the_damaged_branch() {
+    let node = tempfile::tempdir().unwrap();
+    ledger(node.path(), [AuditState::Applied, AuditState::Received]);
+    damage(node.path(), Damage::Root("schema_parts"));
+    let to = tempfile::tempdir().unwrap();
+    let copy = copied(node.path(), to.path()).unwrap();
+    assert!(
+        matches!(&copy.ledger, NodeLedger::Damaged { problem } if problem.contains("malformed")),
+        "{:?}",
+        copy.ledger
+    );
+    assert_eq!(copy.mark, NodeMark::Unknown);
+    assert_eq!(state_of(&copy.store, B), None);
+    copy.audits_of(&[A]).unwrap();
+    assert_eq!(state_of(&copy.store, A), None);
+}
+
 /// A valid ledger copies whole, with its mark. The node file keeps each byte.
 #[test]
 fn a_valid_ledger_copies_whole() {
     let node = tempfile::tempdir().unwrap();
     ledger(node.path(), [AuditState::Applied, AuditState::Received]);
-    let before = std::fs::read(node.path().join(super::FILE)).unwrap();
+    let before = std::fs::read(node.path().join(crate::state_file::STATE_FILE)).unwrap();
     let to = tempfile::tempdir().unwrap();
     let copy = copied(node.path(), to.path()).unwrap();
     assert_eq!(copy.ledger, NodeLedger::Copied);
@@ -180,18 +202,23 @@ fn a_valid_ledger_copies_whole() {
         .settle_witness_command(B, AuditState::Failed, UnixSeconds::new(12))
         .unwrap();
     assert_eq!(
-        std::fs::read(node.path().join(super::FILE)).unwrap(),
+        std::fs::read(node.path().join(crate::state_file::STATE_FILE)).unwrap(),
         before
     );
 }
 
-/// The names in `dir`, each with its bytes.
+/// The names in `dir`, each file with its bytes.
 fn names_of(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
     let mut names: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|entry| {
             let entry = entry.unwrap();
-            (entry.file_name(), std::fs::read(entry.path()).unwrap())
+            // A folder, such as `generations`, by its name alone.
+            let bytes = match entry.file_type().unwrap().is_dir() {
+                true => Vec::new(),
+                false => std::fs::read(entry.path()).unwrap(),
+            };
+            (entry.file_name(), bytes)
         })
         .collect();
     names.sort();
@@ -206,11 +233,11 @@ fn a_ledger_with_its_mark_in_its_log_copies_whole_and_leaves_the_node() {
     let live = tempfile::tempdir().unwrap();
     ledger(live.path(), [AuditState::Applied, AuditState::Applied]);
     let node = tempfile::tempdir().unwrap();
-    let raw = rusqlite::Connection::open(live.path().join(super::FILE)).unwrap();
+    let raw = rusqlite::Connection::open(live.path().join(crate::state_file::STATE_FILE)).unwrap();
     raw.execute_batch("PRAGMA wal_autocheckpoint = 0; UPDATE witness_since SET at = 99")
         .unwrap();
     for side in ["", "-wal"] {
-        let name = format!("{}{side}", super::FILE);
+        let name = format!("{}{side}", crate::state_file::STATE_FILE);
         std::fs::copy(live.path().join(&name), node.path().join(&name)).unwrap();
     }
     drop(raw);
@@ -227,26 +254,34 @@ fn a_ledger_with_its_mark_in_its_log_copies_whole_and_leaves_the_node() {
     );
 }
 
-/// f9 at the copy: no ledger beside a state file gives an unknown mark, and a root that shows a
-/// first start gives no mark. Break: take every missing ledger as a first start.
+/// f9 at the copy: a state file with no part `control` gives an unknown mark, and so does no state
+/// file beside `generations/current` or an older ledger, while a root that shows a first start
+/// gives no mark. Break: take every missing ledger as a first start.
 #[test]
 fn no_ledger_is_a_first_start_only_where_the_root_shows_one() {
     for (beside, mark) in [
-        (Some("state.sqlite"), NodeMark::Unknown),
+        (Some(crate::state_file::STATE_FILE), NodeMark::Unknown),
         (Some("generations/current"), NodeMark::Unknown),
+        (Some(super::super::FILE), NodeMark::Unknown),
         (None, NodeMark::Known(None)),
     ] {
         let node = tempfile::tempdir().unwrap();
         if let Some(beside) = beside {
             let path = node.path().join(beside);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "").unwrap();
+            match beside == crate::state_file::STATE_FILE {
+                // A state file with every part but the ledger.
+                true => drop(sqlite_base::part::make(&path).unwrap()),
+                false => std::fs::write(&path, "").unwrap(),
+            }
         }
+        let before = names_of(node.path());
         let to = tempfile::tempdir().unwrap();
         let copy = copied(node.path(), to.path()).unwrap();
         assert_eq!(copy.ledger, NodeLedger::Absent, "{beside:?}");
         assert_eq!(copy.mark, mark, "{beside:?}");
-        assert!(!node.path().join(super::FILE).exists());
+        assert_eq!(copy.store.witness_since().unwrap(), None, "{beside:?}");
+        assert_eq!(names_of(node.path()), before, "{beside:?}");
     }
 }
 
@@ -257,14 +292,18 @@ fn a_ledger_past_the_build_refuses() {
     let node = tempfile::tempdir().unwrap();
     ledger(node.path(), [AuditState::Applied, AuditState::Applied]);
     let later = super::MIGRATIONS.iter().map(|m| m.version).max().unwrap() + 1;
-    rusqlite::Connection::open(node.path().join(super::FILE))
+    rusqlite::Connection::open(node.path().join(crate::state_file::STATE_FILE))
         .unwrap()
-        .execute("INSERT INTO schema_version (version) VALUES (?1)", [later])
+        .execute(
+            "UPDATE schema_parts SET version = ?1 WHERE part = 'control'",
+            [later],
+        )
         .unwrap();
     let to = tempfile::tempdir().unwrap();
     let refused = copied(node.path(), to.path()).err().unwrap();
     assert!(
-        matches!(refused, StoreError::SchemaFromTheFuture { found, .. } if found == later),
+        matches!(&refused, StoreError::PartFromTheFuture { found, path, .. }
+            if *found == later && path == &node.path().join(crate::state_file::STATE_FILE)),
         "{refused}"
     );
 }
@@ -284,11 +323,10 @@ fn an_error_of_the_disk_refuses() {
     );
 }
 
-/// f5 inside SQLite: an error of SQLite that shows no damage refuses, in the copy of the whole
-/// ledger and in a point read of the branch of damage. The copy goes into a directory that this
-/// user cannot write, so `VACUUM INTO` fails with `SQLITE_CANTOPEN`, and the point read fails with
-/// `SQLITE_IOERR`. Break: take every error as damage, and the refusal comes from the open of a new
-/// store instead.
+/// f5 inside SQLite: an error that shows no damage refuses, in the make of the copy of the ledger
+/// and in a point read of the branch of damage. The copy goes into a directory that this user
+/// cannot write, so the make of its state file fails, and the point read fails with
+/// `SQLITE_IOERR`. Break: take every error as damage, and the point read gives no audit row.
 #[test]
 fn an_error_of_sqlite_that_shows_no_damage_refuses() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -304,7 +342,7 @@ fn an_error_of_sqlite_that_shows_no_damage_refuses() {
     std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
     let refused = refused.unwrap().to_string();
     assert!(
-        refused.contains("copying the ledger of the node") && refused.contains("unable to open"),
+        refused.contains(&shut.display().to_string()) && refused.contains("Permission denied"),
         "{refused}"
     );
     damage(node.path(), Damage::Holding("b".repeat(3000).as_bytes()));
@@ -353,7 +391,7 @@ fn a_changed_object_makes_its_read_unavailable() {
     for (case, sql) in cases {
         let node = tempfile::tempdir().unwrap();
         ledger(node.path(), [AuditState::Received, AuditState::Applied]);
-        rusqlite::Connection::open(node.path().join(super::FILE))
+        rusqlite::Connection::open(node.path().join(crate::state_file::STATE_FILE))
             .unwrap()
             .execute_batch(sql)
             .unwrap();

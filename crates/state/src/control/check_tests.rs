@@ -7,8 +7,9 @@ use std::path::Path;
 use rusqlite::Connection;
 use tadoru_core::{ChangeOrigin, CommandId, CommandState, Revision, UnixSeconds};
 
-use super::{ControlStore, FILE, JournalPlace};
+use super::{ControlStore, JournalPlace};
 use crate::error::StoreError;
+use crate::state_file::STATE_FILE as FILE;
 
 fn id(name: &str) -> CommandId {
     CommandId::new(name).unwrap()
@@ -24,7 +25,7 @@ fn api() -> ChangeOrigin {
 /// place of a journal and the mark of the witness.
 fn ledger() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     store
         .record(&id("c-1"), &api(), "a change", UnixSeconds::new(100))
         .unwrap();
@@ -72,10 +73,10 @@ fn refused(dir: &Path, table: &str, words: &str) {
 }
 
 /// A missing table, a missing column, an extra trigger on a table of the ledger, the text of an
-/// index changed, and each kind of object named `schema_parts`: each refuses the open as damage of
-/// the schema, with the part named, and the file keeps each byte. Breaks: skip the check, and the
-/// open goes on; hold the names of the tables alone, and the column, the trigger and the index
-/// pass; pass the objects named `schema_parts`, as the rule of a part does.
+/// index changed, and a trigger named `schema_parts`: each refuses the open as damage of the
+/// schema, with the part named, and the file keeps each byte. Breaks: skip the check, and the open
+/// goes on. Hold the names of the tables alone, and the column, the trigger and the index pass.
+/// Pass each object named `schema_parts`, and the trigger of that name passes.
 #[test]
 fn a_changed_schema_refuses_the_open() {
     // An index of `commands` at the newest version, by the ledger itself.
@@ -101,23 +102,11 @@ fn a_changed_schema_refuses_the_open() {
             "the trigger \"extra\"",
         ),
         (changed_index.as_str(), index.as_str()),
-        // The rule of a part passes each object named `schema_parts`, which a ledger of its own
-        // never holds: a trigger, a table in another case, and an index.
+        // The table of the versions of the parts is the file's: a trigger of its name, which
+        // stands beside the table, is no object of the file.
         (
             "CREATE TRIGGER schema_parts AFTER INSERT ON commands BEGIN SELECT 1; END",
-            "the trigger \"schema_parts\"",
-        ),
-        (
-            "CREATE TABLE SCHEMA_PARTS (part TEXT)",
-            "the table \"SCHEMA_PARTS\"",
-        ),
-        (
-            "CREATE TABLE schema_parts (part TEXT)",
-            "the table \"schema_parts\"",
-        ),
-        (
-            "CREATE INDEX schema_parts ON commands (summary)",
-            "the index \"schema_parts\"",
+            "is not the table of the versions of the parts",
         ),
     ] {
         let dir = ledger();
@@ -133,9 +122,11 @@ fn a_changed_schema_refuses_the_open() {
 fn version(dir: &Path) -> u32 {
     Connection::open(dir.join(FILE))
         .unwrap()
-        .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT version FROM schema_parts WHERE part = 'control'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap()
 }
 
@@ -190,38 +181,16 @@ fn an_older_ledger_with_a_changed_schema_refuses_before_its_migrations() {
     assert_eq!(bytes(dir.path()), before, "the open changed the file");
 
     let dir = older("");
-    ControlStore::open(dir.path()).unwrap().close().unwrap();
+    crate::state_file::testing::control(dir.path())
+        .unwrap()
+        .close()
+        .unwrap();
     assert!(version(dir.path()) > 22);
 }
 
-/// The check before the migrations reads the version and the objects in one snapshot: a migration
-/// by another connection between the two reads, from 22 to 23, leaves the check with the objects
-/// of 22, which pass. Break: read the two outside one transaction, and the objects of 23 meet the
-/// reference of 22.
-#[test]
-fn the_check_before_the_migrations_reads_one_snapshot() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(FILE);
-    drop(super::open(&path, super::Durability::Flush, &super::MIGRATIONS[..22]).unwrap());
-    let migrated = path.clone();
-    let through_23 = &super::MIGRATIONS[..23];
-    super::check::between_for_tests(move || {
-        drop(super::open(&migrated, super::Durability::Flush, through_23).unwrap());
-    });
-    super::check::before_migrations(&path).unwrap();
-    assert_eq!(
-        version(dir.path()),
-        23,
-        "the migration ran between the two reads"
-    );
-}
-
-/// A damaged first page that reads as an empty schema, a leaf with no cells, refuses the open
-/// before a migration makes the ledger again over the pages that it lost, and the file keeps each
-/// byte. A file of no bytes, and a file with only an empty table of the versions, as a first open
-/// that stopped part way leaves it, still open as new. Break: pass a file that reads as new with no
-/// check of its pages, and the open goes on to the migrations, which fail on the damaged file with
-/// `MigrationFailed` in place of a refusal of the part.
+/// A damaged first page that reads as an empty schema, a leaf with no cells, refuses the open as
+/// no state file, and the file keeps each byte: no open makes the ledger, so none makes it again
+/// over the pages that it lost. Break: make the part where the file holds none.
 #[test]
 fn a_first_page_that_reads_as_an_empty_schema_refuses_the_open() {
     use std::io::{Seek as _, SeekFrom, Write as _};
@@ -239,36 +208,15 @@ fn a_first_page_that_reads_as_an_empty_schema_refuses_the_open() {
         panic!("a ledger whose first page lost its schema opened");
     };
     assert!(
-        matches!(
-            &error,
-            StoreError::Unreadable {
-                table: "sqlite_master",
-                id,
-                ..
-            } if id == super::check::OF_THE_PART
-        ),
+        matches!(&error, StoreError::NotTheStateFile { .. }),
         "{error:?}"
     );
     assert_eq!(bytes(dir.path()), before, "the open changed the file");
-
-    let empty = tempfile::tempdir().unwrap();
-    std::fs::write(empty.path().join(FILE), b"").unwrap();
-    ControlStore::open(empty.path()).unwrap().close().unwrap();
-    assert!(version(empty.path()) > 22);
-
-    let stopped = tempfile::tempdir().unwrap();
-    Connection::open(stopped.path().join(FILE))
-        .unwrap()
-        .execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
-        .unwrap();
-    ControlStore::open(stopped.path()).unwrap().close().unwrap();
-    assert!(version(stopped.path()) > 22);
 }
 
 /// A full ledger whose page 1 is the page 1 of an empty file, which counts one page, passes a check
-/// of the file, which visits only the pages that the header counts. The open refuses it before a
-/// migration makes the ledger again over the pages past that count, and the file keeps each byte.
-/// Break: drop the check of the size of the file.
+/// of the file, which visits only the pages that the header counts. The open refuses it as no
+/// state file, and the file keeps each byte. Break: make the part where the file holds none.
 #[test]
 fn a_page_1_of_an_empty_file_over_a_ledger_refuses_the_open() {
     let dir = ledger();
@@ -304,21 +252,8 @@ fn a_page_1_of_an_empty_file_over_a_ledger_refuses_the_open() {
         panic!("a page 1 of an empty file over a ledger opened");
     };
     assert!(
-        matches!(
-            &error,
-            StoreError::Unreadable {
-                table: "sqlite_master",
-                id,
-                ..
-            } if id == super::check::OF_THE_PART
-        ),
+        matches!(&error, StoreError::NotTheStateFile { .. }),
         "{error:?}"
-    );
-    assert!(
-        error
-            .to_string()
-            .contains("past the 1 that its snapshot counts"),
-        "{error}"
     );
     assert_eq!(bytes(dir.path()), before, "the open changed the file");
 }
@@ -459,7 +394,7 @@ fn a_value_that_a_start_does_not_read_refuses_the_open() {
 #[test]
 fn a_read_alone_keeps_one_snapshot() {
     let dir = tempfile::tempdir().unwrap();
-    let writer = ControlStore::open(dir.path()).unwrap();
+    let writer = crate::state_file::testing::control(dir.path()).unwrap();
     writer
         .record(&id("c-1"), &api(), "a change", UnixSeconds::new(100))
         .unwrap();
@@ -502,7 +437,7 @@ fn each_read_runs_inside_the_one_transaction_of_a_read_alone() {
     use tadoru_core::Again;
     let dir = ledger();
     let alone = ControlStore::open_read_only(dir.path()).unwrap();
-    let writer = ControlStore::open(dir.path()).unwrap();
+    let writer = crate::state_file::testing::control(dir.path()).unwrap();
     writer
         .record(&id("c-2"), &api(), "a change", UnixSeconds::new(200))
         .unwrap();
@@ -580,8 +515,11 @@ fn a_read_alone_refuses_a_side_file_with_a_second_name_or_of_another_kind() {
 fn a_row_only_in_the_log_reads_alone() {
     let dir = tempfile::tempdir().unwrap();
     // The first open makes the tables, and its close folds them into the file.
-    ControlStore::open(dir.path()).unwrap().close().unwrap();
-    let writer = ControlStore::open(dir.path()).unwrap();
+    crate::state_file::testing::control(dir.path())
+        .unwrap()
+        .close()
+        .unwrap();
+    let writer = crate::state_file::testing::control(dir.path()).unwrap();
     writer
         .lock_for_tests()
         .execute_batch("PRAGMA wal_autocheckpoint = 0")
@@ -626,7 +564,7 @@ fn the_triggers_come_back_after_a_write_without_them() {
         assert_eq!(wrote.is_ok(), passes, "{write}: {wrote:?}");
         super::check::check(&connection).unwrap_or_else(|error| panic!("{write}: {error}"));
         drop(connection);
-        ControlStore::open(dir.path()).unwrap();
+        crate::state_file::testing::control(dir.path()).unwrap();
     }
 }
 
@@ -638,7 +576,7 @@ fn the_triggers_come_back_after_a_write_without_them() {
 #[test]
 fn a_lost_table_fails_the_reads_that_name_it() {
     let dir = ledger();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     assert_eq!(store.highest_sequence([3; 16]).unwrap(), Some(1));
     let lost = store.lose_table_for_tests("journal_highest");
     assert!(
@@ -646,7 +584,7 @@ fn a_lost_table_fails_the_reads_that_name_it() {
         "the store that holds it"
     );
     drop(store);
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     assert!(
         store.highest_sequence([3; 16]).is_err(),
         "a store that opens it"
@@ -654,7 +592,7 @@ fn a_lost_table_fails_the_reads_that_name_it() {
     drop(lost);
     assert_eq!(store.highest_sequence([3; 16]).unwrap(), Some(1));
     let lost = ControlStore::lose_table_at_for_tests(dir.path(), "journal_highest");
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     assert!(
         store.highest_sequence([3; 16]).is_err(),
         "a loss by the root"
@@ -678,12 +616,12 @@ fn the_statements_of_each_open_run_after_its_check() {
         sequence: 1,
     };
     for _ in 0..2 {
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         let refused = store.record_highest(place).unwrap_err().to_string();
         assert!(refused.contains("a test refuses the write"), "{refused}");
     }
     drop(guard);
-    ControlStore::open(dir.path())
+    crate::state_file::testing::control(dir.path())
         .unwrap()
         .record_highest(place)
         .unwrap();
@@ -713,7 +651,10 @@ fn an_open_makes_no_reference_once_one_is_kept() {
     super::check::wanted(newest).unwrap();
     let before = super::check::makes_for_tests();
     for _ in 0..3 {
-        ControlStore::open(dir.path()).unwrap().close().unwrap();
+        crate::state_file::testing::control(dir.path())
+            .unwrap()
+            .close()
+            .unwrap();
         drop(ControlStore::open_read_only(dir.path()).unwrap());
     }
     assert_eq!(super::check::makes_for_tests(), before);
@@ -739,7 +680,10 @@ fn an_open_of_an_older_ledger_makes_no_reference_once_one_is_kept() {
     super::check::wanted(older).unwrap();
     super::check::wanted(newest).unwrap();
     let before = super::check::makes_for_tests();
-    ControlStore::open(dir.path()).unwrap().close().unwrap();
+    crate::state_file::testing::control(dir.path())
+        .unwrap()
+        .close()
+        .unwrap();
     assert_eq!(version(dir.path()), newest, "the open migrated");
     assert_eq!(super::check::makes_for_tests(), before);
 }

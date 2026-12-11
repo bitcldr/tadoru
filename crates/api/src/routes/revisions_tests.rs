@@ -104,7 +104,7 @@ async fn the_history_holds_a_refused_adoption_and_the_one_after_it() {
 async fn the_history_keeps_its_revisions_under_changes_of_records() {
     let (dir, router, _) = served();
     call(&router, patch(r#"{"max_retries":3}"#)).await;
-    let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
+    let ledger = state::state_file::testing::control(&dir.path().join("state")).unwrap();
     let api = tadoru_core::ChangeOrigin::Api {
         user: "admin".into(),
     };
@@ -152,7 +152,7 @@ async fn revisions_of(router: &Router, query: &str) -> (StatusCode, Vec<u64>) {
 async fn the_pages_cover_the_history_once() {
     let (dir, router, _) = served();
     let (_, first) = revisions_of(&router, "?limit=1000").await;
-    let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
+    let ledger = state::state_file::testing::control(&dir.path().join("state")).unwrap();
     let api = tadoru_core::ChangeOrigin::Api {
         user: "admin".into(),
     };
@@ -291,7 +291,7 @@ async fn one_row_of_the_history_runs() {
 async fn running_is_the_live_revision_and_not_the_newest_activated_row() {
     let (dir, router, _) = served();
     call(&router, patch(r#"{"max_retries":3}"#)).await;
-    let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
+    let ledger = state::state_file::testing::control(&dir.path().join("state")).unwrap();
     let id = tadoru_core::CommandId::new("unpublished".to_owned()).unwrap();
     let api = tadoru_core::ChangeOrigin::Api {
         user: "admin".into(),
@@ -498,7 +498,7 @@ async fn each_row_names_what_it_changed() {
     let running = rows.values().find(|row| row["running"] == true).unwrap();
     assert_eq!(running["changed"], named, "{running:?}");
 
-    let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
+    let ledger = state::state_file::testing::control(&dir.path().join("state")).unwrap();
     ledger
         .lock_for_tests()
         .execute("UPDATE commands SET changes = NULL", [])
@@ -523,7 +523,7 @@ async fn restorable_needs_a_record_and_a_row_that_did_not_fail() {
     assert_eq!(refused["restorable"], false);
     assert_eq!(rows[&2]["restorable"], true, "control: {:?}", rows[&2]);
 
-    let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
+    let ledger = state::state_file::testing::control(&dir.path().join("state")).unwrap();
     let id = tadoru_core::CommandId::new(rows[&2]["command"].as_str().unwrap().to_owned());
     let id = id.unwrap();
     let set = |state| {
@@ -611,7 +611,7 @@ async fn a_rollback_to_a_failed_row_is_refused_as_restorable_says() {
     std::fs::remove_dir_all(&pointer).unwrap();
     std::fs::write(&pointer, "2\n").unwrap();
     call(&router, patch(r#"{"max_retries":900}"#)).await;
-    let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
+    let ledger = state::state_file::testing::control(&dir.path().join("state")).unwrap();
     let staged = ledger.by_revision(Revision::new(3)).unwrap().unwrap();
     assert_eq!(staged.state, tadoru_core::CommandState::Failed);
     assert!(staged.generation.is_some(), "the stage recorded it");
@@ -690,7 +690,7 @@ async fn a_row_whose_refusal_was_not_written_is_not_restorable() {
         crate::testing::served_holding(tadoru_core::Role::Admin, std::sync::Arc::clone(&hold));
     drop(writer);
     let router = crate::testing::router(state, crate::Door::Socket);
-    let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
+    let ledger = state::state_file::testing::control(&dir.path().join("state")).unwrap();
     let refuse = |to: &str| {
         let sql = format!(
             "CREATE TRIGGER refuse_{to} BEFORE UPDATE OF state ON commands \

@@ -1,11 +1,9 @@
 //! The line of the mark of a restore that holds the decision of its first preflight about the
-//! serial witness of the node, and the ledger that a restore keeps from the node, put in place.
-
-use std::path::{Path, PathBuf};
+//! serial witness of the node, the selection of a restore, and the publication of its build.
 
 use tadoru_core::UnixSeconds;
 
-use super::{Entry, Message, PinnedRoot, Staged, StoreError, UNFINISHED, failed_at, put_file};
+use super::{Message, PinnedRoot, Staged, StoreError, UNFINISHED, failed_at};
 use crate::control::NodeMark;
 
 /// The start of the third line of the mark, which holds the node mark of the first preflight.
@@ -67,26 +65,6 @@ pub fn marked_node_witness(root: &PinnedRoot) -> Result<Option<NodeMark>, StoreE
             )),
         )),
     }
-}
-
-/// Put the ledger that the restore built at `state/control.sqlite` of its staging directory in
-/// place of the one here, as a file of an archive goes in: for an archive that carries no ledger,
-/// whose ledger the restore keeps from the node. Under the mark.
-///
-/// # Errors
-///
-/// The errors of the placing of a file of the archive.
-pub fn put_kept_ledger(staged: &Staged, root: &PinnedRoot) -> Result<PathBuf, StoreError> {
-    let path = Path::new(crate::control::FILE);
-    let entry = Entry {
-        path: path.to_path_buf(),
-        bytes: 0,
-        blake3: String::new(),
-        encrypted: false,
-    };
-    root.still_at_its_path()?;
-    put_file(staged, root, &entry)?;
-    Ok(root.path().join(path))
 }
 
 impl Staged {

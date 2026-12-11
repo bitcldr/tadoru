@@ -117,7 +117,14 @@ pub(crate) fn hold(
     let wanted_name = |object: &Object| wanted.iter().any(|own| own.is(&object.name));
     let mut own = Vec::new();
     for object in found {
+        // The table of the versions is the file's, and no part holds it. Only a table takes the
+        // name: a trigger of that name stands beside the table, and is read as damage.
         if object.is(SCHEMA_PARTS) {
+            if object.kind != "table" {
+                return Err(format!(
+                    "{object} is not the table of the versions of the parts"
+                ));
+            }
             continue;
         }
         if object.is("sqlite_sequence") {

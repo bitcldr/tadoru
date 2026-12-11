@@ -681,6 +681,7 @@ fn preflighted() -> (tempfile::TempDir, config::ConfigManager) {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    state::state_file::testing::state_file(&roots.state.path).unwrap();
     let root = roots.config.path.clone();
     let manager = config::ConfigManager::open(&roots)
         .unwrap()
@@ -802,6 +803,7 @@ fn the_stop_lets_a_held_change_land_and_refuses_the_next() {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    state::state_file::testing::state_file(&roots.state.path).unwrap();
     let (entered, inside) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let released = std::sync::Mutex::new(released);
@@ -3325,6 +3327,7 @@ fn roots_with(dir: &std::path::Path, node: &str) -> Roots {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    state::state_file::testing::state_file(&roots.state.path).unwrap();
     std::fs::write(roots.config.path.join("node.toml"), node).unwrap();
     roots
 }
@@ -3533,7 +3536,7 @@ fn the_recovery_writes_off_a_staged_revision_whose_certificate_does_not_read() {
                 config::Scope::Local,
             ),
         );
-        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        let control = state::state_file::testing::control(&roots.state.path).unwrap();
         let id = config::CommandId::new("staged").unwrap();
         control
             .record(

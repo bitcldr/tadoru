@@ -196,6 +196,7 @@ fn a_restore_closes_the_stored_answers_of_its_archive() {
     let archive = dir.path().join("backup.tar.gz");
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+    crate::cli::restore::archive_ledger_staged(&staged).unwrap();
     each_key_answers(&staged.directory.path().join("state"));
     let archived = era_of(&staged.directory.path().join("state"));
     drop(staged);
@@ -284,8 +285,7 @@ fn an_archive_with_a_future_era_is_refused() {
     assert!(!state::backup::unfinished(&roots.state.path));
 }
 
-/// An archive of the generations of `roots` alone, with no `control.sqlite` in its manifest, at
-/// `archive`.
+/// An archive of the generations of `roots` alone, with no ledger in its manifest, at `archive`.
 pub(super) fn archive_with_no_ledger(roots: &Roots, archive: &Path) {
     let carried = roots.state.path.join("carried");
     std::fs::create_dir_all(&carried).unwrap();
@@ -313,11 +313,11 @@ pub(super) fn archive_with_no_ledger(roots: &Roots, archive: &Path) {
             .manifest
             .entries
             .iter()
-            .any(|entry| entry.path == Path::new(state::control::FILE))
+            .any(|entry| entry.path == state::backup::ledger_entry())
     );
 }
 
-/// An archive with no `control.sqlite` replaces no ledger and deletes none, so the ledger here
+/// An archive with no ledger replaces no ledger and deletes none, so the ledger here
 /// stays, and the restore closes its stored answers: rows of era 2 are closed at era 3, and the
 /// preview moves nothing. Review found them left open, because the test had no rows.
 #[cfg(debug_assertions)]
@@ -375,9 +375,9 @@ fn an_archive_with_no_ledger_over_a_ledger_at_its_maximum_is_refused() {
     each_key_answers(root);
 }
 
-/// Where `control.sqlite` here is a link, to a ledger elsewhere or to nothing, an archive with no
-/// ledger is refused before the mark, and the restore opens, makes and moves nothing through the
-/// link. Review found the link followed.
+/// Where the state file here, which holds the ledger, is a link, to a file elsewhere or to
+/// nothing, an archive with no ledger is refused before the mark, and the restore opens, makes and
+/// moves nothing through the link. Review found the link followed.
 #[cfg(debug_assertions)]
 #[test]
 fn an_archive_with_no_ledger_over_a_linked_ledger_is_refused() {
@@ -388,16 +388,16 @@ fn an_archive_with_no_ledger_over_a_linked_ledger_is_refused() {
         archive_with_no_ledger(&roots, &archive);
         let elsewhere = dir.path().join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        let target = elsewhere.join(state::control::FILE);
+        let target = elsewhere.join(state::STATE_FILE);
         for side in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(root.join(format!("{}{side}", state::control::FILE)));
+            let _ = std::fs::remove_file(root.join(format!("{}{side}", state::STATE_FILE)));
         }
         if !dangling {
+            state::testing::state_file(&elsewhere).unwrap();
             three_rows(&elsewhere);
-            drop(state::ControlStore::open(&elsewhere).unwrap());
         }
         let before = std::fs::read(&target).ok();
-        std::os::unix::fs::symlink(&target, root.join(state::control::FILE)).unwrap();
+        std::os::unix::fs::symlink(&target, root.join(state::STATE_FILE)).unwrap();
         let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
         assert!(refused.contains("is a link"), "{refused}");
         assert!(refused.contains("Nothing was replaced"), "{refused}");
@@ -407,7 +407,7 @@ fn an_archive_with_no_ledger_over_a_linked_ledger_is_refused() {
     }
 }
 
-/// Where `control.sqlite` here is a link, an archive that carries a ledger is refused too, before
+/// Where the state file here is a link, an archive that carries a ledger is refused too, before
 /// the check of the frozen zones opens the state root and before the mark, with a frozen journal
 /// here and with none. The preview names the refusal and goes on. Nothing outside the state root
 /// changes: the files beside a real target stay as they were, and a dangling target is not made.
@@ -430,15 +430,15 @@ fn an_archive_with_a_ledger_over_a_linked_ledger_is_refused() {
         let elsewhere = dir.path().join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
         for side in ["", "-wal", "-shm"] {
-            let name = format!("{}{side}", state::control::FILE);
+            let name = format!("{}{side}", state::STATE_FILE);
             if dangling {
                 let _ = std::fs::remove_file(root.join(&name));
             } else if root.join(&name).exists() {
                 std::fs::rename(root.join(&name), elsewhere.join(&name)).unwrap();
             }
         }
-        let target = elsewhere.join(state::control::FILE);
-        std::os::unix::fs::symlink(&target, root.join(state::control::FILE)).unwrap();
+        let target = elsewhere.join(state::STATE_FILE);
+        std::os::unix::fs::symlink(&target, root.join(state::STATE_FILE)).unwrap();
         let before = super::digests_under(&elsewhere);
         let preview = previewed(&roots, &archive);
         let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
@@ -494,57 +494,36 @@ fn an_archive_whose_ledger_keeps_the_era_from_moving_is_refused() {
     }
 }
 
-/// An archive whose `control.sqlite` holds a trigger that this build does not make is refused by
-/// the check of the ledger at its open, on the preview and with `--yes`, before the mark, and the
-/// state root here keeps each file. The archive is written from a copy of the ledger with the
-/// trigger, as a hand edit or another program leaves it, because a backup by this build refuses
-/// such a ledger. Break: no check of the schema at the open, and the restore goes on to the check
-/// of the era, which refuses with other words, or puts the archive in place.
+/// An archive whose ledger holds a trigger that this build does not make is refused by the check
+/// of the ledger at its open, on the preview and with `--yes`, before the mark, and the state root
+/// here keeps each file. A backup of this build never writes such a ledger, so the trigger goes
+/// into the staged copy of the ledger of the archive before the checks of the staged files, as a
+/// hand edit of the archive leaves it. Break: no check of the schema at the open, and the restore
+/// goes on to the check of the era, which refuses with other words, or puts the archive in place.
 #[cfg(debug_assertions)]
 #[test]
 fn an_archive_whose_ledger_holds_a_trigger_of_its_own_is_refused_by_the_check() {
+    use crate::cli::restore::STAGED_HOOK;
     let (dir, roots) = adopted();
     let root = &roots.state.path;
     three_rows(root);
-    let carried = dir.path().join("carried");
-    std::fs::create_dir_all(&carried).unwrap();
-    let copied = std::process::Command::new("cp")
-        .arg("-a")
-        .arg(root.join("generations"))
-        .arg(carried.join("generations"))
-        .status()
-        .unwrap();
-    assert!(copied.success());
-    state::ControlStore::open(root)
-        .unwrap()
-        .lock_for_tests()
-        .execute_batch(&format!(
-            "VACUUM INTO '{}'",
-            carried.join(state::control::FILE).display()
-        ))
-        .unwrap();
-    rusqlite::Connection::open(carried.join(state::control::FILE))
-        .unwrap()
-        .execute_batch(
-            "CREATE TRIGGER no_move BEFORE UPDATE ON record_change_era \
-             BEGIN SELECT RAISE(ABORT, 'no move'); END;",
-        )
-        .unwrap();
     let archive = dir.path().join("backup.tar.gz");
-    let what = state::backup::What {
-        carry: state::backup::Carry::Everything,
-        state_root: carried.clone(),
-        telemetry: false,
-        passphrase: None,
-        revision: tadoru_core::Revision::new(1),
-        version: String::from("0.1.0"),
-        witness: false,
-    };
-    state::backup::write(&what, &archive).unwrap();
-    std::fs::remove_dir_all(&carried).unwrap();
+    backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
     let before = super::digests_under(root);
     for yes in [false, true] {
+        STAGED_HOOK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|staged: &Path| {
+                rusqlite::Connection::open(staged.join(state::STATE_FILE))
+                    .unwrap()
+                    .execute_batch(
+                        "CREATE TRIGGER no_move BEFORE UPDATE ON record_change_era \
+                         BEGIN SELECT RAISE(ABORT, 'no move'); END;",
+                    )
+                    .unwrap();
+            }));
+        });
         let refused = restore(&roots, &archive, None, yes, "0.1.0").unwrap_err();
+        STAGED_HOOK.with(|hook| hook.borrow_mut().take());
         assert!(
             refused.contains("row of the part control holds the trigger \"no_move\""),
             "{yes}: {refused}"
@@ -705,8 +684,8 @@ pub(super) fn the_mark_refuses(roots: &Roots, dir: &Path) {
     assert!(refused.is_err(), "{refused:?}");
 }
 
-/// A restore that stops inside its files, right before and right after `control.sqlite` is in
-/// place, through the stop of `state::backup::put_in_place`: the mark stands, and refuses a backup.
+/// A restore that stops right before its publication, or at the last act of the publication, once
+/// the build with the ledger of the archive is in place: the mark stands, and refuses a backup.
 /// Before, the ledger here is as it was. After, the archive's ledger is in place with its era moved
 /// already, because the era moves in the staged copy before the mark, so its rows stay closed. A
 /// rerun of the same archive moves it from the archive again, once. Break: move the era after the
@@ -714,8 +693,8 @@ pub(super) fn the_mark_refuses(roots: &Roots, dir: &Path) {
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_that_stops_among_its_files_is_finished_by_a_rerun() {
-    use state::backup::stops::{Side, stop_at};
-    for side in [Side::Before, Side::After] {
+    use crate::cli::restore::RESTORE_STOPS_AT;
+    for placed in [false, true] {
         let (dir, roots) = adopted();
         let root = &roots.state.path;
         three_rows_from(root, 0);
@@ -724,17 +703,26 @@ fn a_restore_that_stops_among_its_files_is_finished_by_a_rerun() {
         // Close the live rows, so the answers below are the archive's alone.
         restore(&roots, &archive, None, true, "0.1.0").unwrap();
         assert_eq!(answers(root, 3), ["new", "owed", "owed"]);
-        stop_at(Some((PathBuf::from(state::control::FILE), side)));
+        let stop = match placed {
+            true => {
+                state::publish::stop_after_act(state::publish::ACTS_OF_A_PUBLICATION - 1);
+                "the test stops the publication here"
+            }
+            false => {
+                RESTORE_STOPS_AT.with(|at| at.set(Some("before the publication")));
+                "a test stopped the restore"
+            }
+        };
         let stopped = restore(&roots, &archive, None, true, "0.1.0");
-        stop_at(None);
+        RESTORE_STOPS_AT.with(|at| at.set(None));
         let stopped = stopped.unwrap_err();
-        assert!(stopped.contains("a test stopped the restore"), "{stopped}");
+        assert!(stopped.contains(stop), "{stopped}");
         the_mark_refuses(&roots, dir.path());
-        assert_eq!(era_of(root), 2, "{side:?}");
-        assert_eq!(answers(root, 3), ["new", "owed", "owed"], "{side:?}");
+        assert_eq!(era_of(root), 2, "{placed}");
+        assert_eq!(answers(root, 3), ["new", "owed", "owed"], "{placed}");
         restore(&roots, &archive, None, true, "0.1.0").unwrap();
         assert!(!state::backup::unfinished(root));
-        assert_eq!(era_of(root), 2, "{side:?}");
+        assert_eq!(era_of(root), 2, "{placed}");
         assert_eq!(answers(root, 3), ["new", "owed", "owed"]);
     }
 }
@@ -844,7 +832,7 @@ fn an_archive_whose_ledger_is_from_before_migrations_11_and_12_is_closed() {
                                          settled_at, outcomes, serial, version, status, body)
              VALUES (x'{key}', 'records:{key}:{tail}', 'alice', x'{fingerprint}', 4, 'unchanged',
                      {NOW}, x'00', 1, x'{version}', 200, x'7b7d');",
-            here = root.join(state::control::FILE).display(),
+            here = root.join(state::STATE_FILE).display(),
             // The columns that the old ledger has, which a later migration can add to.
             columns = "id, revision, origin, actor, summary, state, problem, generation, \
                        received_at, finished_at",
@@ -889,7 +877,7 @@ pub(super) fn previewed(roots: &Roots, archive: &Path) -> String {
     report
 }
 
-/// A link at `control.sqlite-wal` or `-shm` here, beside a regular `control.sqlite`, refuses the
+/// A link at `state.sqlite-wal` or `-shm` here, beside a regular `state.sqlite`, refuses the
 /// restore before the mark, with a frozen journal here and with none, for an archive that carries a
 /// ledger. The open of the frozen zones turned a failed open into a warning and went on, so the
 /// refusal of a zone that a thaw takes failed open. The files beside the target stay.
@@ -916,14 +904,14 @@ fn a_link_at_a_side_file_of_the_ledger_here_is_refused() {
         std::fs::create_dir_all(&elsewhere).unwrap();
         let target = elsewhere.join("side");
         std::fs::write(&target, b"somebody's file").unwrap();
-        let name = root.join(format!("{}{side}", state::control::FILE));
+        let name = root.join(format!("{}{side}", state::STATE_FILE));
         let _ = std::fs::remove_file(&name);
         std::os::unix::fs::symlink(&target, &name).unwrap();
         let before = super::digests_under(&elsewhere);
         let preview = previewed(&roots, &archive);
         let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
         assert!(
-            refused.contains(&format!("{}{side} is a link", state::control::FILE)),
+            refused.contains(&format!("{}{side} is a link", state::STATE_FILE)),
             "{side} {frozen}: {refused}"
         );
         assert!(preview.contains("with --yes, "), "{preview}");
@@ -932,12 +920,13 @@ fn a_link_at_a_side_file_of_the_ledger_here_is_refused() {
     }
 }
 
-/// A ledger here with a second name outside the state root refuses the restore before the mark: for
-/// an archive with no ledger, which would keep it and move its era, and for an archive with a
-/// ledger and a frozen journal here, whose check opens it. A second name of the `-wal` or of the
-/// `-shm` refuses the same way, and the read of the ledger before the check of its names reads
-/// nothing through it, so no write of a reader to the `-shm` reaches the other name. The file under
-/// the other name stays as it was, byte for byte. A directory at the name gets its own message.
+/// A state file here, which holds the ledger, with a second name outside the state root refuses
+/// the restore before the mark: for an archive with no ledger, which would keep it and move its
+/// era, and for an archive with a ledger and a frozen journal here, whose check opens it. A second
+/// name of the `-wal` or of the `-shm` refuses the same way, and the read of the ledger before the
+/// check of its names reads nothing through it, so no write of a reader to the `-shm` reaches the
+/// other name. The file under the other name stays as it was, byte for byte. A directory at the
+/// name gets its own message.
 /// Review found a hard link passing the check, one message for every kind, and a `-shm` written
 /// through its second name by the read alone.
 #[cfg(debug_assertions)]
@@ -957,7 +946,7 @@ fn a_ledger_here_with_a_second_name_or_of_another_kind_is_refused() {
             archive_with_no_ledger(&roots, &archive);
         }
         let other = dir.path().join("other.sqlite");
-        std::fs::hard_link(root.join(state::control::FILE), &other).unwrap();
+        std::fs::hard_link(root.join(state::STATE_FILE), &other).unwrap();
         let before = std::fs::read(&other).unwrap();
         let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
         assert!(refused.contains("has 2 names"), "{carried}: {refused}");
@@ -970,7 +959,7 @@ fn a_ledger_here_with_a_second_name_or_of_another_kind_is_refused() {
         let root = &roots.state.path;
         let archive = dir.path().join("backup.tar.gz");
         archive_with_no_ledger(&roots, &archive);
-        let name = root.join(format!("{}{side}", state::control::FILE));
+        let name = root.join(format!("{}{side}", state::STATE_FILE));
         if !name.exists() {
             std::fs::write(&name, b"").unwrap();
         }
@@ -979,7 +968,7 @@ fn a_ledger_here_with_a_second_name_or_of_another_kind_is_refused() {
         let before = std::fs::read(&other).unwrap();
         let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
         assert!(
-            refused.contains(&format!("{}{side} has 2 names", state::control::FILE)),
+            refused.contains(&format!("{}{side} has 2 names", state::STATE_FILE)),
             "{side}: {refused}"
         );
         assert!(!state::backup::unfinished(root));
@@ -992,9 +981,9 @@ fn a_ledger_here_with_a_second_name_or_of_another_kind_is_refused() {
     let archive = dir.path().join("backup.tar.gz");
     archive_with_no_ledger(&roots, &archive);
     for side in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(root.join(format!("{}{side}", state::control::FILE)));
+        let _ = std::fs::remove_file(root.join(format!("{}{side}", state::STATE_FILE)));
     }
-    std::fs::create_dir(root.join(state::control::FILE)).unwrap();
+    std::fs::create_dir(root.join(state::STATE_FILE)).unwrap();
     let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
     assert!(
         refused.contains("is not a regular file, so it is no part of a ledger"),
@@ -1004,7 +993,7 @@ fn a_ledger_here_with_a_second_name_or_of_another_kind_is_refused() {
     assert!(!state::backup::unfinished(root));
 }
 
-/// The bytes of each regular file of the databases in `root`, the ledger, the state file and their
+/// The bytes of each regular file of the state file in `root`, which holds the ledger, and of its
 /// side files, by name, looked at with no link followed.
 fn database_bytes(root: &Path) -> Vec<(String, Vec<u8>)> {
     let mut found: Vec<(String, Vec<u8>)> = std::fs::read_dir(root)
@@ -1012,8 +1001,7 @@ fn database_bytes(root: &Path) -> Vec<(String, Vec<u8>)> {
         .map(|entry| entry.unwrap())
         .filter(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
-            (name.starts_with(state::control::FILE) || name.starts_with(state::STATE_FILE))
-                && entry.file_type().unwrap().is_file()
+            name.starts_with(state::STATE_FILE) && entry.file_type().unwrap().is_file()
         })
         .map(|entry| {
             (
@@ -1026,15 +1014,15 @@ fn database_bytes(root: &Path) -> Vec<(String, Vec<u8>)> {
     found
 }
 
-/// A FIFO at the name of the ledger here or at its `-journal`, or a link to one, refuses the dry
-/// run and the run with `--yes` at once, for an archive with a ledger and for one with none, and no
-/// byte of a database changes. The early read of the mark looks at each name with no link followed,
-/// the copies of the dry run and the read with no write open the ledger with `O_NOFOLLOW` and
-/// `O_NONBLOCK`, and the checks of the names hold every side file, so SQLite, whose look for a hot
-/// journal opens the `-journal` with no `O_NONBLOCK`, never meets the FIFO. Each run has a bound, so
-/// a wait fails the test rather than hang it. Breaks: open the copies of the dry run with no
-/// `O_NONBLOCK`, and the dry run waits on a FIFO at the name of the ledger. Leave `-journal` out of
-/// the checks of the names, and the run that keeps the ledger here waits on the FIFO there.
+/// A FIFO at the name of the state file here or at its `-journal`, or a link to one, refuses the
+/// dry run and the run with `--yes` at once, for an archive with a ledger and for one with none,
+/// and no byte of a database changes. The early read of the mark looks at each name with no link
+/// followed, the copies of the dry run and the read with no write open the ledger with `O_NOFOLLOW`
+/// and `O_NONBLOCK`, and the checks of the names hold every side file, so SQLite, whose look for a
+/// hot journal opens the `-journal` with no `O_NONBLOCK`, never meets the FIFO. Each run has a
+/// bound, so a wait fails the test rather than hang it. Breaks: open the copies of the dry run with
+/// no `O_NONBLOCK`, and the dry run waits on a FIFO at the name of the ledger. Leave `-journal` out
+/// of the checks of the names, and the run that keeps the ledger here waits on the FIFO there.
 #[test]
 fn a_fifo_at_the_ledger_here_refuses_the_restore_at_once() {
     for side in ["", "-journal"] {
@@ -1048,7 +1036,7 @@ fn a_fifo_at_the_ledger_here_refuses_the_restore_at_once() {
                 }
                 false => archive_with_no_ledger(&roots, &archive),
             }
-            let ledger = roots.state.path.join(state::control::FILE);
+            let ledger = roots.state.path.join(state::STATE_FILE);
             if side.is_empty() {
                 for other in std::iter::once("").chain(state::backup::SIDE_FILES) {
                     let _ = std::fs::remove_file(format!("{}{other}", ledger.display()));
@@ -1094,7 +1082,7 @@ fn a_fifo_at_the_ledger_here_refuses_the_restore_at_once() {
             };
             assert!(dry.contains(&shown) && dry.contains(words), "{case}: {dry}");
             let refused = run.expect_err("the run with --yes refuses");
-            assert!(refused.contains(state::control::FILE), "{case}: {refused}");
+            assert!(refused.contains(state::STATE_FILE), "{case}: {refused}");
             assert!(!unfinished, "{case}: no mark stands");
             assert_eq!(after, before, "{case}: no byte of a database changed");
         }

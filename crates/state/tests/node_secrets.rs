@@ -46,7 +46,7 @@ fn server(files: &[(&str, &str)]) -> (tempfile::TempDir, What) {
     for (relative, text) in files {
         put(&root, relative, text, 0o644);
     }
-    drop(state::ControlStore::open(&root).unwrap());
+    drop(ledger(&root));
     state::prune_lock::PruneLock::make(&root).unwrap();
     let what = What {
         carry: Carry::Everything,
@@ -244,7 +244,9 @@ fn a_restore_puts_them_back_only_with_the_passphrase() {
     let staged = stage(&archive, "0.1.0", None).unwrap();
     let mut left = staged.sealed.clone();
     left.sort();
+    // The accounts of the state file are sealed too.
     let mut expected: Vec<PathBuf> = both().iter().map(|(path, _)| PathBuf::from(path)).collect();
+    expected.push(state::backup::accounts_entry());
     expected.sort();
     assert_eq!(left, expected);
     put_in_place(&staged, &pinned).unwrap();
@@ -258,4 +260,10 @@ fn a_restore_puts_them_back_only_with_the_passphrase() {
     let error = stage(&archive, "0.1.0", Some(&wrong)).expect_err("that does not open it");
     assert!(error.to_string().contains("passphrase"), "{error}");
     assert_eq!(secrets_of(&what.state_root), own, "a refused stage wrote");
+}
+
+/// The ledger of the state file of `state_root`, made as a start makes it where none stands.
+fn ledger(state_root: &std::path::Path) -> state::ControlStore {
+    let mut opened = state::state_file::open_at_start(state_root, &mut |_| {}).unwrap();
+    opened.control().unwrap()
 }

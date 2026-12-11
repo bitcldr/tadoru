@@ -1,18 +1,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
+use crate::state_file::STATE_FILE as FILE;
 
-/// The ledger zeroes the cells that a delete drops, and adds no write for it: FAST. Break: open
-/// it with the default of SQLite.
+/// The ledger zeroes the cells that a delete drops and the pages that it frees, as each part of the
+/// state file does: ON. Break: open it with the default of SQLite.
 #[test]
 fn the_ledger_zeroes_the_cells_that_it_drops() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let set: i64 = store
-        .lock()
+        .lock_for_tests()
         .query_row("PRAGMA secure_delete", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(set, 2);
+    assert_eq!(set, 1);
 }
 
 /// A write that the log holds is in the file after [`ControlStore::close`], so a copy of the
@@ -22,12 +23,12 @@ fn the_ledger_zeroes_the_cells_that_it_drops() {
 #[test]
 fn a_closed_ledger_holds_in_its_file_what_its_log_held() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     store.mark_witness_since(UnixSeconds::new(77)).unwrap();
     let alone = dir.path().join("alone");
     std::fs::create_dir_all(&alone).unwrap();
     std::fs::copy(dir.path().join(FILE), alone.join(FILE)).unwrap();
-    let copied = ControlStore::open(&alone).unwrap();
+    let copied = crate::state_file::testing::control(&alone).unwrap();
     assert_eq!(
         copied.witness_since().unwrap(),
         None,
@@ -40,7 +41,7 @@ fn a_closed_ledger_holds_in_its_file_what_its_log_held() {
     reader
         .execute_batch("BEGIN; SELECT COUNT(*) FROM commands;")
         .unwrap();
-    let held = ControlStore::open(dir.path()).unwrap();
+    let held = crate::state_file::testing::control(dir.path()).unwrap();
     drop(store);
     let refused = held.close().unwrap_err().to_string();
     assert!(
@@ -50,17 +51,20 @@ fn a_closed_ledger_holds_in_its_file_what_its_log_held() {
     );
     drop(reader);
 
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     ControlStore::fail_next_close_for_tests();
     assert!(store.close().is_err(), "the hook fails the close");
 
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     store.close().unwrap();
     let wal = side_file(&dir.path().join(FILE), "-wal");
     assert!(std::fs::metadata(&wal).map_or(true, |found| found.len() == 0));
     std::fs::copy(dir.path().join(FILE), alone.join(FILE)).unwrap();
     assert_eq!(
-        ControlStore::open(&alone).unwrap().witness_since().unwrap(),
+        crate::state_file::testing::control(&alone)
+            .unwrap()
+            .witness_since()
+            .unwrap(),
         Some(UnixSeconds::new(77))
     );
 }
@@ -389,7 +393,7 @@ fn the_witness_of_a_place_raises_the_highest_sequence_alone() {
 
 fn store() -> (tempfile::TempDir, ControlStore) {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     (dir, store)
 }
 
@@ -483,7 +487,10 @@ fn a_read_of_the_ledger_needs_the_newest_schema() {
         let (dir, store) = store();
         store
             .lock_for_tests()
-            .execute("UPDATE schema_version SET version = ?1", params![version])
+            .execute(
+                "UPDATE schema_parts SET version = ?1 WHERE part = 'control'",
+                params![version],
+            )
             .unwrap();
         drop(store);
         let before = kept(dir.path());
@@ -601,7 +608,7 @@ fn a_log_that_a_crash_left_reads_or_waits_for_a_writer() {
             .collect::<Vec<_>>(),
         "the file and its log keep each byte"
     );
-    let owner = ControlStore::open(crashed.path()).unwrap();
+    let owner = crate::state_file::testing::control(crashed.path()).unwrap();
     assert!(
         owner.by_revision(Revision::new(1)).unwrap().is_some(),
         "the owner reads the log"
@@ -1049,7 +1056,7 @@ fn migration_3_keeps_every_command_and_its_places() {
         .unwrap();
     drop(connection);
 
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let row = store
         .by_revision(Revision::new(7))
         .unwrap()
@@ -1072,7 +1079,7 @@ fn migration_3_keeps_every_command_and_its_places() {
     );
 
     // `UNIQUE` and the cascade came across with the table.
-    let connection = store.lock();
+    let connection = store.lock_for_tests();
     assert!(
         connection
             .execute(
@@ -1129,7 +1136,7 @@ fn unfinished_commands_come_in_the_order_of_their_revisions() {
 #[test]
 fn the_audit_the_revisions_and_the_last_failure_read_their_indexes() {
     let (_dir, store) = store();
-    let connection = store.lock();
+    let connection = store.lock_for_tests();
     let plan = |query: &str, values: &[&dyn rusqlite::ToSql]| -> Vec<String> {
         connection
             .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
@@ -1681,7 +1688,7 @@ fn a_row_this_build_cannot_read_is_an_error_rather_than_a_guess() {
 
     // What a newer build might have written.
     store
-        .lock()
+        .lock_for_tests()
         .execute(
             "UPDATE commands SET origin = 'from-the-future' WHERE id = 'c1'",
             [],
@@ -1705,7 +1712,7 @@ fn a_state_this_build_does_not_know_is_not_treated_as_finished() {
         .record(&id("c1"), &api(), "a change", UnixSeconds::new(100))
         .unwrap();
     store
-        .lock()
+        .lock_for_tests()
         .execute(
             "UPDATE commands SET state = 'half-activated' WHERE id = 'c1'",
             [],
@@ -1927,14 +1934,14 @@ fn setting_the_state_of_a_command_that_is_not_there_is_an_error() {
 fn everything_is_still_there_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     {
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         store
             .record(&id("c1"), &api(), "a change", UnixSeconds::new(100))
             .unwrap();
         store.stage(&id("c1"), b"what was staged").unwrap();
     }
 
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let recorded = store.get(&id("c1")).unwrap().unwrap();
     assert_eq!(recorded.state, CommandState::Staged);
     assert_eq!(recorded.revision, Some(Revision::new(1)));
@@ -1980,8 +1987,8 @@ fn migration_5_records_the_journals_it_finds_in_place() {
         .unwrap();
     drop(connection);
 
-    let store = ControlStore::open(dir.path()).unwrap();
-    let connection = store.lock();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
+    let connection = store.lock_for_tests();
     let mut statement = connection
         .prepare(
             "SELECT recorded, journal, zone, base, base_checksum, remake, in_place
@@ -2026,7 +2033,7 @@ fn migration_5_records_the_journals_it_finds_in_place() {
     let row = store.get(&id("u1")).unwrap().unwrap();
     assert_eq!(row.summary, "one", "the command stayed");
     let places: i64 = store
-        .lock()
+        .lock_for_tests()
         .query_row("SELECT COUNT(*) FROM journal_places", [], |row| row.get(0))
         .unwrap();
     assert_eq!(places, 2, "the places stayed");
@@ -2037,7 +2044,7 @@ fn migration_5_records_the_journals_it_finds_in_place() {
 #[test]
 fn the_tables_of_migration_5_hold_their_own_rules() {
     let (_dir, store) = store();
-    let connection = store.lock();
+    let connection = store.lock_for_tests();
     connection
         .execute(
             "INSERT INTO commands (id, origin, summary, state, received_at)
@@ -2171,7 +2178,7 @@ fn a_command_records_its_zones_with_its_row() {
     }
 
     store
-        .lock()
+        .lock_for_tests()
         .execute("DELETE FROM commands WHERE id = 'u1'", [])
         .unwrap();
     assert!(store.zones_of(&id("u1")).unwrap().is_empty());
@@ -2183,7 +2190,7 @@ fn a_command_records_its_zones_with_its_row() {
 fn the_zones_of_a_command_land_with_its_row() {
     let (_dir, store) = store();
     store
-        .lock()
+        .lock_for_tests()
         .execute("ALTER TABLE command_zones RENAME TO command_zones_gone", [])
         .unwrap();
     let update = ChangeOrigin::DynamicUpdate {
@@ -2258,7 +2265,7 @@ fn a_journal_is_recorded_before_it_is_in_place() {
 fn the_row_of_a_journal_and_its_first_revision_land_together() {
     let (_dir, store) = store();
     store
-        .lock()
+        .lock_for_tests()
         .execute(
             "ALTER TABLE journal_first_revision RENAME TO journal_first_revision_gone",
             [],
@@ -2276,7 +2283,7 @@ fn the_row_of_a_journal_and_its_first_revision_land_together() {
 fn a_journal_reads_its_remake_and_its_place_apart() {
     let (_dir, store) = store();
     store
-        .lock()
+        .lock_for_tests()
         .execute(
             "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
                  VALUES (x'01010101010101010101010101010101', 'a-test', 0, zeroblob(32), 1, 0)",
@@ -2298,7 +2305,7 @@ fn journals_keep_the_order_they_were_recorded_in() {
             .unwrap();
     }
     let recorded = |store: &ControlStore| -> Vec<i64> {
-        let connection = store.lock();
+        let connection = store.lock_for_tests();
         let mut statement = connection
             .prepare("SELECT recorded FROM journals ORDER BY recorded")
             .unwrap();
@@ -2310,7 +2317,7 @@ fn journals_keep_the_order_they_were_recorded_in() {
     };
     assert_eq!(recorded(&store), [1, 2, 3]);
     store
-        .lock()
+        .lock_for_tests()
         .execute("DELETE FROM journals WHERE recorded = 3", [])
         .unwrap();
     store
@@ -2322,7 +2329,7 @@ fn journals_keep_the_order_they_were_recorded_in() {
 /// Every row of the three tables of journals, each column quoted, in a fixed order, to compare
 /// a ledger before and after a refused write.
 fn journal_tables(store: &ControlStore) -> Vec<String> {
-    let connection = store.lock();
+    let connection = store.lock_for_tests();
     let mut rows = Vec::new();
     for query in [
         "SELECT quote(recorded) || '|' || quote(journal) || '|' || quote(zone) || '|' ||
@@ -2367,7 +2374,7 @@ fn migration_19_gives_each_journal_of_an_older_ledger_no_reading() {
         )
         .unwrap();
     drop(connection);
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     for journal in [[1; 16], [2; 16], [3; 16]] {
         assert_eq!(store.journal(journal).unwrap().unwrap().freeze_read, None);
     }
@@ -2440,7 +2447,7 @@ fn each_reading_of_a_replacement_is_kept_as_written() {
                 Some(reading)
             );
             let column: String = store
-                .lock()
+                .lock_for_tests()
                 .query_row(
                     "SELECT freeze_read FROM journals WHERE journal = ?1",
                     params![journal.as_slice()],
@@ -2463,7 +2470,7 @@ fn the_ledger_refuses_a_reading_that_it_does_not_know() {
         .record_journal([1; 16], "a-test", 0, [0; 32], Revision::new(1))
         .unwrap();
     let set = |text: Option<&str>| {
-        store.lock().execute(
+        store.lock_for_tests().execute(
             "UPDATE journals SET freeze_read = ?1 WHERE journal = ?2",
             params![text, [1u8; 16].as_slice()],
         )
@@ -2492,7 +2499,7 @@ fn ledger_with_a_journal_before_migration_5() -> (tempfile::TempDir, ControlStor
         )
         .unwrap();
     drop(connection);
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     (dir, store)
 }
 
@@ -2991,7 +2998,7 @@ fn a_link_gives_its_zone_to_a_row_without_one() {
 fn a_replacement_lands_whole_or_not_at_all() {
     let (_dir, store) = ledger_with_a_journal_before_migration_5();
     store
-        .lock()
+        .lock_for_tests()
         .execute_batch(
             "CREATE TRIGGER no_link BEFORE INSERT ON journal_links
                  BEGIN SELECT RAISE(ABORT, 'no link'); END;",
@@ -3126,7 +3133,7 @@ fn links_keep_their_rules_over_any_order_of_writes() {
             }
             Err(error) => panic!("a rule fell to the schema, not the ledger: {error}"),
         }
-        let connection = store.lock();
+        let connection = store.lock_for_tests();
         let broken: i64 = connection
             .query_row(
                 "SELECT
@@ -3152,7 +3159,7 @@ fn links_keep_their_rules_over_any_order_of_writes() {
         assert_eq!(broken, 0, "a rule of the links broke");
     }
     let links: i64 = store
-        .lock()
+        .lock_for_tests()
         .query_row("SELECT COUNT(*) FROM journal_links", [], |row| row.get(0))
         .unwrap();
     assert!(
@@ -3192,7 +3199,7 @@ fn the_journals_of_a_zone_come_with_what_links_to_them() {
     // A journal of another zone that names one of the zone: the ledger refuses the link
     // between two zones, so the row is written by hand, as a hand edit or an old build would.
     store
-        .lock()
+        .lock_for_tests()
         .execute_batch(
             "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
                    VALUES (x'06060606060606060606060606060606', 'b-test', 0, zeroblob(32), 0, 0);
@@ -3204,7 +3211,7 @@ fn the_journals_of_a_zone_come_with_what_links_to_them() {
     // A journal of the zone that names one of another zone, written by hand for the same
     // reason.
     store
-        .lock()
+        .lock_for_tests()
         .execute_batch(
             "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
                    VALUES (x'08080808080808080808080808080808', 'a-test', 0, zeroblob(32), 1, 0);
@@ -3241,16 +3248,20 @@ fn the_journals_of_a_zone_come_with_what_links_to_them() {
 fn migrations_run_once_however_often_it_is_opened() {
     let dir = tempfile::tempdir().unwrap();
     for _ in 0..3 {
-        ControlStore::open(dir.path()).unwrap();
+        crate::state_file::testing::control(dir.path()).unwrap();
     }
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let versions: i64 = store
-        .lock()
-        .query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))
+        .lock_for_tests()
+        .query_row(
+            "SELECT version FROM schema_parts WHERE part = 'control'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(
         versions,
-        i64::try_from(MIGRATIONS.len()).unwrap(),
+        i64::from(MIGRATIONS.iter().map(|m| m.version).max().unwrap()),
         "a migration ran again"
     );
 }
@@ -3270,7 +3281,7 @@ fn a_first_ledger_takes_the_journal_tables() {
         )
         .unwrap();
     drop(first);
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     assert_eq!(
         store.get(&id("old")).unwrap().unwrap().summary,
         "from before"
@@ -3304,7 +3315,7 @@ fn migration_16_keeps_the_rows_and_gives_them_no_changes() {
         .unwrap();
     drop(connection);
 
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let old = store
         .by_revision(Revision::new(1))
         .unwrap()

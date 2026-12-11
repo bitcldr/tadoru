@@ -742,7 +742,7 @@ fn a_reset_with_no_zone_frees_a_place_for_a_merge() {
         .collect();
     store.record(&full).unwrap();
     let ledger_dir = tempfile::tempdir().unwrap();
-    let ledger = crate::ControlStore::open(ledger_dir.path()).unwrap();
+    let ledger = crate::state_file::testing::control(ledger_dir.path()).unwrap();
     let copy_dir = tempfile::tempdir().unwrap();
     let copy = crate::state_file::testing::witness(copy_dir.path()).unwrap();
     copy.record(&[WitnessWrite::Serve(served("new.test", 1, 1))])

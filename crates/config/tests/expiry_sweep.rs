@@ -59,6 +59,7 @@ fn a_sweep_of_a_manager_with_nothing_published_passes_over_the_zone() {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     let manager = ConfigManager::open(&roots).unwrap();
     let reading = Reading::new(
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_803_859_200),

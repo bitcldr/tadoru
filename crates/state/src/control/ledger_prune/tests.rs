@@ -5,8 +5,9 @@ use rusqlite::{OptionalExtension, params};
 use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
-use super::super::{ControlStore, FILE};
+use super::super::ControlStore;
 use crate::error::StoreError;
+use crate::state_file::STATE_FILE as FILE;
 
 /// Two times of the rows of the tests, a time of finish and a later one, which the prune does not
 /// read.
@@ -15,17 +16,17 @@ pub(super) const OLD: i64 = 1_799_395_199;
 
 pub(super) fn fresh() -> (tempfile::TempDir, ControlStore) {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     (dir, store)
 }
 
-/// Every row of every table but `schema_version`, as text, each table sorted, so two reads of
-/// one ledger are equal and a changed, a lost or an added row is not.
+/// Every row of every table but `schema_parts`, as text, each table sorted, so two reads of one
+/// ledger are equal and a changed, a lost or an added row is not.
 pub(super) fn snapshot(connection: &rusqlite::Connection) -> Vec<(String, Vec<String>)> {
     let mut tables = connection
         .prepare(
             "SELECT name FROM sqlite_schema WHERE type = 'table'
-               AND name NOT LIKE 'sqlite_%' AND name <> 'schema_version' ORDER BY name",
+               AND name NOT LIKE 'sqlite_%' AND name <> 'schema_parts' ORDER BY name",
         )
         .unwrap();
     let names: Vec<String> = tables
@@ -261,7 +262,7 @@ fn schema(connection: &rusqlite::Connection) -> Vec<String> {
 /// A ledger that the server used: a row in every table, a staged command, a settled and a
 /// pending record change in era 2, and the count of their audit.
 fn used(dir: &std::path::Path) -> ControlStore {
-    let store = ControlStore::open(dir).unwrap();
+    let store = crate::state_file::testing::control(dir).unwrap();
     filled(&store);
     let id = tadoru_core::CommandId::new("fs:2").unwrap();
     let origin = tadoru_core::ChangeOrigin::Filesystem;
@@ -290,7 +291,7 @@ fn back_to(connection: &rusqlite::Connection, version: usize) {
                 "DROP INDEX commands_ledger_kept;
                  DROP INDEX commands_ledger_unstamped;
                  {}
-                 DELETE FROM schema_version WHERE version = 24;",
+                 UPDATE schema_parts SET version = 23 WHERE part = 'control';",
                 &super::MIGRATION_18[super::MIGRATION_18.find("CREATE INDEX").unwrap()..]
             ))
             .unwrap();
@@ -331,7 +332,7 @@ fn back_to(connection: &rusqlite::Connection, version: usize) {
                  {indexes}
                  {migration_10}
                  {triggers}
-                 DELETE FROM schema_version WHERE version = 23;
+                 UPDATE schema_parts SET version = 22 WHERE part = 'control';
                  PRAGMA foreign_keys = ON;"
             ))
             .unwrap();
@@ -360,7 +361,7 @@ fn back_to(connection: &rusqlite::Connection, version: usize) {
                  ALTER TABLE witness_command_rows DROP COLUMN q_old_first;
                  ALTER TABLE witness_command_rows DROP COLUMN stated_old_last;
                  ALTER TABLE witness_command_rows DROP COLUMN stated_old_first;
-                 DELETE FROM schema_version WHERE version = 22;
+                 UPDATE schema_parts SET version = 21 WHERE part = 'control';
                  PRAGMA foreign_keys = ON;",
                 migration_20[start..end].replace(
                     "CREATE TABLE witness_commands_next (",
@@ -373,7 +374,7 @@ fn back_to(connection: &rusqlite::Connection, version: usize) {
         connection
             .execute_batch(
                 "DROP TABLE freeze_statements;
-                 DELETE FROM schema_version WHERE version = 21;",
+                 UPDATE schema_parts SET version = 20 WHERE part = 'control';",
             )
             .unwrap();
     }
@@ -401,7 +402,7 @@ fn back_to(connection: &rusqlite::Connection, version: usize) {
                  ALTER TABLE witness_command_rows DROP COLUMN q_old_expire;
                  ALTER TABLE witness_command_rows DROP COLUMN q_old_until;
                  ALTER TABLE witness_command_rows DROP COLUMN stated_expire;
-                 DELETE FROM schema_version WHERE version = 20;
+                 UPDATE schema_parts SET version = 19 WHERE part = 'control';
                  PRAGMA foreign_keys = ON;",
                 &migration_17[start..end]
             ))
@@ -411,7 +412,7 @@ fn back_to(connection: &rusqlite::Connection, version: usize) {
         connection
             .execute_batch(
                 "ALTER TABLE journals DROP COLUMN freeze_read;
-                 DELETE FROM schema_version WHERE version = 19;",
+                 UPDATE schema_parts SET version = 18 WHERE part = 'control';",
             )
             .unwrap();
     }
@@ -421,7 +422,7 @@ fn back_to(connection: &rusqlite::Connection, version: usize) {
                 "DROP INDEX commands_ledger_kept;
                  DROP INDEX commands_ledger_unstamped;
                  {}
-                 DELETE FROM schema_version WHERE version = 18;",
+                 UPDATE schema_parts SET version = 17 WHERE part = 'control';",
                 MIGRATION_14_INDEXES
             ))
             .unwrap();
@@ -432,7 +433,7 @@ fn back_to(connection: &rusqlite::Connection, version: usize) {
                 "DROP TABLE witness_command_rows;
                  DROP TABLE witness_commands;
                  DROP TABLE witness_since;
-                 DELETE FROM schema_version WHERE version = 17;",
+                 UPDATE schema_parts SET version = 16 WHERE part = 'control';",
             )
             .unwrap();
     }
@@ -440,14 +441,17 @@ fn back_to(connection: &rusqlite::Connection, version: usize) {
         connection
             .execute_batch(
                 "ALTER TABLE commands DROP COLUMN changes;
-                 DELETE FROM schema_version WHERE version = 16;",
+                 UPDATE schema_parts SET version = 15 WHERE part = 'control';",
             )
             .unwrap();
     }
     if version < 15 {
         connection.execute_batch(super::MIGRATION_13).unwrap();
         connection
-            .execute("DELETE FROM schema_version WHERE version = 15", [])
+            .execute(
+                "UPDATE schema_parts SET version = 14 WHERE part = 'control'",
+                [],
+            )
             .unwrap();
     }
     if version < 14 {
@@ -458,7 +462,7 @@ fn back_to(connection: &rusqlite::Connection, version: usize) {
                  DROP INDEX commands_ledger_kept;
                  DROP INDEX commands_ledger_unstamped;
                  ALTER TABLE commands DROP COLUMN kept_from;
-                 DELETE FROM schema_version WHERE version = 14;",
+                 UPDATE schema_parts SET version = 13 WHERE part = 'control';",
             )
             .unwrap();
     }
@@ -466,7 +470,7 @@ fn back_to(connection: &rusqlite::Connection, version: usize) {
         connection
             .execute_batch(
                 "DROP INDEX commands_ledger_prune;
-                 DELETE FROM schema_version WHERE version = 13;",
+                 UPDATE schema_parts SET version = 12 WHERE part = 'control';",
             )
             .unwrap();
     }
@@ -487,11 +491,11 @@ const MIGRATION_14_INDEXES: &str = "
         AND state IN ('activated', 'failed');
 ";
 
-/// The schema of a new file made by the first `version` migrations.
+/// The schema of a new state file whose ledger the first `version` migrations made.
 fn schema_of_version(version: usize) -> Vec<String> {
     let other = tempfile::tempdir().unwrap();
     let connection = super::super::open(
-        &other.path().join("old.sqlite"),
+        &other.path().join(FILE),
         super::super::Durability::Flush,
         &super::super::MIGRATIONS[..version],
     )
@@ -499,14 +503,16 @@ fn schema_of_version(version: usize) -> Vec<String> {
     schema(&connection)
 }
 
+/// The steps that the ledger holds, from the first to the version of the part.
 fn versions(connection: &rusqlite::Connection) -> Vec<i64> {
-    connection
-        .prepare("SELECT version FROM schema_version ORDER BY version")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect()
+    let version: i64 = connection
+        .query_row(
+            "SELECT version FROM schema_parts WHERE part = 'control'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    (1..=version).collect()
 }
 
 /// An index of `sqlite_schema` as [`schema`] gives it, from SQL written out in the test.
@@ -519,7 +525,7 @@ fn index_entry(name: &str, sql: &str) -> String {
 
 /// Migration 13 adds the index of the prune and changes no row of any table. Taken back to version
 /// 12, the used ledger has the schema that migrations 1 to 12 make on a new file, SQL and all.
-/// After migration 13, every table reads the same, `schema_version` gains 13 alone, and
+/// After migration 13, every table reads the same, the part takes version 13 alone, and
 /// `sqlite_schema` gains one object: the index with the condition of the query. Breaks: a migration
 /// that deletes the record changes, and an index with no condition.
 #[test]
@@ -751,7 +757,7 @@ fn migration_18_adds_the_origin_witness_to_the_two_indexes_alone() {
 /// of any table. Taken back to version 23, the used ledger has the
 /// schema that migrations 1 to 23 make on a new file. After migration 24 every table reads the
 /// same, `journal_highest`, `journals`, `journal_links` and the places of the used ledger among
-/// them, `schema_version` gains 24 alone, and the two indexes name the five
+/// them, the part takes version 24 alone, and the two indexes name the five
 /// origins. Break: a migration 24 that leaves the indexes of migration 18.
 #[test]
 fn migration_24_adds_the_origin_expiry_to_the_two_indexes_alone() {
@@ -830,7 +836,7 @@ fn a_build_before_24_refuses_a_ledger_at_24_and_changes_nothing() {
     assert!(
         matches!(
             refused,
-            Err(StoreError::SchemaFromTheFuture {
+            Err(StoreError::PartFromTheFuture {
                 found: 24,
                 known: 23,
                 ..
@@ -838,7 +844,7 @@ fn a_build_before_24_refuses_a_ledger_at_24_and_changes_nothing() {
         ),
         "{refused:?}"
     );
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let connection = store.lock_for_tests();
     assert_eq!(snapshot(&connection), rows);
     assert_eq!(schema(&connection), objects);
@@ -849,7 +855,7 @@ fn a_build_before_24_refuses_a_ledger_at_24_and_changes_nothing() {
 #[test]
 fn a_build_before_14_refuses_a_ledger_of_this_build() {
     let dir = tempfile::tempdir().unwrap();
-    drop(ControlStore::open(dir.path()).unwrap());
+    drop(crate::state_file::testing::control(dir.path()).unwrap());
     let refused = super::super::open(
         &dir.path().join(FILE),
         super::super::Durability::Flush,
@@ -858,7 +864,7 @@ fn a_build_before_14_refuses_a_ledger_of_this_build() {
     assert!(
         matches!(
             refused,
-            Err(StoreError::SchemaFromTheFuture {
+            Err(StoreError::PartFromTheFuture {
                 found: 24,
                 known: 13,
                 ..
@@ -902,7 +908,7 @@ fn migrations_of_the_prune_on_a_large_ledger() {
         .unwrap_or(13);
     let dir = tempfile::tempdir().unwrap();
     {
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         let connection = store.lock_for_tests();
         back_to(&connection, from);
         connection
@@ -1019,7 +1025,7 @@ fn migrations_of_the_prune_on_a_large_ledger() {
     // A reset of the peak of the memory of the process, where the kernel takes one.
     std::fs::write("/proc/self/clear_refs", "5").ok();
     let started = std::time::Instant::now();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let took = started.elapsed();
     let memory = std::fs::read_to_string("/proc/self/status")
         .unwrap_or_default()
@@ -1051,7 +1057,7 @@ fn migrations_of_the_prune_on_a_large_ledger() {
     );
     // One batch of 1,000 stamps of the backlog, then one of 100 deletes past the hold, with the
     // size of the WAL after each.
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let start = std::time::Instant::now();
     let frame = super::LedgerFrame {
         wall: UnixSeconds::new(1_800_000_000),

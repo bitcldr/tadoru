@@ -461,6 +461,25 @@ impl Held {
     }
 }
 
+/// [`ConfigManager::open`] for the start of the server, over `control`, the ledger that the step of
+/// the state file gave it (`state::state_file::OpenedState::control`), which gave back the space of
+/// an older migration of the ledger. The witness opens next, from the same step. A function, not a
+/// method, so the manager keeps the count of its public methods.
+///
+/// # Errors
+///
+/// As [`ConfigManager::open`].
+pub fn open_started(
+    roots: &crate::Roots,
+    control: state::ControlStore,
+) -> Result<ConfigManager, CommandError> {
+    let generations = crate::Generations::new(&roots.state.path);
+    generations.prepare(crate::generation::Ownership::Owner)?;
+    let manager = ConfigManager::of_store(roots, generations, control);
+    manager.record_a_first_boot()?;
+    Ok(manager)
+}
+
 impl WitnessHandle<'_> {
     /// Open the serial witness for the start of the server, at `now`, before the recovery, from the
     /// part `serials` that the step of the state file `opened` made, checked, migrated or salvaged:
@@ -488,29 +507,40 @@ impl WitnessHandle<'_> {
         self.started(start, path, now)
     }
 
-    /// [`WitnessHandle::open_started`] for a process that has not run the step of the state file
-    /// yet, such as a test: it runs the step first, then opens the witness from it. The binary runs
-    /// the step once at its start, before any part has a connection, and calls
-    /// [`WitnessHandle::open_started`] instead.
+    /// [`WitnessHandle::open_started`] for a test, whose process has not run the step of the state
+    /// file yet: it runs the step first, then opens the witness from it. The ledger of the manager
+    /// closes over the step and takes the ledger of the step after it, so a salvage moves aside no
+    /// file that the process holds open. The binary runs the step once at its start, before any
+    /// part has a connection, and calls [`WitnessHandle::open_started`] instead, so only the tests
+    /// and the feature `test-support` build this.
     ///
     /// # Errors
     ///
     /// As [`WitnessHandle::open_started`], and the refusal of the step.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open_witness(self, now: i64) -> Result<WitnessStarted, WitnessStartError> {
         let path = self.manager.roots.state.path.join(state::STATE_FILE);
-        let mut opened =
-            state::state_file::open_at_start(&self.manager.roots.state.path, &mut |_| {}).map_err(
-                |error| WitnessStartError::Open {
-                    path: path.clone(),
-                    error: match error {
+        let root = &self.manager.roots.state.path;
+        let mut opened = self
+            .manager
+            .control
+            .closed_over(|| {
+                let mut opened = state::state_file::open_at_start(root, &mut |_| {}).map_err(
+                    |error| match error {
                         state::state_file::StateFileError::Store(error) => error,
                         error => state::StoreError::Failed {
                             operation: "opening the state file",
                             problem: error.to_string(),
                         },
                     },
-                },
-            )?;
+                )?;
+                let control = opened.control()?;
+                Ok((opened, control))
+            })
+            .map_err(|error| WitnessStartError::Open {
+                path: path.clone(),
+                error,
+            })?;
         self.open_started(&mut opened, now)
     }
 

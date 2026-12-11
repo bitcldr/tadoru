@@ -214,7 +214,7 @@ fn left_received(store: &ControlStore, command: &CommandId) {
 #[test]
 fn the_prune_takes_each_row_past_the_window() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let quiet = start(&store, 1, 100, unchanged());
     let kept = [
         start(&store, 2, 100, not_held()),
@@ -266,7 +266,7 @@ fn the_prune_takes_each_row_past_the_window() {
 #[test]
 fn the_prune_takes_the_settled_rows_of_an_earlier_era() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     start(&store, 1, NOW - 10, unchanged());
     settled(&store, 2, NOW - 10, applied());
     start(&store, 3, NOW - 10, pending(3));
@@ -338,7 +338,7 @@ fn damage(store: &ControlStore, octet: u8, sql: &str) {
 #[test]
 fn a_row_of_an_era_the_ledger_has_not_had_stays() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     loosen(&store);
     next_era(&store);
     for (octet, sql) in [
@@ -389,7 +389,7 @@ fn a_row_of_an_era_the_ledger_has_not_had_stays() {
 #[test]
 fn the_prune_goes_in_batches_oldest_first() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     for (octet, at) in [(5, 300), (3, 200), (1, 200), (2, 100), (4, 400)] {
         start(&store, octet, at, unchanged());
     }
@@ -452,7 +452,7 @@ fn the_window_of_the_prune_is_answers_at() {
         ];
         for settled in settled_values {
             let dir = tempfile::tempdir().unwrap();
-            let store = ControlStore::open(dir.path()).unwrap();
+            let store = crate::state_file::testing::control(dir.path()).unwrap();
             start(&store, 1, settled, unchanged());
             let pruned = store
                 .prune_record_changes(UnixSeconds::new(now), 10)
@@ -472,7 +472,7 @@ fn the_window_of_the_prune_is_answers_at() {
 #[test]
 fn the_prune_seeks_the_index_of_the_window() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let connection = store.lock_for_tests();
     let plan = |sql: &str, parameters: &[&dyn rusqlite::ToSql]| -> Vec<String> {
         let mut statement = connection
@@ -525,7 +525,7 @@ fn steps(store: &ControlStore, sql: &str, parameters: &[&dyn rusqlite::ToSql]) -
 #[test]
 fn the_work_of_a_batch_does_not_grow_with_the_rows_it_keeps() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     store
         .lock_for_tests()
         .execute_batch("PRAGMA synchronous = OFF")
@@ -567,7 +567,7 @@ fn the_work_of_a_batch_does_not_grow_with_the_rows_it_keeps() {
 #[test]
 fn a_batch_takes_at_most_its_cap() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     store
         .lock_for_tests()
         .execute_batch("PRAGMA synchronous = OFF")
@@ -615,7 +615,7 @@ fn a_batch_takes_at_most_its_cap() {
 #[test]
 fn a_row_past_its_bounds_goes_unread() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let long_command = format!("records:{}:{}", "02".repeat(16), "a".repeat(60));
     let normal = request(1)
         .key
@@ -699,7 +699,7 @@ fn a_row_past_its_bounds_goes_unread() {
 #[test]
 fn an_abort_in_the_prune_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     start(&store, 1, 100, refused());
     start(&store, 2, 100, unchanged());
     let before = rows(&store);
@@ -731,8 +731,8 @@ fn a_prune_beside_a_start_of_one_key() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let first = ControlStore::open(dir.path()).unwrap();
-    let second = ControlStore::open(dir.path()).unwrap();
+    let first = crate::state_file::testing::control(dir.path()).unwrap();
+    let second = crate::state_file::testing::control(dir.path()).unwrap();
     start(&first, 1, 100, unchanged());
     start(&first, 2, 100, unchanged());
     let (first, second) = (&first, &second);
@@ -777,8 +777,8 @@ fn a_prune_beside_a_settlement_and_before_a_start() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let first = ControlStore::open(dir.path()).unwrap();
-    let second = ControlStore::open(dir.path()).unwrap();
+    let first = crate::state_file::testing::control(dir.path()).unwrap();
+    let second = crate::state_file::testing::control(dir.path()).unwrap();
     let command = start(&first, 1, NOW - 10, pending(1));
     start(&first, 2, 100, unchanged());
     let (first, second, command) = (&first, &second, &command);
@@ -824,8 +824,8 @@ fn a_prune_beside_a_settlement_and_before_a_start() {
 #[test]
 fn a_start_waits_behind_a_prune_of_its_key() {
     let dir = tempfile::tempdir().unwrap();
-    let first = ControlStore::open(dir.path()).unwrap();
-    let second = ControlStore::open(dir.path()).unwrap();
+    let first = crate::state_file::testing::control(dir.path()).unwrap();
+    let second = crate::state_file::testing::control(dir.path()).unwrap();
     start(&first, 1, 100, unchanged());
     let (first, second) = (&first, &second);
     let (pruned, started) = crate::control::queue_tests::one_behind_the_other(
@@ -918,7 +918,7 @@ fn record_rows(store: &ControlStore) -> i64 {
 fn the_rows_that_a_walk_keeps_do_not_make_it_long() {
     let measured = |kept: u32| {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         bulk(&store, 0, kept, 100, "received");
         bulk(&store, kept, 1, 200, "failed");
         next_era(&store);
@@ -941,7 +941,7 @@ fn the_rows_that_a_walk_keeps_do_not_make_it_long() {
 #[test]
 fn the_two_walks_share_one_budget() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     bulk(&store, 0, 1, NOW - 10, "failed");
     next_era(&store);
     bulk(&store, 1, 1, 100, "failed");
@@ -965,7 +965,7 @@ fn the_two_walks_share_one_budget() {
     assert_eq!(left, [2], "the earlier row went first");
 
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let over = u32::try_from(MAX_PRUNE_ROWS).unwrap() + 5;
     bulk(&store, 0, over, NOW - 10, "failed");
     next_era(&store);
@@ -988,7 +988,7 @@ fn the_two_walks_share_one_budget() {
 #[test]
 fn a_real_era_of_the_current_value_stays() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     loosen(&store);
     start(&store, 1, 100, unchanged());
     damage(&store, 1, "era = 1.0");

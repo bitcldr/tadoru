@@ -169,7 +169,7 @@ fn body() -> AnswerBody {
 /// Every row of every table of the ledger at `dir`, each column as SQLite holds it, read by a
 /// connection of its own.
 fn everything(dir: &Path) -> Vec<String> {
-    let connection = Connection::open(dir.join(super::FILE)).unwrap();
+    let connection = Connection::open(dir.join(crate::state_file::STATE_FILE)).unwrap();
     let tables: Vec<String> = connection
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .unwrap()
@@ -522,7 +522,7 @@ fn every_write_of_the_ledger_behind_a_writer_in_the_queue_fails_at_its_deadline(
         .into_iter()
         .map(|(name, write)| {
             let dir = tempfile::tempdir().unwrap();
-            let store = ControlStore::open(dir.path()).unwrap();
+            let store = crate::state_file::testing::control(dir.path()).unwrap();
             let before = everything(dir.path());
             (name, write, dir, store, before)
         })
@@ -618,7 +618,7 @@ fn a_batch_of_each_prune_takes_the_long_slot() {
     ];
     for (name, long, write) in ways {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         BEGAN.with(|began| began.borrow_mut().clear());
         HOLD.with(|held| held.set(hold));
         write(&store).unwrap();
@@ -645,14 +645,16 @@ fn the_close_cuts_the_log_in_the_queue() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let wait: i64 = store
         .lock_for_tests()
         .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
         .unwrap();
     assert_eq!(wait, 0);
     store.record_highest(place()).unwrap();
-    let wal = dir.path().join(format!("{}-wal", super::FILE));
+    let wal = dir
+        .path()
+        .join(format!("{}-wal", crate::state_file::STATE_FILE));
     let frames = std::fs::metadata(&wal).unwrap().len();
     assert!(frames > 0);
     let (release, holder) = held_queue();
@@ -662,7 +664,7 @@ fn the_close_cuts_the_log_in_the_queue() {
     assert!(asked.elapsed() >= WRITE_WAIT - Duration::from_millis(100));
     release.send(()).unwrap();
     holder.join().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     store
         .record_journal([4; 16], "a.test", 0, [0; 32], Revision::new(1))
         .unwrap();

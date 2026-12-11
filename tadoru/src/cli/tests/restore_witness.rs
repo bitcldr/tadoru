@@ -135,9 +135,9 @@ fn the_copy_of_an_archive_reaches_the_merge_on_a_new_machine() {
             super::witness_commands::a_start(&roots);
             backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
         } else {
-            // Before the first start: no state file, which `tadoru backup` refuses, as an older
-            // build wrote it.
-            super::archive_with_no_state_file(&roots, &archive);
+            // Before the first start: the ledger and no copy of the witness, as an older build
+            // wrote the archive of a root with no state file.
+            super::archive_with_no_witness(&roots, &archive);
         }
         let new = tempfile::tempdir().unwrap();
         let fresh = empty_roots(new.path());

@@ -1,9 +1,10 @@
 //! The serial witness of the built binary. A first start makes the part `serials` of
-//! `state.sqlite`, and the zone serves. A start after the file is deleted stops every zone of the
-//! operator: its SOA answers SERVFAIL, and the log says that the witness is lost. Two tests hold
-//! the call of the start itself, and fail where it goes: a command of the witness that a fresh
-//! state root refuses until one start, and a restore that moves a zone past the serial that it
-//! served after the backup.
+//! `state.sqlite`, and the zone serves. A start after the part is dropped stops every zone of the
+//! operator: its SOA answers SERVFAIL, and the log says that the witness is lost. A start after the
+//! whole file is gone marks the loss in a new file and refuses, because the ledger went with the
+//! file. Two tests hold the call of the start itself, and fail where it goes: a command of the
+//! witness that a fresh state root refuses until one start, and a restore that moves a zone past
+//! the serial that it served after the backup.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -14,6 +15,7 @@ mod witness;
 
 use witness::*;
 
+#[cfg(debug_assertions)]
 #[test]
 fn a_deleted_witness_stops_every_zone_and_a_kept_one_serves() {
     let dir = a_zone_at(7);
@@ -22,7 +24,7 @@ fn a_deleted_witness_stops_every_zone_and_a_kept_one_serves() {
     let (server, first) = started(dir.path(), 1);
     assert_eq!(soa(&first), (0, Some(7)), "{}", logged(dir.path(), 1));
     stop(server);
-    assert!(witness.exists(), "the first start made the witness");
+    assert!(serials_stand(&witness), "the first start made the witness");
     assert!(
         logged(dir.path(), 1)
             .contains("made the serial witness, and the zones start their history"),
@@ -46,7 +48,8 @@ fn a_deleted_witness_stops_every_zone_and_a_kept_one_serves() {
         );
     }
 
-    std::fs::remove_file(&witness).expect("the witness can be deleted");
+    // The ledger is a part of the same file, so the test drops the part of the witness alone.
+    state::testing::witness_dropped(&dir.path().join("state")).expect("the witness can be dropped");
     let (server, listen) = started(dir.path(), 4);
     assert_eq!(soa(&listen).0, 2, "SERVFAIL: {}", logged(dir.path(), 4));
     stop(server);
@@ -55,7 +58,96 @@ fn a_deleted_witness_stops_every_zone_and_a_kept_one_serves() {
         log.contains("the serial witness is lost, and every zone with no row stops"),
         "{log}"
     );
-    assert!(witness.exists(), "the start made the witness again");
+    assert!(serials_stand(&witness), "the start made the witness again");
+}
+
+/// A start after the whole state file is gone, with its side files, beside the
+/// `generations/current` of an earlier start. The ledger went with the file, so the step makes a
+/// new file with the marks of a loss, `witness_since` in the ledger and a lost history in the
+/// witness, and the start then refuses before it serves: the new ledger holds no record of the
+/// running revision to check it against, and a restore is the way back.
+/// Break: read a root with no file as a first start, so the new file holds no mark.
+#[cfg(debug_assertions)]
+#[test]
+fn a_start_after_the_state_file_is_gone_marks_the_loss_and_refuses() {
+    let dir = a_zone_at(7);
+    let state = dir.path().join("state");
+    let (server, first) = started(dir.path(), 1);
+    assert_eq!(soa(&first), (0, Some(7)), "{}", logged(dir.path(), 1));
+    stop(server);
+    for side in ["", "-wal", "-shm", "-journal"] {
+        let path = state.join(format!("state.sqlite{side}"));
+        if path.exists() {
+            std::fs::remove_file(&path).expect("the file goes");
+        }
+    }
+    let ended = run_to_its_end(dir.path(), 2);
+    let log = logged(dir.path(), 2);
+    assert!(!ended.success(), "the start went on: {log}");
+    assert!(
+        log.contains("there is no record of revision 1 to check it against"),
+        "{log}"
+    );
+    let file = state.join("state.sqlite");
+    let connection =
+        rusqlite::Connection::open_with_flags(&file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("the new state file opens");
+    let marked: i64 = connection
+        .query_row("SELECT count(*) FROM witness_since", [], |row| row.get(0))
+        .expect("the mark reads");
+    assert_eq!(marked, 1, "the new ledger holds the mark of a loss");
+    let lost: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM store WHERE history_lost IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the store row reads");
+    assert_eq!(lost, 1, "the new witness holds the mark of a lost history");
+}
+
+/// Run the binary on the roots of `dir` until it ends by itself, within 30 seconds, with what it
+/// logs in `run-<run>.log`.
+#[cfg(debug_assertions)]
+fn run_to_its_end(dir: &std::path::Path, run: usize) -> std::process::ExitStatus {
+    let log = std::fs::File::create(dir.join(format!("run-{run}.log"))).expect("a log file");
+    let errors = log.try_clone().expect("the log file again");
+    let mut process = std::process::Command::new(BINARY)
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(dir.join("run"))
+        .env("TADORU_LOG", "info")
+        .env_remove("TADORU_LOG_FORMAT")
+        .env_remove("RUST_LOG")
+        .stdout(log)
+        .stderr(errors)
+        .spawn()
+        .expect("the server starts");
+    let began = std::time::Instant::now();
+    while began.elapsed() < std::time::Duration::from_secs(30) {
+        if let Some(status) = process.try_wait().expect("a status") {
+            return status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = process.kill();
+    let _ = process.wait();
+    panic!("the start did not end:\n{}", logged(dir, run));
+}
+
+/// Whether the state file at `file` holds the part `serials`, read with no write.
+#[cfg(debug_assertions)]
+fn serials_stand(file: &std::path::Path) -> bool {
+    rusqlite::Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .expect("the state file opens")
+        .query_row(
+            "SELECT count(*) FROM schema_parts WHERE part = 'serials'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("the parts read")
+        > 0
 }
 
 /// On a fresh state root, `raise` refuses: no start made the witness. One start and stop of the

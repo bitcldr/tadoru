@@ -1,4 +1,3 @@
-use crate::ControlStore;
 use crate::witness::tests::{NOW, apex, audited, by_hand, served, store};
 use crate::witness::{SerialWitness, WitnessWrite};
 use dns_proto::Serial;
@@ -93,7 +92,7 @@ fn a_restore_takes_each_mark_of_the_copy() {
         )
         .unwrap();
     let ledger_dir = tempfile::tempdir().unwrap();
-    let ledger = ControlStore::open(ledger_dir.path()).unwrap();
+    let ledger = crate::state_file::testing::control(ledger_dir.path()).unwrap();
     let merged = local.merge(&copy, &ledger, UnixSeconds::new(NOW)).unwrap();
     assert!(merged.rows.iter().all(|row| row.local == Some(row.merged)));
     assert_eq!(marks(&local), [apex("marked.test")]);
@@ -116,7 +115,7 @@ fn a_copy_whose_marks_do_not_read_does_not_merge() {
             by_hand(&copy_dir).execute(damage, []).unwrap();
         }
         let ledger_dir = tempfile::tempdir().unwrap();
-        let ledger = ControlStore::open(ledger_dir.path()).unwrap();
+        let ledger = crate::state_file::testing::control(ledger_dir.path()).unwrap();
         let merged = local.merge(&copy, &ledger, UnixSeconds::new(NOW));
         match damage.is_empty() {
             true => {
@@ -176,7 +175,7 @@ fn a_copy_of_schema_4_over_an_identical_row_leaves_it_of_unknown_past() {
             .unwrap();
             assert_eq!(marks(&copy), [apex("home.arpa")]);
             let ledger_dir = tempfile::tempdir().unwrap();
-            let ledger = ControlStore::open(ledger_dir.path()).unwrap();
+            let ledger = crate::state_file::testing::control(ledger_dir.path()).unwrap();
             let merged = local.merge(&copy, &ledger, UnixSeconds::new(NOW)).unwrap();
             assert!(merged.rows.iter().all(|row| row.local == Some(row.merged)));
         }
