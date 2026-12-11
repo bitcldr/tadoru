@@ -18,11 +18,12 @@ use super::restore::accounts_lock;
 pub enum RewriteStore {
     /// `auth.sqlite`: the accounts, the tokens and the sessions.
     Auth,
-    /// `control.sqlite`: the revisions and the command log.
+    /// `control.sqlite`: the ledger of an older build, which kept it in a file of its own.
     Control,
     /// `serials.sqlite`: the serial witness of an older build, which kept it in a file of its own.
     Serials,
-    /// `state.sqlite`: the state file, which holds the time each record last changed.
+    /// `state.sqlite`: the state file, which holds the accounts, the ledger, the serial witness and
+    /// the time each record last changed.
     State,
     /// `telemetry.sqlite`: the query log and the statistics.
     Telemetry,
@@ -368,7 +369,7 @@ mod tests {
         for root in [&one, &other] {
             let state = root.join("state");
             std::fs::create_dir_all(&state).unwrap();
-            drop(state::ControlStore::open(&state).unwrap());
+            state::testing::older_ledger_file(&state).unwrap();
         }
         // The lock file of a start, in the root that the rewrite opens alone.
         drop(state::Owner::take(&one.join("state")).unwrap());
@@ -409,7 +410,7 @@ mod tests {
         for root in [&one, &other] {
             let state = root.join("state");
             std::fs::create_dir_all(&state).unwrap();
-            drop(state::ControlStore::open(&state).unwrap());
+            state::testing::older_ledger_file(&state).unwrap();
         }
         // The lock file of a start, in the root that the rewrite opens alone.
         drop(state::Owner::take(&one.join("state")).unwrap());
@@ -494,13 +495,13 @@ mod tests {
     }
 
     /// Two roots: `one/state`, the root that the rewrite opens, by real directories, and
-    /// `other/state`. Each holds `auth.sqlite` and `control.sqlite`.
+    /// `other/state`. Each holds `auth.sqlite` and `control.sqlite` of an older build.
     fn two_roots(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
         let (one, other) = (dir.join("one"), dir.join("other"));
         for root in [&one, &other] {
             let state = root.join("state");
             std::fs::create_dir_all(&state).unwrap();
-            drop(state::ControlStore::open(&state).unwrap());
+            state::testing::older_ledger_file(&state).unwrap();
             state::testing::older_accounts_file(&state).unwrap();
         }
         // The lock file of a start, in the root that the rewrite opens alone.

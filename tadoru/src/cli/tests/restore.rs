@@ -10,6 +10,7 @@ use crate::cli::archive::backup_reporting;
 use crate::cli::config_command::rollback;
 #[cfg(debug_assertions)]
 use crate::cli::restore_usable::LEDGER_READ_FAILS;
+use crate::cli::restore_usable::usable_staged;
 use crate::cli::tests::{
     ZONE, adopted, adopted_with_zone, blocking_revision, digests_under, fake_roots, import_zone,
     zone_file,
@@ -562,7 +563,8 @@ fn a_restore_takes_wide_load_balancers_in_the_history_alone() {
     };
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
-    let refused = usable(&staged).expect_err("the running list trusts every allocated address");
+    let refused =
+        usable_staged(&staged).expect_err("the running list trusts every allocated address");
     let named_file = Path::new("generations")
         .join(active.to_string())
         .join(config::node::FILE);
@@ -628,7 +630,7 @@ fn a_restore_takes_a_skipped_list_path_in_the_history_alone() {
     };
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
-    let refused = usable(&staged).expect_err("the running source names a skipped path");
+    let refused = usable_staged(&staged).expect_err("the running source names a skipped path");
     let named = Path::new("generations")
         .join(active.to_string())
         .join(config::blocking::FILE);
@@ -683,7 +685,8 @@ fn a_restore_refuses_a_list_path_in_another_case_where_it_runs_alone() {
     };
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
-    let refused = usable(&staged).expect_err("the running source names its file in another case");
+    let refused =
+        usable_staged(&staged).expect_err("the running source names its file in another case");
     let named = Path::new("generations")
         .join(active.to_string())
         .join(config::blocking::FILE);
@@ -776,8 +779,8 @@ fn older_set_of(roots: &Roots, total: usize, prefix: &str) -> u64 {
     revision
 }
 
-/// An archive of `roots` with no `control.sqlite`, as `restore_era::archive_with_no_ledger` makes
-/// one, at the revision that runs.
+/// An archive of `roots` with no ledger, as `restore_era::archive_with_no_ledger` makes one, at
+/// the revision that runs.
 #[cfg(debug_assertions)]
 fn archive_without_a_ledger(roots: &Roots, archive: &Path) {
     let revision = open(roots)
@@ -1057,7 +1060,12 @@ fn a_restore_refuses_the_record_of_another_revision_under_its_pointer() {
     // is made by hand from a copy of the state root, as a crafted one is.
     let carried = dir.path().join("carried");
     std::fs::create_dir_all(&carried).unwrap();
-    for name in ["generations", state::control::FILE] {
+    // The state file goes with its log, which can hold rows that no checkpoint folded yet.
+    let log = format!("{}-wal", state::STATE_FILE);
+    for name in ["generations", state::STATE_FILE, log.as_str()] {
+        if !roots.state.path.join(name).exists() {
+            continue;
+        }
         let copied = std::process::Command::new("cp")
             .arg("-a")
             .arg(roots.state.path.join(name))
@@ -1187,7 +1195,7 @@ fn a_restore_refuses_an_active_set_whose_record_cannot_fit() {
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join(part(at)), "x\n").unwrap();
     }
-    let refused = usable(&staged).expect_err("a record past the bound");
+    let refused = usable_staged(&staged).expect_err("a record past the bound");
     assert!(
         refused.contains("generations/1, setting generation: would need a record of up to")
             && refused.contains("nothing was replaced"),
@@ -1242,7 +1250,7 @@ fn a_restore_takes_an_earlier_generation_that_trusts_a_whole_family() {
         "http_trust = [\"0.0.0.0/0\", \"proxy.lan\"]\n",
     )
     .unwrap();
-    let refused = usable(&staged).expect_err("a node.toml that does not read");
+    let refused = usable_staged(&staged).expect_err("a node.toml that does not read");
     let named = earlier.join(config::node::FILE);
     assert!(refused.contains(&named.display().to_string()), "{refused}");
     drop(staged);
@@ -1484,7 +1492,7 @@ fn a_restore_waits_for_a_backup_that_holds_the_lock_of_the_prune() {
     let backup = state::prune_lock::PruneLock::share(&roots.state.path)
         .unwrap()
         .expect("made");
-    let before = std::fs::read(roots.state.path.join(state::control::FILE)).unwrap();
+    let before = std::fs::read(roots.state.path.join(state::STATE_FILE)).unwrap();
     let restoring = {
         let roots = roots.clone();
         std::thread::spawn(move || restore(&roots, &archive, None, true, "0.1.0"))
@@ -1493,7 +1501,7 @@ fn a_restore_waits_for_a_backup_that_holds_the_lock_of_the_prune() {
     assert!(!restoring.is_finished(), "the restore did not wait");
     assert!(!state::backup::unfinished(&roots.state.path));
     assert_eq!(
-        std::fs::read(roots.state.path.join(state::control::FILE)).unwrap(),
+        std::fs::read(roots.state.path.join(state::STATE_FILE)).unwrap(),
         before
     );
     drop(backup);
@@ -1611,10 +1619,10 @@ fn a_restore_over_a_frozen_zone_is_refused() {
         "{error}"
     );
     assert_eq!(digests_under(&roots.config.path), config_before);
-    // The run with --yes reads the running revision beside the owner, which opens
-    // `control.sqlite`, and its preflight reads the serial witness, which opens `state.sqlite` as
-    // a start does. Each can rewrite its own pages. Nothing else in the state root moves, the
-    // staging directory included, and the ledger keeps its rows.
+    // The run with --yes reads the running revision beside the owner, and its preflight reads the
+    // serial witness, as a start does. Both open `state.sqlite`, and each can rewrite its pages.
+    // Nothing else in the state root moves, the staging directory included, and the ledger keeps
+    // its rows.
     let kept = |set: std::collections::BTreeMap<PathBuf, Vec<u8>>| {
         set.into_iter()
             .filter(|(path, _)| {
@@ -1625,7 +1633,6 @@ fn a_restore_over_a_frozen_zone_is_refused() {
                 name != "lock"
                     && name != state::auth_lock::FILE
                     && name != state::auth_lock::GATE
-                    && !name.starts_with("control.sqlite")
                     && !name.starts_with(state::STATE_FILE)
             })
             .collect::<std::collections::BTreeMap<_, _>>()
@@ -1633,6 +1640,9 @@ fn a_restore_over_a_frozen_zone_is_refused() {
     assert_eq!(kept(digests_under(&roots.state.path)), kept(state_before));
     let control = state::ControlStore::open(&roots.state.path).unwrap();
     assert_eq!(control.revisions(None, 100).unwrap().len(), rows_before);
+    // The publication of the restore moves the state file aside, so no ledger of this test holds
+    // it open.
+    drop(control);
     // A thawed journal stops no restore.
     thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten).unwrap();
     let later = dir.path().join("later.tar.gz");

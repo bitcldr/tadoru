@@ -1,7 +1,9 @@
 //! What the tests of another crate need of the state file. Only the feature `test-support` builds
 //! it, and the tests of this crate. The make of the file and the opens of a store are in each such
-//! build. What breaks a table, holds the lock of the file or hooks a write is only in a build with
-//! debug assertions too, so a release build of the tests has none of it.
+//! build. What breaks a table, holds the lock of the file, hooks a write or drops the serial
+//! witness is only in a build with debug assertions too, so a release build of the tests has none
+//! of it. The ledger at given steps, which gives a connection of an administrator, serves the tests
+//! of this crate alone.
 //!
 //! Only a start and a restore make the state file, so a test that opens a part makes the file first
 //! as a start does.
@@ -37,6 +39,42 @@ pub fn state_file(state_root: &Path) -> Result<(), StateFileError> {
     super::open_at_start(state_root, &mut |_| {}).map(drop)
 }
 
+/// [`state_file`] where no state file stands, and nothing where one does: the step that the binary
+/// runs before it opens a manager, for a test that opens a manager on a root that no start took.
+/// The new file holds every part but `serials` ([`witness_dropped`]), so the serial witness of
+/// such a test starts as a first start, with no part and no mark, as before any start of the
+/// witness.
+///
+/// # Errors
+///
+/// The errors of [`state_file`] and of [`witness_dropped`], each as a [`StoreError`].
+#[cfg(any(test, debug_assertions))]
+pub fn state_file_where_none(state_root: &Path) -> Result<(), StoreError> {
+    if state_file_made(state_root)? {
+        witness_dropped(state_root)?;
+    }
+    Ok(())
+}
+
+/// [`state_file`] where no state file stands, and nothing where one does, in a build of the tests
+/// with no debug assertions, where [`state_file_where_none`] is not built. It hands out no
+/// connection, and the new file keeps its part `serials`, as a start made it. Gives whether it
+/// made the file.
+///
+/// # Errors
+///
+/// The errors of [`state_file`], each as a [`StoreError`].
+pub fn state_file_made(state_root: &Path) -> Result<bool, StoreError> {
+    if super::stands(&state_root.join(part::FILE))? {
+        return Ok(false);
+    }
+    state_file(state_root).map_err(|error| match error {
+        StateFileError::Store(error) => error,
+        other => StoreError::refused(&other),
+    })?;
+    Ok(true)
+}
+
 /// The part `auth` of the state file of `state_root`, as a server opens it: the file is made as a
 /// start makes it, where it does not stand, and every write goes through the write queue of the
 /// process.
@@ -61,6 +99,146 @@ pub fn command_store(state_root: &Path) -> Result<AuthStore, StateFileError> {
         state_file(state_root)?;
     }
     Ok(AuthStore::open(state_root)?)
+}
+
+/// The part `control` of the state file of `state_root`, the ledger, as a process with the server
+/// stopped opens it: the file is made as a start makes it, where it does not stand. The fixture of
+/// a test that opens a ledger on a new root.
+///
+/// # Errors
+///
+/// The errors of [`super::open_at_start`] and of the open of the ledger.
+pub fn control(state_root: &Path) -> Result<crate::ControlStore, StateFileError> {
+    if !super::stands(&state_root.join(part::FILE))? {
+        state_file(state_root)?;
+    }
+    Ok(crate::ControlStore::open(state_root)?)
+}
+
+/// Drop the part `serials` from the state file of `state_root` by hand, where it stands, with every
+/// other part kept: the loss of the serial witness alone, with the ledger and its mark in place. A
+/// start then makes the part again, with the mark of a lost history where the ledger holds
+/// `witness_since`.
+///
+/// # Errors
+///
+/// The errors of the open and of the drop.
+#[cfg(any(test, debug_assertions))]
+pub fn witness_dropped(state_root: &Path) -> Result<(), StoreError> {
+    let path = state_root.join(part::FILE);
+    let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
+    let connection = Connection::open(&path).map_err(failed)?;
+    let mut statements = String::from("BEGIN;");
+    for table in sqlite_base::part::Part::Serials.tables() {
+        statements.push_str(&format!("DROP TABLE IF EXISTS \"{table}\";"));
+    }
+    statements.push_str("DELETE FROM schema_parts WHERE part = 'serials'; COMMIT;");
+    connection.execute_batch(&statements).map_err(failed)
+}
+
+/// Make `control.sqlite` in `state_root`, the file of the ledger of a build before the ledger moved
+/// into the state file, with every step of the ledger and no row: the file that `tadoru rewrite`
+/// still takes with `--only control`, and that a start leaves as it is.
+///
+/// # Errors
+///
+/// The errors of the open.
+pub fn older_ledger_file(state_root: &Path) -> Result<(), StoreError> {
+    let path = state_root.join(crate::control::FILE);
+    drop(crate::open::open(
+        &path,
+        crate::open::Durability::Flush,
+        crate::control::MIGRATIONS,
+    )?);
+    Ok(())
+}
+
+/// The version of the part `control` of the state file of `state_root`, through a read-only
+/// connection to a file that nothing changes (`immutable=1`), so the read migrates nothing and
+/// writes no file. A file with no part reads 0.
+///
+/// # Errors
+///
+/// The errors of the open and of the read.
+#[cfg(any(test, debug_assertions))]
+pub fn ledger_version_read_only(state_root: &Path) -> Result<u32, StoreError> {
+    let path = super::file_in(state_root);
+    let connection = Connection::open_with_flags(
+        format!(
+            "file:{}?mode=ro&immutable=1",
+            crate::control::uri_path(&path)
+        ),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|error| StoreError::unopenable(&path, &error))?;
+    let found: Option<u32> = connection
+        .query_row(
+            "SELECT max(version) FROM schema_parts WHERE part = 'control'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::unopenable(&path, &error))?;
+    Ok(found.unwrap_or(0))
+}
+
+/// Make the state file of `state_root`, which holds none, with the part `control` at its first
+/// `steps` steps alone, as an older build left it, and every other part at this build, and give
+/// the connection of the make, an administrator. A count past the last takes every step. The
+/// directory is made where it does not stand.
+///
+/// # Errors
+///
+/// [`StoreError::Refused`] where a state file stands, and the errors of the make and the steps.
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn ledger_through(state_root: &Path, steps: usize) -> Result<Connection, StoreError> {
+    let path = state_root.join(part::FILE);
+    if super::stands(&path)? {
+        return Err(StoreError::refused(&format!(
+            "{} stands, and an older ledger goes only into a new state file",
+            path.display()
+        )));
+    }
+    let migrations = crate::control::MIGRATIONS;
+    ledger_with(&path, migrations.get(..steps).unwrap_or(migrations))
+}
+
+/// The part `control` of the state file `path` at the steps `migrations`: in a new file in
+/// write-ahead logging, with every other part at this build, where none stands, and else in the
+/// file that stands, brought to those steps. Gives a connection of an administrator to the file.
+/// The directory is made where it does not stand.
+///
+/// # Errors
+///
+/// The errors of the make, the open and the steps.
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn ledger_with(
+    path: &Path,
+    migrations: &[crate::open::Migration],
+) -> Result<Connection, StoreError> {
+    let root = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(root)
+        .map_err(|error| StoreError::failed("making the state root", &error))?;
+    let connection = match super::stands(path)? {
+        true => part::open_administrator(root)?,
+        false => {
+            let connection = part::make(path)?;
+            // In write-ahead logging, as the first open of a start leaves the file, so a reader of
+            // a test does not hold off a writer.
+            connection
+                .query_row("PRAGMA journal_mode = WAL", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(|error| StoreError::unopenable(path, &error))?;
+            for (part, steps) in super::PARTS {
+                if part != part::Part::Control {
+                    part::migrate_part(&connection, path, part, steps)?;
+                }
+            }
+            connection
+        }
+    };
+    part::migrate_part(&connection, path, part::Part::Control, migrations)?;
+    Ok(connection)
 }
 
 /// The part `serials` of the state file of `state_root`, as the server opens it after the step of

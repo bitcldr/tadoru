@@ -535,12 +535,14 @@ fn a_backup_and_a_restore_run_argon2_once() {
     assert_eq!(runs(), before + 1);
 }
 
-/// A passphrase with nothing to seal still makes the keys and the MAC, and a restore checks it.
-/// Break: make the keys only where something is sealed.
+/// A passphrase with nothing to seal still makes the keys and the MAC, and a restore checks it:
+/// no secret file and no state file, so no copy of the accounts. Break: make the keys only where
+/// something is sealed.
 #[test]
 fn a_passphrase_with_nothing_to_seal_still_signs() {
     let (dir, what) = a_server();
     std::fs::remove_dir_all(what.state_root.join("secrets")).unwrap();
+    std::fs::remove_file(what.state_root.join(crate::state_file::STATE_FILE)).unwrap();
     let archive = dir.path().join("backup.tar.gz");
     WRITE_COST.with(|set| set.set(Some(CHEAP)));
     let backed = write(&what, &archive).unwrap();
@@ -559,13 +561,16 @@ fn without_a_passphrase_nothing_is_checked() {
     let (_dir, _what, archive, _backed) = written_at(CHEAP);
     let staged = stage(&archive, "0.1.0", None).unwrap();
     assert_eq!(staged.checked, Checked::NoPassphrase);
-    assert_eq!(staged.sealed, [PathBuf::from("secrets/dnssec/key")]);
+    assert_eq!(
+        staged.sealed,
+        [accounts_entry(), PathBuf::from("secrets/dnssec/key")]
+    );
 }
 
 /// The archive that b924d293d wrote: refused with a passphrase by default for its MAC, and with
 /// `WithoutMac::Accept`, after one run at the frozen settings, and with no passphrase, for its
-/// `auth.sqlite`: it comes from an older build, which kept the accounts in a file of their own.
-/// Break: take an archive that names `auth.sqlite`.
+/// `control.sqlite`, the first file of an older build that it names: it comes from an older build,
+/// which kept the ledger in a file of its own. Break: take an archive that names `control.sqlite`.
 #[test]
 fn an_archive_of_b924d293d_is_refused_as_one_of_an_older_build() {
     let archive = fixture();
@@ -578,7 +583,7 @@ fn an_archive_of_b924d293d_is_refused_as_one_of_an_older_build() {
         "{error}"
     );
 
-    let older = "auth.sqlite is the file of the accounts of an older build";
+    let older = "control.sqlite is the file of the ledger of an older build";
     let before = runs();
     let error = refusal(stage_with(
         &archive,
@@ -593,6 +598,38 @@ fn an_archive_of_b924d293d_is_refused_as_one_of_an_older_build() {
     );
     let error = refusal(stage(&archive, "0.1.0", None));
     assert!(error.contains(older), "{error}");
+}
+
+/// An archive whose manifest names `auth.sqlite`, the file of the accounts of an older build, and
+/// no `control.sqlite`, is refused as one of an older build, with words that name the file of the
+/// accounts. Break: drop the check of `auth.sqlite`.
+#[test]
+fn an_archive_that_names_the_older_file_of_the_accounts_is_refused() {
+    let (dir, _what, archive, backed) = written_at(CHEAP);
+    let crafted = dir.path().join("crafted.tar.gz");
+    let mut manifest = backed.manifest.clone();
+    manifest
+        .entries
+        .iter_mut()
+        .find(|entry| entry.path == accounts_entry())
+        .unwrap()
+        .path = PathBuf::from(crate::auth::FILE);
+    assert!(
+        manifest
+            .entries
+            .iter()
+            .all(|entry| entry.path != Path::new(crate::control::FILE))
+    );
+    changed(&archive, &crafted, |name, bytes| match name {
+        MANIFEST => Some(text_of(&manifest)),
+        _ => Some(bytes),
+    });
+    let error = refusal(stage(&crafted, "0.1.0", None));
+    assert!(
+        error.contains("auth.sqlite is the file of the accounts of an older build")
+            && error.contains("comes from an older build"),
+        "{error}"
+    );
 }
 
 /// The fingerprint of the mark of a restore of an old archive does not move with the upgrade: the
@@ -653,6 +690,7 @@ fn a_removed_mac_is_refused() {
         MANIFEST => Some(text_of(&manifest)),
         MANIFEST_MAC => None,
         _ if name.starts_with("state/secrets") => None,
+        _ if Path::new(name) == Path::new("state").join(accounts_entry()) => None,
         _ => Some(bytes),
     });
     assert!(refusal(stage(&crafted, "0.1.0", Some(&passphrase()))).contains(NO_MAC_REFUSAL));

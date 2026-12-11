@@ -16,6 +16,9 @@ pub(super) fn placed(staged: &Staged, state_root: &Path) -> Result<Vec<PathBuf>,
 pub(super) fn a_server() -> (tempfile::TempDir, What) {
     let dir = tempfile::tempdir().unwrap();
     let state_root = dir.path().join("state");
+    // A real database, with a row in it, made first as a first start makes it.
+    let store = crate::state_file::testing::control(&state_root).unwrap();
+    drop(store);
     std::fs::create_dir_all(state_root.join("generations/1")).unwrap();
     std::fs::create_dir_all(state_root.join("secrets/dnssec")).unwrap();
 
@@ -27,9 +30,6 @@ pub(super) fn a_server() -> (tempfile::TempDir, What) {
     std::fs::write(state_root.join("generations/current"), "1").unwrap();
     std::fs::write(state_root.join("secrets/dnssec/key"), "a signing key").unwrap();
 
-    // A real database, with a row in it.
-    let store = crate::ControlStore::open(&state_root).unwrap();
-    drop(store);
     // The lock of the prune, which the server makes at its start.
     crate::prune_lock::PruneLock::make(&state_root).unwrap();
 
@@ -42,6 +42,18 @@ pub(super) fn a_server() -> (tempfile::TempDir, What) {
         version: String::from("0.1.0"),
         witness: false,
     };
+    (dir, what)
+}
+
+/// [`a_server`] with the query log, which the backup carries: the one database that a backup
+/// copies as a file of its own and that a restore puts in place with its side files.
+pub(super) fn a_server_with_telemetry() -> (tempfile::TempDir, What) {
+    let (dir, mut what) = a_server();
+    let telemetry =
+        ::query_log::TelemetryStore::open(&what.state_root, ::query_log::Retention::default())
+            .unwrap();
+    drop(telemetry.writer);
+    what.telemetry = true;
     (dir, what)
 }
 
@@ -158,7 +170,7 @@ fn a_round_trip_restores_what_was_backed_up() {
         .map(|entry| entry.path.display().to_string())
         .collect();
     assert!(
-        names.iter().any(|name| name == "control.sqlite"),
+        names.iter().any(|name| name == "parts/control.sqlite"),
         "{names:?}"
     );
     assert!(
@@ -187,7 +199,14 @@ fn a_round_trip_restores_what_was_backed_up() {
     let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
     assert!(staged.sealed.is_empty(), "the secret could not be opened");
     let written = placed(&staged, &what.state_root).unwrap();
-    assert_eq!(written.len(), backed.manifest.entries.len());
+    // The parts go into the build of the state file, so the files in place are the rest.
+    let files = backed
+        .manifest
+        .entries
+        .iter()
+        .filter(|entry| !entry.path.starts_with("parts"))
+        .count();
+    assert_eq!(written.len(), files);
 
     assert_eq!(
         std::fs::read_to_string(what.state_root.join("generations/1/server.toml")).unwrap(),
@@ -202,8 +221,10 @@ fn a_round_trip_restores_what_was_backed_up() {
         std::fs::read_to_string(what.state_root.join("secrets/dnssec/key")).unwrap(),
         "a signing key"
     );
-    // And the database opens, which a file copy of a live one would not promise.
-    crate::ControlStore::open(&what.state_root).unwrap();
+    // And the ledger of the archive opens, which a file copy of a live one does not promise.
+    let ledger = staged.ledger().expect("the archive carries the ledger");
+    let opened = tempfile::tempdir().unwrap();
+    drop(crate::ControlStore::open_copy(&ledger, opened.path()).unwrap());
 }
 
 /// The secret in the archive is encrypted, so an archive that travels does not
@@ -238,7 +259,13 @@ fn without_the_passphrase_the_secrets_are_skipped() {
     std::fs::remove_dir_all(&what.state_root).unwrap();
 
     let staged = stage(&archive, "0.1.0", None).unwrap();
-    assert_eq!(staged.sealed.len(), 1, "{:?}", staged.sealed);
+    // The key, and the copy of the accounts, which goes with the passphrase.
+    assert_eq!(
+        staged.sealed,
+        [accounts_entry(), PathBuf::from("secrets/dnssec/key")],
+        "{:?}",
+        staged.sealed
+    );
     placed(&staged, &what.state_root).unwrap();
 
     assert!(what.state_root.join("generations/1/server.toml").exists());
@@ -611,7 +638,7 @@ fn a_path_that_names_a_dot_is_refused() {
     let archive = dir.path().join("backup.tar.gz");
     let backed = write(&what, &archive).unwrap();
     for (spelled, plain, twice) in [
-        ("./control.sqlite", "control.sqlite", true),
+        ("./parts/control.sqlite", "parts/control.sqlite", true),
         ("./secrets/dnssec/key", "secrets/dnssec/key", false),
         ("./generations/current", "generations/current", true),
         ("secrets/./dnssec/key", "secrets/dnssec/key", false),
@@ -659,7 +686,7 @@ fn no_archive_unpacks_the_serial_witness_of_the_node() {
     let archive = dir.path().join("backup.tar.gz");
     let backed = write(&what, &archive).unwrap();
     let before = std::fs::read(&witness).unwrap();
-    let control = PathBuf::from(crate::control::FILE);
+    let control = ledger_entry();
     let carried = backed
         .manifest
         .entries
@@ -731,7 +758,7 @@ fn no_archive_unpacks_the_file_of_the_zone_clock() {
         "a backup carries no file of the zone clock"
     );
     stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
-    let control = PathBuf::from(crate::control::FILE);
+    let control = ledger_entry();
     let carried = backed
         .manifest
         .entries
@@ -796,7 +823,11 @@ fn a_path_is_checked_by_one_identity_whatever_its_case() {
         stage(&crafted, "0.1.0", what.passphrase.as_ref())
     };
     for (name, from, said) in [
-        ("CONTROL.SQLITE", "control.sqlite", "in another case"),
+        (
+            "PARTS/control.sqlite",
+            "parts/control.sqlite",
+            "in another case",
+        ),
         (
             "Generations/1/server.toml",
             "generations/1/server.toml",
@@ -854,7 +885,7 @@ fn a_first_part_outside_ascii_is_refused_before_any_other_check() {
         .manifest
         .entries
         .iter()
-        .find(|entry| entry.path == Path::new(crate::control::FILE))
+        .find(|entry| entry.path == ledger_entry())
         .unwrap()
         .clone();
     for name in [
@@ -867,10 +898,7 @@ fn a_first_part_outside_ascii_is_refused_before_any_other_check() {
         planted.path = PathBuf::from(name);
         manifest.entries.push(planted);
         let crafted = dir.path().join("crafted.tar.gz");
-        let added = [(
-            inside(Path::new(name)),
-            inside(Path::new(crate::control::FILE)),
-        )];
+        let added = [(inside(Path::new(name)), inside(&ledger_entry()))];
         rewrite(&archive, &crafted, &manifest, &added);
         let error = stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err(name);
         assert!(
@@ -955,7 +983,7 @@ fn a_secret_moved_to_another_name_does_not_open() {
         .entries
         .iter()
         .enumerate()
-        .filter(|(_, entry)| entry.encrypted)
+        .filter(|(_, entry)| entry.encrypted && entry.path.starts_with("secrets"))
         .map(|(at, _)| at)
         .collect();
     assert_eq!(secrets.len(), 2);
@@ -1671,9 +1699,9 @@ fn the_record_of_owed_lists_goes_with_its_new_copy() {
     );
 }
 
-/// An archive holds the accounts as `parts/auth.sqlite`, and nothing else under `parts/`: a
-/// manifest that names another entry there is refused. The control: the archive as written stages,
-/// with the part listed. Break: take every entry under `parts/`.
+/// An archive holds the accounts as `parts/auth.sqlite`, beside the ledger and the witness alone
+/// under `parts/`: a manifest that names another entry there is refused. The control: the archive
+/// as written stages, with the part listed. Break: take every entry under `parts/`.
 #[test]
 fn an_archive_holds_the_accounts_under_parts_alone() {
     let (dir, what) = a_server();
@@ -1689,7 +1717,7 @@ fn an_archive_holds_the_accounts_under_parts_alone() {
     );
     let words = "is a part of the state file that no backup of this build writes";
     for name in [
-        "parts/control.sqlite",
+        "parts/record_times.sqlite",
         "parts/auth.sqlite.old",
         "parts/x/auth.sqlite",
     ] {
@@ -1956,20 +1984,27 @@ fn an_archive_holds_the_credentials_as_their_copy_ended() {
 /// beside a restored file, the next open can replay pages from another database.
 #[test]
 fn a_restored_database_leaves_no_old_write_ahead_log() {
-    let (dir, what) = a_server();
+    let (dir, what) = a_server_with_telemetry();
     let archive = dir.path().join("backup.tar.gz");
     write(&what, &archive).unwrap();
 
     // What a live database leaves beside itself.
-    std::fs::write(what.state_root.join("control.sqlite-wal"), "old pages").unwrap();
-    std::fs::write(what.state_root.join("control.sqlite-shm"), "old shared").unwrap();
+    let side = |suffix: &str| {
+        what.state_root
+            .join(format!("{}{suffix}", ::query_log::FILE))
+    };
+    std::fs::write(side("-wal"), "old pages").unwrap();
+    std::fs::write(side("-shm"), "old shared").unwrap();
 
     let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
     placed(&staged, &what.state_root).unwrap();
 
-    assert!(!what.state_root.join("control.sqlite-wal").exists());
-    assert!(!what.state_root.join("control.sqlite-shm").exists());
-    crate::ControlStore::open(&what.state_root).unwrap();
+    assert!(!side("-wal").exists());
+    assert!(!side("-shm").exists());
+    drop(
+        ::query_log::TelemetryStore::open(&what.state_root, ::query_log::Retention::default())
+            .unwrap(),
+    );
 }
 
 /// A restored secret is readable by its owner and by nobody else, whatever the

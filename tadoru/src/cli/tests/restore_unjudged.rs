@@ -348,11 +348,16 @@ fn a_dry_run_says_where_it_did_not_judge_the_stubs() {
         );
         assert_eq!(said.contains(STUB_REFUSED), judged, "{case}: {said}");
         let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+        // The link refuses first at the check of the names of the state file, which holds the
+        // ledger.
         let words = match case {
-            "a linked state file" => "the restore cannot empty the times of records",
-            _ => "zone corp is a stub zone",
+            "a linked state file" => format!(
+                "{} is a link",
+                roots.state.path.join(state::STATE_FILE).display()
+            ),
+            _ => String::from("zone corp is a stub zone"),
         };
-        assert!(refused.starts_with(words), "{case}: {refused}");
+        assert!(refused.starts_with(&words), "{case}: {refused}");
     }
 }
 

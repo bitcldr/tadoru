@@ -179,6 +179,7 @@ fn started(
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     let meta = format!(
         "name = \"copy.test\"\nkind = \"secondary\"\nprimaries = [\"{primary}\"]\n\
          min_refresh = 3600\nmax_refresh = 3600\nmin_retry = 3600\nmax_retry = 3600\n"

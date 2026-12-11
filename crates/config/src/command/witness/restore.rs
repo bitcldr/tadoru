@@ -318,8 +318,8 @@ impl WitnessRestore<'_> {
     /// The merge of a run before its mark, into the build of the state file under
     /// `self.state_root`, with `self.ledger` the ledger that the restore puts in place: the open
     /// entries of the built part settle by the audit rows of `node`, the copy of the ledger of the
-    /// node, and the prunes run. Then the rest is the merge of [`WitnessRestore::merge`]. No file of
-    /// the node changes, so a refusal leaves the node as it was.
+    /// node, and the prunes run. Then the rest is the merge of [`WitnessRestore::merge`]. No file
+    /// of the node changes, so a refusal leaves the node as it was.
     ///
     /// # Errors
     ///
@@ -533,7 +533,7 @@ impl WitnessRestore<'_> {
             let staged = match staged == state_root {
                 true => None,
                 false => {
-                    copy_store(staged, state::control::FILE, &staged_at).map_err(&shown)?;
+                    copy_store(staged, state::STATE_FILE, &staged_at).map_err(&shown)?;
                     Some(ControlStore::open(&staged_at).map_err(store_error)?)
                 }
             };
@@ -736,8 +736,8 @@ impl DryCopies {
     }
 
     /// Whether `node`, the node mark that the restore goes by, counts as a witness that existed, a
-    /// mark that stands or one that did not read, and whether the mark `witness_since` stands in the copy of the ledger that the
-    /// restore puts in place.
+    /// mark that stands or one that did not read, and whether the mark `witness_since` stands in
+    /// the copy of the ledger that the restore puts in place.
     ///
     /// # Errors
     ///

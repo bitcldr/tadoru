@@ -1167,6 +1167,7 @@ pub(crate) mod testing {
             runtime: decided("run"),
         };
         config::prepare(&roots).unwrap();
+        state::testing::state_file(&roots.state.path).unwrap();
 
         let live = Arc::new(Live::starting());
         let manager = Arc::new(
@@ -1336,6 +1337,7 @@ pub(crate) mod testing {
             runtime: decided("run"),
         };
         config::prepare(&roots).unwrap();
+        state::testing::state_file(&roots.state.path).unwrap();
 
         let live = Arc::new(Live::starting());
         let pointer = roots.state.path.join("generations").join("current");

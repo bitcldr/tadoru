@@ -16,7 +16,7 @@ fn mode(path: &Path) -> u32 {
 }
 
 /// Under each umask, the mark, the directories that a restore makes and the files that it writes
-/// get the modes that the server writes: 0600 for the mark, a secret and a database, 0700 for a
+/// get the modes that the server writes: 0600 for the mark and a secret, 0700 for a
 /// directory of secrets, 0750 for any other directory and 0640 for any other file. A retry reads
 /// the mark. The umask `0777` takes even the bits of the owner away, so a directory that is opened
 /// before its mode is set cannot be opened.
@@ -30,7 +30,7 @@ fn a_restore_under_a_narrow_umask_gives_the_modes_that_the_server_writes() {
         std::fs::write(root.join("generations/1/server.toml"), "max_retries = 4\n").unwrap();
         std::fs::write(root.join("generations/current"), "1").unwrap();
         std::fs::write(root.join("secrets/dnssec/key"), "a signing key").unwrap();
-        drop(state::ControlStore::open(&root).unwrap());
+        drop(ledger(&root));
         let what = What {
             carry: Carry::Everything,
             state_root: root.clone(),
@@ -76,9 +76,14 @@ fn a_restore_under_a_narrow_umask_gives_the_modes_that_the_server_writes() {
             ("secrets", 0o700),
             ("secrets/dnssec", 0o700),
             ("secrets/dnssec/key", 0o600),
-            ("control.sqlite", 0o600),
         ] {
             assert_eq!(mode(&root.join(path)), expected, "umask {narrow:o}: {path}");
         }
     }
+}
+
+/// The ledger of the state file of `state_root`, made as a start makes it where none stands.
+fn ledger(state_root: &std::path::Path) -> state::ControlStore {
+    let mut opened = state::state_file::open_at_start(state_root, &mut |_| {}).unwrap();
+    opened.control().unwrap()
 }

@@ -8,7 +8,7 @@ use super::*;
 use crate::cli::archive::backup;
 use crate::cli::restore::{STAGED_HOOK, restore};
 use crate::cli::restore_query_log::{query_log_note, query_log_warning};
-use crate::cli::restore_usable::usable;
+use crate::cli::restore_usable::usable_staged;
 
 /// A staged state root holding a query log at `version` with some rows.
 fn staged_at(version: usize) -> tempfile::TempDir {
@@ -151,7 +151,7 @@ fn a_restore_of_an_archive_at_version_9_installs_an_upgraded_log() {
     std::fs::remove_file(roots.state.path.join(query_log::FILE)).unwrap();
 
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
-    usable(&staged).unwrap();
+    usable_staged(&staged).unwrap();
     drop(staged);
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
     assert!(gate::version(&roots.state.path).unwrap() > 9);
@@ -180,7 +180,7 @@ fn frames_left_in_the_staged_log_stop_the_checks() {
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
     let root = staged.directory.path().join("state");
     let held = query_log::hold_read(&root);
-    let refused = usable(&staged).expect_err("frames are left");
+    let refused = usable_staged(&staged).expect_err("frames are left");
     assert!(
         refused.contains("Free space on the disk of TMPDIR"),
         "{refused}"
@@ -194,7 +194,7 @@ fn frames_left_in_the_staged_log_stop_the_checks() {
     drop(staged);
 
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
-    usable(&staged).unwrap();
+    usable_staged(&staged).unwrap();
 }
 
 /// The same refusal through the restore: it replaces nothing, and the state root is as it was.
@@ -206,7 +206,7 @@ fn a_restore_with_frames_left_in_the_staged_log_changes_nothing() {
     let archive = dir.path().join("backup.tar.gz");
     backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
     let log = std::fs::read(roots.state.path.join(query_log::FILE)).unwrap();
-    let ledger = std::fs::read(roots.state.path.join(state::control::FILE)).unwrap();
+    let ledger = std::fs::read(roots.state.path.join(state::STATE_FILE)).unwrap();
 
     let held = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Box<dyn std::any::Any>>::new()));
     let keep = std::rc::Rc::clone(&held);
@@ -222,7 +222,7 @@ fn a_restore_with_frames_left_in_the_staged_log_changes_nothing() {
     assert!(!state::backup::unfinished(&roots.state.path));
     let after = std::fs::read(roots.state.path.join(query_log::FILE)).unwrap();
     assert_eq!(after, log);
-    let after = std::fs::read(roots.state.path.join(state::control::FILE)).unwrap();
+    let after = std::fs::read(roots.state.path.join(state::STATE_FILE)).unwrap();
     assert_eq!(after, ledger);
 }
 

@@ -6,7 +6,7 @@ use dns_proto::Serial;
 use tadoru_core::CommandId;
 use tadoru_core::{Revision, UnixSeconds};
 
-use super::super::{ControlStore, Durability, FILE, JournalPlace, MIGRATIONS, open};
+use super::super::{ControlStore, Durability, JournalPlace, MIGRATIONS, open};
 use super::insert::{RecordRequest, RecordStart, RecordStarted};
 use super::kinds::{
     AnswerBody, RECORD_CHANGE_WINDOW, RecordKey, RecordList, RecordOutcome, RecordOutcomes,
@@ -14,6 +14,7 @@ use super::kinds::{
 };
 use super::settle::{RecordSettlement, SettledRecordChange};
 use crate::error::StoreError;
+use crate::state_file::STATE_FILE as FILE;
 
 /// Limits that no test of this module reaches.
 const WIDE: super::insert::RecordLimits = super::insert::RecordLimits {
@@ -85,7 +86,7 @@ fn start(store: &ControlStore, octet: u8, at: i64, start: RecordStart) -> Comman
 
 fn fresh() -> (tempfile::TempDir, ControlStore) {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     (dir, store)
 }
 
@@ -227,7 +228,7 @@ fn migration_11_keeps_the_rows_of_migration_10() {
             ))
             .unwrap();
     }
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let found: (i64, i64, i64) = store
         .lock_for_tests()
         .query_row(

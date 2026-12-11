@@ -43,9 +43,22 @@ pub(super) struct DryStart {
     copies: Result<config::DryCopies, config::WitnessRestoreRefused>,
     /// The node mark that the restore goes by, by [`mark_by`]: none where the copies refused.
     mark: Option<state::NodeMark>,
+    /// Whether the archive carries a ledger.
+    carries: bool,
 }
 
 impl DryStart {
+    /// The state file of the copy of the ledger that the restore puts in place, which the dry run
+    /// settles and its build takes: the copy of the ledger of the archive where it carries one,
+    /// and else the copy of the ledger here.
+    pub(super) fn ledger_file(&self) -> PathBuf {
+        let copy = match self.carries {
+            true => "staged",
+            false => "here",
+        };
+        self.scratch.join(copy).join(state::STATE_FILE)
+    }
+
     /// Whether the node mark did not read, so a kept witness counts as lost, as in the run.
     pub(super) fn unknown(&self) -> bool {
         self.mark == Some(state::NodeMark::Unknown)
@@ -96,6 +109,7 @@ pub(super) fn dry_copies(
         scratch,
         copies,
         mark,
+        carries: super::restore::carries_ledger(&staged.manifest),
     })
 }
 
@@ -574,9 +588,16 @@ pub(super) fn preflight(
              replaced. Run the restore again"
         )
     })?;
-    let built = state::state_file::restore_built(build).map_err(|error| {
-        format!("the build of the state file does not check: {error}. Nothing was replaced")
-    })?;
+    let ledger = match carries {
+        true => staged.directory.path().join("state"),
+        false => node_at.clone(),
+    };
+    super::restore::restore_step("before the build is placed")?;
+    let built = state::state_file::restore_built(build, &ledger.join(state::STATE_FILE)).map_err(
+        |error| {
+            format!("the build of the state file does not check: {error}. Nothing was replaced")
+        },
+    )?;
     Ok(Preflown {
         node_at,
         mark,
@@ -615,18 +636,17 @@ fn refused_with_lines(refused: config::WitnessRestoreRefused) -> String {
 /// The ledger here, which a restore of an archive with no ledger keeps, from its copy `node`: it
 /// reads whole, and the era of its record changes can move.
 fn kept_ledger_checked(node: &state::NodeCopy) -> Result<(), String> {
-    let file = state::control::FILE;
     if let state::NodeLedger::Damaged { problem } = &node.ledger {
         return Err(format!(
-            "this archive carries no {file}, so the restore keeps the one here, and that one does \
+            "this archive carries no ledger, so the restore keeps the one here, and that one does \
              not read: {problem}. Nothing was replaced"
         ));
     }
     node.store.check_record_change_era().map_err(|error| {
         format!(
-            "{error}, in the {file} of this state root, which a restore of this archive keeps, \
+            "{error}, in the ledger of this state root, which a restore of this archive keeps, \
              because the archive carries none. Nothing was replaced. Restore an archive that \
-             carries {file}"
+             carries a ledger"
         )
     })?;
     Ok(())

@@ -27,6 +27,7 @@ fn operator_state(dir: &Path, control: DnsClientControl) -> api::ApiState {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     let live = Arc::new(config::Live::starting());
     let manager = Arc::new(
         config::ConfigManager::open(&roots)

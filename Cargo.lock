@@ -440,6 +440,7 @@ dependencies = [
  "rustix",
  "serde",
  "sha2",
+ "state",
  "tadoru-core",
  "tempfile",
  "thiserror",

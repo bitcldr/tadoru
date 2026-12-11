@@ -175,7 +175,7 @@ fn of(row: &PlacedRecordChange) -> (u8, PlacedResult, JournalPlace, bool, String
 #[test]
 fn the_rows_with_a_place_come_by_zone_journal_and_sequence() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     pending(&store, 1, "b-test", place(2, 5));
     let (_, done) = settled(&store, 2, "a-test", place(1, 4), applied());
     settled(&store, 3, "a-test", place(1, 2), failed());
@@ -310,7 +310,7 @@ fn a_row_that_does_not_read_is_its_own_error_in_its_place() {
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         settled(&store, 0, "a-test", place(1, 2), applied());
         pending(&store, 1, "a-test", place(1, 3));
         settled(&store, 2, "b-test", place(2, 1), failed());
@@ -399,7 +399,7 @@ fn each_column_that_does_not_read_is_an_error_of_its_row() {
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         settled(&store, 0, "a-test", place(1, 2), applied());
         pending(&store, 1, "a-test", place(1, 3));
         damage(
@@ -426,7 +426,7 @@ fn each_column_that_does_not_read_is_an_error_of_its_row() {
 #[test]
 fn an_era_that_does_not_read_fails_the_whole_list() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     pending(&store, 1, "a-test", place(1, 3));
     assert_eq!(seen(&store).len(), 1);
     damage(
@@ -453,7 +453,7 @@ fn an_era_that_does_not_read_fails_the_whole_list() {
 #[test]
 fn the_list_scans_record_changes_alone() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let connection = store.lock_for_tests();
     let mut statement = connection
         .prepare(&format!("EXPLAIN QUERY PLAN {}", super::statement()))
@@ -499,7 +499,7 @@ fn the_list_scans_record_changes_alone() {
 #[test]
 fn the_holder_of_a_place_is_its_command() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let (_, command) = settled(&store, 1, "a-test", place(1, 2), applied());
     assert_eq!(store.holder_of(place(1, 2)).unwrap(), Some(command));
     assert_eq!(store.holder_of(place(1, 3)).unwrap(), None);

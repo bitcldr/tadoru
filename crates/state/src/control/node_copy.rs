@@ -1,15 +1,17 @@
-//! The copy of the ledger of the node that the preflight of a restore reads and writes, so the
-//! ledger of the node keeps each byte until the mark of the restore.
+//! The copy of the ledger of the node, the part `control` of its state file, that the preflight of
+//! a restore reads and writes, so the state file of the node keeps each byte until the mark of the
+//! restore. The copy is a state file of its own, with the part `control` alone.
 //!
 //! The copy takes one of three branches, by what the node holds:
 //!
-//! - Copied: the copy of the whole ledger ends, and the check of its open finds no damage. The mark
+//! - Copied: the copy of the part ends, and the check of its open finds no damage. The mark
 //!   `witness_since` is read from the copy.
-//! - Absent: the node holds no ledger. The copy is a ledger made by its steps, with no row. The
-//!   mark is unknown, unless the state root shows a first start.
+//! - Absent: the node holds no ledger: no state file, or a state file with no part `control`. The
+//!   copy is a ledger made by its steps, with no row. The mark is unknown, unless the state root
+//!   shows a first start.
 //! - Damaged: the copy stops on damage, or the check of its open finds damage. The copy is a ledger
-//!   made by its steps, and each row that still reads from the ledger of the node goes into it, by a
-//!   point read: the row of the mark, each audit row at `received`, and the audit rows that the
+//!   made by its steps, and each row that still reads from the ledger of the node goes into it, by
+//!   a point read: the row of the mark, each audit row at `received`, and the audit rows that the
 //!   caller names. Before the reads, each object of a table that they read is held to the reference
 //!   of this build, and the read of a table whose objects do not match is not made.
 //!
@@ -19,13 +21,13 @@
 use std::path::{Path, PathBuf};
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, ErrorCode, OpenFlags, params_from_iter};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension as _, params_from_iter};
 use tadoru_core::UnixSeconds;
 
 use super::check;
 use super::read_alone::{READ_WAIT, sides_plain};
 use super::witness_commands::{COLUMNS, ROW_COLUMNS};
-use super::{ControlStore, FILE, Length, MIGRATIONS, uri_path};
+use super::{ControlStore, Length, MIGRATIONS, uri_path};
 use crate::error::StoreError;
 use crate::part_copy::schema::{self, Object};
 
@@ -60,13 +62,13 @@ pub struct NodeCopy {
     source: Option<Source>,
 }
 
-/// The files of the ledger of the node, copied byte for byte into a directory of their own and
+/// The files of the state file of the node, copied byte for byte into a directory of their own and
 /// recovered there, so every read of the node goes to them and no byte of the node changes, no
 /// `-shm` included. They go when the value drops.
 struct Source {
-    /// The copy of `control.sqlite`, in a directory of its own, with its side files beside it.
+    /// The copy of `state.sqlite`, in a directory of its own, with its side files beside it.
     copy: PathBuf,
-    /// The ledger of the node, which the words of an error name.
+    /// The state file of the node, which the words of an error name.
     node: PathBuf,
 }
 
@@ -82,24 +84,25 @@ impl Drop for Source {
 }
 
 impl ControlStore {
-    /// Copy the ledger of `node_root` into `to`, a directory that holds no ledger, and open the
-    /// copy, for the preflight of a restore. The ledger of the node is only read: by a look at its
-    /// names, and by a copy of its file, its `-wal` and its `-journal`, with no link followed, into
-    /// `files`, an empty directory. The copy of those files is recovered there by a connection of
-    /// its own, then read alone by `VACUUM INTO` and the point reads. The branches and the rules of
-    /// the mark are those of the module.
+    /// Copy the ledger of `node_root` into a state file of its own in `to`, a directory that holds
+    /// no state file, and open the copy, for the preflight of a restore. The state file of the node
+    /// is only read: by a look at its names, and by a copy of its file, its `-wal` and its
+    /// `-journal`, with no link followed, into `files`, an empty directory. The copy of those files
+    /// is recovered there by a connection of its own, then read alone by the copy of the part and
+    /// the point reads. The branches and the rules of the mark are those of the module.
     ///
     /// # Errors
     ///
-    /// [`StoreError::SchemaFromTheFuture`] for a ledger past the build, [`StoreError::Unopenable`]
+    /// [`StoreError::PartFromTheFuture`] for a ledger past the build, [`StoreError::Unopenable`]
     /// for a name that is no regular file or that has a second name, and every error of a read
     /// that shows no damage, such as an error of the disk, a permission or a busy lock.
     pub fn node_copy(
         node_root: &Path,
         (to, files): (&Path, &Path),
     ) -> Result<NodeCopy, StoreError> {
-        let source = node_root.join(FILE);
+        let source = crate::state_file::file_in(node_root);
         let absent = |mark| {
+            made_by_steps(to)?;
             Ok(NodeCopy {
                 store: ControlStore::open(to)?,
                 ledger: NodeLedger::Absent,
@@ -109,7 +112,7 @@ impl ControlStore {
         };
         match std::fs::symlink_metadata(&source) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return match first_start(node_root)? {
+                return match crate::state_file::shows_a_first_start(node_root)? {
                     true => absent(NodeMark::Known(None)),
                     false => absent(NodeMark::Unknown),
                 };
@@ -128,10 +131,35 @@ impl ControlStore {
         sides_plain(&source)?;
         let files = Source::copied(&source, files)?;
         let reading = read_alone(&files)?;
-        let copied = copied_whole(&reading, &source, &to.join(FILE));
+        let version = version_read(&reading, &source);
         drop(reading);
+        let copied = match version {
+            Ok(_) => crate::state_file::scratch_ledger(
+                to,
+                &crate::state_file::LedgerScratch::Whole(files.copy.clone()),
+            )
+            .map_err(|error| match error {
+                StoreError::PartFromTheFuture {
+                    part, found, known, ..
+                } => Read::Failed(StoreError::PartFromTheFuture {
+                    path: source.clone(),
+                    part,
+                    found,
+                    known,
+                }),
+                error => Read::Failed(error),
+            }),
+            Err(read) => Err(read),
+        };
         let problem = match copied {
-            Ok(()) => match ControlStore::open(to) {
+            Ok(crate::state_file::LedgerFound::Absent) => {
+                drop(files);
+                return absent(NodeMark::Unknown);
+            }
+            Ok(crate::state_file::LedgerFound::Damaged { problem }) => {
+                format!("{}: {problem}", source.display())
+            }
+            Ok(crate::state_file::LedgerFound::Made) => match ControlStore::open(to) {
                 Ok(store) => {
                     let mark = NodeMark::Known(store.witness_since()?);
                     drop(files);
@@ -149,7 +177,7 @@ impl ControlStore {
             Err(Read::Failed(error)) => return Err(error),
         };
         for side in ["", "-wal", "-shm", "-journal"] {
-            let made = to.join(format!("{FILE}{side}"));
+            let made = to.join(format!("{}{side}", sqlite_base::part::FILE));
             match std::fs::remove_file(&made) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -158,6 +186,7 @@ impl ControlStore {
                 }
             }
         }
+        made_by_steps(to)?;
         let copy = NodeCopy {
             store: ControlStore::open(to)?,
             ledger: NodeLedger::Damaged { problem },
@@ -191,6 +220,34 @@ impl ControlStore {
         );
         copy.audits_by(&received, &[])?;
         Ok(NodeCopy { mark, ..copy })
+    }
+}
+
+impl ControlStore {
+    /// Copy `copy`, the database of the part `control` alone that an archive carries, into a new
+    /// state file under `directory`, which holds none, and open it: the ledger of an archive that a
+    /// restore stages, read and written only there. The copy runs the checks of a start, and the
+    /// open migrates it to this build.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Unreadable`], with the part named, for a database that holds no part or does
+    /// not copy whole, and each error that is no damage, such as a part of a newer build.
+    pub fn open_copy(copy: &Path, directory: &Path) -> Result<Self, StoreError> {
+        let how = crate::state_file::LedgerScratch::Alone(copy.to_path_buf());
+        match crate::state_file::scratch_ledger(directory, &how)? {
+            crate::state_file::LedgerFound::Made => Self::open(directory),
+            crate::state_file::LedgerFound::Absent => Err(StoreError::Unreadable {
+                table: "schema_parts",
+                id: String::from(check::OF_THE_PART),
+                problem: String::from("the database holds no part control"),
+            }),
+            crate::state_file::LedgerFound::Damaged { problem } => Err(StoreError::Unreadable {
+                table: "sqlite_master",
+                id: String::from(check::OF_THE_PART),
+                problem,
+            }),
+        }
     }
 }
 
@@ -246,8 +303,8 @@ impl NodeCopy {
                     transaction
                         .execute(
                             &format!(
-                                "INSERT INTO witness_command_rows (command, position, {ROW_COLUMNS}) \
-                                 VALUES ({})",
+                                "INSERT INTO witness_command_rows \
+                                 (command, position, {ROW_COLUMNS}) VALUES ({})",
                                 marks(row)
                             ),
                             params_from_iter(row.iter()),
@@ -283,10 +340,13 @@ impl NodeCopy {
                 ));
             }
             reading.execute_batch("PRAGMA query_only = ON; BEGIN")?;
-            let version: Option<u32> =
-                reading.query_row("SELECT MAX(version) FROM schema_version", [], |row| {
-                    row.get(0)
-                })?;
+            let version: Option<u32> = reading
+                .query_row(
+                    "SELECT version FROM schema_parts WHERE part = 'control'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
             let known = MIGRATIONS
                 .iter()
                 .map(|step| step.version)
@@ -345,50 +405,39 @@ enum Read {
     Failed(StoreError),
 }
 
-/// The version of the ledger at `source`, past the build refused, then its copy into `copy` by
-/// `VACUUM INTO`, which reads every row of every table.
-fn copied_whole(reading: &Connection, source: &Path, copy: &Path) -> Result<(), Read> {
+/// The version of the ledger in the copy of the state file of the node at `source`, 0 where it
+/// holds no part, read alone. A read that meets damage is the damaged branch, and every other error
+/// refuses.
+fn version_read(reading: &Connection, source: &Path) -> Result<u32, Read> {
     let failed = |error: rusqlite::Error| match damage(&error) {
         true => Read::Damaged(format!("{}: {error}", source.display())),
         false => Read::Failed(StoreError::failed("copying the ledger of the node", &error)),
     };
     let version: Option<u32> = reading
-        .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT version FROM schema_parts WHERE part = 'control'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
         .map_err(failed)?;
-    let known = MIGRATIONS
-        .iter()
-        .map(|step| step.version)
-        .max()
-        .unwrap_or(0);
-    let found = version.unwrap_or(0);
-    if found > known {
-        return Err(Read::Failed(StoreError::SchemaFromTheFuture {
-            path: source.to_path_buf(),
-            found,
-            known,
-        }));
-    }
-    let target = copy.to_str().ok_or_else(|| {
-        Read::Failed(StoreError::Refused {
-            problem: format!("{} is no path of UTF-8", copy.display()),
-        })
-    })?;
-    reading
-        .execute("VACUUM INTO ?1", [target])
-        .map_err(failed)?;
-    Ok(())
+    Ok(version.unwrap_or(0))
+}
+
+/// Make a state file in `to` with the part `control` alone, by its steps, with no row.
+fn made_by_steps(to: &Path) -> Result<(), StoreError> {
+    crate::state_file::scratch_ledger(to, &crate::state_file::LedgerScratch::Steps).map(drop)
 }
 
 impl Source {
     /// Copy `node`, the ledger of the node, and its `-wal` and `-journal` where they stand, into
-    /// the empty directory `to`, each read with no link followed and written as a new file of mode 0600. Then recover
-    /// the copy with a connection of its own: a hot journal rolls back, and a log folds into the
-    /// file. A recovery that fails leaves the copy as it is, and the reads find its damage.
+    /// the empty directory `to`, each read with no link followed and written as a new file of mode
+    /// 0600. Then recover the copy with a connection of its own: a hot journal rolls back, and a
+    /// log folds into the file. A recovery that fails leaves the copy as it is, and the reads find
+    /// its damage.
     fn copied(node: &Path, to: &Path) -> Result<Self, StoreError> {
         let files = Self {
-            copy: to.join(FILE),
+            copy: to.join(sqlite_base::part::FILE),
             node: node.to_path_buf(),
         };
         for side in ["", "-wal", "-journal"] {
@@ -495,29 +544,6 @@ fn plain(found: &std::fs::Metadata) -> bool {
     found.file_type().is_file() && found.nlink() == 1
 }
 
-/// Whether `state_root` shows a first start: no state file and no side file of it, no
-/// `generations/current`, and no file of the witness of an older build. The list holds against what
-/// this build and its restore write. A root that a person emptied by hand reads as new.
-fn first_start(state_root: &Path) -> Result<bool, StoreError> {
-    let state = crate::state_file::STATE_FILE;
-    let names = [
-        state.to_owned(),
-        format!("{state}-wal"),
-        format!("{state}-shm"),
-        format!("{state}-journal"),
-        String::from("generations/current"),
-        String::from(crate::witness::FILE),
-    ];
-    for name in names {
-        match std::fs::symlink_metadata(state_root.join(&name)) {
-            Ok(_) => return Ok(false),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(StoreError::failed("looking at the state root", &error)),
-        }
-    }
-    Ok(true)
-}
-
 /// The hook of the tests that fails the next read of the ledger of the node.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod hooks {
@@ -534,7 +560,8 @@ pub mod hooks {
 
     #[cfg(test)]
     thread_local! {
-        pub(super) static POINT_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(super) static POINT_FAILS: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
     }
 
     /// Fail the next point read on this thread once inside SQLite, with `SQLITE_IOERR`, as a disk

@@ -14,9 +14,9 @@ use crate::cli::restore::{restore, restore_reporting};
 /// `witness_since` of its ledger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Archive {
-    /// A node that no start took: no state file and no mark, so neither the accounts nor a copy.
+    /// A node that no start took: a ledger with no mark, and no copy.
     Bare,
-    /// A node whose state file went after a start: the mark alone.
+    /// A node whose witness went after a start: the ledger with its mark, and no copy.
     FileGone,
     /// A node whose state file the step made, with a part `serials` that no start of the witness
     /// took: the accounts and the copy of a part with no row, and no mark.
@@ -74,6 +74,7 @@ fn damage(roots: &Roots) {
 }
 
 /// An archive of `kind`, with the zone `home.arpa`, under `dir`.
+#[cfg(debug_assertions)]
 fn archive_of(kind: Archive, dir: &Path) -> PathBuf {
     let (source, roots) = adopted_with_zone(ZONE);
     match kind {
@@ -84,13 +85,11 @@ fn archive_of(kind: Archive, dir: &Path) -> PathBuf {
         }
     }
     match kind {
-        Archive::FileGone => {
-            std::fs::remove_file(roots.state.path.join(state::STATE_FILE)).unwrap();
-        }
+        Archive::FileGone => state::testing::witness_dropped(&roots.state.path).unwrap(),
         Archive::Unread => damage(&roots),
         Archive::UnreadUnmarked => {
             damage(&roots);
-            rusqlite::Connection::open(roots.state.path.join(state::control::FILE))
+            rusqlite::Connection::open(roots.state.path.join(state::STATE_FILE))
                 .unwrap()
                 .execute("DELETE FROM witness_since", [])
                 .unwrap();
@@ -99,9 +98,9 @@ fn archive_of(kind: Archive, dir: &Path) -> PathBuf {
     }
     let archive = dir.join(format!("{kind:?}.tar.gz"));
     match kind {
-        // `tadoru backup` refuses a state root with no state file, and older builds wrote such
-        // archives.
-        Archive::Bare | Archive::FileGone => archive_with_no_state_file(&roots, &archive),
+        // `tadoru backup` copies the witness wherever its part stands, and an older build wrote
+        // the archives of a root with no state file with the ledger alone.
+        Archive::Bare | Archive::FileGone => archive_with_no_witness(&roots, &archive),
         _ => backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap(),
     }
     drop(source);
@@ -188,6 +187,7 @@ fn reported(roots: &Roots, archive: &Path) -> String {
 /// mark, holds a plain part. Read a lone side file as no witness where no mark stands, and the run
 /// onto the node with an orphan log refuses after its files, since it left no state file beside
 /// that log.
+#[cfg(debug_assertions)]
 #[test]
 fn each_archive_onto_each_node_ends_with_the_decided_witness_and_a_run_again_too() {
     let archives = tempfile::tempdir().unwrap();

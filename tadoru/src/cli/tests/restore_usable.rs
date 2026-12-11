@@ -58,7 +58,7 @@ fn an_archive_whose_generation_has_no_record_is_refused() {
     )
     .unwrap();
 
-    let refused = usable(&staged).expect_err("that archive cannot be served");
+    let refused = usable_staged(&staged).expect_err("that archive cannot be served");
     assert!(refused.contains("revision 7"), "{refused}");
     assert!(refused.contains("Nothing was written"), "{refused}");
 }
@@ -102,7 +102,7 @@ fn an_archive_whose_generation_files_disagree_is_refused() {
     )
     .unwrap();
 
-    let refused = usable(&staged).expect_err("that archive cannot be served");
+    let refused = usable_staged(&staged).expect_err("that archive cannot be served");
     assert!(refused.contains("group.kids.sources"), "{refused}");
     assert!(refused.contains("nothing was replaced"), "{refused}");
 }
@@ -127,6 +127,7 @@ fn an_archive_whose_zone_does_not_read_is_refused() {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     // A good zone, adopted with the rest of the config root, so the generation carries both
     // of its files and the archive carries the generation.
     let zone = roots.config.path.join("zones").join("home-arpa");
@@ -175,7 +176,7 @@ fn an_archive_whose_zone_does_not_read_is_refused() {
     )
     .unwrap();
 
-    let refused = usable(&staged).expect_err("that archive cannot be served");
+    let refused = usable_staged(&staged).expect_err("that archive cannot be served");
     assert!(refused.contains("not-an-address"), "{refused}");
     assert!(refused.contains("nothing was replaced"), "{refused}");
 }
@@ -198,6 +199,7 @@ fn an_archive_whose_generation_breaks_a_set_rule_is_refused() {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     let manager = ConfigManager::open(&roots).unwrap();
     manager.adopt(100).unwrap();
 
@@ -223,7 +225,7 @@ fn an_archive_whose_generation_breaks_a_set_rule_is_refused() {
         .join("generations")
         .join("1");
     std::fs::write(generation.join("blocking.toml"), [0x80, 0x00, 0xff]).unwrap();
-    let refused = usable(&staged).expect_err("a damaged blocking.toml");
+    let refused = usable_staged(&staged).expect_err("a damaged blocking.toml");
     assert!(refused.contains("blocking.toml"), "{refused}");
     assert!(refused.contains("is not text"), "{refused}");
 
@@ -239,7 +241,7 @@ fn an_archive_whose_generation_breaks_a_set_rule_is_refused() {
     let deep = generation.join("a").join("b").join("c").join("d");
     std::fs::create_dir_all(&deep).unwrap();
     std::fs::write(deep.join("notes.txt"), "too deep\n").unwrap();
-    let refused = usable(&staged).expect_err("a tree too deep");
+    let refused = usable_staged(&staged).expect_err("a tree too deep");
     assert!(refused.contains("directories deep"), "{refused}");
     assert!(refused.contains("nothing was replaced"), "{refused}");
 
@@ -257,7 +259,7 @@ fn an_archive_whose_generation_breaks_a_set_rule_is_refused() {
         .join("home-arpa");
     std::fs::create_dir_all(&zone).unwrap();
     std::fs::write(zone.join("junk"), [0x80, 0x00, 0xff]).unwrap();
-    let refused = usable(&staged).expect_err("a stray file in a zone");
+    let refused = usable_staged(&staged).expect_err("a stray file in a zone");
     assert!(refused.contains("junk"), "{refused}");
     assert!(refused.contains("nothing was replaced"), "{refused}");
 
@@ -274,7 +276,7 @@ fn an_archive_whose_generation_breaks_a_set_rule_is_refused() {
     std::fs::remove_dir_all(&generation).unwrap();
     std::fs::create_dir_all(&generation).unwrap();
     std::fs::write(generation.join("picture.png"), [0x89, 0x50, 0x4e, 0x47]).unwrap();
-    let refused = usable(&staged).expect_err("a generation of one picture");
+    let refused = usable_staged(&staged).expect_err("a generation of one picture");
     assert!(
         refused.contains(config::ConfigFile::Node.name()),
         "{refused}"
@@ -307,7 +309,7 @@ fn a_restore_takes_a_list_file_at_its_bound_and_not_past_it() {
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
 
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
-    usable(&staged).expect("a list file at its bound");
+    usable_staged(&staged).expect("a list file at its bound");
 
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
     let file = staged
@@ -326,7 +328,7 @@ fn a_restore_takes_a_list_file_at_its_bound_and_not_past_it() {
             .unwrap();
         grown.write_all(b"#").unwrap();
     }
-    let refused = usable(&staged).expect_err("a list file one byte past its bound");
+    let refused = usable_staged(&staged).expect_err("a list file one byte past its bound");
     let limit = config::MAX_LIST_FILE_BYTES;
     assert!(
         refused.contains(&format!("one list file holds {limit}")),
@@ -353,6 +355,7 @@ fn an_archive_holding_a_note_called_zone_toml_is_restorable() {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     // In the config root before the first generation, so the generation carries it and its
     // record matches. Not zone metadata at all, and not TOML either.
     std::fs::write(
@@ -384,7 +387,7 @@ fn an_archive_holding_a_note_called_zone_toml_is_restorable() {
             .is_file(),
         "the note is in the generation this checks"
     );
-    usable(&staged).expect("a note called zone.toml");
+    usable_staged(&staged).expect("a note called zone.toml");
 }
 
 /// The staged archive of a server whose generation holds the zone `corp` of `adopted`, its
@@ -406,6 +409,7 @@ fn staged_with_zone(
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     // A stub that learns its servers holds `zone.toml` alone, as a secondary and a local root do,
     // so a staged generation of another kind differs in that one file.
     let zone = roots.config.path.join("zones").join("corp");
@@ -456,11 +460,11 @@ const STUB: &str = "name = \"corp.example\"\nkind = \"stub\"\nprimaries = [\"192
 fn an_archive_with_a_secondary_restores_and_one_with_a_local_root_is_refused() {
     let secondary = "name = \"corp.example\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n";
     let (staged, _dir, _) = staged_with_zone(secondary, None);
-    usable(&staged).expect("an archive with a secondary");
+    usable_staged(&staged).expect("an archive with a secondary");
 
     let (staged, _dir, running) =
         staged_with_zone(STUB, Some("name = \".\"\nkind = \"local_root\"\n"));
-    let refused = usable(&staged).expect_err("a local root is not served");
+    let refused = usable_staged(&staged).expect_err("a local root is not served");
     assert!(refused.contains("setting kind"), "{refused}");
     assert!(
         refused.contains("the walk asks the root servers"),

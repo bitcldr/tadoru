@@ -189,10 +189,9 @@ fn gate_freed(roots: &Roots) {
 
 /// An account command refuses at each point of a restore with `--yes`, from its claim to its end:
 /// after the claim, after the accounts of the archive went in place, before the files, right
-/// before the rename of `control.sqlite` (after the leftovers of the database there are gone), and
-/// after the adoption. `list` refuses as
-/// a change does. After the restore, alice is the viewer of the archive, and nothing said that a
-/// change took.
+/// before the rename of `generations/current` among the files, and after the adoption. `list`
+/// refuses as a change does. After the restore, alice is the viewer of the archive, and nothing
+/// said that a change took.
 #[cfg(debug_assertions)]
 #[test]
 fn an_account_command_during_a_restore_is_refused() {
@@ -212,7 +211,7 @@ fn an_account_command_during_a_restore_is_refused() {
         };
         if point == "before the rename" {
             state::backup::stops::run_before_rename(Some((
-                PathBuf::from(state::control::FILE),
+                PathBuf::from("generations/current"),
                 run,
             )));
         } else {

@@ -27,7 +27,7 @@ fn copied() -> tempfile::TempDir {
 /// Delete the witness of `dir`, and start at `now`: the start makes it again with the mark of a
 /// lost history.
 fn lose(dir: &tempfile::TempDir, now: i64) -> (ConfigManager, Arc<Live>) {
-    std::fs::remove_file(state_root(dir).join(state::STATE_FILE)).unwrap();
+    state::testing::witness_dropped(&state_root(dir)).unwrap();
     start(dir, now)
 }
 

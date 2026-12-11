@@ -15,7 +15,7 @@ struct Root {
 
 fn root() -> Root {
     let dir = tempfile::tempdir().unwrap();
-    let control = ControlStore::open(dir.path()).unwrap();
+    let control = crate::state_file::testing::control(dir.path()).unwrap();
     let witness = crate::state_file::testing::witness(dir.path()).unwrap();
     Root {
         dir,
@@ -115,7 +115,7 @@ fn an_audit_row_of_version_1_settles_by_its_own_fingerprint() {
     root.control
         .record_witness_command([2; 16], &intent, "uid:1000", &file, UnixSeconds::new(NOW))
         .unwrap();
-    rusqlite::Connection::open(root.dir.path().join(crate::control::FILE))
+    rusqlite::Connection::open(root.dir.path().join(crate::state_file::STATE_FILE))
         .unwrap()
         .execute("UPDATE witness_commands SET intent_version = 2", [])
         .unwrap();
@@ -244,7 +244,7 @@ fn an_audit_row_of_version_2_settles_by_its_own_fingerprint() {
     let entry = root.witness.applied([1; 16]).unwrap();
     assert_eq!(settle_of(&read, &file, entry.as_ref()), AuditState::Applied);
 
-    rusqlite::Connection::open(root.dir.path().join(crate::control::FILE))
+    rusqlite::Connection::open(root.dir.path().join(crate::state_file::STATE_FILE))
         .unwrap()
         .execute("UPDATE witness_commands SET intent_version = 3", [])
         .unwrap();

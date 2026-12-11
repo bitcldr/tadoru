@@ -242,7 +242,7 @@ mod tests {
 
     fn fresh() -> (tempfile::TempDir, ControlStore) {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         (dir, store)
     }
 
@@ -488,8 +488,8 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let first = ControlStore::open(dir.path()).unwrap();
-        let second = ControlStore::open(dir.path()).unwrap();
+        let first = crate::state_file::testing::control(dir.path()).unwrap();
+        let second = crate::state_file::testing::control(dir.path()).unwrap();
         let (inside, waiting) = mpsc::channel();
         let (go, released) = mpsc::channel::<()>();
         let (asked, has_asked) = mpsc::channel();
@@ -546,7 +546,7 @@ mod tests {
     fn a_ledger_from_before_migrations_11_and_12_is_closed() {
         for migrations in [10, 11] {
             let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join(super::super::super::FILE);
+            let path = dir.path().join(crate::state_file::STATE_FILE);
             {
                 let connection = super::super::super::open(
                     &path,
@@ -572,7 +572,7 @@ mod tests {
                     ))
                     .unwrap();
             }
-            let store = ControlStore::open(dir.path()).unwrap();
+            let store = crate::state_file::testing::control(dir.path()).unwrap();
             assert!(
                 store
                     .stored_record_change(&RecordKey::new([1; 16]), UnixSeconds::new(100))

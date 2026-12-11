@@ -412,6 +412,7 @@ async fn the_patch_of_console_http3_answers_with_no_alt_svc() {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     std::fs::write(
         roots.config.path.join("node.toml"),
         node_text(&[plain], (&[], &[door]), false, "", (&chain, &key)),

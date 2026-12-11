@@ -16,7 +16,7 @@ const VERIFIER: &str = "$argon2id$v=19$m=19456,t=2,p=1$held";
 
 /// Make the account `name` with a session of its own, `<name>-session`, in the state file of
 /// `root`, which a start made.
-fn with_a_session(root: &Path, name: &str) {
+pub(super) fn with_a_session(root: &Path, name: &str) {
     let store = command_store(root).unwrap();
     let account = store
         .create_account(
@@ -312,7 +312,7 @@ fn a_restore_that_keeps_accounts_that_do_not_copy_refuses_over_times_that_read()
         crate::state_file::check::parts(
             root.path(),
             crate::state_file::check::Reach::Migrated,
-            &mut || Ok(crate::state_file::check::NoWitness::Leave),
+            &mut |_| Ok(crate::state_file::check::NoWitness::Leave),
         )
         .is_ok_and(|checked| matches!(checked, crate::state_file::check::Checked::Whole { .. })),
         "the checks read neither page"

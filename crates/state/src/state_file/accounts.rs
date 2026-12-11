@@ -10,78 +10,35 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 use sqlite_base::part::{self, Part};
 
-use super::{StateFileError, stands};
+use super::StateFileError;
 use crate::error::StoreError;
 use crate::part_copy::{CheckError, CopyError, PartCopy, Source};
 
 /// The name of the database of the part `auth` under `parts/` of an archive.
 pub const ACCOUNTS_ENTRY_NAME: &str = "auth.sqlite";
 
-/// The schema under which a copy attaches the database of the part alone, or the new file.
+/// The schema under which a copy attaches the database of the part alone.
 const ATTACHED: &str = "accounts_part";
 
 /// Copy the part `auth` of the state file of `state_root` into a new database of the part alone,
-/// `ACCOUNTS_ENTRY_NAME` in `directory`, which this makes, from one read of the file: the first
-/// snapshot of a backup. `None` where no state file stands, as on a state root that no start took,
-/// and where the file holds no part `auth`, which every restore would refuse: the copy goes.
-///
-/// The backup holds the lock of the prune shared, so no start replaces the file meanwhile, and a
-/// writer of the server goes on during the read. The new file is in rollback-journal mode, so it
-/// has no side file.
+/// `ACCOUNTS_ENTRY_NAME` in `directory`, by the first snapshot of a backup
+/// ([`super::ledger::first_snapshot`]), which copies the ledger from the same read. `None` where no
+/// state file stands, as on a state root that no start took, and where the file holds no part
+/// `auth`, which every restore refuses. The copy of the ledger goes.
 ///
 /// # Errors
 ///
-/// The errors of the open of the file, which refuses a publication that waits and a file of another
-/// program, and of the make and the copy.
+/// The errors of the first snapshot.
 pub fn accounts_snapshot(
     state_root: &Path,
     directory: &Path,
 ) -> Result<Option<PathBuf>, StoreError> {
-    if !stands(&state_root.join(part::FILE))? {
-        return Ok(None);
+    let snapshot = super::ledger::first_snapshot(state_root, directory)?;
+    if let Some(ledger) = snapshot.ledger {
+        std::fs::remove_file(&ledger)
+            .map_err(|error| StoreError::failed("deleting a copy of the ledger", &error))?;
     }
-    std::fs::create_dir_all(directory)
-        .map_err(|error| StoreError::failed("making a place for the accounts", &error))?;
-    let copy = directory.join(ACCOUNTS_ENTRY_NAME);
-    drop(part::make(&copy)?);
-    #[cfg(test)]
-    super::count_a_writer_open();
-    let connection = part::open_administrator(state_root)?;
-    connection
-        .execute(
-            "ATTACH DATABASE ?1 AS ?2",
-            rusqlite::params![
-                sqlite_base::open::resolved(&copy)?.to_string_lossy(),
-                ATTACHED
-            ],
-        )
-        .map_err(|error| StoreError::unopenable(&copy, &error))?;
-    let failed = |error: rusqlite::Error| StoreError::failed("reading the accounts", &error);
-    // One read of the file for the parts of the snapshot. The copy is a savepoint inside it, and
-    // the pragma of the keys does nothing inside a transaction, so it goes off first.
-    connection
-        .execute_batch("PRAGMA foreign_keys = OFF; BEGIN")
-        .map_err(failed)?;
-    let copied = copied(&connection, "main", ATTACHED, Source::Whole);
-    let ended = connection.execute_batch("COMMIT");
-    let version = copied.map_err(|error| StoreError::Failed {
-        operation: "copying the accounts into the backup",
-        problem: error.to_string(),
-    })?;
-    ended.map_err(failed)?;
-    connection
-        .execute_batch(&format!("DETACH DATABASE {ATTACHED}"))
-        .map_err(failed)?;
-    connection
-        .close()
-        .map_err(|(_, error)| StoreError::unopenable(&state_root.join(part::FILE), &error))?;
-    if version == 0 {
-        std::fs::remove_file(&copy).map_err(|error| {
-            StoreError::failed("deleting an empty copy of the accounts", &error)
-        })?;
-        return Ok(None);
-    }
-    Ok(Some(copy))
+    Ok(snapshot.accounts)
 }
 
 /// Check that `source`, the database of the part `auth` that a restore staged from an archive,
@@ -128,7 +85,7 @@ pub(super) fn attached_copy(
     shape: Source,
 ) -> Result<u32, StateFileError> {
     crate::part_copy::attach(connection, source, ATTACHED)?;
-    let copied = copied(connection, ATTACHED, "main", shape);
+    let copied = copied_into(connection, ATTACHED, "main", shape);
     let detached = connection.execute_batch(&format!("DETACH DATABASE {ATTACHED}"));
     let version = damage_of(copied, source, shape)?;
     detached.map_err(|error| StoreError::unopenable(new, &error))?;
@@ -137,7 +94,7 @@ pub(super) fn attached_copy(
 
 /// Copy the part `auth` from the schema `from` into the schema `into` of `connection`, with the
 /// check that each of its tables stands. Gives the version that it copied.
-fn copied(
+pub(super) fn copied_into(
     connection: &Connection,
     from: &str,
     into: &str,

@@ -337,7 +337,7 @@ mod tests {
 
     fn fresh() -> (tempfile::TempDir, ControlStore) {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         (dir, store)
     }
 
@@ -396,9 +396,9 @@ mod tests {
     #[test]
     fn a_ledger_of_migration_20_keeps_its_commands_and_takes_a_statement() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(super::super::FILE);
+        let path = dir.path().join(crate::state_file::STATE_FILE);
         {
-            let connection = crate::open::open(
+            let connection = super::super::open(
                 &path,
                 crate::open::Durability::Flush,
                 &super::super::MIGRATIONS[..20],
@@ -412,7 +412,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         assert!(store.get(&id("old")).unwrap().is_some());
         let command = id("stated");
         assert_eq!(
@@ -622,14 +622,14 @@ mod tests {
     #[test]
     fn a_build_of_migration_20_refuses_the_ledger_after_it() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(super::super::FILE);
+        let path = dir.path().join(crate::state_file::STATE_FILE);
         let older = &super::super::MIGRATIONS[..20];
-        drop(crate::open::open(&path, crate::open::Durability::Flush, older).unwrap());
-        drop(crate::open::open(&path, crate::open::Durability::Flush, older).unwrap());
-        drop(ControlStore::open(dir.path()).unwrap());
+        drop(super::super::open(&path, crate::open::Durability::Flush, older).unwrap());
+        drop(super::super::open(&path, crate::open::Durability::Flush, older).unwrap());
+        drop(crate::state_file::testing::control(dir.path()).unwrap());
         assert!(matches!(
-            crate::open::open(&path, crate::open::Durability::Flush, older),
-            Err(StoreError::SchemaFromTheFuture { .. })
+            super::super::open(&path, crate::open::Durability::Flush, older),
+            Err(StoreError::PartFromTheFuture { .. })
         ));
     }
 }

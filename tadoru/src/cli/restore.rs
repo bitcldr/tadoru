@@ -361,6 +361,7 @@ fn staged_archive(
     let passphrase = read_passphrase(passphrase_file)?;
     let staged = state::backup::stage_with(archive, version, passphrase.as_ref(), without_mac)
         .map_err(|error| error.to_string())?;
+    archive_ledger_staged(&staged)?;
 
     println!(
         "{} holds revision {}, written by version {}",
@@ -755,6 +756,9 @@ fn dry_run(
             at,
         )
     });
+    // The ledger that the build of the dry run takes: the copy of the one that the restore puts in
+    // place, which the dry run settles.
+    let ledger = dry.ledger_file();
     let preview = restore_witness::preview(roots, staged, copy, at, dry, here)?;
     // The stub zones first, as the run with `--yes` judges them before the serial witness and
     // the frozen journals: over the copy of the ledger that the dry run settled, or not at all.
@@ -794,7 +798,7 @@ fn dry_run(
         };
         let built =
             state::state_file::restore_build(staged.directory.path(), &roots.state.path, &sources)
-                .and_then(state::state_file::restore_built);
+                .and_then(|build| state::state_file::restore_built(build, &ledger));
         if let Err(error) = built {
             reported(
                 report,
@@ -888,8 +892,8 @@ fn marked(
     Ok(())
 }
 
-/// The files under the mark: the ledger that the restore built, the deletes, the place of the query
-/// log, and the files of the archive put in place.
+/// The files under the mark: the deletes, the place of the query log, and the files of the archive
+/// put in place. The ledger is in the build of the state file.
 fn files_placed(
     pinned: &state::backup::PinnedRoot,
     backups: Option<&state::prune_lock::PruneLock>,
@@ -898,13 +902,8 @@ fn files_placed(
 ) -> Result<(), String> {
     // The lock of the prune holds every backup off until the mark goes.
     let _ = backups;
-    // The ledger that the preflight built from the ledger here, where the archive carries none: an
-    // archive with one puts its own in place with its other files.
-    if !carries_ledger(&staged.manifest) {
-        state::backup::put_kept_ledger(staged, pinned).map_err(|error| {
-            format!("the files are not restored yet, and {error}. Run the same archive again")
-        })?;
-    }
+    // The ledger is in the build of the state file, which the publication puts in place after the
+    // files.
     restore_step("after the accounts")?;
     // The record of the lists that a pass of the watcher owes is of the config root that this
     // replaces, so it goes too, under the mark and at each run.
@@ -956,7 +955,10 @@ fn published(
     restore_step("before the publication")?;
     let published = state::backup::publish_restore(&claimed.pinned, &claimed.accounts, restored)
         .map_err(|error| {
-            format!("the files are restored and the state file is not yet: {error}. Run the same archive again")
+            format!(
+                "the files are restored and the state file is not yet: {error}. Run the same \
+                 archive again"
+            )
         })?;
     let witness = match &built.witness {
         state::state_file::WitnessRestored::Marked { .. } => {
@@ -1189,7 +1191,7 @@ thread_local! {
 
 /// A step of a restore, where a test can stop it to hold what a rerun of the same archive does
 /// there, or run something on its thread. Outside tests it does nothing.
-fn restore_step(step: &'static str) -> Result<(), String> {
+pub(super) fn restore_step(step: &'static str) -> Result<(), String> {
     #[cfg(test)]
     RESTORE_RUNS_AT.with(|runs| {
         if let Some((at, run)) = runs.borrow_mut().as_mut()
@@ -1561,21 +1563,21 @@ fn blocked_restore(blockers: &[PathBuf]) -> Option<String> {
     ))
 }
 
-/// Whether the state root `state_root` holds a ledger, read with no link followed: `false` where
-/// `control.sqlite` is not there, `true` where it is, and a refusal where it or one of its side
-/// files (`-wal`, `-shm` and `-journal`) is anything but a regular file of one name. SQLite opens
-/// a `-journal` with no `O_NONBLOCK` where it looks for a hot journal, so a FIFO there would block
-/// that open. The check of the frozen zones opens that ledger, and a restore of an archive with no
-/// ledger keeps it and moves its era, so a link, a file of another kind, or a second name would
-/// take those opens and writes to a file that is not the state root's alone. Review found a link
-/// to a file elsewhere opened, migrated and moved, the same open of the frozen zones for an archive
-/// that carries a ledger, links at the side files, and hard links.
+/// Whether the state root `state_root` holds a state file, which holds the ledger, read with no
+/// link followed: `false` where `state.sqlite` is not there, `true` where it is, and a refusal
+/// where it or one of its side files (`-wal`, `-shm` and `-journal`) is anything but a regular file
+/// of one name. SQLite opens a `-journal` with no `O_NONBLOCK` where it looks for a hot journal, so
+/// a FIFO there would block that open. The check of the frozen zones opens that ledger, and a
+/// restore of an archive with no ledger keeps it and moves its era, so a link, a file of another
+/// kind, or a second name would take those opens and writes to a file that is not the state root's
+/// alone. Review found a link to a file elsewhere opened, migrated and moved, the same open of the
+/// frozen zones for an archive that carries a ledger, links at the side files, and hard links.
 fn ledger_here(state_root: &Path) -> Result<bool, String> {
     use std::os::unix::fs::MetadataExt;
 
     let mut ledger = false;
     for side in std::iter::once("").chain(state::backup::SIDE_FILES) {
-        let path = state_root.join(format!("{}{side}", state::control::FILE));
+        let path = state_root.join(format!("{}{side}", state::STATE_FILE));
         let found = match std::fs::symlink_metadata(&path) {
             Ok(found) => found,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -1616,12 +1618,29 @@ fn ledger_here(state_root: &Path) -> Result<bool, String> {
     Ok(ledger)
 }
 
-/// Whether the manifest of an archive lists `control.sqlite`, so the restore puts it in place.
+/// Whether the manifest of an archive lists the ledger, `parts/control.sqlite`, so the build of the
+/// restore takes it in place of the ledger here.
 pub(super) fn carries_ledger(manifest: &state::backup::Manifest) -> bool {
-    manifest
-        .entries
-        .iter()
-        .any(|entry| entry.path == Path::new(state::control::FILE))
+    let entry = state::backup::ledger_entry();
+    manifest.entries.iter().any(|found| found.path == entry)
+}
+
+/// The ledger of a staged archive that carries one, copied from its database of the part alone into
+/// a state file of its own in the staged state root, where each later read and write of the
+/// archive's ledger goes: the check of its use, the settle and the era of the preflight, and the
+/// build of the state file, which takes it whole.
+pub(super) fn archive_ledger_staged(staged: &state::backup::Staged) -> Result<(), String> {
+    let Some(file) = staged.ledger() else {
+        return Ok(());
+    };
+    state::ControlStore::open_copy(&file, &staged.directory.path().join("state"))
+        .map(drop)
+        .map_err(|error| {
+            format!(
+                "this archive's command log is not one this build can read: {error}. Nothing was \
+                 replaced"
+            )
+        })
 }
 
 /// How many replaced files are listed before the count takes over.

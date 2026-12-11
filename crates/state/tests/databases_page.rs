@@ -14,7 +14,7 @@ use query_log::Retention;
 
 /// The stores of the page. The sync and delete settings of each are held by the unit test
 /// `page_tests`, which reads them from the connection that the constructor configures.
-const STORES: [&str; 3] = ["control.sqlite", "state.sqlite", "telemetry.sqlite"];
+const STORES: [&str; 2] = ["state.sqlite", "telemetry.sqlite"];
 
 fn connection(root: &Path, file: &str) -> rusqlite::Connection {
     rusqlite::Connection::open_with_flags(
@@ -65,19 +65,17 @@ fn the_page_names_every_store_and_table() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path();
     // The server opens these stores at a start, in this order, after `Owner::take`, which makes
-    // `owner.lock`, no database: `ControlStore::open`,
-    // the open of the state file and its parts `serials`, `record_times` and `auth`, and
-    // `TelemetryStore::start`, which opens on a thread of its own. The whole server start is too
-    // heavy for a test of the state crate, so a new store must be added here, and the check of the
-    // files below fails on one that a start makes and the page lacks.
+    // `owner.lock`, no database: the open of the state file and its parts `control`, `serials`,
+    // `record_times` and `auth`, and `TelemetryStore::start`, which opens on a thread of its own.
+    // The whole server start is too heavy for a test of the state crate, so a new store must be
+    // added here, and the check of the files below fails on one that a start makes and the page
+    // lacks.
     drop(state::Owner::take(path).unwrap());
-    let control = state::ControlStore::open(path).unwrap();
-    {
-        let mut opened = state::state_file::open_at_start(path, &mut |_| {}).unwrap();
-        drop(opened.witness(&control).unwrap());
-        drop(opened.record_times().unwrap());
-        drop(opened.auth().unwrap());
-    }
+    let mut opened = state::state_file::open_at_start(path, &mut |_| {}).unwrap();
+    let control = opened.control().unwrap();
+    drop(opened.witness(&control).unwrap());
+    drop(opened.record_times().unwrap());
+    drop(opened.auth().unwrap());
     let telemetry = query_log::TelemetryStore::start(path, Retention::default());
     let began = std::time::Instant::now();
     while telemetry.store.lifecycle() == query_log::Lifecycle::Opening {
@@ -87,6 +85,7 @@ fn the_page_names_every_store_and_table() {
     assert_eq!(telemetry.store.lifecycle(), query_log::Lifecycle::Ready);
     drop(telemetry);
     drop(control);
+    drop(opened);
 
     let page_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manual/server/databases.md");
     let page = std::fs::read_to_string(&page_path).expect("manual/server/databases.md is there");

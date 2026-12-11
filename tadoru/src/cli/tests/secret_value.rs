@@ -90,6 +90,7 @@ fn a_write_with_the_server_stopped_puts_the_value_in_its_file() {
 #[test]
 fn the_password_of_the_proxy_is_written_with_the_server_stopped() {
     let (_dir, roots) = stopped();
+    state::testing::state_file(&roots.state.path).unwrap();
     let proxy = NodeSecret::OutboundProxyPassword;
     let file = roots
         .state
@@ -471,6 +472,7 @@ fn active(state: &Path, node: &str) {
         runtime: decided(state.with_extension("run")),
     };
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     std::fs::write(roots.config.path.join("node.toml"), node).unwrap();
     let manager = config::ConfigManager::open(&roots).unwrap();
     assert!(manager.adopt(100).unwrap().is_some());

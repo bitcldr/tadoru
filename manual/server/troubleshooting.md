@@ -4283,7 +4283,7 @@ A restore refuses an archive whose stored answers of changes of records it canno
 refuses before it writes its mark and before it replaces anything, also in the preview:
 
 ```
-tadoru: the era of the record changes of this ledger is at its maximum, so a restore cannot close its stored answers, in the control.sqlite of this archive. Nothing was replaced. Restore another archive
+tadoru: the era of the record changes of this ledger is at its maximum, so a restore cannot close its stored answers, in the ledger of this archive. Nothing was replaced. Restore another archive
 ```
 
 The same refusal can name another reason in place of the first part:

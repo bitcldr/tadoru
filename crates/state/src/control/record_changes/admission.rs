@@ -89,7 +89,7 @@ fn unchanged() -> RecordStart {
 
 fn fresh() -> (tempfile::TempDir, ControlStore) {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     (dir, store)
 }
 
@@ -693,8 +693,8 @@ fn two_stores_at(
     zones: (&'static str, &'static str),
 ) -> Result<RecordStarted, StoreError> {
     let dir = tempfile::tempdir().unwrap();
-    let first = ControlStore::open(dir.path()).unwrap();
-    let second = ControlStore::open(dir.path()).unwrap();
+    let first = crate::state_file::testing::control(dir.path()).unwrap();
+    let second = crate::state_file::testing::control(dir.path()).unwrap();
     let named = bases(&[(1, 0), (2, 0)]);
     let (first, second, named) = (&first, &second, &named);
     let (started, after) = crate::control::queue_tests::one_behind_the_other(
@@ -1230,7 +1230,7 @@ fn the_admission_holds_a_held_key_and_refuses_an_owed_one() {
 #[test]
 fn an_admission_waits_for_a_start_and_reads_what_it_wrote() {
     let (dir, first) = admission_ledger();
-    let second = ControlStore::open(dir.path()).unwrap();
+    let second = crate::state_file::testing::control(dir.path()).unwrap();
     let limits = RecordLimits {
         zone_pinned: bound(3),
         ..WIDE

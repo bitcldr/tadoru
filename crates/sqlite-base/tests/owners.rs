@@ -1,11 +1,11 @@
 //! Who opens each SQLite store, and who gets a raw connection.
 //!
 //! The open of this crate hands out a raw `rusqlite::Connection`. Each store has one owner, the
-//! crate whose type opens it for writes: `state` owns `control.sqlite`, and `query-log` owns
-//! `telemetry.sqlite`. The parts `auth`, `record_times` and `serials` of the state file are
-//! opened by their owner types alone. The backup, the restore, the rewrite and the open of the
-//! state file at a start reach every store as an administrator. And no production path of either
-//! crate hands a connection to another crate.
+//! crate whose type opens it for writes: `state` owns `control.sqlite` of an older build, and
+//! `query-log` owns `telemetry.sqlite`. The parts `auth`, `control`, `record_times` and `serials`
+//! of the state file are opened by their owner types alone. The backup, the restore, the rewrite
+//! and the open of the state file at a start reach every store as an administrator. And no
+//! production path of either crate hands a connection to another crate.
 //!
 //! The test reads the sources of the two crates as text, with the code of the tests left out, and
 //! holds two lists to them. Where it cannot resolve a form, it refuses the form rather than let it
@@ -59,13 +59,19 @@ enum Role {
 /// The hooks of the tests of the ledger, behind the feature `test-support` and debug assertions,
 /// set an authorizer that fails each statement that names a table that a test lost, in place of a
 /// rename of the table, which the check of the ledger at its open refuses. They open nothing.
-const ADMINISTRATORS: [&str; 6] = [
+///
+/// The copy of the ledger of the node for the preflight of a restore names the state file of the
+/// node, which it copies. The give-back of the space of a rebuild of the ledger reads two pragmas
+/// that the guard of the part denies, so it takes the guard off and puts it back.
+const ADMINISTRATORS: [&str; 8] = [
     "crates/state/src/backup",
     "crates/state/src/rewrite",
     "crates/state/src/part_copy/attach.rs",
     "crates/query-log/src/part.rs",
     "crates/state/src/state_file",
     "crates/state/src/control/test_hooks.rs",
+    "crates/state/src/control/node_copy.rs",
+    "crates/state/src/control/record_changes/rebuild.rs",
 ];
 
 /// The files of the administrators that may make the state file (`part::make`), open it as an
@@ -136,39 +142,47 @@ const SITES: &[(&str, &str, Role)] = &[
         "open_waiting",
         Role::Part("auth"),
     ),
+    // The part `control`, the ledger: its open by its owner type, and its open to read alone.
     (
         "crates/state/src/control.rs",
-        "open",
-        Role::Owner("control.sqlite"),
+        "opened",
+        Role::Part("control"),
     ),
     (
         "crates/state/src/control.rs",
         "open_read_only",
-        Role::Owner("control.sqlite"),
+        Role::Part("control"),
     ),
+    // The copy of the ledger of the node for the preflight of a restore: the copy of the state
+    // file of the node and its recovery in a folder of the restore, which name the file, and the
+    // read alone of that copy.
     (
-        "crates/state/src/control.rs",
-        "version_read_only",
-        Role::Owner("control.sqlite"),
+        "crates/state/src/control/node_copy.rs",
+        "node_copy",
+        Role::Administrator,
     ),
-    // The check of an older ledger before its migrations: a read with no write, so a migration
-    // never runs over a schema that the part does not hold.
-    (
-        "crates/state/src/control/check.rs",
-        "before_migrations",
-        Role::Owner("control.sqlite"),
-    ),
-    // The copy of the ledger of the node for the preflight of a restore: the recovery of a copy of
-    // its files in a folder of the restore, and the read alone of that copy.
     (
         "crates/state/src/control/node_copy.rs",
         "copied",
-        Role::Owner("control.sqlite"),
+        Role::Administrator,
     ),
     (
         "crates/state/src/control/node_copy.rs",
         "read_alone",
-        Role::Owner("control.sqlite"),
+        Role::Administrator,
+    ),
+    // The give-back of the space of a rebuild of the ledger, with the guard of the part off.
+    (
+        "crates/state/src/control/record_changes/rebuild.rs",
+        "give_back",
+        Role::Administrator,
+    ),
+    // The place of the ledger of a test while the step of the state file runs: a database in
+    // memory, so the process holds no connection to the file that a salvage moves aside.
+    (
+        "crates/state/src/control/reopen.rs",
+        "place",
+        Role::InMemory,
     ),
     // The first part of the one state file that its owner type opens.
     (
@@ -194,6 +208,11 @@ const SITES: &[(&str, &str, Role)] = &[
     (
         "crates/state/src/control/test_hooks.rs",
         "authorize",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/control/test_hooks.rs",
+        "lift",
         Role::Administrator,
     ),
     (
@@ -287,14 +306,37 @@ const SITES: &[(&str, &str, Role)] = &[
         "copied_accounts",
         Role::Administrator,
     ),
-    // The part `auth` in an archive: its snapshot by a backup and its check before the mark of a
-    // restore. And the copy of the accounts of the node that a salvage runs, checked by a restore
-    // before its mark.
+    // The ledger of a new state file at a start, made by its steps, and the look of the root for a
+    // first start, which names the file.
     (
-        "crates/state/src/state_file/accounts.rs",
-        "accounts_snapshot",
+        "crates/state/src/state_file.rs",
+        "made_ledger",
         Role::Administrator,
     ),
+    (
+        "crates/state/src/state_file.rs",
+        "shows_a_first_start",
+        Role::Administrator,
+    ),
+    // The first snapshot of a backup, which copies `auth` and `control` from one read, the scratch
+    // ledger of a copy, and the steps of a ledger of an older build in a file of its own.
+    (
+        "crates/state/src/state_file/ledger.rs",
+        "first_snapshot",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/ledger.rs",
+        "scratch_ledger",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/ledger.rs",
+        "stepped",
+        Role::Administrator,
+    ),
+    // The part `auth` in an archive: its check before the mark of a restore. And the copy of the
+    // accounts of the node that a salvage runs, checked by a restore before its mark.
     (
         "crates/state/src/state_file/accounts.rs",
         "accounts_can_restore",
@@ -334,6 +376,12 @@ const SITES: &[(&str, &str, Role)] = &[
         "file",
         Role::Administrator,
     ),
+    // The join of the staged ledger to the build.
+    (
+        "crates/state/src/state_file/build.rs",
+        "ledger_joined",
+        Role::Administrator,
+    ),
     // The fixtures of the tests of other crates: a table of the part `auth` broken, and the write
     // lock of the file held, each on a connection of its own to the state file, and the store of a
     // command on a file that a start made first.
@@ -350,6 +398,44 @@ const SITES: &[(&str, &str, Role)] = &[
     (
         "crates/state/src/state_file/testing.rs",
         "witness",
+        Role::Administrator,
+    ),
+    // The fixtures of the ledger in the state file: the file of a test with the ledger, with the
+    // ledger at given steps, with every part but `serials`, with the part `serials` dropped, and a
+    // `control.sqlite` of an older build.
+    (
+        "crates/state/src/state_file/testing.rs",
+        "control",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/testing.rs",
+        "ledger_through",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/testing.rs",
+        "ledger_with",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/testing.rs",
+        "state_file_made",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/testing.rs",
+        "witness_dropped",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/testing.rs",
+        "older_ledger_file",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/testing.rs",
+        "ledger_version_read_only",
         Role::Administrator,
     ),
     // A fixture of the tests: the file of the accounts of an older build, which the rewrite takes.

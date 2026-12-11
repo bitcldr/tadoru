@@ -18,8 +18,8 @@ fn a_start_over_the_mark_of_a_restore_refuses() {
     std::fs::create_dir_all(&runtime).expect("the runtime root can be made");
     std::fs::create_dir_all(&state_root).expect("the state root can be made");
     // A ledger with rows, as the files of an archive leave it, and the mark beside it.
-    drop(state::ControlStore::open(&state_root).expect("the ledger opens"));
-    let ledger = state_root.join(state::control::FILE);
+    drop(state::state_file::testing::control(&state_root).expect("the ledger opens"));
+    let ledger = state_root.join(state::STATE_FILE);
     let before = std::fs::read(&ledger).expect("the ledger reads");
     std::fs::write(state::backup::unfinished_path(&state_root), b"a restore\n")
         .expect("the mark can be written");

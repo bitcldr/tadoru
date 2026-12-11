@@ -125,6 +125,22 @@ const ADDITIVE: &[(&str, &str, usize, &str)] = &[
          production calls",
     ),
     (
+        "crates/state/src/control.rs",
+        "any(test, feature = \"test-support\")",
+        1,
+        "`reopen`, which holds `ControlStore::closed_over`: it closes the ledger of a test while \
+         the step of the state file runs and takes the ledger that the step gives back. No path \
+         of production calls it",
+    ),
+    (
+        "crates/config/src/command/witness.rs",
+        "any(test, feature = \"test-support\")",
+        1,
+        "`WitnessHandle::open_witness`, the start of the witness for a test that ran no step of \
+         the state file. The binary calls `open_started` after the step, and no path of \
+         production calls it",
+    ),
+    (
         "crates/state/src/lib.rs",
         "feature = \"test-support\"",
         1,

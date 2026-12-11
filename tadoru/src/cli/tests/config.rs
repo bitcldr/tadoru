@@ -19,7 +19,7 @@ fn an_offline_edit_says_that_the_record_does_not_read() {
     let manager = open(&roots).unwrap();
     let revision = manager.generations().current().unwrap().unwrap();
     assert!(super::read_against(&manager, revision).is_ok());
-    state::ControlStore::open(&roots.state.path)
+    state::state_file::testing::control(&roots.state.path)
         .unwrap()
         .lock_for_tests()
         .execute(

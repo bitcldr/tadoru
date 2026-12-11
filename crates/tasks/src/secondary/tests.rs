@@ -118,6 +118,7 @@ fn started_with(
     let dir = tempfile::tempdir().unwrap();
     let roots = roots(&dir);
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     let writer = ConfigManager::open(&roots).unwrap();
     let files = zones
         .iter()

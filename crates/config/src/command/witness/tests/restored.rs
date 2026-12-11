@@ -57,11 +57,9 @@ fn backed_up(dir: &tempfile::TempDir) -> Archive {
         &state_root(dir).join("generations"),
         &archive.path().join("generations"),
     );
-    state::backup::online_backup(
-        &state_root(dir).join(state::control::FILE),
-        &archive.path().join(state::control::FILE),
-    )
-    .unwrap();
+    drop(
+        state::state_file::first_snapshot(&state_root(dir), &archive.path().join("parts")).unwrap(),
+    );
     drop(
         state::state_file::witness_snapshot(&state_root(dir), &archive.path().join("parts"))
             .unwrap(),
@@ -70,10 +68,10 @@ fn backed_up(dir: &tempfile::TempDir) -> Archive {
 }
 
 /// A restore of `archive` onto the node `dir` at `now`, in the order of `tadoru restore`: the
-/// preflight against a staged copy of the ledger of the archive, the files in place, the merge,
-/// and the revision with the witness held where a store stands. It gives the preflight and the
-/// revision that the restore recorded, or `None` where the archive holds the running one, and
-/// the judgments of the preview of the revision of the archive.
+/// preflight against a staged copy of the ledger of the archive, the files in place, the build of
+/// the state file with the merge, and the revision with the witness held where a store stands. It
+/// gives the preflight and the revision that the restore recorded, or `None` where the archive
+/// holds the running one, and the judgments of the preview of the revision of the archive.
 fn restored(
     dir: &tempfile::TempDir,
     archive: &Archive,
@@ -85,12 +83,13 @@ fn restored(
 ) {
     let copy = archive.copy();
     let staged_dir = tempfile::tempdir().unwrap();
-    std::fs::copy(
-        archive.path(state::control::FILE),
-        staged_dir.path().join(state::control::FILE),
+    let staged = ControlStore::open_copy(
+        &archive
+            .path("parts")
+            .join(state::state_file::LEDGER_ENTRY_NAME),
+        staged_dir.path(),
     )
     .unwrap();
-    let staged = ControlStore::open(staged_dir.path()).unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let preflight = {
         let control = ControlStore::open(&state_root(dir)).unwrap();
@@ -108,30 +107,16 @@ fn restored(
         &archive.path("generations"),
         &state_root(dir).join("generations"),
     );
-    for side in ["", "-wal", "-shm"] {
-        let _ =
-            std::fs::remove_file(state_root(dir).join(format!("{}{side}", state::control::FILE)));
-    }
-    // The staged ledger goes in place, with what the preflight wrote into it.
+    // The build of the state file with the staged ledger, with what the preflight wrote into it,
+    // and the witness as the preflight decided it, in place of the file here.
     drop(staged);
-    state::backup::online_backup(
-        &staged_dir.path().join(state::control::FILE),
-        &state_root(dir).join(state::control::FILE),
-    )
-    .unwrap();
-    // The parts of the state file, with the witness as the preflight decided it.
-    super::restores::parts_restored(dir, preflight.decision(now));
-    {
-        let control = ControlStore::open(&state_root(dir)).unwrap();
-        WitnessRestore {
-            state_root: &state_root(dir),
-            ledger: &control,
-            copy: copy.as_ref(),
-            now,
-        }
-        .merge()
-        .unwrap();
-    }
+    super::restores::built(
+        dir,
+        staged_dir.path(),
+        copy.as_ref(),
+        now,
+        preflight.decision(now),
+    );
     let manager = ConfigManager::open(&roots_of(dir)).unwrap();
     let put_back = manager.generations.current().unwrap().unwrap();
     let judged = restore_judgments(&manager.snapshot_of(put_back).unwrap(), &preflight, now);
@@ -367,7 +352,7 @@ fn a_lost_witness_fences_a_served_row_of_an_archive() {
         let archive = backed_up(&dir);
         forget_by_hand(&dir, "lab.test");
         if lost {
-            std::fs::remove_file(state_root(&dir).join(state::STATE_FILE)).unwrap();
+            state::testing::witness_dropped(&state_root(&dir)).unwrap();
         }
         restored(&dir, &archive, NOW + 20);
         let state = row(&rows_of(&dir), "lab.test").unwrap().state;
@@ -456,7 +441,7 @@ fn the_rows_of_a_restore_never_lower_a_row_of_this_node() {
         copy.record(&[WitnessWrite::Import(held(there_w, there_digest))])
             .unwrap();
         let ledger_dir = tempfile::tempdir().unwrap();
-        let ledger = ControlStore::open(ledger_dir.path()).unwrap();
+        let ledger = state::testing::control(ledger_dir.path()).unwrap();
         let scratch = tempfile::tempdir().unwrap();
         let preflight = WitnessRestore {
             state_root: here.path(),

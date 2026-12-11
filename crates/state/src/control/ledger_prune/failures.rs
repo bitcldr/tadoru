@@ -95,7 +95,7 @@ fn two_stores_of_one_file_prune_each_row_once() {
             [time],
         )
         .unwrap();
-    let other = ControlStore::open(dir.path()).unwrap();
+    let other = crate::state_file::testing::control(dir.path()).unwrap();
     let drain = |store: &ControlStore| {
         let mut total = 0;
         loop {

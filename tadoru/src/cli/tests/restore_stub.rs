@@ -102,7 +102,7 @@ fn leave(roots: &Roots, trace: Trace) {
             .unwrap()
             .record_journal([0x31; 16], "corp", 0, [0; 32], Revision::new(1))
             .unwrap(),
-        Trace::Stray => rusqlite::Connection::open(roots.state.path.join("control.sqlite"))
+        Trace::Stray => rusqlite::Connection::open(roots.state.path.join(state::STATE_FILE))
             .unwrap()
             .execute_batch(
                 "INSERT INTO journal_highest VALUES (x'7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c', 9)",
@@ -424,7 +424,7 @@ fn a_restore_that_cannot_judge_its_stubs_is_refused() {
     let (_dir, roots, archive) = over(Target::OtherSettings);
     leave(&roots, Trace::File);
     let revision = current(&roots);
-    rusqlite::Connection::open(roots.state.path.join("control.sqlite"))
+    rusqlite::Connection::open(roots.state.path.join(state::STATE_FILE))
         .unwrap()
         .execute_batch(&format!(
             "UPDATE commands SET generation = x'00' WHERE revision = {revision}"
@@ -502,7 +502,7 @@ fn a_restore_over_a_stub_with_no_metadata_is_refused() {
         .unwrap()
         .trim()
         .to_string();
-    rusqlite::Connection::open(roots.state.path.join("control.sqlite"))
+    rusqlite::Connection::open(roots.state.path.join(state::STATE_FILE))
         .unwrap()
         .execute_batch(&format!(
             "UPDATE commands SET generation = x'00' WHERE revision = {revision}"

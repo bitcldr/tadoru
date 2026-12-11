@@ -193,7 +193,7 @@ fn held_by_other(store: &ControlStore, octet: u8) {
 #[test]
 fn each_settlement_writes_its_row_its_command_and_its_witnesses() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let version = RecordsVersion::new([5; 16]);
     let cases = [
         (1, applied(Some(version)), "activated", None, (1, Some(3))),
@@ -261,7 +261,7 @@ fn each_settlement_writes_its_row_its_command_and_its_witnesses() {
 #[test]
 fn the_witness_of_applied_holds_its_place() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let (key, command) = pending(&store, 1);
     held_by_other(&store, 1);
     let before = rows(&store);
@@ -305,7 +305,7 @@ fn the_witness_of_applied_holds_its_place() {
 #[test]
 fn failed_and_unknown_settle_beside_another_command_at_the_place() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     held_by_other(&store, 1);
     for (octet, settlement) in [
         (2, failed("lost the place")),
@@ -342,7 +342,7 @@ fn failed_and_unknown_settle_beside_another_command_at_the_place() {
 #[test]
 fn a_second_settlement_compares_and_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let long = format!("{}é", "p".repeat(MAX_TEXT));
     let (key, command) = pending(&store, 1);
     let first =
@@ -422,7 +422,7 @@ fn a_second_settlement_compares_and_writes_nothing() {
 #[test]
 fn a_settlement_of_another_command_is_gone() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let (key, first) = pending(&store, 1);
     store
         .settle_record_change(&key, &first, UnixSeconds::new(200), |_| applied(None))
@@ -455,7 +455,7 @@ fn a_settlement_of_another_command_is_gone() {
 #[test]
 fn an_abort_at_each_statement_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let (key, command) = pending(&store, 1);
     let before = rows(&store);
     for (table, event) in [
@@ -492,8 +492,8 @@ fn an_abort_at_each_statement_writes_nothing() {
 #[test]
 fn a_second_store_waits_and_finds_the_settlement() {
     let dir = tempfile::tempdir().unwrap();
-    let first = ControlStore::open(dir.path()).unwrap();
-    let second = ControlStore::open(dir.path()).unwrap();
+    let first = crate::state_file::testing::control(dir.path()).unwrap();
+    let second = crate::state_file::testing::control(dir.path()).unwrap();
     let (key, command) = pending(&first, 1);
     let (first, second, command) = (&first, &second, &command);
     let (settled, again) = crate::control::queue_tests::one_behind_the_other(
@@ -525,8 +525,8 @@ fn a_second_store_waits_and_finds_the_settlement() {
 #[test]
 fn a_late_settlement_beside_a_start_of_its_key_is_gone() {
     let dir = tempfile::tempdir().unwrap();
-    let first = ControlStore::open(dir.path()).unwrap();
-    let second = ControlStore::open(dir.path()).unwrap();
+    let first = crate::state_file::testing::control(dir.path()).unwrap();
+    let second = crate::state_file::testing::control(dir.path()).unwrap();
     let (key, old) = pending(&first, 1);
     first
         .settle_record_change(&key, &old, UnixSeconds::new(200), |_| applied(None))
@@ -630,7 +630,7 @@ fn owed_keys(store: &ControlStore) -> Vec<Result<RecordKey, String>> {
 #[test]
 fn the_repair_moves_a_command_that_stayed_at_received() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let (waiting, _) = pending(&store, 4);
     let settlements = [
         (
@@ -716,7 +716,7 @@ fn the_repair_moves_a_command_that_stayed_at_received() {
 #[test]
 fn a_second_settlement_compares_the_state_of_its_command() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     for (octet, settlement) in [
         (1, applied(None)),
         (2, failed("the change is not in the zone")),
@@ -792,7 +792,7 @@ fn quiet_starts() -> [(u8, RecordStart); 3] {
 #[test]
 fn a_quiet_row_at_received_does_not_read() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let (waiting, _) = pending(&store, 1);
     let mut named = vec![Ok(waiting)];
     for (octet, start) in quiet_starts() {
@@ -829,7 +829,7 @@ fn a_quiet_row_at_received_does_not_read() {
 #[test]
 fn a_damaged_row_hides_no_other_owed_row() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let (key, command) = pending(&store, 2);
     store
         .settle_record_change(&key, &command, UnixSeconds::new(200), |_| applied(None))
@@ -916,7 +916,7 @@ fn result_of(row: &RecordChange) -> &'static str {
 #[test]
 fn the_read_holds_the_command_to_its_result() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let mut keys = Vec::new();
     let (key, _) = pending(&store, 1);
     keys.push(("pending", key));
@@ -1031,7 +1031,7 @@ fn the_read_holds_the_command_to_its_result() {
 #[test]
 fn a_start_keeps_a_row_that_waits_for_the_repair() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let later = 200 + RECORD_CHANGE_WINDOW;
     for (octet, settlement) in [
         (1, applied(None)),
@@ -1084,7 +1084,7 @@ fn a_start_keeps_a_row_that_waits_for_the_repair() {
 fn an_import_starts_settles_and_lists_with_its_counts() {
     use crate::{LinePlace, RecordCounts, RecordKind};
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let import = |octet| RecordRequest {
         kind: RecordKind::Import,
         ..request(octet)

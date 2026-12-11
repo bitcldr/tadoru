@@ -1,6 +1,6 @@
 //! `tadoru restore` on its build: the preflight runs on copies and on the build alone, so the files
 //! of the node keep each byte until the mark, and the build is published after every other file.
-//! The ledger is still a file of its own.
+//! The ledger is the part `control` of the build.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::restore_witness::empty_roots;
@@ -97,26 +97,24 @@ fn a_restore_over_each_kind_of_node_file_publishes_its_build() {
     }
 }
 
-/// The bytes of the state file and of the ledger of the node, with their side files.
+/// The bytes of the state file of the node, which holds its ledger, with its side files.
 fn node_files(roots: &Roots) -> Vec<(String, Option<Vec<u8>>)> {
     let mut found = Vec::new();
-    for name in [state::STATE_FILE, state::control::FILE] {
-        for side in ["", "-wal", "-journal"] {
-            let name = format!("{name}{side}");
-            found.push((
-                name.clone(),
-                std::fs::read(roots.state.path.join(&name)).ok(),
-            ));
-        }
+    for side in ["", "-wal", "-journal"] {
+        let name = format!("{}{side}", state::STATE_FILE);
+        found.push((
+            name.clone(),
+            std::fs::read(roots.state.path.join(&name)).ok(),
+        ));
     }
     found
 }
 
 /// f2: a run that stops after its preflight, over a node with an audit row at `received` and its
-/// open entry, which the settle of the preflight settles, leaves the state file and the ledger of
-/// the node the same byte for byte: the settle, the prunes and the merge ran on copies and on the
-/// build. The baseline is taken before the call of the restore. Breaks: settle on the ledger of the
-/// node; merge into the state file of the node.
+/// open entry, which the settle of the preflight settles, leaves the state file of the node, which
+/// holds its ledger, the same byte for byte: the settle, the prunes and the merge ran on copies and
+/// on the build. The baseline is taken before the call of the restore. Breaks: settle on the ledger
+/// of the node; merge into the state file of the node.
 #[test]
 fn a_failed_run_leaves_each_file_of_the_node_as_it_was() {
     let (_dir, roots, archive) = archived_with_other();
@@ -208,8 +206,8 @@ fn a_run_deletes_the_folder_of_a_check_that_a_crash_left() {
     assert!(!left.exists(), "the run left it");
 }
 
-/// f9: a restore over a state root that holds no state file and no ledger beside
-/// `generations/current`, from an archive that replaces the ledger and carries no witness: the
+/// f9: a restore over a state root that holds no state file beside `generations/current`, from an
+/// archive that replaces the ledger and carries no witness: the
 /// node mark is unknown, so the witness comes back with the mark of a lost history, and it stands
 /// after a start. The control: the same archive over a root that shows a first start gets no
 /// witness, and its start is a first start with no mark. Break: read no ledger as a first start.
@@ -218,7 +216,7 @@ fn no_ledger_beside_a_generation_gives_the_mark_of_a_lost_history() {
     for first in [false, true] {
         let (dir, source) = adopted_with_zone(ZONE);
         let archive = dir.path().join("bare.tar.gz");
-        archive_with_no_state_file(&source, &archive);
+        archive_with_no_witness(&source, &archive);
         let fresh = tempfile::tempdir().unwrap();
         let roots = match first {
             true => empty_roots(fresh.path()),
@@ -229,7 +227,7 @@ fn no_ledger_beside_a_generation_gives_the_mark_of_a_lost_history() {
                     let path = roots
                         .state
                         .path
-                        .join(format!("{}{side}", state::control::FILE));
+                        .join(format!("{}{side}", state::STATE_FILE));
                     let _ = std::fs::remove_file(path);
                 }
                 roots
@@ -294,11 +292,12 @@ fn a_preview_beside_a_marker_changes_nothing_and_the_run_finishes_it() {
     assert_eq!(marked, MARKED_ACTS);
 }
 
-/// A run again after a stop before the publication, when the files of the archive are in place:
-/// N is then a copy of the ledger that the first run put in, whose rows at `received` its merge
-/// settled `unknown`. So the open entry of a command that the archive holds at `received` settles
-/// `unknown` in the run again, and no line says that it landed or failed. Break: the merge settles
-/// no row at `received` of L.
+/// A run again after a stop after the publication, when the build with the ledger of the archive
+/// is in place: N is then a copy of the ledger that the first run put in, whose rows at `received`
+/// its merge settled `unknown`. So the line of the command that the archive holds at `received`
+/// says `unknown` in the run again, and no line says that it did not finish. The open entry of the
+/// command settled `applied` in the first run, by the audit row of the node, before the
+/// publication, and the run again keeps it. Break: the merge settles no row at `received` of L.
 #[cfg(debug_assertions)]
 #[test]
 fn a_run_again_after_the_files_settles_the_rows_of_the_archive_unknown() {
@@ -314,11 +313,11 @@ fn a_run_again_after_the_files_settles_the_rows_of_the_archive_unknown() {
         .unwrap();
     let archive = dir.path().join("node.tar.gz");
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
-    RESTORE_STOPS_AT.with(|at| at.set(Some("before the publication")));
+    RESTORE_STOPS_AT.with(|at| at.set(Some("after the publication")));
     let stopped = restore(&roots, &archive, None, true, "0.1.0");
     RESTORE_STOPS_AT.with(|at| at.set(None));
     let stopped = stopped.unwrap_err();
-    assert!(stopped.contains("before the publication"), "{stopped}");
+    assert!(stopped.contains("after the publication"), "{stopped}");
     let mut report = Vec::new();
     crate::cli::restore::restore_reporting(&roots, &archive, None, true, "0.1.0", &mut report)
         .unwrap();
@@ -335,11 +334,82 @@ fn a_run_again_after_the_files_settles_the_rows_of_the_archive_unknown() {
     }
     let store = state::testing::witness(&roots.state.path).unwrap();
     let entry = store.applied(id).unwrap().map(|entry| entry.settled);
-    assert_eq!(entry, Some(AppliedState::Unknown));
+    assert_eq!(entry, Some(AppliedState::Applied));
 }
 
 /// `id` in lower-case hex, as the lines of a settle name a command.
 #[cfg(debug_assertions)]
 fn hex(id: [u8; 16]) -> String {
     id.iter().map(|octet| format!("{octet:02x}")).collect()
+}
+
+/// Record a command in the ledger of the node, and leave it in the `-wal` of the state file alone:
+/// the file and its side files as they were before the close of the ledger, which folds the log
+/// in. Gives the id of the command.
+#[cfg(debug_assertions)]
+fn in_the_log_alone(roots: &Roots) -> String {
+    let path = roots.state.path.join(state::STATE_FILE);
+    let names = [String::new(), String::from("-wal"), String::from("-shm")];
+    let control = state::testing::control(&roots.state.path).unwrap();
+    let id = tadoru_core::CommandId::new("in-the-log").unwrap();
+    control
+        .record(
+            &id,
+            &tadoru_core::ChangeOrigin::Api {
+                user: String::from("operator"),
+            },
+            "a command that only the log of the node holds",
+            tadoru_core::UnixSeconds::new(10),
+        )
+        .unwrap();
+    let held: Vec<Vec<u8>> = names
+        .iter()
+        .map(|side| std::fs::read(format!("{}{side}", path.display())).unwrap())
+        .collect();
+    drop(control);
+    for (side, bytes) in names.iter().zip(held) {
+        std::fs::write(format!("{}{side}", path.display()), bytes).unwrap();
+    }
+    String::from("in-the-log")
+}
+
+/// g14: a stop before the build goes to `state.sqlite.restore`, and a stop after it and before the
+/// mark, each with an archive that carries no ledger and a command of the ledger of the node only
+/// in the `-wal` of the node, then a run again. The `-wal` of the node still stands after the
+/// stop, so the run again builds from the node's file whole, and the command ends in the ledger
+/// of the new state file. Breaks: copy the file of the node with no `-wal`, and delete the `-wal`
+/// of the node before the stop.
+#[cfg(debug_assertions)]
+#[test]
+fn a_row_of_the_node_only_in_its_log_ends_in_the_new_ledger_across_a_stop() {
+    for stop in ["before the build is placed", "after the preflight"] {
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("no-ledger.tar.gz");
+        super::restore_era::archive_with_no_ledger(&roots, &archive);
+        let id = in_the_log_alone(&roots);
+        let wal = roots.state.path.join(format!("{}-wal", state::STATE_FILE));
+        let log = std::fs::read(&wal).unwrap();
+        RESTORE_STOPS_AT.with(|at| at.set(Some(stop)));
+        let stopped = restore(&roots, &archive, None, true, "0.1.0");
+        RESTORE_STOPS_AT.with(|at| at.set(None));
+        assert!(stopped.unwrap_err().contains(stop), "{stop}");
+        assert_eq!(
+            std::fs::read(&wal).ok().as_ref(),
+            Some(&log),
+            "{stop}: the log of the node stands as it was"
+        );
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        let found: i64 = rusqlite::Connection::open(roots.state.path.join(state::STATE_FILE))
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM commands WHERE id = ?1",
+                [id.as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            found, 1,
+            "{stop}: the command of the log of the node is in the new ledger"
+        );
+    }
 }

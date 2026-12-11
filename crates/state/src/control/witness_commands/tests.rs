@@ -2,8 +2,9 @@ use dns_proto::Serial;
 use rusqlite::params;
 use tadoru_core::UnixSeconds;
 
-use super::super::{ControlStore, Durability, FILE, MIGRATIONS, open};
+use super::super::{Durability, MIGRATIONS, open};
 use crate::error::StoreError;
+use crate::state_file::STATE_FILE as FILE;
 use crate::witness::{
     IntendedQuarantine, IntendedRow, IntentVersion, OldSerials, QuarantineContent,
     WitnessCommandKind, WitnessContent, WitnessIntent, WitnessState,
@@ -101,7 +102,7 @@ fn migration_20_keeps_every_audit_row_and_the_index() {
             )
             .unwrap();
     }
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let read = store.witness_command([1; 16]).unwrap().unwrap();
     assert_eq!(read.intent, one);
     assert_eq!(store.received_witness_commands().unwrap().len(), 1);
@@ -121,7 +122,7 @@ fn migration_20_keeps_every_audit_row_and_the_index() {
     }
 
     let fresh = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(fresh.path()).unwrap();
+    let store = crate::state_file::testing::control(fresh.path()).unwrap();
     assert_eq!(
         indexes(&store.lock_for_tests()),
         ["witness_commands_received"]
@@ -170,7 +171,7 @@ fn a_row_out_of_its_form_does_not_read() {
         (IntentVersion::Three, "q_old_first = 1, q_old_last = 1"),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         let mut written = intent(version);
         if version == IntentVersion::Two && column.starts_with("q_new_until") {
             // A quarantine row before, so that the case leaves a side before with none after.
@@ -217,7 +218,7 @@ fn a_row_of_version_3_with_no_arc_does_not_read() {
     };
     for arc in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         let mut written = intent(IntentVersion::Three);
         if !arc {
             let quarantine = written.rows[0].quarantine.unwrap();
@@ -249,12 +250,12 @@ fn a_row_of_version_3_with_no_arc_does_not_read() {
 #[test]
 fn a_build_of_migration_19_refuses_a_ledger_of_this_build() {
     let dir = tempfile::tempdir().unwrap();
-    drop(ControlStore::open(dir.path()).unwrap());
+    drop(crate::state_file::testing::control(dir.path()).unwrap());
     let refused = open(&dir.path().join(FILE), Durability::Flush, &MIGRATIONS[..19]);
     assert!(
         matches!(
             refused,
-            Err(StoreError::SchemaFromTheFuture {
+            Err(StoreError::PartFromTheFuture {
                 found: 24,
                 known: 19,
                 ..
@@ -266,7 +267,7 @@ fn a_build_of_migration_19_refuses_a_ledger_of_this_build() {
     assert!(
         matches!(
             refused,
-            Err(StoreError::SchemaFromTheFuture {
+            Err(StoreError::PartFromTheFuture {
                 found: 24,
                 known: 21,
                 ..
@@ -274,7 +275,7 @@ fn a_build_of_migration_19_refuses_a_ledger_of_this_build() {
         ),
         "{refused:?}"
     );
-    ControlStore::open(dir.path()).unwrap();
+    crate::state_file::testing::control(dir.path()).unwrap();
 }
 
 /// A ledger of migration 21 that holds an audit row of version 2 keeps it whole through migration
@@ -318,7 +319,7 @@ fn migration_22_keeps_every_audit_row_and_takes_version_3() {
             )
             .unwrap();
     }
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     assert_eq!(store.witness_command([1; 16]).unwrap().unwrap().intent, two);
     {
         let connection = store.lock_for_tests();

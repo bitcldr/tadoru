@@ -13,7 +13,7 @@ const HALF: u32 = 1 << 31;
 /// A `control.sqlite` of its own, as a restore puts it in place.
 fn ledger() -> (tempfile::TempDir, ControlStore) {
     let dir = tempfile::tempdir().unwrap();
-    let ledger = ControlStore::open(dir.path()).unwrap();
+    let ledger = crate::state_file::testing::control(dir.path()).unwrap();
     (dir, ledger)
 }
 
@@ -1144,7 +1144,7 @@ fn a_table_past_the_restored_limit_takes_a_merge_that_adds_no_entry() {
 fn a_restore_settles_the_audit_rows_in_place_before_it_replaces_the_ledger() {
     for settle_first in [true, false] {
         let (dir, local) = store();
-        let control = ControlStore::open(dir.path()).unwrap();
+        let control = crate::state_file::testing::control(dir.path()).unwrap();
         hold(&local, &[served("a.test", 1, 5)]);
         let writes = [WitnessWrite::Raise {
             row: raised(served("a.test", 1, 7)),

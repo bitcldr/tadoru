@@ -58,6 +58,7 @@ pub(super) fn serving_zones(
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     let live = Arc::new(config::Live::starting());
     let manager = config::ConfigManager::open(&roots)
         .unwrap()

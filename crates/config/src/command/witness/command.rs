@@ -412,10 +412,10 @@ pub fn witness_list(roots: &crate::Roots) -> Result<WitnessListing, WitnessComma
     };
     let marked = match ControlStore::open_read_only(state_root) {
         Ok(control) => control.witness_since()?.is_some(),
-        // No ledger: nothing says that the witness exists, and the next start decides it. A ledger
-        // that stands and does not read, such as one with a log that only a writer recovers,
-        // refuses.
-        Err(_) if !state_root.join(state::control::FILE).exists() => false,
+        // No state file: nothing says that the witness exists, and the next start decides it. A
+        // state file that stands and gives no ledger, such as one with a log that only a writer
+        // recovers, refuses.
+        Err(_) if !state_root.join(state::STATE_FILE).exists() => false,
         Err(error) => return Err(error.into()),
     };
     let look = SerialWitness::look(state_root)?;

@@ -90,8 +90,9 @@ fn a_restore_onto_an_empty_root_stops_each_zone_until_accept() {
     stop(server);
 
     // The control: a state root with one adopted revision and no witness, which a build before it
-    // left, with its archive as that build wrote it: the stores and the generations, and no state
-    // file. This build refuses a backup of a state root with no state file.
+    // left, with its archive as that build wrote it: the ledger, the stores and the generations,
+    // and no copy of the witness. This build refuses a backup of a state root with no state file,
+    // and copies the witness wherever its part stands.
     let old = a_zone_at(7);
     a_zone_in(old.path(), "one-test", "one.test", "", 7);
     let decided = |name: &str| config::Decided {
@@ -106,6 +107,7 @@ fn a_restore_onto_an_empty_root_stops_each_zone_until_accept() {
     config::prepare(&roots).expect("the roots");
     // The lock of the state root, which the first boot makes.
     drop(state::Owner::take(&roots.state.path).expect("the lock of the state root"));
+    state::testing::state_file(&roots.state.path).expect("the state file");
     let adopted = config::ConfigManager::open(&roots)
         .expect("the manager opens")
         .adopt(100)
@@ -119,7 +121,7 @@ fn a_restore_onto_an_empty_root_stops_each_zone_until_accept() {
         passphrase: None,
         revision: tadoru_core::Revision::new(adopted),
         version: String::from("0.1.0"),
-        witness: true,
+        witness: false,
     };
     let backed = state::backup::write(&what, &archive).expect("the archive of the older build");
     assert!(

@@ -381,6 +381,7 @@ mod tests {
             runtime: decided("run"),
         };
         config::prepare(&roots).unwrap();
+        state::state_file::testing::state_file(&roots.state.path).unwrap();
         let live = Arc::new(Live::starting());
         let mut manager = ConfigManager::open(&roots)
             .unwrap()
@@ -509,7 +510,7 @@ mod tests {
     /// The rows of updates in the ledger.
     #[cfg(debug_assertions)]
     fn update_rows(dir: &tempfile::TempDir) -> i64 {
-        let control = state::ControlStore::open(&dir.path().join("state")).unwrap();
+        let control = state::state_file::testing::control(&dir.path().join("state")).unwrap();
         let connection = control.lock_for_tests();
         connection
             .query_row(

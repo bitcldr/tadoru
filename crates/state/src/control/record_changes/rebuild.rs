@@ -9,6 +9,8 @@ use std::num::NonZeroU32;
 use std::path::Path;
 
 use rusqlite::Connection;
+use rusqlite::hooks::{AuthContext, Authorization};
+use sqlite_base::part::Part;
 use sqlite_base::write::{Checkpoint, WriteQueue};
 
 use crate::error::StoreError;
@@ -356,7 +358,23 @@ const GIVE_BACK_PAGES: NonZeroU32 = NonZeroU32::new(4096).unwrap();
 /// ledger, and the start goes on: the space stays until later writes take the pages again or
 /// `tadoru rewrite` runs. A ledger made before the open set `auto_vacuum = INCREMENTAL` cannot
 /// give its free pages back by the pragma, so only its log is cut.
-pub(in crate::control) fn give_back(connection: &mut Connection, path: &Path) {
+///
+/// The give-back reads `auto_vacuum` and `freelist_count`, which the guard of the part denies. Its
+/// statements are code of the build, with no input, so it runs with the guard off, and the guard
+/// goes back on before this returns.
+///
+/// # Errors
+///
+/// The error of SQLite where the guard does not come off or does not go back on: the open of the
+/// ledger refuses then, so no connection without its guard serves.
+pub(in crate::control) fn give_back(
+    connection: &mut Connection,
+    path: &Path,
+) -> Result<(), StoreError> {
+    let guard = |error: rusqlite::Error| StoreError::unopenable(path, &error);
+    connection
+        .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .map_err(guard)?;
     if let Err(error) = give_back_pages(connection) {
         tracing::warn!(
             database = %path.display(),
@@ -364,6 +382,7 @@ pub(in crate::control) fn give_back(connection: &mut Connection, path: &Path) {
             "the space that the rebuild of record_changes freed stays in the file until tadoru rewrite"
         );
     }
+    Part::Control.guard(connection).map_err(guard)
 }
 
 /// [`give_back`], with its first error.

@@ -222,7 +222,7 @@ mod tests {
 
     fn ledger() -> (tempfile::TempDir, ControlStore) {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         (dir, store)
     }
 
@@ -237,7 +237,7 @@ mod tests {
     /// Run `sql` with the foreign keys off, as a hand with a tool of SQLite does.
     fn run(store: &ControlStore, sql: &str) {
         store
-            .lock()
+            .lock_for_tests()
             .execute_batch(&format!(
                 "PRAGMA foreign_keys = OFF; {sql}; PRAGMA foreign_keys = ON;"
             ))

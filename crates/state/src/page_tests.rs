@@ -46,7 +46,7 @@ fn the_page_states_the_sync_and_the_delete_of_each_store() {
     let dir = tempfile::tempdir().unwrap();
     let root: &Path = dir.path();
     OPENED.with(|opened| opened.borrow_mut().clear());
-    let control = crate::ControlStore::open(root).unwrap();
+    let control = crate::state_file::testing::control(root).unwrap();
     drop(crate::state_file::testing::witness(root).unwrap());
     drop(
         crate::state_file::open_at_start(root, &mut |_| {})
@@ -62,7 +62,7 @@ fn the_page_states_the_sync_and_the_delete_of_each_store() {
     let page = std::fs::read_to_string(page_path).unwrap();
     // Each open by its file, or by its part for a part of the state file, and its row on the page.
     for (opened_as, file) in [
-        ("control.sqlite", "control.sqlite"),
+        ("control", "state.sqlite"),
         ("serials", "state.sqlite"),
         ("record_times", "state.sqlite"),
         ("auth", "state.sqlite"),

@@ -78,7 +78,8 @@ fn ready_for(kind: Kind) -> (tempfile::TempDir, Roots) {
     super::witness_commands::a_start(&roots);
     match kind {
         Kind::Accept => {
-            std::fs::remove_file(roots.state.path.join(state::STATE_FILE)).unwrap();
+            // The ledger is a part of the same file, so the witness alone goes.
+            state::testing::witness_dropped(&roots.state.path).unwrap();
             super::witness_commands::a_start(&roots);
         }
         Kind::Raise => {}
@@ -113,7 +114,7 @@ fn lifted(kind: Kind, row: Option<&state::WitnessRow>) -> bool {
 
 /// The ids of the audit rows of the ledger of `roots`, in the order of their ids.
 fn audit_ids(roots: &Roots) -> Vec<[u8; 16]> {
-    let control = state::ControlStore::open(&roots.state.path).unwrap();
+    let control = state::state_file::testing::control(&roots.state.path).unwrap();
     let connection = control.lock_for_tests();
     let mut statement = connection
         .prepare("SELECT command FROM witness_commands ORDER BY command")
@@ -137,7 +138,7 @@ fn new_audit(roots: &Roots, before: &[[u8; 16]]) -> Option<[u8; 16]> {
 
 /// How the audit row of `id` stands in the ledger of `roots`.
 fn audit_state(roots: &Roots, id: [u8; 16]) -> AuditState {
-    state::ControlStore::open(&roots.state.path)
+    state::state_file::testing::control(&roots.state.path)
         .unwrap()
         .witness_command(id)
         .unwrap()
@@ -218,7 +219,7 @@ fn a_crash_at_each_row_of_the_audit_settles_at_the_next_start() {
             assert_eq!(landed, entry.is_some(), "{case}");
             match crash {
                 Crash::AfterStepOneThenLost => {
-                    std::fs::remove_file(roots.state.path.join(state::STATE_FILE)).unwrap();
+                    state::testing::witness_dropped(&roots.state.path).unwrap();
                 }
                 Crash::AfterStepTwoOtherFingerprint => other_fingerprint(&roots, id.unwrap()),
                 Crash::At(_) => {}

@@ -9,7 +9,7 @@ use sqlite_base::part;
 const NOW: i64 = 1_791_374_400;
 
 fn control(dir: &tempfile::TempDir) -> ControlStore {
-    ControlStore::open(dir.path()).unwrap()
+    crate::state_file::testing::control(dir.path()).unwrap()
 }
 
 /// A part under `dir` with one row of `home.arpa` at W 40, closed again.
@@ -46,29 +46,33 @@ fn archived(dir: &tempfile::TempDir, under: &tempfile::TempDir) -> std::path::Pa
 /// side file is a lost witness, and never an absent one.
 #[test]
 fn the_read_before_the_mark_moves_nothing_and_makes_nothing() {
+    // Where the root holds no state file, the mark that the restore goes by comes from a ledger of
+    // a state file of its own, as the scratch ledger of a preflight is.
+    let ledger = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let here = SerialWitness::read_at_restore(dir.path(), &control(&dir)).unwrap();
+    let here = SerialWitness::read_at_restore(dir.path(), &control(&ledger)).unwrap();
     assert!(matches!(here, WitnessHere::Absent), "{here:?}");
     assert_eq!(names_of_the_file(&dir), Vec::<String>::new());
 
-    control(&dir)
+    control(&ledger)
         .mark_witness_since(UnixSeconds::new(NOW - 10))
         .unwrap();
-    let here = SerialWitness::read_at_restore(dir.path(), &control(&dir)).unwrap();
+    let here = SerialWitness::read_at_restore(dir.path(), &control(&ledger)).unwrap();
     assert!(matches!(here, WitnessHere::Lost { .. }), "{here:?}");
     assert_eq!(names_of_the_file(&dir), Vec::<String>::new());
 
     for suffix in ["-wal", "-shm", "-journal"] {
+        let ledger = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let name = format!("{}{suffix}", part::FILE);
         std::fs::write(dir.path().join(&name), b"a side file of a file that went").unwrap();
-        let here = SerialWitness::read_at_restore(dir.path(), &control(&dir)).unwrap();
+        let here = SerialWitness::read_at_restore(dir.path(), &control(&ledger)).unwrap();
         assert!(
             matches!(here, WitnessHere::Lost { .. }),
             "{suffix}: {here:?}"
         );
         assert_eq!(names_of_the_file(&dir), [name], "{suffix}");
-        assert_eq!(control(&dir).witness_since().unwrap(), None, "{suffix}");
+        assert_eq!(control(&ledger).witness_since().unwrap(), None, "{suffix}");
     }
 
     let dir = tempfile::tempdir().unwrap();

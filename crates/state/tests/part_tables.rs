@@ -20,7 +20,7 @@ use sqlite_base::part::{Part, SCHEMA_PARTS};
 /// row here when its owner type makes it.
 const PARTS: [(Part, &str); 4] = [
     (Part::Auth, "state.sqlite"),
-    (Part::Control, "control.sqlite"),
+    (Part::Control, "state.sqlite"),
     (Part::Serials, "state.sqlite"),
     (Part::RecordTimes, "state.sqlite"),
 ];
@@ -31,12 +31,6 @@ const PENDING: [Part; 1] = [Part::QueryLog];
 
 /// Tables that stand in no file between two steps of a part: the steps make and rename them.
 const WITHIN_A_STEP: [&str; 1] = ["witness_commands_next"];
-
-/// The table of the version of a store file of its own. It belongs to no part: the one state file
-/// keeps the versions in `schema_parts`. Each store file that is not the state file holds it, and
-/// the test fails on one that does not, so the entry goes when the last store moves into the one
-/// file.
-const OF_A_STORE_FILE: [&str; 1] = ["schema_version"];
 
 /// The state file, whose table of the versions of its parts, `schema_parts`, belongs to no part.
 const STATE_FILE: &str = "state.sqlite";
@@ -72,10 +66,7 @@ fn objects(connection: &Connection) -> (BTreeSet<String>, BTreeSet<(String, Stri
 fn faults(part: Part, beside: &[Part], connection: &Connection) -> Vec<String> {
     let (tables, others) = objects(connection);
     let mut bad = Vec::new();
-    for table in tables
-        .iter()
-        .filter(|name| !OF_A_STORE_FILE.contains(&name.as_str()) && *name != SCHEMA_PARTS)
-    {
+    for table in tables.iter().filter(|name| *name != SCHEMA_PARTS) {
         match Part::of_table(table) {
             None => bad.push(format!("the table `{table}` is listed by no part")),
             Some(owner) if owner != part && !beside.contains(&owner) => bad.push(format!(
@@ -145,14 +136,14 @@ fn the_tables_of_each_file_are_the_tables_of_its_part() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path();
     drop(state::Owner::take(path).unwrap());
-    let control = state::ControlStore::open(path).unwrap();
     {
         let mut opened = state::state_file::open_at_start(path, &mut |_| {}).unwrap();
+        let control = opened.control().unwrap();
         drop(opened.witness(&control).unwrap());
         drop(opened.record_times().unwrap());
         drop(opened.auth().unwrap());
+        drop(control);
     }
-    drop(control);
     let mut bad = Vec::new();
     for (part, file) in PARTS {
         let connection = connection(path, file);
@@ -167,16 +158,11 @@ fn the_tables_of_each_file_are_the_tables_of_its_part() {
             .map(|(other, _)| *other)
             .collect();
         bad.extend(faults(part, &beside, &connection));
-        let versions: &[&str] = match file {
-            STATE_FILE => &[SCHEMA_PARTS],
-            _ => &OF_A_STORE_FILE,
-        };
-        for table in versions {
-            assert!(
-                objects(&connection).0.contains(*table),
-                "{file} holds no `{table}`, the table of its versions"
-            );
-        }
+        assert_eq!(file, STATE_FILE);
+        assert!(
+            objects(&connection).0.contains(SCHEMA_PARTS),
+            "{file} holds no `{SCHEMA_PARTS}`, the table of the versions of its parts"
+        );
     }
     assert!(bad.is_empty(), "the tables differ:\n{}", bad.join("\n"));
 }

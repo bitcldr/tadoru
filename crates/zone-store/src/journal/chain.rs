@@ -745,12 +745,18 @@ mod tests {
         assert_eq!(ids(&chain), [1]);
     }
 
+    /// The ledger of a state file that `state_root` holds, made as a start makes it.
+    fn ledger(state_root: &std::path::Path) -> state::ControlStore {
+        let mut opened = state::state_file::open_at_start(state_root, &mut |_| {}).unwrap();
+        opened.control().unwrap()
+    }
+
     /// The rows that the ledger records, read back through `journals_of`, give the chain that
     /// the same journals give by hand.
     #[test]
     fn the_ledger_gives_the_chain_its_journals() {
         let dir = tempfile::tempdir().unwrap();
-        let store = state::ControlStore::open(dir.path()).unwrap();
+        let store = ledger(dir.path());
         store
             .record_journal([1; 16], ZONE, 2, [2; 32], Revision::new(1))
             .unwrap();
@@ -804,7 +810,7 @@ mod tests {
     #[test]
     fn the_ledger_gives_the_journals_that_the_header_names() {
         let dir = tempfile::tempdir().unwrap();
-        let store = state::ControlStore::open(dir.path()).unwrap();
+        let store = ledger(dir.path());
         store
             .record_journal([1; 16], ZONE, 0, [0; 32], Revision::new(1))
             .unwrap();

@@ -357,7 +357,7 @@ fn a_command_over_a_lost_witness_refuses_and_names_the_start() {
         replayed.unwrap();
         drop(manager);
         if lost {
-            std::fs::remove_file(state_root(&dir).join("state.sqlite")).unwrap();
+            state::testing::witness_dropped(&state_root(&dir)).unwrap();
         }
         let raised = stopped(&dir).witness().raise_witness(
             "example.test",
@@ -374,7 +374,7 @@ fn a_command_over_a_lost_witness_refuses_and_names_the_start() {
                     refused.to_string().contains("Start the server once"),
                     "{refused}"
                 );
-                assert!(!state_root(&dir).join("state.sqlite").exists());
+                assert!(!super::commands::store_stands(&dir));
             }
             false => {
                 let lines = raised.unwrap().lines();

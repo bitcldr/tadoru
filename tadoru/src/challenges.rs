@@ -289,6 +289,7 @@ mod tests {
             runtime: decided("run"),
         };
         config::prepare(&roots).unwrap();
+        state::state_file::testing::state_file(&roots.state.path).unwrap();
         let manager = ConfigManager::open(&roots).unwrap();
         manager.adopt(100).unwrap();
         let file = |path: &str, content: String| Payload::CreateFile {
@@ -397,7 +398,7 @@ mod tests {
                  _acme-challenge 60 IN TXT \"{OTHER}\"\n"
             ),
         );
-        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        let control = state::state_file::testing::control(&roots.state.path).unwrap();
         held_add(&control, "acme:kept", "example-test", VALUE);
         held_add(&control, "acme:lineless", "example-test", "lineless-value");
         held_add(&control, "acme:other-words", "example-test", "ledger-value");
@@ -478,7 +479,7 @@ mod tests {
             .map(|value| format!("_acme-challenge 60 IN TXT \"{value}\"\n"))
             .collect();
         let (roots, snapshot) = configured(&dir, &standing);
-        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        let control = state::state_file::testing::control(&roots.state.path).unwrap();
         for name in ["received", "failed", "activated", "released"] {
             held_add(&control, &format!("acme:{name}"), "example-test", name);
         }
@@ -556,7 +557,7 @@ mod tests {
     fn a_held_add_without_words_is_named_and_gets_no_line() {
         let dir = tempfile::tempdir().unwrap();
         let (roots, snapshot) = configured(&dir, "");
-        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        let control = state::state_file::testing::control(&roots.state.path).unwrap();
         held_add(&control, "acme:wordless", "example-test", VALUE);
         control
             .lock_for_tests()
@@ -596,7 +597,7 @@ mod tests {
             "",
             http01,
         );
-        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        let control = state::state_file::testing::control(&roots.state.path).unwrap();
         let reconciled = reconcile(&roots.state.path, &control, &snapshot).unwrap();
         let expected = [
             candidate("example-test", "\"esc\\027ape \\\"q\\\" \\\\\""),
@@ -625,7 +626,7 @@ mod tests {
             &format!("_acme-challenge 60 IN TXT \"{VALUE}\"\n"),
             DNS01,
         );
-        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        let control = state::state_file::testing::control(&roots.state.path).unwrap();
         let reconciled = reconcile(&roots.state.path, &control, &snapshot).unwrap();
         let candidate = Candidate {
             zone: String::from("challenges-example-org"),

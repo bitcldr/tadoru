@@ -1894,22 +1894,6 @@ const PART_WRITES: &[PartWrite] = &[
                 "the crate re-exports the types of the one write path that carry the ledger",
             ),
             (
-                "crates/api/src/entity_tag.rs",
-                "a test that makes a ledger for the tag of a revision",
-            ),
-            (
-                "crates/api/src/routes/revisions_tests.rs",
-                "a test of the route of the revisions that fills a ledger",
-            ),
-            (
-                "crates/api/src/zone_convert/tests.rs",
-                "a test that builds the store",
-            ),
-            (
-                "crates/api/src/zone_records/tests/behavior.rs",
-                "a test of the records of a zone that makes a ledger",
-            ),
-            (
                 "crates/config/src/command.rs",
                 "the one write path of the configuration holds the store",
             ),
@@ -1918,16 +1902,8 @@ const PART_WRITES: &[PartWrite] = &[
                 "the steps of each command that the applier runs, in the one write path of the configuration, and their tests",
             ),
             (
-                "crates/front/src/renewal.rs",
-                "a test of the renewal task that makes a ledger",
-            ),
-            (
                 "crates/tasks/src/record_prune/tests/rounds.rs",
                 "a test of the prune of records that fills a ledger",
-            ),
-            (
-                "crates/tasks/src/updates.rs",
-                "a test of the channel of updates that makes the store",
             ),
             (
                 "crates/zone-store/src/journal/chain.rs",
@@ -1948,14 +1924,6 @@ const PART_WRITES: &[PartWrite] = &[
             (
                 "tadoru/src/cli/restore_witness.rs",
                 "the restore reads the ledger and copies the witness of an archive",
-            ),
-            (
-                "tadoru/src/cli/rewrite.rs",
-                "the rewrite of each store with the server stopped",
-            ),
-            (
-                "tadoru/src/cli/tests/config.rs",
-                "a test of a command of the binary that builds the store",
             ),
             (
                 "tadoru/src/cli/tests/restore.rs",
@@ -1986,40 +1954,8 @@ const PART_WRITES: &[PartWrite] = &[
                 "a test of a command of the binary that builds the store",
             ),
             (
-                "tadoru/src/cli/tests/witness_crashes.rs",
-                "a test of a command of the binary that builds the store",
-            ),
-            (
-                "tadoru/src/cli/tests/zone.rs",
-                "a test of a command of the binary that builds the store",
-            ),
-            (
-                "tadoru/src/tests.rs",
-                "the tests of the start of the binary",
-            ),
-            (
-                "tadoru/tests/downgrade.rs",
-                "a test of the binary that builds the store",
-            ),
-            (
-                "tadoru/tests/restore_mark.rs",
-                "the test of the mark of a restore",
-            ),
-            (
-                "tadoru/tests/rewrite.rs",
-                "the test of the command `rewrite` on the binary",
-            ),
-            (
-                "tadoru/tests/start_prune.rs",
-                "the test of the prune at a start",
-            ),
-            (
-                "tadoru/tests/start_refusals.rs",
-                "the test of the refusals of a start",
-            ),
-            (
-                "tadoru/tests/witness_commands.rs",
-                "the test of the commands of the witness on the binary",
+                "tadoru/src/main.rs",
+                "the start passes the ledger that the step of the state file opened to the manager",
             ),
         ],
     ),

@@ -23,7 +23,7 @@ fn kept(dir: &tempfile::TempDir, manager: &ConfigManager) -> (u64, Vec<Vec<u8>>,
         .filter_map(|name| std::fs::read(zone.join(name)).ok())
         .collect();
     files.push(std::fs::read(manager.journal_path(&example_test())).unwrap_or_default());
-    let rows: String = rusqlite::Connection::open(dir.path().join("state/control.sqlite"))
+    let rows: String = rusqlite::Connection::open(dir.path().join("state/state.sqlite"))
         .unwrap()
         .query_row(
             "SELECT (SELECT COUNT(*) FROM journals) || ' ' ||
@@ -251,7 +251,7 @@ fn a_blind_rollback_over_a_stub_with_a_trace_is_refused() {
             leave(trace, &dir, &manager);
         }
         // The record of the running revision does not read.
-        rusqlite::Connection::open(dir.path().join("state/control.sqlite"))
+        rusqlite::Connection::open(dir.path().join("state/state.sqlite"))
             .unwrap()
             .execute_batch("UPDATE commands SET generation = x'00' WHERE revision = 2")
             .unwrap();
@@ -419,7 +419,7 @@ fn a_rollback_over_a_stub_whose_files_do_not_read_is_refused() {
 fn a_blind_rollback_judges_its_zones_one_at_a_time() {
     let (dir, manager, _live, to) = stub_over(Target::OtherSettings);
     leave(Trace::File, &dir, &manager);
-    rusqlite::Connection::open(dir.path().join("state/control.sqlite"))
+    rusqlite::Connection::open(dir.path().join("state/state.sqlite"))
         .unwrap()
         .execute_batch("UPDATE commands SET generation = x'00' WHERE revision = 2")
         .unwrap();
@@ -488,7 +488,7 @@ fn the_reconciler_holds_a_hand_edit_of_a_frozen_stub_until_the_start() {
 fn a_blind_rollback_over_a_zone_with_no_metadata_is_refused() {
     let (dir, manager, _live, to) = stub_over(Target::OtherSettings);
     leave(Trace::File, &dir, &manager);
-    rusqlite::Connection::open(dir.path().join("state/control.sqlite"))
+    rusqlite::Connection::open(dir.path().join("state/state.sqlite"))
         .unwrap()
         .execute_batch("UPDATE commands SET generation = x'00' WHERE revision = 2")
         .unwrap();

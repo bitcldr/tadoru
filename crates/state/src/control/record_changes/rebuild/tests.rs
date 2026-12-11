@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use super::super::super::queue_tests::{GiveBack, alone, before, given_back, held_for};
-use super::super::super::{ControlStore, Durability, FILE, MIGRATIONS, hex};
+use super::super::super::{ControlStore, Durability, MIGRATIONS, hex, open};
 use super::super::audit::{AUDIT_WALK, PINNED_DAMAGED, PINNED_PENDING, PINNED_PLACES};
 use super::super::era::loosen_at;
 use super::super::insert::{CALLER_JOURNAL, CALLER_QUIET, SERVER_JOURNAL, ZONE_JOURNAL};
@@ -21,7 +21,7 @@ use super::super::tests::{
 use super::super::{MIGRATION_10, RecordKey, RecordResult, RecordSettled};
 use super::MIGRATION_23;
 use crate::error::StoreError;
-use crate::open::{Freed, Steps, open, open_committing_with};
+use crate::state_file::STATE_FILE as FILE;
 
 /// The columns of `record_changes` before migration 23, in their order.
 const COLUMNS: &str = "key_id, command, caller, fingerprint, precondition, revision, result,
@@ -138,9 +138,11 @@ fn triggers_and_indexes(connection: &Connection) -> Vec<Entry> {
 fn version(path: &Path) -> u32 {
     Connection::open(path)
         .unwrap()
-        .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT version FROM schema_parts WHERE part = 'control'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap()
 }
 
@@ -286,6 +288,19 @@ fn ledger_at_22(dir: &Path) -> PathBuf {
     path
 }
 
+/// The steps of the part `control` on the state file at `path`, through a connection of an
+/// administrator and with no hold of the schema first, so a step meets what a fixture planted. The
+/// version that the part had before.
+fn migrated(path: &Path) -> Result<u32, StoreError> {
+    let connection = sqlite_base::part::open_administrator(path.parent().unwrap())?;
+    sqlite_base::part::migrate_part(
+        &connection,
+        path,
+        sqlite_base::part::Part::Control,
+        MIGRATIONS,
+    )
+}
+
 /// The result of `result` in one word, as a row of the table names it.
 fn label(result: &RecordResult) -> &'static str {
     match result {
@@ -333,7 +348,7 @@ fn an_upgraded_ledger_keeps_every_row_as_it_was() {
         "{before:?}"
     );
 
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     {
         let connection = store.lock_for_tests();
         assert_eq!(rows(&connection), before);
@@ -386,9 +401,9 @@ fn an_upgraded_ledger_keeps_every_row_as_it_was() {
 /// trigger that the rebuild drops with no `IF EXISTS`, which stops at the missing one.
 #[test]
 fn every_shape_of_today_comes_across() {
-    // The fixture plants damage in the schema of the ledger at 22, which the check before the
-    // migrations refuses: the migration itself must meet it, as after an older build.
-    let _unchecked = super::super::super::check::UncheckedBefore::new();
+    // The fixture plants damage in the schema of the ledger at 22, which the hold of an open
+    // refuses before the steps, so the test runs the steps itself: the migration meets the damage
+    // on its own.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE);
     let connection = open(&path, Durability::Flush, &MIGRATIONS[..22]).unwrap();
@@ -432,7 +447,8 @@ fn every_shape_of_today_comes_across() {
     // without, failed and unknown.
     assert_eq!(shapes, 9);
 
-    let store = ControlStore::open(dir.path()).unwrap();
+    assert_eq!(migrated(&path).unwrap(), 22);
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let connection = store.lock_for_tests();
     assert_eq!(rows(&connection), before);
     let check: String = connection
@@ -443,7 +459,7 @@ fn every_shape_of_today_comes_across() {
     let upgraded = triggers_and_indexes(&connection);
     drop(connection);
     let fresh = tempfile::tempdir().unwrap();
-    let fresh = ControlStore::open(fresh.path()).unwrap();
+    let fresh = crate::state_file::testing::control(fresh.path()).unwrap();
     assert_eq!(upgraded, triggers_and_indexes(&fresh.lock_for_tests()));
 }
 
@@ -478,7 +494,7 @@ fn the_schema_after_the_rebuild_is_the_schema_before_it() {
         .collect();
     assert_ne!(expected, before, "the clause was not found");
 
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let connection = store.lock_for_tests();
     assert_eq!(triggers_and_indexes(&connection), expected);
     let tables = master(
@@ -524,7 +540,7 @@ fn the_schema_after_the_rebuild_is_the_schema_before_it() {
     let upgraded = schema(&connection);
     drop(connection);
     let fresh = tempfile::tempdir().unwrap();
-    let fresh = ControlStore::open(fresh.path()).unwrap();
+    let fresh = crate::state_file::testing::control(fresh.path()).unwrap();
     assert_eq!(upgraded, schema(&fresh.lock_for_tests()));
 }
 
@@ -540,7 +556,7 @@ fn an_update_that_breaks_two_rules_is_still_refused() {
         let connection = Connection::open(&path).unwrap();
         assert_eq!(raised(run(&connection, origin, 1)), PREFIX);
     }
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     assert_eq!(raised(run(&store.lock_for_tests(), origin, 1)), FOLLOWS);
 }
 
@@ -611,7 +627,7 @@ fn each_query_that_names_an_index_runs_after_the_migration() {
     // The fixture gives the counts something to count: the journal rows of era 1 of the caller.
     assert_eq!(before[0], [["Integer(4)", "Integer(150)"]]);
     assert_eq!(before[6], [["Integer(2)"]]);
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let connection = store.lock_for_tests();
     let after: Vec<Vec<Vec<String>>> = queries
         .iter()
@@ -627,7 +643,7 @@ fn each_query_that_names_an_index_runs_after_the_migration() {
 #[test]
 fn an_import_keeps_its_kind_and_its_counts_until_it_settles() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let import = |octet: u8| {
         insert_command(&store, &command_of(key(octet)), "received", None);
         let mut columns = with_line("import", "pending");
@@ -766,7 +782,7 @@ fn an_import_keeps_its_kind_and_its_counts_until_it_settles() {
 #[test]
 fn a_refusal_names_a_new_list_or_a_line_of_a_file() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     for (octet, kind, list, line, kept) in [
         (1, "change", "notes", 999_i64, true),
         (2, "change", "replace", 0, true),
@@ -791,13 +807,14 @@ fn a_refusal_names_a_new_list_or_a_line_of_a_file() {
 fn an_older_build_refuses_the_ledger() {
     let dir = tempfile::tempdir().unwrap();
     let path = ledger_at_22(dir.path());
-    drop(ControlStore::open(dir.path()).unwrap());
+    drop(crate::state_file::testing::control(dir.path()).unwrap());
     let before = schema(&Connection::open(&path).unwrap());
     let error = open(&path, Durability::Flush, &MIGRATIONS[..22]).unwrap_err();
     assert!(
         matches!(
             error,
-            StoreError::SchemaFromTheFuture {
+            StoreError::PartFromTheFuture {
+                part: "control",
                 found: 24,
                 known: 22,
                 ..
@@ -815,9 +832,8 @@ fn an_older_build_refuses_the_ledger() {
 /// Breaks: `CREATE TABLE IF NOT EXISTS record_changes_new`, which takes the hand-made table.
 #[test]
 fn a_table_in_the_way_stops_the_migration_and_leaves_22_whole() {
-    // The fixture plants damage in the schema of the ledger at 22, which the check before the
-    // migrations refuses: the migration itself must meet it, as after an older build.
-    let _unchecked = super::super::super::check::UncheckedBefore::new();
+    // The fixture plants damage in the schema of the ledger at 22, which the check of a start
+    // refuses before the migrations: the migration of an open must meet it itself.
     let dir = tempfile::tempdir().unwrap();
     let path = ledger_at_22(dir.path());
     {
@@ -864,14 +880,15 @@ fn a_table_in_the_way_stops_the_migration_and_leaves_22_whole() {
             .execute_batch("DROP TABLE record_changes_new")
             .unwrap();
     }
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     assert_eq!(rows(&store.lock_for_tests()), before);
     assert_eq!(version(&path), 24);
 }
 
-/// Where [`a_kill_before_the_commit_leaves_22_whole`] says, in a child process: the open of the
-/// ledger of [`CHILD`], whose commit of migration 23 waits until the parent kills the child. Run
-/// as a test of its own, it does nothing.
+/// Where [`a_kill_before_the_commit_leaves_22_whole`] says, in a child process: the steps of the
+/// part `control` of the state file of [`CHILD`], whose step 23 waits after its last statement,
+/// inside its transaction, until the parent kills the child. Run as a test of its own, it does
+/// nothing.
 #[test]
 fn a_child_migrates_until_its_parent_kills_it() {
     let Some(path) = std::env::var_os(CHILD) else {
@@ -879,31 +896,46 @@ fn a_child_migrates_until_its_parent_kills_it() {
     };
     let path = PathBuf::from(path);
     let marker = path.with_extension("commit");
-    let commit = |commit: &dyn Fn() -> rusqlite::Result<()>| {
-        let _ = std::fs::write(&marker, "");
-        let started = Instant::now();
-        while started.elapsed() < WAIT {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        commit()
-    };
-    let steps = Steps {
-        prepare: &|_, _| Ok(()),
-        commit: &commit,
-    };
-    let _ = open_committing_with(
+    let connection = sqlite_base::part::open_administrator(path.parent().unwrap()).unwrap();
+    connection
+        .create_scalar_function(
+            "wait_for_the_kill",
+            0,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            move |_| {
+                let _ = std::fs::write(&marker, "");
+                let started = Instant::now();
+                while started.elapsed() < WAIT {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(0)
+            },
+        )
+        .unwrap();
+    let waiting: &'static str =
+        Box::leak(format!("{MIGRATION_23}\nSELECT wait_for_the_kill();").into_boxed_str());
+    let steps: Vec<crate::open::Migration> = MIGRATIONS
+        .iter()
+        .map(|step| crate::open::Migration {
+            version: step.version,
+            statements: match step.version {
+                23 => waiting,
+                _ => step.statements,
+            },
+        })
+        .collect();
+    let _ = sqlite_base::part::migrate_part(
+        &connection,
         &path,
-        Durability::Flush,
-        Freed::ZeroedInPlace,
-        MIGRATIONS,
+        sqlite_base::part::Part::Control,
         &steps,
     );
 }
 
-/// A kill of the process at the commit of migration 23, after every statement of it and its version
-/// row, leaves the ledger at 22, whole, and the next open runs 23 again. The test binary runs
-/// itself as the child, with the variable for the child alone. Breaks: a child that commits before
-/// it waits, so the ledger is at 23 after the kill.
+/// A kill of the process inside the step 23 of the part, after every statement of the migration and
+/// before its version row and its commit, leaves the ledger at 22, whole, and the next open runs 23
+/// again. The test binary runs itself as the child, with the variable for the child alone. Breaks:
+/// a child that commits before it waits, so the ledger is at 23 after the kill.
 #[test]
 fn a_kill_before_the_commit_leaves_22_whole() {
     let dir = tempfile::tempdir().unwrap();
@@ -950,7 +982,7 @@ fn a_kill_before_the_commit_leaves_22_whole() {
         assert_eq!(others(&connection), other);
         assert_eq!(schema(&connection), all);
     }
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     assert_eq!(rows(&store.lock_for_tests()), before);
     assert_eq!(version(&path), 24);
 }
@@ -998,7 +1030,7 @@ fn a_row_that_breaks_a_check_comes_across_as_it_is() {
         .unwrap();
     drop(connection);
 
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     assert_eq!(rows(&store.lock_for_tests()), before);
     let owed: Vec<String> = store
         .owed_record_changes()
@@ -1035,9 +1067,9 @@ fn a_row_that_breaks_a_check_comes_across_as_it_is() {
 /// Breaks: the check out of the migration, which copies the flag and the era of 1.0 changed.
 #[test]
 fn a_value_of_another_class_stops_the_migration_and_leaves_22_whole() {
-    // The fixture plants damage in the schema of the ledger at 22, which the check before the
-    // migrations refuses: the migration itself must meet it, as after an older build.
-    let _unchecked = super::super::super::check::UncheckedBefore::new();
+    // The fixture plants damage in the schema of the ledger at 22, which the hold of an open
+    // refuses before the steps, so the test runs the steps itself: the migration meets the damage
+    // on its own.
     for (octet, damage, column, mend) in [
         (
             4,
@@ -1082,7 +1114,7 @@ fn a_value_of_another_class_stops_the_migration_and_leaves_22_whole() {
             (rows(&connection), others(&connection), schema(&connection))
         };
 
-        let error = ControlStore::open(dir.path()).err().unwrap();
+        let error = migrated(&path).unwrap_err();
         let named = format!("row {rowid} ({column})");
         assert!(
             matches!(
@@ -1100,24 +1132,17 @@ fn a_value_of_another_class_stops_the_migration_and_leaves_22_whole() {
             assert_eq!(schema(&connection), all, "{damage}");
         }
         damaged(mend);
-        drop(ControlStore::open(dir.path()).unwrap());
+        migrated(&path).unwrap();
         assert_eq!(version(&path), 24, "{damage}");
+        drop(crate::state_file::testing::control(dir.path()).unwrap());
     }
 }
 
 /// A ledger at 22 with `count` rows settled `unchanged`, each with a body of `body` random
-/// octets, and their commands and zones, in a file made with `auto_vacuum` as `vacuum` says,
+/// octets, and their commands and zones, in a state file, whose `auto_vacuum` is `INCREMENTAL`,
 /// its log folded in. Its path.
-fn full_window(dir: &Path, count: u32, body: usize, vacuum: &str) -> PathBuf {
+fn full_window(dir: &Path, count: u32, body: usize) -> PathBuf {
     let path = dir.join(FILE);
-    {
-        // `auto_vacuum` holds only for a file with no table yet, and the open sets it then.
-        let made = Connection::open(&path).unwrap();
-        made.execute_batch(&format!(
-            "PRAGMA auto_vacuum = {vacuum}; CREATE TABLE made (a); DROP TABLE made;"
-        ))
-        .unwrap();
-    }
     let connection = open(&path, Durability::Flush, &MIGRATIONS[..22]).unwrap();
     connection
         .execute_batch("PRAGMA foreign_keys = OFF; BEGIN;")
@@ -1164,18 +1189,17 @@ fn size(dir: &Path, name: &str) -> u64 {
 }
 
 /// After migration 23, the open gives the pages of the old table back and cuts the log, so the
-/// file keeps about its size of before and the log holds nothing. A ledger made
-/// without `auto_vacuum = INCREMENTAL` keeps the free pages, and its log is cut. A reader that
-/// holds the log stops the give-back, and the start goes on.
+/// file keeps about its size of before and the log holds nothing. A reader that holds the log
+/// stops the give-back, and the start goes on.
 /// Breaks: no give-back after the step, so the file is about twice its size and the log as large.
 #[test]
 fn the_rebuild_gives_its_space_back() {
     let wal = format!("{FILE}-wal");
     let incremental = tempfile::tempdir().unwrap();
-    full_window(incremental.path(), 2_000, 8_192, "INCREMENTAL");
+    full_window(incremental.path(), 2_000, 8_192);
     let file = size(incremental.path(), FILE);
     assert!(file > 16_000_000, "{file}");
-    let store = ControlStore::open(incremental.path()).unwrap();
+    let store = crate::state_file::testing::control(incremental.path()).unwrap();
     let free: i64 = store
         .lock_for_tests()
         .query_row("PRAGMA freelist_count", [], |row| row.get(0))
@@ -1185,21 +1209,13 @@ fn the_rebuild_gives_its_space_back() {
     assert_eq!(size(incremental.path(), &wal), 0);
     drop(store);
 
-    let none = tempfile::tempdir().unwrap();
-    full_window(none.path(), 2_000, 8_192, "NONE");
-    let file = size(none.path(), FILE);
-    let store = ControlStore::open(none.path()).unwrap();
-    assert!(size(none.path(), FILE) > file + file / 2, "{file}");
-    assert_eq!(size(none.path(), &wal), 0);
-    drop(store);
-
     let held = tempfile::tempdir().unwrap();
-    let path = full_window(held.path(), 200, 8_192, "INCREMENTAL");
+    let path = full_window(held.path(), 200, 8_192);
     let reader = Connection::open(&path).unwrap();
     reader
         .execute_batch("BEGIN; SELECT count(*) FROM commands;")
         .unwrap();
-    let store = ControlStore::open(held.path()).unwrap();
+    let store = crate::state_file::testing::control(held.path()).unwrap();
     assert!(size(held.path(), &wal) > 0);
     assert_eq!(version(&path), 24);
     drop(reader);
@@ -1221,7 +1237,7 @@ fn the_give_back_runs_in_the_write_queue() {
     }
     let hold = Duration::from_secs(2);
     let dir = tempfile::tempdir().unwrap();
-    full_window(dir.path(), 3_000, 16_384, "INCREMENTAL");
+    full_window(dir.path(), 3_000, 16_384);
     let long = Rc::new(Cell::new(None));
     let short = Rc::new(Cell::new(None));
     let noted = Rc::clone(&long);
@@ -1232,7 +1248,7 @@ fn the_give_back_runs_in_the_write_queue() {
     before(GiveBack::Checkpoint, move || {
         noted.set(Some(held_for(hold, false)))
     });
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let steps = given_back();
     let kinds: Vec<GiveBack> = steps.iter().map(|(kind, _)| *kind).collect();
     let chunks = kinds
@@ -1276,10 +1292,10 @@ fn measure_the_rebuild_of_a_full_window() {
         .and_then(|value| value.parse().ok())
         .unwrap_or(20_000);
     let dir = tempfile::tempdir().unwrap();
-    full_window(dir.path(), count, 16_384, "INCREMENTAL");
+    full_window(dir.path(), count, 16_384);
     let file = size(dir.path(), FILE);
     let started = Instant::now();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     let took = started.elapsed();
     eprintln!(
         "rows {count}, file before {file} bytes, after {} bytes, WAL after the open {} bytes, \

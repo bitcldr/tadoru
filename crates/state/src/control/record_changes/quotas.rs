@@ -7,7 +7,7 @@ use tadoru_core::{Revision, UnixSeconds};
 
 use dns_proto::Serial;
 
-use super::super::{ControlStore, Durability, FILE, JournalPlace, MIGRATIONS, open};
+use super::super::{ControlStore, Durability, JournalPlace, MIGRATIONS, open};
 use super::era::loosen;
 use super::insert::{
     CALLER_JOURNAL, CALLER_QUIET, RecordAdmission, RecordBound, RecordClass, RecordLimits,
@@ -20,6 +20,7 @@ use super::kinds::{
 };
 use super::settle::RecordSettlement;
 use crate::error::StoreError;
+use crate::state_file::STATE_FILE as FILE;
 
 const WIDE: RecordLimits = RecordLimits {
     caller_journal: NonZeroU64::MAX,
@@ -125,7 +126,7 @@ fn over(started: &Result<RecordStarted, StoreError>) -> Option<(RecordQuota, Opt
 
 fn fresh() -> (tempfile::TempDir, ControlStore) {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
     (dir, store)
 }
 
@@ -937,8 +938,8 @@ fn the_indexes_of_migration_11_stand() {
 #[test]
 fn two_stores_hold_a_quota_together() {
     let dir = tempfile::tempdir().unwrap();
-    let first = ControlStore::open(dir.path()).unwrap();
-    let second = ControlStore::open(dir.path()).unwrap();
+    let first = crate::state_file::testing::control(dir.path()).unwrap();
+    let second = crate::state_file::testing::control(dir.path()).unwrap();
     let limits = RecordLimits {
         caller_quiet: limit(1),
         ..WIDE

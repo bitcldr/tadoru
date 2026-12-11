@@ -366,7 +366,7 @@ fn a_damaged_record_refuses_a_convert_out_of_a_frozen_stub_with_no_thaw() {
             let moved = convert_of(&manager, Target::StaticStub, Some("example-two"));
             let revision = running(&manager);
             let ledger =
-                || rusqlite::Connection::open(dir.path().join("state/control.sqlite")).unwrap();
+                || rusqlite::Connection::open(dir.path().join("state/state.sqlite")).unwrap();
             let kept: Vec<u8> = ledger()
                 .query_row(
                     "SELECT generation FROM commands WHERE revision = ?1",

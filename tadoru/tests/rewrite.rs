@@ -90,7 +90,7 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// A state root under `dir` with `auth.sqlite` of an older build, `control.sqlite` and
+/// A state root under `dir` with `auth.sqlite` and `control.sqlite` of an older build, and
 /// `telemetry.sqlite`, made by their own opens, and no state file.
 fn stores(dir: &Path) -> std::path::PathBuf {
     let state = dir.join("state");
@@ -99,7 +99,7 @@ fn stores(dir: &Path) -> std::path::PathBuf {
     // The lock of the state root, as a start makes it: a rewrite makes none.
     drop(state::Owner::take(&state).unwrap());
     state::testing::older_accounts_file(&state).unwrap();
-    drop(state::ControlStore::open(&state).unwrap());
+    state::testing::older_ledger_file(&state).unwrap();
     drop(query_log::TelemetryStore::open(&state, query_log::Retention::default()).unwrap());
     state
 }
@@ -287,8 +287,13 @@ fn a_stopped_root_is_rewritten_and_the_server_starts_on_it() {
     let done = rewrite(dir.path(), &[]);
     let out = text(&done.stdout);
     assert!(done.status.success(), "{out}{}", text(&done.stderr));
-    // A start keeps the accounts in the state file, and makes no `auth.sqlite`.
-    for file in ["state.sqlite", "control.sqlite", "telemetry.sqlite"] {
+    // A start keeps the accounts and the ledger in the state file, and makes no `auth.sqlite` and
+    // no `control.sqlite`.
+    assert!(
+        out.contains("no control.sqlite, nothing to rewrite"),
+        "{out}"
+    );
+    for file in ["state.sqlite", "telemetry.sqlite"] {
         assert!(out.contains(&format!("rewrote {file}: ")), "{out}");
     }
     assert!(out.contains("Start the server"), "{out}");

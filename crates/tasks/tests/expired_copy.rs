@@ -61,6 +61,7 @@ fn roots(dir: &tempfile::TempDir) -> config::Roots {
 fn started(dir: &tempfile::TempDir, live: &Arc<Live>, now: i64) -> ConfigManager {
     let roots = roots(dir);
     config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
     let meta = format!(
         "name = \"{APEX}\"\nkind = \"secondary\"\nprimaries = [\"{}\"]\nzonemd = \"off\"\n",
         primary()

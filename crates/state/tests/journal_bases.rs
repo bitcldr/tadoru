@@ -10,8 +10,8 @@ use std::num::NonZeroU64;
 use tadoru_core::{Revision, UnixSeconds};
 
 use state::{
-    ControlStore, JournalBases, JournalSpan, RecordAdmission, RecordBound, RecordClass, RecordKey,
-    RecordLimits, RecordRequest,
+    JournalBases, JournalSpan, RecordAdmission, RecordBound, RecordClass, RecordKey, RecordLimits,
+    RecordRequest,
 };
 
 /// The bases of revision 4 with one span of journal 1, of zone a-test.
@@ -42,10 +42,10 @@ fn a_span_that_would_pin_less_than_it_reads_is_refused() {
 #[test]
 fn a_span_from_outside_the_crate_pins_what_it_reads() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ControlStore::open(dir.path()).unwrap();
+    let store = ledger(dir.path());
     let id = format!("records:{}:{}", "01".repeat(16), "ab".repeat(16));
     // Through a connection of its own, because the hook of the store is not in every build.
-    rusqlite::Connection::open(dir.path().join(state::control::FILE))
+    rusqlite::Connection::open(dir.path().join(state::STATE_FILE))
         .unwrap()
         .execute_batch(&format!(
             "INSERT INTO commands (id, origin, actor, summary, state, problem, received_at)
@@ -98,4 +98,10 @@ fn a_span_from_outside_the_crate_pins_what_it_reads() {
         admit(&JournalBases::new(Revision::new(4))),
         RecordAdmission::Admitted
     );
+}
+
+/// The ledger of the state file of `state_root`, made as a start makes it where none stands.
+fn ledger(state_root: &std::path::Path) -> state::ControlStore {
+    let mut opened = state::state_file::open_at_start(state_root, &mut |_| {}).unwrap();
+    opened.control().unwrap()
 }

@@ -149,9 +149,9 @@ fn a_start_with_console_listen_set_refuses_in_a_build_without_the_console() {
 }
 
 /// A start owns the state root before it adopts anything: with another process holding it, the
-/// start refuses and the ledger holds no row, so no other process records a revision between the
-/// read of the next number of an adoption and its record. Control: the same data directory starts
-/// once the claim is let go, and adopts revision 1.
+/// start refuses and makes no state file, so no ledger holds a row, and no other process records a
+/// revision between the read of the next number of an adoption and its record. Control: the same
+/// data directory starts once the claim is let go, and adopts revision 1.
 #[test]
 fn a_start_adopts_nothing_while_another_process_owns_the_state_root() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -163,19 +163,18 @@ fn a_start_adopts_nothing_while_another_process_owns_the_state_root() {
         Start::Refused(stderr) => assert!(!stderr.contains("adopted"), "{stderr}"),
         Start::Published => panic!("a start published under another owner"),
     }
-    let ledger = state::ControlStore::open(&state_root).expect("the ledger opens");
-    assert_eq!(
-        ledger.revisions(None, 10).expect("the history reads"),
-        vec![]
+    // The start made no state file under the claim of another owner, so no ledger holds a row.
+    assert!(
+        !state_root.join(state::STATE_FILE).exists(),
+        "a start made the state file under another owner"
     );
-    drop(ledger);
 
     drop(claim);
     match start(&listening(), dir.path()) {
         Start::Published => {}
         Start::Refused(stderr) => panic!("the control did not start: {stderr}"),
     }
-    let ledger = state::ControlStore::open(&state_root).expect("the ledger opens");
+    let ledger = state::state_file::testing::control(&state_root).expect("the ledger opens");
     let rows = ledger.revisions(None, 10).expect("the history reads");
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].revision, Some(Revision::new(1)));
@@ -203,6 +202,7 @@ fn a_first_adoption_stopped_past_its_stage_starts_again() {
         config::prepare(&roots).expect("the roots are prepared");
         let node = listening();
         std::fs::write(dir.path().join("config/node.toml"), &node).expect("node.toml is written");
+        state::state_file::testing::state_file(&roots.state.path).expect("the state file is made");
         let manager = config::ConfigManager::open(&roots).expect("the manager opens");
         config::crash_next_stage_for_tests(marked);
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| manager.adopt(100)));
@@ -245,7 +245,8 @@ fn a_first_start_that_stopped_before_its_flip_starts_again() {
         }
         std::fs::remove_file(state_root.join("generations/current")).expect("the pointer goes");
         {
-            let ledger = state::ControlStore::open(&state_root).expect("the ledger opens");
+            let ledger =
+                state::state_file::testing::control(&state_root).expect("the ledger opens");
             let rows = ledger.revisions(None, 10).expect("the history reads");
             assert_eq!(rows.len(), 1, "{rows:?}");
             ledger

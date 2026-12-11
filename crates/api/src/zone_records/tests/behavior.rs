@@ -61,7 +61,7 @@ async fn a_settled_repeat_takes_no_place_among_the_writers() {
 #[cfg(debug_assertions)]
 pub(super) fn damage(dir: &tempfile::TempDir, manager: &config::ConfigManager) {
     let command = changes(manager).pop().unwrap();
-    let store = state::ControlStore::open(&dir.path().join("state")).unwrap();
+    let store = state::state_file::testing::control(&dir.path().join("state")).unwrap();
     store
         .lock_for_tests()
         .execute_batch(&format!(
@@ -193,7 +193,7 @@ fn pending_of_another_writer(
         acted: true,
     };
     let outcomes = state::RecordOutcomes::new(vec![acted], Serial::new(8)).unwrap();
-    let store = state::ControlStore::open(&dir.path().join("state")).unwrap();
+    let store = state::state_file::testing::control(&dir.path().join("state")).unwrap();
     let started = store
         .start_record_change(
             &request,

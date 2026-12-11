@@ -56,6 +56,7 @@ fn stops(metrics: &str, reason: &str) -> Option<f64> {
 }
 
 const MOVED: &str = "moved the serial of a zone past the serial it served";
+#[cfg(debug_assertions)]
 const LOST: &str = "the serial witness is lost, and every zone with no row stops";
 const ARC: &str = "a zone has used most of its serial space";
 
@@ -117,6 +118,7 @@ fn a_move_logs_its_line_and_counts_its_reason() {
 /// out. The control: the same start with the file in place stops nothing, and the gauge reads 0
 /// under every reason. Break: drop the gauge from the publish of the view, or count a stop under
 /// another word, and this fails.
+#[cfg(debug_assertions)]
 #[test]
 fn a_lost_witness_logs_its_line_counts_its_stops_and_names_each_zone() {
     for lost in [false, true] {
@@ -127,7 +129,7 @@ fn a_lost_witness_logs_its_line_counts_its_stops_and_names_each_zone() {
         replayed.unwrap();
         drop(manager);
         if lost {
-            std::fs::remove_file(state_root(&dir).join("state.sqlite")).unwrap();
+            state::testing::witness_dropped(&state_root(&dir)).unwrap();
         }
         let mut outcome = None;
         let (logs, metrics) = seen(|| {

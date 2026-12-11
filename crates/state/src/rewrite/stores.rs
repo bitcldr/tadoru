@@ -122,6 +122,21 @@ impl Store {
                     "applied",
                     "quarantine",
                     "uncovered",
+                    "commands",
+                    "journal_places",
+                    "journal_highest",
+                    "journal_first_revision",
+                    "journals",
+                    "command_zones",
+                    "journal_links",
+                    "acme_records",
+                    "record_changes",
+                    "record_change_era",
+                    "record_audit",
+                    "witness_commands",
+                    "witness_command_rows",
+                    "witness_since",
+                    "freeze_statements",
                 ],
                 application_id: i64::from(sqlite_base::part::APPLICATION_ID),
                 check: Check::Integrity,
@@ -150,7 +165,8 @@ impl Store {
     }
 }
 
-/// The tables of `control.sqlite` at its newest schema.
+/// The tables of `control.sqlite` of an older build, and of the part `control` of the state file,
+/// at the newest steps of the ledger.
 const CONTROL_TABLES: &[&str] = &[
     "commands",
     "journal_places",

@@ -108,7 +108,7 @@ fn first_process(root: &Path, tags: &[&str]) -> state::LedgerCounts {
 /// runs no migration, so the read leaves the version as it found it.
 #[cfg(debug_assertions)]
 fn version_of(state_root: &Path) -> u32 {
-    state::control::testing::version_read_only(state_root).unwrap()
+    state::testing::ledger_version_read_only(state_root).unwrap()
 }
 
 /// An archive of the generations of `roots` whose ledger an older build wrote, with its first
@@ -140,7 +140,7 @@ fn archive_at(
         "ATTACH DATABASE '{here}' AS here;
          INSERT INTO main.commands ({columns}) SELECT {columns} FROM here.commands;
          DETACH DATABASE here;",
-        here = root.join(state::control::FILE).display(),
+        here = root.join(state::STATE_FILE).display(),
         columns = "id, revision, origin, actor, summary, state, problem, generation, \
                    received_at, finished_at",
     ))
@@ -173,7 +173,17 @@ fn archive_at(
     state::backup::write(&what, &archive).unwrap();
     std::fs::remove_dir_all(&carried).unwrap();
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
-    let at = version_of(&staged.directory.path().join("state"));
+    let at: u32 = rusqlite::Connection::open_with_flags(
+        staged.ledger().expect("the archive carries a ledger"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap()
+    .query_row(
+        "SELECT version FROM schema_parts WHERE part = 'control'",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap();
     assert_eq!(
         at,
         u32::try_from(version).unwrap(),
@@ -185,22 +195,25 @@ fn archive_at(
 /// Archives whose ledger an older build wrote, at 12 and 13 with no stamps and at 14 with stamps
 /// 100 days ahead: the restore migrates each to the newest version, 18, before it puts it in place,
 /// its rows come in as the archive holds them, and the first process stamps or caps them at its
-/// frame time and keeps them through its hold. A stop right after `control.sqlite` is in place,
-/// before the restore opens it, shows the file that the restore installed, read by a store that
-/// migrates nothing. Breaks: a migration 14 that stamps the rows of an old archive, and a restore
-/// that puts the staged ledger in place without migrating it.
+/// frame time and keeps them through its hold. A stop at the last act of the publication, once the
+/// build with the ledger of the archive is in place and before the restore opens it, shows the
+/// ledger that the restore installed, read by a store that migrates nothing. Breaks: a migration 14
+/// that stamps the rows of an old archive, and a restore that puts the staged ledger in place
+/// without migrating it.
 #[cfg(debug_assertions)]
 #[test]
 fn archives_before_15_come_in_as_they_were() {
-    use state::backup::stops::{Side, stop_at};
     for (version, stamp) in [(12, None), (13, None), (14, Some(WALL + 100 * 86_400))] {
         let (dir, roots) = adopted();
         let root = &roots.state.path;
         let archive = archive_at(dir.path(), &roots, version, stamp, "");
-        stop_at(Some((PathBuf::from(state::control::FILE), Side::After)));
+        state::publish::stop_after_act(state::publish::ACTS_OF_A_PUBLICATION - 1);
         let stopped = restore(&roots, &archive, None, true, "0.1.0");
-        stop_at(None);
-        assert!(stopped.unwrap_err().contains("a test stopped the restore"));
+        assert!(
+            stopped
+                .unwrap_err()
+                .contains("the test stops the publication here")
+        );
         let installed = state::ControlStore::open_read_only(root)
             .unwrap_or_else(|error| panic!("the ledger in place is at 24 ({version}): {error}"));
         assert_eq!(stamps_in(&installed, "old"), [Some(stamp); 3], "{version}");
@@ -245,14 +258,15 @@ fn an_archive_with_no_ledger_keeps_the_stamps_here() {
     first_process(root, &["here"]);
 }
 
-/// A restore that stops right before or right after `control.sqlite` is in place: the mark stands,
-/// and the ledger in place holds the stamps here or those of the archive. A rerun of the same
-/// archive finishes, and the first process holds and caps the archive's stamps.
+/// A restore that stops right before its publication, or at its last act once the build with the
+/// ledger of the archive is in place: the mark stands, and the ledger in place holds the stamps
+/// here or those of the archive. A rerun of the same archive finishes, and the first process holds
+/// and caps the archive's stamps.
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_that_stops_at_the_ledger_leaves_stamps_the_next_process_holds() {
-    use state::backup::stops::{Side, stop_at};
-    for side in [Side::Before, Side::After] {
+    use crate::cli::restore::RESTORE_STOPS_AT;
+    for placed in [false, true] {
         let (dir, roots) = adopted();
         let root = &roots.state.path;
         rows(root, "archived", Some(WALL + 100 * 86_400));
@@ -266,20 +280,28 @@ fn a_restore_that_stops_at_the_ledger_leaves_stamps_the_next_process_holds() {
                 [],
             )
             .unwrap();
-        stop_at(Some((PathBuf::from(state::control::FILE), side)));
-        let stopped = restore(&roots, &archive, None, true, "0.1.0");
-        stop_at(None);
-        assert!(stopped.unwrap_err().contains("a test stopped the restore"));
-        the_mark_refuses(&roots, dir.path());
-        let in_place = match side {
-            Side::Before => Some(Some(7)),
-            Side::After => Some(Some(WALL + 100 * 86_400)),
+        let (stop, in_place) = match placed {
+            true => {
+                state::publish::stop_after_act(state::publish::ACTS_OF_A_PUBLICATION - 1);
+                (
+                    "the test stops the publication here",
+                    Some(Some(WALL + 100 * 86_400)),
+                )
+            }
+            false => {
+                RESTORE_STOPS_AT.with(|at| at.set(Some("before the publication")));
+                ("a test stopped the restore", Some(Some(7)))
+            }
         };
-        assert_eq!(stamps(root, "archived"), [in_place; 3], "{side:?}");
+        let stopped = restore(&roots, &archive, None, true, "0.1.0");
+        RESTORE_STOPS_AT.with(|at| at.set(None));
+        assert!(stopped.unwrap_err().contains(stop), "{placed}");
+        the_mark_refuses(&roots, dir.path());
+        assert_eq!(stamps(root, "archived"), [in_place; 3], "{placed}");
         restore(&roots, &archive, None, true, "0.1.0").unwrap();
         assert!(!state::backup::unfinished(root));
         let first = first_process(root, &["archived"]);
-        assert_eq!(first.capped, 3, "{side:?}");
+        assert_eq!(first.capped, 3, "{placed}");
     }
 }
 
@@ -414,13 +436,13 @@ fn a_kept_ledger_that_does_not_read_refuses_the_preview_and_the_run_alike() {
     let root = &roots.state.path;
     let archive = dir.path().join("backup.tar.gz");
     archive_with_no_ledger(&roots, &archive);
-    rusqlite::Connection::open(root.join(state::control::FILE))
+    rusqlite::Connection::open(root.join(state::STATE_FILE))
         .unwrap()
         .execute_batch("CREATE TRIGGER extra AFTER INSERT ON journals BEGIN SELECT 1; END")
         .unwrap();
     let before = super::digests_under(root);
-    let words = "this archive carries no control.sqlite, so the restore keeps the one here, and \
-                 that one does not read";
+    let words = "this archive carries no ledger, so the restore keeps the one here, and that one \
+                 does not read";
     let said = super::restore_era::previewed(&roots, &archive);
     let named = format!("with --yes, this restore is refused: {words}");
     assert!(said.lines().any(|line| line.starts_with(&named)), "{said}");
@@ -444,7 +466,7 @@ fn a_ledger_that_the_start_refuses_comes_back_by_a_restore() {
     let root = &roots.state.path;
     let archive = dir.path().join("backup.tar.gz");
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
-    rusqlite::Connection::open(root.join(state::control::FILE))
+    rusqlite::Connection::open(root.join(state::STATE_FILE))
         .unwrap()
         .execute_batch("CREATE TRIGGER extra AFTER INSERT ON journals BEGIN SELECT 1; END")
         .unwrap();
@@ -456,21 +478,15 @@ fn a_ledger_that_the_start_refuses_comes_back_by_a_restore() {
         refused.starts_with("sqlite_master row of the part control holds"),
         "{refused}"
     );
-    let before = std::fs::read(root.join(state::control::FILE)).unwrap();
+    let before = std::fs::read(root.join(state::STATE_FILE)).unwrap();
     let said = super::restore_era::previewed(&roots, &archive);
     assert!(!said.contains("with --yes,"), "{said}");
-    assert_eq!(
-        std::fs::read(root.join(state::control::FILE)).unwrap(),
-        before
-    );
+    assert_eq!(std::fs::read(root.join(state::STATE_FILE)).unwrap(), before);
     super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some("after the mark")));
     let stopped = restore(&roots, &archive, None, true, "0.1.0");
     super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
     assert!(stopped.unwrap_err().contains("after the mark"));
-    assert_eq!(
-        std::fs::read(root.join(state::control::FILE)).unwrap(),
-        before
-    );
+    assert_eq!(std::fs::read(root.join(state::STATE_FILE)).unwrap(), before);
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
     assert!(!state::backup::unfinished(root));
     let manager = config::ConfigManager::open(&roots).unwrap();
@@ -479,4 +495,40 @@ fn a_ledger_that_the_start_refuses_comes_back_by_a_restore() {
         Some(2),
         "the restore records the configuration of the archive as a new revision"
     );
+}
+
+/// A ledger here that does not read, beside an archive that carries a ledger and was written with a
+/// passphrase, restored with none: its accounts stay sealed in the archive, so the accounts here
+/// stay and the plan of the times takes no damage of the file here as its own. The restore goes on,
+/// because its checks judge no ledger here: the build takes the ledger of the archive. The next
+/// open of the manager goes on. Break: judge the part `control` at a restore, and the plan of the
+/// times refuses the restore.
+#[cfg(debug_assertions)]
+#[test]
+fn a_ledger_here_that_does_not_read_gives_way_to_an_archive_with_sealed_accounts() {
+    let (dir, roots) = adopted();
+    let root = &roots.state.path;
+    let passphrase = dir.path().join("passphrase");
+    std::fs::write(&passphrase, "a long enough passphrase\n").unwrap();
+    let archive = dir.path().join("backup.tar.gz");
+    backup(
+        &roots,
+        Some(archive.clone()),
+        false,
+        Some(&passphrase),
+        "0.1.0",
+    )
+    .unwrap();
+    rusqlite::Connection::open(root.join(state::STATE_FILE))
+        .unwrap()
+        .execute_batch("CREATE TRIGGER extra AFTER INSERT ON journals BEGIN SELECT 1; END")
+        .unwrap();
+    assert!(
+        config::ConfigManager::open(&roots).is_err(),
+        "the start took a ledger that the check refuses"
+    );
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    assert!(!state::backup::unfinished(root));
+    let manager = config::ConfigManager::open(&roots).unwrap();
+    assert_eq!(manager.generations().current().unwrap(), Some(2));
 }

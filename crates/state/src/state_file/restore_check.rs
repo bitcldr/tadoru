@@ -362,7 +362,7 @@ fn planned(
     };
     #[cfg(test)]
     tests::copied(scratch.path());
-    let mut no_witness = || {
+    let mut no_witness = |_: bool| {
         Ok(match witness {
             // A part that the preflight read and that the file no longer holds is a loss.
             RestoreWitness::Lost { .. } | RestoreWitness::Kept => check::NoWitness::Lost,

@@ -1,16 +1,37 @@
 //! The hooks of a test build that damage the ledger in place of a change of its schema, which the
 //! check at its open refuses: a write with triggers set aside and put back, a table that the store
-//! loses as a rename loses it, and statements that each open runs after its check.
+//! loses as a rename loses it, and statements that each open runs after its check. A take of the
+//! connection by a test lifts the guard of the part while it stands, so the test can damage the
+//! ledger as a writer that breaks the rules does.
 
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::Connection;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use sqlite_base::part::Part;
 
 use super::{ControlStore, FILE};
 use crate::error::StoreError;
+use crate::part_lock::Taken;
+
+/// The make of a ledger at the steps `migrations`, for the tests of the steps of the ledger: where
+/// `path` names the state file, the part `control` of a new state file, with every other part at
+/// this build, or the part of the file that stands, brought to those steps. Every other path is a
+/// database of the ledger alone, as an older build kept it.
+#[cfg(test)]
+pub(super) fn open(
+    path: &Path,
+    durability: crate::open::Durability,
+    migrations: &[crate::open::Migration],
+) -> Result<Connection, StoreError> {
+    match path.file_name() == Some(std::ffi::OsStr::new(sqlite_base::part::FILE)) {
+        true => crate::state_file::testing::ledger_with(path, migrations),
+        false => crate::open::open(path, durability, migrations),
+    }
+}
 
 /// The tables that the ledger of a state root lost, each with the number of its guard.
 static LOST: Mutex<Vec<(PathBuf, &'static str, u64)>> = Mutex::new(Vec::new());
@@ -97,8 +118,31 @@ fn authorize(connection: &mut Connection, key: PathBuf) -> rusqlite::Result<()> 
     }))
 }
 
-/// The hooks of the open of the ledger `path` on `connection`, after its check: the authorizer
-/// where the ledger lost a table, and, at the open of a writer, the statements of each open.
+/// Whether the ledger `key` lost a table.
+fn any_lost(key: &Path) -> bool {
+    LOST.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|(lost, ..)| lost == key)
+}
+
+/// Take the authorizer off `connection`, so a statement of a test runs as on a file with no guard.
+fn lift(connection: &mut Connection) -> rusqlite::Result<()> {
+    connection.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+}
+
+/// Set on `connection` of the ledger `key` the authorizer of its open: the guard of the part, or
+/// the authorizer of the tables that it lost, which takes the place of the guard.
+fn guarded(connection: &mut Connection, key: PathBuf) -> rusqlite::Result<()> {
+    match any_lost(&key) {
+        true => authorize(connection, key),
+        false => Part::Control.guard(connection),
+    }
+}
+
+/// The hooks of the open of the ledger `path` on `connection`, after its check: at the open of a
+/// writer, the statements of each open, with the guard of the part lifted, and the authorizer
+/// where the ledger lost a table.
 pub(super) fn opened(
     connection: &mut Connection,
     path: &Path,
@@ -106,14 +150,6 @@ pub(super) fn opened(
 ) -> Result<(), StoreError> {
     let key = key_of(path);
     let failed = |error: rusqlite::Error| StoreError::failed("running a hook of a test", &error);
-    let any_lost = LOST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .any(|(lost, ..)| *lost == key);
-    if any_lost {
-        authorize(connection, key.clone()).map_err(failed)?;
-    }
     let statements: Vec<String> = ON_OPEN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -121,10 +157,67 @@ pub(super) fn opened(
         .filter(|(on, ..)| writer && *on == key)
         .map(|(_, sql, _)| sql.clone())
         .collect();
-    for sql in statements {
-        connection.execute_batch(&sql).map_err(failed)?;
+    if !statements.is_empty() {
+        lift(connection).map_err(failed)?;
+        let ran = statements
+            .iter()
+            .try_for_each(|sql| connection.execute_batch(sql));
+        guarded(connection, key.clone()).map_err(failed)?;
+        ran.map_err(failed)?;
+    }
+    if any_lost(&key) {
+        authorize(connection, key).map_err(failed)?;
     }
     Ok(())
+}
+
+/// The take of the connection of a ledger by a test, with the guard of the part lifted while it
+/// stands. The drop sets the authorizer of the open again.
+pub(super) struct Unguarded<'a> {
+    taken: Taken<'a>,
+    key: PathBuf,
+}
+
+impl<'a> Unguarded<'a> {
+    /// Lift the guard of `taken`, the connection of the ledger `path`.
+    ///
+    /// # Panics
+    ///
+    /// Where the authorizer does not come off, which a test build alone meets.
+    pub(super) fn of(mut taken: Taken<'a>, path: &Path) -> Self {
+        if let Err(error) = lift(&mut taken) {
+            panic!("lifting the guard of the ledger for a test: {error}");
+        }
+        Self {
+            taken,
+            key: key_of(path),
+        }
+    }
+}
+
+impl Deref for Unguarded<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.taken
+    }
+}
+
+impl DerefMut for Unguarded<'_> {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.taken
+    }
+}
+
+impl Drop for Unguarded<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = guarded(&mut self.taken, self.key.clone()) {
+            // A drop in a panic must not panic again.
+            if !std::thread::panicking() {
+                panic!("setting the guard of the ledger again after a test: {error}");
+            }
+        }
+    }
 }
 
 impl ControlStore {

@@ -452,7 +452,8 @@ pub(super) mod tests {
     use rusqlite::Connection;
     use tadoru_core::UnixSeconds;
 
-    use super::super::{ControlStore, Durability, FILE, MIGRATIONS, hex, open};
+    use super::super::{ControlStore, Durability, MIGRATIONS, hex, open};
+    use crate::state_file::STATE_FILE as FILE;
     use tadoru_core::{CommandId, CommandState};
 
     pub(super) const RESULTS: [&str; 7] = [
@@ -1025,7 +1026,7 @@ pub(super) mod tests {
     #[test]
     fn a_record_change_starts_unsettled_after_its_command() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         // The rules of migration 10 alone: the prefix rule of migration 12 comes first otherwise.
         without_the_prefix_rule(&store);
         let insert = |octet: u8, result: &str| {
@@ -1135,7 +1136,7 @@ pub(super) mod tests {
     #[test]
     fn a_record_change_moves_with_its_result_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         // The rules of migration 10 alone: the prefix rule of migration 12 comes first otherwise.
         without_the_prefix_rule(&store);
         let pending = command_of(key(1));
@@ -1380,13 +1381,13 @@ pub(super) mod tests {
             "record_command_keeps_its_id",
         ];
         let fresh = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(fresh.path()).unwrap();
+        let store = crate::state_file::testing::control(fresh.path()).unwrap();
         assert_eq!(names(&store.lock_for_tests()), expected);
 
         let older = tempfile::tempdir().unwrap();
         let path = older.path().join(FILE);
         drop(open(&path, Durability::Flush, &MIGRATIONS[..8]).unwrap());
-        let store = ControlStore::open(older.path()).unwrap();
+        let store = crate::state_file::testing::control(older.path()).unwrap();
         assert_eq!(names(&store.lock_for_tests()), expected);
     }
 }

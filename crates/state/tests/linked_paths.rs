@@ -33,10 +33,15 @@ fn swap_for_a_link(root: &Path, name: &str, elsewhere: &Path) -> Vec<u8> {
     std::fs::read(&target).unwrap()
 }
 
+/// The refusal of an open: the ledger refuses a link at the name of the state file as not the
+/// state file, and the other opens refuse it as a file that does not open.
 fn refused<T>(found: Result<T, StoreError>, what: &str) {
     let found = found.map(|_| ());
     assert!(
-        matches!(found, Err(StoreError::Unopenable { .. })),
+        matches!(
+            found,
+            Err(StoreError::Unopenable { .. } | StoreError::NotTheStateFile { .. })
+        ),
         "{what}: {found:?}"
     );
 }
@@ -47,15 +52,14 @@ fn refused<T>(found: Result<T, StoreError>, what: &str) {
 fn every_open_takes_a_state_root_under_a_linked_directory() {
     let dir = tempfile::tempdir().unwrap();
     let (_real, root) = linked(dir.path());
-    drop(ControlStore::open(&root).unwrap());
+    drop(ledger(&root));
     drop(ControlStore::open_read_only(&root).unwrap());
     drop(Owner::take(&root).unwrap());
     drop(Owner::take_existing(&root).unwrap());
     let telemetry = TelemetryStore::open(&root, Retention::default()).unwrap();
     drop(telemetry.store.reader().unwrap());
     drop(telemetry);
-    state::backup::online_backup(&root.join(state::control::FILE), &root.join("copy.sqlite"))
-        .unwrap();
+    state::backup::online_backup(&root.join(state::STATE_FILE), &root.join("copy.sqlite")).unwrap();
     assert!(root.join("copy.sqlite").exists());
 }
 
@@ -68,16 +72,16 @@ fn every_open_refuses_a_link_at_the_name_of_its_database() {
     std::fs::create_dir_all(&root).unwrap();
     let elsewhere = dir.path().join("elsewhere");
 
-    drop(ControlStore::open(&root).unwrap());
-    let before = swap_for_a_link(&root, state::control::FILE, &elsewhere);
+    drop(ledger(&root));
+    let before = swap_for_a_link(&root, state::STATE_FILE, &elsewhere);
     refused(ControlStore::open_read_only(&root), "the read-only ledger");
     refused(ControlStore::open(&root), "the ledger");
     refused(
-        state::backup::online_backup(&root.join(state::control::FILE), &dir.path().join("a")),
+        state::backup::online_backup(&root.join(state::STATE_FILE), &dir.path().join("a")),
         "the source of a backup",
     );
     assert_eq!(
-        std::fs::read(elsewhere.join(state::control::FILE)).unwrap(),
+        std::fs::read(elsewhere.join(state::STATE_FILE)).unwrap(),
         before
     );
 
@@ -107,13 +111,19 @@ fn every_open_refuses_a_link_at_the_name_of_its_database() {
 
     let source = dir.path().join("source");
     std::fs::create_dir_all(&source).unwrap();
-    drop(ControlStore::open(&source).unwrap());
+    drop(ledger(&source));
     let destination = dir.path().join("destination.sqlite");
     let nowhere = elsewhere.join("nowhere.sqlite");
     std::os::unix::fs::symlink(&nowhere, &destination).unwrap();
     refused(
-        state::backup::online_backup(&source.join(state::control::FILE), &destination),
+        state::backup::online_backup(&source.join(state::STATE_FILE), &destination),
         "the destination of a backup",
     );
     assert!(!nowhere.exists());
+}
+
+/// The ledger of the state file of `state_root`, made as a start makes it where none stands.
+fn ledger(state_root: &std::path::Path) -> state::ControlStore {
+    let mut opened = state::state_file::open_at_start(state_root, &mut |_| {}).unwrap();
+    opened.control().unwrap()
 }

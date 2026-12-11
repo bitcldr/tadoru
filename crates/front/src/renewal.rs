@@ -381,6 +381,7 @@ mod tests {
             runtime: decided("run"),
         };
         config::prepare(&roots).unwrap();
+        state::state_file::testing::state_file(&roots.state.path).unwrap();
         let live = Arc::new(Live::starting());
         let manager = ConfigManager::open(&roots)
             .unwrap()
@@ -593,7 +594,7 @@ mod tests {
     #[tokio::test]
     async fn a_retry_of_an_add_answers_from_its_row() {
         let (dir, manager, live) = served();
-        let control = state::ControlStore::open(&dir.path().join("state")).unwrap();
+        let control = state::state_file::testing::control(&dir.path().join("state")).unwrap();
         control
             .lock_for_tests()
             .execute_batch(

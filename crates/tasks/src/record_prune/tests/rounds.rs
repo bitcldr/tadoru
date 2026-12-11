@@ -27,6 +27,7 @@ fn server() -> (tempfile::TempDir, PathBuf, ConfigManager) {
         runtime: decided("run"),
     };
     config::prepare(&roots).unwrap();
+    state::state_file::testing::state_file(&roots.state.path).unwrap();
     let manager = ConfigManager::open(&roots).unwrap();
     manager.adopt(100).unwrap();
     let root = roots.state.path.clone();
@@ -37,7 +38,7 @@ fn server() -> (tempfile::TempDir, PathBuf, ConfigManager) {
 /// of the part.
 #[cfg(debug_assertions)]
 fn open_side(root: &Path) -> state::ControlStore {
-    state::ControlStore::open(root).unwrap()
+    state::state_file::testing::control(root).unwrap()
 }
 
 /// Run `sql` on the connection of its own to the ledger.

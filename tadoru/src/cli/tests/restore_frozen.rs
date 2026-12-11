@@ -93,11 +93,20 @@ fn frozen(kind: Kind, serial: u32) -> (tempfile::TempDir, Roots, PathBuf) {
     (dir, roots, archive)
 }
 
-/// The octets of the ledger of `roots` and of its log, which a dry run leaves as they were.
+/// The octets of the state file of `roots`, which holds the ledger, and of its log, which a dry
+/// run leaves as they were.
 fn ledger_octets(roots: &Roots) -> Vec<Option<Vec<u8>>> {
     ["", "-wal"]
         .iter()
-        .map(|side| std::fs::read(roots.state.path.join(format!("control.sqlite{side}"))).ok())
+        .map(|side| {
+            std::fs::read(
+                roots
+                    .state
+                    .path
+                    .join(format!("{}{side}", state::STATE_FILE)),
+            )
+            .ok()
+        })
         .collect()
 }
 
@@ -261,9 +270,9 @@ fn a_refused_dry_run_of_the_witness_says_no_frozen_journal_goes_on() {
 
 /// A held journal where `state.sqlite` is a link: the dry run of the witness refuses before it
 /// copies the ledger, so no judgment reads a missing scratch ledger. The dry run names the zone
-/// from its file, with no line that the state root does not say which zone it holds, and no path of
-/// the ledger of the node. The control: with the store a file, the dry run says that `--yes`
-/// refuses for the held zone. The breaks of the test above fail this one too.
+/// from its file, with no line that the state root does not say which zone it holds. The control:
+/// with the store a file, the dry run says that `--yes` refuses for the held zone. The breaks of
+/// the test above fail this one too.
 #[cfg(debug_assertions)]
 #[test]
 fn a_dry_run_over_a_linked_witness_names_the_held_zone() {
@@ -276,9 +285,7 @@ fn a_dry_run_over_a_linked_witness_names_the_held_zone() {
             std::os::unix::fs::symlink(&aside, &store).unwrap();
         }
         let said = previewed(&roots, &archive);
-        let ledger = roots.state.path.join("control.sqlite");
         assert!(!said.contains("does not say which zone it holds"), "{said}");
-        assert!(!said.contains(&ledger.display().to_string()), "{said}");
         assert_eq!(said.contains(UNJUDGED), linked, "{linked}: {said}");
         let judged = "with --yes, this restore is refused: zone home-arpa is frozen at serial 1, \
                       and a restore would leave its files";
@@ -443,10 +450,10 @@ fn a_damaged_journal_of_no_zone_says_what_the_start_does_with_it() {
 /// Where the dry run cannot write its scratch copies, as on a full staging disk, it says so of the
 /// serial witness and of each frozen journal, in one wording that names the staging directory under
 /// TMPDIR, and that it could not judge them. No line says that a refusal stops `--yes`, and
-/// `--yes`, which makes no such copy, goes on. The copies of the ledgers and the copy of
-/// `control.sqlite` alone give the same lines. The control: with room for the copies, the orphan
-/// says that the restore goes on. Breaks run: take the failed copy for a refusal of the witness, or
-/// for a store of the node, and the journal gets the words of a refusal above.
+/// `--yes`, which makes no such copy, goes on. The copies of the ledgers and the copy of the
+/// ledger here alone, in `here/state.sqlite`, give the same lines. The control: with room for the
+/// copies, the orphan says that the restore goes on. Breaks run: take the failed copy for a refusal
+/// of the witness, or for a store of the node, and the journal gets the words of a refusal above.
 #[cfg(debug_assertions)]
 #[test]
 fn a_dry_run_with_no_room_for_its_copies_judges_nothing() {
@@ -454,7 +461,7 @@ fn a_dry_run_with_no_room_for_its_copies_judges_nothing() {
                  TMPDIR that the restore removes";
     let unwritten = "zone home-arpa is frozen at serial 1 by its journal here. The dry run could \
                      not write its scratch copies";
-    for taken in [Some("here"), Some("here/control.sqlite"), None] {
+    for taken in [Some("here"), Some("here/state.sqlite"), None] {
         let (_dir, roots, archive) = frozen(Kind::Orphan, 1);
         super::super::restore_witness::NO_ROOM.with(|no| no.set(taken));
         let said = previewed(&roots, &archive);

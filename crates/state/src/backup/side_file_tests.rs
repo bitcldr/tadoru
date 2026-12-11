@@ -1,7 +1,9 @@
 //! An archive that holds a side file of a database is refused, in its manifest and among the
 //! entries that `tar` unpacks, and the unpacked entries meet the reserved names of a node too.
 
-use super::tests::{a_server, placed, rewrite_with, with_listed, with_unlisted};
+use super::tests::{
+    a_server, a_server_with_telemetry, placed, rewrite_with, with_listed, with_unlisted,
+};
 use super::*;
 
 /// The write-ahead log of a real store whose committed frames hold a row that its main file lacks:
@@ -266,10 +268,12 @@ fn an_unpacked_reserved_name_is_refused() {
 /// `put_file` removes, and the journal stays.
 #[test]
 fn a_restored_database_leaves_no_old_rollback_journal() {
-    let (dir, what) = a_server();
+    let (dir, what) = a_server_with_telemetry();
     let archive = dir.path().join("backup.tar.gz");
     write(&what, &archive).unwrap();
-    let journal = what.state_root.join("control.sqlite-journal");
+    let journal = what
+        .state_root
+        .join(format!("{}-journal", ::query_log::FILE));
     std::fs::write(&journal, "old pages").unwrap();
     let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
     placed(&staged, &what.state_root).unwrap();
@@ -277,7 +281,10 @@ fn a_restored_database_leaves_no_old_rollback_journal() {
         std::fs::symlink_metadata(&journal)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     );
-    crate::ControlStore::open(&what.state_root).unwrap();
+    drop(
+        ::query_log::TelemetryStore::open(&what.state_root, ::query_log::Retention::default())
+            .unwrap(),
+    );
 }
 
 /// The archive `from` again at `to`: each entry for which `keep` holds, then what `extra` appends.
@@ -382,7 +389,7 @@ fn a_linked_state_root_is_refused() {
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, bytes).unwrap();
     }
-    let ledger = outside.join(crate::control::FILE);
+    let ledger = outside.join(ledger_entry());
     let before = std::fs::read(&ledger).unwrap();
     let error = stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err("a linked root");
     assert_eq!(
@@ -501,7 +508,7 @@ fn a_file_of_the_config_root_under_such_a_name_comes_back_whole() {
 /// Break: show the path of the database in the error.
 #[test]
 fn a_side_file_that_is_no_file_blocks_the_restore_and_is_named() {
-    let (dir, what) = a_server();
+    let (dir, what) = a_server_with_telemetry();
     let archive = dir.path().join("backup.tar.gz");
     write(&what, &archive).unwrap();
     let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
@@ -510,7 +517,9 @@ fn a_side_file_that_is_no_file_blocks_the_restore_and_is_named() {
         database_side_blockers(&staged, &pinned).unwrap(),
         Vec::<PathBuf>::new()
     );
-    let journal = what.state_root.join("control.sqlite-journal");
+    let journal = what
+        .state_root
+        .join(format!("{}-journal", ::query_log::FILE));
     std::fs::create_dir(&journal).unwrap();
     assert_eq!(
         database_side_blockers(&staged, &pinned).unwrap(),
