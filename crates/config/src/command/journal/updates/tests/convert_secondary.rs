@@ -1,8 +1,9 @@
 //! A change of the kind of a zone with a secondary through the applier: each pair at its id, the
 //! trace of a journal under either id, a secondary over a frozen journal, the same kind, a
-//! secondary with no copy, a member of a catalog, and `zonemd`, which a secondary takes from
-//! `[zones]` and which no other kind holds. The promotion of a copy is with the tests of the
-//! witness, whose helpers load copies.
+//! secondary with no copy, a member of a catalog zone of this server, which keeps its catalog and
+//! its label between a primary and a secondary and takes no convert into a stub, and `zonemd`,
+//! which a secondary takes from `[zones]` and which no other kind holds. The promotion of a copy
+//! is with the tests of the witness, whose helpers load copies.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::convert::{Was, convert_of, files_of, learned, made, rule_of, written};
@@ -376,47 +377,138 @@ fn a_secondary_with_no_copy_is_not_promoted() {
     assert_eq!(kind_served(&live, "example-test"), Some("stub"));
 }
 
-/// A primary that a catalog zone of this server lists, by `catalog` alone and with
-/// `catalog_epoch`, is not made a secondary: the save and the dry run are the rule `zone-kind` with
-/// the setting `kind`, nothing is written, and the catalog still lists the member with its label.
-/// Break: the check of the keys of a member of a catalog taken out, so the member leaves its
-/// catalog.
-#[test]
-fn a_member_of_a_produced_catalog_is_not_made_a_secondary() {
-    for keys in [
-        "catalog = \"cat-test\"\n",
+/// The catalog zones `cat-test` and `old-cat`, and `example-test` with the `zone.toml` `meta`: a
+/// primary with its records where `primary`, else a secondary with no copy.
+fn member_made(meta: &str, primary: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    let (dir, manager, live) = empty();
+    let catalog = |id: &str, name: &str| Payload::CreateFile {
+        path: format!("zones/{id}/zone.toml").into(),
+        content: format!("name = \"{name}\"\nkind = \"catalog\"\n"),
+    };
+    let mut files = vec![
+        catalog("cat-test", "cat.test"),
+        catalog("old-cat", "oldcat.test"),
+        create("zone.toml", meta),
+    ];
+    if primary {
+        files.push(create("records.zone", ZONE_RECORDS));
+    }
+    generation(&manager, "made", Payload::Batch(files), 100);
+    (dir, manager, live)
+}
+
+/// The members of each catalog zone that `live` serves, by the id of the catalog: each label, name,
+/// `coo` and groups.
+fn listings(live: &Live) -> std::collections::BTreeMap<String, Vec<zone::catalog::Member>> {
+    live.load()
+        .catalog_members
+        .iter()
+        .map(|(id, catalog)| (id.as_str().to_owned(), catalog.members().to_vec()))
+        .collect()
+}
+
+/// The apex of `example-test`.
+fn example_apex() -> dns_proto::Name<'static> {
+    dns_proto::Name::from_text("example.test").unwrap()
+}
+
+/// The sets of the keys of a member of a catalog zone that the tests of a convert hold, each with
+/// its keys in the order of the file: `catalog` alone, with each other key, and all four.
+const MEMBER_SETS: [(&str, &[&str]); 5] = [
+    ("catalog = \"cat-test\"\n", &["catalog"]),
+    (
+        "catalog = \"cat-test\"\ncatalog_groups = [\"red\"]\n",
+        &["catalog", "catalog_groups"],
+    ),
+    (
+        "catalog = \"cat-test\"\ncatalog_leaving = \"old-cat\"\n",
+        &["catalog", "catalog_leaving"],
+    ),
+    (
         "catalog = \"cat-test\"\ncatalog_epoch = 2\n",
-    ] {
-        let (dir, manager, live) = empty();
-        generation(
-            &manager,
-            "made",
-            Payload::Batch(vec![
-                Payload::CreateFile {
-                    path: "zones/cat-test/zone.toml".into(),
-                    content: String::from("name = \"cat.test\"\nkind = \"catalog\"\n"),
-                },
-                create("zone.toml", &format!("name = \"example.test\"\n{keys}")),
-                create("records.zone", ZONE_RECORDS),
-            ]),
-            100,
-        );
-        let label = || {
-            let snapshot = live.load();
-            let catalog = snapshot
-                .catalog_members
-                .get(&zone::ZoneId::new("cat-test").unwrap())
-                .expect("the catalog is built");
-            catalog
-                .members()
-                .iter()
-                .find(|member| member.zone().to_string().starts_with("example.test"))
-                .map(|member| format!("{:?}", member.label()))
-        };
-        let listed = label();
-        assert!(listed.is_some(), "{keys}");
-        let before = written(&dir, &manager);
-        let payload = convert_of(&manager, secondary_target(), None);
+        &["catalog", "catalog_epoch"],
+    ),
+    (
+        "catalog = \"cat-test\"\ncatalog_groups = [\"red\"]\ncatalog_leaving = \"old-cat\"\n\
+         catalog_epoch = 2\n",
+        &[
+            "catalog",
+            "catalog_groups",
+            "catalog_leaving",
+            "catalog_epoch",
+        ],
+    ),
+];
+
+/// A primary that a catalog zone of this server lists, by each set of the keys of a member, is
+/// made a secondary, at its id and at a new id: the dry run and the save pass with the keys in
+/// `carried` in the order of the file, also in the row of the command; the new `zone.toml` holds
+/// each line of the keys as it was; the zone serves as a secondary with no copy; and each catalog
+/// lists the member as before, with the same label, groups and `coo`, also after a restart.
+/// Breaks, each with the assert where it fails. The old refusal of the keys of a member with a
+/// secondary back: the dry run is `zone-kind`. The keys taken out of `goes_over`, or `catalog`
+/// alone kept: the dry run fails on `carried`. The reader of a secondary that lists the member at
+/// a wrong epoch, which keeps `carried` right: the listing after the save fails on its label.
+#[test]
+fn a_member_of_a_produced_catalog_is_made_a_secondary_and_keeps_its_label() {
+    for (keys, named) in MEMBER_SETS {
+        for to in [None, Some("example-moved")] {
+            let (dir, manager, live) =
+                member_made(&format!("name = \"example.test\"\n{keys}"), true);
+            let before = listings(&live);
+            assert!(
+                before["cat-test"]
+                    .iter()
+                    .any(|member| *member.zone() == example_apex()),
+                "{before:?}"
+            );
+            let payload = convert_of(&manager, secondary_target(), to);
+            let lists = ConvertLists {
+                carried: named.iter().map(ToString::to_string).collect(),
+                dropped: Vec::new(),
+            };
+            let checked = manager.check(
+                &crate::command::tests::command("convert", payload.clone()),
+                false,
+                200,
+            );
+            let Ok(crate::CheckedChange::Passed { convert, .. }) = checked.outcome else {
+                panic!("{keys} {to:?}: {:?}", checked.outcome);
+            };
+            assert_eq!(convert, Some(lists.clone()), "{keys} {to:?}");
+            assert_eq!(listings(&live), before, "the dry run changes nothing");
+            submitted(&manager, "convert", payload, 210).unwrap();
+            let row = manager.control.get(&id("convert")).unwrap().unwrap();
+            assert_eq!(convert_lists(&row), Some(lists), "{keys} {to:?}");
+            let at = to.unwrap_or("example-test");
+            let meta = &files_of(&manager, at)["zone.toml"];
+            for line in keys.lines() {
+                assert!(meta.lines().any(|kept| kept == line), "{line}\n{meta}");
+            }
+            assert_eq!(kind_served(&live, at), Some("unloaded secondary"));
+            assert_eq!(listings(&live), before, "{keys} {to:?}");
+            drop(manager);
+            let (_manager, live, _) = super::restarted(&dir);
+            assert_eq!(kind_served(&live, at), Some("unloaded secondary"));
+            assert_eq!(listings(&live), before, "{keys} {to:?}: after a restart");
+        }
+    }
+}
+
+/// A secondary that a catalog zone of this server lists takes no convert into a stub, static or
+/// learned: the dry run and the save are the rule `zone-kind` with the setting `kind`, naming the
+/// key, nothing is written, and both catalogs still list the member. Break: the applier judges the
+/// target as no stub, so the stub drops the keys and the member leaves its catalogs.
+#[test]
+fn a_member_of_a_produced_catalog_is_not_made_a_stub() {
+    let (keys, _) = MEMBER_SETS[4];
+    for target in [Target::StaticStub, learned()] {
+        let (dir, manager, live) =
+            member_made(&format!("{}{keys}", super::secondaries::SECONDARY), false);
+        let before = listings(&live);
+        assert_eq!(before.len(), 2, "{before:?}");
+        let files = written(&dir, &manager);
+        let payload = convert_of(&manager, target.clone(), None);
         let checked = manager.check(
             &crate::command::tests::command("check", payload.clone()),
             false,
@@ -425,17 +517,20 @@ fn a_member_of_a_produced_catalog_is_not_made_a_secondary() {
         let checked = checked.outcome.map(|_| 0);
         assert_eq!(
             rule_of(&checked),
-            (Some(Rule::ZoneKind), Some("kind".into()))
+            (Some(Rule::ZoneKind), Some("kind".into())),
+            "{target:?}"
         );
         let refused = submitted(&manager, "convert", payload, 200);
         assert_eq!(
             rule_of(&refused),
-            (Some(Rule::ZoneKind), Some("kind".into()))
+            (Some(Rule::ZoneKind), Some("kind".into())),
+            "{target:?}"
         );
         let words = refused.unwrap_err().to_string();
         assert!(words.contains("holds catalog, "), "{words}");
-        assert_eq!(written(&dir, &manager), before, "{keys}");
-        assert_eq!(label(), listed, "{keys}");
+        assert!(words.contains("a stub holds no such key"), "{words}");
+        assert_eq!(written(&dir, &manager), files, "{target:?}");
+        assert_eq!(listings(&live), before, "{target:?}");
     }
 }
 

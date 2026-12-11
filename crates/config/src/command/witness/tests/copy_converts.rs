@@ -504,3 +504,181 @@ fn a_secondary_made_again_at_its_id_starts_with_no_old_copy() {
         assert_eq!(copy_on_disk(&manager), None, "{crash:?}");
     }
 }
+
+/// The catalog zones `cat-test` and `old-cat`, as files of a revision.
+fn catalogs() -> Vec<Payload> {
+    [("cat-test", "cat.test"), ("old-cat", "oldcat.test")]
+        .into_iter()
+        .map(|(id, name)| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/{id}/zone.toml")),
+            content: format!("name = \"{name}\"\nkind = \"catalog\"\n"),
+        })
+        .collect()
+}
+
+/// One catalog zone that a live pointer serves: its id, its members, and the serial and the digest
+/// that it serves.
+type Listed = (String, Vec<zone::catalog::Member>, (u32, [u8; 32]));
+
+/// The members of each catalog zone that `live` serves, by the id of the catalog, and the serial
+/// and the digest that the catalog serves.
+fn listings(live: &Live) -> Vec<Listed> {
+    let snapshot = live.load();
+    let mut listed: Vec<_> = snapshot
+        .catalog_members
+        .iter()
+        .map(|(id, catalog)| {
+            let at = served(live, id.as_str());
+            (id.as_str().to_owned(), catalog.members().to_vec(), at)
+        })
+        .collect();
+    listed.sort_by(|one, other| one.0.cmp(&other.0));
+    listed
+}
+
+/// The keys of a member of a catalog zone of this server that the tests hold, each set with its
+/// keys in the order of the file: `catalog` alone, with each other key, and all four.
+const MEMBER_SETS: [(&str, &[&str]); 5] = [
+    ("catalog = \"cat-test\"\n", &["catalog"]),
+    (
+        "catalog = \"cat-test\"\ncatalog_groups = [\"red\"]\n",
+        &["catalog", "catalog_groups"],
+    ),
+    (
+        "catalog = \"cat-test\"\ncatalog_leaving = \"old-cat\"\n",
+        &["catalog", "catalog_leaving"],
+    ),
+    (
+        "catalog = \"cat-test\"\ncatalog_epoch = 2\n",
+        &["catalog", "catalog_epoch"],
+    ),
+    (
+        "catalog = \"cat-test\"\ncatalog_groups = [\"red\"]\ncatalog_leaving = \"old-cat\"\n\
+         catalog_epoch = 2\n",
+        &[
+            "catalog",
+            "catalog_groups",
+            "catalog_leaving",
+            "catalog_epoch",
+        ],
+    ),
+];
+
+/// A secondary that a catalog zone of this server lists, by each set of the keys of a member, is
+/// promoted with its copy: the keys go over in `carried` and stay in `zone.toml` as they were, and
+/// each catalog lists the member with the same label, groups and `coo`, at the same serial and
+/// digest, so its row does not move; a restart serves the same. Breaks, each with the assert where
+/// it fails. The old refusal of the keys of a member with a secondary back: the promotion is
+/// `zone-kind`. The keys taken out of `goes_over`, or `catalog` alone kept: the promotion fails on
+/// `carried`. The reader of a secondary that lists the member at a wrong epoch, which keeps
+/// `carried` right: the listing after the promotion fails on its label and its serial.
+#[test]
+fn a_member_of_a_produced_catalog_is_promoted_and_keeps_its_label() {
+    for (keys, named) in MEMBER_SETS {
+        let (dir, manager, _live) = secondary();
+        let mut files = catalogs();
+        files.push(meta_with(&format!(
+            "name = \"copy.test\"\nprimaries = [\"192.0.2.53\"]\n{keys}"
+        )));
+        generation(&manager, "catalogs", Payload::Batch(files), NOW + 150);
+        drop(manager);
+        let (manager, live) = start(&dir, NOW + 160);
+        load(&manager, copy_of(7, MIXED), NOW + 200).unwrap();
+        let before = listings(&live);
+        assert!(
+            before.iter().any(|(id, members, _)| id == "cat-test"
+                && members.iter().any(|member| *member.zone() == copy_apex())),
+            "{keys}: {before:?}"
+        );
+        submitted(
+            &manager,
+            "promote",
+            convert_of(&manager, to_primary(), None),
+            NOW + 300,
+        )
+        .unwrap();
+        let row = manager
+            .control
+            .get(&crate::command::tests::id("promote"))
+            .unwrap()
+            .unwrap();
+        let lists = crate::command::convert::convert_lists(&row).unwrap();
+        assert_eq!(lists.carried, *named, "{keys}");
+        assert_eq!(lists.dropped, ["primaries"], "{keys}");
+        let meta = file_of(&manager, "copy-test", "zone.toml").unwrap();
+        for line in keys.lines() {
+            assert!(meta.lines().any(|kept| kept == line), "{line}\n{meta}");
+        }
+        assert!(!is_secondary(&live, "copy-test"));
+        assert_eq!(listings(&live), before, "{keys}");
+        drop(manager);
+        let (_manager, live) = start(&dir, NOW + 400);
+        assert!(!is_secondary(&live, "copy-test"));
+        assert_eq!(listings(&live), before, "{keys}: after a restart");
+    }
+}
+
+/// A primary that a catalog zone of this server lists by the four keys of a member is made a
+/// secondary with the witness held: each catalog keeps its listing, its serial and its digest,
+/// also after a restart, and a copy of the member then loads with the listing as it was. Breaks,
+/// each with the assert where it fails. The old refusal of the keys of a member with a secondary
+/// back: the demotion is `zone-kind`. The keys taken out of `goes_over`, or `catalog` alone kept:
+/// the demotion fails on `carried`. The reader of a secondary that lists the member at a wrong
+/// epoch, which keeps `carried` right: the listing after the demotion fails on its label, its
+/// serial and its digest.
+#[test]
+fn a_member_of_a_produced_catalog_made_a_secondary_keeps_the_serial_of_its_catalog() {
+    let (keys, named) = MEMBER_SETS[4];
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let (manager, live) = start(&dir, NOW + 100);
+    let file = |name: &str, content: &str| Payload::CreateFile {
+        path: std::path::PathBuf::from(format!("zones/copy-test/{name}")),
+        content: content.to_owned(),
+    };
+    let mut files = catalogs();
+    files.push(file(
+        "zone.toml",
+        &format!("name = \"copy.test\"\nkind = \"primary\"\n{keys}"),
+    ));
+    files.push(file(
+        "records.zone",
+        "$TTL 300\n@ IN SOA ns.copy.test. admin.copy.test. (10 3600 600 604800 300)\n\
+         @ IN NS ns.copy.test.\nns IN A 192.0.2.5\n",
+    ));
+    generation(&manager, "primary", Payload::Batch(files), NOW + 110);
+    let before = listings(&live);
+    assert!(
+        before.len() == 2
+            && before
+                .iter()
+                .all(|(_, members, _)| members.iter().any(|member| *member.zone() == copy_apex())),
+        "{before:?}"
+    );
+    let secondary = Target::Secondary {
+        primaries: vec![String::from("192.0.2.53")],
+    };
+    submitted(
+        &manager,
+        "demote",
+        convert_of(&manager, secondary, None),
+        NOW + 120,
+    )
+    .unwrap();
+    let row = manager
+        .control
+        .get(&crate::command::tests::id("demote"))
+        .unwrap()
+        .unwrap();
+    let lists = crate::command::convert::convert_lists(&row).unwrap();
+    assert_eq!(lists.carried, *named);
+    assert!(is_secondary(&live, "copy-test"));
+    assert_eq!(listings(&live), before);
+    drop(manager);
+    let (manager, live) = start(&dir, NOW + 150);
+    assert!(is_secondary(&live, "copy-test"));
+    assert_eq!(listings(&live), before, "after a restart");
+    load(&manager, copy_of(11, ""), NOW + 300).unwrap();
+    assert_eq!(standing(&manager, &live).0, Some((11, None)));
+    assert_eq!(listings(&live), before, "after the first copy");
+}

@@ -1,7 +1,8 @@
 //! A convert with a secondary through both routes: each pair, the `409 zone-unloaded` of a
 //! secondary with no copy, the `422 same-kind` of a secondary to a secondary, the keys of a primary
-//! on a promotion, `zonemd`, the roles, and the `409 zone-kind` of each kind that takes no convert,
-//! which the old `zone.toml` of the record names before any refusal of a secondary.
+//! on a promotion, `zonemd`, the roles, a member of a catalog zone of this server, and the `409
+//! zone-kind` of each kind that takes no convert, which the old `zone.toml` of the record names
+//! before any refusal of a secondary.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -360,19 +361,32 @@ async fn a_kind_with_no_pair_is_409_zone_kind_before_same_kind_and_zone_unloaded
     }
 }
 
-/// A primary that a catalog zone of this server lists by `catalog` is `409 zone-kind` when it is
-/// converted to a secondary, on both routes, naming the key; so is a primary that holds each of the
-/// other three keys, by the seam. The control: the same member converts to a stub. Break: the
-/// check of the four keys taken out, which converts the member and drops the keys.
-#[tokio::test]
-async fn a_member_of_a_produced_catalog_is_409_zone_kind_through_the_route() {
+/// `GET /api/zones/{id}`, which must answer 200.
+async fn zone_of(router: &axum::Router, id: &str) -> Value {
+    let request = Request::builder()
+        .uri(format!("/api/zones/{id}"))
+        .header("authorization", format!("Bearer {}", crate::testing::TOKEN))
+        .body(Body::empty())
+        .unwrap();
+    let (status, zone) = json_of(router, request).await;
+    assert_eq!(status, StatusCode::OK, "{zone}");
+    zone
+}
+
+/// The four keys of a member of a catalog zone of this server, as the `zone.toml` of a member
+/// writes them.
+const MEMBER_KEYS: &str = "catalog = \"cat-test\"\ncatalog_groups = [\"red\"]\n\
+                           catalog_leaving = \"old-cat\"\ncatalog_epoch = 2\n";
+
+/// A server whose caller is an operator, with the catalog zones `cat-test` and `old-cat`, the
+/// primary `plain-test` and the secondary `copy-test`, each with the four keys of a member.
+fn with_members() -> Served {
     let served = served_with(
         Role::Operator,
         &[
             ("cat-test", "name = \"cat.test\"\nkind = \"catalog\"\n"),
-            ("seam-groups-test", &secondary_meta("seamgroups")),
-            ("seam-leaving-test", &secondary_meta("seamleaving")),
-            ("seam-epoch-test", &secondary_meta("seamepoch")),
+            ("old-cat", "name = \"oldcat.test\"\nkind = \"catalog\"\n"),
+            ("copy-test", &format!("{PLAIN_META}{MEMBER_KEYS}")),
         ],
     );
     served
@@ -384,9 +398,7 @@ async fn a_member_of_a_produced_catalog_is_409_zone_kind_through_the_route() {
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: "zones/plain-test/zone.toml".into(),
-                    content: String::from(
-                        "name = \"plain.test\"\nkind = \"primary\"\ncatalog = \"cat-test\"\n",
-                    ),
+                    content: format!("name = \"plain.test\"\nkind = \"primary\"\n{MEMBER_KEYS}"),
                 },
             },
             i64::try_from(
@@ -398,45 +410,195 @@ async fn a_member_of_a_produced_catalog_is_409_zone_kind_through_the_route() {
             .unwrap(),
         )
         .unwrap();
-    for (id, label, line) in [
+    served
+}
+
+/// One catalog zone of a start: its id and its members.
+type Listed = (String, Vec<zone::catalog::Member>);
+
+/// The members of each catalog zone, by the id of the catalog, as a start over the roots of
+/// `served` reads them, with what that start serves at `id`: a secondary or another zone.
+fn restarted(served: &Served, id: &str) -> (Vec<Listed>, bool) {
+    let manager = config::ConfigManager::open_beside(served.manager.roots()).unwrap();
+    let live = config::Live::starting();
+    let running = manager.verified_current().unwrap().unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
+    manager
+        .zones()
+        .replay_and_publish(snapshot, |snapshot| {
+            live.publish(snapshot);
+            Ok::<(), config::CommandError>(())
+        })
+        .unwrap();
+    let snapshot = live.load();
+    let mut listed: Vec<_> = snapshot
+        .catalog_members
+        .iter()
+        .map(|(id, catalog)| (id.as_str().to_owned(), catalog.members().to_vec()))
+        .collect();
+    listed.sort_by(|one, other| one.0.cmp(&other.0));
+    let secondary = snapshot.secondaries.iter().any(|held| held.as_str() == id);
+    (listed, secondary)
+}
+
+/// A member of a catalog zone of this server converts between a primary and a secondary on both
+/// routes, with the four keys in `carried`: the check changes nothing, and after the convert the
+/// read of the zone names its catalog and its keys, and the catalog lists the member with the
+/// same label, groups and `coo`, also after a restart. The control: a primary member converts to a
+/// stub, which drops the four keys. Breaks, each with the assert where it fails. The old refusal
+/// of the keys of a member with a secondary back: the check is `409 zone-kind`. The keys taken
+/// out of `goes_over`: the check fails on `carried`. The reader of a secondary that lists the
+/// member at a wrong epoch, which keeps `carried` right: the catalogs after the convert fail on the
+/// label. The reader of a secondary that leaves the keys out of the read of the zone: the read
+/// names no catalog.
+#[tokio::test]
+async fn a_member_of_a_produced_catalog_converts_through_the_route() {
+    let keys = json!([
+        "catalog",
+        "catalog_groups",
+        "catalog_leaving",
+        "catalog_epoch"
+    ]);
+    let cases = [
         (
-            "seam-groups-test",
-            "seamgroups",
-            "catalog_groups = [\"red\"]",
+            "plain-test",
+            json!({"kind": "secondary", "primaries": ["192.0.2.53"]}),
+            json!([]),
+            true,
         ),
         (
-            "seam-leaving-test",
-            "seamleaving",
-            "catalog_leaving = \"old-cat\"",
+            "copy-test",
+            json!({"kind": "primary"}),
+            json!(["primaries"]),
+            false,
         ),
-        ("seam-epoch-test", "seamepoch", "catalog_epoch = 2"),
-    ] {
-        plant(id, &format!("name = \"{label}.test\"\n{line}\n"));
-    }
-    let router = served.router();
-    let body = json!({"kind": "secondary", "primaries": ["192.0.2.53"]});
-    for (zone, key) in [
-        ("plain-test", "catalog"),
-        ("seam-groups-test", "catalog_groups"),
-        ("seam-leaving-test", "catalog_leaving"),
-        ("seam-epoch-test", "catalog_epoch"),
-    ] {
-        for route in ["convert", "convert/check"] {
-            let (status, answer) = post(&router, zone, route, &body, None).await;
-            assert_eq!(status, StatusCode::CONFLICT, "{zone} {route}: {answer}");
-            assert_eq!(answer["type"], "/problems/zone-kind", "{answer}");
-            assert!(
-                answer["detail"]
-                    .as_str()
-                    .unwrap()
-                    .contains(&format!("holds {key}, ")),
-                "{answer}"
-            );
+    ];
+    for (id, body, dropped, secondary) in cases {
+        let served = with_members();
+        served.load(7, "www.copy.test. 300 IN A 192.0.2.80\n");
+        let router = served.router();
+        let catalogs = || async {
+            let mut both = Vec::new();
+            for catalog in ["cat-test", "old-cat"] {
+                both.push(zone_of(&router, catalog).await["catalog"].clone());
+            }
+            both
+        };
+        let before = catalogs().await;
+        let listed = restarted(&served, id).0;
+        assert!(
+            listed.iter().all(|(_, members)| members.len() == 2),
+            "{listed:?}"
+        );
+        for route in ["convert/check", "convert"] {
+            let (status, answer) = post(&router, id, route, &body, None).await;
+            assert_eq!(status, StatusCode::OK, "{id} {route}: {answer}");
+            assert_eq!(answer["carried"], keys, "{id} {route}: {answer}");
+            assert_eq!(answer["dropped"], dropped, "{id} {route}: {answer}");
+            if route == "convert/check" {
+                // The check changes nothing: the zone keeps its kind.
+                let was = if secondary { "primary" } else { "secondary" };
+                assert_eq!(row_of(&router, id).await["kind"], was, "{id}");
+            }
+            assert_eq!(catalogs().await, before, "{id} {route}");
         }
+        let zone = zone_of(&router, id).await;
+        let kind = if secondary { "secondary" } else { "primary" };
+        assert_eq!(zone["kind"], kind, "{zone}");
+        assert_eq!(zone["catalog"], "cat-test", "{zone}");
+        assert_eq!(zone["catalog_groups"], json!(["red"]), "{zone}");
+        assert_eq!(zone["catalog_leaving"], "old-cat", "{zone}");
+        assert_eq!(zone["catalog_epoch"], 2, "{zone}");
+        assert_eq!(
+            restarted(&served, id),
+            (listed, secondary),
+            "{id}: after a restart"
+        );
     }
+    let served = with_members();
+    let router = served.router();
     let stub = json!({"kind": "stub", "primaries": ["192.0.2.9"]});
     let (status, answer) = post(&router, "plain-test", "convert/check", &stub, None).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["dropped"], keys, "{answer}");
+}
+
+/// A secondary member of a catalog zone of this server, with no copy, gets on both routes: `409
+/// zone-kind` naming the key into a learned and into a static stub, which the route answers with no
+/// file; and the answers of a secondary, now that the keys of a member pass: `422 same-kind` into a
+/// secondary, `409 zone-unloaded` into a primary, and `422 invalid-zone` into a catalog zone. The
+/// way out that the words name works: a `PATCH` takes the four keys out, and the stub converts.
+/// Breaks: the old refusal of the keys of a member with a secondary back, so the last three are
+/// `409 zone-kind`; the route judges no target a stub, so the applier refuses the stub with the
+/// file of the zone.
+#[tokio::test]
+async fn a_secondary_member_of_a_produced_catalog_meets_the_answers_of_a_secondary() {
+    let served = with_members();
+    let router = served.router();
+    let cases = [
+        (
+            json!({"kind": "stub", "primaries": ["192.0.2.9"]}),
+            StatusCode::CONFLICT,
+            "zone-kind",
+            "holds catalog, ",
+        ),
+        (
+            json!({"kind": "stub", "servers": [{"name": "ns.copy.test", "addresses": ["192.0.2.9"]}]}),
+            StatusCode::CONFLICT,
+            "zone-kind",
+            "a stub holds no such key",
+        ),
+        (
+            json!({"kind": "secondary", "primaries": ["192.0.2.9"]}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "same-kind",
+            "a secondary zone already",
+        ),
+        (
+            json!({"kind": "primary"}),
+            StatusCode::CONFLICT,
+            "zone-unloaded",
+            "holds no copy yet",
+        ),
+        (
+            json!({"kind": "catalog"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid-zone",
+            "catalog",
+        ),
+    ];
+    for (body, status, kind, words) in cases {
+        for route in ["convert", "convert/check"] {
+            let (got, answer) = post(&router, "copy-test", route, &body, None).await;
+            assert_eq!(got, status, "{body} {route}: {answer}");
+            assert_eq!(answer["type"], format!("/problems/{kind}"), "{answer}");
+            assert!(
+                answer["detail"].as_str().unwrap().contains(words),
+                "{answer}"
+            );
+            if kind == "zone-kind" {
+                assert_eq!(answer["setting"], "kind", "{answer}");
+                assert!(answer.get("file").is_none_or(Value::is_null), "{answer}");
+            }
+        }
+    }
+    assert_eq!(row_of(&router, "copy-test").await["kind"], "secondary");
+    // The way out that the words name: take the keys out with PATCH, then convert.
+    let unset = json!({"catalog": null, "catalog_groups": null, "catalog_leaving": null,
+                       "catalog_epoch": null});
+    let request = Request::builder()
+        .method("PATCH")
+        .uri("/api/zones/copy-test")
+        .header("authorization", format!("Bearer {}", crate::testing::TOKEN))
+        .header("content-type", "application/json")
+        .body(Body::from(unset.to_string()))
+        .unwrap();
+    let (status, answer) = json_of(&router, request).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let stub = json!({"kind": "stub", "primaries": ["192.0.2.9"]});
+    let (status, answer) = post(&router, "copy-test", "convert", &stub, None).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(row_of(&router, "copy-test").await["kind"], "stub");
 }
 
 /// The local root, which the set keeps outside the zones of the view, is `409 zone-kind` and not
