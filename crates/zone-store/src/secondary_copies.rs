@@ -35,7 +35,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use dns_proto::{Name, Serial};
 use file_io::file_error::FileError;
 use zone::ZoneId;
-use zone::copy::{Copy, CopyHeader, CopyMark, CopyReadError};
+use zone::copy::{Copy, CopyHeader, CopyMark, CopyReadError, RootRecords};
 
 mod place;
 
@@ -52,6 +52,10 @@ mod mark_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod restore_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod root_tests;
 
 /// The name of the copy in the directory of its zone.
 pub const COPY: &str = zone::copy::COPY_FILE;
@@ -224,24 +228,108 @@ impl Checked {
     }
 }
 
-/// The copy of a secondary that a start read, with its header, which holds its mark, and its
-/// deadline.
+/// The text of a copy in `secondary.zone`: a [`Copy`] of a secondary, or the [`RootRecords`] of a
+/// local root. Both write the same header and read by the rules of their own type.
+pub trait CopyText: Sized {
+    /// The text of `secondary.zone` for the copy, with its header.
+    fn text(
+        &self,
+        from: SocketAddr,
+        transferred: SystemTime,
+        expires: SystemTime,
+        mark: CopyMark,
+    ) -> String;
+
+    /// The copy of the zone `id` at `apex` that `text` holds, with its header.
+    fn read_text(
+        id: ZoneId,
+        apex: &Name<'static>,
+        text: &str,
+    ) -> Result<(CopyHeader, Self), CopyReadError>;
+}
+
+impl CopyText for Copy {
+    fn text(
+        &self,
+        from: SocketAddr,
+        transferred: SystemTime,
+        expires: SystemTime,
+        mark: CopyMark,
+    ) -> String {
+        self.to_text(from, transferred, expires, mark)
+    }
+
+    fn read_text(
+        id: ZoneId,
+        apex: &Name<'static>,
+        text: &str,
+    ) -> Result<(CopyHeader, Self), CopyReadError> {
+        Copy::read(id, apex.clone(), text)
+    }
+}
+
+/// The copy of a local root is always at the root, so it reads no apex.
+impl CopyText for RootRecords {
+    fn text(
+        &self,
+        from: SocketAddr,
+        transferred: SystemTime,
+        expires: SystemTime,
+        mark: CopyMark,
+    ) -> String {
+        self.to_text(from, transferred, expires, mark)
+    }
+
+    fn read_text(
+        id: ZoneId,
+        _apex: &Name<'static>,
+        text: &str,
+    ) -> Result<(CopyHeader, Self), CopyReadError> {
+        RootRecords::read(id, text)
+    }
+}
+
+/// A shared copy writes and reads as the copy that it holds, so a caller that holds an `Arc`
+/// stages it as it is.
+impl<C: CopyText> CopyText for std::sync::Arc<C> {
+    fn text(
+        &self,
+        from: SocketAddr,
+        transferred: SystemTime,
+        expires: SystemTime,
+        mark: CopyMark,
+    ) -> String {
+        C::text(self, from, transferred, expires, mark)
+    }
+
+    fn read_text(
+        id: ZoneId,
+        apex: &Name<'static>,
+        text: &str,
+    ) -> Result<(CopyHeader, Self), CopyReadError> {
+        C::read_text(id, apex, text).map(|(header, copy)| (header, std::sync::Arc::new(copy)))
+    }
+}
+
+/// The copy that a start read, with its header, which holds its mark, and its deadline: a
+/// [`Copy`] of a secondary by default, or the [`RootRecords`] of a local root.
 #[derive(Debug)]
-pub struct Stored {
-    copy: Copy,
+pub struct Stored<C = Copy> {
+    copy: C,
     header: CopyHeader,
     deadline: SystemTime,
     checked: Option<SystemTime>,
     unchecked: Option<Unchecked>,
 }
 
-impl Stored {
-    /// The copy, built by the rules of a copy, with the warnings of its build.
-    pub fn copy(&self) -> &Copy {
+impl<C> Stored<C> {
+    /// The copy, built by the rules of its type, a copy of a secondary with the warnings of its
+    /// build.
+    pub fn copy(&self) -> &C {
         &self.copy
     }
 
-    pub fn into_copy(self) -> Copy {
+    pub fn into_copy(self) -> C {
         self.copy
     }
 
@@ -308,10 +396,10 @@ pub struct Staged {
 /// The directories up to the zone are made where they are missing, each with a sync of the
 /// directory above it. Nothing is in place until [`Staged::install`], so a crash before it leaves
 /// the copy that stood, and a stray temporary file that [`remove_strays`] deletes.
-pub fn stage(
+pub fn stage<C: CopyText>(
     state_root: &Path,
     id: &ZoneId,
-    copy: &Copy,
+    copy: &C,
     from: SocketAddr,
     transferred: SystemTime,
     expires: SystemTime,
@@ -319,7 +407,7 @@ pub fn stage(
 ) -> Result<Staged, PlaceError> {
     // With no `openat2`, only a first copy, where no file of the store stands.
     let directory = place::zone_to_write(state_root, id, Some(restore_deletes_name))?;
-    let text = copy.to_text(from, transferred, expires, mark);
+    let text = copy.text(from, transferred, expires, mark);
     let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
     // The text of a copy is at most this bound, so the reader of a start takes every file that a
     // stage writes. The check holds the writer and the reader to the same bound.
@@ -489,6 +577,36 @@ pub fn read_at_start(
     read(state_root, id, apex)
 }
 
+/// The copy of the local root `id` as a start reads it: as [`read_root`], and refused at a mount
+/// as [`read_at_start`] refuses it.
+///
+/// # Errors
+///
+/// As [`read_root`], and [`PlaceError::MountPoint`] at a mount.
+pub fn read_root_at_start(
+    state_root: &Path,
+    id: &ZoneId,
+) -> Result<Option<Stored<RootRecords>>, CopyUnread> {
+    if let Some(mount) = place::mount_at(state_root, id)? {
+        return Err(CopyUnread::Place(PlaceError::MountPoint(mount)));
+    }
+    read_root(state_root, id)
+}
+
+/// The copy of the local root `id` under `state_root`, as [`read`] reads the copy of a secondary,
+/// by the rules of [`RootRecords::whole`]: the records of a signer read back as the variants of
+/// their types. A file of a copy of a secondary at another apex does not read as a root.
+///
+/// # Errors
+///
+/// As [`read`].
+pub fn read_root(
+    state_root: &Path,
+    id: &ZoneId,
+) -> Result<Option<Stored<RootRecords>>, CopyUnread> {
+    read_as(state_root, id, &Name::root())
+}
+
 /// The copy of the zone `id` at `apex` under `state_root`, with its header and its deadline, or
 /// `None` where there is no copy. The copy builds by the rules of a copy, so a copy that loaded
 /// with warnings loads again with them. A `secondary.checked` of another serial, or one that does
@@ -503,6 +621,15 @@ pub fn read(
     id: &ZoneId,
     apex: &Name<'static>,
 ) -> Result<Option<Stored>, CopyUnread> {
+    read_as(state_root, id, apex)
+}
+
+/// [`read`] for a copy of either type.
+fn read_as<C: CopyText>(
+    state_root: &Path,
+    id: &ZoneId,
+    apex: &Name<'static>,
+) -> Result<Option<Stored<C>>, CopyUnread> {
     let Some(directory) = place::zone(state_root, id)? else {
         return Ok(None);
     };
@@ -512,7 +639,7 @@ pub fn read(
     let path = directory.path_of(COPY);
     let text = std::str::from_utf8(&bytes).map_err(|_| CopyUnread::NotText(path.clone()))?;
     let (header, copy) =
-        Copy::read(id.clone(), apex.clone(), text).map_err(|source| CopyUnread::Copy {
+        C::read_text(id.clone(), apex, text).map_err(|source| CopyUnread::Copy {
             path,
             source: Box::new(source),
         })?;

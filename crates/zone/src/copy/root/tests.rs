@@ -729,3 +729,143 @@ fn seeds_for_the_root_records_target() {
         );
     }
 }
+
+/// The witness digest of `records`, made here with no code of `ContentDigest`: BLAKE3 in the
+/// derived-key mode of version 1, the count of the wire forms, each sorted form after its length,
+/// then the count 0 of an empty ANAME part, each count and length as eight octets in network order.
+fn witness_digest_of(records: &[Record<'static>]) -> [u8; 32] {
+    let forms = exact(records.iter());
+    let mut hasher =
+        blake3::Hasher::new_derive_key("tadoru 2026-10-28 zone content digest version 1");
+    hasher.update(&(forms.len() as u64).to_be_bytes());
+    for form in &forms {
+        hasher.update(&(form.len() as u64).to_be_bytes());
+        hasher.update(form);
+    }
+    hasher.update(&0_u64.to_be_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+/// The witness digest of [`signed_root`], which [`witness_digest_of`] made once.
+const SIGNED_ROOT_DIGEST: &str = "a2c29323664b6d40b1d71a90881080c6d7dcdc364852988da72384809cbf519d";
+
+fn hex(octets: [u8; 32]) -> String {
+    octets.iter().map(|octet| format!("{octet:02x}")).collect()
+}
+
+/// A root with no record of a signer gives the witness digest of a zone of the same records, and
+/// one changed lifetime changes it.
+#[test]
+fn the_witness_digest_of_a_root_is_that_of_a_zone_of_the_same_records() {
+    let records = vec![
+        record(".", 6, 86_400, &soa_data(2_026_113_000)),
+        record(".", 2, 518_400, &name_wire("a.root-servers.net.")),
+        record("com.", 2, 172_800, &name_wire("ns.com.")),
+        record("ns.com.", 1, 172_800, &[192, 0, 2, 53]),
+    ];
+    let root = RootRecords::whole(id(), records.clone()).unwrap();
+    let copy = Copy::whole(id(), Name::root(), records.clone()).unwrap();
+    assert_eq!(root.digest(), copy.zone().digest());
+    let mut longer = records;
+    longer[3] = record("ns.com.", 1, 172_801, &[192, 0, 2, 53]);
+    assert_ne!(
+        RootRecords::whole(id(), longer).unwrap().digest(),
+        root.digest()
+    );
+}
+
+/// The witness digest of a signed root covers the records of its signer: it is the digest that a
+/// reader with no code of `ContentDigest` makes, and one changed RRSIG, NSEC or DNSKEY changes it.
+#[test]
+fn the_witness_digest_of_a_signed_root_holds_its_signer_records() {
+    let root = with(Vec::new()).unwrap();
+    let held: Vec<Record<'static>> = root.received().cloned().collect();
+    assert_eq!(hex(witness_digest_of(&held)), SIGNED_ROOT_DIGEST);
+    assert_eq!(hex(root.digest().octets()), SIGNED_ROOT_DIGEST);
+    let changed = |at: usize, data: Vec<u8>, rtype: u16| {
+        let mut records = signed_root();
+        let (owner, ttl) = (records[at].name.to_string(), records[at].ttl.seconds());
+        records[at] = record(&owner, rtype, ttl, &data);
+        RootRecords::whole(id(), records).unwrap().digest()
+    };
+    let mut rrsig = RRSIG_SOA.to_vec();
+    rrsig[22] ^= 1;
+    let nsec = nsec_data("COM.", &[0, 7, 0x22, 0, 0, 0, 0, 0x03, 0x81]);
+    let mut dnskey = vec![1, 0, 3, 8, 3, 1, 0, 1];
+    dnskey.extend_from_slice(&[0x5a; 32]);
+    for (at, data, rtype) in [(3, rrsig, 46), (4, nsec, 47), (2, dnskey, 48)] {
+        assert_ne!(changed(at, data, rtype), root.digest(), "type {rtype}");
+    }
+}
+
+/// [`signed_root`] with an apex ZONEMD whose SHA-384 digest is that of its records.
+fn verifiable_root() -> Vec<Record<'static>> {
+    let mut records: Vec<Record<'static>> = signed_root()
+        .into_iter()
+        .filter(|record| record.record_type() != RecordType::ZONEMD)
+        .collect();
+    let digest = crate::zonemd::simple_digest(
+        &Name::root(),
+        records.iter(),
+        crate::zonemd::HashAlgorithm::Sha384,
+    );
+    let mut zonemd = 2_026_113_000_u32.to_be_bytes().to_vec();
+    zonemd.extend_from_slice(&[1, 1]);
+    zonemd.extend_from_slice(&digest);
+    records.push(record(".", 63, 86_400, &zonemd));
+    // The signature over the ZONEMD itself, which the digest leaves out.
+    let mut over_zonemd = RRSIG_SOA.to_vec();
+    over_zonemd[..2].copy_from_slice(&63_u16.to_be_bytes());
+    records.push(record(".", 46, 86_400, &over_zonemd));
+    records
+}
+
+/// A signed root verifies its ZONEMD over every record that its source sent, those of its signer
+/// included. One changed octet of an RRSIG fails the digest, and a root with no ZONEMD is absent.
+#[test]
+fn a_signed_root_verifies_its_zonemd() {
+    use crate::zonemd::{HashAlgorithm, Scheme, ZonemdFailure, ZonemdOutcome};
+    let root = RootRecords::whole(id(), verifiable_root()).unwrap();
+    assert_eq!(
+        root.verify_zonemd_hashing(),
+        (
+            ZonemdOutcome::Verified {
+                scheme: Scheme::Simple,
+                algorithm: HashAlgorithm::Sha384,
+            },
+            true
+        )
+    );
+    let mut records = verifiable_root();
+    let mut rrsig = RRSIG_SOA.to_vec();
+    rrsig[22] ^= 1;
+    records[3] = record(".", 46, 86_400, &rrsig);
+    assert_eq!(
+        RootRecords::whole(id(), records).unwrap().verify_zonemd(),
+        ZonemdOutcome::Failed(ZonemdFailure::Digest {
+            scheme: Scheme::Simple,
+            algorithm: HashAlgorithm::Sha384,
+        })
+    );
+    let unsigned: Vec<Record<'static>> = verifiable_root()
+        .into_iter()
+        .filter(|record| record.record_type() != RecordType::ZONEMD)
+        .collect();
+    assert_eq!(
+        RootRecords::whole(id(), unsigned).unwrap().verify_zonemd(),
+        ZonemdOutcome::Absent
+    );
+}
+
+/// The SOA, the count and the footprint of a copy of the root.
+#[test]
+fn a_copy_of_the_root_gives_its_soa_its_count_and_its_footprint() {
+    let root = with(Vec::new()).unwrap();
+    assert_eq!(root.soa().serial, Serial::new(2_026_113_000));
+    assert_eq!((root.soa().refresh, root.soa().expire), (1800, 604_800));
+    assert_eq!(root.received_len(), signed_root().len());
+    assert_eq!(root.id(), &id());
+    let more = with(vec![record("org.", 2, 172_800, &name_wire("ns.org."))]).unwrap();
+    assert!(root.footprint() > 0);
+    assert!(more.footprint() > root.footprint());
+}

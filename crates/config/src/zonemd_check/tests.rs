@@ -317,3 +317,32 @@ fn a_verification_that_hashed_counts_its_time_whatever_its_reason() {
         "{text}"
     );
 }
+
+/// The verification of a copy of the root counts its records, reads the records of its signer, and
+/// hashes it. A root with a ZONEMD of its serial and a wrong digest fails as a digest. Break: the
+/// count of the records 0.
+#[test]
+fn the_verification_of_a_root_counts_its_records() {
+    let mut records = vec![
+        record(
+            ". 86400 IN SOA a.root-servers.net. nstld.verisign-grs.com. 9 1800 900 604800 86400",
+        ),
+        record(". 518400 IN NS a.root-servers.net."),
+        record("a.root-servers.net. 518400 IN A 198.41.0.4"),
+    ];
+    records.push(record(&format!(
+        ". 86400 IN ZONEMD 9 1 1 {}",
+        "ab".repeat(48)
+    )));
+    let root = zone::copy::RootRecords::whole(zone::ZoneId::new("root").unwrap(), records).unwrap();
+    let verification = Verification::of_root(&root);
+    assert_eq!(verification.records, 4);
+    assert!(verification.hashed);
+    assert!(
+        matches!(
+            verification.outcome,
+            ZonemdOutcome::Failed(ZonemdFailure::Digest { .. })
+        ),
+        "{verification:?}"
+    );
+}

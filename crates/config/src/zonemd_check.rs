@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 
 use dns_proto::Serial;
 use metrics::{counter, histogram};
-use zone::copy::{Copy, CopyMark, CopyVerification, VerificationOutcome};
+use zone::copy::{Copy, CopyMark, CopyVerification, RootRecords, VerificationOutcome};
 use zone::zonemd::{REASON_ABSENT, REASON_UNSUPPORTED, ZonemdFailure, ZonemdOutcome};
 
 use crate::zones::ZonemdPolicy;
@@ -48,6 +48,20 @@ impl Verification {
         Self {
             outcome,
             records: copy.received().count(),
+            took: started.elapsed(),
+            hashed,
+        }
+    }
+
+    /// The verification of the copy of a local root, over the records as its source sent them,
+    /// those of its signer included. It hashes the copy, so it runs on a blocking thread or on the
+    /// thread of a start.
+    pub fn of_root(copy: &RootRecords) -> Self {
+        let started = std::time::Instant::now();
+        let (outcome, hashed) = copy.verify_zonemd_hashing();
+        Self {
+            outcome,
+            records: copy.received_len(),
             took: started.elapsed(),
             hashed,
         }

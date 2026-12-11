@@ -354,6 +354,21 @@ impl crate::copy::Copy {
     }
 }
 
+impl crate::copy::RootRecords {
+    /// [`verify`] over [`RootRecords::received`](crate::copy::RootRecords::received) at the root:
+    /// each record as the source sent it, at its own lifetime, the records of the signer included.
+    pub fn verify_zonemd(&self) -> ZonemdOutcome {
+        self.verify_zonemd_hashing().0
+    }
+
+    /// [`verify_hashing`] over the records of the copy of the root: the outcome, and whether the
+    /// verification computed a digest of the copy.
+    pub fn verify_zonemd_hashing(&self) -> (ZonemdOutcome, bool) {
+        let records: Vec<&Record<'static>> = self.received().collect();
+        verify_hashing(&dns_proto::Name::root(), records.iter().copied())
+    }
+}
+
 impl crate::Zone {
     /// The warning of a zone whose apex holds a ZONEMD record that no record verifies against the
     /// records that a transfer of the zone sends ([`Zone::holds`](crate::Zone::holds)). `None` for a

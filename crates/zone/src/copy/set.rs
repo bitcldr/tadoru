@@ -83,7 +83,15 @@ impl Copy {
     /// them. The room of the nodes of the map of the records counts as twice the entries, and one
     /// node more, which the nodes of a standard B-tree hold.
     pub fn footprint(&self) -> usize {
-        let held = &self.received.held;
+        sum([self.zone.footprint(), self.received.footprint()])
+    }
+}
+
+impl Records {
+    /// The octets that the records hold, as an estimate: each record with its key, the room of
+    /// the nodes of the map, and the block of the `Arc` that holds them.
+    pub(crate) fn footprint(&self) -> usize {
+        let held = &self.held;
         let entries = items::<(RecordKey, Record<'static>)>(
             held.len().saturating_mul(2).saturating_add(NODE),
         );
@@ -95,7 +103,7 @@ impl Copy {
             ])
         }));
         let block = heap_block(16 + size_of::<Records>());
-        sum([self.zone.footprint(), block, entries, records])
+        sum([block, entries, records])
     }
 }
 

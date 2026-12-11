@@ -69,6 +69,20 @@ impl Zone {
     }
 }
 
+impl crate::copy::RootRecords {
+    /// The witness digest of the copy of the root, version [`ContentDigest::VERSION`], by the rules
+    /// of [`Zone::digest`]: the first part is the wire form of each record that the source sent,
+    /// sorted, the records that a signer makes included, and the second part, the ANAME records,
+    /// is empty. So a root with no record of a signer gives the digest of a zone of the same
+    /// records. This is the digest that the serial witness keeps, not the ZONEMD digest.
+    pub fn digest(&self) -> ContentDigest {
+        let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
+        hash_part(&mut hasher, &sorted(self.received().map(wire_form)));
+        hash_part(&mut hasher, &[]);
+        ContentDigest(*hasher.finalize().as_bytes())
+    }
+}
+
 fn sorted(forms: impl Iterator<Item = Vec<u8>>) -> Vec<Vec<u8>> {
     let mut forms: Vec<Vec<u8>> = forms.collect();
     forms.sort_unstable();

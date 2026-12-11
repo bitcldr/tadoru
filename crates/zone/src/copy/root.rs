@@ -24,7 +24,7 @@
 use std::collections::{HashMap, HashSet};
 
 use dns_proto::transfer::Difference;
-use dns_proto::{Name, RData, Record, RecordType, Serial};
+use dns_proto::{Name, RData, Record, RecordType, Serial, Soa};
 
 use super::{CopyApplyError, CopyError, Records, foreign, received};
 use crate::{MAX_NAMES, MAX_RECORDS, ZoneError, ZoneId, canonical_order, key_of};
@@ -43,6 +43,8 @@ pub struct RootRecords {
     /// The zone of the local root, which each refusal names.
     id: ZoneId,
     received: Records,
+    /// The fields of the one SOA record at the root, which the timers of the copy read.
+    soa: Soa<'static>,
 }
 
 impl RootRecords {
@@ -75,11 +77,15 @@ impl RootRecords {
                 limit: MAX_RECORDS,
             }));
         }
-        let serial = apex_serial(&id, held.values())?;
+        let soa = apex_soa(&id, held.values())?;
         bounded_names(&id, held.values())?;
         Ok(Self {
             id,
-            received: Records { held, serial },
+            received: Records {
+                held,
+                serial: soa.serial,
+            },
+            soa,
         })
     }
 
@@ -112,17 +118,45 @@ impl RootRecords {
     pub fn serial(&self) -> Serial {
         self.received.serial
     }
+
+    /// The fields of the SOA record of the copy, which the timers of the copy read.
+    pub fn soa(&self) -> &Soa<'static> {
+        &self.soa
+    }
+
+    /// The zone of the local root, which each refusal names.
+    pub fn id(&self) -> &ZoneId {
+        &self.id
+    }
+
+    /// How many records the copy holds: each record as its source sent it, once by its identity.
+    /// This is what the copy spends of the budget of a set ([`crate::MAX_SET_RECORDS`]).
+    pub fn received_len(&self) -> usize {
+        self.received.held.len()
+    }
+
+    /// The octets that the copy holds, as an estimate: each record as its source sent it, with its
+    /// key, as [`Copy::footprint`](super::Copy::footprint) counts the records of a copy. No zone
+    /// is built, so no zone counts.
+    pub fn footprint(&self) -> usize {
+        crate::footprint::sum([
+            self.received.footprint(),
+            dns_proto::heap_block(self.id.0.capacity()),
+            self.soa.mname.heap_bound(),
+            self.soa.rname.heap_bound(),
+        ])
+    }
 }
 
-/// The serial of the one SOA record at the root among `records`. Two SOA records at the root
+/// The fields of the one SOA record at the root among `records`. Two SOA records at the root
 /// refuse them, then one below the root, the first in canonical order, then none at all. The root
 /// comes first in canonical order, so this is the refusal that the compile of a zone gives for the
 /// same records, but `TwoSoa` holds the count of every SOA record at the root, where the compile
 /// stops at the second.
-fn apex_serial<'r>(
+fn apex_soa<'r>(
     id: &ZoneId,
     records: impl Iterator<Item = &'r Record<'static>>,
-) -> Result<Serial, ZoneError> {
+) -> Result<Soa<'static>, ZoneError> {
     let mut soas: Vec<&Record<'static>> = records
         .filter(|record| record.record_type() == RecordType::SOA)
         .collect();
@@ -142,7 +176,7 @@ fn apex_serial<'r>(
         });
     }
     match soas.first().map(|record| &record.rdata) {
-        Some(RData::Soa(fields)) => Ok(fields.serial),
+        Some(RData::Soa(fields)) => Ok(fields.clone()),
         _ => Err(ZoneError::NoSoa {
             id: id.clone(),
             apex: Name::root(),

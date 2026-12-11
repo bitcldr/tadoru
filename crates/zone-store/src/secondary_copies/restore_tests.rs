@@ -567,7 +567,9 @@ mod mounts {
     /// `openat2`, where another device stands for the mount: a bind mount of the same device is
     /// then not told apart. With no `openat2`, a stage at a mount of another device, here a tmpfs
     /// with no file in it, is refused by the device too.
-    /// Breaks: read the copy of a start by the plain open, or take every device in the fallback.
+    /// The copy of a local root at a mount is refused as the copy of a secondary is.
+    /// Breaks: read the copy of a start by the plain open, or take every device in the fallback,
+    /// or let the read of a root at a start skip the mount.
     #[test]
     fn a_mount_at_a_zone_gives_a_start_no_copy() {
         in_a_namespace(
@@ -588,6 +590,12 @@ mod mounts {
                 };
                 bind(&other_root.join("zones/lab"), &target);
                 mount(read_at_start(&root, &id, &apex), "a bind mount");
+                // The copy of a local root at the zone is refused the same way.
+                let root_read = read_root_at_start(&root, &id);
+                assert!(
+                    matches!(root_read, Err(CopyUnread::Place(PlaceError::MountPoint(_)))),
+                    "the copy of a root: {root_read:?}"
+                );
                 let status = Command::new("umount").arg(&target).status().unwrap();
                 assert!(status.success());
 
