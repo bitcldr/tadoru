@@ -855,7 +855,9 @@ impl ConfigManager {
         else {
             return NextStart::Unknown;
         };
-        let zone = at_head.zone;
+        let Some(zone) = at_head.zone.into_zone() else {
+            return NextStart::Unknown;
+        };
         let apex = zone.apex().wire().to_ascii_lowercase();
         let look = state::SerialWitness::look(&self.roots.state.path);
         // The mark of a spent history stops the zone at the start whatever its candidate, as a row

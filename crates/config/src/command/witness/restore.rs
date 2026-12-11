@@ -1203,6 +1203,9 @@ pub enum RestoreOutcome {
     /// A secondary zone, whose copy no archive holds and the restore deletes: the start serves no
     /// copy of it, and it transfers again from its primaries. Its serial is not judged.
     TransfersAgain,
+    /// The zone is the local root: an archive holds no copy of it, so the walk asks the root
+    /// servers until it transfers again.
+    RootTransfersAgain,
 }
 
 /// The preview of one restored zone that moves or stops. A zone that serves as it is has none.
@@ -1230,12 +1233,17 @@ impl RestoreJudgment {
                  start it serves nothing until it transfers again from its primaries",
                 self.zone, self.apex
             ),
+            RestoreOutcome::RootTransfersAgain => format!(
+                "zone {} ({}) is a local root. An archive holds no copy, so the walk asks the \
+                 root servers until it transfers again",
+                self.zone, self.apex
+            ),
         }
     }
 
-    /// The line of each secondary zone of `restored`, the revision that a restore puts back, in
-    /// the order of the ids: each transfers again, whatever the witness holds, so it needs no
-    /// judgment.
+    /// The line of each secondary zone and of the local root of `restored`, the revision that a
+    /// restore puts back, in the order of the ids: each transfers again, whatever the witness
+    /// holds, so it needs no judgment.
     pub fn transfers_again(restored: &crate::Unserved) -> Vec<Self> {
         let mut judged: Vec<Self> = restored
             .zones
@@ -1247,6 +1255,11 @@ impl RestoreJudgment {
                 outcome: RestoreOutcome::TransfersAgain,
             })
             .collect();
+        judged.extend(restored.local_root.as_ref().map(|root| Self {
+            zone: root.id().clone(),
+            apex: dns_proto::Name::root().to_string(),
+            outcome: RestoreOutcome::RootTransfersAgain,
+        }));
         judged.sort_by(|a, b| a.zone.cmp(&b.zone));
         judged
     }

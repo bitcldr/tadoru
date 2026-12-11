@@ -17,7 +17,7 @@ use crate::command::copies::root::{RootAside, RootUse};
 use crate::command::copies::{LoadRefused, hooks};
 
 /// The mark of a copy that a load verified.
-const VERIFIED: CopyMark = CopyMark::Verified {
+pub(super) const VERIFIED: CopyMark = CopyMark::Verified {
     scheme: zone::zonemd::Scheme::Simple,
     algorithm: zone::zonemd::HashAlgorithm::Sha384,
 };
@@ -30,7 +30,7 @@ const SIGNER: &str = ". 172800 IN DNSKEY \\# 8 0101030803010001\n\
 
 /// The copy of the root at `serial` with `lines` and the records of a signer, and a ZONEMD record
 /// whose digest holds.
-fn verified_root(serial: u32, lines: &str) -> RootRecords {
+pub(super) fn verified_root(serial: u32, lines: &str) -> RootRecords {
     let unsigned = root_of(serial, &format!("{SIGNER}{lines}"));
     let digest = zone::zonemd::simple_digest(
         &Name::root(),
@@ -45,7 +45,7 @@ fn verified_root(serial: u32, lines: &str) -> RootRecords {
 }
 
 /// [`verified_root`] with a digest of its ZONEMD record that does not hold.
-fn broken_root(serial: u32) -> RootRecords {
+pub(super) fn broken_root(serial: u32) -> RootRecords {
     let wrong = "3C".repeat(48);
     root_of(
         serial,
@@ -55,7 +55,7 @@ fn broken_root(serial: u32) -> RootRecords {
 
 /// `copy` put in place for the local root by hand under `state_root`, transferred at `now` with
 /// the deadline `expires`, marked `mark`, as a run before left it.
-fn root_left(
+pub(super) fn root_left(
     state_root: &std::path::Path,
     copy: &RootRecords,
     (now, expires): (i64, i64),
@@ -77,7 +77,7 @@ fn root_left(
 
 /// A revision `name` at `now` that a process with no witness and the kind of a local root writes
 /// over `dir`, with the server stopped.
-fn root_offline(dir: &tempfile::TempDir, name: &str, payload: Payload, now: i64) {
+pub(super) fn root_offline(dir: &tempfile::TempDir, name: &str, payload: Payload, now: i64) {
     let writer = ConfigManager::open(&roots_of(dir))
         .unwrap()
         .with_local_roots();
@@ -88,7 +88,7 @@ fn root_offline(dir: &tempfile::TempDir, name: &str, payload: Payload, now: i64)
 
 /// The primary `example.test` and the local root `root` from 192.0.2.53 under a `server.toml`
 /// that walks from the root, written with the server stopped. No start ran yet.
-fn root_dir() -> tempfile::TempDir {
+pub(super) fn root_dir() -> tempfile::TempDir {
     let (dir, manager, _live) = serving();
     drop(manager);
     let revision = Payload::Batch(vec![root_meta(&["192.0.2.53"], ""), server_toml(RECURSE)]);
@@ -98,7 +98,7 @@ fn root_dir() -> tempfile::TempDir {
 
 /// A start over `dir` at `now` of a build that takes a local root, with its witness, and `before`
 /// given the manager after its recovery.
-fn start_root_with(
+pub(super) fn start_root_with(
     dir: &tempfile::TempDir,
     now: i64,
     before: impl FnOnce(&ConfigManager),
@@ -109,7 +109,7 @@ fn start_root_with(
     (manager, live)
 }
 
-fn start_root(dir: &tempfile::TempDir, now: i64) -> (ConfigManager, Arc<Live>) {
+pub(super) fn start_root(dir: &tempfile::TempDir, now: i64) -> (ConfigManager, Arc<Live>) {
     start_root_with(dir, now, |_| {})
 }
 

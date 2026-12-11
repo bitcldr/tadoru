@@ -12,16 +12,17 @@
 use std::net::SocketAddr;
 use std::path::Path;
 
-use dns_proto::Name;
-use zone::ZoneId;
-use zone::copy::Copy;
+use dns_proto::{Name, Serial};
+use zone::copy::{Copy, CopyTimers};
+use zone::zonemd::ZonemdOutcome;
+use zone::{ContentDigest, ZoneId};
 
 use crate::command::ConfigManager;
 use crate::command::copies::start::{Verdict, verdict};
 use crate::command::copies::{expire_of, seconds_until, served_zone};
 use crate::live::Snapshot;
 use crate::zonemd_check::{Verification, judged};
-use crate::zones::{SecondaryZone, ZonemdPolicy};
+use crate::zones::{LocalRootZone, SecondaryZone, ZonemdPolicy};
 
 /// A secondary zone of the running revision, with its copy on the disk as the next start reads it.
 #[derive(Debug)]
@@ -41,10 +42,92 @@ pub(in crate::command) struct SecondaryAtHead {
 /// The copy of a secondary as a command reads it.
 #[derive(Debug)]
 pub(in crate::command) struct CopyAtHead {
-    /// The zone of the copy, with the values of its `zone.toml`.
-    pub zone: zone::Zone,
+    /// The zone of the copy, with the values of its `zone.toml`, or the copy of the local root.
+    pub zone: AtHead,
     /// E, the expire that the load and the start count for the copy, in seconds.
     pub expire: u32,
+}
+
+/// What a command of the witness reads at an apex: a zone at its head, or the copy of the local
+/// root, which is in no set of zones. The zone is boxed, as it is far larger than the copy.
+#[derive(Debug)]
+pub(in crate::command) enum AtHead {
+    Zone(Box<zone::Zone>),
+    Root(RootAtHead),
+}
+
+/// The copy of the local root as a command reads it.
+#[derive(Debug)]
+pub(in crate::command) struct RootAtHead {
+    id: ZoneId,
+    apex: Name<'static>,
+    serial: Serial,
+    /// The EXPIRE of the SOA of the copy.
+    expire: u32,
+    /// The witness digest of the records of the copy.
+    digest: ContentDigest,
+    /// Whether `zone.toml` turns the local root on.
+    enabled: bool,
+}
+
+impl AtHead {
+    pub(in crate::command) fn id(&self) -> &ZoneId {
+        match self {
+            Self::Zone(zone) => zone.id(),
+            Self::Root(root) => &root.id,
+        }
+    }
+
+    pub(in crate::command) fn apex(&self) -> &Name<'static> {
+        match self {
+            Self::Zone(zone) => zone.apex(),
+            Self::Root(root) => &root.apex,
+        }
+    }
+
+    /// The apex as the witness keys it.
+    pub(in crate::command) fn wire(&self) -> Vec<u8> {
+        self.apex().wire().to_ascii_lowercase()
+    }
+
+    pub(in crate::command) fn serial(&self) -> Serial {
+        match self {
+            Self::Zone(zone) => zone.soa().serial,
+            Self::Root(root) => root.serial,
+        }
+    }
+
+    /// The EXPIRE of the SOA.
+    pub(in crate::command) fn soa_expire(&self) -> u32 {
+        match self {
+            Self::Zone(zone) => zone.soa().expire,
+            Self::Root(root) => root.expire,
+        }
+    }
+
+    pub(in crate::command) fn digest(&self) -> ContentDigest {
+        match self {
+            Self::Zone(zone) => zone.digest(),
+            Self::Root(root) => root.digest,
+        }
+    }
+
+    /// Whether the witness keeps a row for it: a zone of an operator that is on and serves a
+    /// serial, or a local root that is on.
+    pub(in crate::command) fn witnessed(&self) -> bool {
+        match self {
+            Self::Zone(zone) => super::super::witnessed(zone),
+            Self::Root(root) => root.enabled,
+        }
+    }
+
+    /// The zone, and `None` for the copy of the local root.
+    pub(in crate::command) fn into_zone(self) -> Option<zone::Zone> {
+        match self {
+            Self::Zone(zone) => Some(*zone),
+            Self::Root(_) => None,
+        }
+    }
 }
 
 impl ConfigManager {
@@ -87,8 +170,56 @@ impl ConfigManager {
                 copy,
             });
         }
+        if let Some(root) = snapshot.local_root.as_ref() {
+            let apex = Name::root();
+            if only.is_none_or(|only| apex.wire().eq_ignore_ascii_case(only)) {
+                found.push(SecondaryAtHead {
+                    id: root.id().clone(),
+                    apex,
+                    enabled: root.enabled(),
+                    primaries: root.sources().iter().copied().collect(),
+                    copy: root_at_head(&self.roots.state.path, root),
+                });
+            }
+        }
         found
     }
+}
+
+/// The copy of the local root `root` read from `state_root` by the rules of a root and verified
+/// as the start verifies it, with E from the clamps of `[zones]`, or why the start takes none. A
+/// copy whose verification is not `Verified` is no copy for a command, whatever its mark.
+fn root_at_head(state_root: &Path, root: &LocalRootZone) -> Result<CopyAtHead, String> {
+    let stored = match zone_store::secondary_copies::read_root_at_start(state_root, root.id()) {
+        Ok(Some(stored)) => stored,
+        Ok(None) => return Err(String::from("holds no copy on the disk")),
+        Err(unread) => return Err(format!("holds a copy that does not read: {unread}")),
+    };
+    let copy = stored.copy();
+    let serial = copy.serial();
+    let verification = Verification::of_root(copy);
+    if !matches!(verification.outcome, ZonemdOutcome::Verified { .. }) {
+        return Err(format!(
+            "holds a copy at serial {serial} that fails its ZONEMD verification, so the next start \
+             moves it aside to {}",
+            zone_store::secondary_copies::DAMAGED
+        ));
+    }
+    let header = stored.header();
+    let timers = CopyTimers::of(copy.soa(), root.bounds());
+    let clamped = u32::try_from(timers.expire().as_secs()).unwrap_or(u32::MAX);
+    let expire = clamped.max(seconds_until(header.transferred(), header.expires()));
+    Ok(CopyAtHead {
+        zone: AtHead::Root(RootAtHead {
+            id: root.id().clone(),
+            apex: Name::root(),
+            serial,
+            expire: copy.soa().expire,
+            digest: copy.digest(),
+            enabled: root.enabled(),
+        }),
+        expire,
+    })
 }
 
 /// The copy of `secondary`, whose zone the revision serves as `served`, read from `state_root` and
@@ -129,7 +260,7 @@ fn copy_at_head(
     let copy: Copy = stored.into_copy().with_values_of(served);
     let expire = expire_of(secondary, copy.zone()).max(seconds_until(transferred, expires));
     Ok(CopyAtHead {
-        zone: copy.into_zone(),
+        zone: AtHead::Zone(Box::new(copy.into_zone())),
         expire,
     })
 }
@@ -150,8 +281,8 @@ pub(in crate::command) fn raise_way(apex: &str, primaries: &[SocketAddr]) -> Str
 }
 
 /// The secondary zones of the generation in `generation`, the directory of a revision, by the
-/// `zone.toml` of each zone that says `kind = "secondary"` or `kind = "secondary_catalog"`, each
-/// with its apex. Each zone opens through held directories with no link followed, and a
+/// `zone.toml` of each zone that says `kind = "secondary"`, `kind = "secondary_catalog"` or
+/// `kind = "local_root"`, each with its apex. Each zone opens through held directories with no link followed, and a
 /// `zone.toml` that does not read is no secondary. `None` where the directory of the generation
 /// or of its zones does not read.
 pub(in crate::command) fn secondaries_in_generation(
@@ -193,8 +324,9 @@ pub(in crate::command) fn secondaries_in_generation(
     Some(found)
 }
 
-/// The apex of the `zone.toml` with the bytes `meta`, where it says `kind = "secondary"` or
-/// `kind = "secondary_catalog"`, a kind whose copy comes from its primaries, and names a zone.
+/// The apex of the `zone.toml` with the bytes `meta`, where it says `kind = "secondary"`,
+/// `kind = "secondary_catalog"` or `kind = "local_root"`, a kind whose copy comes from its
+/// primaries, and names a zone.
 fn secondary_apex(meta: &[u8]) -> Option<Name<'static>> {
     let table = std::str::from_utf8(meta)
         .ok()?
@@ -202,7 +334,7 @@ fn secondary_apex(meta: &[u8]) -> Option<Name<'static>> {
         .ok()?;
     if !matches!(
         table.get("kind")?.as_str()?,
-        crate::zones::SECONDARY | crate::zones::SECONDARY_CATALOG
+        crate::zones::SECONDARY | crate::zones::SECONDARY_CATALOG | crate::zones::LOCAL_ROOT
     ) {
         return None;
     }

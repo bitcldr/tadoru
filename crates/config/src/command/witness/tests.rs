@@ -1086,6 +1086,10 @@ mod restores;
 #[cfg(debug_assertions)]
 mod rollback_edges;
 mod rollbacks;
+// The commands of the witness at the root use the fixtures of `commands` and a seam of the witness,
+// which build with debug assertions.
+#[cfg(debug_assertions)]
+mod root_commands;
 mod root_loads;
 mod root_revisions;
 mod root_starts;

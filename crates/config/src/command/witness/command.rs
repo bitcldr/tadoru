@@ -24,7 +24,7 @@ use crate::command::WitnessHandle;
 mod secondaries;
 
 use secondaries::secondaries_in_generation;
-use secondaries::{SecondaryAtHead, raise_way};
+use secondaries::{AtHead, SecondaryAtHead, raise_way};
 
 /// What `list` finds, beside the mark `witness_since`.
 #[derive(Debug)]
@@ -329,8 +329,9 @@ fn crash_here(point: WitnessCommandStop) -> Result<(), WitnessCommandError> {
 /// A zone of the running revision as the next start serves it, read with the server stopped.
 #[derive(Debug)]
 pub(in crate::command) struct ZoneAtHead {
-    /// The zone at its head: its files with its journal replayed, or its files.
-    pub zone: zone::Zone,
+    /// The zone at its head: its files with its journal replayed, or its files, or the copy of a
+    /// secondary or of the local root.
+    pub zone: AtHead,
     /// The freeze of the zone as `accept` and `raise` hold it to the bound from H.
     pub head: state::FreezeHead,
     /// Why the reading stops the zone for its journal, where it does.
@@ -484,8 +485,14 @@ fn listed_copies(
         else {
             continue;
         };
-        let copy = match zone_store::secondary_copies::read_at_start(state_root, zone, apex) {
-            Ok(Some(stored)) => Ok(stored.copy().zone().soa().serial),
+        let read = match apex.is_root() {
+            true => zone_store::secondary_copies::read_root_at_start(state_root, zone)
+                .map(|stored| stored.map(|stored| stored.copy().serial())),
+            false => zone_store::secondary_copies::read_at_start(state_root, zone, apex)
+                .map(|stored| stored.map(|stored| stored.copy().zone().soa().serial)),
+        };
+        let copy = match read {
+            Ok(Some(serial)) => Ok(serial),
             Ok(None) => Err(String::from("holds no copy on the disk")),
             Err(unread) => Err(format!("holds a copy that does not read: {unread}")),
         };
@@ -519,7 +526,7 @@ fn accepted_write(
 ) -> Result<WitnessWrite, String> {
     let zone = &held.zone;
     let (id, apex) = (zone.id(), zone.apex());
-    let wire = super::apex_of(zone);
+    let wire = zone.wire();
     if let Some(reason) = &held.stopped {
         return Err(format!(
             "zone {id} is stopped for its journal: {reason}. Mend its journal, then accept again"
@@ -538,7 +545,7 @@ fn accepted_write(
         state::FreezeHead::FrozenAt(head) => Some(head),
         state::FreezeHead::NotFrozen => None,
     };
-    let serial = zone.soa().serial;
+    let serial = zone.serial();
     let digest = zone.digest();
     if let Some(row) = row
         && held.copied
@@ -592,7 +599,7 @@ fn accepted_write(
             spent_at: None,
         },
         head: held.head,
-        stated_expire: Some(max_expire.unwrap_or(held.expire.unwrap_or(zone.soa().expire))),
+        stated_expire: Some(max_expire.unwrap_or(held.expire.unwrap_or(zone.soa_expire()))),
     })
 }
 
@@ -602,7 +609,7 @@ fn accepted_write(
 fn copy_checks(held: &ZoneAtHead, row: &state::WitnessRow) -> Result<(), String> {
     let zone = &held.zone;
     let (id, apex) = (zone.id(), zone.apex());
-    let serial = zone.soa().serial;
+    let serial = zone.serial();
     let reset = format!(
         "run `tadoru zone witness reset {apex}`, which deletes the row and the copy, and start the \
          server: the zone transfers again and starts a new history at the serial of its primary"
@@ -863,8 +870,8 @@ impl WitnessHandle<'_> {
 }
 
 impl ConfigManager {
-    /// The secondary zone of the running revision at the apex `wire`, turned on or off, with its
-    /// primaries for the words of a raise, or `None` where no secondary holds the apex. The
+    /// The secondary zone or the local root of the running revision at the apex `wire`, turned on
+    /// or off, with its primaries for the words of a raise, or `None` where none holds the apex. The
     /// primaries are empty where the settings of the zone, or the revision with its journals, do
     /// not read.
     ///
@@ -886,6 +893,15 @@ impl ConfigManager {
         let unserved = self
             .snapshot_of(revision)
             .map_err(|error| refused(error.to_string()))?;
+        // The local root is in no set of zones: its copy is at the root.
+        if let Some(root) = unserved
+            .local_root
+            .as_ref()
+            .filter(|_| dns_proto::Name::root().wire().eq_ignore_ascii_case(wire))
+        {
+            let sources = root.sources().iter().copied().collect();
+            return Ok(Some((root.id().clone(), sources)));
+        }
         let Some(zone) = unserved
             .zones
             .iter()
@@ -1001,7 +1017,7 @@ impl WitnessHandle<'_> {
         let (heads, uncopied) = self.manager.heads_and_copies(Some(&wire), now)?;
         let at_apex = heads
             .iter()
-            .find(|held| super::witnessed(&held.zone) && super::apex_of(&held.zone) == wire);
+            .find(|held| held.zone.witnessed() && held.zone.wire() == wire);
         let rows = opened.store.read_all()?;
         if let Some(past) = rows.past_bound.iter().find(|row| row.apex == wire) {
             return Err(WitnessCommandError::Refused(format!(
@@ -1089,7 +1105,7 @@ impl WitnessHandle<'_> {
         };
         let stated = match (max_expire, at_apex) {
             (Some(stated), _) => stated,
-            (None, Some(held)) => held.expire.unwrap_or(held.zone.soa().expire),
+            (None, Some(held)) => held.expire.unwrap_or(held.zone.soa_expire()),
             // A secondary with no copy that the start serves holds no EXPIRE of its own.
             (None, None) if let Some(secondary) = uncopied => {
                 let why = secondary.copy.as_ref().err().map_or("", String::as_str);
@@ -1225,7 +1241,7 @@ impl ConfigManager {
                 let doubted = replayed.doubts.iter().any(|(doubted, _)| doubted == id);
                 ZoneAtHead {
                     head: freeze_head(zone, frozen, doubted, stopped.is_some()),
-                    zone: zone.clone(),
+                    zone: AtHead::Zone(Box::new(zone.clone())),
                     stopped,
                     expire: None,
                     copied: false,
@@ -1266,9 +1282,9 @@ impl WitnessHandle<'_> {
         };
         let mut writes: Vec<WitnessWrite> = Vec::new();
         let mut left_out = Vec::new();
-        for held in heads.iter().filter(|held| super::witnessed(&held.zone)) {
+        for held in heads.iter().filter(|held| held.zone.witnessed()) {
             let zone = &held.zone;
-            let apex = super::apex_of(zone);
+            let apex = zone.wire();
             let row = rows.rows.iter().find(|row| row.apex == apex);
             if !stopped_by_witness(&apex) {
                 continue;
