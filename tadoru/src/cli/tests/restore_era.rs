@@ -342,7 +342,8 @@ fn an_archive_with_no_ledger_closes_the_answers_of_the_ledger_here() {
 }
 
 /// Where the ledger here cannot be closed and the archive carries none, the restore refuses
-/// before its mark, and replaces nothing.
+/// before its mark, and replaces nothing. The preview names that refusal. Break: the preview
+/// checks no ledger here.
 #[cfg(debug_assertions)]
 #[test]
 fn an_archive_with_no_ledger_over_a_ledger_at_its_maximum_is_refused() {
@@ -357,6 +358,15 @@ fn an_archive_with_no_ledger_over_a_ledger_at_its_maximum_is_refused() {
     each_key_answers(root);
     let archive = dir.path().join("backup.tar.gz");
     archive_with_no_ledger(&roots, &archive);
+    // The preview names the refusal of the run from its copy of the ledger here.
+    let said = previewed(&roots, &archive);
+    let named = said
+        .lines()
+        .find(|line| line.starts_with("with --yes, this restore is refused: "))
+        .unwrap_or_else(|| panic!("{said}"));
+    assert!(named.contains("at its maximum"), "{said}");
+    assert!(named.contains("of this state root"), "{said}");
+    assert!(!named.contains("Nothing was replaced"), "{said}");
     let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
     assert!(refused.contains("at its maximum"), "{refused}");
     assert!(refused.contains("of this state root"), "{refused}");
@@ -697,10 +707,10 @@ pub(super) fn the_mark_refuses(roots: &Roots, dir: &Path) {
 
 /// A restore that stops inside its files, right before and right after `control.sqlite` is in
 /// place, through the stop of `state::backup::put_in_place`: the mark stands, and refuses a backup.
-/// Before, the ledger here is as it was. After, the archive's ledger is in place before the era
-/// moves, and its rows answer again through the store, which reads no mark. A rerun of the same
-/// archive closes them, once. Review found the mark and the files written by the test rather than
-/// by the restore.
+/// Before, the ledger here is as it was. After, the archive's ledger is in place with its era moved
+/// already, because the era moves in the staged copy before the mark, so its rows stay closed. A
+/// rerun of the same archive moves it from the archive again, once. Break: move the era after the
+/// files (the rows of the archive answer at the stop after the ledger).
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_that_stops_among_its_files_is_finished_by_a_rerun() {
@@ -720,20 +730,8 @@ fn a_restore_that_stops_among_its_files_is_finished_by_a_rerun() {
         let stopped = stopped.unwrap_err();
         assert!(stopped.contains("a test stopped the restore"), "{stopped}");
         the_mark_refuses(&roots, dir.path());
-        match side {
-            Side::Before => {
-                assert_eq!(era_of(root), 2);
-                assert_eq!(answers(root, 3), ["new", "owed", "owed"]);
-            }
-            Side::After => {
-                assert_eq!(era_of(root), 1);
-                assert_eq!(
-                    answers(root, 3),
-                    ["held", "held", "held"],
-                    "the archive answers"
-                );
-            }
-        }
+        assert_eq!(era_of(root), 2, "{side:?}");
+        assert_eq!(answers(root, 3), ["new", "owed", "owed"], "{side:?}");
         restore(&roots, &archive, None, true, "0.1.0").unwrap();
         assert!(!state::backup::unfinished(root));
         assert_eq!(era_of(root), 2, "{side:?}");
@@ -741,15 +739,15 @@ fn a_restore_that_stops_among_its_files_is_finished_by_a_rerun() {
     }
 }
 
-/// A restore that stops after the era moved, after the manager opens, after the adoption, or after
-/// the reconcile, before its mark clears: the era is the archive's plus one, the mark refuses a
-/// backup, and a rerun of the same archive finishes with the same era, not one more. The archive
-/// carries the part `auth` with a session, which ended before the era moved.
+/// A restore that stops after its publication, after the manager opens, after the adoption, or
+/// after the reconcile, before its mark clears: the era is the archive's plus one, the mark refuses
+/// a backup, and a rerun of the same archive finishes with the same era, not one more. The archive
+/// carries the part `auth` with a session, which ended in the build.
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
     for step in [
-        "after the era",
+        "after the publication",
         "after the manager",
         "after the adoption",
         "after the reconcile",
@@ -797,8 +795,8 @@ fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
         super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
         let stopped = stopped.unwrap_err();
         assert!(stopped.contains(step), "{stopped}");
-        // The session of the archive is gone at each stop: the accounts go in place before the era
-        // moves. Review found the step unproven.
+        // The session of the archive is gone at each stop: the build that the publication put in
+        // place ended it. Review found the step unproven.
         let session = state::AuthStore::open(root)
             .unwrap()
             .session("a-session")
@@ -879,7 +877,7 @@ fn an_archive_whose_ledger_is_from_before_migrations_11_and_12_is_closed() {
 /// What the preview of a restore of `archive` writes to its report, which passes. The plan of the
 /// files goes to the standard output, and the lines from the check of the ledger here to the end go
 /// to the report. Review found the preview line of the check untested.
-fn previewed(roots: &Roots, archive: &Path) -> String {
+pub(super) fn previewed(roots: &Roots, archive: &Path) -> String {
     let mut report = Vec::new();
     restore_reporting(roots, archive, None, false, "0.1.0", &mut report).unwrap();
     let report = String::from_utf8(report).unwrap();

@@ -147,6 +147,19 @@ pub fn restore_can_empty(
     planned(pinned, accounts, Mode::Run(witness)).map(|(planned, _)| planned)
 }
 
+/// Delete each folder of a check of a restore that a crash left in the state root of `pinned`,
+/// before a run with `--yes` makes its own copies: those folders hold copies of the accounts, the
+/// password hashes and the sessions of the node. A dry run deletes none of them.
+///
+/// # Errors
+///
+/// A state root that is no longer at its path, and a folder that cannot be deleted.
+pub fn restore_leftovers_removed(pinned: &PinnedRoot) -> Result<(), StateFileError> {
+    pinned.still_at_its_path()?;
+    leftovers_removed(pinned.path(), SCRATCH_PREFIX)?;
+    Ok(())
+}
+
 /// [`restore_can_empty`] for the dry run of a restore, which reads the witness of the node from
 /// the same copy of the file, and never from the file of the node. Where no file stands, it sorts
 /// the node by its names alone: a `-wal`, a `-shm` or a `-journal` reads as a lost witness, as in

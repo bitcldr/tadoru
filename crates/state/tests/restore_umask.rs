@@ -55,6 +55,7 @@ fn a_restore_under_a_narrow_umask_gives_the_modes_that_the_server_writes() {
             Path::new("backup.tar.gz"),
             &staged.manifest,
             &staged.sealed,
+            state::NodeMark::Known(None),
         );
         let placed = marked.and_then(|()| put_in_place(&staged, &pinned));
         let retried = mark_allows(&pinned, &staged.manifest, &staged.sealed);

@@ -403,16 +403,43 @@ fn an_archive_at_12_comes_in_and_the_ticks_take_its_old_rows_after_the_hold() {
     );
 }
 
-/// A ledger that the check at its open refuses stops the start, with the words that the row of
-/// the troubleshooting names. A restore with the ledger in place refuses before it replaces
-/// anything, because it reads the ledger here. The way out of that row: stop the server, move
-/// `control.sqlite` and each side file of it aside, and restore an archive that carries a ledger.
-/// The restore then takes the ledger of the archive, and the next open of the manager, as at a
-/// start, goes on. Break: the check names another table in its refusal, so the words of the row
-/// do not match.
+/// An archive that carries no ledger keeps the ledger here, so a ledger here that the check at
+/// its open refuses refuses the restore before the mark, and the preview names the same refusal
+/// from its copy of that ledger. Nothing of the node changes. Break: the preview checks no ledger
+/// here, and names no refusal.
 #[cfg(debug_assertions)]
 #[test]
-fn a_ledger_that_the_start_refuses_comes_back_by_a_restore_once_moved_aside() {
+fn a_kept_ledger_that_does_not_read_refuses_the_preview_and_the_run_alike() {
+    let (dir, roots) = adopted();
+    let root = &roots.state.path;
+    let archive = dir.path().join("backup.tar.gz");
+    archive_with_no_ledger(&roots, &archive);
+    rusqlite::Connection::open(root.join(state::control::FILE))
+        .unwrap()
+        .execute_batch("CREATE TRIGGER extra AFTER INSERT ON journals BEGIN SELECT 1; END")
+        .unwrap();
+    let before = super::digests_under(root);
+    let words = "this archive carries no control.sqlite, so the restore keeps the one here, and \
+                 that one does not read";
+    let said = super::restore_era::previewed(&roots, &archive);
+    let named = format!("with --yes, this restore is refused: {words}");
+    assert!(said.lines().any(|line| line.starts_with(&named)), "{said}");
+    let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(refused.starts_with(words), "{refused}");
+    assert!(!state::backup::unfinished(root));
+    assert_eq!(super::digests_under(root), before);
+}
+
+/// A ledger that the check at its open refuses stops the start, with the words that the row of
+/// the troubleshooting names. A restore of an archive that carries a ledger then ends with that
+/// ledger in place: the copy of the ledger here takes the branch of damage, whose rows the restore
+/// reads by point reads alone, and the ledger here keeps its bytes until the files go in. The next
+/// open of the manager, as at a start, goes on. The preview says what the run does: it names no
+/// refusal. Breaks: the check names another table in its refusal, so the words of the row do not
+/// match; refuse the damage of the copy of the ledger here, in the run or in the preview.
+#[cfg(debug_assertions)]
+#[test]
+fn a_ledger_that_the_start_refuses_comes_back_by_a_restore() {
     let (dir, roots) = adopted();
     let root = &roots.state.path;
     let archive = dir.path().join("backup.tar.gz");
@@ -430,25 +457,20 @@ fn a_ledger_that_the_start_refuses_comes_back_by_a_restore_once_moved_aside() {
         "{refused}"
     );
     let before = std::fs::read(root.join(state::control::FILE)).unwrap();
-    let in_place = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
-    assert!(
-        in_place.contains("row of the part control holds"),
-        "{in_place}"
-    );
-    assert!(!state::backup::unfinished(root));
+    let said = super::restore_era::previewed(&roots, &archive);
+    assert!(!said.contains("with --yes,"), "{said}");
     assert_eq!(
         std::fs::read(root.join(state::control::FILE)).unwrap(),
         before
     );
-
-    let aside = dir.path().join("aside");
-    std::fs::create_dir(&aside).unwrap();
-    for side in ["", "-wal", "-shm"] {
-        let name = format!("{}{side}", state::control::FILE);
-        if root.join(&name).exists() {
-            std::fs::rename(root.join(&name), aside.join(&name)).unwrap();
-        }
-    }
+    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some("after the mark")));
+    let stopped = restore(&roots, &archive, None, true, "0.1.0");
+    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
+    assert!(stopped.unwrap_err().contains("after the mark"));
+    assert_eq!(
+        std::fs::read(root.join(state::control::FILE)).unwrap(),
+        before
+    );
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
     assert!(!state::backup::unfinished(root));
     let manager = config::ConfigManager::open(&roots).unwrap();

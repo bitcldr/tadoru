@@ -164,10 +164,12 @@ pub(super) const MIGRATION_22: &str = "
         CHECK (q_new_last IS NULL OR q_new_last BETWEEN 0 AND 4294967295);
 ";
 
-const COLUMNS: &str = "command, kind, actor, lineage, history_lost, intent_version, fingerprint,
+pub(super) const COLUMNS: &str =
+    "command, kind, actor, lineage, history_lost, intent_version, fingerprint,
     summary, state, received_at, settled_at";
 
-const ROW_COLUMNS: &str = "apex, old_first, old_serial, old_digest, old_version, old_state,
+pub(super) const ROW_COLUMNS: &str =
+    "apex, old_first, old_serial, old_digest, old_version, old_state,
     new_first, new_serial, new_digest, new_version, new_state, stated_expire, q_old_until,
     q_old_expire, q_new_until, q_new_expire, stated_old_first, stated_old_last, q_old_first,
     q_old_last, q_new_first, q_new_last";

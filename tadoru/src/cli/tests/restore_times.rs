@@ -1,6 +1,6 @@
 //! The times of records over a backup and a restore: a backup does not copy `state.sqlite`, which
-//! holds them, and a restore empties them in it, under its mark and before any file is replaced,
-//! at each run.
+//! holds them, and a restore puts a new state file with no time in its place, after every other
+//! file, at each run.
 
 use std::os::unix::fs::MetadataExt as _;
 
@@ -11,6 +11,9 @@ use state::{Switch, Timed, TimesFound, TimesHead, TimesPoint, TimesStart, TimesW
 use super::*;
 use crate::cli::archive::backup;
 use crate::cli::restore::{deletion_lines, restore, restore_reporting};
+
+/// The name that the state file of the node goes aside to, where a restore publishes its build.
+const REPLACED: &str = "state.sqlite.replaced";
 
 /// The paths of the state file and its side files under `root`.
 fn names(root: &Path) -> [PathBuf; 4] {
@@ -185,7 +188,7 @@ fn replaced_by_the_restore(roots: &Roots, archive: &Path) {
     assert!(
         beside_the_file(root)
             .iter()
-            .any(|path| path.to_string_lossy().ends_with(".damaged")),
+            .any(|path| path.to_string_lossy().ends_with(REPLACED)),
         "{:?}",
         beside_the_file(root)
     );
@@ -339,22 +342,20 @@ fn a_backup_does_not_copy_the_times_of_records() {
     assert_eq!(carried, Vec::<&Path>::new());
 }
 
-/// A restore leaves no row: the rows in the file and in its `-wal` are gone, the file stays in
-/// place with no copy aside, and a start finds no time. Break: empty nothing (the rows stay).
+/// A restore leaves no row: a new state file with no time takes the place of the file here, which
+/// goes aside to `state.sqlite.replaced` with its rows, and a start finds no time. Break: publish
+/// the file of the node as the build (the rows stay).
 #[test]
 fn a_restore_leaves_no_row() {
     let (_dir, roots, archive) = archived();
-    let before = std::fs::metadata(roots.state.path.join(FILE))
-        .unwrap()
-        .ino();
+    let root = &roots.state.path;
+    let before = std::fs::metadata(root.join(FILE)).unwrap().ino();
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
-    assert!(!state::backup::unfinished(&roots.state.path));
+    assert!(!state::backup::unfinished(root));
     assert_eq!(
-        std::fs::metadata(roots.state.path.join(FILE))
-            .unwrap()
-            .ino(),
+        std::fs::metadata(root.join(REPLACED)).unwrap().ino(),
         before,
-        "the restore empties the part in place"
+        "the file of the node goes aside"
     );
     no_time_after(&roots, "a run with no stop");
 }
@@ -381,7 +382,7 @@ fn a_restore_over_a_damaged_part_makes_it_again_empty() {
     assert!(
         beside_the_file(root)
             .iter()
-            .any(|path| path.to_string_lossy().ends_with(".damaged")),
+            .any(|path| path.to_string_lossy().ends_with(REPLACED)),
         "{:?}",
         beside_the_file(root)
     );
@@ -405,24 +406,24 @@ fn a_preview_keeps_the_times_of_records() {
     assert_eq!(rows_of_home(&roots.state.path), 2);
 }
 
-/// A restore that a crash cut short after its mark and before the empty leaves the rows, and the
-/// same archive again empties them. One cut after the empty and before the files finds them gone
-/// already, so the empty comes before any file is replaced, and the run again ends with no time.
-/// Breaks: empty only at a run that finds no mark (a run after a crash leaves the rows), or empty
-/// after the files are in place (the rows stand at the stop before the files).
+/// A restore that a crash cut short after its mark, before or among its files, leaves the file of
+/// the node with its rows in place, because its build goes in last, and the same archive again ends
+/// with no time. Breaks: publish the build before the files (the rows are gone at the stop before
+/// the publication), or publish nothing at a run that finds a mark (the rows stay).
 #[test]
 fn a_restore_that_a_crash_cut_short_empties_them_at_its_next_run() {
-    for step in ["after the mark", "before the files"] {
+    for step in [
+        "after the mark",
+        "before the files",
+        "before the publication",
+    ] {
         let (_dir, roots, archive) = archived();
         super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some(step)));
         let stopped = restore(&roots, &archive, None, true, "0.1.0");
         super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
         assert!(stopped.unwrap_err().contains(step));
         assert!(state::backup::unfinished(&roots.state.path), "{step}");
-        match step {
-            "after the mark" => assert_eq!(rows_of_home(&roots.state.path), 2, "{step}"),
-            _ => assert_eq!(rows_of_home(&roots.state.path), 0, "{step}"),
-        }
+        assert_eq!(rows_of_home(&roots.state.path), 2, "{step}");
         restore(&roots, &archive, None, true, "0.1.0")
             .unwrap_or_else(|error| panic!("{step}: {error}"));
         assert!(!state::backup::unfinished(&roots.state.path), "{step}");
@@ -457,7 +458,8 @@ fn the_preview_names_the_state_file_whose_times_it_empties() {
         lines.last().map(String::as_str),
         Some(
             format!(
-                "it empties the times of records in {}",
+                "a new state file with the accounts of this node and no time of records takes \
+                 the place of {}, and the old one goes aside",
                 root.join(FILE).display()
             )
             .as_str()
@@ -716,7 +718,7 @@ fn a_restore_over_a_part_with_a_table_gone_makes_it_again_empty() {
         assert!(
             beside_the_file(root)
                 .iter()
-                .any(|path| path.to_string_lossy().ends_with(".damaged")),
+                .any(|path| path.to_string_lossy().ends_with(REPLACED)),
             "{table}: {:?}",
             beside_the_file(root)
         );
@@ -844,7 +846,7 @@ fn salvaged_by_the_restore(roots: &Roots, archive: &Path, words: &str) {
     assert!(
         beside_the_file(root)
             .iter()
-            .any(|path| path.to_string_lossy().ends_with(".damaged")),
+            .any(|path| path.to_string_lossy().ends_with(REPLACED)),
         "{:?}",
         beside_the_file(root)
     );
@@ -918,8 +920,8 @@ fn a_value_past_the_bound_in_the_parts_is_made_again_by_a_restore() {
 }
 
 /// A marker of a salvage whose new file is gone, with no state file, refuses a restore with
-/// `--yes` before its mark, and the preview names the refusal: the finish of that publication
-/// after the mark would refuse it. Break: ask nothing more of a file where a marker stands.
+/// `--yes` before its mark, and the preview names the marker and changes nothing: the finish of
+/// that publication refuses. Break: a preview that takes the marker for none.
 // The stop of a publication is a hook of a build with debug assertions alone.
 #[cfg(debug_assertions)]
 #[test]
@@ -935,25 +937,23 @@ fn a_publication_that_cannot_finish_refuses_a_restore_before_the_mark() {
     let mut report = Vec::new();
     restore_reporting(&roots, &archive, None, false, "0.1.0", &mut report).unwrap();
     let report = String::from_utf8(report).unwrap();
+    let marker = root.join(state::publish::MARKER).display().to_string();
     assert!(
-        report.contains("with --yes, the restore cannot empty the times of records, because"),
+        report.contains(&format!(
+            "{marker}: the publication of the state file of a salvage"
+        )) && report.contains("nothing was replaced"),
         "{report}"
     );
+    assert!(!state::backup::unfinished(root));
     let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
-    assert!(
-        refused.starts_with("the restore cannot empty the times of records, because")
-            && refused.contains(&root.join(state::publish::MARKER).display().to_string()),
-        "{refused}"
-    );
+    assert!(refused.contains(&marker), "{refused}");
     assert!(!state::backup::unfinished(root));
     assert!(root.join(state::publish::MARKER).exists());
 }
 
-/// A marker of the publication of a restore, which no code of this build finishes, refuses this
-/// restore with `--yes` before its mark, with words that say a later build began it and how to go
-/// on, and no advice to run the same restore again. Breaks: let the check before the mark take a
-/// marker of a restore as one of a start (the finish after the mark refuses, under the mark), or
-/// refuse with the words of the start (`Run the same restore again`).
+/// A marker of the publication of a restore of another archive refuses this restore with `--yes`
+/// before its mark, with words that name both archives and say to finish the other first. Break:
+/// finish a marker of a restore whatever its archive.
 // The stop of a publication is a hook of a build with debug assertions alone.
 #[cfg(debug_assertions)]
 #[test]
@@ -974,16 +974,11 @@ fn a_marker_of_a_restore_refuses_a_restore_before_the_mark() {
 
     let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
     assert!(
-        refused.starts_with("the restore cannot empty the times of records, because")
-            && refused.contains("a later build began a restore here")
-            && refused.contains(&format!(
-                "move {} and {} aside",
-                root.join(state::publish::MARKER).display(),
-                root.join(state::publish::RESTORE_FILE).display()
-            ))
-            && !refused.contains("Run the same restore again"),
+        refused.contains("a restore of the archive 0123abcd is between its steps")
+            && refused.contains("Run the restore of 0123abcd again with --yes to finish it"),
         "{refused}"
     );
+    assert!(root.join(state::publish::RESTORE_FILE).exists());
     assert!(!state::backup::unfinished(root));
     assert!(root.join(state::publish::MARKER).exists());
 }
@@ -1028,8 +1023,10 @@ fn salvage_stopped_after_its_marker(root: &Path) {
 }
 
 /// The new file of a publication that waits, which holds the part `control` of a later build,
-/// refuses a restore before its mark, and the words name that new file, not the state file. Break:
-/// name each file of the copy as the state file.
+/// refuses a restore before its mark: the run first finishes that publication, as a start does, so
+/// the words name the state file, which that new file now is, and say that the finish came first.
+/// Breaks: build with no finish (the build of the old file, which reads, goes on); say nothing of
+/// the finish in the refusal.
 #[cfg(debug_assertions)]
 #[test]
 fn the_refusal_names_the_new_file_of_a_publication_that_waits() {
@@ -1043,21 +1040,45 @@ fn the_refusal_names_the_new_file_of_a_publication_that_waits() {
     drop(raw);
     let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
     assert!(
-        refused.contains(&format!("{}: it holds the part control", new.display())),
+        refused.contains(&format!(
+            "{}: it holds the part control",
+            root.join(FILE).display()
+        )),
+        "{refused}"
+    );
+    assert!(
+        refused.contains(
+            "(the publication of a new state file that a stop cut short was finished first)"
+        ),
         "{refused}"
     );
     assert!(!state::backup::unfinished(root));
+    assert!(!new.exists() && !root.join(state::publish::MARKER).exists());
 }
 
-/// Where a salvage waits with its new file and the old file still stands, the preview says that
-/// the run first moves the old file aside and puts the new one in its place, then empties it, and
-/// the run does so and ends. Break: leave the finish out of the preview.
+/// Where a salvage waits with its new file and the old file still stands, the preview names the
+/// publication that waits by its marker, and stops there. The lines of the plan of the deletes,
+/// which no preview reaches beside a marker now, still say that the run first moves the old file
+/// aside and puts the new one in its place, then a build takes its place, and the run does so and
+/// ends. Breaks: leave the finish out of the lines; let the preview go past the marker.
 #[cfg(debug_assertions)]
 #[test]
-fn the_preview_names_the_file_that_the_finish_of_a_salvage_moves_aside() {
+fn a_salvage_that_waits_is_named_by_the_preview_and_finished_by_the_run() {
     let (_dir, roots, archive) = archived();
     let root = &roots.state.path;
     salvage_stopped_after_its_marker(root);
+    let mut report = Vec::new();
+    restore_reporting(&roots, &archive, None, false, "0.1.0", &mut report).unwrap();
+    let report = String::from_utf8(report).unwrap();
+    let marker = root.join(state::publish::MARKER).display().to_string();
+    assert!(
+        report.ends_with(&format!(
+            "{marker}: the publication of the state file of a salvage is between its steps. \
+             Start the server to finish it, or run the restore with --yes, which finishes it \
+             first\nnothing was replaced\n"
+        )),
+        "{report}"
+    );
     let [file, wal, shm, journal] = names(root);
     let moved: Vec<String> = [wal, shm, journal, file.clone()]
         .iter()
@@ -1079,7 +1100,11 @@ fn the_preview_names_the_file_that_the_finish_of_a_salvage_moves_aside() {
         lines[lines.len() - 2..],
         [
             finish,
-            format!("it empties the times of records in {}", file.display())
+            format!(
+                "a new state file with the accounts of this node and no time of records takes \
+                 the place of {}, and the old one goes aside",
+                file.display()
+            )
         ],
         "{lines:#?}"
     );

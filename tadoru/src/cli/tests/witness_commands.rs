@@ -318,3 +318,27 @@ fn the_stated_old_serials_reach_the_row_and_the_audit() {
         assert_eq!(audit.intent.rows[0].stated_old, stated);
     }
 }
+
+/// The ids of the audit rows of the ledger of `roots`.
+#[cfg(debug_assertions)]
+pub(super) fn audit_ids(roots: &Roots) -> Vec<[u8; 16]> {
+    let control = state::ControlStore::open(&roots.state.path).unwrap();
+    let connection = control.lock_for_tests();
+    let mut statement = connection
+        .prepare("SELECT command FROM witness_commands ORDER BY command")
+        .unwrap();
+    statement
+        .query_map([], |row| row.get::<_, Vec<u8>>(0))
+        .unwrap()
+        .map(|id| <[u8; 16]>::try_from(id.unwrap()).unwrap())
+        .collect()
+}
+
+/// The state of the audit row `id` in the ledger of `roots`, or `None` where no row stands.
+pub(super) fn audit_state(roots: &Roots, id: [u8; 16]) -> Option<state::AuditState> {
+    state::ControlStore::open(&roots.state.path)
+        .unwrap()
+        .witness_command(id)
+        .unwrap()
+        .map(|audit| audit.state)
+}

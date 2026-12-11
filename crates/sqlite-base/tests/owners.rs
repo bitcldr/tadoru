@@ -158,6 +158,18 @@ const SITES: &[(&str, &str, Role)] = &[
         "before_migrations",
         Role::Owner("control.sqlite"),
     ),
+    // The copy of the ledger of the node for the preflight of a restore: the recovery of a copy of
+    // its files in a folder of the restore, and the read alone of that copy.
+    (
+        "crates/state/src/control/node_copy.rs",
+        "copied",
+        Role::Owner("control.sqlite"),
+    ),
+    (
+        "crates/state/src/control/node_copy.rs",
+        "read_alone",
+        Role::Owner("control.sqlite"),
+    ),
     // The first part of the one state file that its owner type opens.
     (
         "crates/state/src/record_times.rs",

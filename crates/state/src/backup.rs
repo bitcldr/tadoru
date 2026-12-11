@@ -2976,7 +2976,7 @@ pub fn unfinished_path(state_root: &Path) -> PathBuf {
 ///
 /// A hash of the whole manifest, so two archives are the same only when they carry
 /// the same files with the same checksums.
-fn fingerprint(manifest: &Manifest) -> String {
+pub fn fingerprint(manifest: &Manifest) -> String {
     // The whole manifest, hashed, not the revision and the second. An account change
     // does not move the configuration revision, so two archives taken in one second
     // at one revision carried different files under one fingerprint, and the wrong
@@ -2997,12 +2997,14 @@ fn fingerprint(manifest: &Manifest) -> String {
 /// handle.
 ///
 /// The second line names the files that this run leaves in the archive, because no passphrase
-/// opened them ([`Staged::sealed`]), so a run after it cannot restore fewer ([`mark_allows`]).
+/// opened them ([`Staged::sealed`]), so a run after it cannot restore fewer ([`mark_allows`]). The
+/// third holds `node`, the node mark of the first preflight, which a run again takes.
 pub fn mark_unfinished(
     root: &PinnedRoot,
     archive: &Path,
     manifest: &Manifest,
     sealed: &[PathBuf],
+    node: crate::control::NodeMark,
 ) -> Result<(), StoreError> {
     use rustix::fs::{AtFlags, OFlags};
     use std::io::Write as _;
@@ -3011,11 +3013,12 @@ pub fn mark_unfinished(
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
     let text = format!(
-        "{}\n{SEALED}{}\nA restore of {} started and did not finish.\nRun the same archive \
-         again to finish it, with the passphrase file of the first run where it had one. This \
-         server will not serve until it is gone.\n",
+        "{}\n{SEALED}{}\n{}\nA restore of {} started and did not finish.\nRun the same \
+         archive again to finish it, with the passphrase file of the first run where it had one. \
+         This server will not serve until it is gone.\n",
         fingerprint(manifest),
         serde_json::to_string(&sealed).unwrap_or_default(),
+        node_witness::line(node),
         archive.display()
     );
     let shown = unfinished_path(root.path());
@@ -3225,6 +3228,8 @@ pub use clock::{now, stamp};
 pub use mac::{
     Checked, HEAD_LIMIT, Head, Keys, MANIFEST_MAC, MOST_MEMORY_KIB, MOST_PASSES, WithoutMac,
 };
+mod node_witness;
+pub use node_witness::{marked_node_witness, publish_restore, put_kept_ledger};
 mod parts;
 pub use parts::accounts_entry;
 use parts::{PARTS_DIRECTORY, under_parts, witness_entry, written_part};

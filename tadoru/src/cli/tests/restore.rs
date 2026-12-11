@@ -470,7 +470,14 @@ fn the_same_archive_finishes_a_restore_that_left_an_empty_generation() {
     // ledger gives next, and its mark.
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
     let pinned = state::backup::PinnedRoot::open(&roots.state.path).unwrap();
-    state::backup::mark_unfinished(&pinned, &archive, &staged.manifest, &staged.sealed).unwrap();
+    state::backup::mark_unfinished(
+        &pinned,
+        &archive,
+        &staged.manifest,
+        &staged.sealed,
+        state::NodeMark::Known(None),
+    )
+    .unwrap();
     let empty = roots.state.path.join(format!("generations/{next}/zones"));
     std::fs::create_dir_all(&empty).unwrap();
 
@@ -1787,7 +1794,14 @@ fn a_mark_from_a_restore_stops_a_backup_and_another_archive() {
     // As though a restore of the first archive stopped halfway.
     let staged = state::backup::stage(&first, "0.1.0", None).unwrap();
     let pinned = state::backup::PinnedRoot::open(&roots.state.path).unwrap();
-    state::backup::mark_unfinished(&pinned, &first, &staged.manifest, &staged.sealed).unwrap();
+    state::backup::mark_unfinished(
+        &pinned,
+        &first,
+        &staged.manifest,
+        &staged.sealed,
+        state::NodeMark::Known(None),
+    )
+    .unwrap();
     drop(staged);
 
     let problem = backup(

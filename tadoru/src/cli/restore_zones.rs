@@ -340,16 +340,17 @@ pub(super) fn stub_lines(
 
 /// What a restore with `--yes` says of the stub zones of the running revision ([`stub_lines`]):
 /// the first refusal is the one it gives back, and where none is, each warning goes on `report`.
-/// It opens the state root beside its owner, as [`frozen_at_restore`] does.
+/// It reads the copy of the ledger of the node in `ledger`, as [`frozen_at_restore`] does, so it
+/// opens no database of the node.
 pub(super) fn stubs_at_restore(
     roots: &Roots,
-    staged: &state::backup::Staged,
+    (staged, ledger): (&state::backup::Staged, &Path),
     retry: bool,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
-    let stubs = ConfigManager::open_beside(roots)
+    let stubs = ConfigManager::open_beside_ledger_at(roots, ledger)
         .and_then(|mgr| mgr.stopped().stubs_at_restore(&restored_directory(staged)))
-        .map_err(|error| error.to_string());
+        .map_err(|error| shown_here(roots, ledger, &error.to_string()));
     let lines = stub_lines(stubs, retry);
     if let Some(refusal) = lines.iter().find(|line| line.refuses) {
         return Err(refusal.line.clone());
@@ -358,6 +359,15 @@ pub(super) fn stubs_at_restore(
         writeln!(report, "{}", line.line).map_err(|error| format!("the report failed: {error}"))?;
     }
     Ok(())
+}
+
+/// `why` with the path of the copy of the ledger in `ledger` named as the state root, which a person
+/// knows: the copy goes with the restore.
+fn shown_here(roots: &Roots, ledger: &Path, why: &str) -> String {
+    why.replace(
+        &ledger.display().to_string(),
+        &roots.state.path.display().to_string(),
+    )
 }
 
 /// What the dry run of a restore says of the stub zones of the running revision, judged over the
@@ -578,13 +588,13 @@ pub(super) fn restored_zones(
 /// What a restore with `--yes` says of the frozen journals of the state root: the first one that a
 /// thaw takes is the refusal it gives back, and where none is, each one that no thaw takes is a
 /// warning on `report`, which says that the restore goes on. A refusal writes no warning, so no
-/// line says that a refused restore goes on. It opens the state root beside its owner
-/// ([`ConfigManager::open_beside`]), so it sweeps no staging directory and records no first boot.
-/// The opening of `control.sqlite` can apply a migration, which the restore then replaces. A place
-/// of a journal that cannot be read refuses the restore ([`unread_refusal`]).
+/// line says that a refused restore goes on. It opens the state root beside its owner, over the
+/// copy of the ledger of the node in `ledger`, so it sweeps no staging directory, records no first
+/// boot, and opens no database of the node. A place of a journal that cannot be read refuses the
+/// restore ([`unread_refusal`]).
 pub(super) fn frozen_at_restore(
     roots: &Roots,
-    staged: &state::backup::Staged,
+    (staged, ledger): (&state::backup::Staged, &Path),
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     let journals = zone_store::journal::frozen_zones(&roots.state.path)
@@ -592,9 +602,9 @@ pub(super) fn frozen_at_restore(
     if journals.is_empty() {
         return Ok(());
     }
-    let classified = ConfigManager::open_beside(roots)
+    let classified = ConfigManager::open_beside_ledger_at(roots, ledger)
         .and_then(|manager| classify(&manager, journals))
-        .map_err(|error| error.to_string());
+        .map_err(|error| shown_here(roots, ledger, &error.to_string()));
     let lines = frozen_lines(classified, &restored_of(staged));
     if let Some(refusal) = lines.iter().find(|frozen| frozen.refuses) {
         return Err(refusal.line.clone());

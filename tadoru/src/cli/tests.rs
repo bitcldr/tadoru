@@ -177,6 +177,9 @@ mod owner_lock_fork;
 mod proxy_routes;
 /// A restore against the commands that can run beside it.
 mod restore_accounts;
+/// A restore on its build, with the files of the node kept until the mark.
+#[cfg(debug_assertions)]
+mod restore_build;
 mod restore_copies;
 /// What a restore leaves of the sessions of its archive.
 mod restore_credentials;

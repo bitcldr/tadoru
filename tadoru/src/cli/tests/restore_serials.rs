@@ -226,7 +226,7 @@ fn each_archive_onto_each_node_ends_with_the_decided_witness_and_a_run_again_too
             }
 
             let (_dir, roots) = node_of(node);
-            RESTORE_STOPS_AT.with(|at| at.set(Some("after the accounts")));
+            RESTORE_STOPS_AT.with(|at| at.set(Some("after the publication")));
             let stopped = restore(&roots, archive, None, true, "0.1.0");
             RESTORE_STOPS_AT.with(|at| at.set(None));
             assert!(stopped.is_err(), "{case}: the restore stopped");

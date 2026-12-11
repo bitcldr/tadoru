@@ -92,9 +92,8 @@ const DRY_RUN: &[&str] = &[
     "nothing was replaced. Run it again with --yes to do it",
 ];
 
-/// What the run with `--yes` prints on standard output, word for word. The reads of the part
-/// `serials` of the file here before it goes aside leave its `-wal` and its `-shm`, which go aside
-/// with it.
+/// What the run with `--yes` prints on standard output, word for word. The restore reads the file
+/// here only through copies, so it goes aside with no side file.
 const RUN: &[&str] = &[
     "<dir>/backup.tar.gz holds revision 1, written by version <version>",
     "this archive carries no MAC, so nothing checked that its files are as they were written",
@@ -114,24 +113,24 @@ const RUN: &[&str] = &[
      the sessions of the archive",
     "and it writes <dir>/config from the restored configuration",
     "1 of the rows of the copy change nothing here",
-    "a new state file with the accounts of the archive, the serial witness of the node and no \
-     time in it took the place of the one here, which went aside to <dir>/state/state.sqlite.damaged-wal, \
-     <dir>/state/state.sqlite.damaged-shm, <dir>/state/state.sqlite.damaged",
-    "<dir>/state/state.sqlite.damaged-wal, <dir>/state/state.sqlite.damaged-shm, \
-     <dir>/state/state.sqlite.damaged still hold the accounts, the password hashes and the \
-     sessions that this restore replaced: delete them once the restore checks out",
+    "1 of the rows of the copy change nothing here",
+    "restored 8 files",
+    "a new state file with the accounts of the archive, the serial witness of the node, and no \
+     time of records took the place of the one here",
     "the accounts of the archive took the place of those here, and its sessions ended, \
      because a session is one node's",
-    "restored 8 files",
-    "1 of the rows of the copy change nothing here",
+    "the state file here went aside to <dir>/state/state.sqlite.replaced, which still holds the \
+     accounts, the password hashes and the sessions that this restore replaced: delete it once \
+     the restore checks out",
     "the restored configuration is revision 2, recorded as restore:<stamp>",
 ];
 
 /// The dry run and the run with `--yes` print these lines in this order on each stream, and the run
-/// ends with the mark gone. The run prints the lines of the preflight of the witness before the
-/// files, the count of the files, then the lines of the merge. Breaks run: move the line of the
-/// files restored below the step "after the merge", and it comes after the line of the merge; print
-/// the lines of the deletions before those of the replacements in the dry run.
+/// ends with the mark gone. The run prints the lines of the preflight of the witness and of its
+/// merge into the build before the files, then the count of the files, then the lines of the
+/// publication. Breaks run: print the lines of the merge after the files, and they come after the
+/// line of the files; print the lines of the deletions before those of the replacements in the dry
+/// run.
 #[test]
 fn a_restore_prints_the_same_lines_in_the_same_order() {
     let (dir, archive) = backed_up();

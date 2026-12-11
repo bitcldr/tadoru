@@ -36,6 +36,8 @@ pub use test_hooks::{LostTable, OnOpen};
 mod freeze_statements;
 mod journal_history;
 mod ledger_prune;
+pub mod node_copy;
+pub use node_copy::{NodeCopy, NodeLedger, NodeMark};
 mod record_changes;
 mod witness_commands;
 mod write;
