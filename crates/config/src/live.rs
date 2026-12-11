@@ -18,6 +18,7 @@ use tokio::sync::watch;
 
 use crate::blocking::Blocking;
 use crate::clients::Checked;
+use crate::command::copies::root::LocalRootState;
 use crate::node::Node;
 use crate::server::Server;
 
@@ -89,6 +90,10 @@ pub struct Snapshot {
     /// serves now. [`Live`] writes it at each publish, in place of what the caller gave, because
     /// only `Live` sees every publish. A snapshot that no `Live` published has none.
     pub serving: Serving,
+    /// The local root of the revision: its id, whether it is on, its sources and the bounds of its
+    /// timers. Its copy is in no set of zones: [`Live::local_root`] gives it. `None` unless
+    /// [`Snapshot::with_local_root`] gives one.
+    pub local_root: Option<crate::zones::LocalRootZone>,
 }
 
 /// For each operator zone of a snapshot, whether it serves, and the publish of [`Live`] at which
@@ -173,6 +178,7 @@ impl Snapshot {
             salted: Arc::default(),
             catalog_members: Arc::default(),
             serving: Serving::default(),
+            local_root: None,
         }
     }
 
@@ -198,6 +204,12 @@ impl Snapshot {
     #[must_use]
     pub fn with_salted(self, salted: Arc<Vec<crate::zones::SaltedMember>>) -> Self {
         Self { salted, ..self }
+    }
+
+    /// The same snapshot with `local_root`, the local root of the revision.
+    #[must_use]
+    pub fn with_local_root(self, local_root: Option<crate::zones::LocalRootZone>) -> Self {
+        Self { local_root, ..self }
     }
 
     /// The same snapshot with `catalog_members`, each catalog zone with its members.
@@ -253,6 +265,8 @@ pub struct Unserved {
     /// Each member that the build of a catalog zone gave a salt. The save of a change logs them
     /// once its generation is active, and the snapshot keeps them for its readers.
     pub salted: Vec<crate::zones::SaltedMember>,
+    /// The local root of the revision, by the `kind` of its `zone.toml`.
+    pub local_root: Option<crate::zones::LocalRootZone>,
 }
 
 /// `unserved` with its fresh set attached to the cell of the records that `live` leaves free for
@@ -296,6 +310,7 @@ impl Unserved {
         .with_catalogs(self.catalogs)
         .with_salted(Arc::new(self.salted))
         .with_catalog_members(Arc::new(catalog_members))
+        .with_local_root(self.local_root)
     }
 }
 
@@ -335,6 +350,11 @@ pub struct Live {
     /// root, which every set that the applier checks shares ([`zone::RecordReserve`]). The applier
     /// sets it under its lock as the copy comes and goes.
     record_reserve: zone::RecordReserve,
+    /// The state of the local root, which the applier publishes under its lock after each
+    /// revision, each start and each load that moves it.
+    local_root: ArcSwap<LocalRootState>,
+    /// A count that each publish of [`Live::local_root`] moves.
+    local_root_changed: watch::Sender<u64>,
 }
 
 impl Live {
@@ -376,7 +396,31 @@ impl Live {
             publishing: std::sync::Mutex::new(()),
             publishes: AtomicU64::new(1),
             record_reserve: zone::RecordReserve::new(),
+            local_root: ArcSwap::from_pointee(LocalRootState::starting()),
+            local_root_changed: watch::Sender::new(0),
         }
+    }
+
+    /// The state of the local root: the local root of a revision, its use, its token, the
+    /// generation and the copy of the book, as one value. Its revision can be behind
+    /// [`Live::snapshot`] for a moment, never ahead of it, so a reader that needs both compares the
+    /// two revisions and waits for the next move of [`Live::local_root_changed`] where they differ.
+    pub fn local_root(&self) -> Arc<LocalRootState> {
+        self.local_root.load_full()
+    }
+
+    /// A receiver that wakes after each publish of [`Live::local_root`]. The value is a count with
+    /// no other meaning.
+    pub fn local_root_changed(&self) -> watch::Receiver<u64> {
+        self.local_root_changed.subscribe()
+    }
+
+    /// Put `state` in force, then move the count of [`Live::local_root_changed`]. The applier
+    /// calls it under its lock.
+    pub(crate) fn publish_local_root(&self, state: LocalRootState) {
+        self.local_root.store(Arc::new(state));
+        self.local_root_changed
+            .send_modify(|count| *count = count.wrapping_add(1));
     }
 
     /// The records that each set of zones of this process leaves free for the copy of its local

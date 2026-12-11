@@ -130,11 +130,22 @@ pub(super) fn start_between(
 /// The manager of a start over `dir` at `now`, with its witness and its recovery, before the
 /// replay of the start.
 fn opened(dir: &tempfile::TempDir, now: i64) -> (ConfigManager, Arc<Live>) {
+    opened_with(dir, now, |manager| manager)
+}
+
+/// [`opened`], with `takes` given the manager before its witness opens.
+pub(super) fn opened_with(
+    dir: &tempfile::TempDir,
+    now: i64,
+    takes: impl FnOnce(ConfigManager) -> ConfigManager,
+) -> (ConfigManager, Arc<Live>) {
     let live = Arc::new(Live::starting());
-    let manager = ConfigManager::open(&roots_of(dir))
-        .unwrap()
-        .with_live(Arc::clone(&live))
-        .with_difference_lists(DifferenceLists::Kept);
+    let manager = takes(
+        ConfigManager::open(&roots_of(dir))
+            .unwrap()
+            .with_live(Arc::clone(&live))
+            .with_difference_lists(DifferenceLists::Kept),
+    );
     START_WALL.with(|wall| wall.set(now));
     manager.set_wall_clock_for_tests(start_wall);
     manager.witness().open_witness(now).unwrap();

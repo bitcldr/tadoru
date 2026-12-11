@@ -1086,6 +1086,8 @@ mod restores;
 #[cfg(debug_assertions)]
 mod rollback_edges;
 mod rollbacks;
+mod root_loads;
+mod root_revisions;
 mod spent;
 mod start;
 mod stated;

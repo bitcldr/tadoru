@@ -181,6 +181,11 @@ const WRITES: &[Write] = &[
                 "crates/api/src/zone_secondary/tests.rs",
                 "a fixture: the temporary file of a copy that a load takes, as the refresh task stages it",
             ),
+            (
+                "crates/config/src/command/witness/tests/root_loads.rs",
+                "a fixture: the temporary file of a copy of the root that a load takes, as the task \
+                 of a local root stages it",
+            ),
         ],
     ),
     (
@@ -194,6 +199,11 @@ const WRITES: &[Write] = &[
             (
                 "crates/config/src/command/copies/check.rs",
                 "a check of a copy that worked, under the lock of the applier",
+            ),
+            (
+                "crates/config/src/command/copies/root/load.rs",
+                "the load and the check of the copy of a local root, under the lock of the applier, \
+                 which write its check",
             ),
         ],
     ),

@@ -71,4 +71,40 @@ impl ConfigManager {
         check(&zones)?;
         Ok(zones)
     }
+
+    /// The base of [`ConfigManager::set_with_held`] for the copy of a local root, which is in no
+    /// set: the set of `published` with the replays and the stops of `held` in place, where it
+    /// builds and passes the checks across the files. The base takes a cell of its own at 0, so
+    /// the copy of the root that the book holds does not count in it, and the load counts its
+    /// new records beside it. `None` where no zone is held, or where the held zones are refused
+    /// with no copy of the root: that refusal is none of the copy, as for the load of a
+    /// secondary, and the set of `published` decides alone.
+    pub(in crate::command) fn base_with_held(
+        &self,
+        published: &Snapshot,
+        held: Held,
+    ) -> Option<zone::Zones> {
+        let Held { replays, stops } = held;
+        if replays.is_empty() && stops.is_empty() {
+            return None;
+        }
+        published
+            .zones
+            .with_reserve(&zone::RecordReserve::new())
+            .with_stopped(&stops)
+            .with_zones(replays)
+            .ok()
+            .filter(|base| {
+                crate::cross_file::check(
+                    &self.roots.config.path,
+                    &published.blocking,
+                    &published.clients,
+                    Some(&published.node),
+                    &published.server,
+                    base,
+                    &published.stubs,
+                )
+                .is_ok()
+            })
+    }
 }

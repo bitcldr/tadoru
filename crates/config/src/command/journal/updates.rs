@@ -1544,7 +1544,6 @@ impl ConfigManager {
             return Ok(Held::default());
         };
         let published = live.snapshot();
-        let revision = published.revision;
         // An update that `apply_update` refuses before its check reads nothing, so it gets its own
         // answer: a zone this server does not hold, an update that its policy refuses, and a zone
         // that is itself held.
@@ -1585,6 +1584,31 @@ impl ConfigManager {
         {
             return Ok(Held::default());
         }
+        self.held_of(applying, writing, &published, Some(updated))
+    }
+
+    /// The held zones of `published`, the revision in force, but `except`, read as
+    /// [`ConfigManager::held_replays`] reads them, with no gate on a zone that the set serves:
+    /// the load of a copy of the root, which is in no set, counts its records beside them.
+    pub(in crate::command) fn held_replays_of_root(
+        &self,
+        applying: &Applying<'_>,
+    ) -> Result<Held, UpdateFailed> {
+        let Some(live) = &self.live else {
+            return Ok(Held::default());
+        };
+        self.held_of(applying, Writing::Load, &live.snapshot(), None)
+    }
+
+    /// The held zones of `published` but `except`, each read as the next generation reads it.
+    fn held_of(
+        &self,
+        applying: &Applying<'_>,
+        writing: Writing<'_>,
+        published: &Snapshot,
+        except: Option<&ZoneId>,
+    ) -> Result<Held, UpdateFailed> {
+        let revision = published.revision;
         let mut held: std::collections::BTreeSet<ZoneId> = applying
             .locked()
             .zone_book()
@@ -1599,7 +1623,9 @@ impl ConfigManager {
                 .filter(|(_, head)| matches!(head, Head::Unsettled { .. }))
                 .map(|(id, _)| id.clone()),
         );
-        held.remove(updated);
+        if let Some(except) = except {
+            held.remove(except);
+        }
         if held.is_empty() || revision == crate::live::Live::NOTHING_PUBLISHED {
             return Ok(Held::default());
         }
@@ -1633,7 +1659,7 @@ impl ConfigManager {
             }
             // A secondary keeps no journal either: over a trace of a journal under its id it stops
             // as the start stops it, and nothing of that place is read.
-            if Journalless::in_snapshot(&published, &id) == Some(Journalless::Secondary)
+            if Journalless::in_snapshot(published, &id) == Some(Journalless::Secondary)
                 && let Some(trace) = self.journal_trace(&id)
             {
                 let reason = super::super::secondaries::journalless_with_journal(

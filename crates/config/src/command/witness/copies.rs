@@ -12,7 +12,7 @@ use state::{WitnessRow, WitnessState, WitnessWrite};
 use tadoru_core::UnixSeconds;
 use zone::ContentDigest;
 
-use super::{STOP_BOUND, Stop, apex_of};
+use super::{STOP_BOUND, Stop};
 use crate::command::copies::LoadRefused;
 
 #[cfg(test)]
@@ -98,8 +98,44 @@ pub(in crate::command) fn verdict(
     Verdict::Behind
 }
 
+/// What the serial witness reads of a copy: the zone that it is of, its apex and its serial. A
+/// copy of a secondary gives them from its zone, and a copy of the root, which has no zone, gives
+/// them itself.
+#[derive(Debug, Clone)]
+pub(in crate::command) struct CopyAt<'a> {
+    pub(in crate::command) id: &'a zone::ZoneId,
+    pub(in crate::command) apex: dns_proto::Name<'static>,
+    pub(in crate::command) serial: Serial,
+}
+
+impl<'a> CopyAt<'a> {
+    /// What the witness reads of `zone`, the zone of a copy.
+    pub(in crate::command) fn of(zone: &'a zone::Zone) -> Self {
+        Self {
+            id: zone.id(),
+            apex: zone.apex().clone(),
+            serial: zone.soa().serial,
+        }
+    }
+}
+
 impl crate::command::Locked<'_> {
-    /// The judgment of `zone`, the zone of a copy whose digest is `digest`, against the row of its
+    /// [`Locked::judge_copy_at`] for `zone`, the zone of a copy.
+    ///
+    /// # Errors
+    ///
+    /// As [`Locked::judge_copy_at`].
+    pub(in crate::command) fn judge_copy(
+        &self,
+        zone: &zone::Zone,
+        digest: ContentDigest,
+        expire: u32,
+        now: i64,
+    ) -> Result<CopyJudged, LoadRefused> {
+        self.judge_copy_at(CopyAt::of(zone), digest, expire, now)
+    }
+
+    /// The judgment of `copy`, a copy whose digest is `digest`, against the row of its
     /// apex, with `expire`, the expire of the copy after the clamp of its zone, and `now` for the
     /// time of the row.
     ///
@@ -107,9 +143,9 @@ impl crate::command::Locked<'_> {
     ///
     /// The refusal of the copy: a stop of the witness at the apex, another digest at the serial of
     /// the row, and a serial behind the row, 2^31 from it, or past the bound from its first serial.
-    pub(in crate::command) fn judge_copy(
+    pub(in crate::command) fn judge_copy_at(
         &self,
-        zone: &zone::Zone,
+        copy: CopyAt<'_>,
         digest: ContentDigest,
         expire: u32,
         now: i64,
@@ -118,22 +154,23 @@ impl crate::command::Locked<'_> {
         let Some(held) = witness.as_ref() else {
             return Ok(CopyJudged::Unjudged);
         };
-        if let Some(stop) = held.stop_of(zone) {
+        if let Some(stop) = held.stop_at(&copy.apex) {
             let (Stop::Lasting(reason) | Stop::Spent(reason) | Stop::Waits(reason)) = stop;
             return Err(LoadRefused::Witness { reason });
         }
-        let row = held.rows.get(&apex_of(zone));
-        let serial = zone.soa().serial;
+        let key = super::apex_key(&copy.apex);
+        let row = held.rows.get(&key);
+        let serial = copy.serial;
         let written = |adopt: bool| CopyRow {
             row: WitnessRow {
                 spent_at: None,
-                apex: apex_of(zone),
+                apex: key.clone(),
                 first: row.map_or(serial, |row| row.first),
                 serial,
                 digest: Some(digest.octets()),
                 digest_version: ContentDigest::VERSION,
                 state: WitnessState::Served,
-                zone_id: Some(zone.id().to_string()),
+                zone_id: Some(copy.id.to_string()),
                 served_at: UnixSeconds::new(now),
                 max_expire: row.and_then(|row| row.max_expire).max(Some(expire)),
             },
@@ -163,10 +200,10 @@ impl crate::command::Locked<'_> {
                     "{STOP_BOUND}: the copy of zone {} holds serial {serial}, at or past 2^31 from \
                      the first serial {} that the serial witness holds for {}. Stop the server, \
                      and run `tadoru zone witness reset {}` to start its history again on purpose",
-                    zone.id(),
+                    copy.id,
                     row.map_or(serial, |row| row.first),
-                    zone.apex(),
-                    zone.apex(),
+                    copy.apex,
+                    copy.apex,
                 ),
             }),
         }
@@ -176,9 +213,18 @@ impl crate::command::Locked<'_> {
     /// `None`: a row past the bound, a spent or fenced row, or no row in a lost history. A start
     /// asks it before any other reason, so another stop never hides one that lasts.
     pub(in crate::command) fn copy_witness_stop(&self, zone: &zone::Zone) -> Option<String> {
+        self.copy_witness_stop_at(zone.apex())
+    }
+
+    /// [`Locked::copy_witness_stop`] for a copy at the apex `apex`, such as the copy of a local
+    /// root at the root.
+    pub(in crate::command) fn copy_witness_stop_at(
+        &self,
+        apex: &dns_proto::Name<'static>,
+    ) -> Option<String> {
         let witness = self.witness_lock();
         let (Stop::Lasting(reason) | Stop::Spent(reason) | Stop::Waits(reason)) =
-            witness.as_ref()?.stop_of(zone)?;
+            witness.as_ref()?.stop_at(apex)?;
         Some(reason)
     }
 

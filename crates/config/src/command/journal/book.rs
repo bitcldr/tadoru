@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::command::copies::HeldCopy;
+use crate::command::copies::root::RootBook;
 use crate::command::view;
 
 pub(in crate::command) mod times;
@@ -44,6 +45,9 @@ pub(in crate::command) struct ZoneBook {
     /// where it serves, and the zone stopped where it expired, so an incremental transfer and a
     /// check read the copy here.
     copies: Mutex<std::collections::HashMap<zone::ZoneId, HeldCopy>>,
+    /// The copy of the root that the local root holds, its generation and the last note of a
+    /// revision (`command/copies/root.rs`). The copy is in no set of zones.
+    root: Mutex<RootBook>,
     /// The generation of each secondary zone of the revisions in force, by its zone, with its
     /// apex: the revision since which the zone has been a secondary at that apex
     /// (`command/copies/asked.rs`). A zone that leaves and comes back, or comes back at another
@@ -306,6 +310,13 @@ impl ZoneBook {
 
     fn generations_held(&self) -> std::sync::MutexGuard<'_, Generations> {
         self.generations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The book of the local root.
+    pub(in crate::command) fn root(&self) -> std::sync::MutexGuard<'_, RootBook> {
+        self.root
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }

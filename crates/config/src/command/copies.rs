@@ -59,6 +59,7 @@ mod check;
 pub(in crate::command) mod hooks;
 pub(in crate::command) mod kept;
 mod removal;
+pub mod root;
 pub(in crate::command) mod start;
 
 pub use asked::{AskHolds, CheckAsk, CopyAsk, SecondaryBook};
@@ -160,6 +161,12 @@ pub enum CopyGone {
     /// The primaries of the revision no longer name the primary that gave the copy.
     #[error("the primaries of secondary zone {id} no longer name {from}, which gave the copy")]
     Primary { id: ZoneId, from: SocketAddr },
+    /// The revision in force holds no local root at the id.
+    #[error("the revision in force holds no local root {0}")]
+    LocalRoot(ZoneId),
+    /// The local root of the revision is idle: the walk cannot use a copy now.
+    #[error("local root {id} takes no copy now: {usage}")]
+    Idle { id: ZoneId, usage: root::RootUse },
 }
 
 /// Why a copy did not load. A refusal at steps 1 to 3 writes nothing. A failure at steps 4 to 6
@@ -355,14 +362,14 @@ impl HeldCopy {
 /// knows the cell of the deadline that the zone answers by, with no second read of the book.
 /// Only the commit builds one.
 #[derive(Debug, Clone)]
-pub struct Committed<T> {
+pub struct Committed<T, H = HeldCopy> {
     done: T,
-    held: HeldCopy,
+    held: H,
 }
 
-impl<T> Committed<T> {
+impl<T, H> Committed<T, H> {
     /// What the commit did, with the copy that it put in the book.
-    pub(in crate::command) fn new(done: T, held: HeldCopy) -> Self {
+    pub(in crate::command) fn new(done: T, held: H) -> Self {
         Self { done, held }
     }
 
@@ -372,12 +379,12 @@ impl<T> Committed<T> {
     }
 
     /// The copy that the book holds after the commit.
-    pub fn held(&self) -> &HeldCopy {
+    pub fn held(&self) -> &H {
         &self.held
     }
 
     /// What the commit did, and the copy that the book holds after it.
-    pub fn into_parts(self) -> (T, HeldCopy) {
+    pub fn into_parts(self) -> (T, H) {
         (self.done, self.held)
     }
 }
@@ -421,10 +428,15 @@ impl ZonesHandle<'_> {
     }
 
     /// The octets that the copies in memory hold ([`Copy::footprint`]): each the zone that it
-    /// serves and the records as its primary sent them.
+    /// serves and the records as its primary sent them, and the copy of the local root
+    /// ([`zone::copy::RootRecords::footprint`]).
     pub fn copies_footprint(self) -> usize {
         match self.manager.hold_applying() {
-            Ok(applying) => applying.locked().zone_book().copies_footprint(),
+            Ok(applying) => {
+                let book = applying.locked().zone_book();
+                book.copies_footprint()
+                    .saturating_add(book.root().footprint())
+            }
             Err(_) => 0,
         }
     }
@@ -726,6 +738,7 @@ impl Locked<'_> {
     /// Drop the copy of each secondary that `snapshot`, a revision just published, no longer
     /// holds, or holds at another apex, so a zone made again at the id never takes it.
     pub(in crate::command) fn forget_gone_copies(&self, snapshot: &Snapshot) {
+        self.note_local_root(snapshot);
         self.zone_book().note_generations(snapshot);
         self.zone_book()
             .retain_copies(|id, held| still_held(snapshot, id, held));

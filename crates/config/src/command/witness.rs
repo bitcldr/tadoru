@@ -199,7 +199,12 @@ pub struct WitnessStarted {
 /// The apex of `zone` as the witness keys it: the wire form, lowercased. A length octet is at most
 /// 63, below every capital letter, so the octets lowercase as text.
 fn apex_of(zone: &zone::Zone) -> Vec<u8> {
-    zone.apex().wire().to_ascii_lowercase()
+    apex_key(zone.apex())
+}
+
+/// The apex `name` as the witness keys it, as [`apex_of`] keys the apex of a zone.
+fn apex_key(name: &dns_proto::Name<'_>) -> Vec<u8> {
+    name.wire().to_ascii_lowercase()
 }
 
 /// The reason of the stop of a zone at `name` whose row lies at or past the bound: its first
@@ -419,8 +424,13 @@ impl Held {
 
     /// The stop of `zone` that its row gives, with its reason, or `None`.
     fn stop_of(&self, zone: &zone::Zone) -> Option<Stop> {
-        let apex = apex_of(zone);
-        let name = zone.apex();
+        self.stop_at(zone.apex())
+    }
+
+    /// The stop that the row of the apex `name` gives, with its reason, or `None`: what
+    /// [`Held::stop_of`] gives a zone at that apex, and the copy of a local root at the root.
+    fn stop_at(&self, name: &dns_proto::Name<'static>) -> Option<Stop> {
+        let apex = apex_key(name);
         if let Some(past) = self.past_bound.get(&apex) {
             return Some(Stop::Lasting(past_bound_reason(
                 name,

@@ -3889,12 +3889,14 @@ fn validate(
     // names run here, and those of the records on the set that the caller serves.
     let (stubs, stub_rules) = crate::zones::stubs_in(&roots.config.path, &zone_parts)?;
     let secondaries = std::sync::Arc::new(crate::zones::secondary_ids(&zone_parts));
+    let local_root = copies::root::root_part(&zone_parts);
     let catalogs =
         std::sync::Arc::new(crate::zones::catalog_ids(&zone_parts).into_iter().collect());
     let built = crate::zones::Catalogs::of(server.zone_defaults()).with_rows(rows);
     let root = &roots.config.path;
     let (zones, salted) =
         crate::zones::assemble_salted(root, zone_parts, server.local_zones(), &built)?;
+    let local_root = copies::root::root_of(root, local_root.as_ref(), server.zone_defaults())?;
     // The stub zones against each other and against `server.toml` here, and against the zones
     // where the zones are checked, as they are served, with the journals replayed, as the
     // checks of a `[[forward]]` against them are. An update can add the cut that a stub needs, so
@@ -3918,6 +3920,7 @@ fn validate(
         secondaries,
         catalogs,
         salted,
+        local_root,
     };
 
     // The files against each other, last, because each one has to be a file before it can disagree

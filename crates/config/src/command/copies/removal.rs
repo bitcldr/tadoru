@@ -31,7 +31,8 @@ impl ZonesHandle<'_> {
         let Ok(applying) = self.manager.hold_applying() else {
             return Ok(CopyFiles::Stopping);
         };
-        if applying.locked().held_copy(id).is_some() {
+        let locked = applying.locked();
+        if locked.held_copy(id).is_some() || locked.holds_root_at(id) {
             return Ok(CopyFiles::Held);
         }
         zone_store::secondary_copies::remove(&self.manager.roots.state.path, id)
