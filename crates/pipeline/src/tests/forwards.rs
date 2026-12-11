@@ -510,25 +510,23 @@ async fn injecting_router(into: &'static str) -> (std::net::SocketAddr, Arc<Atom
 ///
 /// The exemption is for the destination a name would be asked of. `home.lan` goes to a router with
 /// `rebind_protection = false`, and a nested forward sends part of that subtree somewhere else. A
-/// query inside the parent's own names is answered by the parent, and that answer carries a record
-/// for a name the nested forward covers.
+/// query inside the parent's own names is answered by the parent, and that answer carries an alias
+/// into a name the nested forward covers and a private address there.
 ///
-/// Both settings of the child are here, because the first fix only closed one of them. A protected
-/// child obviously refuses. An unprotected child is the subtler case: it answers private addresses
-/// too, but for its own destination, and the parent has no business filling the cache for it.
+/// That name is the child's to answer, so the server cuts the parent's answer at it and asks the
+/// child. The parent's alias stays, because the parent exempts its own name. The parent's address
+/// for the child's name never reaches the client: the client gets the child's own address, a
+/// public one for a protected child and a private one for an unprotected child, which answers
+/// private addresses for its own names.
 ///
-/// Each case counts the parent's queries, because SERVFAIL is also what a destination that never
-/// answered gives.
+/// Each case counts the questions of both, because a child that never answered proves nothing.
+/// Break: read only the ordinary route as the first route of the rule of a forward. The parent's
+/// whole answer is then read, and the check of rebinding refuses it with SERVFAIL.
 #[tokio::test]
 async fn an_unprotected_parent_exempts_only_the_names_it_answers_for() {
-    let elsewhere = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap();
-
-    for protected in [true, false] {
+    for (protected, address) in [(true, [203, 0, 113, 60]), (false, [192, 168, 7, 7])] {
         let (parent, asked) = injecting_router("vault.secure.home.lan").await;
+        let (elsewhere, child_asked) = counting_router(address).await;
         let child = match protected {
             true => forward_to("secure.home.lan", elsewhere),
             false => forward_to_router("secure.home.lan", elsewhere),
@@ -550,9 +548,23 @@ async fn an_unprotected_parent_exempts_only_the_names_it_answers_for() {
             "the parent was not the destination asked, so this proves nothing"
         );
         assert_eq!(
-            message.rcode(),
-            Rcode::SERVFAIL,
-            "the parent exempted a name a nested forward covers, protected {protected}"
+            child_asked.load(Ordering::Relaxed),
+            1,
+            "protected {protected}"
+        );
+        assert_eq!(message.rcode(), Rcode::NOERROR, "protected {protected}");
+        let data: Vec<_> = message
+            .answers
+            .iter()
+            .map(|record| record.rdata.clone())
+            .collect();
+        assert_eq!(
+            data,
+            [
+                RData::Cname(name_of("vault.secure.home.lan")),
+                RData::A(address.into())
+            ],
+            "protected {protected}"
         );
     }
 }
@@ -560,8 +572,15 @@ async fn an_unprotected_parent_exempts_only_the_names_it_answers_for() {
 /// The same, for a rewrite owned by the nested forward's own names.
 ///
 /// The test above puts the CNAME's owner under the parent, so the alias rule reads it through the
-/// address at the end of the chain. Here the owner is under the child, which is the record the
-/// exemption used to skip outright. Review found the gap.
+/// address at the end of the chain. Here the parent also sends an alias owned by a name of the
+/// child, which is the record the exemption used to skip outright. Review found the gap.
+///
+/// The server cuts the parent's answer at the child's name, so that alias of the parent never
+/// reaches the client, and asks the child, which answers its own name with a private address. A
+/// child that answers is the point: a closed one would give SERVFAIL for a reason of its own.
+/// Break: read only the ordinary route as the first route of the rule of a forward. The parent's
+/// whole answer is then read, and the check of rebinding refuses the record of the child's name
+/// with SERVFAIL.
 #[tokio::test]
 async fn an_unprotected_parent_cannot_rewrite_a_nested_forwards_own_name() {
     let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
@@ -599,11 +618,7 @@ async fn an_unprotected_parent_cannot_rewrite_a_nested_forwards_own_name() {
         }
     });
 
-    let elsewhere = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let (elsewhere, child_asked) = counting_router([192, 168, 7, 7]).await;
     let service = forwarding_suffixes(
         zoned(),
         vec![
@@ -620,9 +635,23 @@ async fn an_unprotected_parent_cannot_rewrite_a_nested_forwards_own_name() {
     .await;
     assert_eq!(asked.load(Ordering::Relaxed), 1, "the parent was not asked");
     assert_eq!(
-        message.rcode(),
-        Rcode::SERVFAIL,
-        "a record owned by a nested forward's name was exempted by the parent"
+        child_asked.load(Ordering::Relaxed),
+        1,
+        "the child was not asked"
+    );
+    assert_eq!(message.rcode(), Rcode::NOERROR);
+    let data: Vec<_> = message
+        .answers
+        .iter()
+        .map(|record| record.rdata.clone())
+        .collect();
+    assert_eq!(
+        data,
+        [
+            RData::Cname(name_of("door.secure.home.lan")),
+            RData::A([192, 168, 7, 7].into())
+        ],
+        "a record owned by a nested forward's name came from the parent"
     );
 }
 

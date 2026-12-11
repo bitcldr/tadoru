@@ -2034,6 +2034,10 @@ mod dnssec {
     /// `src/tests/stub_route/dnssec/proxied.rs`.
     mod proxied;
 
+    /// An alias of the ordinary route whose answer carries data of a name of a `[[forward]]`,
+    /// with the fixtures of this module, in `src/tests/stub_route/dnssec/forged.rs`.
+    mod forged;
+
     type Table = std::collections::HashMap<(Name<'static>, RecordType), Vec<Record<'static>>>;
 
     type Heard = Vec<(Name<'static>, RecordType, bool, bool)>;
@@ -4455,13 +4459,17 @@ mod dnssec {
             .collect()
     }
 
-    /// An alias of the ordinary route whose target is under a validating forward answers
-    /// as it did before the forward had a part of its own. The ordinary route gives the
-    /// alias with the address of the target, both go to the shared part, and the second
-    /// question reads both from there and asks nobody. A question for the target itself
-    /// goes to the forward and reads its part.
+    /// The test of the line: an alias of the ordinary route whose target is under a validating
+    /// forward takes the target of the forward, though the ordinary route gave a target too,
+    /// signed under the public delegation of `corp.test`. The data of the ordinary route at the
+    /// name of the forward goes, the forward is asked, and the answer is the alias and the
+    /// forward's address, with AD, both halves being Secure. Nothing of the half of the ordinary
+    /// route is cached, so a second question asks it again, and reads the target from the part
+    /// of the forward: the forward hears one question. A question for the target itself reads
+    /// that part too. Break: keep the rule of today in `Policy::exit_of`, an answered chain
+    /// kept whole, and the client gets `BAD` and the forward hears nothing.
     #[tokio::test]
-    async fn a_shared_alias_into_a_validating_forward_answers_as_before() {
+    async fn an_alias_into_a_validating_forward_takes_the_target_of_the_forward() {
         let root = Signed::around_now(".");
         let (public, dc) = (Served::at(60), Served::at(61));
         let corp = delegated(&root, &public, "corp.test", &[&dc]);
@@ -4474,16 +4482,22 @@ mod dnssec {
         public.put(chain);
         let service = forward_over(&root, &public, &dc).await;
         let alias = query_with_dnssec_ok(b"\x05alias\x07example\x00", RecordType::A);
-        let want = [RData::Cname(name("www.corp.test")), RData::A(BAD)];
+        let want = [RData::Cname(name("www.corp.test")), RData::A(GOOD)];
         for _ in 0..2 {
-            assert_eq!(data_of(&answer_from(&service, &alias).await), want);
+            let answer = answer_from(&service, &alias).await;
+            assert_eq!(data_of(&answer), want);
+            assert!(answer.flags.authentic_data(), "both halves Secure");
         }
         assert_eq!(
             public.heard("alias.example", RecordType::A),
-            1,
-            "asked again"
+            2,
+            "the half of the ordinary route is not cached"
         );
-        assert_eq!(dc.heard("www.corp.test", RecordType::A), 0);
+        assert_eq!(
+            dc.heard("www.corp.test", RecordType::A),
+            1,
+            "the forward's part"
+        );
         let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
         assert_eq!(
             data_of(&answer_from(&service, &www).await),
@@ -4494,12 +4508,13 @@ mod dnssec {
 
     /// An alias of the ordinary route into a validating forward with the check of rebinding
     /// off answers SERVFAIL, and the forward is not asked for the target. With the check
-    /// on, the same chain answers the alias and the address, and reads Secure, so the
-    /// setting is the only cause. A signature proves who wrote a name, not that the name is
-    /// safe to follow. `rebind_allow` with the question lets the alias through.
+    /// on, the same chain answers the alias and the forward's address, and reads Secure, so
+    /// the setting is the only cause. A signature proves who wrote a name, not that the name is
+    /// safe to follow. `rebind_allow` with the question lets the alias through, and the forward
+    /// answers the target. The ordinary route's own target never reaches the client.
     #[tokio::test]
     async fn an_alias_into_a_validating_forward_without_rebinding_checks_is_refused() {
-        let full = [RData::Cname(name("www.corp.test")), RData::A(BAD)];
+        let full = [RData::Cname(name("www.corp.test")), RData::A(GOOD)];
         for (rebind_protection, allowed, want) in [
             (true, Vec::new(), Rcode::NOERROR),
             (false, Vec::new(), Rcode::SERVFAIL),
@@ -4521,13 +4536,15 @@ mod dnssec {
             let alias = query_with_dnssec_ok(b"\x05alias\x07example\x00", RecordType::A);
             let answer = answer_from(&service, &alias).await;
             assert_eq!(answer.rcode(), want, "{label}");
+            let asked = dc.heard("www.corp.test", RecordType::A);
             if want == Rcode::NOERROR {
                 assert_eq!(data_of(&answer), full, "{label}");
                 assert!(answer.flags.authentic_data(), "{label}: not Secure");
+                assert_eq!(asked, 1, "{label}");
             } else {
                 assert!(data_of(&answer).is_empty(), "{label}");
+                assert_eq!(asked, 0, "{label}");
             }
-            assert_eq!(dc.heard("www.corp.test", RecordType::A), 0, "{label}");
         }
     }
 
@@ -6569,10 +6586,13 @@ mod dnssec {
             );
         }
 
-        /// With validation off the same answer is what it was: the alias alone, and the
-        /// forward is not asked.
+        /// With validation off the same answer is chased too: the alias of the ordinary route
+        /// leads into a name of the forward, which is the forward's to answer. So the answer is
+        /// the alias and the forward's address, with no AD, and the forward hears one question.
+        /// Break: keep the filter of the validator in `Forwarder::judge`, and the answer is the
+        /// alias alone.
         #[tokio::test]
-        async fn with_validation_off_an_alias_alone_is_not_chased() {
+        async fn with_validation_off_an_alias_alone_is_chased_into_the_forward() {
             let (root, public, dc) = alias_alone();
             let service = forward_over(&root, &public, &dc).await;
             let service = DnsService::new().built_with(Settings {
@@ -6581,9 +6601,12 @@ mod dnssec {
             });
             let answer = answer_from(&service, &alias_query()).await;
             assert_eq!(answer.rcode(), Rcode::NOERROR);
-            assert_eq!(data_of(&answer), [RData::Cname(name("www.corp.test"))]);
+            assert_eq!(
+                data_of(&answer),
+                [RData::Cname(name("www.corp.test")), RData::A(GOOD)]
+            );
             assert!(!answer.flags.authentic_data());
-            assert_eq!(dc.heard_under("corp.test"), 0);
+            assert_eq!(dc.heard("www.corp.test", RecordType::A), 1);
         }
 
         /// A forward with `dnssec = "insecure"` that answers an alias to a public name and
@@ -6751,7 +6774,7 @@ mod dnssec {
                         &[],
                         Rcode::NOERROR,
                         &question,
-                        true,
+                        (true, true),
                         (&RouteKind::Ordinary, &crate::stop::Clock::new()),
                     )
                     .map(|exit| (exit.target.to_string(), exit.used))
@@ -7093,6 +7116,44 @@ mod dnssec {
                 [RData::A(GOOD)],
                 "no failure entry was written for the target"
             );
+        }
+
+        /// The same chase with validation off writes no hold, because only a route that
+        /// validates reads one: the alias still takes the exit into the resting forward and
+        /// ends SERVFAIL, and the second question of the alias asks the ordinary route again.
+        /// With validation on, the table holds the one hold of the test above. Break: write
+        /// the hold on every route, and the table holds one with validation off.
+        #[tokio::test]
+        async fn a_chase_with_validation_off_writes_no_hold() {
+            for validates in [true, false] {
+                let (root, public, dc, corp, example) = two_zones();
+                public.put(alias_into_corp(&example));
+                dc.put(corp.sign(vec![host_in("www", &corp.apex)]));
+                let service = forward_over(&root, &public, &dc).await;
+                let service = match validates {
+                    true => service,
+                    false => DnsService::new().built_with(Settings {
+                        dnssec: None,
+                        ..service.settings()
+                    }),
+                };
+                rest_the_forward(&service);
+                let first = answer_from(&service, &alias_query()).await;
+                assert_eq!(first.rcode(), Rcode::SERVFAIL, "{validates}");
+                assert_eq!(all_heard(&dc), 0, "{validates}: the forward rests");
+                assert_eq!(
+                    service.inner.holds.len(),
+                    usize::from(validates),
+                    "{validates}"
+                );
+                let heard = public.heard("alias.example", RecordType::A);
+                answer_from(&service, &alias_query()).await;
+                let again = public.heard("alias.example", RecordType::A);
+                match validates {
+                    true => assert_eq!(again, heard, "the hold answered"),
+                    false => assert_eq!(again, heard + 1, "no hold"),
+                }
+            }
         }
 
         /// A loop across the routes holds the question off too, so the second question
@@ -8010,14 +8071,19 @@ mod dnssec {
             );
         }
 
-        /// The rule of an alias alone over every chain of up to three links from a name of
-        /// the ordinary route, through names of the ordinary route, a forward, a stub and a
-        /// zone of this server, with every end, each with and without signatures, and four
-        /// types. It names a target exactly where the chain holds nothing at its end, alone
-        /// or under a denial of the ordinary route, the question is for an address, and a
-        /// name of the forward or the stub is on the chain; the target is the first such
-        /// name, and the aliases before it are kept with their signatures. A zone of this
-        /// server is never a crossing out of the ordinary route.
+        /// The two rules of an exit over every chain of up to three links from a name of the
+        /// ordinary route, through names of the ordinary route, a forward, a stub and a zone of
+        /// this server, with every end, each with and without signatures, four types, and the
+        /// route validating or not. A chain that meets a name of the forward exits at its first
+        /// crossing, whatever its end and whether the route validates, and is chased for an
+        /// address and cut with no chase for ANY and RRSIG. Where the route validates, a chain
+        /// with nothing at its end, alone or under a denial of the ordinary route, exits too, for
+        /// an address, where a name of the forward or the stub is on it. The target is the
+        /// first such name, and the aliases before it are kept with their signatures. A question
+        /// for a CNAME never exits, and a zone of this server is never a crossing out of the
+        /// ordinary route. Breaks: the rule of today alone (an answered chain into the forward
+        /// keeps its end), and the scan stopped at the first crossing (a stub before the forward
+        /// keeps the end).
         #[tokio::test]
         async fn the_rule_of_an_alias_alone_holds_over_every_short_chain() {
             let root = Signed::around_now(".");
@@ -8100,38 +8166,45 @@ mod dnssec {
                             qtype,
                             qclass: Class::IN,
                         };
-                        let found = policy.exit_of(
-                            &records,
-                            &authorities,
-                            rcode,
-                            &question,
-                            true,
-                            (&RouteKind::Ordinary, &crate::stop::Clock::new()),
-                        );
                         let first = chain.iter().position(|at| pool[*at].1);
-                        let applies = end != "answered" && qtype == RecordType::A;
-                        let case = format!("{chain:?} {end} {signed} {qtype}");
-                        match (applies, first) {
-                            (true, Some(cut)) => {
-                                let exit = found.expect(&case);
-                                assert_eq!(exit.target, name(pool[chain[cut]].0), "{case}");
-                                let kept = kept_before(&records, &exit.used);
-                                let links = cut + 1;
-                                let want = match signed {
-                                    true => links * 2,
-                                    false => links,
-                                };
-                                assert_eq!(kept.len(), want, "{case}");
-                                assert_eq!(kept, records[..want], "{case}");
+                        let forward = chain.iter().any(|at| pool[*at].0.ends_with("corp.test"));
+                        let alone = !matches!(qtype, RecordType::ANY | RecordType::RRSIG);
+                        for validates in [true, false] {
+                            let found = policy.exit_of(
+                                &records,
+                                &authorities,
+                                rcode,
+                                &question,
+                                (true, validates),
+                                (&RouteKind::Ordinary, &crate::stop::Clock::new()),
+                            );
+                            let of_today = validates && end != "answered" && qtype == RecordType::A;
+                            let applies = qtype != RecordType::CNAME && (forward || of_today);
+                            let case = format!("{chain:?} {end} {signed} {qtype} {validates}");
+                            match (applies, first) {
+                                (true, Some(cut)) => {
+                                    let exit = found.expect(&case);
+                                    assert_eq!(exit.target, name(pool[chain[cut]].0), "{case}");
+                                    assert_eq!(exit.chased, alone, "{case}");
+                                    let kept = kept_before(&records, &exit.used);
+                                    let links = cut + 1;
+                                    let want = match signed {
+                                        true => links * 2,
+                                        false => links,
+                                    };
+                                    assert_eq!(kept.len(), want, "{case}");
+                                    assert_eq!(kept, records[..want], "{case}");
+                                }
+                                _ => assert_eq!(found, None, "{case}"),
                             }
-                            _ => assert_eq!(found, None, "{case}"),
+                            checked += 1;
                         }
-                        checked += 1;
                     }
                 }
             }
             assert!(checked > 2_000, "{checked}");
-            // A loop names nothing, and is judged whole.
+            // A loop through a name of the forward exits there, and the link of the loop past it
+            // goes, with validation on or off. A loop through no such name is judged whole.
             let looped = [
                 record("q.example", RData::Cname(name("f1.corp.test"))),
                 record("f1.corp.test", RData::Cname(name("q.example"))),
@@ -8141,15 +8214,34 @@ mod dnssec {
                 qtype: RecordType::A,
                 qclass: Class::IN,
             };
-            let found = policy.exit_of(
-                &looped,
-                &[],
-                Rcode::NOERROR,
-                &question,
-                true,
-                (&RouteKind::Ordinary, &crate::stop::Clock::new()),
-            );
-            assert_eq!(found, None);
+            let through_the_forward = [
+                record("q.example", RData::Cname(name("f1.corp.test"))),
+                record("f1.corp.test", RData::Cname(name("o1.example"))),
+                record("o1.example", RData::Cname(name("f1.corp.test"))),
+            ];
+            let public = [
+                record("q.example", RData::Cname(name("o1.example"))),
+                record("o1.example", RData::Cname(name("q.example"))),
+            ];
+            for validates in [true, false] {
+                let loop_exit = |records: &[Record<'static>]| {
+                    policy.exit_of(
+                        records,
+                        &[],
+                        Rcode::NOERROR,
+                        &question,
+                        (true, validates),
+                        (&RouteKind::Ordinary, &crate::stop::Clock::new()),
+                    )
+                };
+                for records in [&looped[..], &through_the_forward[..]] {
+                    let exit = loop_exit(records).expect("the loop meets the forward");
+                    assert_eq!(exit.target, name("f1.corp.test"), "{validates}");
+                    assert_eq!(exit.used, [0], "{validates}");
+                    assert!(exit.chased, "{validates}");
+                }
+                assert_eq!(loop_exit(&public), None, "{validates}");
+            }
             // Out of the forward, the ordinary route is the other route, and the forward's
             // own names are not. A forward's denial of a public name is its own answer.
             let question = Question {
@@ -8165,7 +8257,7 @@ mod dnssec {
                     &[],
                     Rcode::NOERROR,
                     &question,
-                    true,
+                    (true, true),
                     (&forward, &crate::stop::Clock::new()),
                 );
                 assert_eq!(found.is_some(), want, "{target}");
@@ -8174,7 +8266,7 @@ mod dnssec {
                     &[],
                     Rcode::NXDOMAIN,
                     &question,
-                    true,
+                    (true, true),
                     (&forward, &crate::stop::Clock::new()),
                 );
                 assert_eq!(found, None, "{target} denied");

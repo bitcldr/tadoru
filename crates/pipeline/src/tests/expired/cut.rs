@@ -24,7 +24,8 @@ pub(super) enum Says {
     /// A CNAME to `www.lab.copy.test.`, NXDOMAIN and an SOA, as a resolver that cannot see the
     /// forward answers.
     Denial,
-    /// The CNAME and the A of `www.lab.copy.test.` under a tampered signature.
+    /// The CNAME and the A of `www.lab.copy.test.` under a tampered signature. The exit cuts the A,
+    /// because F owns that name.
     Tampered,
 }
 
@@ -402,10 +403,11 @@ async fn an_answer_stored_under_a_stop_is_not_read_after_its_recovery() {
 ///
 /// - The denial: the chase crosses the cut into the forward F. The query reads the wall once, and
 ///   each step takes the moment of the query.
-/// - The whole answer: U gives the CNAME and the A of `www.lab.copy.test.`, so the exit reads no
-///   cell, and the steps of the validation read it first. The query reads the wall once, and each
-///   step takes the moment of the query. The answer is touched, so it is stored nowhere: the same
-///   query asks U again.
+/// - The whole answer: U gives the CNAME and a tampered A of `www.lab.copy.test.`, a name that F
+///   owns. The exit cuts the A and asks F, and the steps of the validation of the answer of F read
+///   the cell past the cut. The query reads the wall once, and each step takes the moment of the
+///   query. The answer of F is touched, so it is stored nowhere: the same query asks U and F
+///   again.
 ///
 /// Breaks: make a new clock in the step, and the steps take another moment, and the answer is
 /// stored. Derive `Clone` in place of the one written by hand, and the touch of the step is lost,
@@ -447,14 +449,15 @@ async fn one_query_reads_the_clock_once_across_its_blocking_steps() {
                 assert_eq!(fixture.heard("www.lab.copy.test.", RecordType::A), 1);
             }
             Says::Tampered => {
-                assert_eq!(message.rcode(), Rcode::NOERROR, "{message:?}");
-                assert_eq!(fixture.forward.lock().unwrap().len(), 0, "F heard nothing");
+                assert!(through_the_exit(&message), "{message:?}");
+                assert_eq!(fixture.heard("www.lab.copy.test.", RecordType::A), 1);
                 fixture.held.release(2);
                 joined([fixture.ask(Clock::new())]).await;
+                assert_eq!(fixture.held.asked(), 2, "the half of U is stored nowhere");
                 assert_eq!(
-                    fixture.held.asked(),
+                    fixture.heard("www.lab.copy.test.", RecordType::A),
                     2,
-                    "the touched answer is stored nowhere"
+                    "the touched answer of F is stored nowhere"
                 );
             }
         }

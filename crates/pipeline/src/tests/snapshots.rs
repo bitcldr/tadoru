@@ -435,11 +435,12 @@ async fn a_snapshot_restores_under_the_same_configuration_alone() {
     );
 }
 
-/// A snapshot of the build before the form of the identity moved to 7 is refused. Such a file can
-/// hold an answer that the stop of a primary shaped, and the identity names no primary. The test
-/// takes a snapshot of today, writes the form 6 into the first byte of its identity, and encodes
-/// it again. The restore under the same settings refuses it, and the file of today restores.
-/// Break: keep the form 6, and the file with the form 6 restores.
+/// A snapshot of the build before the form of the identity moved to 8 is refused. Such a file can
+/// hold the chain of an upstream into a name of a `[[forward]]` with the data of the upstream at
+/// that name, which the cache would answer in place of the forward. The test takes a snapshot of
+/// today, writes the form 7 into the first byte of its identity, and encodes it again. The restore
+/// under the same settings refuses it, and the file of today restores.
+/// Break: keep the form 7, and the file with the form 7 restores.
 #[tokio::test]
 async fn a_snapshot_of_the_form_before_is_refused() {
     let (upstream, _asked) = counting_upstream([192, 0, 2, 7]).await;
@@ -451,14 +452,14 @@ async fn a_snapshot_of_the_form_before_is_refused() {
         .await;
     let bytes = first.cache_snapshot().expect("store_names is on");
     let mut older = cache::snapshot::decode(&bytes).expect("a snapshot of today");
-    older.identity[0] = 6;
+    older.identity[0] = 7;
     let older = cache::snapshot::encode(&older);
 
     let second = DnsService::new().built_with(forwarding_to(upstream));
     assert_eq!(
         second.restore_cache(older, || true),
         Err(RestoreProblem::OtherConfiguration),
-        "the form 6"
+        "the form 7"
     );
     let restored = second
         .restore_cache(bytes, || true)

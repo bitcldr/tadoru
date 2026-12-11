@@ -5,6 +5,7 @@ use crate::answer::Answer;
 use crate::chase::{
     AliasExit, ChaseState, LeadsTo, Rewrites, alias_step, alias_target, chain_failure,
     dname_rewrites, held_within, joined_chain, joined_path, joined_upstream, kept_before,
+    rewrites_name,
 };
 use crate::forward::{Concurrency, Forwarder, Forwarding, forwarder_on};
 use crate::policy::Policy;
@@ -759,6 +760,16 @@ fn past_a_cut(zone: &zone::Zone, name: &Name<'_>, qtype: RecordType, clock: &Clo
         && !stop::stopped(zone, clock)
 }
 
+/// Whether a name of the route `kind` is of another route than `answering`, as the chase of an
+/// alias reads it ([`Policy::crosses`]).
+fn crosses_from(kind: &RouteKind, answering: &RouteKind) -> bool {
+    kind != answering && (*kind != RouteKind::Zone || matches!(answering, RouteKind::Stub(_)))
+}
+
+/// The most alias steps that one reply may hold: the bound of the reader of the client, which
+/// refuses a reply with a longer chain before any route reads it.
+const CHAIN_STEPS: usize = resolver::MOST_ALIASES;
+
 /// The addresses that `zone` holds for `server`: its address sets, or the glue at a cut above it.
 /// An alias gives none (RFC 2181 section 10.3), and a zone with a published stop gives none. The
 /// deadline of a copy is judged where the route is used, at the clock of its use.
@@ -1137,62 +1148,94 @@ impl Policy {
         dnssec_ok: bool,
         (answering, clock): (&RouteKind, &Clock),
     ) -> bool {
-        let kind = self.route_kind(name, qtype, dnssec_ok, clock);
-        kind != *answering && (kind != RouteKind::Zone || matches!(answering, RouteKind::Stub(_)))
+        crosses_from(&self.route_kind(name, qtype, dnssec_ok, clock), answering)
     }
 
-    /// Where an answer of the route `answering` to `question` holds an alias and not its target,
-    /// and the chain reaches a name of another route: that name, and the places of the aliases
-    /// before it. The answer is NOERROR with nothing of the type asked at the end of its
-    /// chain and no SOA, so it denies nothing. Such an answer is judged as its aliases, and the
-    /// chase asks the target on its own route. The
-    /// upstream proved nothing at the target, and the target is not its route's to answer.
+    /// Where the chain of an answer of the route `answering` to `question` leaves that route, and
+    /// what the server does there: the first name of another route, the places of the aliases
+    /// before it, and whether the chase asks that name on its own route.
     ///
-    /// The ordinary route's denial counts too: NXDOMAIN, or NODATA with its SOA. A public resolver
-    /// that follows an alias into the suffix of a forward or the apex of a stub cannot see the zone
-    /// there, so it denies a name that the other route answers, with a signed proof of the public
-    /// tree. A forward's denial of a public name stays the forward's answer.
+    /// Two rules give such an exit.
     ///
-    /// `None` for a question for the alias itself or for every type, whose answer is the alias, and
-    /// for an RRSIG question, which judges nothing. `None` too where the chain loops, runs past the
-    /// bound or cannot be read: such an answer is judged whole, as before.
+    /// - A chain that reaches a name that a `[[forward]]` other than `answering` owns, with
+    ///   validation on or off, and whatever the answer says past that name: records, nothing, or a
+    ///   denial. That name is the forward's to answer, not the upstream's, so its data goes, and the
+    ///   chase asks the forward. The exit is at the first crossing of the chain, which can be a name
+    ///   of a stub or of the ordinary route before the name of the forward. The chain is read before
+    ///   any test of its end, so a loop through the name of the forward is cut too, before its links
+    ///   reach the cache. A question of type ANY or RRSIG takes the cut with no chase: the answer of
+    ///   ANY at an alias is the alias, and an RRSIG question asks for no target.
+    /// - Where the route validates, an answer that holds an alias and not its target, whose chain
+    ///   reaches a name of another route, and a denial of the ordinary route there, NXDOMAIN or
+    ///   NODATA with its SOA. A public resolver that follows an alias into the suffix of a forward or
+    ///   the apex of a stub cannot see the zone there, so it says nothing there, or denies a name
+    ///   that the other route answers. A forward's denial of a public name stays the forward's
+    ///   answer. A question of type ANY or RRSIG takes no such exit, and neither does a chain that
+    ///   loops: such an answer is judged whole, as before.
+    ///
+    /// `None` for a failure code and for a code other than NOERROR and NXDOMAIN, whose records are
+    /// no answer to cut, and for a question for the alias itself, whose answer is the alias.
     pub(crate) fn exit_of(
         &self,
         records: &[Record<'_>],
         authorities: &[Record<'_>],
         rcode: Rcode,
         question: &Question<'_>,
-        dnssec_ok: bool,
+        (dnssec_ok, validates): (bool, bool),
         (answering, clock): (&RouteKind, &Clock),
     ) -> Option<AliasExit> {
+        if !matches!(rcode, Rcode::NOERROR | Rcode::NXDOMAIN) || question.qtype == RecordType::CNAME
+        {
+            return None;
+        }
         let denies = rcode == Rcode::NXDOMAIN
             || authorities
                 .iter()
                 .any(|record| record.record_type() == RecordType::SOA);
-        if !matches!(rcode, Rcode::NOERROR | Rcode::NXDOMAIN)
-            || matches!(
-                question.qtype,
-                RecordType::CNAME | RecordType::ANY | RecordType::RRSIG
-            )
-            || (denies && *answering != RouteKind::Ordinary)
-        {
-            return None;
-        }
-        let end = resolver::ChainEnd::of(records, question);
-        if !matches!(end, resolver::ChainEnd::Terminal(_)) || end.is_answered_in(records, question)
-        {
+        let alone = !matches!(question.qtype, RecordType::ANY | RecordType::RRSIG);
+        let open = validates && alone && (!denies || *answering == RouteKind::Ordinary) && {
+            let end = resolver::ChainEnd::of(records, question);
+            matches!(end, resolver::ChainEnd::Terminal(_)) && !end.is_answered_in(records, question)
+        };
+        // With no forward, only the rule of an alias alone can give an exit, so a server with no
+        // forward reads no route for an answered chain.
+        if !open && self.settings.forwards.is_empty() {
             return None;
         }
         let mut name = question.name.clone().into_owned();
+        let mut seen = vec![name.clone()];
         let mut used = Vec::new();
-        // A terminal end holds no loop, and the reader bounds the chain, so this ends. The bound is
-        // there for a reader that changes.
-        for _ in 0..=zone::MAX_CHAIN * 2 {
-            let (next, at) = alias_step(records, &name, question.qclass)?;
+        let mut first: Option<AliasExit> = None;
+        // The bound of the client that read the reply, which refuses a chain of more steps. A step
+        // is a CNAME or a DNAME, and one DNAME can make several steps, so the bound counts steps,
+        // not records. Review found a bound by records stopping short of the name of a forward.
+        for _ in 0..CHAIN_STEPS {
+            let Some((next, at)) = alias_step(records, &name, question.qclass) else {
+                break;
+            };
             used.extend(at);
-            if self.crosses(&next, question.qtype, dnssec_ok, (answering, clock)) {
-                return Some(AliasExit { target: next, used });
+            let kind = self.route_kind(&next, question.qtype, dnssec_ok, clock);
+            if first.is_none() && crosses_from(&kind, answering) {
+                let exit = AliasExit {
+                    target: next.clone(),
+                    used: used.clone(),
+                    chased: alone,
+                };
+                if open {
+                    return Some(exit);
+                }
+                first = Some(exit);
             }
+            // A name of a forward other than `answering` always crosses, so `first` holds the
+            // first crossing at or before it.
+            if matches!(kind, RouteKind::Forward(_)) && kind != *answering {
+                return first;
+            }
+            // A name passed before closes a loop. What the loop leads to was read at its first pass.
+            if seen.contains(&next) {
+                break;
+            }
+            seen.push(next.clone());
             name = next;
         }
         None
@@ -2142,6 +2185,22 @@ impl DnsService {
             used.extend(at);
             if crosses(&next) {
                 let kept = kept_before(&segment.records, &used);
+                // A DNAME that a route so far kept, or that this route keeps, and that also
+                // rewrites the name where the chain crosses says what that name leads to, which
+                // the route of that name answers. Neither can go, so the chain fails closed, as
+                // `Forwarder::judge` fails the first crossing of a reply. Review found the check
+                // read at the first crossing alone.
+                let before = prefix
+                    .as_ref()
+                    .map_or(&[][..], |prefix| &prefix.records[..]);
+                if rewrites_name(before.iter().chain(&kept), &next) {
+                    let touched =
+                        segment.touched || prefix.as_ref().is_some_and(|prefix| prefix.touched);
+                    return Answer {
+                        touched,
+                        ..chain_failure()
+                    };
+                }
                 let source = segment.source;
                 // The verdict of each route so far, so the part of this route counts.
                 let aliased = match prefix {

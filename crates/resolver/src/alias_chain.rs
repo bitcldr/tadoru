@@ -24,8 +24,9 @@ use crate::step::{Asked, Query, dname_target};
 
 /// The most aliases a chain follows inside one reply. A chain that needs more ends as
 /// [`ChainEnd::TooLong`]. A DNAME can lead a chain on without a repeated name, so a loop check
-/// alone does not end every chain.
-const MOST_ALIASES: usize = 16;
+/// alone does not end every chain. The pipeline reads the same bound where it scans a reply that
+/// this client took, so the two cannot drift.
+pub const MOST_ALIASES: usize = 16;
 
 /// Where the chain of aliases from the question's name ends.
 #[derive(Debug, Clone, PartialEq, Eq)]

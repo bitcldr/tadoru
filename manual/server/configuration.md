@@ -1941,11 +1941,26 @@ forward does not change that. A signature proves who wrote the alias, not that i
 [Troubleshooting](troubleshooting.md) has the refusal.
 
 A public resolver cannot see the names behind your forward. So it can answer such an alias with
-nothing at its target, or say that the target does not exist. Where the server validates, it then
-asks the forward for the target itself,
-and the answer holds both. It carries the AD bit only where the alias and the target are both
-signed and proven. With `dnssec_validation = false`, and for an alias that a forward with
-`dnssec = "insecure"` gives, the answer is the alias alone. The client asks for the target.
+nothing at its target, say that the target does not exist, or give the data of a public zone of the
+same name. None of that is the answer of your forward. So the server keeps the alias alone and asks
+the forward for the target itself, and the answer holds both. This holds with validation on or
+off, and for an alias that another `[[forward]]` gives into the suffix of this one. A question of
+type ANY or RRSIG gets the alias alone, and the forward is not asked. The alias question is not
+cached, so each client question asks the forwarders once. The target is cached for the forward.
+The answer carries the AD bit only where the alias and the target are both signed and proven.
+Two things follow for a client. A client that clears the RD bit gets REFUSED with Extended DNS
+Error 20 for such an alias, because the cache holds no answer for it. And a stale answer does not
+cover it while the forwarders are down. A DNAME that would also rewrite the name of the forward
+gets SERVFAIL, because the server cannot keep it beside the answer of the forward.
+
+The answer of the `forwarders` follows that rule in forwarding mode alone. With
+`resolution = "recurse"`, the walk from the root follows the alias itself, so the target comes
+from the public tree. An alias that a `[[forward]]` gives into the suffix of another one takes the
+target of that one in both modes. An alias into the name of a stub zone
+keeps the target that the forwarders gave, where they gave one. Where they gave nothing at the
+target, or a denial, the server asks the stub only when it validates. Where a forward with
+`dnssec = "insecure"` gives an alias into a public name and nothing at its target, the answer is
+the alias alone. The client asks for the target.
 
 Leave it on for a forward to a resolver you do not control. The names below a public suffix
 are records somebody else publishes, which is the case the check is for.

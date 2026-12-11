@@ -117,12 +117,40 @@ pub(crate) fn kept_before<'a>(records: &[Record<'a>], used: &[usize]) -> Vec<Rec
         .collect()
 }
 
-/// Where the chain of an answer leaves its route with no answer at its end ([`Policy::exit_of`]):
-/// the first name of another route it reaches, and the places of the aliases before that name.
+/// Where the chain of an answer leaves its route ([`Policy::exit_of`]): the first name of another
+/// route it reaches, and the places of the aliases before that name. The answer keeps those
+/// aliases alone. `chased` says whether the chase then asks that name on its own route: it does
+/// for every question but ANY and RRSIG, whose answer is cut there and goes out as it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AliasExit {
     pub(crate) target: Name<'static>,
     pub(crate) used: Vec<usize>,
+    pub(crate) chased: bool,
+}
+
+impl AliasExit {
+    /// Whether a DNAME among the aliases that the exit keeps of `records` also rewrites its
+    /// target: the target is below the owner of the DNAME. The kept half then says what the target
+    /// leads to, which the route of the target answers.
+    pub(crate) fn rewritten_in(&self, records: &[Record<'_>]) -> bool {
+        rewrites_name(
+            self.used.iter().filter_map(|at| records.get(*at)),
+            &self.target,
+        )
+    }
+}
+
+/// Whether a DNAME among `records` rewrites `name`: `name` is strictly below the owner of the
+/// DNAME. A DNAME does not rewrite its own owner.
+pub(crate) fn rewrites_name<'r, 'n: 'r>(
+    records: impl IntoIterator<Item = &'r Record<'n>>,
+    name: &Name<'_>,
+) -> bool {
+    records.into_iter().any(|record| {
+        matches!(record.rdata, RData::Dname(_))
+            && *name != record.name
+            && name.is_subdomain_of(&record.name)
+    })
 }
 
 /// The names that one chase of aliases passed and the alias steps it took, across every route it
@@ -332,6 +360,13 @@ impl ChaseHolds {
     /// The most holds at once. A full table makes room by dropping its older half, so a flood of
     /// failing aliases costs a bounded table, and one scan for each half table of new holds.
     pub(crate) const MOST: usize = 4_096;
+
+    /// How many holds the table holds, for a test that counts what a chase wrote. Its tests run
+    /// with debug assertions alone.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn len(&self) -> usize {
+        self.count.load(std::sync::atomic::Ordering::Relaxed)
+    }
 
     /// Hold `key` as `hold` says, written at `now`. A full table first drops every hold that no
     /// longer stands: past its end, or where `stands` says its flush count, its epochs or its
@@ -2569,13 +2604,13 @@ impl DnsService {
             (Asked::of(request), deciding.clock),
             answer,
         );
-        // An answer that holds an alias and not its target, whose chain reaches a name of another
-        // route, goes on there: `Forwarder::forward` judged it as its aliases, kept them alone and
-        // marked where the chain left, and only where the route validates. The chase
+        // An answer whose chain leaves for a name of another route goes on there:
+        // `Forwarder::forward` judged it as its aliases, kept them alone and marked where the chain
+        // left ([`Policy::exit_of`]). A chain into a name of a `[[forward]]` is marked on every
+        // route, and a chain with nothing at its end only where the route validates. The chase
         // follows that mark rather than the rule read again, so a waiter under other zones cannot
         // send the half as an answer. The walk of a stub follows its own rule in `ask_stub`, and
-        // a walk from the root follows its aliases itself. A route that validates nothing marks
-        // nothing, and answers as before. Review found the rule read twice.
+        // a walk from the root follows its aliases itself. Review found the rule read twice.
         if answer.exit.is_none() || answer.failed {
             return Answer {
                 exit: None,
@@ -2609,14 +2644,19 @@ impl DnsService {
         if chased.exit.is_some() {
             return unvalidated();
         }
-        self.hold_failed_chase(
-            &forwarder,
-            &forward.question,
-            policy,
-            (&chased, deciding.clock),
-            seen,
-            subnet,
-        );
+        // Only a route that reads a hold writes one. A route that validates nothing chases with
+        // no hold, as a chase out of a zone of this server does, and a hold of it would fill the
+        // table and the count of failures for no reader.
+        if chases {
+            self.hold_failed_chase(
+                &forwarder,
+                &forward.question,
+                policy,
+                (&chased, deciding.clock),
+                seen,
+                subnet,
+            );
+        }
         chased
     }
 

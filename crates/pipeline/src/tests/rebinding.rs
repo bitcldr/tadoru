@@ -1413,7 +1413,7 @@ async fn asking_for_the_alias_itself_is_answered() {
 /// the empty built-in zone at that name answer the question, and the alias walked past the check.
 #[tokio::test]
 async fn an_alias_into_an_unprotected_forward_is_refused_behind_a_served_zone() {
-    let (router, _) = counting_router([192, 168, 1, 42]).await;
+    let (router, asked) = counting_router([192, 168, 1, 42]).await;
     let (outside, _) = answering_upstream(vec![alias("evil.example.com", "nas.home.arpa")]).await;
     let service = forwarding_suffixes(
         served_zones_from(&[]),
@@ -1431,6 +1431,9 @@ async fn an_alias_into_an_unprotected_forward_is_refused_behind_a_served_zone() 
         Rcode::SERVFAIL,
         "the empty built-in zone answered for a name the operator forwards to a router"
     );
+    // The alias is refused before the chase of its target, so a router that never answered
+    // proves nothing here.
+    assert_eq!(asked.load(Ordering::Relaxed), 0, "the router was asked");
 }
 
 /// The answer to an `A` question for `evil.example.com` from an upstream that aliases it at
@@ -1478,27 +1481,35 @@ async fn an_alias_below_a_cut_with_no_route_is_read_by_its_addresses() {
 /// the cut or above it.
 ///
 /// A forward with the check off answers private addresses for its names, so an alias into one
-/// is the attack. A forward that keeps the check reads its own answers, so the alias passes.
+/// is the attack, refused before the forward is asked. A forward that keeps the check reads its
+/// own answers, so the alias passes, and the forward answers its target.
 #[tokio::test]
 async fn an_alias_below_a_cut_takes_the_setting_of_its_forward() {
-    let router: std::net::SocketAddr = "127.0.0.1:9".parse().expect("an address");
-    for (forward, rcode, why) in [
+    for (suffix, protected, rcode, why) in [
         (
-            forward_to_router("lab.example.test", router),
+            "lab.example.test",
+            false,
             Rcode::SERVFAIL,
             "a forward at the cut with the check off",
         ),
         (
-            forward_to_router("test", router),
+            "test",
+            false,
             Rcode::SERVFAIL,
             "a forward above the zone with the check off",
         ),
         (
-            forward_to("lab.example.test", router),
+            "lab.example.test",
+            true,
             Rcode::NOERROR,
             "a forward at the cut that keeps the check",
         ),
     ] {
+        let (router, asked) = counting_router([203, 0, 113, 44]).await;
+        let forward = match protected {
+            true => forward_to(suffix, router),
+            false => forward_to_router(suffix, router),
+        };
         let message = alias_answer(
             cut_zone(""),
             vec![forward],
@@ -1506,6 +1517,17 @@ async fn an_alias_below_a_cut_takes_the_setting_of_its_forward() {
         )
         .await;
         assert_eq!(message.rcode(), rcode, "{why}");
+        match protected {
+            true => {
+                assert_eq!(
+                    message.answers.last().map(|record| record.rdata.clone()),
+                    Some(RData::A([203, 0, 113, 44].into())),
+                    "{why}"
+                );
+                assert_eq!(asked.load(Ordering::Relaxed), 1, "{why}");
+            }
+            false => assert_eq!(asked.load(Ordering::Relaxed), 0, "{why}"),
+        }
     }
 }
 

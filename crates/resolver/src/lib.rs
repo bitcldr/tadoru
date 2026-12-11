@@ -72,7 +72,7 @@ pub mod zonemd;
 /// setting `log_resolution_errors` drops them by this target, and the ring takes it as the server's.
 pub const RESOLUTION_TARGET: &str = "resolution";
 
-pub use alias_chain::{AliasWalk, ChainEnd, Unreadable, WalkEnd};
+pub use alias_chain::{AliasWalk, ChainEnd, MOST_ALIASES, Unreadable, WalkEnd};
 pub use allowance::{Allowance, BoundStep, Used};
 pub use anchors::{
     AnchorKey, Anchors, BuiltIn, Change, Effect, KeyState, Observed, ROOT_ANCHORS, Tracker,

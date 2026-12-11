@@ -17,8 +17,11 @@ use crate::Settings;
 /// The number of the byte form. A later build that adds a field writes another number, and the
 /// comparison refuses the file. Form 7 adds no field: it refuses each file of a build before it,
 /// which could store an answer that a published stop of a primary shaped, and which a lift of the
-/// stop does not drop. That costs one cold start of the cache at the upgrade.
-const FORM: u8 = 7;
+/// stop does not drop. Form 8 adds no field either: a build before it could store the chain of an
+/// upstream into a name of a `[[forward]]`, with the data of the upstream at that name, which the
+/// cache would then answer in place of the forward. Each costs one cold start of the cache at the
+/// upgrade.
+const FORM: u8 = 8;
 
 /// Each setting that decides whether a cached answer is still an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -417,11 +420,11 @@ mod tests {
     }
 
     /// The bytes of the settings of today, with the subnet off and with `ecs_send = "24/56"`,
-    /// against the form as it is written: form 7, no upstream, the subnet slot, no walk, no
+    /// against the form as it is written: form 8, no upstream, the subnet slot, no walk, no
     /// forward, no stub, the rebinding switch on, no validation, two empty lists and no route
     /// above. An empty declared network writes the bytes of no network, so the declaration adds
     /// nothing to the identity of a server that sets none. Breaks: write the slot of a set network
-    /// for an empty one, or keep the form 6.
+    /// for an empty one, or keep the form 7.
     #[test]
     fn the_settings_of_today_keep_the_bytes_of_today() {
         // No walk (1 byte), no forward and no stub (4 each), the rebinding switch on, which is
@@ -429,9 +432,9 @@ mod tests {
         let tail = [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         ];
-        let off: Vec<u8> = [7, 0, 0, 0, 0, 0].iter().chain(&tail).copied().collect();
+        let off: Vec<u8> = [8, 0, 0, 0, 0, 0].iter().chain(&tail).copied().collect();
         assert_eq!(bytes(SubnetPolicy::default()), off);
-        let on: Vec<u8> = [7, 0, 0, 0, 0, 1, 24, 56]
+        let on: Vec<u8> = [8, 0, 0, 0, 0, 1, 24, 56]
             .iter()
             .chain(&tail)
             .copied()
@@ -451,7 +454,7 @@ mod tests {
     #[test]
     fn a_declared_network_is_part_of_the_identity() {
         let one = sending().with_network(declared(&["93.184.216.0/24"]));
-        let mut want: Vec<u8> = vec![7, 0, 0, 0, 0, 2, 24, 56, 1, 0, 0, 0, 15, 0, 0, 0];
+        let mut want: Vec<u8> = vec![8, 0, 0, 0, 0, 2, 24, 56, 1, 0, 0, 0, 15, 0, 0, 0];
         want.extend_from_slice(b"93.184.216.0/24");
         assert_eq!(bytes(one.clone())[..want.len()], want[..]);
         let identity = |subnets: SubnetPolicy| {

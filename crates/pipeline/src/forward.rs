@@ -553,25 +553,38 @@ impl Forwarder {
         spend: Option<&Spend>,
         path: &mut resolver::Path,
     ) -> ForwardJudged {
-        // A chain that leaves this route with nothing at its end, or with a denial of the
-        // ordinary route there, is judged as the aliases before the name of the other route,
-        // and nothing of it is kept, the denial included: the pipeline asks that name on its
-        // own route. Only where this route validates, so a server
-        // with validation off answers as before.
-        let exit = self
-            .validator
-            .as_ref()
-            .filter(|_| !resolver::is_failure_code(reply.rcode()))
-            .and_then(|_| {
+        // A chain that leaves this route for a name that the route does not answer is judged as
+        // the aliases before that name, and nothing of it is kept, what it said past that name
+        // included: the pipeline asks that name on its own route ([`Policy::exit_of`]). A chain
+        // into a name of a `[[forward]]` leaves on every route, so an upstream cannot answer for a
+        // name that the operator sent to a forward. A chain with nothing at its end, or with a
+        // denial of the ordinary route there, leaves only where this route validates, so a server
+        // with validation off answers it as before.
+        let exit = (!resolver::is_failure_code(reply.rcode()))
+            .then(|| {
                 policy.exit_of(
                     &reply.answers,
                     &reply.authorities,
                     reply.rcode(),
                     &request.question,
-                    request.dnssec_ok,
+                    (request.dnssec_ok, self.validator.is_some()),
                     (&self.kind(), clock),
                 )
-            });
+            })
+            .flatten();
+        // A DNAME kept before the exit that also rewrites the name of the exit says what that name
+        // leads to, and the answer of the other route there would contradict it. Neither half can
+        // go, so the answer fails closed: SERVFAIL, not cached, and nobody is asked past the cut.
+        // Review found such a DNAME kept beside the answer of the forward.
+        if exit
+            .as_ref()
+            .is_some_and(|exit| exit.rewritten_in(&reply.answers))
+        {
+            return ForwardJudged::failed(
+                Unjudged::Unknown.answer(),
+                Failure::Unjudged(Unjudged::Unknown),
+            );
+        }
         // A failure code carries nothing to judge.
         let verdict = match &self.validator {
             Some(validator) if !resolver::is_failure_code(reply.rcode()) => {
@@ -580,7 +593,19 @@ impl Forwarder {
                     Some(exit) => {
                         let mut before = reply.clone();
                         before.answers = kept_before(&reply.answers, &exit.used);
-                        resolver::Chase::aliases(&before, speaker)
+                        match exit.chased || request.question.qtype == RecordType::ANY {
+                            // An answer of ANY cut at the name of a forward is its aliases, as
+                            // the half of a chase is.
+                            true => resolver::Chase::aliases(&before, speaker),
+                            // An answer of RRSIG cut at the name of a forward goes out as the
+                            // aliases, NOERROR with no authority section, and is judged as such an
+                            // answer to its own question, as before.
+                            false => {
+                                before.authorities = Vec::new();
+                                before.set_rcode(Rcode::NOERROR);
+                                resolver::Chase::new(&before, &request.question, speaker)
+                            }
+                        }
                     }
                     None => resolver::Chase::new(&reply, &request.question, speaker),
                 };
@@ -657,7 +682,8 @@ impl Forwarder {
         let answer = Answer {
             arrived: Some(arrived),
             extended: Vec::new(),
-            exit: exit.map(|exit| exit.target),
+            // An exit with no chase is a cut answer that goes out as it is.
+            exit: exit.filter(|exit| exit.chased).map(|exit| exit.target),
             spent: false,
             resting: false,
             rcode,

@@ -337,11 +337,15 @@ async fn a_routers_alias_answers_the_public_name_for_nobody() {
 }
 
 /// The ordinary upstream's chain into the suffix of a forward, with a record there, an
-/// NXDOMAIN there or a NODATA there, answers no question of the forward. A question for
-/// that name goes to the router, which answers it. TXT, because the check of rebinding
-/// refuses such an alias for a question that carries an address. The ordinary route's own
-/// name answers from its part of the cache. The first version answered the forward from the
-/// shared part, and the router was never asked. Found by review.
+/// NXDOMAIN there or a NODATA there, answers no question of the forward, with validation off.
+/// The server keeps the alias alone and asks the router, so the client of the outside name gets
+/// the router's TXT, and a question for that name goes to the router's part, which the chase
+/// filled: the router hears one question. TXT, because the check of rebinding refuses such an
+/// alias for a question that carries an address. Nothing of the half of the ordinary route is
+/// cached, so the second question of the outside name asks the upstream again. The first version
+/// answered the forward from the shared part, and the router was never asked. Found by review.
+/// Break: keep the filter of the validator in `Forwarder::judge`, and the outside client gets
+/// the upstream's TXT, or its denial.
 #[tokio::test]
 async fn the_ordinary_routes_alias_answers_no_question_of_a_forward() {
     let alias_in = alias("www.evil.example.net", "printer.home.lan");
@@ -370,15 +374,29 @@ async fn the_ordinary_routes_alias_answers_no_question_of_a_forward() {
         .await;
         let service = split(ordinary, &router);
         let outside = query_for(&wire_of("www.evil.example.net"), RecordType::TXT);
-        answer_from(&service, &outside).await;
+        let chased = answer_from(&service, &outside).await;
+        assert_eq!(chased.rcode(), Rcode::NOERROR, "{label}");
+        assert_eq!(
+            chased
+                .answers
+                .iter()
+                .map(|record| record.rdata.clone())
+                .collect::<Vec<_>>(),
+            [
+                RData::Cname(name_of("printer.home.lan")),
+                text_at("printer.home.lan", "router").rdata
+            ],
+            "{label}"
+        );
         let message = answer_from(
             &service,
             &query_for(&wire_of("printer.home.lan"), RecordType::TXT),
         )
         .await;
+        assert_eq!(message.rcode(), Rcode::NOERROR, "{label}");
         assert_eq!(
-            (message.rcode(), message.answers.clone()),
-            (Rcode::NOERROR, vec![text_at("printer.home.lan", "router")]),
+            data_in(&message),
+            [text_at("printer.home.lan", "router").rdata],
             "{label}"
         );
         assert_eq!(
@@ -389,17 +407,22 @@ async fn the_ordinary_routes_alias_answers_no_question_of_a_forward() {
         answer_from(&service, &outside).await;
         assert_eq!(
             heard_in(&ordinary_log, "www.evil.example.net.", RecordType::TXT),
-            1,
-            "{label}: the ordinary route's own name from its part"
+            2,
+            "{label}: the half of the ordinary route is not cached"
         );
     }
 }
 
 /// A forward and a forward below it are two parts, both at epoch 0. The parent's chain into
-/// the child's suffix stays in the parent's part, and a question for the child's name goes
-/// to the child, the longest suffix, which answers it, once. The parent still answers the
-/// rest of its suffix. Public addresses, because the check of rebinding refuses a private
-/// one that the parent gives for a name of the child. Found by review.
+/// the child's suffix is cut there, and the child answers the name: the operator sent that
+/// suffix to the child, so the parent's word about it is not used. So the client of the parent's
+/// name gets the child's address, not the parent's, and the child hears one question, which then
+/// answers its own name from its part. The parent's half is not cached, so its name asks it again.
+/// A denial of the parent through the same alias goes to the child as well. The parent still
+/// answers the rest of its suffix. Public addresses, because the check of rebinding refuses a
+/// private one that the parent gives for a name of the child. Found by review. Break: read only
+/// the ordinary route as the first route of the rule of a forward, and the client gets the
+/// parent's address, and the parent's denial.
 #[tokio::test]
 async fn a_forward_inside_a_forward_keeps_its_own_part() {
     let (parent, parent_log) = routed(vec![
@@ -412,6 +435,14 @@ async fn a_forward_inside_a_forward_keeps_its_own_part() {
                     address_of("box.lab.home.lan", [198, 51, 100, 66]),
                 ],
                 Vec::new(),
+            ),
+        ),
+        (
+            ("gone.home.lan", RecordType::A),
+            (
+                Rcode::NXDOMAIN,
+                vec![alias("gone.home.lan", "box.lab.home.lan")],
+                vec![soa_at("home.lan")],
             ),
         ),
         (
@@ -443,9 +474,10 @@ async fn a_forward_inside_a_forward_keeps_its_own_part() {
     );
     let x = query_for(&wire_of("x.home.lan"), RecordType::A);
     let boxed = query_for(&wire_of("box.lab.home.lan"), RecordType::A);
+    let gone = query_for(&wire_of("gone.home.lan"), RecordType::A);
     assert_eq!(
         address_in(&answer_from(&service, &x).await),
-        Some([198, 51, 100, 66])
+        Some([198, 51, 100, 7])
     );
     for _ in 0..2 {
         assert_eq!(
@@ -453,6 +485,12 @@ async fn a_forward_inside_a_forward_keeps_its_own_part() {
             Some([198, 51, 100, 7])
         );
     }
+    let denied = answer_from(&service, &gone).await;
+    assert_eq!(
+        (denied.rcode(), address_in(&denied)),
+        (Rcode::NOERROR, Some([198, 51, 100, 7])),
+        "the parent's denial at the child's name"
+    );
     assert_eq!(heard_in(&child_log, "box.lab.home.lan.", RecordType::A), 1);
     let other = query_for(&wire_of("other.home.lan"), RecordType::A);
     assert_eq!(
@@ -460,7 +498,11 @@ async fn a_forward_inside_a_forward_keeps_its_own_part() {
         Some([198, 51, 100, 9])
     );
     answer_from(&service, &x).await;
-    assert_eq!(heard_in(&parent_log, "x.home.lan.", RecordType::A), 1);
+    assert_eq!(
+        heard_in(&parent_log, "x.home.lan.", RecordType::A),
+        2,
+        "the parent's half is not cached"
+    );
 }
 
 /// A stale answer of a router serves the forward alone. With serve-stale on and both
@@ -563,4 +605,305 @@ async fn a_browse_and_a_flush_reach_the_part_of_every_forward() {
     service.flush(&cached::Flush::Name(name_of("x.home.lan")));
     answer_from(&service, &x).await;
     assert_eq!(heard_in(&router_log, "x.home.lan.", RecordType::A), 2);
+}
+
+/// The address the ordinary upstream gives a name of a forward, which is not its to give.
+const OUTSIDE: [u8; 4] = [198, 51, 100, 1];
+/// The address the forward gives its own name.
+const INSIDE: [u8; 4] = [198, 51, 100, 2];
+
+/// A service without validation, whose ordinary upstream answers `table`, with a
+/// `[[forward]]` for `home.lan` that keeps the check of rebinding, to a router that answers
+/// `printer.home.lan` and `f.home.lan` with [`INSIDE`]. With the logs of the upstream and the
+/// router.
+#[allow(clippy::type_complexity)]
+async fn forged_by(
+    table: Vec<((&str, RecordType), Said)>,
+) -> (
+    DnsService,
+    Arc<Mutex<Vec<(String, RecordType)>>>,
+    Arc<Mutex<Vec<(String, RecordType)>>>,
+) {
+    let (ordinary, ordinary_log) = routed(table).await;
+    let inside = |owner: &str| (Rcode::NOERROR, vec![address_of(owner, INSIDE)], Vec::new());
+    let (router, router_log) = routed(vec![
+        (
+            ("printer.home.lan", RecordType::A),
+            inside("printer.home.lan"),
+        ),
+        (("f.home.lan", RecordType::A), inside("f.home.lan")),
+    ])
+    .await;
+    let service = forwarding_suffixes(
+        zoned(),
+        vec![forward_to("home.lan", socket_at(&router.addresses()[0]))],
+        vec![ordinary],
+    );
+    (service, ordinary_log, router_log)
+}
+
+/// The data of the answer section of `message`.
+fn data_in(message: &Message<'_>) -> Vec<RData<'static>> {
+    message
+        .answers
+        .iter()
+        .map(|record| record.rdata.clone().into_owned())
+        .collect()
+}
+
+/// The test of the line without validation. The ordinary upstream answers its alias into
+/// `home.lan` with an address there. That address is not its to give: the client gets the
+/// alias and the forward's address, with no AD. The alias question is not cached, so a second
+/// one asks the upstream again, and the target comes from the forward's part. A client with RD
+/// clear finds no cached answer for the alias and gets REFUSED with code 20. A name that no
+/// forward owns keeps the upstream's target, on the same service, and is cached. Breaks: keep
+/// the filter of the validator in `Forwarder::judge`, and the client gets the upstream's
+/// address. Fire the rule on every crossing, or on every chain of a server with a forward, and
+/// the public name asks the upstream again, or fails.
+#[tokio::test]
+async fn without_validation_an_answered_alias_into_a_forward_takes_its_target() {
+    let (service, ordinary_log, router_log) = forged_by(vec![
+        (
+            ("alias.example", RecordType::A),
+            (
+                Rcode::NOERROR,
+                vec![
+                    alias("alias.example", "printer.home.lan"),
+                    address_of("printer.home.lan", OUTSIDE),
+                ],
+                Vec::new(),
+            ),
+        ),
+        (
+            ("public.example", RecordType::A),
+            (
+                Rcode::NOERROR,
+                vec![
+                    alias("public.example", "www.example.com"),
+                    address_of("www.example.com", OUTSIDE),
+                ],
+                Vec::new(),
+            ),
+        ),
+    ])
+    .await;
+    let asked = query_for(&wire_of("alias.example"), RecordType::A);
+    for _ in 0..2 {
+        let answer = answer_from(&service, &asked).await;
+        assert_eq!(answer.rcode(), Rcode::NOERROR);
+        assert!(!answer.flags.authentic_data());
+        assert_eq!(
+            data_in(&answer),
+            [
+                RData::Cname(name_of("printer.home.lan")),
+                RData::A(INSIDE.into())
+            ]
+        );
+    }
+    assert_eq!(heard_in(&router_log, "printer.home.lan.", RecordType::A), 1);
+    assert_eq!(heard_in(&ordinary_log, "alias.example.", RecordType::A), 2);
+    let mut cached_only = query_with_edns(&wire_of("alias.example"), RecordType::A, 1232);
+    cached_only[2] = 0x00;
+    let refused = answer_from(&service, &cached_only).await;
+    assert_eq!(refused.rcode(), Rcode::REFUSED);
+    assert_eq!(super::extended_errors::codes(&refused), [20]);
+    let public = query_for(&wire_of("public.example"), RecordType::A);
+    for _ in 0..2 {
+        assert_eq!(
+            data_in(&answer_from(&service, &public).await),
+            [
+                RData::Cname(name_of("www.example.com")),
+                RData::A(OUTSIDE.into())
+            ]
+        );
+    }
+    assert_eq!(
+        heard_in(&ordinary_log, "public.example.", RecordType::A),
+        1,
+        "cached"
+    );
+}
+
+/// A DNAME of the ordinary upstream that makes several steps of one record, then an alias into
+/// `home.lan`: the exit is read along the steps, not along the records, so the forward answers.
+/// Break: bound the scan by the count of records, and the client gets the upstream's address.
+#[tokio::test]
+async fn without_validation_a_dname_of_several_steps_leads_into_the_forward() {
+    let dname = Record {
+        name: name_of("a.example"),
+        class: Class::IN,
+        ttl: Ttl::new(300).unwrap(),
+        rdata: RData::Dname(name_of("example")),
+    };
+    let (service, _, router_log) = forged_by(vec![(
+        ("www.a.a.a.example", RecordType::A),
+        (
+            Rcode::NOERROR,
+            vec![
+                dname,
+                alias("www.example", "printer.home.lan"),
+                address_of("printer.home.lan", OUTSIDE),
+            ],
+            Vec::new(),
+        ),
+    )])
+    .await;
+    let answer = answer_from(
+        &service,
+        &query_for(&wire_of("www.a.a.a.example"), RecordType::A),
+    )
+    .await;
+    assert_eq!(answer.rcode(), Rcode::NOERROR, "{answer:?}");
+    assert_eq!(address_in(&answer), Some(INSIDE), "{answer:?}");
+    assert_eq!(heard_in(&router_log, "printer.home.lan.", RecordType::A), 1);
+}
+
+/// A loop of the ordinary upstream through a name of the forward, without validation:
+/// `q.example -> f.home.lan -> t.example -> f.home.lan`. The exit is read before the end of
+/// the chain, so the loop is cut at the forward's name, and nothing of it is cached. A later
+/// answer of `t.example` into the shared part leads no second question of `q.example` there.
+/// Break: read the end of the chain before the exit, and the loop's links go into the cache, so
+/// the second question leads through `t.example` to its address.
+#[tokio::test]
+async fn without_validation_a_loop_through_a_forward_is_cut_there() {
+    let (service, ordinary_log, router_log) = forged_by(vec![
+        (
+            ("q.example", RecordType::A),
+            (
+                Rcode::NOERROR,
+                vec![
+                    alias("q.example", "f.home.lan"),
+                    alias("f.home.lan", "t.example"),
+                    alias("t.example", "f.home.lan"),
+                ],
+                Vec::new(),
+            ),
+        ),
+        (
+            ("t.example", RecordType::A),
+            (
+                Rcode::NOERROR,
+                vec![address_of("t.example", OUTSIDE)],
+                Vec::new(),
+            ),
+        ),
+    ])
+    .await;
+    let q = query_for(&wire_of("q.example"), RecordType::A);
+    let want = [RData::Cname(name_of("f.home.lan")), RData::A(INSIDE.into())];
+    assert_eq!(data_in(&answer_from(&service, &q).await), want);
+    let t = query_for(&wire_of("t.example"), RecordType::A);
+    assert_eq!(address_in(&answer_from(&service, &t).await), Some(OUTSIDE));
+    assert_eq!(data_in(&answer_from(&service, &q).await), want);
+    assert_eq!(heard_in(&ordinary_log, "q.example.", RecordType::A), 2);
+    assert_eq!(heard_in(&router_log, "f.home.lan.", RecordType::A), 1);
+    let at =
+        tadoru_core::CacheKey::new(name_of("f.home.lan"), Class::IN, service.cache_generation());
+    assert!(
+        service
+            .cache()
+            .get(&at, RecordType::CNAME, std::time::Instant::now())
+            .is_none(),
+        "a link of the loop at the forward's name is in the shared part"
+    );
+}
+
+/// Questions of ANY, RRSIG and CNAME over TCP, without validation, where the scrub keeps every
+/// record of the names that the chain reads. The client gets the alias alone, and the forward
+/// is not asked. Break: no cut for ANY and RRSIG, and the client gets the upstream's address at
+/// the forward's name over TCP.
+#[tokio::test]
+async fn without_validation_any_over_tcp_keeps_the_alias_alone() {
+    let said = || {
+        (
+            Rcode::NOERROR,
+            vec![
+                alias("q.example", "printer.home.lan"),
+                address_of("printer.home.lan", OUTSIDE),
+            ],
+            Vec::new(),
+        )
+    };
+    let qtypes = [RecordType::ANY, RecordType::RRSIG, RecordType::CNAME];
+    let (service, _, router_log) =
+        forged_by(qtypes.map(|qtype| (("q.example", qtype), said())).to_vec()).await;
+    for qtype in qtypes {
+        let mut out = Vec::new();
+        service
+            .handle(
+                &query_for(&wire_of("q.example"), qtype),
+                context(Transport::Tcp),
+                &mut out,
+            )
+            .await;
+        let answer = Message::parse(&out).expect("a response");
+        assert_eq!(answer.rcode(), Rcode::NOERROR, "{qtype}");
+        assert_eq!(
+            data_in(&answer),
+            [RData::Cname(name_of("printer.home.lan"))],
+            "{qtype}"
+        );
+    }
+    assert!(
+        router_log.lock().unwrap().is_empty(),
+        "the forward was asked"
+    );
+}
+
+/// A DNAME of the ordinary upstream that leads into the name of a forward and still rewrites that
+/// name, without validation: `a.example DNAME example`, asked for `www.a.a.example`, steps to
+/// `www.a.example`, which the forward owns, and the same DNAME rewrites it again. The answer fails
+/// closed with SERVFAIL, the router is not asked, and a second question gets the same SERVFAIL.
+/// Break: drop the test of
+/// `AliasExit::rewritten_in` in `Forwarder::judge`, and the router's address goes out behind the
+/// DNAME that contradicts it.
+#[tokio::test]
+async fn without_validation_a_dname_that_still_rewrites_a_forward_fails_closed() {
+    let dname = Record {
+        name: name_of("a.example"),
+        class: Class::IN,
+        ttl: Ttl::new(300).unwrap(),
+        rdata: RData::Dname(name_of("example")),
+    };
+    let (ordinary, ordinary_log) = routed(vec![(
+        ("www.a.a.example", RecordType::A),
+        (
+            Rcode::NOERROR,
+            vec![dname, address_of("www.example", OUTSIDE)],
+            Vec::new(),
+        ),
+    )])
+    .await;
+    let (router, router_log) = routed(vec![(
+        ("www.a.example", RecordType::A),
+        (
+            Rcode::NOERROR,
+            vec![address_of("www.a.example", INSIDE)],
+            Vec::new(),
+        ),
+    )])
+    .await;
+    let service = forwarding_suffixes(
+        zoned(),
+        vec![forward_to(
+            "www.a.example",
+            socket_at(&router.addresses()[0]),
+        )],
+        vec![ordinary],
+    );
+    let asked = query_for(&wire_of("www.a.a.example"), RecordType::A);
+    for _ in 0..2 {
+        let answer = answer_from(&service, &asked).await;
+        assert_eq!(answer.rcode(), Rcode::SERVFAIL, "{answer:?}");
+        assert!(answer.answers.is_empty(), "{answer:?}");
+    }
+    assert_eq!(
+        heard_in(&ordinary_log, "www.a.a.example.", RecordType::A),
+        1,
+        "the second question gets the failure the first one left"
+    );
+    assert!(
+        router_log.lock().unwrap().is_empty(),
+        "the forward was asked"
+    );
 }
