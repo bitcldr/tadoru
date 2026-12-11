@@ -281,22 +281,26 @@ pub enum ZoneCommand {
     },
     /// Change the kind of a zone of the running server, or the source of a stub.
     ///
-    /// A primary becomes a stub, a stub becomes a primary, and a stub changes between its servers
-    /// and its primaries. The zone keeps its apex, and moves to a new id with `--id`.
+    /// A primary becomes a stub or a secondary, a stub becomes a primary or a secondary, and a
+    /// secondary becomes a primary or a stub. A stub changes between its servers and its
+    /// primaries. The zone keeps its apex, and moves to a new id with `--id`.
     ///
     /// The options are the keys of `POST /api/zones/{id}/convert`, which are those of
     /// `POST /api/zones` for the new kind, other than the name. A primary takes `--name-server`,
     /// `--address` and `--serial`. A stub takes `--primary` for a stub that learns its servers, or
-    /// `--server` for a stub that holds a list of them. The server keeps the keys of the old
-    /// `zone.toml` that the new kind takes, and the command prints those that went over and those
-    /// that were dropped. With `--check` the server checks the convert as its save would, and
-    /// changes nothing. It needs the server running. It reads the zone first and sends the
-    /// convert against that read, so a change that landed in between is refused.
+    /// `--server` for a stub that holds a list of them. A secondary takes `--primary` alone. A
+    /// secondary made a primary takes its records from its copy, so it takes no `--name-server`
+    /// and no `--address`, and a secondary that holds no copy yet is refused. The server keeps the
+    /// keys of the old `zone.toml` that the new kind takes, and the command prints those that went
+    /// over and those that were dropped. With `--check` the server checks the convert as its save
+    /// would, and changes nothing. It needs the server running. It reads the zone first and sends
+    /// the convert against that read, so a change that landed in between is refused.
     Convert {
         /// The zone, by the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]
         zone: String,
-        /// The kind of the zone after the change. A stub that changes its source names `stub`.
+        /// The kind of the zone after the change: `primary`, `stub` or `secondary`. A stub that
+        /// changes its source names `stub`.
         #[arg(long, value_enum)]
         kind: zone_convert::ConvertKind,
         /// The name server of the NS record of a primary. Left out, `zones.name_server` of
@@ -314,8 +318,8 @@ pub enum ZoneCommand {
             value_parser = clap::builder::PossibleValuesParser::new(config::zone_defaults::SERIAL_WORDS)
         )]
         serial: Option<String>,
-        /// A primary of a stub that learns its servers: an address, with a port after it or none
-        /// for 53. Give it once for each primary.
+        /// A primary of a stub that learns its servers, or of a secondary: an address, with a port
+        /// after it or none for 53. Give it once for each primary.
         #[arg(long = "primary", value_name = "ADDRESS")]
         primaries: Vec<String>,
         /// A server of a stub that holds a list of them, as `NAME` or `NAME=ADDRESS,ADDRESS`, where
@@ -2450,3 +2454,8 @@ mod tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "tests/zone_secondary.rs"]
 mod secondary_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "tests/zone_convert_secondary.rs"]
+mod convert_secondary_tests;
