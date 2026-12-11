@@ -1,5 +1,6 @@
-//! `tadoru zone convert` and `tadoru zone refresh`: change the kind of a zone of the running
-//! server, and ask a stub zone that learns its servers to refresh now.
+//! `tadoru zone convert` (to a primary, a stub or a secondary) and `tadoru zone refresh`: change
+//! the kind of a zone of the running server, and ask a stub zone that learns its servers to
+//! refresh now.
 
 use super::super::zone_change::{Gave, Waits, tries};
 use super::super::{Roots, asking, problem_type, random_key, say};
@@ -14,6 +15,8 @@ pub enum ConvertKind {
     Primary,
     /// A stub zone, which learns its servers from primaries or holds a list of them.
     Stub,
+    /// A secondary zone, which holds a copy of the zone that it transfers from its primaries.
+    Secondary,
 }
 
 impl ConvertKind {
@@ -21,6 +24,7 @@ impl ConvertKind {
         match self {
             Self::Primary => "primary",
             Self::Stub => "stub",
+            Self::Secondary => "secondary",
         }
     }
 }
@@ -64,8 +68,13 @@ fn stub_server(text: &str) -> Result<serde_json::Value, String> {
 }
 
 /// The body of a convert, with the keys that the options gave. The server decides which keys a
-/// kind takes, so a key of the other kind goes with the rest and is refused there.
+/// kind takes, so a key of the other kind goes with the rest and is refused there. A secondary is
+/// the one kind that this refuses before it sends, as `zone create` does: it needs a primary and
+/// takes no key of the records of a primary or of a list of servers.
 pub(in crate::cli) fn convert_body(convert: &Convert) -> Result<String, String> {
+    if convert.kind == ConvertKind::Secondary {
+        secondary_checked(convert)?;
+    }
     let mut body = serde_json::json!({ "kind": convert.kind.word() });
     if let Some(name_server) = &convert.name_server {
         body["name_server"] = serde_json::json!(name_server);
@@ -91,6 +100,29 @@ pub(in crate::cli) fn convert_body(convert: &Convert) -> Result<String, String> 
         body["id"] = serde_json::json!(zone_id(id)?.as_str());
     }
     Ok(body.to_string())
+}
+
+/// The options of a convert to a secondary: it copies the zone from its primaries, so it needs
+/// one, and it holds no records of its own to make.
+fn secondary_checked(convert: &Convert) -> Result<(), String> {
+    if convert.primaries.is_empty() {
+        return Err(String::from(
+            "--kind secondary needs --primary ADDRESS, once for each primary to copy the zone from",
+        ));
+    }
+    if convert.name_server.is_some() || !convert.addresses.is_empty() || convert.serial.is_some() {
+        return Err(String::from(
+            "--name-server, --address and --serial make the records of a primary, and a secondary \
+             copies its records: leave them out with --kind secondary",
+        ));
+    }
+    if !convert.servers.is_empty() {
+        return Err(String::from(
+            "--server is the list of a static stub: leave it out with --kind secondary, and give \
+             --primary",
+        ));
+    }
+    Ok(())
 }
 
 /// `zone convert`: read the zone, then `POST /api/zones/{id}/convert` over the socket against the
@@ -229,8 +261,8 @@ pub(in crate::cli) fn convert_refused(
     match (problem_type(answer).as_deref(), answer.status) {
         (Some("/problems/same-kind"), _) => notes.push(format!(
             "A convert of zone {id} sent before can have landed: `tadoru zone list` shows a \
-             primary or a stub, and `GET /api/zones/{id}` shows the source of a stub, static or \
-             learned, as `stub.source`"
+             primary, a stub or a secondary, and `GET /api/zones/{id}` shows the source of a \
+             stub, static or learned, as `stub.source`"
         )),
         (Some("/problems/zone-exists"), _) if moved => notes.push(format!(
             "A convert of zone {id} to the new id sent before can have landed: `tadoru zone \
@@ -239,6 +271,10 @@ pub(in crate::cli) fn convert_refused(
         (_, 404) if moved => notes.push(format!(
             "A convert of zone {id} to the new id sent before can have landed: `tadoru zone \
              list` shows the zones"
+        )),
+        (Some("/problems/zone-unloaded"), _) => notes.push(format!(
+            "Nothing was changed. Run this again after zone {id} loads its first copy, which \
+             `tadoru zone list` shows as a state other than unloaded"
         )),
         (Some("/problems/stale-revision"), _) => notes.push(format!(
             "The configuration moved after this read zone {id}. Run this again, which reads the \

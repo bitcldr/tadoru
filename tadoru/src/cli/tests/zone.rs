@@ -1084,7 +1084,7 @@ fn a_convert_refused_prints_the_words_and_the_notes() {
     let said = note(&same, false, Convert);
     assert!(
         said.starts_with("zone lab is a stub already.")
-            && said.contains("`tadoru zone list` shows a primary or a stub")
+            && said.contains("`tadoru zone list` shows a primary, a stub or a secondary")
             && said.contains("`GET /api/zones/lab`")
             && said.contains("stub.source"),
         "{said}"
