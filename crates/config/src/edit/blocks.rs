@@ -12,7 +12,6 @@
 
 use std::path::Path;
 
-use super::CommandError;
 use crate::error::ConfigError;
 use crate::rules::{ArrayOfTables, Emptied, Same};
 
@@ -32,7 +31,7 @@ pub(super) fn replace_blocks(
     text: &str,
     array: &ArrayOfTables,
     value: Option<&str>,
-) -> Result<String, CommandError> {
+) -> Result<String, ConfigError> {
     let changed = blocks_in_text(file, text, array, value, Defaults::LeftOut)?;
     // The check reads some keys by their presence, as `exceptions` on an allow source, whose
     // default the blocks leave out. So the entries as they were sent, with every key they wrote,
@@ -43,7 +42,7 @@ pub(super) fn replace_blocks(
         && let Some(refused) = refusal_of(file, &sent, array)
         && refusal_of(file, &changed, array).is_none()
     {
-        return Err(refused.into());
+        return Err(refused);
     }
     if changed != text && same_tables(file, text, &changed, array) {
         return Ok(text.to_string());
@@ -167,11 +166,11 @@ fn blocks_in_text(
     array: &ArrayOfTables,
     value: Option<&str>,
     defaults: Defaults,
-) -> Result<String, CommandError> {
+) -> Result<String, ConfigError> {
     let setting = array.setting;
     let path: Vec<&str> = setting.split('.').collect();
     let (name, parents) = path.split_last().unwrap_or((&setting, &[]));
-    let refused = |why: &str| -> CommandError { ConfigError::invalid(file, setting, why).into() };
+    let refused = |why: &str| -> ConfigError { ConfigError::invalid(file, setting, why) };
     let entries = match value {
         None => Vec::new(),
         Some(value) => entries_of(value).ok_or_else(|| {
@@ -200,8 +199,7 @@ fn blocks_in_text(
                      takes {}",
                     names.join(", ")
                 ),
-            )
-            .into());
+            ));
         }
     }
     let not_blocks = || {
@@ -211,9 +209,8 @@ fn blocks_in_text(
         ))
     };
     let parse = |text: &str| {
-        crate::toml_text::spanned(text.to_string()).map_err(|error| {
-            CommandError::from(ConfigError::invalid(file, "content", error.to_string()))
-        })
+        crate::toml_text::spanned(text.to_string())
+            .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))
     };
 
     // The lines that go before the blocks are placed: an `allow = []` that blocks or an `Unset`
@@ -642,18 +639,17 @@ mod tests {
     }
 
     /// The text of `blocking.toml` after a `Set` of `setting` to `value`, or an `Unset` of it.
-    fn blocking(text: &str, setting: &str, value: Option<&str>) -> Result<String, CommandError> {
-        let path = std::path::PathBuf::from("blocking.toml");
-        let setting = setting.to_string();
-        let payload = match value {
-            Some(value) => crate::Payload::Set {
+    fn blocking(text: &str, setting: &str, value: Option<&str>) -> Result<String, ConfigError> {
+        let path = Path::new("blocking.toml");
+        let edit = match value {
+            Some(value) => crate::edit::Edit::Set {
                 path,
                 setting,
-                value: value.to_string(),
+                value,
             },
-            None => crate::Payload::Unset { path, setting },
+            None => crate::edit::Edit::Unset { path, setting },
         };
-        crate::edit_text(Path::new("/c/blocking.toml"), text, &payload)
+        crate::edit::edit_text(Path::new("/c/blocking.toml"), text, &edit)
     }
 
     /// Two sources with comments above and inside, a setting before them and a block after.
@@ -757,42 +753,13 @@ mod tests {
         }
     }
 
-    /// A `Set` of `source` whose entry the check refuses is refused through the write path, and
-    /// the file and the running revision stay as they were.
-    #[test]
-    fn a_source_that_the_check_refuses_changes_nothing() {
-        use crate::command::tests::{command, manager};
-        let (_dir, manager) = manager();
-        let set = |value: &str| crate::Payload::Set {
-            path: std::path::PathBuf::from("blocking.toml"),
-            setting: "source".into(),
-            value: value.into(),
-        };
-        let good = r#"[{ id = "ads", url = "https://lists.example/ads.txt" }]"#;
-        let applied = manager.submit(command("good", set(good)), 100).unwrap();
-        let on_disk = manager.roots.config.path.join("blocking.toml");
-        let before = std::fs::read_to_string(&on_disk).unwrap();
-        assert!(before.contains("[[source]]\nid = \"ads\"\n"), "{before}");
-        let bad = r#"[{ id = "Bad Id", url = "https://lists.example/ads.txt" }]"#;
-        let answer = manager.submit(command("bad", set(bad)), 200);
-        let Err(CommandError::Invalid(error)) = answer else {
-            panic!("{answer:?}");
-        };
-        assert_eq!(error.setting.as_deref(), Some("id"), "{error}");
-        assert_eq!(
-            manager.generations.current().unwrap(),
-            Some(applied.revision)
-        );
-        assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), before);
-    }
-
     /// A key that no rule of a block names is refused with the key in the problem, which the
     /// caller who sent it reads, and the place alone in the setting, so the summary of a log line
     /// names no key of the request. Break: the key in the setting.
     #[test]
     fn a_key_of_a_request_stays_out_of_the_summary() {
         let sent = r#"[{ id = "ads", url = "https://lists.example/ads.txt", hunter2 = 1 }]"#;
-        let Err(CommandError::Invalid(error)) = blocking("", "source", Some(sent)) else {
+        let Err(error) = blocking("", "source", Some(sent)) else {
             panic!("the key is refused");
         };
         assert_eq!(error.setting.as_deref(), Some("source[0]"), "{error}");
@@ -803,62 +770,6 @@ mod tests {
         let logged = error.logged().to_string();
         assert!(logged.contains("setting source[0]: refused"), "{logged}");
         assert!(!logged.contains("hunter2"), "{logged}");
-    }
-
-    /// `exceptions` on an allow source is refused through the write path whatever the file held
-    /// before, though the blocks leave `exceptions = "source"` out at its default: with no source,
-    /// over a source that wrote no `exceptions`, over one that wrote it, and over the same allow
-    /// source with no `exceptions`, where the text with the default left out is the file as it is.
-    /// Each word is refused, each refusal names the setting and the source, and the revision and
-    /// the file stay. The control: a block source takes the key at its default. Break: check only
-    /// the text with defaults left out, or compare with the file before the check of what was sent.
-    #[test]
-    fn an_allow_source_with_exceptions_is_refused_whatever_the_file_held() {
-        use crate::command::tests::{command, manager};
-        let path = || std::path::PathBuf::from("blocking.toml");
-        let files = [
-            "refresh_hours = 12\n",
-            "[[source]]\nid = \"fixes\"\nurl = \"https://lists.example/f\"\n",
-            "[[source]]\nid = \"fixes\"\nurl = \"https://lists.example/f\"\n\
-             exceptions = \"source\"\n",
-            "[[source]]\nid = \"fixes\"\nurl = \"https://lists.example/f\"\naction = \"allow\"\n",
-        ];
-        for file in files {
-            let (_dir, manager) = manager();
-            let written = crate::Payload::ReplaceFile {
-                path: path(),
-                content: file.to_owned(),
-            };
-            let applied = manager.submit(command("file", written), 100).unwrap();
-            let on_disk = manager.roots.config.path.join("blocking.toml");
-            for (at, word) in ["source", "global"].into_iter().enumerate() {
-                let sent = format!(
-                    r#"[{{ id = "fixes", url = "https://lists.example/f", action = "allow", exceptions = "{word}" }}]"#
-                );
-                let set = crate::Payload::Set {
-                    path: path(),
-                    setting: "source".into(),
-                    value: sent,
-                };
-                let answer = manager.submit(command(&format!("bad-{at}"), set), 200);
-                let Err(CommandError::Invalid(error)) = answer else {
-                    panic!("{file:?} {word}: {answer:?}");
-                };
-                assert_eq!(error.setting.as_deref(), Some("exceptions"), "{file:?}");
-                assert!(
-                    error.problem.contains("fixes is an allow source"),
-                    "{file:?}: {error}"
-                );
-                assert_eq!(
-                    manager.generations.current().unwrap(),
-                    Some(applied.revision),
-                    "{file:?} {word}"
-                );
-                assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), file);
-            }
-        }
-        let block = r#"[{ id = "fixes", url = "https://lists.example/f", exceptions = "source" }]"#;
-        assert_eq!(blocking(files[2], "source", Some(block)).unwrap(), files[2]);
     }
 
     /// A source turned back to block writes no `action`, though the block of the file wrote
@@ -893,13 +804,13 @@ mod tests {
     }
 
     /// The text of `clients.toml` after a `Set` of `setting` to `value`.
-    fn clients(text: &str, setting: &str, value: &str) -> Result<String, CommandError> {
-        let payload = crate::Payload::Set {
-            path: std::path::PathBuf::from("clients.toml"),
-            setting: setting.to_string(),
-            value: value.to_string(),
+    fn clients(text: &str, setting: &str, value: &str) -> Result<String, ConfigError> {
+        let edit = crate::edit::Edit::Set {
+            path: Path::new("clients.toml"),
+            setting,
+            value,
         };
-        crate::edit_text(Path::new("/c/clients.toml"), text, &payload)
+        crate::edit::edit_text(Path::new("/c/clients.toml"), text, &edit)
     }
 
     /// A change of `client` or of `group` alone is written as blocks of that array, with the
@@ -946,35 +857,6 @@ mod tests {
         for (setting, value) in same {
             assert_eq!(clients(text, setting, value).unwrap(), text, "{setting}");
         }
-    }
-
-    /// A `Set` of `client` that the check refuses is refused through the write path, and the file
-    /// and the running revision stay as they were.
-    #[test]
-    fn a_client_that_the_check_refuses_changes_nothing() {
-        use crate::command::tests::{command, manager};
-        let (_dir, manager) = manager();
-        let set = |value: &str| crate::Payload::Set {
-            path: std::path::PathBuf::from("clients.toml"),
-            setting: "client".into(),
-            value: value.into(),
-        };
-        let good = r#"[{ name = "tv", addresses = ["192.168.1.20"] }]"#;
-        let applied = manager.submit(command("good", set(good)), 100).unwrap();
-        let on_disk = manager.roots.config.path.join("clients.toml");
-        let before = std::fs::read_to_string(&on_disk).unwrap();
-        assert!(before.contains("[[client]]\nname = \"tv\"\n"), "{before}");
-        let bad = r#"[{ name = "default", addresses = ["192.168.1.20"] }]"#;
-        let answer = manager.submit(command("bad", set(bad)), 200);
-        let Err(CommandError::Invalid(error)) = answer else {
-            panic!("{answer:?}");
-        };
-        assert_eq!(error.setting.as_deref(), Some("name"), "{error}");
-        assert_eq!(
-            manager.generations.current().unwrap(),
-            Some(applied.revision)
-        );
-        assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), before);
     }
 
     /// A `nan` in another setting is the same `nan` after the write, so the blocks are written

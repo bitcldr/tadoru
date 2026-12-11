@@ -81,9 +81,9 @@ pub(crate) fn list_of(
     })
 }
 
-/// The text of a file after a `Set` of `setting`, where [`crate::edit_text`] wrote `changed` from
-/// `text`. For a notify list, `zones.notify` of `server.toml` and `notify` of `zone.toml`, the text
-/// stays as it was where both texts check to the same list: `GET /api/server` answers
+/// The text of a file after a `Set` of `setting`, where [`crate::edit::edit_text`] wrote `changed`
+/// from `text`. For a notify list, `zones.notify` of `server.toml` and `notify` of `zone.toml`, the
+/// text stays as it was where both texts check to the same list: `GET /api/server` answers
 /// `192.0.2.53:53` for an entry written `192.0.2.53`, and a `PATCH` of that answer changes nothing.
 /// Any other setting, and a text that the check refuses, gets `changed`.
 pub(crate) fn kept(file: &Path, path: &Path, setting: &str, text: &str, changed: String) -> String {

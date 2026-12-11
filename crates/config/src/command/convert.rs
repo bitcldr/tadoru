@@ -16,8 +16,9 @@ use std::path::{Path, PathBuf};
 use super::hand_edit::{Running, doubted, frozen, kind_of_meta, refusal, unreplayed};
 use super::stub_trace::Trace;
 use super::zone_files::freeze::Held;
-use super::{CommandError, ConfigManager, Payload, set_in_text, unset_in_text};
+use super::{CommandError, ConfigManager, Payload};
 use crate::command::journal::book::ZoneBook;
+use crate::edit::{set_in_text, unset_in_text};
 use crate::error::{ConfigError, Rule};
 
 /// A change of the kind of zone `zone`, or of the source of a stub, as `POST

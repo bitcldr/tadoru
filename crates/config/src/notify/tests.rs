@@ -251,13 +251,13 @@ fn the_files_say_that_notify_goes_out() {
 #[test]
 fn a_set_of_the_same_list_keeps_the_text() {
     let set = |text: &str, value: &str| {
-        crate::edit_text(
+        crate::edit::edit_text(
             Path::new("server.toml"),
             text,
-            &crate::Payload::Set {
-                path: std::path::PathBuf::from("server.toml"),
-                setting: String::from("zones.notify"),
-                value: value.to_string(),
+            &crate::edit::Edit::Set {
+                path: Path::new("server.toml"),
+                setting: "zones.notify",
+                value,
             },
         )
         .unwrap()

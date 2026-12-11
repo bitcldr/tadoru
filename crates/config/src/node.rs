@@ -4118,13 +4118,13 @@ mod tests {
                     .map(|entry| toml::Value::String((*entry).to_owned()))
                     .collect(),
             );
-            let edited = crate::edit_text(
+            let edited = crate::edit::edit_text(
                 Path::new(FILE),
                 "",
-                &crate::Payload::Set {
-                    path: FILE.into(),
-                    setting: setting.to_owned(),
-                    value: value.to_string(),
+                &crate::edit::Edit::Set {
+                    path: Path::new(FILE),
+                    setting,
+                    value: &value.to_string(),
                 },
             )
             .unwrap();
@@ -4863,13 +4863,13 @@ mod tests {
                 .map(|entry| toml::Value::String((*entry).to_owned()))
                 .collect(),
         );
-        let edited = crate::edit_text(
+        let edited = crate::edit::edit_text(
             Path::new(FILE),
             "",
-            &crate::Payload::Set {
-                path: FILE.into(),
-                setting: setting.to_owned(),
-                value: value.to_string(),
+            &crate::edit::Edit::Set {
+                path: Path::new(FILE),
+                setting,
+                value: &value.to_string(),
             },
         )
         .unwrap();

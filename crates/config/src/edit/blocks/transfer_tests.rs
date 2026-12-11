@@ -1,32 +1,26 @@
 //! The arrays of tables inside a table: `[[zones.transfer.allow]]` of `server.toml` and
 //! `[[transfer.allow]]` of `zone.toml`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::Payload;
-use crate::command::CommandError;
+use crate::edit::{Edit, edit_text};
+use crate::error::ConfigError;
 
 const SERVER: &str = "server.toml";
 const ZONE: &str = "zones/home/zone.toml";
 
 /// The text of the file `file` after a `Set` of `setting` to `value`, or an `Unset` of it.
-fn edit(
-    file: &str,
-    text: &str,
-    setting: &str,
-    value: Option<&str>,
-) -> Result<String, CommandError> {
-    let path = PathBuf::from(file);
-    let setting = setting.to_string();
-    let payload = match value {
-        Some(value) => Payload::Set {
+fn edit(file: &str, text: &str, setting: &str, value: Option<&str>) -> Result<String, ConfigError> {
+    let path = Path::new(file);
+    let edit = match value {
+        Some(value) => Edit::Set {
             path,
             setting,
-            value: value.to_string(),
+            value,
         },
-        None => Payload::Unset { path, setting },
+        None => Edit::Unset { path, setting },
     };
-    crate::edit_text(&Path::new("/c").join(file), text, &payload)
+    edit_text(&Path::new("/c").join(file), text, &edit)
 }
 
 fn server(text: &str, value: Option<&str>) -> String {

@@ -2,10 +2,11 @@
 //! which `toml_edit` 0.23.10 panics are refused, the comments of a valid file that hold such a text
 //! are left alone, and a text that both readers take is edited to the same bytes as before.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::*;
-use crate::{CommandError, Payload};
+use crate::edit::{Edit, edit_text};
+use crate::error::ConfigError;
 
 /// Texts on which the parser of `toml_edit` 0.23.10 panics: a dotted key over a value that it
 /// recovered with no place in the text. The first is the smallest input of the fuzz target
@@ -13,29 +14,23 @@ use crate::{CommandError, Payload};
 const BROKEN: [&str; 3] = ["==\n.=", "a = =\na.b = 1\n", "value = 1\n==\n.=\n"];
 
 /// The change of one setting of `file` in `text`: a `Set` of `value`, or an `Unset`.
-fn edit(
-    file: &str,
-    text: &str,
-    setting: &str,
-    value: Option<&str>,
-) -> Result<String, CommandError> {
-    let path = PathBuf::from(file);
-    let setting = setting.to_string();
-    let payload = match value {
-        Some(value) => Payload::Set {
+fn edit(file: &str, text: &str, setting: &str, value: Option<&str>) -> Result<String, ConfigError> {
+    let path = Path::new(file);
+    let edit = match value {
+        Some(value) => Edit::Set {
             path,
             setting,
-            value: value.to_string(),
+            value,
         },
-        None => Payload::Unset { path, setting },
+        None => Edit::Unset { path, setting },
     };
-    crate::edit_text(&Path::new("/c").join(file), text, &payload)
+    edit_text(&Path::new("/c").join(file), text, &edit)
 }
 
 /// The setting that a refusal names and its words, or a panic where `result` is no refusal.
-fn refusal(result: Result<String, CommandError>) -> (Option<String>, String) {
+fn refusal(result: Result<String, ConfigError>) -> (Option<String>, String) {
     match result {
-        Err(CommandError::Invalid(error)) => (error.setting, error.problem),
+        Err(error) => (error.setting, error.problem),
         other => panic!("not a refusal of the text: {other:?}"),
     }
 }

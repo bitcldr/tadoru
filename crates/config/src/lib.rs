@@ -28,6 +28,7 @@ pub mod clients;
 pub mod command;
 pub mod cross_file;
 pub mod defaults;
+pub(crate) mod edit;
 pub mod error;
 pub(crate) mod file_set;
 pub mod gate;
