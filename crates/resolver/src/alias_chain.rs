@@ -187,16 +187,34 @@ impl AliasWalk {
     /// The first version read the names after them as well, so a reply the reader would have read
     /// cleanly was refused for records it never read. Found by review.
     pub fn in_zone(answers: &[Record<'_>], asked: Asked<'_>) -> Self {
+        Self::in_zone_with_forwarded(answers, asked, &[])
+    }
+
+    /// [`Self::in_zone`] for a walk that stops at an alias into a name of `forwarded`, the
+    /// suffixes of the `[[forward]]` entries, as `Step::read_with_forwarded` reads the reply. Such
+    /// a target is the last name read, as a target outside the zone is.
+    pub fn in_zone_with_forwarded(
+        answers: &[Record<'_>],
+        asked: Asked<'_>,
+        forwarded: &[Name<'static>],
+    ) -> Self {
         let question = Question {
             name: asked.name.clone(),
             qtype: asked.qtype,
             qclass: Class::IN,
         };
-        Self::walk(answers, &question, Some(asked))
+        Self::walk(answers, &question, Some((asked, forwarded)))
     }
 
-    /// The walk of [`Self::of`], and of [`Self::in_zone`] where `scope` is the query that went out.
-    fn walk(answers: &[Record<'_>], question: &Question<'_>, scope: Option<Asked<'_>>) -> Self {
+    /// The walk of [`Self::of`], and of [`Self::in_zone_with_forwarded`] where `scope` is the
+    /// query that went out, with the suffixes of the forwards.
+    fn walk(
+        answers: &[Record<'_>],
+        question: &Question<'_>,
+        scope: Option<(Asked<'_>, &[Name<'static>])>,
+    ) -> Self {
+        let forwarded = scope.map_or(&[][..], |(_, forwarded)| forwarded);
+        let scope = scope.map(|(asked, _)| asked);
         let zone = scope.map(|asked| asked.zone);
         let mut at: Name<'static> = question.name.clone().into_owned();
         let mut targets: Vec<Name<'static>> = Vec::new();
@@ -237,7 +255,8 @@ impl AliasWalk {
             if targets.len() == bound {
                 break WalkEnd::TooLong;
             }
-            let outside = zone.is_some_and(|zone| !target.is_subdomain_of(zone));
+            let outside = zone.is_some_and(|zone| !target.is_subdomain_of(zone))
+                || crate::step::forward_owning(forwarded, &target).is_some();
             at = target;
             targets.push(at.clone());
             if outside {
@@ -517,6 +536,8 @@ mod tests {
     use super::*;
     use dns_proto::Ttl;
     use std::cell::Cell;
+
+    mod forwarded;
 
     thread_local! {
         /// The records `link_at` read and the rewrites it made, on this thread.

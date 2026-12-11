@@ -12,9 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant as StdInstant};
 
 use cache::Cache;
-use dns_proto::{
-    Class, Message, Name, Opcode, Question, RData, Rcode, Record, RecordType, Rewrite, Ttl,
-};
+use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType, Rewrite, Ttl};
 use metrics::counter;
 use tadoru_core::{CacheKey, Generation, Kept, NegativeAnswer, RecordSet, Validation, Value};
 use tokio::time::Instant;
@@ -50,7 +48,9 @@ use crate::wall::Wall;
 mod ask;
 mod chases;
 mod copy;
+mod forwarded;
 mod group;
+mod resolved;
 mod withdraw;
 
 pub use withdraw::{Withdraw, WithdrawFlush};
@@ -60,7 +60,9 @@ use chases::{
     chase_of_denial, chase_of_sets, chase_of_step, lacks_records, least_ttl, reply_of_step,
     step_records,
 };
+use forwarded::{step_target, verdict_of};
 use group::{Dropped, Fate, Group, Member};
+use resolved::{Resolved, reply_of};
 
 /// The port a name server listens on (RFC 1035 section 4.2).
 const DNS_PORT: u16 = 53;
@@ -133,6 +135,10 @@ pub struct Iteration {
     /// asks about no name at or below one of them, and it follows no alias
     /// (`crate::stub::Outside`). `None` for every other walk.
     fence: Option<Arc<[Name<'static>]>>,
+    /// The suffixes of the `[[forward]]` entries of this server. The walk asks the public tree
+    /// about no name at or below one, and it stops at an alias into one (`forwarded`). Empty for
+    /// a walk bound to a stub.
+    forwarded: Arc<[Name<'static>]>,
     /// Where a query to one address goes. Every name server listens on port 53, and a test sends
     /// the query to a server of its own instead.
     #[cfg(any(test, all(debug_assertions, feature = "test-routes")))]
@@ -183,9 +189,9 @@ pub enum IterationError {
     /// is outside it. The walk of a stub never goes to the root.
     #[error("the walk of the stub {apex} does not reach a name outside the stub")]
     OutsideStub { apex: Name<'static> },
-    /// A name at or below `private`, a private name of this server, which the ordinary route of a
-    /// stub does not ask about (`crate::stub::Outside`).
-    #[error("the ordinary route of a stub does not ask about {private}, a private name")]
+    /// A name at or below `private`, a private name of this server: one that the ordinary route of
+    /// a stub does not ask about (`crate::stub::Outside`), or the suffix of a `[[forward]]`.
+    #[error("the walk does not ask the public tree about {private}, a private name")]
     PrivateName { private: Name<'static> },
     /// The servers that the stub at `apex` learned are past their expire, so the walk asks none of
     /// them: they can be gone.
@@ -240,16 +246,25 @@ impl IterationError {
 /// a reply it may never read for its data, and the probe on a reply it judges alone. The first
 /// version ran in the loop of `ask_zone` alone, so the hedge called a crowded reply useful and
 /// dropped the clean one, and the probe validated what the walk refuses. Found by review.
-pub(crate) fn unwalkable(reply: &Message<'_>, asked: Asked<'_>) -> Option<crate::Unreadable> {
+pub(crate) fn unwalkable(
+    reply: &Message<'_>,
+    asked: Asked<'_>,
+    forwarded: &[Name<'static>],
+) -> Option<crate::Unreadable> {
     match reply.flags.authoritative() {
-        true => chain_fault(reply, asked),
+        true => chain_fault(reply, asked, forwarded),
         false => None,
     }
 }
 
 /// The same, whether or not AA is set, for a reply whose records a chase reads whole: the reply to
 /// a chain question of a priming. Nothing in a reply with a failure code, or with no alias, is read.
-pub(crate) fn chain_fault(reply: &Message<'_>, asked: Asked<'_>) -> Option<crate::Unreadable> {
+/// Nothing at or past the name of a forward in `forwarded` is read either.
+pub(crate) fn chain_fault(
+    reply: &Message<'_>,
+    asked: Asked<'_>,
+    forwarded: &[Name<'static>],
+) -> Option<crate::Unreadable> {
     if crate::is_failure_code(reply.rcode())
         || !reply
             .answers
@@ -258,15 +273,20 @@ pub(crate) fn chain_fault(reply: &Message<'_>, asked: Asked<'_>) -> Option<crate
     {
         return None;
     }
-    match crate::AliasWalk::in_zone(&reply.answers, asked).fault() {
+    match crate::AliasWalk::in_zone_with_forwarded(&reply.answers, asked, forwarded).fault() {
         Some(fault @ (crate::Unreadable::Ambiguous | crate::Unreadable::Crowded)) => Some(fault),
         Some(crate::Unreadable::TooLong) | None => None,
     }
 }
 
 /// [`unwalkable`], counted and logged, for a reply the walk reads.
-fn unwalkable_reply(reply: &Message<'_>, asked: Asked<'_>, socket: SocketAddr) -> bool {
-    let Some(fault) = unwalkable(reply, asked) else {
+fn unwalkable_reply(
+    reply: &Message<'_>,
+    asked: Asked<'_>,
+    forwarded: &[Name<'static>],
+    socket: SocketAddr,
+) -> bool {
+    let Some(fault) = unwalkable(reply, asked, forwarded) else {
         return false;
     };
     counter!(UNWALKABLE_ANSWERS, "fault" => fault.label()).increment(1);
@@ -300,32 +320,6 @@ enum Short {
     TooLong(Vec<Record<'static>>),
 }
 
-/// How one walk ended.
-enum Resolved {
-    /// The records the client reads: the aliases, then the records of the type asked for. `zone`
-    /// is the apex of the zone whose server answered.
-    Answer {
-        records: Vec<Record<'static>>,
-        zone: Name<'static>,
-        /// The NSEC and NSEC3 sets of the reply that gave the answer, which prove a wildcard.
-        evidence: tadoru_core::Evidence,
-    },
-    /// A denial of the end of the chain, with the aliases that led there.
-    Denial {
-        denial: Denial,
-        records: Vec<Record<'static>>,
-    },
-    /// A DNAME made the name too long, which is YXDOMAIN, with the records that led there.
-    TooLong(Vec<Record<'static>>),
-}
-
-impl Resolved {
-    /// Whether this is a denial that its server sent bare ([`Denial::bare`]).
-    fn is_bare(&self) -> bool {
-        matches!(self, Self::Denial { denial, .. } if denial.is_bare())
-    }
-}
-
 /// What a walk answers: the reply, and its verdict where the walk validates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Walked {
@@ -340,6 +334,8 @@ pub struct Walked {
     /// answer section, and no referral (`step::Denial::bare`). `reply` drops an SOA that the reader
     /// refused, so it cannot say this itself.
     bare: bool,
+    /// The name of a `[[forward]]` where the walk stopped at an alias ([`Walked::handed_to`]).
+    handed: Option<Name<'static>>,
 }
 
 impl Walked {
@@ -520,6 +516,7 @@ impl Iteration {
             bound: None,
             outside: None,
             fence: None,
+            forwarded: Arc::default(),
             #[cfg(any(test, all(debug_assertions, feature = "test-routes")))]
             routes: Vec::new(),
             #[cfg(test)]
@@ -548,6 +545,7 @@ impl Iteration {
             local_root: None,
             bound: Some(start),
             outside,
+            forwarded: Arc::default(),
             ..self.clone()
         }
     }
@@ -851,7 +849,7 @@ impl Iteration {
             .await;
         path.absorb(walk.take_path(), Purpose::Answer);
         let resolved = resolved?;
-        let bare = resolved.is_bare();
+        let (bare, handed) = (resolved.is_bare(), resolved.handed());
         let mut reply = reply_of(request, resolved);
         // The widest SCOPE a server returned to the client subnet option, carried back on the
         // option that went out, so the caller can store the answer under that network.
@@ -864,9 +862,10 @@ impl Iteration {
         }
         Ok(Walked {
             reply,
-            verdict: judging.map(|judging| Verdict::of(judging.sets)),
+            verdict: judging.map(|judging| verdict_of(request, handed.is_some(), judging.sets)),
             arrived: walk.arrived(),
             bare,
+            handed,
         })
     }
 
@@ -907,7 +906,7 @@ impl Iteration {
             Ok(resolved) => resolved,
             Err(error) => return (Err(error), back),
         };
-        let bare = resolved.is_bare();
+        let (bare, handed) = (resolved.is_bare(), resolved.handed());
         let mut reply = reply_of(request, resolved);
         if let (Some(option), Some(scope)) = (request.client_subnet, walk.subnet_scope()) {
             let edns = dns_proto::Edns::new(dns_proto::Edns::DEFAULT_PAYLOAD_SIZE)
@@ -916,9 +915,10 @@ impl Iteration {
         }
         let walked = Walked {
             reply,
-            verdict: Some(Verdict::of(judging.sets)),
+            verdict: Some(verdict_of(request, handed.is_some(), judging.sets)),
             arrived: walk.arrived(),
             bare,
+            handed,
         };
         (Ok(walked), back)
     }
@@ -943,7 +943,8 @@ impl Iteration {
         let mut walk = Walk::new(self.limits)
             .offering(offer)
             .seeing(seen)
-            .tracing(path.nested());
+            .tracing(path.nested())
+            .fetching_chain();
         let resolved = self.walk(&mut walk, request, deadline, None).await;
         path.absorb(walk.take_path(), Purpose::Answer);
         Ok((reply_of(request, resolved?), walk.replace_copy(None)))
@@ -972,6 +973,11 @@ impl Iteration {
         let Some(validator) = self.validator.as_deref() else {
             return Vec::new();
         };
+        // The public tree does not answer for a name of a forward, so nobody is asked, and a walk
+        // that stopped at an alias into one gives no state: the anchor never lifts on either.
+        if self.forward_owning(name).is_some() {
+            return vec![None];
+        }
         let probing = Self {
             cache: None,
             validator: Some(Arc::new(validator.ignoring_negative_anchors())),
@@ -997,6 +1003,12 @@ impl Iteration {
             )
             .await
             .ok();
+        if walked
+            .as_ref()
+            .is_some_and(|walked| walked.handed.is_some())
+        {
+            return vec![None];
+        }
         let mut states = vec![
             walked
                 .and_then(|walked| walked.verdict)
@@ -1123,7 +1135,7 @@ impl Iteration {
     ) -> Option<Validation> {
         let validator = self.validator.as_ref()?;
         let (mut walk, step) = self.probe_step(zone, request, address, deadline).await?;
-        let chase = chase_of_step(&step, &request.question, zone.apex())?;
+        let chase = self.probe_chase(&step, &request.question, zone.apex())?;
         let mut judging = Judging::new(validator, &request.question.name, walk.seen());
         self.validate(
             &mut walk,
@@ -1187,7 +1199,7 @@ impl Iteration {
         // The reply the walk would refuse gives no state: its sets can each be signed, and the
         // reader keeps the alias and drops the rest, so the probe would call Secure what the walk
         // never serves. Found by review.
-        if unwalkable_reply(&reply, asked, socket) {
+        if unwalkable_reply(&reply, asked, &self.forwarded, socket) {
             return None;
         }
         let step = self
@@ -1223,6 +1235,9 @@ impl Iteration {
         mut judging: Option<&'a mut Judging>,
     ) -> Walking<'a> {
         Box::pin(async move {
+            if let Some(refused) = self.refuses(walk, &request.question) {
+                return Err(refused);
+            }
             let qtype = request.question.qtype;
             let mut collected = Collected::default();
             let mut effective: Name<'static> = request.question.name.clone().into_owned();
@@ -1347,7 +1362,9 @@ impl Iteration {
                             }
                             Short::Rewritten { records, target } => {
                                 walk.follow(1).map_err(IterationError::Spent)?;
-                                if let Some(judging) = judging.as_deref_mut() {
+                                if let Some(judging) = judging.as_deref_mut()
+                                    && !self.judges_no_cut(qtype, Some(&target))
+                                {
                                     let chase = chase_of_sets(&records, None, zone.apex());
                                     let verdict = self
                                         .validate(walk, judging, chase, &records, deadline)
@@ -1391,6 +1408,7 @@ impl Iteration {
                     // The reply is judged where it is read, with its own evidence, and the zone
                     // asked as its speaker.
                     if let Some(judging) = judging.as_deref_mut()
+                        && !self.judges_no_cut(qtype, step_target(&step))
                         && let Some(chase) = chase_of_step(&step, &asking.question, zone.apex())
                     {
                         // What the answer held before this reply, for a second reply that
@@ -1488,6 +1506,12 @@ impl Iteration {
                         zone: zone.apex().clone(),
                         evidence: tadoru_core::Evidence::default(),
                     });
+                }
+                // The walk asks the public tree about no name of a forward, so it stops at an alias
+                // into one, and the pipeline asks that forward for the target.
+                if self.forward_owning(&target).is_some() {
+                    let records = collected.into_records();
+                    return Ok(Resolved::Handed { records, target });
                 }
                 effective = target;
             }
@@ -2554,7 +2578,7 @@ impl Iteration {
             (exchange, (sends, cut))
         });
         let mut group = group
-            .read(|exchange: &Exchange| useful(&exchange.reply, sent, self.stray))
+            .read(|exchange: &Exchange| useful(&exchange.reply, sent, self))
             .await;
         #[cfg(test)]
         match &self.grace_gate {
@@ -2573,7 +2597,7 @@ impl Iteration {
         group.settle().await;
         let read = group.member;
         let arrivals = group.arrivals().to_vec();
-        let read_useful = useful(&group.ended.exchange.reply, sent, self.stray);
+        let read_useful = useful(&group.ended.exchange.reply, sent, self);
         let mut lost = Vec::with_capacity(planned.len());
         let mut stopped = Vec::new();
         for (place, member_of) in planned.iter().enumerate() {
@@ -2740,7 +2764,7 @@ impl Iteration {
         match exchange.reply {
             Ok(_) => {
                 lost.heard = true;
-                match useful(&exchange.reply, sent, self.stray) {
+                match useful(&exchange.reply, sent, self) {
                     true => self.sample(address, took),
                     // A useless reply is worth what silence is worth.
                     false => {
@@ -2818,7 +2842,8 @@ impl Iteration {
         socket: SocketAddr,
         arrived: StdInstant,
     ) -> Result<Option<Step>, IterationError> {
-        let Reading { step, followed } = Step::read_with(reply, asked, arrived, self.stray);
+        let Reading { step, followed } =
+            Step::read_with(reply, asked, arrived, self.stray, &self.forwarded);
         // A zone that answered can name its own servers beside the answer. That set outranks the
         // parent's referral, so the next name in the zone goes to the servers the zone chose.
         if matches!(
@@ -3225,6 +3250,7 @@ impl Iteration {
                     (records, None, denial.kind == DenialKind::NoName)
                 }
                 Resolved::TooLong(records) => (records, None, true),
+                Resolved::Handed { records, .. } => (records, None, false),
             };
             // A name that does not exist has no address of either family, so the second question
             // is not asked. Found by review. A server named by an alias is not used (RFC 2181
@@ -3806,7 +3832,7 @@ struct Outgoing<'r, 'a> {
 fn useful(
     reply: &Result<Message<'static>, UpstreamError>,
     sent: &Outgoing<'_, '_>,
-    stray: Stray,
+    it: &Iteration,
 ) -> bool {
     let Ok(reply) = reply else {
         return false;
@@ -3814,10 +3840,18 @@ fn useful(
     // A reply the walk refuses for its alias chain is no answer, so it wins no race: the other half
     // is read where it is useful. Read as the data it holds, a crowded reply beat a clean one, and
     // the zone failed with the clean answer dropped. Found by review.
-    if unwalkable(reply, sent.asked).is_some() {
+    if unwalkable(reply, sent.asked, &it.forwarded).is_some() {
         return false;
     }
-    match Step::read_with(reply, sent.asked, StdInstant::now(), stray).step {
+    match Step::read_with(
+        reply,
+        sent.asked,
+        StdInstant::now(),
+        it.stray,
+        &it.forwarded,
+    )
+    .step
+    {
         Step::Useless(_) => false,
         Step::Referred(child) => follows(&child, &sent.asking.question),
         Step::StopShortening(_) => sent.query == Query::Shortened,
@@ -3951,37 +3985,6 @@ fn rewritten(dname: &Record<'static>, records: &[Record<'static>], effective: &N
 fn follows(child: &Delegation, question: &Question<'_>) -> bool {
     let ds_to_its_own_zone = question.qtype == RecordType::DS && *child.apex() == question.name;
     Delegations::admits(child) && !servers_of(child).is_empty() && !ds_to_its_own_zone
-}
-
-/// The reply a name server would have sent for what the walk found.
-fn reply_of(request: &Request<'_>, resolved: Resolved) -> Message<'static> {
-    let query = Message::query(0, Opcode::QUERY, request.question.clone().into_owned());
-    let mut reply = Message::response_to(&query, 0);
-    match resolved {
-        Resolved::Answer {
-            records, evidence, ..
-        } => {
-            reply.answers = records;
-            reply.authorities = evidence.to_records();
-        }
-        Resolved::TooLong(records) => {
-            reply.answers = records;
-            reply.set_rcode(Rcode::YXDOMAIN);
-        }
-        Resolved::Denial { denial, records } => {
-            reply.answers = records;
-            reply.set_rcode(match denial.kind {
-                DenialKind::NoName => Rcode::NXDOMAIN,
-                DenialKind::NoData => Rcode::NOERROR,
-            });
-            if let Some(soa) = denial.soa {
-                reply.authorities = soa.to_records(soa.ttl());
-                reply.authorities.extend(soa.signature_records(soa.ttl()));
-            }
-            reply.authorities.extend(denial.evidence.to_records());
-        }
-    }
-    reply
 }
 
 /// Whether `error` ends the whole walk, rather than the one proof that met it: the deadline, the

@@ -3605,7 +3605,7 @@ not always hold the names it handed out. And whether it answers this machine, be
 be set to answer its own clients and not a server.
 
 A public name whose alias leads into the suffix fails the same way. The server asks that
-`[[forward]]` for the target of the alias, whatever the `forwarders` said there.
+`[[forward]]` for the target of the alias, whatever the `forwarders` or the public tree said there.
 
 ```bash
 dig @192.168.1.1 tablet.home.lan A

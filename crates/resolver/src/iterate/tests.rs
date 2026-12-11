@@ -7,13 +7,14 @@ mod ask_paths;
 mod bare;
 mod copy;
 mod fallback;
+mod forwarded;
 mod members;
 mod memory;
 mod sharing;
 mod until;
 
 use super::*;
-use dns_proto::Soa;
+use dns_proto::{Opcode, Soa};
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::UdpSocket;
@@ -4070,6 +4071,214 @@ mod priming {
         assert!(eventually(|| hinted_asked.priming.load(Ordering::SeqCst) == 1).await);
         assert_eq!(six_asked.priming.load(Ordering::SeqCst), 0);
     }
+    /// A root at `ip(1)` that primes with `a.root-servers.net`, its own address as glue, and two
+    /// servers with no glue, one named under the forward `corp.test`. It answers a direct question
+    /// for an address as [`the_root_itself`] does, refers every other name to `example.com`, and
+    /// counts the questions at or below `corp.test` and the direct ones.
+    async fn root_naming_a_forward() -> (FakeServer, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        const SERVERS: &[(&str, Option<Ipv4Addr>)] = &[
+            ("a.root-servers.net", Some(Ipv4Addr::new(192, 0, 2, 1))),
+            ("b.root-servers.net", None),
+            ("ns.corp.test", None),
+        ];
+        let (corp, direct) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (corp_of, direct_of) = (Arc::clone(&corp), Arc::clone(&direct));
+        let server = FakeServer::serve(Box::new(move |query| {
+            let (qname, qtype) = asked(query);
+            if qname == "corp.test" || qname.ends_with(".corp.test") {
+                corp_of.fetch_add(1, Ordering::SeqCst);
+            }
+            Some(match (qname.as_str(), qtype) {
+                ("", RecordType::NS) => primed_reply(query, SERVERS),
+                (server, RecordType::A | RecordType::AAAA)
+                    if server.ends_with("root-servers.net") =>
+                {
+                    direct_of.fetch_add(1, Ordering::SeqCst);
+                    the_root_itself(query, server)
+                }
+                _ => referral(query, "example.com", &[("ns1.example.com", Some(ip(3)))]),
+            })
+        }))
+        .await;
+        (server, corp, direct)
+    }
+
+    /// Priming asks the root server directly for the address of a server it names with no glue,
+    /// and asks nothing about a server named under a forward, whose name the public tree must not
+    /// hear. The other server with no glue is still asked, so the chase ran. Break: drop the rule
+    /// of the forwards from the names that `chase` asks for.
+    #[tokio::test]
+    async fn priming_asks_no_address_under_a_forward() {
+        let (root, corp, direct) = root_naming_a_forward().await;
+        let example = example_com().await;
+        let mut namespace = Namespace::cold(
+            &[(ip(1), &root), (ip(3), &example)],
+            &[ip(1)],
+            Duration::from_secs(5),
+        );
+        namespace.iteration = namespace.iteration.with_forwarded(vec![name("corp.test")]);
+
+        namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap();
+
+        assert!(direct.load(Ordering::SeqCst) > 0, "the chase ran");
+        assert_eq!(corp.load(Ordering::SeqCst), 0);
+    }
+
+    /// The refresh of an ageing root takes the same path, in a task of its own, and asks nothing
+    /// about a server named under a forward either. Break: as above.
+    #[tokio::test]
+    async fn a_refresh_asks_no_address_under_a_forward() {
+        let (root, corp, direct) = root_naming_a_forward().await;
+        let example = example_com().await;
+        let mut namespace = Namespace::cold_in_order(
+            &[(ip(1), &root), (ip(3), &example)],
+            &[ip(1)],
+            Duration::from_secs(5),
+        );
+        namespace.iteration = namespace.iteration.with_forwarded(vec![name("corp.test")]);
+        ageing(&namespace, ip(1));
+
+        namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap();
+
+        assert!(eventually(|| fresh(&namespace)).await, "the refresh ran");
+        assert!(direct.load(Ordering::SeqCst) > 0, "the chase ran");
+        assert_eq!(corp.load(Ordering::SeqCst), 0);
+    }
+
+    /// A signed root whose priming answer also carries an address below `corp.test`, signed by a
+    /// key of `corp.test`, beside the signed NS set. A chase of that set would ask about its
+    /// signer, `corp.test DS`. The counts are the priming questions, the questions for the keys
+    /// of the root, and the questions at or below `corp.test`.
+    struct PrivateSet {
+        server: FakeServer,
+        primings: Arc<AtomicUsize>,
+        keys: Arc<AtomicUsize>,
+        corp: Arc<AtomicUsize>,
+        namespace: Namespace,
+    }
+
+    /// [`PrivateSet`], with `delay` over each priming answer and `forwarded` as the suffixes of
+    /// the forwards of a validating walk on a cold store.
+    async fn private_set(delay: Duration, forwarded: Vec<Name<'static>>) -> PrivateSet {
+        let root = crate::chase::testing::Signed::around_now(".");
+        let corp_zone = crate::chase::testing::Signed::around_now("corp.test");
+        let mut answers = root.sign(vec![ns(".", "a.root-servers.net")]);
+        // A short life, which a judgment of the set would give the root as well.
+        let mut extra = a("x.corp.test", ip(9));
+        extra.ttl = ttl(60);
+        answers.extend(corp_zone.sign(vec![extra]));
+        let root_keys = root.key_set();
+        let [primings, keys, corp] = [(); 3].map(|()| Arc::new(AtomicUsize::new(0)));
+        let counts = (Arc::clone(&primings), Arc::clone(&keys), Arc::clone(&corp));
+        let server = FakeServer::serve(Box::new(move |query| {
+            let (qname, qtype) = asked(query);
+            if qname == "corp.test" || qname.ends_with(".corp.test") {
+                counts.2.fetch_add(1, Ordering::SeqCst);
+            }
+            Some(match (qname.as_str(), qtype) {
+                ("", RecordType::NS) => {
+                    counts.0.fetch_add(1, Ordering::SeqCst);
+                    // Blocking the task of this server is the point: every caller in the
+                    // meantime joins the flight.
+                    std::thread::sleep(delay);
+                    let mut message = answer(query, answers.clone());
+                    message.additionals.push(a("a.root-servers.net", ip(1)));
+                    message
+                }
+                ("", RecordType::DNSKEY) => {
+                    counts.1.fetch_add(1, Ordering::SeqCst);
+                    answer(query, root_keys.clone())
+                }
+                _ => reply(query, true),
+            })
+        }))
+        .await;
+        let mut namespace = Namespace::cold(&[(ip(1), &server)], &[ip(1)], Duration::from_secs(5));
+        namespace.iteration = namespace
+            .iteration
+            .with_validator(validator(root.anchor()))
+            .with_forwarded(forwarded);
+        PrivateSet {
+            server,
+            primings,
+            keys,
+            corp,
+            namespace,
+        }
+    }
+
+    /// A cold start judges the root NS set alone, so the signed set below `corp.test` sends no
+    /// question about its signer, and the root primes. The server hears the priming question and
+    /// the question for the keys of the root, and nothing else, and the short life of the other
+    /// set does not cap the root. Break: judge the whole reply in `judge_root` and drop the send
+    /// guard in `drive_root`, and the chase asks `corp.test DS`. With the guard in place, a
+    /// judgment of the whole reply asks nothing more, and priming reads none of it.
+    #[tokio::test]
+    async fn priming_judges_the_root_set_alone() {
+        let set = private_set(Duration::ZERO, vec![name("corp.test")]).await;
+        let primed = prime(&set.namespace).await.expect("the root primes");
+        assert!(primed.servers().value().ttl().seconds() > 60, "{primed:?}");
+        assert_eq!(set.corp.load(Ordering::SeqCst), 0);
+        let (primings, keys) = (
+            set.primings.load(Ordering::SeqCst),
+            set.keys.load(Ordering::SeqCst),
+        );
+        assert_eq!((primings, keys), (1, 1));
+        assert_eq!(
+            set.server.queries(),
+            primings + keys,
+            "no question about the other set"
+        );
+    }
+
+    /// The refresh of an ageing root reads the same reply the same way, in a task of its own.
+    /// Break: as above.
+    #[tokio::test]
+    async fn a_refresh_judges_the_root_set_alone() {
+        let set = private_set(Duration::ZERO, vec![name("corp.test")]).await;
+        ageing(&set.namespace, ip(1));
+        prime(&set.namespace)
+            .await
+            .expect("the stored root answers");
+        let refreshed = || {
+            set.namespace
+                .iteration
+                .delegations()
+                .closest(&Name::root(), RecordType::NS, std::time::Instant::now())
+                .is_some_and(|held| held.servers().value().ttl().seconds() != 100)
+        };
+        assert!(eventually(refreshed).await, "the refresh stored the root");
+        assert_eq!(set.primings.load(Ordering::SeqCst), 1);
+        assert_eq!(set.corp.load(Ordering::SeqCst), 0);
+    }
+
+    /// Walks that wait on one priming read the leader's work, which asks about no name of a
+    /// forward either. Break: as above.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_shared_priming_judges_the_root_set_alone() {
+        let set = private_set(Duration::from_millis(200), vec![name("corp.test")]).await;
+        let (led, waited) = tokio::join!(prime(&set.namespace), prime(&set.namespace));
+        assert!(led.is_ok() && waited.is_ok(), "{led:?} {waited:?}");
+        assert_eq!(set.primings.load(Ordering::SeqCst), 1, "one flight");
+        assert_eq!(set.corp.load(Ordering::SeqCst), 0);
+    }
+
+    /// The chase of priming sends no question about a name of a forward, whatever the question
+    /// is. A forward of the root itself, which the configuration refuses, owns the keys of the
+    /// root, so they are not asked. Break: drop the send guard in `drive_root`.
+    #[tokio::test]
+    async fn the_chase_of_priming_asks_nothing_about_a_name_of_a_forward() {
+        let set = private_set(Duration::ZERO, vec![Name::root()]).await;
+        let _ = prime(&set.namespace).await;
+        assert_eq!(set.primings.load(Ordering::SeqCst), 1, "the root was asked");
+        assert_eq!(set.keys.load(Ordering::SeqCst), 0);
+    }
 }
 
 mod minimising {
@@ -4531,6 +4740,42 @@ mod minimising {
         // The restart asks the root about `net`, which this fixture's root denies.
         assert_eq!(names_in(&root.1), ["com", "net"]);
         assert_eq!(example.queries(), 1, "the shortened name alone");
+    }
+
+    /// A DNAME met by a shortened query that rewrites the name into the name of a forward ends the
+    /// walk there, as an alias does: the answer holds the DNAME and its CNAME, and the root never
+    /// hears the rewritten name. Break: drop the hand-off after the inner loop of `walk`, and the
+    /// root hears `net`.
+    #[tokio::test]
+    async fn a_dname_of_a_shortened_query_into_a_forward_stops_the_walk() {
+        let root = zone_server(".", ROOT_CHILDREN, &[], &[]).await;
+        let com = zone_server("com", COM_CHILDREN, &[], &[]).await;
+        let example = FakeServer::serve(Box::new(|query| {
+            Some(answer(query, vec![dname("example.com", "example.net")]))
+        }))
+        .await;
+        let mut namespace = Namespace::new(
+            &[(ip(1), &root.0), (ip(2), &com.0), (ip(3), &example)],
+            Limits::default(),
+        );
+        namespace.iteration = namespace
+            .iteration
+            .with_forwarded(vec![name("example.net")]);
+        let (namespace, _) = minimising(namespace, Mode::Strict);
+
+        let reply = namespace
+            .resolve("a.b.example.com", RecordType::A)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            reply.answers,
+            vec![
+                dname("example.com", "example.net"),
+                cname("a.b.example.com", "a.b.example.net"),
+            ]
+        );
+        assert_eq!(names_in(&root.1), ["com"]);
     }
 
     /// A shortened name the cache says exists needs no query, and the walk goes on shortening

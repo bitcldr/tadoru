@@ -1586,3 +1586,44 @@ async fn a_copy_replaced_before_its_failure_drops_what_it_left() {
     assert_eq!(validation(&walked), Validation::Secure);
     assert_eq!(scratch.root.queries(), 0);
 }
+
+/// With the copy in force, a walk whose own name is a name of a forward is refused before the copy
+/// is read: nothing is spent, and no server is asked. The probe of the suffix of a forward reads
+/// the copy neither, and gives one empty state. The copy holds no alias, so the cut inside a reply
+/// of the copy is not reachable, and the reader, the check of a chain and the hedge test it.
+/// Control: a public name walks on the copy as before. Breaks: drop the check at the entry of
+/// `walk` (the copy answers, which spends one). Drop the check at the top of `probe` (the probe of
+/// the copy adds its state).
+#[tokio::test]
+async fn a_name_of_a_forward_does_not_read_the_copy() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let mut namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    namespace.iteration = namespace
+        .iteration
+        .with_forwarded(vec![name("corp.com"), name("net")]);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut spent = Walk::new(Limits::default());
+    let request = Request::new(Question {
+        name: name("x.corp.com"),
+        qtype: RecordType::A,
+        qclass: Class::IN,
+    });
+    let refused = namespace
+        .iteration
+        .walk(&mut spent, &request, deadline, None)
+        .await;
+    assert!(
+        matches!(&refused, Err(IterationError::PrivateName { .. })),
+        "{:?}",
+        refused.as_ref().err()
+    );
+    assert_eq!(spent.spent().queries, 0, "the copy was not read");
+    let states = namespace.iteration.probe(&name("net"), deadline).await;
+    assert_eq!(states, vec![None]);
+    assert_eq!(scratch.root.queries() + scratch.com.queries(), 0);
+
+    let walked = walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert_eq!(validation(&walked), Validation::Secure);
+    assert_eq!(scratch.root.queries(), 0);
+}

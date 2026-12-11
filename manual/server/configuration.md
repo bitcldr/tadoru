@@ -1953,10 +1953,18 @@ Error 20 for such an alias, because the cache holds no answer for it. And a stal
 cover it while the forwarders are down. A DNAME that would also rewrite the name of the forward
 gets SERVFAIL, because the server cannot keep it beside the answer of the forward.
 
-The answer of the `forwarders` follows that rule in forwarding mode alone. With
-`resolution = "recurse"`, the walk from the root follows the alias itself, so the target comes
-from the public tree. An alias that a `[[forward]]` gives into the suffix of another one takes the
-target of that one in both modes. An alias into the name of a stub zone
+The walk from the root follows the same rule with `resolution = "recurse"`. It asks no public server
+about a name at or below the suffix of a `[[forward]]`, with one exception. A forward that validates
+needs the DS records of its suffix, and they live in the parent zone, so the walk asks the public
+parent for them.
+
+Where a public alias leads into the suffix, the walk stops at the alias, and the server asks the
+forward for the target. Where the forward cannot answer, the client gets SERVFAIL, and the server
+does not ask the public tree instead. The walk also passes over a name server of a public zone that
+is named inside the suffix and has no glue.
+
+An alias that a `[[forward]]` gives into the suffix of another one takes the target of that one in
+both modes. An alias into the name of a stub zone
 keeps the target that the forwarders gave, where they gave one. Where they gave nothing at the
 target, or a denial, the server asks the stub only when it validates. Where a forward with
 `dnssec = "insecure"` gives an alias into a public name and nothing at its target, the answer is

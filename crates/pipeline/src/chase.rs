@@ -53,6 +53,29 @@ pub(crate) fn chain_exit_outside(
     .then(|| name.clone())
 }
 
+/// The walk from the root that stopped at an alias into a name of a `[[forward]]`, with the name
+/// that the chase goes on from, as `Forwarder::judge` marks a chain that leaves its route. A
+/// question for every type, and one for RRSIG, gets the aliases alone, as a cut forwarded answer
+/// does, and the forward is not asked. The walk gives such an RRSIG answer the verdict Unchecked.
+/// `None` fails the answer closed: a DNAME before the cut rewrites its name, which says what that
+/// name leads to, so neither half can go.
+pub(crate) fn handed_off(
+    walked: resolver::Walked,
+    qtype: RecordType,
+) -> Option<(resolver::Walked, Option<Name<'static>>)> {
+    let Some(target) = walked.handed_to().cloned() else {
+        return Some((walked, None));
+    };
+    if rewrites_name(&walked.reply.answers, &target) {
+        return None;
+    }
+    let exit = match qtype {
+        RecordType::ANY | RecordType::RRSIG => None,
+        _ => Some(target),
+    };
+    Some((walked, exit))
+}
+
 /// The next name of a chain of aliases after `name` in `records`, and the places of the records
 /// that make the step: a CNAME at the name, with the DNAME it was made from where there is one, or
 /// a DNAME above the name with no CNAME made from it. A DNAME and its CNAME are one step.
@@ -2609,8 +2632,9 @@ impl DnsService {
         // left ([`Policy::exit_of`]). A chain into a name of a `[[forward]]` is marked on every
         // route, and a chain with nothing at its end only where the route validates. The chase
         // follows that mark rather than the rule read again, so a waiter under other zones cannot
-        // send the half as an answer. The walk of a stub follows its own rule in `ask_stub`, and
-        // a walk from the root follows its aliases itself. Review found the rule read twice.
+        // send the half as an answer. The walk of a stub follows its own rule in `ask_stub`. A
+        // walk from the root follows its aliases itself, and marks where it stopped at the name
+        // of a forward (`handed_off`). Review found the rule read twice.
         if answer.exit.is_none() || answer.failed {
             return Answer {
                 exit: None,

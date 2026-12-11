@@ -37,6 +37,12 @@
 //! twice, and reads the section the same in reverse. Read as the reader reads it, in the zone
 //! asked, it reads no name past the first target outside the zone.
 //!
+//! Both read the reply again with the name of a `[[forward]]`: the target of the first CNAME of
+//! the answer section, where there is one. Where the name asked is not that forward's, no record of
+//! the step is owned at or below the name of the forward, and a restart into it holds only the
+//! links before it. The walk of the aliases reads a beginning of the walk with no forward, and a
+//! fault that it finds is the fault of that walk too. With no forward the reader reads as before.
+//!
 //! The first byte chooses what went out, and the rest is the reply. Bit 0 is the kind of query.
 //! Bit 1 chooses the question: clear takes the reply's own question, so the reader's rules are
 //! reached rather than stopped at the question check, and set asks a fixed one, so a reply to
@@ -86,7 +92,9 @@ fuzz_target!(|data: &[u8]| {
         query,
     };
 
-    let reading = Step::read(&reply, asked, Instant::now());
+    // One moment for both reads, so a lifetime reads the same in each.
+    let now = Instant::now();
+    let reading = Step::read(&reply, asked, now);
 
     assert!(reading.followed <= MOST_FOLLOWED, "{}", reading.followed);
     let inside = |records: &[dns_proto::Record<'_>]| {
@@ -297,4 +305,41 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     assert_eq!(resolver::AliasWalk::in_zone(&reversed, asked), zoned);
+
+    // The same reply, read with the name of a forward.
+    let forwarded: Vec<Name<'static>> = reply
+        .answers
+        .iter()
+        .find_map(|record| match &record.rdata {
+            RData::Cname(target) => Some(target.clone().into_owned()),
+            _ => None,
+        })
+        .into_iter()
+        .collect();
+    let owned = |at: &Name<'_>| forwarded.iter().any(|suffix| at.is_subdomain_of(suffix));
+    let cut = Step::read_with_forwarded(&reply, asked, now, &forwarded);
+    assert!(cut.followed <= MOST_FOLLOWED, "{}", cut.followed);
+    if forwarded.is_empty() {
+        assert_eq!(cut.step, reading.step);
+    }
+    let kept: &[dns_proto::Record<'_>] = match &cut.step {
+        Step::Answered { records, .. }
+        | Step::Denied { records, .. }
+        | Step::Restart { records, .. }
+        | Step::TooLong { records } => records,
+        Step::Referred(_) | Step::StopShortening(_) | Step::Useless(_) => &[],
+    };
+    if !owned(&name) {
+        for record in kept {
+            assert!(!owned(&record.name), "{record:?} past {forwarded:?}");
+        }
+    }
+    let cut_walk = resolver::AliasWalk::in_zone_with_forwarded(&reply.answers, asked, &forwarded);
+    assert!(
+        zoned.targets.starts_with(&cut_walk.targets),
+        "{cut_walk:?} {zoned:?}"
+    );
+    if cut_walk.fault().is_some() {
+        assert_eq!(cut_walk, zoned);
+    }
 });

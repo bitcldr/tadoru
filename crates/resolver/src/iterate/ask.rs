@@ -769,7 +769,7 @@ impl<'z> Round<'z> {
         socket: SocketAddr,
         arrived: StdInstant,
     ) -> (Result<Option<Step>, IterationError>, Outcome) {
-        match unwalkable_reply(reply, self.asked, socket) {
+        match unwalkable_reply(reply, self.asked, &it.forwarded, socket) {
             true => {
                 self.unwalkable = true;
                 (Ok(None), Outcome::Unusable)

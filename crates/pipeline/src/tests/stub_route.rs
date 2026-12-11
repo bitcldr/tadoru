@@ -2038,6 +2038,10 @@ mod dnssec {
     /// with the fixtures of this module, in `src/tests/stub_route/dnssec/forged.rs`.
     mod forged;
 
+    /// The walk from the root under validation into a name of a `[[forward]]`, with the fixtures
+    /// of this module, in `src/tests/stub_route/dnssec/recursed.rs`.
+    mod recursed;
+
     type Table = std::collections::HashMap<(Name<'static>, RecordType), Vec<Record<'static>>>;
 
     type Heard = Vec<(Name<'static>, RecordType, bool, bool)>;

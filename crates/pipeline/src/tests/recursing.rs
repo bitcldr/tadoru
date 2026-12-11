@@ -1951,3 +1951,6 @@ async fn a_failure_of_this_servers_own_is_not_cached() {
         "a failed priming was cached as the name's failure"
     );
 }
+
+/// The walk and the names of a `[[forward]]`.
+mod recurse_forward;

@@ -2151,6 +2151,13 @@ impl DnsService {
             policy.crosses(next, question.qtype, dnssec_ok(request), at)
         };
         let follows = !matches!(question.qtype, RecordType::CNAME | RecordType::ANY);
+        // The name where the walk from the root stopped at a forward crosses too, so a zone of this
+        // server that covers it answers. The mark of any other route needs a route that crosses
+        // there, or a half that no route takes is no answer.
+        let marked = segment
+            .exit
+            .clone()
+            .filter(|_| matches!(segment.source, query_log::Source::Recursed));
         // The answer that a client with CD set reads is held to the same rules: its chain stops at
         // the first name of another route, and it is dropped where its chain loops or passes the
         // bound. Review found it read whole.
@@ -2183,7 +2190,7 @@ impl DnsService {
                 };
             }
             used.extend(at);
-            if crosses(&next) {
+            if crosses(&next) || marked.as_ref() == Some(&next) {
                 let kept = kept_before(&segment.records, &used);
                 // A DNAME that a route so far kept, or that this route keeps, and that also
                 // rewrites the name where the chain crosses says what that name leads to, which

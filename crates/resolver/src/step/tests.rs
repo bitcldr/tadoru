@@ -324,6 +324,138 @@ fn a_target_outside_the_zone_is_asked_again() {
     );
 }
 
+/// Read `reply` as [`read`] does, for a walk that stops at the names of `forwarded`.
+fn read_forwarded(reply: &Message<'_>, qname: &str, qtype: RecordType, forwarded: &[&str]) -> Step {
+    let (qname, zone) = (name(qname), name("example.com"));
+    let asked = Asked {
+        name: &qname,
+        qtype,
+        zone: &zone,
+        query: Query::Whole,
+    };
+    let forwarded: Vec<Name<'static>> = forwarded.iter().map(|text| name(text)).collect();
+    Step::read_with_forwarded(reply, asked, Instant::now(), &forwarded).step
+}
+
+/// A target that a `[[forward]]` owns is not the public tree's to answer, inside the zone asked
+/// too. The reader restarts there with the links up to it, and keeps nothing at it or past it:
+/// no data, no more links, and no denial. `Step::read` reads the same reply as before. Break: drop
+/// the forward rule from the restart in `authoritative`.
+#[test]
+fn a_target_of_a_forward_restarts_inside_the_zone() {
+    let restart = |records| Step::Restart {
+        effective: name("x.fw.example.com"),
+        evidence: Evidence::default(),
+        records,
+    };
+    let mut data = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+    data.answers
+        .push(cname("www.example.com", "x.fw.example.com"));
+    data.answers.push(a("x.fw.example.com", [6, 6, 6, 6]));
+    let mut links = data.clone();
+    links.answers[1] = cname("x.fw.example.com", "y.example.com");
+    links.answers.push(a("y.example.com", [6, 6, 6, 6]));
+    let mut denied = reply("www.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+    denied
+        .answers
+        .push(cname("www.example.com", "x.fw.example.com"));
+    denied.authorities.push(soa("example.com"));
+
+    for (case, message) in [("data", &data), ("links", &links), ("denial", &denied)] {
+        let step = read_forwarded(
+            message,
+            "www.example.com",
+            RecordType::A,
+            &["fw.example.com"],
+        );
+        let kept = vec![cname("www.example.com", "x.fw.example.com")];
+        assert_eq!(step, restart(kept), "{case}");
+    }
+    let implied = {
+        let mut message = reply("www.old.example.com", RecordType::A, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(dname("old.example.com", "fw.example.com"));
+        message.answers.push(a("www.fw.example.com", [6, 6, 6, 6]));
+        message
+    };
+    let step = read_forwarded(
+        &implied,
+        "www.old.example.com",
+        RecordType::A,
+        &["fw.example.com"],
+    );
+    let Step::Restart { effective, .. } = step else {
+        panic!("the alias a DNAME implies restarts too: {step:?}");
+    };
+    assert_eq!(effective, name("www.fw.example.com"));
+    // The control: with no forward, the data at the target is the answer.
+    assert!(matches!(
+        read(&data, "www.example.com", RecordType::A, "example.com"),
+        Step::Answered { .. }
+    ));
+}
+
+/// An ANY question stops at a plain alias, which is its answer, but not at one into the name of a
+/// forward: there it restarts as every other type does, so the pipeline reads the aliases as a
+/// hand-off and judges a DNAME before it. Nothing past the cut is read, an NXDOMAIN of the target
+/// included. With no forward, the first reply is the answer and the second contradicts itself.
+/// Break: stop an ANY question at every plain alias in `authoritative`.
+#[test]
+fn an_any_question_restarts_at_an_alias_into_a_forward() {
+    let mut rewritten = reply("x.old.example.com", RecordType::ANY, Rcode::NOERROR, true);
+    rewritten.answers = vec![
+        dname("old.example.com", "new.example.com"),
+        cname("x.old.example.com", "x.new.example.com"),
+        cname("x.new.example.com", "host.p.old.example.com"),
+    ];
+    let step = read_forwarded(
+        &rewritten,
+        "x.old.example.com",
+        RecordType::ANY,
+        &["p.old.example.com"],
+    );
+    assert_eq!(
+        step,
+        Step::Restart {
+            effective: name("host.p.old.example.com"),
+            evidence: Evidence::default(),
+            records: rewritten.answers.clone(),
+        }
+    );
+    let open = read(
+        &rewritten,
+        "x.old.example.com",
+        RecordType::ANY,
+        "example.com",
+    );
+    assert!(matches!(open, Step::Answered { .. }), "{open:?}");
+
+    let mut denied = reply("www.example.com", RecordType::ANY, Rcode::NXDOMAIN, true);
+    denied
+        .answers
+        .push(cname("www.example.com", "host.fw.example.com"));
+    denied.authorities.push(soa("example.com"));
+    let step = read_forwarded(
+        &denied,
+        "www.example.com",
+        RecordType::ANY,
+        &["fw.example.com"],
+    );
+    assert_eq!(
+        step,
+        Step::Restart {
+            effective: name("host.fw.example.com"),
+            evidence: Evidence::default(),
+            records: vec![cname("www.example.com", "host.fw.example.com")],
+        }
+    );
+    assert_eq!(
+        read(&denied, "www.example.com", RecordType::ANY, "example.com"),
+        Step::Useless(Useless::Contradicts)
+    );
+}
+
 /// A chain can end in a denial in one reply, and the response code is about the end of it
 /// (RFC 2308 section 2.1).
 #[test]

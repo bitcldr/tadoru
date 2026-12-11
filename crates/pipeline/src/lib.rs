@@ -2502,8 +2502,11 @@ impl Forwarder {
         }
         match walked {
             Ok(walked) => {
-                // A chain that leaves a stub is no answer to the question until it is chased on the
-                // route of its target.
+                let Some((walked, exit)) = chase::handed_off(walked, request.question.qtype) else {
+                    return Unjudged::Unknown.answer();
+                };
+                // A chain that leaves its route is no answer until it is chased on the route of its
+                // target: a stub's, or the walk's at the name of a forward.
                 let leaves = match walk {
                     RouteWalk::Stub(walk) => chain_exit_outside(
                         &walked.reply.answers,
@@ -2511,7 +2514,7 @@ impl Forwarder {
                         walk.start().apex(),
                     )
                     .is_some(),
-                    RouteWalk::Root(_) => false,
+                    RouteWalk::Root(_) => walked.handed_to().is_some(),
                 };
                 // The walk from the root judges its answer itself. The walk of a stub cannot reach
                 // the parent of its apex, so the route judges its reply by the chain of trust, as it
@@ -2563,8 +2566,7 @@ impl Forwarder {
                 let spent = walked.arrived.map_or(0, |arrived| {
                     u32::try_from(arrived.elapsed().as_secs()).unwrap_or(u32::MAX)
                 });
-                // So the cache does not take a chain that leaves a stub as an answer. Found by
-                // review.
+                // So the cache does not take a chain that leaves as an answer. Found by review.
                 let kept = match leaves {
                     true => resolver::Cacheable::default(),
                     false => kept,
@@ -2578,7 +2580,7 @@ impl Forwarder {
                     .and_then(Result::ok)
                     .map_or(0, |option| option.scope());
                 Answer {
-                    exit: None,
+                    exit,
                     spent: false,
                     resting: false,
                     arrived: walked.arrived,

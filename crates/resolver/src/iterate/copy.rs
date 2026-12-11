@@ -27,10 +27,7 @@ use dns_proto::{Name, RecordType};
 use tadoru_core::Validation;
 use tokio::time::Instant;
 
-use super::{
-    Heard, Iteration, IterationError, Judging, ask, chase_of_step, follows, step_records,
-    unwalkable,
-};
+use super::{Heard, Iteration, IterationError, Judging, ask, follows, step_records, unwalkable};
 use crate::delegation::Delegation;
 use crate::local_root::{Installed, LocalRoot, Validating};
 use crate::offer::Offer;
@@ -163,11 +160,11 @@ impl Iteration {
             query,
         };
         let arrived = StdInstant::now();
-        let step = match unwalkable(&reply, asked) {
+        let step = match unwalkable(&reply, asked, &self.forwarded) {
             Some(_) => None,
             None => {
                 let Reading { step, followed } =
-                    Step::read_with(&reply, asked, arrived, self.stray);
+                    Step::read_with(&reply, asked, arrived, self.stray, &self.forwarded);
                 match step {
                     Step::Referred(child) if follows(&child, &asking.question) => {
                         Some(Step::Referred(child.with_copy(copy.generation())))
@@ -239,7 +236,7 @@ impl Iteration {
         let Heard { step, .. } = self
             .ask_copy(&mut walk, zone, request, Query::Whole, copy, deadline)
             .ok()??;
-        let chase = chase_of_step(&step, &request.question, zone.apex())?;
+        let chase = self.probe_chase(&step, &request.question, zone.apex())?;
         let chase = chase.with_copy(Some(Arc::clone(copy)));
         let mut judging = Judging::new(validator, &request.question.name, walk.seen());
         self.validate(

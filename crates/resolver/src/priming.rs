@@ -692,8 +692,9 @@ impl Iteration {
             qtype: RecordType::NS,
             qclass: Class::IN,
         };
+        let alone = root_set_alone(reply);
         let chase =
-            Chase::new(reply, &question, Speaker::Zone(root)).with_budget(std::mem::take(budget));
+            Chase::new(&alone, &question, Speaker::Zone(root)).with_budget(std::mem::take(budget));
         let (chase, verdict) = self
             .drive_root(walk, validator, chase, socket, deadline)
             .await;
@@ -760,6 +761,12 @@ impl Iteration {
                 Chased::Unresolvable => return (chase, Ok(RootVerdict::Unjudged)),
                 Chased::Ask(asked) => asked,
             };
+            // The public tree hears nothing about a name of a forward, DS at a suffix included: the
+            // question is not sent, as if its server were silent.
+            if self.forward_owning(&asked.name).is_some() {
+                chase.hear(&asked, None, None);
+                continue;
+            }
             if let Err(bound) = walk.permit() {
                 return (chase, Err(PrimingError::Spent(bound)));
             }
@@ -799,7 +806,7 @@ impl Iteration {
                         zone: &root,
                         query: Query::Whole,
                     };
-                    if chain_fault(&keys, read).is_some() {
+                    if chain_fault(&keys, read, &[]).is_some() {
                         record(walk, Outcome::Unusable);
                         return (chase, Ok(RootVerdict::Unwalkable));
                     }
@@ -838,9 +845,12 @@ impl Iteration {
         socket: SocketAddr,
         deadline: Deadline,
     ) -> Result<(), PrimingError> {
+        // A server named under a `[[forward]]` is not asked about here, as the walk asks about no
+        // name of a forward: the root servers are the public tree.
         let missing: Vec<Name<'static>> = delegation
             .server_names()
             .filter(|server| !reachable(delegation, server))
+            .filter(|server| self.forward_owning(server).is_none())
             .cloned()
             .collect();
         let mut sent = 0;
@@ -916,6 +926,24 @@ impl Iteration {
         }
         Ok(())
     }
+}
+
+/// The root NS set of a priming reply and its signatures, alone, which [`Iteration::judge_root`]
+/// judges. Priming uses nothing else of the reply, and the chase of another signed set would ask
+/// about its signer, which can be a name of a forward.
+fn root_set_alone(reply: &Message<'_>) -> Message<'static> {
+    let mut alone = reply.clone().into_owned();
+    alone.answers.retain(|record| {
+        record.name.is_root()
+            && match &record.rdata {
+                RData::Ns(_) => true,
+                RData::Rrsig(signature) => signature.type_covered() == RecordType::NS,
+                _ => false,
+            }
+    });
+    alone.authorities.clear();
+    alone.additionals.clear();
+    alone
 }
 
 /// The delegation with its NS set living `most` at the longest from `arrived`, the life its

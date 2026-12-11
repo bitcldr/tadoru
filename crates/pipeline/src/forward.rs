@@ -92,10 +92,18 @@ pub(crate) fn build_ordinary(
 ) -> Option<Arc<Forwarder>> {
     match settings.recurse() {
         Some(walk) => {
+            // The walk asks the public tree about no name of a forward, and it stops at an alias
+            // into one, so the forward answers for it. A reload builds this again, so the names
+            // follow the forwards in force.
+            let forwarded = settings
+                .forwards
+                .iter()
+                .map(|forward| forward.suffix().clone());
             let walk = walk
                 .clone()
                 .caching(Arc::clone(cache), generation)
-                .with_flushes(Arc::clone(flushes));
+                .with_flushes(Arc::clone(flushes))
+                .with_forwarded(forwarded.collect());
             let walk = match &settings.dnssec {
                 Some(validator) => walk.with_validator(Arc::clone(validator)),
                 None => walk,

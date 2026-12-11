@@ -23,6 +23,15 @@ use crate::delegation::{Delegation, Known, Signer, Source};
 /// refuses anyway. The walk counts the aliases this reader collects against its own bound.
 pub(crate) const MAX_ALIASES: usize = 12;
 
+/// The suffix of `forwarded` that owns `name`: one at or above it. A name of a `[[forward]]` is
+/// that forward's to answer, of every type, DS included, as the pipeline routes a question there.
+pub(crate) fn forward_owning<'f>(
+    forwarded: &'f [Name<'static>],
+    name: &Name<'_>,
+) -> Option<&'f Name<'static>> {
+    forwarded.iter().find(|suffix| name.is_subdomain_of(suffix))
+}
+
 /// Which of the two kinds of query went out.
 ///
 /// A query that carries a shortened name asks whether a zone cut is there, rather than asking the
@@ -224,17 +233,30 @@ impl Step {
     ///
     /// `now` is when the reply arrived, which is where the lifetime of a referral's records starts.
     pub fn read(reply: &Message<'_>, asked: Asked<'_>, now: Instant) -> Reading {
-        Self::read_with(reply, asked, now, Stray::Refuse)
+        Self::read_with(reply, asked, now, Stray::Refuse, &[])
     }
 
-    /// [`Step::read`], with the rule for an alias that leads nowhere given. `Stray::Deny` is the
-    /// reading before [`Useless::Unrelated`], which the probes of a negative trust anchor keep so
-    /// that their result does not move with the reader.
+    /// [`Step::read`] for a walk that never follows an alias into a name of `forwarded`, the
+    /// suffixes of the `[[forward]]` entries. A link to such a name is a restart there, as a link
+    /// to a name outside the zone asked is, so nothing the reply says at or past that name is read.
+    pub fn read_with_forwarded(
+        reply: &Message<'_>,
+        asked: Asked<'_>,
+        now: Instant,
+        forwarded: &[Name<'static>],
+    ) -> Reading {
+        Self::read_with(reply, asked, now, Stray::Refuse, forwarded)
+    }
+
+    /// [`Step::read_with_forwarded`], with the rule for an alias that leads nowhere given.
+    /// `Stray::Deny` is the reading before [`Useless::Unrelated`], which the probes of a negative
+    /// trust anchor keep so that their result does not move with the reader.
     pub(crate) fn read_with(
         reply: &Message<'_>,
         asked: Asked<'_>,
         now: Instant,
         stray: Stray,
+        forwarded: &[Name<'static>],
     ) -> Reading {
         let useless = |why| Reading {
             step: Self::Useless(why),
@@ -257,7 +279,7 @@ impl Step {
         // is read on both sides, because a server that sets AA on one is common enough to meet.
         let mut followed = 0;
         let step = match reply.flags.authoritative() {
-            true => authoritative(reply, asked, now, stray, &mut followed),
+            true => authoritative(reply, asked, now, stray, forwarded, &mut followed),
             false => referral(reply, asked, now),
         };
         // Every record kept goes on with the signatures over it, so the walk's reply carries them
@@ -317,6 +339,7 @@ fn authoritative(
     asked: Asked<'_>,
     now: Instant,
     stray: Stray,
+    forwarded: &[Name<'static>],
     followed: &mut usize,
 ) -> Step {
     let mut effective: Name<'static> = asked.name.clone().into_owned();
@@ -351,8 +374,19 @@ fn authoritative(
                 return Step::TooLong { records };
             }
             // A plain alias at the name, for a question that asks for the alias. The answer below
-            // takes it, and the checks on the way hold it as they hold any other record.
-            Link::Alias { implied: false, .. } if stops_at_alias => break,
+            // takes it, and the checks on the way hold it as they hold any other record. An ANY
+            // question whose alias leads into a name of a forward stops at that name instead, as
+            // every other type does, so the pipeline reads the aliases before it as a hand-off.
+            Link::Alias {
+                implied: false,
+                target,
+                ..
+            } if stops_at_alias
+                && (asked.qtype == RecordType::CNAME
+                    || forward_owning(forwarded, &target).is_none()) =>
+            {
+                break;
+            }
             Link::Alias {
                 link,
                 target,
@@ -397,8 +431,9 @@ fn authoritative(
             .for_each(|record| push_new(&mut records, record));
         // A server authoritative for the alias is not authoritative for a target outside its
         // zone. So what the reply says about that target is not read, and the walk asks again
-        // from the closest delegation it knows.
-        if !target.is_subdomain_of(asked.zone) {
+        // from the closest delegation it knows. A target that a `[[forward]]` owns is not the
+        // public tree's to answer either, inside the zone too, so the walk stops there.
+        if !target.is_subdomain_of(asked.zone) || forward_owning(forwarded, &target).is_some() {
             return Step::Restart {
                 effective: target,
                 records,

@@ -144,6 +144,9 @@ pub struct Walk {
     /// The wall clock of this resolution, read at the first use of a route with a deadline and the
     /// same for the rest of it, its nested lookups included.
     wall: Option<SystemTime>,
+    /// Whether this resolution is a chain question that another driver sent to the walk, whose
+    /// first entry has not come yet ([`Walk::fetching_chain`]).
+    chain_fetch: bool,
 }
 
 impl Walk {
@@ -164,6 +167,7 @@ impl Walk {
             path: Path::off(),
             purpose: Purpose::Answer,
             wall: None,
+            chain_fetch: false,
         }
     }
 
@@ -180,6 +184,20 @@ impl Walk {
     pub fn offering(mut self, offer: &Offer) -> Self {
         self.budget = Budget::offering(self.limits.queries, offer.clone());
         self
+    }
+
+    /// The same walk, for a chain question that another driver sends to the walk. A DS question at
+    /// the suffix of a `[[forward]]` then goes to the parent zone, where the DS records live.
+    #[must_use]
+    pub(crate) fn fetching_chain(mut self) -> Self {
+        self.chain_fetch = true;
+        self
+    }
+
+    /// Whether this is the first entry of a chain question of another driver. The first call
+    /// takes the mark, so a lookup or a restart of the same resolution never has it.
+    pub(crate) fn take_chain_fetch(&mut self) -> bool {
+        std::mem::take(&mut self.chain_fetch)
     }
 
     /// The same walk, recording its exchanges in `path`, a child of the path of its caller.
