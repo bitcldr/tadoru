@@ -87,6 +87,10 @@ impl Copy {
     /// longer than that record in the generic form.
     pub const MAX_LINE: usize = OWNER + AROUND + 2 * dns_proto::RData::MAX_LEN;
 
+    /// The most octets of the header lines of the text of a copy, so a reader of the header alone
+    /// reads this and one line more.
+    pub const MAX_HEADER: usize = HEADER;
+
     /// The most octets of the text of a copy: its header lines and
     /// [`MAX_RECORDS`](crate::MAX_RECORDS) lines at their longest. [`Copy::whole`] holds no more
     /// records, so the text of every copy fits, and its reader takes all of it. Some gigabytes,

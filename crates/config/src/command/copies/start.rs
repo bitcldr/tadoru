@@ -21,7 +21,8 @@
 //!   stopped with that reason, and the book holds the copy.
 //!
 //! The start also deletes each temporary file that a crash left beside a copy, and the copy and
-//! the check of each zone that is no longer a secondary of the revision.
+//! the check of each zone that is no longer a secondary or the local root of the revision. The copy
+//! of the local root starts after the copies of the secondaries ([`super::root`]).
 //!
 //! The read, the build and the verification of the copies run in parallel, one job for each copy,
 //! at most [`std::thread::available_parallelism`] at once with the thread of the start among them
@@ -65,6 +66,8 @@ mod fates_tests;
 #[must_use]
 pub(in crate::command) struct StartCopies {
     kept: Vec<(ZoneId, HeldCopy)>,
+    /// The copy of the local root that the start took, which never makes the start publish.
+    root: Option<super::root::HeldRoot>,
 }
 
 impl StartCopies {
@@ -194,7 +197,9 @@ impl Locked<'_> {
     ) -> Result<StartCopies, CommandError> {
         let state_root = &self.roots.state.path;
         let secondaries: BTreeSet<ZoneId> = snapshot.secondaries.iter().cloned().collect();
-        self.sweep_left_copies(&secondaries);
+        let mut kept = secondaries.clone();
+        kept.extend(snapshot.local_root.as_ref().map(|root| root.id().clone()));
+        self.sweep_left_copies(&kept);
         let mut jobs = Vec::new();
         let mut settings = Vec::new();
         for id in &secondaries {
@@ -260,23 +265,29 @@ impl Locked<'_> {
                 })?;
             }
         }
+        // The copy of the local root, counted with the set that took the copies.
+        let root = self.root_at_start(snapshot, &zones, now)?;
         snapshot.zones = Arc::new(zones);
         Ok(StartCopies {
             kept: taken.into_iter().map(|one| (one.id, one.held)).collect(),
+            root,
         })
     }
 
-    /// Hold each copy of `copies` in the book, once the start published the set that took them.
+    /// Hold each copy of `copies` in the book, once the start published the set that took them,
+    /// and the copy of the local root with the next generation ([`Locked::keep_start_root`]).
     pub(in crate::command) fn keep_start_copies(&self, copies: StartCopies) {
         for (id, held) in copies.kept {
             self.zone_book().keep_copy(&id, held);
         }
+        self.keep_start_root(copies.root);
     }
 
     /// Delete the copy and the check of each zone directory of the state root whose zone is not
-    /// a secondary of `secondaries`, so a zone made again at the id never takes it.
-    fn sweep_left_copies(&self, secondaries: &BTreeSet<ZoneId>) {
-        match zone_store::secondary_copies::remove_all_but(&self.roots.state.path, secondaries) {
+    /// in `kept`, the secondaries and the local root of the revision, so a zone made again at the
+    /// id never takes it.
+    fn sweep_left_copies(&self, kept: &BTreeSet<ZoneId>) {
+        match zone_store::secondary_copies::remove_all_but(&self.roots.state.path, kept) {
             Ok(swept) => {
                 for id in swept.removed() {
                     tracing::info!(zone = %id, "the start deleted the copy of a zone that is no longer a secondary zone");

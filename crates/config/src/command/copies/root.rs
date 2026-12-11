@@ -37,8 +37,10 @@ use crate::zone_defaults::ZoneDefaults;
 use crate::zones::{LocalRootZone, Parts, RootSources};
 
 mod load;
+mod start;
 
 pub use load::{RootCheck, RootLoad, RootLoaded};
+pub use start::RootAside;
 
 /// The count of the local root, the generation of the module documentation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]

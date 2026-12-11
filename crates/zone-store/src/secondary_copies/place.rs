@@ -388,6 +388,69 @@ impl Directory {
     /// stands at its name.
     pub(super) fn read(&self, name: &str, limit: u64) -> Result<Option<Vec<u8>>, PlaceError> {
         let path = self.path_of(name);
+        let Some((held, stat)) = self.open_regular(name)? else {
+            return Ok(None);
+        };
+        let length = u64::try_from(stat.st_size).unwrap_or(u64::MAX);
+        if length > limit {
+            return Err(PlaceError::TooLarge {
+                path,
+                length,
+                limit,
+            });
+        }
+        hooks::opened();
+        // Room for the length and one octet more at once, so a file that grew after its length was
+        // looked at is refused rather than read without an end, and a length that the memory
+        // cannot hold is a refusal of its own, not an abort.
+        let no_room = || PlaceError::NoRoom {
+            path: path.clone(),
+            length,
+        };
+        let room = length
+            .checked_add(1)
+            .and_then(|room| usize::try_from(room).ok())
+            .ok_or_else(no_room)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(room).map_err(|_| no_room())?;
+        std::fs::File::from(held)
+            .take(length.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|source| PlaceError::Io {
+                path: path.clone(),
+                source,
+            })?;
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > length {
+            return Err(PlaceError::Changed(path));
+        }
+        Ok(Some(bytes))
+    }
+
+    /// The first octets of the regular file `name`, at most `most` of them, whatever its length,
+    /// or `None` where nothing stands at its name. It opens the file as [`Directory::read`] does,
+    /// with no link followed and the file that it opened the file that it looked at.
+    pub(super) fn read_prefix(&self, name: &str, most: u64) -> Result<Option<Vec<u8>>, PlaceError> {
+        let path = self.path_of(name);
+        let Some((held, _)) = self.open_regular(name)? else {
+            return Ok(None);
+        };
+        hooks::opened();
+        let mut bytes = Vec::new();
+        std::fs::File::from(held)
+            .take(most)
+            .read_to_end(&mut bytes)
+            .map_err(|source| PlaceError::Io { path, source })?;
+        Ok(Some(bytes))
+    }
+
+    /// The regular file `name` opened for reading, with its status, or `None` where nothing stands
+    /// at its name: a look with no link followed, the open, and a second look at what it opened,
+    /// which must be the regular file of the first.
+    fn open_regular(
+        &self,
+        name: &str,
+    ) -> Result<Option<(rustix::fd::OwnedFd, rustix::fs::Stat)>, PlaceError> {
+        let path = self.path_of(name);
         // The look first, so that nothing but a regular file is opened at all.
         let looked = match rustix::fs::statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => stat,
@@ -422,39 +485,7 @@ impl Directory {
         if id(&stat) != id(&looked) {
             return Err(PlaceError::Changed(path));
         }
-        let length = u64::try_from(stat.st_size).unwrap_or(u64::MAX);
-        if length > limit {
-            return Err(PlaceError::TooLarge {
-                path,
-                length,
-                limit,
-            });
-        }
-        hooks::opened();
-        // Room for the length and one octet more at once, so a file that grew after its length was
-        // looked at is refused rather than read without an end, and a length that the memory
-        // cannot hold is a refusal of its own, not an abort.
-        let no_room = || PlaceError::NoRoom {
-            path: path.clone(),
-            length,
-        };
-        let room = length
-            .checked_add(1)
-            .and_then(|room| usize::try_from(room).ok())
-            .ok_or_else(no_room)?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(room).map_err(|_| no_room())?;
-        std::fs::File::from(held)
-            .take(length.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|source| PlaceError::Io {
-                path: path.clone(),
-                source,
-            })?;
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > length {
-            return Err(PlaceError::Changed(path));
-        }
-        Ok(Some(bytes))
+        Ok(Some((held, stat)))
     }
 
     /// Write `bytes` into the new file `temporary` of this directory and sync it. A failure deletes

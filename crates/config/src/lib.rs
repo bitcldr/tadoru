@@ -116,7 +116,7 @@ pub use command::copies::{AskHolds, CheckAsk, CopyAsk, SecondaryBook};
 // The load, the check and the state of the copy of a local root, which the task of a local root
 // and the slot of the resolver read.
 pub use command::copies::root::{
-    HeldRoot, LocalRootState, RootCheck, RootGeneration, RootLoad, RootLoaded, RootUse,
+    HeldRoot, LocalRootState, RootAside, RootCheck, RootGeneration, RootLoad, RootLoaded, RootUse,
 };
 // The load of the copy of a secondary zone, which the task of a secondary calls.
 pub use command::copies::{

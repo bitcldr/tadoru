@@ -1088,6 +1088,7 @@ mod rollback_edges;
 mod rollbacks;
 mod root_loads;
 mod root_revisions;
+mod root_starts;
 mod spent;
 mod start;
 mod stated;

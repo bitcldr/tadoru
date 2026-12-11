@@ -391,7 +391,7 @@ impl Locked<'_> {
 }
 
 /// The copy of the root at `id`, as the serial witness judges it: at the root, at `serial`.
-fn root_at(id: &ZoneId, serial: Serial) -> CopyAt<'_> {
+pub(super) fn root_at(id: &ZoneId, serial: Serial) -> CopyAt<'_> {
     CopyAt {
         id,
         apex: Name::root(),
@@ -400,7 +400,7 @@ fn root_at(id: &ZoneId, serial: Serial) -> CopyAt<'_> {
 }
 
 /// E, the expire of the copy after the clamps, in seconds.
-fn expire_seconds(timers: &CopyTimers) -> u32 {
+pub(super) fn expire_seconds(timers: &CopyTimers) -> u32 {
     u32::try_from(timers.expire().as_secs()).unwrap_or(u32::MAX)
 }
 

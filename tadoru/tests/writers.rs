@@ -186,6 +186,10 @@ const WRITES: &[Write] = &[
                 "a fixture: the temporary file of a copy of the root that a load takes, as the task \
                  of a local root stages it",
             ),
+            (
+                "crates/config/src/command/witness/tests/root_starts.rs",
+                "a fixture: the copy of the root that a start finds on the disk, as a load left it",
+            ),
         ],
     ),
     (
@@ -205,6 +209,10 @@ const WRITES: &[Write] = &[
                 "the load and the check of the copy of a local root, under the lock of the applier, \
                  which write its check",
             ),
+            (
+                "crates/config/src/command/witness/tests/root_starts.rs",
+                "a fixture: the check of the copy of the root that a start finds on the disk",
+            ),
         ],
     ),
     (
@@ -219,6 +227,11 @@ const WRITES: &[Write] = &[
                 "crates/config/src/command/copies/start.rs",
                 "the start of `config`, which moves a copy that does not read to \
                  `secondary.zone.damaged`",
+            ),
+            (
+                "crates/config/src/command/copies/root/start.rs",
+                "the start of a local root and the move aside that its task asks for, which move a \
+                 copy of the root to `secondary.zone.damaged`",
             ),
         ],
     ),
@@ -261,10 +274,16 @@ const WRITES: &[Write] = &[
     (
         "secondary_copies",
         "remove_strays",
-        &[(
-            "crates/config/src/command/copies/start.rs",
-            "the start of `config`, which deletes the temporary files that a crash left",
-        )],
+        &[
+            (
+                "crates/config/src/command/copies/start.rs",
+                "the start of `config`, which deletes the temporary files that a crash left",
+            ),
+            (
+                "crates/config/src/command/copies/root/start.rs",
+                "the start of a local root, which deletes the temporary files that a crash left",
+            ),
+        ],
     ),
     (
         "secondary_copies",

@@ -57,6 +57,10 @@ mod restore_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod root_tests;
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod serial_tests;
+
 /// The name of the copy in the directory of its zone.
 pub const COPY: &str = zone::copy::COPY_FILE;
 
@@ -676,6 +680,35 @@ fn read_as<C: CopyText>(
         checked: last_check,
         unchecked,
     }))
+}
+
+/// The serial that the header of the copy of `id` under `state_root` names, with no record read:
+/// `None` where no copy stands, or where its header does not read. The move aside of the copy of
+/// one serial asks this first, so it never moves the copy of another serial.
+///
+/// # Errors
+///
+/// The place of the copy or of a directory on the way to it.
+pub fn stored_serial(state_root: &Path, id: &ZoneId) -> Result<Option<Serial>, PlaceError> {
+    let Some(directory) = place::zone(state_root, id)? else {
+        return Ok(None);
+    };
+    // The header and the line after it, which its reader looks at, and no more of the file.
+    let most = (Copy::MAX_HEADER + Copy::MAX_LINE) as u64;
+    let Some(bytes) = directory.read_prefix(COPY, most)? else {
+        return Ok(None);
+    };
+    // The header is six lines at most, and its reader looks at the line after it.
+    let end = bytes
+        .iter()
+        .enumerate()
+        .filter(|(_, byte)| **byte == b'\n')
+        .nth(6)
+        .map_or(bytes.len(), |(at, _)| at + 1);
+    let header = std::str::from_utf8(&bytes[..end])
+        .ok()
+        .and_then(|text| CopyHeader::read(text).ok());
+    Ok(header.map(|header| header.serial()))
 }
 
 /// Move the copy of `id` aside to `secondary.zone.damaged`, over an older one, where a start could
