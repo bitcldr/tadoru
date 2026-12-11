@@ -389,7 +389,8 @@ certificate that certbot renews then serves within about a minute without a revi
 files pass the rules of the key file and the certificate file. A connection that is open keeps its session. A revision that leaves both files as they are keeps the
 TLS sessions. So a phone that reconnects resumes its session rather than starting a new one. A
 session of DNS over TLS or DNS over HTTPS resumes for 12 hours at most
-([Resumed sessions](encrypted-dns.md#resumed-sessions)).
+([Resumed sessions](encrypted-dns.md#resumed-sessions)), and so does a session of DNS over QUIC or
+DNS over HTTP/3 ([DNS over QUIC and HTTP/3](encrypted-dns.md#dns-over-quic-and-http3)).
 
 | Setting                     | Default                                                                                                              | Range            | What it does                                                 |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------ |

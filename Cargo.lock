@@ -2735,6 +2735,7 @@ dependencies = [
  "pipeline",
  "query-log",
  "quinn",
+ "quinn-proto",
  "rcgen",
  "rustix",
  "rustls",

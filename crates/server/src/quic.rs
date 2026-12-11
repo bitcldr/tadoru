@@ -13,6 +13,8 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -175,49 +177,142 @@ impl Default for TicketKeys {
 ///   early data. 0-RTT data arrives from an address that nothing proved, which is the reflection
 ///   that `encrypted_allow_recursion` relies on the handshake to prevent.
 ///
-/// Tickets stay, so a resumed handshake still skips the certificate. It still proves the address.
-/// Each ticket key of `keys` opens tickets for 12 hours after it was made, by either clock.
-pub fn tls_config_with(
+/// This is the template that [`Crypto`] copies for each connection. Its own ticketer seals and opens
+/// no ticket, so a handshake on the template alone never resumes. The copy of each connection gets a
+/// view of the ticket keys, so a resumed handshake still skips the certificate, and it still proves
+/// the address.
+pub fn tls_config(
     certified: CertifiedKey,
     protocol: Protocol,
-    keys: &TicketKeys,
 ) -> Result<rustls::ServerConfig, rustls::Error> {
     let config = crate::tls::config_of_versions(
         certified,
         vec![protocol.alpn().to_vec()],
         &[&rustls::version::TLS13],
-        Arc::clone(&keys.0) as Arc<dyn rustls::server::ProducesTickets>,
+        Arc::new(crate::tickets::Unbound),
     )?;
     debug_assert_eq!(config.max_early_data_size, 0, "early data stays off");
     Ok(config)
 }
 
-/// [`tls_config_with`] keys of its own, for an endpoint that shares them with none.
-pub fn tls_config(
-    certified: CertifiedKey,
-    protocol: Protocol,
-) -> Result<rustls::ServerConfig, rustls::Error> {
-    tls_config_with(certified, protocol, &TicketKeys::new())
+/// The TLS of an endpoint of DoQ or DoH3, in the form quinn takes, which starts each connection on
+/// a configuration of its own.
+///
+/// A chain of resumptions ends 12 hours after its full handshake, by the later of the two clocks,
+/// on DoQ and DoH3 as on DoT and DoH. A ticket carries the start of its chain inside its seal, and
+/// rustls hands each ticket to the ticketer of its configuration alone. So each connection gets a
+/// copy of the template of [`tls_config`] whose ticketer is a view of the shared keys of its own
+/// (`tickets::Handshake`). quinn calls [`start_session`](quinn::crypto::ServerConfig::start_session)
+/// once for each connection, on the configuration that its attempt saw at its first packet, so an
+/// install while an attempt waits does not move it to the new certificate.
+pub struct Crypto {
+    /// The template of each connection, whose ticketer seals and opens nothing.
+    template: Arc<rustls::ServerConfig>,
+    /// The ticket keys that each view seals and opens with.
+    tickets: Arc<crate::tickets::Tickets>,
+    /// The template in the form quinn takes, for the keys of the initial packets and the tag of a
+    /// Retry, which no ticket reaches, and for a session whose own configuration cannot be built.
+    quic: Arc<QuicServerConfig>,
+    /// The sessions this started, for a test.
+    #[cfg(test)]
+    started: AtomicUsize,
 }
 
-/// The TLS configuration of [`tls_config_with`] in the form quinn takes. The conversion checks
-/// that the provider has the cipher suite of the QUIC initial packets.
+impl std::fmt::Debug for Crypto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Crypto").finish_non_exhaustive()
+    }
+}
+
+impl Crypto {
+    /// The QUIC configuration of `template`, whose connections seal and open with `keys`. It checks
+    /// that the provider has the cipher suite of the QUIC initial packets.
+    pub(crate) fn new(
+        template: rustls::ServerConfig,
+        keys: &TicketKeys,
+    ) -> Result<Arc<Self>, ConfigError> {
+        let template = Arc::new(template);
+        let quic = QuicServerConfig::try_from(Arc::clone(&template))
+            .map_err(ConfigError::NoInitialSuite)?;
+        Ok(Arc::new(Self {
+            template,
+            tickets: Arc::clone(&keys.0),
+            quic: Arc::new(quic),
+            #[cfg(test)]
+            started: AtomicUsize::new(0),
+        }))
+    }
+
+    /// The TLS configuration of one connection: a copy of the template with a view of the keys of
+    /// its own. The copy shares every `Arc` of the template, so it costs the view and a list of one
+    /// ALPN token. rustls drops the copy and the view when the handshake ends, because no state
+    /// after the client's Finished holds the configuration.
+    pub(crate) fn connection(&self) -> Arc<rustls::ServerConfig> {
+        let mut config = (*self.template).clone();
+        config.ticketer = Arc::new(crate::tickets::Handshake::new(Arc::clone(&self.tickets)));
+        Arc::new(config)
+    }
+
+    /// The template, for a test.
+    #[cfg(test)]
+    pub(crate) fn template(&self) -> &Arc<rustls::ServerConfig> {
+        &self.template
+    }
+
+    /// How many sessions this started, for a test.
+    #[cfg(test)]
+    pub(crate) fn started(&self) -> usize {
+        self.started.load(Ordering::SeqCst)
+    }
+}
+
+impl quinn::crypto::ServerConfig for Crypto {
+    fn initial_keys(
+        &self,
+        version: u32,
+        dst_cid: &quinn::ConnectionId,
+    ) -> Result<quinn::crypto::Keys, quinn::crypto::UnsupportedVersion> {
+        self.quic.initial_keys(version, dst_cid)
+    }
+
+    fn retry_tag(
+        &self,
+        version: u32,
+        orig_dst_cid: &quinn::ConnectionId,
+        packet: &[u8],
+    ) -> [u8; 16] {
+        self.quic.retry_tag(version, orig_dst_cid, packet)
+    }
+
+    fn start_session(
+        self: Arc<Self>,
+        version: u32,
+        params: &quinn_proto::transport_parameters::TransportParameters,
+    ) -> Box<dyn quinn::crypto::Session> {
+        #[cfg(test)]
+        self.started.fetch_add(1, Ordering::SeqCst);
+        // The template passed this conversion with the same provider, so it does not fail. Where it
+        // fails all the same, the session starts on the template, which seals and opens no ticket,
+        // so no ticket skips the bound of its chain.
+        let session = QuicServerConfig::try_from(self.connection())
+            .map_or_else(|_| Arc::clone(&self.quic), Arc::new);
+        session.start_session(version, params)
+    }
+}
+
+/// The QUIC configuration of an endpoint of `protocol` with `certified`, whose connections seal and
+/// open with `keys`.
 pub fn crypto_with(
     certified: CertifiedKey,
     protocol: Protocol,
     keys: &TicketKeys,
-) -> Result<Arc<QuicServerConfig>, ConfigError> {
-    let tls = tls_config_with(certified, protocol, keys).map_err(ConfigError::Tls)?;
-    QuicServerConfig::try_from(Arc::new(tls))
-        .map(Arc::new)
-        .map_err(ConfigError::NoInitialSuite)
+) -> Result<Arc<Crypto>, ConfigError> {
+    let tls = tls_config(certified, protocol).map_err(ConfigError::Tls)?;
+    Crypto::new(tls, keys)
 }
 
 /// [`crypto_with`] keys of its own, for an endpoint that shares them with none.
-pub fn crypto(
-    certified: CertifiedKey,
-    protocol: Protocol,
-) -> Result<Arc<QuicServerConfig>, ConfigError> {
+pub fn crypto(certified: CertifiedKey, protocol: Protocol) -> Result<Arc<Crypto>, ConfigError> {
     crypto_with(certified, protocol, &TicketKeys::new())
 }
 
@@ -230,7 +325,16 @@ pub fn crypto(
 /// of a connection from another address. A client whose address changes, such as a phone that
 /// leaves a network, opens a new connection, which DoQ and HTTP/3 cost one handshake.
 pub fn server_config(
-    crypto: Arc<QuicServerConfig>,
+    crypto: Arc<Crypto>,
+    tuning: Tuning,
+    protocol: Protocol,
+) -> quinn::ServerConfig {
+    config_of(crypto, tuning, protocol)
+}
+
+/// [`server_config`] on any TLS of quinn, for a test whose TLS skips the view of [`Crypto`].
+pub(crate) fn config_of(
+    crypto: Arc<dyn quinn::crypto::ServerConfig>,
     tuning: Tuning,
     protocol: Protocol,
 ) -> quinn::ServerConfig {
@@ -366,7 +470,7 @@ impl Live {
         bound: Bound,
         protocol: Protocol,
         tuning: Tuning,
-        crypto: Option<Arc<QuicServerConfig>>,
+        crypto: Option<Arc<Crypto>>,
     ) -> io::Result<Self> {
         let config = crypto.map(|crypto| server_config(crypto, tuning, protocol));
         let endpoint = bound.endpoint(config.clone())?;
@@ -393,7 +497,7 @@ impl Live {
     /// `set_server_config` does not wait, by the quinn 0.11 source, so the caller can hold a lock
     /// across this. An install keeps the limits and the key of the address token where a
     /// configuration was served before.
-    pub fn install(&mut self, crypto: Option<Arc<QuicServerConfig>>) {
+    pub fn install(&mut self, crypto: Option<Arc<Crypto>>) {
         let Some(crypto) = crypto else {
             self.endpoint.endpoint.set_server_config(None);
             return;
@@ -414,7 +518,7 @@ impl Live {
     /// Run on `tuning` from the next handshake on, with `crypto`, or with no certificate where it
     /// is `None`. The configuration is new, and so is the key of the address token, which a change
     /// of tuning makes rare.
-    pub fn retune(&mut self, tuning: Tuning, crypto: Option<Arc<QuicServerConfig>>) {
+    pub fn retune(&mut self, tuning: Tuning, crypto: Option<Arc<Crypto>>) {
         self.tuning = tuning;
         self.config = crypto.map(|crypto| server_config(crypto, tuning, self.protocol));
         self.endpoint
@@ -1239,6 +1343,7 @@ mod tests {
     use super::*;
     use crate::testing;
 
+    mod chains;
     mod churn;
     mod reserve;
 

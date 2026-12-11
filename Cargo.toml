@@ -165,6 +165,12 @@ zeroize = "1.9"
 # features, so `ring` stays the one crypto provider and no platform verifier or logging bridge comes
 # in.
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+# The protocol core under quinn, for the one type that quinn does not re-export: the transport
+# parameters in the signature of its crypto trait, which the QUIC configuration of each connection
+# implements. The version is the one that quinn asks for, so the two name one trait. No default
+# features: its `bloom` adds a crate and changes the address tokens of a server, and its `log` turns
+# on the log bridge of tracing. The features that quinn turns on still come in through quinn.
+quinn-proto = { version = "0.11.18", default-features = false }
 # HTTP/3 over quinn, for DNS over HTTPS on HTTP/3: h3 is the HTTP/3 stack. Both are still at 0.0,
 # where every release can break the API, so a caret already holds each to the one version. The
 # HTTP/3 tests hold their behavior.

@@ -39,6 +39,9 @@ dns-proto.workspace = true
 # DNS over QUIC and DNS over HTTP/3: the QUIC endpoint, with the TLS of `rustls` inside its
 # handshake.
 quinn.workspace = true
+# The transport parameters in the signature of the crypto trait of quinn, which `quic::Crypto`
+# implements, so each connection gets a configuration of its own.
+quinn-proto.workspace = true
 # The feature is the one that `resolver` turns on for its glue of HTTP/3. It drops the mark of
 # `non_exhaustive` of `StreamError::RemoteClosing`, which `http3.rs` matches as a plain unit
 # variant, so `server` names it too and builds alone.

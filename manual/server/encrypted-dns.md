@@ -817,9 +817,13 @@ in [Configuration](configuration.md).
 
 A DoQ or DoH3 client that connects again resumes its session from a ticket, which skips the
 certificate. The server seals each ticket with a key that seals for 6 hours and opens tickets for 12
-hours after the server made it, by the clock on the wall and by the time the machine has run. So a
-ticket resumes for 6 to 12 hours, and after that the client makes one full handshake. A restart
-and a new certificate make new keys, so each client makes one full handshake then too.
+hours after the server made it, by the clock on the wall and by the time the machine has run. A
+session also ends 12 hours after the full handshake that began it, however often the client resumed
+in between, as on DoT and DoH. So a ticket ends at the end of its key or at the end of its session,
+whichever comes first. Each ticket carries that start
+inside its seal, where the client cannot read or change it. So a client that resumes every few
+hours still makes one full handshake every 12 hours. A restart and a new certificate make new keys,
+so each client makes one full handshake then too.
 
 ### The settings
 

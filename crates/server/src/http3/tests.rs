@@ -1018,3 +1018,169 @@ async fn a_retired_doh3_listener_with_a_request_in_flight_closes_with_no_error()
     served.task.abort();
     assert_eq!(closed_with(&connection).await, 0x100);
 }
+
+/// The verifier of a client that trusts one root, with a count of the certificates it checked. A
+/// resumed handshake sends no certificate, so the count shows what the server decided.
+#[derive(Debug)]
+struct Checking {
+    inner: Arc<rustls::client::WebPkiServerVerifier>,
+    checked: std::sync::atomic::AtomicUsize,
+}
+
+impl Checking {
+    fn of(root: rustls::pki_types::CertificateDer<'static>) -> Arc<Self> {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(root).unwrap();
+        let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(rustls::crypto::ring::default_provider()),
+        )
+        .build()
+        .unwrap();
+        Arc::new(Self {
+            inner,
+            checked: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    fn checked(&self) -> usize {
+        self.checked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl rustls::client::danger::ServerCertVerifier for Checking {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp_response: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        self.checked
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+/// An endpoint of HTTP/3 of the test zone whose tickets come from `keys`, built as the binary
+/// builds it, and the root a client trusts.
+fn ticketed(keys: &quic::TicketKeys) -> (SocketAddr, rustls::pki_types::CertificateDer<'static>) {
+    let (certified, root) = testing::another_certified();
+    let tuning = quic::Tuning {
+        idle_timeout: Duration::from_secs(30),
+        max_streams: 100,
+        backlog: 256,
+    };
+    let crypto = quic::crypto_with(certified, Protocol::Http3, keys).unwrap();
+    let config = quic::server_config(crypto, tuning, Protocol::Http3);
+    let bound = quic::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let service = DnsService::new().with_zones(testing::zones());
+    let trust = service.settings().http_trust.clone();
+    let address = serving_settings_waits(bound, config, service, Waits::SERVED, |_| {
+        crate::https::Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap()
+    });
+    (address, root)
+}
+
+/// A client of HTTP/3 that keeps its tickets and checks certificates with `checking`.
+fn resuming(checking: &Arc<Checking>) -> quinn::Endpoint {
+    let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .dangerous()
+    .with_custom_certificate_verifier(Arc::clone(checking) as _)
+    .with_no_client_auth();
+    tls.alpn_protocols = vec![b"h3".to_vec()];
+    let quic = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+    let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
+    endpoint
+}
+
+/// Connect `client` to `address`, ask one GET, wait for the tickets of `keys`, and close.
+async fn get_once(client: &quinn::Endpoint, address: SocketAddr, keys: &quic::TicketKeys) {
+    let sealed = || keys.tickets().seen().sealed.len();
+    let before = sealed();
+    let connection = client
+        .connect(address, "example.test")
+        .unwrap()
+        .await
+        .unwrap();
+    let (mut driver, mut send) = h3::client::new(h3_quinn::Connection::new(connection.clone()))
+        .await
+        .unwrap();
+    let driving = tokio::spawn(async move {
+        let _ = std::future::poll_fn(|cx| driver.poll_close(cx)).await;
+    });
+    let uri = format!("https://example.test/dns-query?dns={}", encoded(&query()));
+    let (response, body) = ask(&mut send, Request::get(uri).body(()).unwrap(), None).await;
+    holds_the_answer(&response, &body);
+    for _ in 0..100 {
+        if sealed() > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The tickets leave the server before the client stores them.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    connection.close(quinn::VarInt::from_u32(0), b"");
+    driving.abort();
+}
+
+/// A resumption of DoH3 carries the chain of its ticket, through quinn, on the configuration that
+/// the binary builds. The client resumes at 10 hours with one certificate check in all, and that
+/// resumption seals with a new key. At 12 hours the server opens its ticket with that live key and
+/// refuses it for its chain, so the client checks the certificate again, and gets its answer.
+///
+/// Break: `open_start` skips the age of the chain. The client resumes at 12 hours.
+#[tokio::test]
+async fn a_doh3_resumption_carries_the_chain_of_its_ticket() {
+    let keys = quic::TicketKeys::new();
+    let (address, root) = ticketed(&keys);
+    let checking = Checking::of(root);
+    let client = resuming(&checking);
+    get_once(&client, address, &keys).await;
+    assert_eq!(checking.checked(), 1, "the first handshake was not full");
+    keys.tickets().advance(Duration::from_secs(10 * 3600));
+    get_once(&client, address, &keys).await;
+    assert_eq!(checking.checked(), 1, "no resumption at 10 hours");
+    keys.tickets().advance(Duration::from_secs(2 * 3600));
+    let seen = || {
+        let seen = keys.tickets().seen();
+        (seen.opened, seen.ended)
+    };
+    let (opened, ended) = seen();
+    get_once(&client, address, &keys).await;
+    assert_eq!(checking.checked(), 2, "the chain resumed at 12 hours");
+    assert_eq!(
+        seen(),
+        (opened + 1, ended + 1),
+        "no ticket ended for its chain"
+    );
+}

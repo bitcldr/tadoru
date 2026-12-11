@@ -239,14 +239,14 @@ struct Configurations {
 /// share their ticket keys, and the UDP doors of the console, with a ticketer of their own.
 #[derive(Clone)]
 struct Quic {
-    doq: Arc<quinn::crypto::rustls::QuicServerConfig>,
-    http3: Arc<quinn::crypto::rustls::QuicServerConfig>,
+    doq: Arc<server::quic::Crypto>,
+    http3: Arc<server::quic::Crypto>,
     doors: Arc<quinn::crypto::rustls::QuicServerConfig>,
 }
 
 impl Quic {
     /// The configuration an endpoint of `protocol` serves.
-    fn of(&self, protocol: server::quic::Protocol) -> Arc<quinn::crypto::rustls::QuicServerConfig> {
+    fn of(&self, protocol: server::quic::Protocol) -> Arc<server::quic::Crypto> {
         match protocol {
             server::quic::Protocol::Doq => self.doq.clone(),
             server::quic::Protocol::Http3 => self.http3.clone(),

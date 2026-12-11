@@ -1183,7 +1183,7 @@ async fn doq_and_doh3_of_one_certificate_share_their_ticket_keys() {
 
 /// A QUIC endpoint on loopback that serves `crypto` and holds each connection until its
 /// client closes it.
-fn quic_on(crypto: Arc<quinn::crypto::rustls::QuicServerConfig>) -> quinn::Endpoint {
+fn quic_on<C: quinn::crypto::ServerConfig + 'static>(crypto: Arc<C>) -> quinn::Endpoint {
     let config = quinn::ServerConfig::with_crypto(crypto);
     let endpoint = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
     let accepting = endpoint.clone();

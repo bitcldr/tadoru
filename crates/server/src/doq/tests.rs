@@ -834,41 +834,14 @@ async fn connect_again(
     }
 }
 
-/// The ticketer of a DoQ endpoint, with a count of the tickets it issued and read back. A
-/// ticket read back is a resumed session.
-#[derive(Debug)]
-struct Counting {
-    inner: Arc<dyn rustls::server::ProducesTickets>,
-    issued: std::sync::atomic::AtomicUsize,
-    resumed: std::sync::atomic::AtomicUsize,
+/// How many tickets the ticketer of `keys` sealed.
+fn sealed(keys: &quic::TicketKeys) -> usize {
+    keys.tickets().seen().sealed.len()
 }
 
-impl rustls::server::ProducesTickets for Counting {
-    fn enabled(&self) -> bool {
-        self.inner.enabled()
-    }
-
-    fn lifetime(&self) -> u32 {
-        self.inner.lifetime()
-    }
-
-    fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
-        let ticket = self.inner.encrypt(plain);
-        if ticket.is_some() {
-            self.issued
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
-        ticket
-    }
-
-    fn decrypt(&self, cipher: &[u8]) -> Option<Vec<u8>> {
-        let plain = self.inner.decrypt(cipher);
-        if plain.is_some() {
-            self.resumed
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
-        plain
-    }
+/// How many tickets the ticketer of `keys` opened with a live key.
+fn opened(keys: &quic::TicketKeys) -> usize {
+    keys.tickets().seen().opened
 }
 
 /// A ticketer that issues none, so rustls resumes from its session store.
@@ -893,8 +866,8 @@ impl rustls::server::ProducesTickets for NoTickets {
     }
 }
 
-/// Connect `client` to `address`, ask one query, wait for the ticket, and close.
-async fn ask_once(client: &quinn::Endpoint, address: SocketAddr, counting: &Counting) {
+/// Connect `client` to `address`, ask one query, wait for a ticket of `keys`, and close.
+async fn ask_once(client: &quinn::Endpoint, address: SocketAddr, keys: &quic::TicketKeys) {
     let connection = client
         .connect(address, "example.test")
         .unwrap()
@@ -902,7 +875,7 @@ async fn ask_once(client: &quinn::Endpoint, address: SocketAddr, counting: &Coun
         .unwrap();
     ask(&connection, &frame(query(0)).unwrap()).await.unwrap();
     for _ in 0..100 {
-        if counting.issued.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        if sealed(keys) > 0 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -912,31 +885,19 @@ async fn ask_once(client: &quinn::Endpoint, address: SocketAddr, counting: &Coun
     connection.close(quinn::VarInt::from_u32(0), b"");
 }
 
-/// A DoQ endpoint whose tickets come from `keys`, counted, on loopback.
-fn ticketed_endpoint(
-    certified: rustls::sign::CertifiedKey,
-    keys: &quic::TicketKeys,
-) -> (SocketAddr, Arc<Counting>) {
-    let mut tls = quic::tls_config_with(certified, Protocol::Doq, keys).unwrap();
-    let counting = Arc::new(Counting {
-        inner: Arc::clone(&tls.ticketer),
-        issued: std::sync::atomic::AtomicUsize::new(0),
-        resumed: std::sync::atomic::AtomicUsize::new(0),
-    });
-    tls.ticketer = counting.clone();
+/// A DoQ endpoint whose tickets come from `keys`, on loopback, built as the binary builds it.
+fn ticketed_endpoint(certified: rustls::sign::CertifiedKey, keys: &quic::TicketKeys) -> SocketAddr {
     let tuning = quic::Tuning {
         idle_timeout: Duration::from_secs(30),
         max_streams: 100,
         backlog: 256,
     };
-    let crypto =
-        Arc::new(quinn::crypto::rustls::QuicServerConfig::try_from(Arc::new(tls)).unwrap());
-    let address = serving_on(
+    let crypto = quic::crypto_with(certified, Protocol::Doq, keys).unwrap();
+    serving_on(
         quic::server_config(crypto, tuning, Protocol::Doq),
         service(),
         QUIC_READ_TIMEOUT,
-    );
-    (address, counting)
+    )
 }
 
 /// A DoQ client resumes its ticket 11 hours after the key that sealed it was made, and makes
@@ -947,14 +908,45 @@ async fn a_doq_ticket_resumes_inside_12_hours_of_its_key_and_not_after() {
     for (hours, resumes) in [(11, true), (12, false)] {
         let (certified, root) = testing::another_certified();
         let keys = quic::TicketKeys::new();
-        let (address, counting) = ticketed_endpoint(certified, &keys);
+        let address = ticketed_endpoint(certified, &keys);
         let (client, checking) = resuming_client(root);
-        ask_once(&client, address, &counting).await;
+        ask_once(&client, address, &keys).await;
         assert_eq!(checking.checked(), 1, "the first handshake was not full");
         keys.tickets().advance(Duration::from_secs(hours * 3600));
-        ask_once(&client, address, &counting).await;
+        ask_once(&client, address, &keys).await;
         assert_eq!(checking.checked() == 1, resumes, "{hours}");
     }
+}
+
+/// A DoQ client that resumes every 5 hours makes a full handshake 12 hours after its first one,
+/// through quinn, on the configuration that the binary builds. It resumes at 5 and 10 hours with
+/// one certificate check in all, and the resumption at 10 hours seals with a new key. At 12 hours
+/// the server opens its ticket with that live key and refuses it for its chain, so the client checks
+/// the certificate again, and the connection answers a query.
+///
+/// Break: `open_start` skips the age of the chain. The client resumes at 12 hours.
+#[tokio::test]
+async fn a_doq_client_that_resumes_every_5_hours_makes_a_full_handshake_at_12() {
+    let (certified, root) = testing::another_certified();
+    let keys = quic::TicketKeys::new();
+    let address = ticketed_endpoint(certified, &keys);
+    let (client, checking) = resuming_client(root);
+    ask_once(&client, address, &keys).await;
+    for hours in [5, 10] {
+        keys.tickets().advance(Duration::from_secs(5 * 3600));
+        ask_once(&client, address, &keys).await;
+        assert_eq!(checking.checked(), 1, "{hours}: no resumption");
+    }
+    keys.tickets().advance(Duration::from_secs(2 * 3600));
+    let (before, ended) = (opened(&keys), keys.tickets().seen().ended);
+    ask_once(&client, address, &keys).await;
+    assert_eq!(checking.checked(), 2, "the chain resumed at 12 hours");
+    assert_eq!(opened(&keys), before + 1, "the client offered no ticket");
+    assert_eq!(
+        keys.tickets().seen().ended,
+        ended + 1,
+        "the chain did not end"
+    );
 }
 
 /// A ticket that the server opens is not a resumption. The second client offers the ticket of
@@ -965,19 +957,19 @@ async fn a_doq_ticket_resumes_inside_12_hours_of_its_key_and_not_after() {
 async fn an_opened_ticket_that_rustls_refuses_is_a_full_handshake() {
     let (certified, root) = testing::another_certified();
     let keys = quic::TicketKeys::new();
-    let (address, counting) = ticketed_endpoint(certified, &keys);
+    let address = ticketed_endpoint(certified, &keys);
     let store: Arc<dyn rustls::client::ClientSessionStore> =
         Arc::new(rustls::client::ClientSessionMemoryCache::new(256));
     let aes = rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256;
     let chacha = rustls::crypto::ring::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256;
     let checking = checking(root);
     let (first, creds) = resuming_client_of(Some(vec![aes]), Arc::clone(&store), &checking, None);
-    ask_once(&first, address, &counting).await;
+    ask_once(&first, address, &keys).await;
     assert_eq!(checking.checked(), 1);
     let (second, _) = resuming_client_of(Some(vec![chacha, aes]), store, &checking, Some(&creds));
-    ask_once(&second, address, &counting).await;
+    ask_once(&second, address, &keys).await;
     assert!(
-        counting.resumed.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        opened(&keys) > 0,
         "the server opened no ticket, so the test proves nothing"
     );
     assert_eq!(checking.checked(), 2, "the refused ticket resumed");
@@ -996,27 +988,10 @@ async fn an_opened_ticket_that_rustls_refuses_is_a_full_handshake() {
 #[tokio::test]
 async fn a_resumed_session_gets_no_early_data() {
     let (certified, root) = testing::another_certified();
-    let mut tls = quic::tls_config(certified, Protocol::Doq).unwrap();
-    let counting = Arc::new(Counting {
-        inner: Arc::clone(&tls.ticketer),
-        issued: std::sync::atomic::AtomicUsize::new(0),
-        resumed: std::sync::atomic::AtomicUsize::new(0),
-    });
-    tls.ticketer = counting.clone();
-    let tuning = quic::Tuning {
-        idle_timeout: Duration::from_secs(30),
-        max_streams: 100,
-        backlog: 256,
-    };
-    let crypto =
-        Arc::new(quinn::crypto::rustls::QuicServerConfig::try_from(Arc::new(tls)).unwrap());
-    let address = serving_on(
-        quic::server_config(crypto, tuning, Protocol::Doq),
-        service(),
-        QUIC_READ_TIMEOUT,
-    );
+    let keys = quic::TicketKeys::new();
+    let address = ticketed_endpoint(certified, &keys);
     let (client, checking) = resuming_client(root);
-    let issued = || counting.issued.load(std::sync::atomic::Ordering::SeqCst) > 0;
+    let issued = || sealed(&keys) > 0;
     hold_ticket(&client, address, issued).await;
     let (early, connection) = connect_again(&client, address)
         .await
@@ -1044,7 +1019,7 @@ async fn a_resumed_session_gets_no_early_data() {
         backlog: 256,
     };
     let open = quinn::Endpoint::server(
-        quic::server_config(crypto, tuning, Protocol::Doq),
+        quic::config_of(crypto, tuning, Protocol::Doq),
         "127.0.0.1:0".parse().unwrap(),
     )
     .unwrap();
@@ -1080,13 +1055,8 @@ async fn a_resumed_session_gets_no_early_data() {
 #[tokio::test]
 async fn a_second_handshake_that_fails_is_no_resumption() {
     let (certified, root) = testing::another_certified();
-    let mut tls = quic::tls_config(certified.clone(), Protocol::Doq).unwrap();
-    let counting = Arc::new(Counting {
-        inner: Arc::clone(&tls.ticketer),
-        issued: std::sync::atomic::AtomicUsize::new(0),
-        resumed: std::sync::atomic::AtomicUsize::new(0),
-    });
-    tls.ticketer = counting.clone();
+    let keys = quic::TicketKeys::new();
+    let tls = quic::tls_config(certified.clone(), Protocol::Doq).unwrap();
     let mut refusing = quic::tls_config(certified, Protocol::Doq).unwrap();
     refusing.alpn_protocols = vec![b"other".to_vec()];
     let tuning = quic::Tuning {
@@ -1094,9 +1064,13 @@ async fn a_second_handshake_that_fails_is_no_resumption() {
         max_streams: 100,
         backlog: 256,
     };
+    // Both share the keys, so the ticket would open on the refusing one.
     let config = |tls: rustls::ServerConfig| {
-        let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(Arc::new(tls)).unwrap();
-        quic::server_config(Arc::new(crypto), tuning, Protocol::Doq)
+        quic::server_config(
+            quic::Crypto::new(tls, &keys).unwrap(),
+            tuning,
+            Protocol::Doq,
+        )
     };
     let endpoint = quinn::Endpoint::server(config(tls), "127.0.0.1:0".parse().unwrap()).unwrap();
     let accepting = endpoint.clone();
@@ -1111,7 +1085,7 @@ async fn a_second_handshake_that_fails_is_no_resumption() {
     });
     let address = endpoint.local_addr().unwrap();
     let (client, checking) = resuming_client(root);
-    let issued = || counting.issued.load(std::sync::atomic::Ordering::SeqCst) > 0;
+    let issued = || sealed(&keys) > 0;
     hold_ticket(&client, address, issued).await;
     assert_eq!(checking.checked(), 1);
     endpoint.set_server_config(Some(config(refusing)));
