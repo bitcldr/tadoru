@@ -1655,10 +1655,11 @@ refusals.
 
 ## Catalog zones
 
-A catalog zone lists your primary zones for the secondaries of this server, as RFC 9432 says. A
-secondary that reads the catalog makes a copy of each zone that the catalog lists, and drops the
-copy of a zone that leaves the list. This server is the producer of the catalog: it builds the
-records of the catalog from the zones that name it. It does not read the catalogs of other servers.
+A catalog zone lists your primary and secondary zones for the secondaries of this server, as RFC
+9432 says. A secondary that reads the catalog makes a copy of each zone that the catalog lists, and
+drops the copy of a zone that leaves the list. This server is the producer of the catalog: it
+builds the records of the catalog from the zones that name it. It does not read the catalogs of
+other servers.
 
 A catalog zone holds `zone.toml` alone, with `kind = "catalog"`.
 [A catalog zone](configuration.md#a-catalog-zone) has its keys and the records that the server
@@ -1684,10 +1685,10 @@ curl -s --unix-socket $S -X PATCH http://localhost/api/zones/catalog \
        "transfer.allow": [{"from": ["192.0.2.53"]}]}'
 ```
 
-A primary joins the catalog with the key `catalog` in its own `zone.toml`, the id of the catalog
-zone. `catalog_groups`, `catalog_leaving` and `catalog_epoch` are the other keys of a member, as
-[A member of a catalog zone](configuration.md#a-member-of-a-catalog-zone) says. `PATCH` takes the
-four keys on a primary, and `null` takes a key out:
+A primary or a secondary zone joins the catalog with the key `catalog` in its own `zone.toml`, the
+id of the catalog zone. `catalog_groups`, `catalog_leaving` and `catalog_epoch` are the other keys
+of a member, as [A member of a catalog zone](configuration.md#a-member-of-a-catalog-zone) says.
+`PATCH` takes the four keys on a primary or a secondary zone, and `null` takes a key out:
 
 ```bash
 curl -s --unix-socket $S -X PATCH http://localhost/api/zones/example-com \
@@ -1756,11 +1757,15 @@ body. These keys go over:
 - `name` and `enabled`, for every change.
 - `dnssec` and `rebind_protection`, where a stub changes its source.
 - `query_from`, `notify` and `transfer`, between a primary and a secondary.
+- `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, between a primary and a
+  secondary. So a member of a catalog zone of this server stays in its catalog with its label.
 - `primaries`, between a stub that learns its servers and a secondary. It takes the value of the
   body in its old place, and `carried` names it.
 
 Each key that the new kind does not take is dropped. A primary that becomes a stub loses `update`,
-`default_ttl`, `ns_ttl`, `record_expiry`, `serial`, `query_from`, `notify` and `transfer`. A stub
+`default_ttl`, `ns_ttl`, `record_expiry`, `serial`, `query_from`, `notify` and `transfer`. It
+also loses `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, so it leaves its
+catalog. A stub
 that becomes a primary loses `primaries`, `dnssec` and `rebind_protection`. A primary that becomes a
 secondary loses `update`, `default_ttl`, `ns_ttl`, `record_expiry` and `serial`. A secondary that
 becomes a primary or a stub loses `notify_from`, `min_refresh`, `max_refresh`, `min_retry`,
@@ -1814,14 +1819,18 @@ These refusals are particular to a secondary:
 
 A primary or a stub made a secondary answers SERVFAIL until its first transfer, which starts at
 once. The row of its apex in the serial witness stays, so a copy behind that row is refused, and
-`last_try` says why.
+`last_try` says why. A catalog zone of this server still lists such a member, with the same label,
+and its records and its serial do not change. So a secondary of the catalog sees no change, but
+its transfer of the member from this server fails until that first transfer.
 
 A zone of a kind that takes no convert is refused with `409 zone-kind`, with `setting` `kind`: a
 catalog zone, a secondary catalog zone, the local root, a member of a secondary catalog, and a kind
-that this build does not know. So is a convert into or out of a secondary of a zone that a catalog
-zone of this server lists, by `catalog`, `catalog_groups`, `catalog_leaving` or `catalog_epoch`, so
-that no member leaves its catalog or loses its label. Take such a zone out of its catalog with
-`PATCH /api/zones/{id}` first, then convert it.
+that this build does not know. So is a convert into a stub of a secondary that a catalog zone of
+this server lists, by `catalog`, `catalog_groups`, `catalog_leaving` or `catalog_epoch`, because a
+stub holds none of these keys. Take such a zone out of its catalog with `PATCH /api/zones/{id}`
+first, then convert it. Such a member converted to a secondary, a primary with no copy, or a
+catalog zone gets the refusals of any secondary: `422 same-kind`, `409 zone-unloaded` and `422
+invalid-zone`.
 
 ### A zone with a journal under its id
 

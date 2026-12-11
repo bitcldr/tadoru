@@ -84,15 +84,16 @@ const CATALOG_KEYS: [&str; 4] = [
 
 /// What zone `id`, whose old `zone.toml` reads as `meta`, is before a convert, or why it takes no
 /// convert: a kind with no pair (a catalog zone, a local root, or any word this does not name), a
-/// member of a secondary catalog, whose sync writes its `zone.toml`, or a member of a catalog zone
-/// that this server produces, converted into a secondary (`to_secondary`) or out of one, which
-/// would leave its catalog and lose its label. The applier and the API both judge by it, so a
-/// kind that takes no convert is the same refusal on both sides. A `kind` that is not a text is
-/// refused too: the callers read that first, in the words of a file that does not read.
+/// member of a secondary catalog, whose sync writes its `zone.toml`, or a secondary that a catalog
+/// zone of this server lists, converted into a stub (`to_stub`), which holds no key of a member and
+/// so leaves its catalog. Between a primary and a secondary the keys of a member go over, so the
+/// zone keeps its catalog and its label. The applier and the API both judge by it, so a kind that
+/// takes no convert is the same refusal on both sides. A `kind` that is not a text is refused too:
+/// the callers read that first, in the words of a file that does not read.
 pub fn convert_source(
     id: &zone::ZoneId,
     meta: &toml::Table,
-    to_secondary: bool,
+    to_stub: bool,
 ) -> Result<Source, NoPair> {
     let kind = match meta.get("kind") {
         None => crate::zones::KIND,
@@ -127,14 +128,14 @@ pub fn convert_source(
              zone.toml, so no convert changes it"
         )));
     }
-    let with_secondary = to_secondary || source == Source::Secondary;
-    if with_secondary
+    if to_stub
+        && source == Source::Secondary
         && let Some(key) = CATALOG_KEYS.into_iter().find(|key| meta.contains_key(*key))
     {
         return Err(NoPair(format!(
-            "zone {id} holds {key}, a key of a member of a catalog zone, and a convert into or out \
-             of a secondary would take it out of that catalog and give it a new label. Take the \
-             zone out of its catalog with PATCH /api/zones/{id} first, then convert it"
+            "zone {id} holds {key}, a key of a member of a catalog zone, and a stub holds no such \
+             key, so a convert into a stub takes it out of that catalog. Take the zone out of its \
+             catalog with PATCH /api/zones/{id} first, then convert it"
         )));
     }
     Ok(source)
@@ -298,8 +299,11 @@ impl ConfigManager {
         }
         // The kind, before the refusals of a secondary, so a kind with no pair is never answered
         // as one of them.
-        let to_secondary = matches!(convert.target, Target::Secondary { .. });
-        let from = convert_source(id, &table, to_secondary).map_err(|NoPair(words)| {
+        let to_stub = matches!(
+            convert.target,
+            Target::StaticStub | Target::LearnedStub { .. }
+        );
+        let from = convert_source(id, &table, to_stub).map_err(|NoPair(words)| {
             CommandError::Invalid(
                 ConfigError::invalid(&self.roots.config.path.join(&meta), "kind", words)
                     .with_rule(Rule::ZoneKind),
@@ -714,9 +718,11 @@ fn kind_word(target: &Target) -> &'static str {
 /// Whether the key `key` of the old `zone.toml` of a zone that is `from` goes over to the new one
 /// of the kind `target`. `enabled` always does. `dnssec` and `rebind_protection` between two stubs.
 /// The keys of the queries, the NOTIFY and the transfers of a zone between a primary and a
-/// secondary, which both serve them. `primaries` between a learned stub and a secondary, with the
-/// value of the request. Every other key is dropped. The keys of a member of a catalog never reach
-/// here with a secondary: [`convert_source`] refuses them.
+/// secondary, which both serve them, and the keys of a member of a catalog zone of this server,
+/// which both take, so the zone keeps its catalog and its label. `primaries` between a learned
+/// stub and a secondary, with the value of the request. Every other key is dropped: a primary made
+/// a stub leaves its catalog, and [`convert_source`] refuses a secondary made a stub that holds
+/// one of the keys of a member.
 fn goes_over(from: Source, target: &Target, key: &str) -> bool {
     let stub = |source: Source| matches!(source, Source::StaticStub | Source::LearnedStub);
     let to_stub = matches!(target, Target::StaticStub | Target::LearnedStub { .. });
@@ -725,7 +731,8 @@ fn goes_over(from: Source, target: &Target, key: &str) -> bool {
     match key {
         "enabled" => true,
         "dnssec" | "rebind_protection" => stub(from) && to_stub,
-        "query_from" | "notify" | "transfer" => {
+        "query_from" | "notify" | "transfer" | "catalog" | "catalog_groups" | "catalog_leaving"
+        | "catalog_epoch" => {
             (from == Source::Primary && to_secondary) || (from == Source::Secondary && to_primary)
         }
         "primaries" => {

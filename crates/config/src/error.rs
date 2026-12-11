@@ -41,8 +41,8 @@ pub enum Rule {
     /// A convert that meets a trace of a journal, or a look for one that failed: under the id that
     /// the zone keeps, or under the new id.
     ZoneJournal,
-    /// A convert of a zone whose kind takes none, or of a zone into or out of a secondary that a
-    /// catalog lists. The API answers it with `409`.
+    /// A convert of a zone whose kind takes none, or of a secondary that a catalog lists into a
+    /// stub. The API answers it with `409`.
     ZoneKind,
     /// A convert of a secondary that holds no copy into a primary, which has no records to take.
     /// The API answers it with `409`.

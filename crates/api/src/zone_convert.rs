@@ -134,7 +134,7 @@ const ANSWER_BYTES: usize = 64 * 1024;
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no secondary and no stub zone with this id"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. The kind of the zone takes no convert (`zone-kind`, with `setting` `kind`): a catalog zone, a secondary catalog zone, the local root, a member of a secondary catalog, a kind that this build does not know, or a convert into or out of a secondary of a zone that a catalog zone of this server lists by `catalog`, `catalog_groups`, `catalog_leaving` or `catalog_epoch`. A record of the revision that does not read never hides the refusal of a catalog zone. A secondary that holds no copy yet, converted to a primary (`zone-unloaded`). Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. The kind of the zone takes no convert (`zone-kind`, with `setting` `kind`): a catalog zone, a secondary catalog zone, the local root, a member of a secondary catalog, a kind that this build does not know, or a convert into a stub of a secondary zone that a catalog zone of this server lists by `catalog`, `catalog_groups`, `catalog_leaving` or `catalog_epoch`. Between a primary and a secondary those four keys go over, so the zone stays in its catalog with its label. A record of the revision that does not read never hides the refusal of a catalog zone. A secondary that holds no copy yet, converted to a primary (`zone-unloaded`). Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`, with the key in `setting`): a key of another kind, an empty list, both lists of a stub or neither, `kind` `catalog` (with `setting` `kind`: make a catalog zone with `POST /api/zones`), a list past its bound, a name that does not read, an `id` that is not an id, or `name_server` or `addresses` in the convert of a secondary to a primary. The zone is of that kind and source already (`same-kind`, with `setting` `kind`), with a new `id` too: a secondary changes its primaries with `PATCH`. A trace of a journal is in the way (`zone-journal`, with `setting` `id`): under the id with no new `id`, under the new `id`, or a look for one that failed. The defaults write no `records.zone` for a primary (`new-zone`). Or `invalid-configuration`: the record of the running revision or the old `zone.toml` does not read, the freeze state of a primary is in doubt, or the configuration with the new zone would not be valid"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -630,13 +630,13 @@ pub(crate) async fn built_on(
     snapshot: &config::Snapshot,
     deadline: tokio::time::Instant,
 ) -> Built {
-    let to_secondary = asked.kind == NewZoneKind::Secondary;
+    let to_stub = asked.kind == NewZoneKind::Stub;
     let Some(apex) = apex_of(snapshot, id) else {
         // A kind outside the zones of the view, such as the local root, is still the kind of a
         // zone: its refusal comes before the answer that no zone is there. Any read that fails
         // leaves that answer.
         if let Ok(Some(meta)) = old_meta(state, id, snapshot.revision, deadline).await
-            && let Err(config::NoPair(words)) = config::convert_source(id, &meta, to_secondary)
+            && let Err(config::NoPair(words)) = config::convert_source(id, &meta, to_stub)
         {
             return Built::Refused(kind_refused(words));
         }
@@ -657,7 +657,7 @@ pub(crate) async fn built_on(
         Ok(None) => return Built::Refused(Problem::not_found(format!("no zone {id}"))),
         Err(built) => return built,
     };
-    let before = match config::convert_source(id, &meta, to_secondary) {
+    let before = match config::convert_source(id, &meta, to_stub) {
         Ok(before) => before,
         Err(config::NoPair(words)) => return Built::Refused(kind_refused(words)),
     };

@@ -176,8 +176,15 @@ fn scalars(from: Source) -> Vec<(&'static str, &'static str)> {
         "query_from = [\n  # the home network\n  \"192.168.0.0/16\",\n]",
     );
     let notify = ("notify", "notify = [\"192.0.2.53\"]");
+    // The keys of a member of a catalog zone of this server, which a primary and a secondary take.
+    let member = [
+        ("catalog", "catalog = \"cat-test\""),
+        ("catalog_groups", "catalog_groups = [\"red\", \"blue\"]"),
+        ("catalog_leaving", "catalog_leaving = \"old-cat\""),
+        ("catalog_epoch", "catalog_epoch = 3"),
+    ];
     match from {
-        Source::Primary => vec![
+        Source::Primary => [
             ("enabled", "enabled = false"),
             ("default_ttl", "default_ttl = 600"),
             ("ns_ttl", "ns_ttl = 3600"),
@@ -185,7 +192,10 @@ fn scalars(from: Source) -> Vec<(&'static str, &'static str)> {
             ("serial", "serial = \"date\""),
             query_from,
             notify,
-        ],
+        ]
+        .into_iter()
+        .chain(member)
+        .collect(),
         Source::StaticStub | Source::LearnedStub => vec![
             ("enabled", "enabled = false"),
             ("dnssec", "dnssec = \"insecure\""),
@@ -201,7 +211,10 @@ fn scalars(from: Source) -> Vec<(&'static str, &'static str)> {
             ("min_retry", "min_retry = \"1m\""),
             ("max_retry", "max_retry = \"1h\""),
             ("zonemd", "zonemd = \"verify\""),
-        ],
+        ]
+        .into_iter()
+        .chain(member)
+        .collect(),
     }
 }
 
@@ -291,9 +304,9 @@ fn target_of(random: &mut Random, from: Source) -> Target {
 }
 
 /// The keys that go over, by the tables of the pairs of a convert, written again here: `enabled`
-/// always; `dnssec` and `rebind_protection` between two stubs; `query_from`, `notify` and
-/// `transfer` between a primary and a secondary; `primaries` between a learned stub and a
-/// secondary. No other key.
+/// always; `dnssec` and `rebind_protection` between two stubs; `query_from`, `notify`, `transfer`
+/// and the four keys of a member of a catalog between a primary and a secondary; `primaries`
+/// between a learned stub and a secondary. No other key.
 fn goes_over(from: Source, target: &Target, key: &str) -> bool {
     let pair = (from, target);
     match key {
@@ -305,7 +318,8 @@ fn goes_over(from: Source, target: &Target, key: &str) -> bool {
                 Target::StaticStub | Target::LearnedStub { .. }
             )
         ),
-        "query_from" | "notify" | "transfer" => matches!(
+        "query_from" | "notify" | "transfer" | "catalog" | "catalog_groups" | "catalog_leaving"
+        | "catalog_epoch" => matches!(
             pair,
             (Source::Primary, Target::Secondary { .. })
                 | (Source::Secondary, Target::Primary { .. })
@@ -333,10 +347,14 @@ fn primaries_of(target: &Target) -> Option<&Vec<String>> {
 /// keys of the old file in its order; every line that stays is there in its order and byte for
 /// byte; and no line of a dropped key, nor a comment line inside one, is left. `primaries` that
 /// goes over keeps its place with the value of the request. The four keys of a member of a catalog
-/// are not drawn: [`convert_source`] refuses them with a secondary. Breaks: a comment line inside a
-/// table left (the rule of the comment lines turned off), `dnssec` dropped between two stubs,
-/// `query_from` dropped from a primary to a secondary, `transfer` kept from a secondary to a stub,
-/// and `primaries` dropped from a learned stub to a secondary.
+/// are drawn on a primary and a secondary: [`convert_source`] refuses a case exactly where a
+/// secondary that holds one goes to a stub, and every other case goes on to the text. Breaks: a
+/// comment line inside a table left (the rule of the comment lines turned off), `dnssec` dropped
+/// between two stubs, `query_from` dropped from a primary to a secondary, `transfer` kept from a
+/// secondary to a stub, `primaries` dropped from a learned stub to a secondary, `catalog_epoch`
+/// dropped from a secondary to a primary (the keys of a member taken out of `goes_over`), the old
+/// refusal of the keys of a member with a secondary back, and the refusal of a secondary made a
+/// stub taken out.
 #[test]
 fn a_convert_holds_the_table_of_the_keys_for_each_pair_and_form() {
     let mut random = Random(0x5eed_c0de);
@@ -348,6 +366,8 @@ fn a_convert_holds_the_table_of_the_keys_for_each_pair_and_form() {
         Source::LearnedStub,
         Source::Secondary,
     ];
+    let id = zone::ZoneId::new("example-test").unwrap();
+    let (mut refused, mut members) = (0, 0);
     for case in 0..4_000 {
         let from = froms[case % 4];
         let file = drawn(&mut random, from);
@@ -361,6 +381,18 @@ fn a_convert_holds_the_table_of_the_keys_for_each_pair_and_form() {
         let table: toml::Table = text
             .parse()
             .unwrap_or_else(|error| panic!("{text}\n{error}"));
+        let to_stub = matches!(target, Target::StaticStub | Target::LearnedStub { .. });
+        let member = MEMBER_KEYS.iter().any(|key| table.contains_key(*key));
+        let judged = convert_source(&id, &table, to_stub);
+        if from == Source::Secondary && to_stub && member {
+            assert!(judged.is_err(), "case {case}: {judged:?}\n{text}");
+            refused += 1;
+            continue;
+        }
+        assert_eq!(judged, Ok(from), "case {case}:\n{text}");
+        if member {
+            members += 1;
+        }
         let (written, lists) = converted_text(Path::new("zone.toml"), &text, &table, from, &target)
             .unwrap_or_else(|error| panic!("case {case}:\n{text}\n{error}"));
         let read: toml::Table = written.parse().unwrap();
@@ -443,13 +475,24 @@ fn a_convert_holds_the_table_of_the_keys_for_each_pair_and_form() {
     }
     // Each of the 12 pairs: 4 kinds before, each with its 3 targets.
     assert_eq!(pairs_seen.len(), 12, "{pairs_seen:?}");
+    assert!(
+        refused > 0 && members > 0,
+        "{refused} refused, {members} members"
+    );
 }
 
-/// The kind of a zone with no pair, a member of a secondary catalog, and a member of a catalog
-/// zone that this server produces converted into or out of a secondary take no convert, each with
-/// its words; every other kind reads to its source. Breaks: the arm of an unknown word back to a
-/// primary, which reads a secondary catalog as a primary; the check of `member_of` taken out; the
-/// check of the four keys of a member of a catalog taken out.
+/// The keys of a member of a catalog zone of this server.
+const MEMBER_KEYS: [&str; 4] = [
+    "catalog",
+    "catalog_groups",
+    "catalog_leaving",
+    "catalog_epoch",
+];
+
+/// The kind of a zone with no pair and a member of a secondary catalog take no convert, each with
+/// its words, to a stub and to any other kind; every other kind reads to its source. Breaks: the
+/// arm of an unknown word back to a primary, which reads a secondary catalog as a primary; the
+/// check of `member_of` taken out.
 #[test]
 fn the_kind_of_a_zone_with_no_pair_takes_no_convert() {
     let id = zone::ZoneId::new("a-test").unwrap();
@@ -467,9 +510,9 @@ fn the_kind_of_a_zone_with_no_pair_takes_no_convert() {
             Source::Secondary,
         ),
     ] {
-        for to_secondary in [false, true] {
+        for to_stub in [false, true] {
             assert_eq!(
-                convert_source(&id, &meta(text), to_secondary),
+                convert_source(&id, &meta(text), to_stub),
                 Ok(source),
                 "{text}"
             );
@@ -485,8 +528,8 @@ fn the_kind_of_a_zone_with_no_pair_takes_no_convert() {
         ("nonsense", "a zone of the kind \"nonsense\""),
     ] {
         let text = format!("name = \"a.test\"\nkind = \"{word}\"");
-        for to_secondary in [false, true] {
-            let NoPair(words) = convert_source(&id, &meta(&text), to_secondary).unwrap_err();
+        for to_stub in [false, true] {
+            let NoPair(words) = convert_source(&id, &meta(&text), to_stub).unwrap_err();
             assert!(
                 words.starts_with(&format!("zone a-test is {which}, ")),
                 "{words}"
@@ -498,8 +541,8 @@ fn the_kind_of_a_zone_with_no_pair_takes_no_convert() {
         "name = \"a.test\"\nkind = \"secondary\"\nprimaries = [\"10.0.0.53\"]\n\
          member_of = \"cat-test\"",
     );
-    for to_secondary in [false, true] {
-        let NoPair(words) = convert_source(&id, &member, to_secondary).unwrap_err();
+    for to_stub in [false, true] {
+        let NoPair(words) = convert_source(&id, &member, to_stub).unwrap_err();
         assert!(
             words.contains("a member of the secondary catalog cat-test"),
             "{words}"
@@ -508,12 +551,15 @@ fn the_kind_of_a_zone_with_no_pair_takes_no_convert() {
 }
 
 /// A member of a catalog zone that this server produces, by each of its four keys alone and with
-/// `catalog`, takes no convert into a secondary, and a secondary that holds one takes no convert to
-/// any kind, each naming the key. A primary that holds them converts to a stub and drops them, as
-/// before. Break: the check of the four keys taken out, so each pair reads and the convert drops
-/// the keys.
+/// `catalog`, converts between a primary and a secondary both ways: each reads to its source, and
+/// the key goes over in `carried` with its line byte for byte. A secondary that holds one takes no
+/// convert into a stub, naming the key. The control: a primary that holds them converts to a stub
+/// and drops them, as before. Breaks: the keys of a member taken out of `goes_over`, so a key is
+/// dropped; the old refusal of a convert into or out of a secondary back; the refusal of a
+/// secondary made a stub taken out; and that refusal without its check of a secondary, which
+/// refuses the primary to a stub.
 #[test]
-fn a_member_of_a_produced_catalog_takes_no_convert_with_a_secondary() {
+fn a_member_of_a_produced_catalog_converts_between_a_primary_and_a_secondary() {
     let id = zone::ZoneId::new("a-test").unwrap();
     let lines = [
         ("catalog", "catalog = \"cat-test\""),
@@ -521,37 +567,77 @@ fn a_member_of_a_produced_catalog_takes_no_convert_with_a_secondary() {
         ("catalog_leaving", "catalog_leaving = \"old-cat\""),
         ("catalog_epoch", "catalog_epoch = 3"),
     ];
+    let secondary = Target::Secondary {
+        primaries: vec![String::from("10.0.0.53")],
+    };
+    let primary = Target::Primary { serial: None };
+    let stubs = [
+        Target::StaticStub,
+        Target::LearnedStub {
+            primaries: vec![String::from("10.0.0.53")],
+        },
+    ];
     for (key, line) in lines {
-        let mut sets = vec![(key, line.to_string())];
+        let mut sets = vec![(vec![key], line.to_string())];
         if key != "catalog" {
-            sets.push(("catalog", format!("catalog = \"cat-test\"\n{line}")));
+            sets.push((
+                vec!["catalog", key],
+                format!("catalog = \"cat-test\"\n{line}"),
+            ));
         }
         for (named, keys) in sets {
-            let primary: toml::Table = format!("name = \"a.test\"\n{keys}").parse().unwrap();
-            let secondary: toml::Table = format!(
-                "name = \"a.test\"\nkind = \"secondary\"\nprimaries = [\"10.0.0.53\"]\n{keys}"
-            )
-            .parse()
-            .unwrap();
-            let NoPair(words) = convert_source(&id, &primary, true).unwrap_err();
-            assert!(words.contains(&format!("holds {named}, ")), "{words}");
-            for to_secondary in [false, true] {
-                let NoPair(words) = convert_source(&id, &secondary, to_secondary).unwrap_err();
-                assert!(words.contains(&format!("holds {named}, ")), "{words}");
+            let pairs = [
+                (
+                    format!("name = \"a.test\"\n{keys}\n"),
+                    Source::Primary,
+                    &secondary,
+                ),
+                (
+                    format!(
+                        "name = \"a.test\"\nkind = \"secondary\"\nprimaries = [\"10.0.0.53\"]\n\
+                         {keys}\n"
+                    ),
+                    Source::Secondary,
+                    &primary,
+                ),
+            ];
+            for (text, from, target) in pairs {
+                let table: toml::Table = text.parse().unwrap();
+                assert_eq!(convert_source(&id, &table, false), Ok(from), "{text}");
+                let (written, lists) =
+                    converted_text(Path::new("zone.toml"), &text, &table, from, target)
+                        .unwrap_or_else(|error| panic!("{text}\n{error}"));
+                for each in &named {
+                    assert!(lists.carried.contains(&each.to_string()), "{lists:?}");
+                    assert!(!lists.dropped.contains(&each.to_string()), "{lists:?}");
+                }
+                for kept in keys.lines() {
+                    assert!(written.lines().any(|out| out == kept), "{kept}\n{written}");
+                }
+                if from == Source::Secondary {
+                    let NoPair(words) = convert_source(&id, &table, true).unwrap_err();
+                    assert!(words.contains(&format!("holds {}, ", named[0])), "{words}");
+                    assert!(words.contains("a stub holds no such key"), "{words}");
+                }
             }
-            // The control: a primary to a stub.
-            assert_eq!(convert_source(&id, &primary, false), Ok(Source::Primary));
-            let text = format!("name = \"a.test\"\n{keys}\n");
-            let (written, lists) = converted_text(
-                Path::new("zone.toml"),
-                &text,
-                &primary,
-                Source::Primary,
-                &Target::StaticStub,
-            )
-            .unwrap();
-            assert!(!written.contains("catalog"), "{written}");
-            assert!(lists.dropped.contains(&named.to_string()), "{lists:?}");
+            // The control: a primary to a stub, which drops the keys as before.
+            let primary_text = format!("name = \"a.test\"\n{keys}\n");
+            let table: toml::Table = primary_text.parse().unwrap();
+            assert_eq!(convert_source(&id, &table, true), Ok(Source::Primary));
+            for stub in &stubs {
+                let (written, lists) = converted_text(
+                    Path::new("zone.toml"),
+                    &primary_text,
+                    &table,
+                    Source::Primary,
+                    stub,
+                )
+                .unwrap();
+                assert!(!written.contains("catalog"), "{written}");
+                for each in &named {
+                    assert!(lists.dropped.contains(&each.to_string()), "{lists:?}");
+                }
+            }
         }
     }
 }

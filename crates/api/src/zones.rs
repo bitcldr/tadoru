@@ -152,8 +152,8 @@ pub struct ZoneRow {
     #[schema(nullable = false)]
     pub journal: Option<bool>,
     /// On a catalog zone, the object with its members, as its build lists them, each with its
-    /// label and its salt. On a primary zone that names a catalog zone, the id of that catalog
-    /// zone, the `catalog` of its `zone.toml`. Present on `GET /api/zones/{id}` alone.
+    /// label and its salt. On a primary or a secondary zone that names a catalog zone, the id of
+    /// that catalog zone, the `catalog` of its `zone.toml`. Present on `GET /api/zones/{id}` alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub catalog: Option<crate::zone_catalog::CatalogField>,
@@ -163,19 +163,19 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub member_of: Option<String>,
-    /// The `catalog_groups` that the `zone.toml` of a primary zone writes, which can be an empty
-    /// list. Absent where it writes none. Present on `GET /api/zones/{id}` alone.
+    /// The `catalog_groups` that the `zone.toml` of a primary or a secondary zone writes, which can
+    /// be an empty list. Absent where it writes none. Present on `GET /api/zones/{id}` alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub catalog_groups: Option<Vec<String>>,
-    /// The `catalog_leaving` that the `zone.toml` of a primary zone writes: the id of the catalog
-    /// zone that the zone leaves, which lists it with a `coo`. Absent where it writes none.
+    /// The `catalog_leaving` that the `zone.toml` of a primary or a secondary zone writes: the id
+    /// of the catalog zone that the zone leaves, which lists it with a `coo`. Absent where it writes none.
     /// Present on `GET /api/zones/{id}` alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub catalog_leaving: Option<String>,
-    /// The `catalog_epoch` that the `zone.toml` of a primary zone writes, which can be 0. Absent
-    /// where it writes none, and the label then takes the epoch 0. Present on
+    /// The `catalog_epoch` that the `zone.toml` of a primary or a secondary zone writes, which can
+    /// be 0. Absent where it writes none, and the label then takes the epoch 0. Present on
     /// `GET /api/zones/{id}` alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
