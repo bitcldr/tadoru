@@ -58,6 +58,7 @@ mod record_line;
 mod record_times;
 mod refreshed;
 mod replay;
+mod reserve;
 mod serial;
 mod served;
 mod stopped;
@@ -105,6 +106,7 @@ pub use record_times::{
 };
 pub use refreshed::Refreshed;
 pub use replay::ReplayError;
+pub use reserve::RecordReserve;
 pub use serial::SerialScheme;
 pub use stub::{
     MAX_STUB_ADDRESSES, MAX_STUB_SERVERS, StubError, StubServer, StubServers, StubWarning,
@@ -253,6 +255,8 @@ impl AnameOwner {
 pub struct Budget {
     records: usize,
     names: usize,
+    /// The records of the copy of a local root among `records`, which a refusal names.
+    root: usize,
 }
 
 impl Budget {
@@ -269,10 +273,7 @@ impl Budget {
         self.records = self.records.saturating_add(records);
         self.names = self.names.saturating_add(names);
         if self.records > MAX_SET_RECORDS {
-            return Err(ZoneError::TooManySetRecords {
-                records: self.records,
-                limit: MAX_SET_RECORDS,
-            });
+            return Err(self.past_records());
         }
         if self.names > MAX_SET_NAMES {
             return Err(ZoneError::TooManySetNames {
@@ -678,6 +679,18 @@ pub enum ZoneError {
     /// More records in the zones of an operator together than this build holds.
     #[error("the zones hold {records} records together, and this build holds {limit} in all")]
     TooManySetRecords { records: usize, limit: usize },
+
+    /// More records in the zones of an operator and the copy of the local root together than this
+    /// build holds.
+    #[error(
+        "the zones hold {records} records together with the {root} records of the local root \
+         copy, and this build holds {limit} in all"
+    )]
+    TooManySetRecordsWithRoot {
+        records: usize,
+        root: usize,
+        limit: usize,
+    },
 
     /// More names in the zones of an operator together than this build holds.
     #[error("the zones name {names} names together, and this build holds {limit} in all")]
@@ -3432,6 +3445,9 @@ pub struct Zones {
     /// has none. Each setter below that replaces or stops a zone drops its list and keeps the
     /// others, and `Zones::with_published` alone sets one.
     lists: differences::Lists,
+    /// The records that the set leaves free for the copy of a local root, a cell that each set
+    /// that derives from this one shares ([`RecordReserve`]).
+    reserve: RecordReserve,
 }
 
 impl Zones {
@@ -3457,7 +3473,8 @@ impl Zones {
     /// The one exception is a set past the [`Budget`] that breaks a rule of the names too: this
     /// spends the budget first, as it always did, so it names the budget.
     pub fn new(zones: Vec<Zone>, served: Served) -> Result<Self, ZoneError> {
-        Self::from_shared(zones.into_iter().map(Arc::new).collect(), served)
+        let zones = zones.into_iter().map(Arc::new).collect();
+        Self::from_shared(zones, served, &RecordReserve::new())
     }
 
     /// This set with `zone` in place of the operator's zone of the same id, the very `Arc` where it
@@ -3479,7 +3496,7 @@ impl Zones {
             (Origin::Operator, Some(held)) => *held = zone,
             _ => return Err(ZoneError::NotHeld { id }),
         }
-        let mut set = Self::from_shared(zones, self.served)?;
+        let mut set = Self::from_shared(zones, self.served, &self.reserve)?;
         set.lists = self.lists.without(|held| *held == id);
         Ok(set)
     }
@@ -3553,7 +3570,7 @@ impl Zones {
                 _ => return Err(ZoneError::NotHeld { id: id.clone() }),
             }
         }
-        let mut set = Self::from_shared(held, self.served)?;
+        let mut set = Self::from_shared(held, self.served, &self.reserve)?;
         set.lists = self.lists.without(|held| ids.contains(held));
         Ok(set)
     }
@@ -3580,16 +3597,8 @@ impl Zones {
         self.check_records()
     }
 
-    /// The set of these zones of an operator, each perhaps shared with another set, with the zones
-    /// this build serves itself. Every refusal of a set is here: the count, the budget, the rules
-    /// of the names ([`Zones::unchecked`]) and the rules of the records
-    /// ([`UncheckedZones::check`]), in that order.
-    fn from_shared(zones: Vec<Arc<Zone>>, served: Served) -> Result<Self, ZoneError> {
-        Self::from_shared_after(zones, served, Budget::default())
-    }
-
     /// [`Zones::from_shared`] with `budget` already spent, as [`Zones::check_from`] has it.
-    fn from_shared_after(
+    pub(crate) fn from_shared_after(
         zones: Vec<Arc<Zone>>,
         served: Served,
         mut budget: Budget,
@@ -4200,6 +4209,7 @@ impl Zones {
             served,
             by_apex,
             lists: differences::Lists::default(),
+            reserve: RecordReserve::new(),
         }
     }
 
@@ -4327,7 +4337,8 @@ impl UncheckedZones {
     /// stops before it is all in memory. [`Zones::new`] spends it before the rules of the names, as
     /// it always did, so a set that breaks both is refused for the budget there.
     pub fn check(self) -> Result<Zones, ZoneError> {
-        self.check_from(Budget::default())
+        let budget = Budget::reserved(&self.0.reserve);
+        self.check_from(budget)
     }
 
     /// [`UncheckedZones::check`] with `budget` already spent. `check` is this with an empty

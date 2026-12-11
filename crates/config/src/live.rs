@@ -255,6 +255,16 @@ pub struct Unserved {
     pub salted: Vec<crate::zones::SaltedMember>,
 }
 
+/// `unserved` with its fresh set attached to the cell of the records that `live` leaves free for
+/// the copy of the local root, where a `live` is given: the set of a revision then counts the copy
+/// that the process holds. A process with no `live` holds no copy.
+pub(crate) fn reserved(live: Option<&Live>, mut unserved: Unserved) -> Unserved {
+    if let Some(live) = live {
+        unserved.zones = unserved.zones.with_reserve(live.record_reserve());
+    }
+    unserved
+}
+
 impl Unserved {
     /// The snapshot of this revision with `zones` in place of its unchecked zones, which it drops.
     /// It checks nothing: the caller gives the set that it built with
@@ -321,6 +331,10 @@ pub struct Live {
     /// The count of the publishes, which numbers each publish for [`Snapshot::serving`]. It moves
     /// under the publishing lock alone.
     publishes: AtomicU64,
+    /// The records that each set of zones of this process leaves free for the copy of its local
+    /// root, which every set that the applier checks shares ([`zone::RecordReserve`]). The applier
+    /// sets it under its lock as the copy comes and goes.
+    record_reserve: zone::RecordReserve,
 }
 
 impl Live {
@@ -361,7 +375,27 @@ impl Live {
             zones_changed: watch::Sender::new(0),
             publishing: std::sync::Mutex::new(()),
             publishes: AtomicU64::new(1),
+            record_reserve: zone::RecordReserve::new(),
         }
+    }
+
+    /// The records that each set of zones of this process leaves free for the copy of its local
+    /// root. The applier attaches it to the fresh set of each revision, and every set that derives
+    /// from a published one shares it.
+    pub fn record_reserve(&self) -> &zone::RecordReserve {
+        &self.record_reserve
+    }
+
+    /// Where a copy of the local root holds records, a published set must share the cell of this
+    /// process: a set with a cell of its own would leave nothing free for the copy. A test build
+    /// checks it at each publish of the zones.
+    fn holds_reserve(&self, zones: &zone::Zones) {
+        debug_assert!(
+            self.record_reserve.get() == 0 || zones.reserve().is(&self.record_reserve),
+            "a set of zones published with a cell of its own while the copy of the local root \
+             holds {} records",
+            self.record_reserve.get()
+        );
     }
 
     /// The serving of `zones` after the snapshot `before`, at the next publish. The caller holds
@@ -413,6 +447,7 @@ impl Live {
     /// to a revision, which waits those milliseconds. No query waits for it.
     pub fn publish_after(&self, snapshot: Snapshot, activate: impl FnOnce(&Snapshot)) {
         let revision = snapshot.revision;
+        self.holds_reserve(&snapshot.zones);
         let held = self.hold();
         // Under the lock, so two writers of one revision cannot both take it for new, and a writer
         // held behind another decides after that one has published.
@@ -453,6 +488,7 @@ impl Live {
     /// Review found every update restarting the probes of the negative trust anchors. The signal of
     /// the zones, [`Live::zones_changed`], moves.
     pub fn publish_zones(&self, zones: Arc<zone::Zones>, activate: impl FnOnce(&Arc<zone::Zones>)) {
+        self.holds_reserve(&zones);
         let held = self.hold();
         activate(&zones);
         let current = self.current.load_full();

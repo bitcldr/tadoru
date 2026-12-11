@@ -1769,6 +1769,7 @@ impl ConfigManager {
         unserved: crate::Unserved,
         reader: ReadFor,
     ) -> Result<(Snapshot, Replayed), CommandError> {
+        let unserved = crate::live::reserved(self.live.as_deref(), unserved);
         let revision = unserved.revision;
         let record = self.recorded_generation(revision)?.ok_or_else(|| {
             CommandError::Invalid(crate::ConfigError::invalid(
@@ -2023,6 +2024,7 @@ impl crate::command::Locked<'_> {
         changed: &dyn Fn(&ZoneId) -> bool,
         run: Run,
     ) -> Result<(Snapshot, GenerationReplay), CommandError> {
+        let unserved = crate::live::reserved(self.live.as_deref(), unserved);
         let mut out = GenerationReplay::default();
         #[cfg(test)]
         if FILES_ALONE.with(|files_alone| files_alone.replace(false)) {

@@ -29,6 +29,7 @@ mod remakes;
 mod replay_of_one;
 mod rollbacks;
 mod room_of_set;
+mod root_reserve;
 mod rules;
 mod secondaries;
 mod secondary_journals;
