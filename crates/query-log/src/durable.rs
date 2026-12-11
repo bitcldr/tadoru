@@ -56,6 +56,7 @@ use crate::StoreError;
 use crate::keep_out::{Hold, KeepBackupsOut};
 use crate::retention::{self, Account, NoRoom};
 
+pub mod counts;
 #[cfg(test)]
 pub(crate) mod hooks;
 #[cfg(test)]
@@ -285,6 +286,7 @@ impl Done {
 /// Do one syscall of the layer. Every change of the tree goes through here.
 fn perform(op: Op<'_>) -> io::Result<Done> {
     use rustix::fs;
+    let _counted = counts::Counted::of(&op);
     let nothing = |()| Done::Nothing;
     let flags = OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let done = match op {

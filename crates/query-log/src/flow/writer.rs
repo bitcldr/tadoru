@@ -789,6 +789,9 @@ impl Writer {
                 state = shared.lock();
                 continue;
             }
+            // No turn is due at `now`: every turn that the clock up to `now` asked for ended.
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+            clock.writer_waits(now);
             state = shared.wait(state, clock.wait_for(until));
         }
     }

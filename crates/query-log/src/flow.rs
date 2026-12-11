@@ -53,6 +53,8 @@ use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::Duration;
 
 pub use begin::START_AGAIN;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use clock::Manual;
 pub use held::Held;
 pub use redact::{Cleared, Outcome, RedactError, Ticket};
 pub use running::{Flow, Health, LAG_FROM, Settings};

@@ -52,5 +52,11 @@ rusqlite = { workspace = true, features = ["limits", "hooks"] }
 name = "writer"
 harness = false
 
+# The life of a row in the segment log, on the manual clock of a build with debug assertions.
+[[bench]]
+name = "life"
+harness = false
+required-features = ["test-support"]
+
 [lints]
 workspace = true

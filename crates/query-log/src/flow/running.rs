@@ -119,6 +119,21 @@ impl Flow {
         Self::start_on(tree, settings, Clock::system())
     }
 
+    /// [`Self::start`] on `clock`, a manual clock that only its caller moves, for the bench of the
+    /// crate. A build without debug assertions holds no such start.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start`].
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn start_manual_for_tests(
+        tree: Tree,
+        settings: Settings,
+        clock: Arc<super::Manual>,
+    ) -> std::io::Result<Self> {
+        Self::start_on(tree, settings, Clock::Manual(clock))
+    }
+
     pub(crate) fn start_on(tree: Tree, settings: Settings, clock: Clock) -> std::io::Result<Self> {
         let shared = Arc::new(Shared::new(clock));
         shared.switches.set(settings.privacy);
@@ -293,4 +308,12 @@ pub(crate) fn health_of(shared: &Shared) -> Health {
             .filter(|starts| *starts > RESTARTS_IN_A_LOOP),
         redaction_stopped: shared.redaction_stopped(),
     }
+}
+
+/// A build without debug assertions holds no start on a manual clock. A twin of its name makes such
+/// a build fail to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+impl Flow {
+    #[allow(dead_code)]
+    fn start_manual_for_tests() {}
 }
