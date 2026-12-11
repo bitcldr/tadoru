@@ -162,6 +162,12 @@ pub(crate) struct Writer {
     /// A seal of the rollups waits for room: the close goes again at this time of the monotonic
     /// clock, and nothing is appended until it passes.
     seal_waits: Option<Duration>,
+    /// A close stopped for a backup with nothing of it on the disk: it goes again at this time of
+    /// the monotonic clock. No barrier: the flush and the intake go on.
+    busy_again: Option<Duration>,
+    /// The reason that the make of the lock of the month files failed, until a make or a hold of
+    /// it works. The health says it while no other reason makes a close wait.
+    lock_unmade: Option<String>,
     /// A row or a count group past the next hour of the rollups waits: after the sync of this
     /// flush, the hours before this hour close.
     close_first: Option<i64>,
@@ -287,6 +293,14 @@ fn serve(
     writer.resume(job);
     let purge = writer.redaction.start_purge();
     let shared = Arc::clone(shared);
+    // The lock of the month files is there before any close, and before the start of the
+    // rollups can return early, so a backup after any start finds it.
+    if let Err(error) = crate::backup::make_lock(writer.tree.path()) {
+        let why = crate::backup::lock_failed(writer.tree.path(), &error);
+        tracing::warn!(target: TARGET, %why, "the lock of the month files was not made, and each close waits for it");
+        shared.set_rollups_waits(Some(why.clone()));
+        writer.lock_unmade = Some(why);
+    }
     shared.on_disk(|| writer.start_rollups(found, segments, purge.as_ref()));
     writer.give(ids);
     writer.serve();
@@ -360,6 +374,8 @@ impl Writer {
             runs: None,
             rows_one_in: None,
             seal_waits: None,
+            busy_again: None,
+            lock_unmade: None,
             close_first: None,
             retain,
             short: false,
@@ -458,6 +474,7 @@ impl Writer {
     /// [`Self::close`], or the early seal of the open hour where `early`.
     fn close_by(&mut self, now: i64, target: Option<i64>, early: bool) -> Option<Closed> {
         let mut rollups = self.rollups.take()?;
+        self.busy_again = None;
         self.closing = true;
         self.taken_bound = rollups.open_bound();
         let closed = match (target, early) {
@@ -478,19 +495,30 @@ impl Writer {
         self.shared
             .lists_dropped
             .store(rollups.lists_dropped(), Ordering::Release);
+        // A close that a backup stopped goes again soon. Where nothing of it is on the disk, the
+        // log goes on meanwhile. Else the barrier holds only until that next try.
+        let stall = rollups
+            .stall_again()
+            .map(|again| self.shared.clock.mono() + again);
+        let (busy, barrier) = (rollups.busy(), rollups.stalled_barrier());
         self.rollups = Some(rollups);
         let waits = match closed.clone()? {
             Closed::Done => {
                 self.seal_waits = None;
                 self.months_due = true;
-                None
+                self.lock_still_unmade()
             }
             Closed::Waits(why) => {
-                self.seal_waits = Some(self.shared.clock.mono() + CLOSE_AGAIN);
+                match (stall, busy, barrier) {
+                    (Some(again), true, _) => self.busy_again = Some(again),
+                    (Some(again), false, true) => self.seal_waits = Some(again),
+                    _ => self.seal_waits = Some(self.shared.clock.mono() + CLOSE_AGAIN),
+                }
                 Some(why)
             }
             Closed::Stop(why) => {
                 self.seal_waits = None;
+                self.busy_again = None;
                 self.stop(why);
                 None
             }
@@ -499,6 +527,7 @@ impl Writer {
                 self.shared.stop_rollups(why);
                 self.rollups = None;
                 self.seal_waits = None;
+                self.busy_again = None;
                 None
             }
         };
@@ -507,6 +536,23 @@ impl Writer {
             .store(self.seal_waits.is_some(), Ordering::Release);
         self.shared.set_rollups_waits(waits);
         closed
+    }
+
+    /// The reason that the lock of the month files is still not there, after one more make of it
+    /// where it failed before. A close that took a hold of it finds it made, so this make works
+    /// then too.
+    fn lock_still_unmade(&mut self) -> Option<String> {
+        self.lock_unmade.as_ref()?;
+        match crate::backup::make_lock(self.tree.path()) {
+            Ok(()) => {
+                tracing::info!(target: TARGET, "the lock of the month files is made");
+                self.lock_unmade = None;
+            }
+            Err(error) => {
+                self.lock_unmade = Some(crate::backup::lock_failed(self.tree.path(), &error));
+            }
+        }
+        self.lock_unmade.clone()
     }
 
     /// The next hour of the rollups, past which a row or a count group waits for a close, where
@@ -711,10 +757,20 @@ impl Writer {
                 || state.fresh_bytes >= FLUSH_BYTES
                 || shared.pending() >= TAKE_BOUND;
             let timer = self.last_flush + FLUSH_EVERY;
-            if (rows_due && now >= gap_end) || now >= timer {
+            // The next try of a close that a backup stopped, with no barrier or with one.
+            let stalled = self
+                .rollups
+                .as_ref()
+                .is_some_and(crate::rollup::Rollups::stalled_barrier);
+            let busy = self
+                .busy_again
+                .or(self.seal_waits.filter(|_| stalled))
+                .filter(|_| self.rollups.is_some());
+            if (rows_due && now >= gap_end) || now >= timer || busy.is_some_and(|at| now >= at) {
                 return Turn::Flush;
             }
             let until = if rows_due { gap_end.min(timer) } else { timer };
+            let until = busy.map_or(until, |at| until.min(at));
             let until = self
                 .redaction
                 .next_look(waiting)
@@ -749,11 +805,14 @@ impl Writer {
         self.last_flush = self.shared.clock.mono();
         // A seal of the rollups that waits for room holds every append: the close goes again
         // once its time comes, and the flush goes on only once it passed.
-        if let Some(again) = self.seal_waits {
-            if self.last_flush < again {
-                return;
+        // A close that a backup stopped goes again once its time passed, with no look at
+        // whether a close is due, so the daily lists that it owes go too. No close runs at a stop.
+        let passed = |at: Option<Duration>| at.is_none_or(|at| self.last_flush >= at);
+        let busy = self.busy_again.filter(|_| !self.shared.is_stopping());
+        if self.seal_waits.is_some() || busy.is_some() {
+            if passed(self.seal_waits) && passed(busy) {
+                self.close(self.shared.clock.wall_ms(), None);
             }
-            self.close(self.shared.clock.wall_ms(), None);
             if self.seal_waits.is_some() {
                 return;
             }
@@ -813,7 +872,12 @@ impl Writer {
                     .as_ref()
                     .is_some_and(|rollups| rollups.due(now));
                 let first = self.close_first.take();
-                if !self.shared.is_stopping() {
+                let busy = self
+                    .busy_again
+                    .is_some_and(|at| self.shared.clock.mono() < at);
+                if busy {
+                    self.close_first = first;
+                } else if !self.shared.is_stopping() {
                     match first {
                         Some(target) => self.close(now, Some(target)),
                         None if due && !self.more => self.close(now, None),

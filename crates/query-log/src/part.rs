@@ -289,47 +289,7 @@ impl Part {
     ///
     /// The read that fails, and a record whose column this build does not know.
     pub fn redactions(&self) -> Result<Vec<Redaction>, PartError> {
-        let failed = |error: rusqlite::Error| failed(&self.path, "reading the redactions", &error);
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT id, at, column_name, rows, who FROM query_log_redactions ORDER BY id DESC",
-            )
-            .map_err(failed)?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, String>(4)?,
-                ))
-            })
-            .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
-            .map_err(failed)?;
-        rows.into_iter()
-            .map(|(id, at_ms, column, rows, who)| {
-                let column = match column.as_str() {
-                    "name" => Column::Name,
-                    "client" => Column::Client,
-                    other => {
-                        return Err(StoreError::unreadable(
-                            "query_log_redactions",
-                            id.to_string(),
-                            format!("names the column {other:?}"),
-                        )
-                        .into());
-                    }
-                };
-                Ok(Redaction {
-                    at_ms,
-                    column,
-                    rows: u64::try_from(rows).unwrap_or(0),
-                    who,
-                })
-            })
-            .collect()
+        redactions_of(&self.connection, &self.path)
     }
 
     /// Open the part that stands in `folder`, and check its tables and its rows.
@@ -576,6 +536,63 @@ fn write<'c>(
         .map_err(|error| StoreError::unopenable(path, &error).into())
 }
 
+/// The records of the redactions of the part file at `path`, the newest first, by a normal open
+/// read only with no start: each retained record, with those that wait in its `-wal` file.
+///
+/// # Errors
+///
+/// The open or the read that fails, and a record whose column this build does not know.
+pub fn read_redactions(path: &Path) -> Result<Vec<Redaction>, PartError> {
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let connection = Connection::open_with_flags(path, flags)
+        .map_err(|error| failed(path, "opening the part to read its redactions", &error))?;
+    redactions_of(&connection, path)
+}
+
+/// The records of the redactions of the part open at `connection`, from the file at `path`, the
+/// newest first.
+fn redactions_of(connection: &Connection, path: &Path) -> Result<Vec<Redaction>, PartError> {
+    let failed = |error: rusqlite::Error| failed(path, "reading the redactions", &error);
+    let mut statement = connection
+        .prepare("SELECT id, at, column_name, rows, who FROM query_log_redactions ORDER BY id DESC")
+        .map_err(failed)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })
+        .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+        .map_err(failed)?;
+    rows.into_iter()
+        .map(|(id, at_ms, column, rows, who)| {
+            let column = match column.as_str() {
+                "name" => Column::Name,
+                "client" => Column::Client,
+                other => {
+                    return Err(StoreError::unreadable(
+                        "query_log_redactions",
+                        id.to_string(),
+                        format!("names the column {other:?}"),
+                    )
+                    .into());
+                }
+            };
+            Ok(Redaction {
+                at_ms,
+                column,
+                rows: u64::try_from(rows).unwrap_or(0),
+                who,
+            })
+        })
+        .collect()
+}
+
 /// The error of a statement of the part: damage where SQLite says that the file is damaged.
 fn failed(path: &Path, operation: &'static str, error: &rusqlite::Error) -> PartError {
     match StoreError::unopenable(path, error) {
@@ -607,8 +624,9 @@ fn lost(error: &StoreError) -> bool {
 }
 
 /// The path of the file of the part in `folder`. The part keeps its own file, and the open looks
-/// at that path before and after `open_part`, which names only the folder.
-fn file_in(folder: &Path) -> PathBuf {
+/// at that path before and after `open_part`, which names only the folder. A backup takes the
+/// name of the file from it too.
+pub(crate) fn file_in(folder: &Path) -> PathBuf {
     folder.join(part::FILE)
 }
 

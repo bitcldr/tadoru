@@ -26,7 +26,9 @@
 //! hold `HOURLY_KEPT` hours at most: the others are read again from the log.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
+use crate::backup::{BUSY_AGAIN, BUSY_MOST, MonthsHold, Took};
 use crate::durable::{BackupsOut, DurableError, Tree};
 use crate::frame::{
     self, Body, Correction, HeadBound, HourlyLists, MAX_EARLY_PARTS, Mark, Position, Sampling,
@@ -56,6 +58,41 @@ pub const HOURLY_KEPT: usize = 48;
 
 /// Why the repair of a torn month file waits: a backup holds the lock that keeps it out.
 const BACKUP_HOLDS: &str = "a backup holds the month files";
+
+/// Why a try of a close stopped for a backup, as the health says it.
+const BACKUP_READS: &str = "a backup reads the month files";
+
+/// What stopped a try of a close before its end, for a backup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Stall {
+    /// A backup holds `rollups.lock` for its cut of the month files.
+    Busy,
+    /// A month file needs a repair, and a backup holds the lock that keeps it out.
+    Kept,
+    /// `rollups.lock` does not open or does not lock, for this reason.
+    Lock(String),
+}
+
+/// What the tries of a close met of a backup.
+#[derive(Debug, Default)]
+pub(super) struct Tries {
+    /// What stopped the last try, where a backup did.
+    stalled: Option<Stall>,
+    /// A seal that is not committed yet wrote a frame that it depends on: its hourly lists, a
+    /// mark, a frame of a month file, a repair or a write again. The counting state of the open
+    /// hour then must not change before the seal.
+    wrote: bool,
+    /// A seal runs, so the writes of the month files count as its writes.
+    sealing: bool,
+    /// The wait to the next try after a stall that is no busy lock, which doubles at each one.
+    backoff: Option<Duration>,
+    /// The reason of the last failed open or lock of `rollups.lock` that the log named, so that a
+    /// run of the same failure warns once.
+    warned: Option<String>,
+    /// The log named a write that a backup kept out, and no write worked since: a run of such
+    /// stalls warns once.
+    kept_warned: bool,
+}
 
 /// Why a step of the log did not end.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +225,8 @@ pub struct Rollups {
     pub(super) purged_hours: BTreeSet<i64>,
     /// The error of the month file that held a seal or a mark at the last close, where one did.
     pub(super) waits_on: Option<MonthError>,
+    /// What the tries of a close met of a backup.
+    pub(super) tries: Tries,
 }
 
 /// A seal whose commit was tried and waits. It goes again as it is, into the same month file,
@@ -238,11 +277,106 @@ impl Rollups {
         self.full
     }
 
-    /// Whether the seal that waits after the last close waits for a backup that holds the lock
-    /// for the repair of its month file: no step failed.
+    /// Whether the last close waits for a backup, and no step failed: a backup holds
+    /// `rollups.lock` for its cut, or the lock for the repair of a month file.
     #[must_use]
     pub fn waits_for_backup(&self) -> bool {
-        matches!(&self.waits_on, Some(MonthError::Kept(_, why)) if *why == BACKUP_HOLDS)
+        matches!(self.tries.stalled, Some(Stall::Busy | Stall::Kept))
+            || matches!(&self.waits_on, Some(MonthError::Kept(_, why)) if *why == BACKUP_HOLDS)
+    }
+
+    /// Whether the last try of a close stopped for a backup with nothing of it on the disk and
+    /// nothing below the open hour that depends on the counting state: it wrote nothing for a
+    /// seal, no seal waits for its commit, and no frame of the start waits for its count. The log
+    /// then goes on, and the close goes again soon.
+    #[must_use]
+    pub const fn busy(&self) -> bool {
+        self.tries.stalled.is_some()
+            && !self.tries.wrote
+            && self.pending.is_none()
+            && self.replay.is_none()
+    }
+
+    /// Whether the last try of a close stopped for a backup, and the log must wait for the next
+    /// try: the try wrote for its seal, a seal waits for its commit, or frames of the start wait.
+    #[must_use]
+    pub const fn stalled_barrier(&self) -> bool {
+        self.tries.stalled.is_some() && !self.busy()
+    }
+
+    /// The wait to the next try after the stall of the last try, where it stalled: [`BUSY_AGAIN`]
+    /// after a busy `rollups.lock`, else a wait from [`BUSY_AGAIN`] that doubles at each such
+    /// stall in a row, up to [`BUSY_MOST`].
+    pub fn stall_again(&mut self) -> Option<Duration> {
+        match self.tries.stalled {
+            None => {
+                self.tries.backoff = None;
+                None
+            }
+            Some(Stall::Busy) => {
+                self.tries.backoff = None;
+                Some(BUSY_AGAIN)
+            }
+            Some(Stall::Kept | Stall::Lock(_)) => {
+                let again = self.tries.backoff.unwrap_or(BUSY_AGAIN);
+                self.tries.backoff = Some(again.saturating_mul(2).min(BUSY_MOST));
+                Some(again)
+            }
+        }
+    }
+
+    /// Record the stall of a month file that failed with `error`, where a backup keeps its repair
+    /// out. Whether it did.
+    fn note(&mut self, error: &MonthError) -> bool {
+        let kept = matches!(error, MonthError::Kept(_, why) if *why == BACKUP_HOLDS);
+        if kept {
+            self.tries.stalled = Some(Stall::Kept);
+        }
+        kept
+    }
+
+    /// Whether the log warns of a failed write of a month file, a stall for a backup where `kept`.
+    /// A run of such stalls warns at its first try only, as a backup can hold them for minutes
+    /// at one try a second. Each other failure warns, and ends the run.
+    fn warns(&mut self, kept: bool) -> bool {
+        match kept {
+            true => !std::mem::replace(&mut self.tries.kept_warned, true),
+            false => {
+                self.tries.kept_warned = false;
+                true
+            }
+        }
+    }
+
+    /// The shared hold of `rollups.lock` of `tree`, with no wait. A busy lock, or one that does
+    /// not open, stalls the try.
+    fn hold_months(&mut self, tree: &Tree) -> Option<MonthsHold> {
+        match MonthsHold::take(tree.path()) {
+            Took::Held(hold) => {
+                self.tries.warned = None;
+                Some(hold)
+            }
+            Took::Busy => {
+                self.tries.stalled = Some(Stall::Busy);
+                None
+            }
+            Took::Failed(why) => {
+                if self.tries.warned.as_ref() != Some(&why) {
+                    tracing::warn!(target: TARGET, %why, "the lock of the month files did not open, and the close goes again");
+                    self.tries.warned = Some(why.clone());
+                }
+                self.tries.stalled = Some(Stall::Lock(why));
+                None
+            }
+        }
+    }
+
+    /// The reason that a try which stalled waits.
+    fn stall_why(&self) -> String {
+        match &self.tries.stalled {
+            Some(Stall::Lock(why)) => why.clone(),
+            _ => BACKUP_READS.to_owned(),
+        }
     }
 
     /// The error of the layer of files that holds the seal that waits after the last close, where
@@ -413,6 +547,7 @@ impl Rollups {
     /// and the close goes on only once they did.
     pub fn close_to(&mut self, log: &mut dyn Log, now: i64, target: i64) -> Closed {
         self.waits_on = None;
+        self.tries.stalled = None;
         if self.replay.is_some() {
             match self.replay_on(log, now) {
                 Ok(Closed::Done) => {}
@@ -444,7 +579,9 @@ impl Rollups {
         self.waiting = None;
         // The daily lists read no list of a segment that went.
         self.forget_all(log);
-        self.write_owed(log.tree(), log.held());
+        if self.write_owed(log.tree(), log.held()) {
+            return Closed::Waits(self.stall_why());
+        }
         Closed::Done
     }
 
@@ -461,8 +598,27 @@ impl Rollups {
 
     /// Write the seal of `plan`, early where `early`, with the hourly lists and the marks before
     /// it. A seal whose commit waits goes again as it is, into the same month file, before any
-    /// other seal.
+    /// other seal. It all runs under one shared hold of `rollups.lock`, taken with no wait before
+    /// anything else, so a backup that holds it stalls the seal before its first step.
     pub(super) fn seal(
+        &mut self,
+        log: &mut dyn Log,
+        now: i64,
+        plan: Plan,
+        early: bool,
+    ) -> Result<(), Closed> {
+        let Some(hold) = self.hold_months(log.tree()) else {
+            return Err(Closed::Waits(self.stall_why()));
+        };
+        self.tries.sealing = true;
+        let sealed = self.seal_held(log, now, plan, early);
+        self.tries.sealing = false;
+        drop(hold);
+        sealed
+    }
+
+    /// [`Self::seal`] under the hold of `rollups.lock`.
+    fn seal_held(
         &mut self,
         log: &mut dyn Log,
         now: i64,
@@ -481,12 +637,18 @@ impl Rollups {
         let body = Body::Seal(Box::new(pending.seal.clone()));
         if let Err(error) = self.commit(log.tree(), log.held(), pending.month, &body) {
             self.full |= error.no_space();
-            tracing::warn!(target: TARGET, hour = pending.seal.hour, %error, "the seal of an hour was not written, and waits");
+            let kept = self.note(&error);
+            if self.warns(kept) {
+                tracing::warn!(target: TARGET, hour = pending.seal.hour, %error, "the seal of an hour was not written, and waits");
+            }
             self.pending = Some(pending);
             let why = error.to_string();
             self.waits_on = Some(error);
             return Err(Closed::Waits(why));
         }
+        // The lists and the marks of the seal now belong to a sealed hour.
+        self.tries.wrote = false;
+        self.tries.kept_warned = false;
         let Pending {
             plan,
             seal,
@@ -558,6 +720,12 @@ impl Rollups {
             origin: self.origin_for(plan.start()),
             early_parts: if early { 0 } else { self.early_parts },
         };
+        // The month file of the seal opens first, so a backup that keeps out its repair stalls
+        // the seal before any append.
+        let month = month_of(now.max(0));
+        if let Err(error) = self.open_under(log.tree(), month, log.held()) {
+            return Err(self.month_waits(error));
+        }
         if let Plan::Hour(start) = plan {
             seal.lists = self.lists_of(log, start)?;
             let figures = self.counting.open_mut().figures();
@@ -592,7 +760,7 @@ impl Rollups {
         }
         Ok(Pending {
             plan,
-            month: month_of(now.max(0)),
+            month,
             seal,
             dropped,
             bytes,
@@ -617,7 +785,10 @@ impl Rollups {
         // for a slot of the count.
         self.forget_all(log);
         let at = match at {
-            Ok(at) => Some(at),
+            Ok(at) => {
+                self.tries.wrote = true;
+                Some(at)
+            }
             Err(LogFault::Stop(why)) => return Err(Closed::Stop(why)),
             Err(LogFault::Again) => {
                 tracing::warn!(target: TARGET, hour = start, "the hourly lists of an hour were not written, and are dropped");
@@ -704,12 +875,16 @@ impl Rollups {
                 false => Ok(()),
             }
         });
-        marked.map_err(|error| {
-            self.full |= error.no_space();
-            let why = error.to_string();
-            self.waits_on = Some(error);
-            Closed::Waits(why)
-        })
+        marked.map_err(|error| self.month_waits(error))
+    }
+
+    /// The wait of a seal whose month file failed with `error` before its commit.
+    fn month_waits(&mut self, error: MonthError) -> Closed {
+        self.full |= error.no_space();
+        let why = error.to_string();
+        let _ = self.note(&error);
+        self.waits_on = Some(error);
+        Closed::Waits(why)
     }
 
     /// Append `body` to the month file of `month`, and sync it. Where the file holds the same
@@ -735,6 +910,7 @@ impl Rollups {
             && frame::write(*number, body).is_ok_and(|bytes| bytes == *frame)
         {
             self.settled.remove(&month);
+            self.tries.wrote |= self.tries.sealing;
             return Ok(());
         }
         let Some(file) = self.months.get_mut(&month) else {
@@ -745,6 +921,7 @@ impl Rollups {
         {
             return Ok(());
         }
+        self.tries.wrote |= self.tries.sealing;
         let written = file.append(body).map(drop).and_then(|()| file.sync());
         if written.is_err() {
             let doubt = self
@@ -775,7 +952,8 @@ impl Rollups {
         }
         let doubt = self.doubt.remove(&month);
         match open_month(tree, month, doubt.as_deref(), out) {
-            Ok((file, held)) => {
+            Ok((file, held, wrote)) => {
+                self.tries.wrote |= wrote && self.tries.sealing;
                 self.months.insert(month, file);
                 if let Some(settled) = held.zip(doubt) {
                     self.settled.insert(month, settled);
@@ -806,10 +984,12 @@ impl Rollups {
 
     /// Write the daily lists of each day before the day of the open hour that owes them. A day
     /// whose lists fail stays owed, for the next close, and the days after it go on. A debt or a
-    /// list of a day before the days of the stats goes first.
-    pub(super) fn write_owed(&mut self, tree: &Tree, out: Option<&BackupsOut>) {
+    /// list of a day before the days of the stats goes first. The pass runs under one shared hold
+    /// of `rollups.lock`, taken with no wait. Whether a backup stalled it: then the days that it
+    /// did not write stay owed.
+    pub(super) fn write_owed(&mut self, tree: &Tree, out: Option<&BackupsOut>) -> bool {
         if self.purging {
-            return;
+            return false;
         }
         let first_day = self.first_day();
         self.owed.retain(|day, _| *day >= first_day);
@@ -818,6 +998,13 @@ impl Rollups {
         self.early_days.retain(|day, _| *day >= first_day);
         let today = day_of(self.counting.open().start());
         let days: Vec<i64> = self.owed.range(..today).map(|(day, _)| *day).collect();
+        if days.is_empty() {
+            return false;
+        }
+        let Some(_hold) = self.hold_months(tree) else {
+            return true;
+        };
+        let mut stalled = false;
         for day in days {
             let tries = self.owed.get(&day).map_or(0, |owed| owed.tries);
             let (mut hours, lists) = match self.day_lists(tree, day, tries >= OWED_TRIES) {
@@ -839,12 +1026,18 @@ impl Rollups {
             let body = daily_body(day, hours, &lists);
             if let Err(error) = self.commit(tree, out, month_of(day), &body) {
                 self.full |= error.no_space();
-                tracing::warn!(target: TARGET, day, %error, "the daily lists of a day were not written, and go at the next close");
+                let kept = self.note(&error);
+                stalled |= kept;
+                if self.warns(kept) {
+                    tracing::warn!(target: TARGET, day, %error, "the daily lists of a day were not written, and go at the next close");
+                }
                 continue;
             }
+            self.tries.kept_warned = false;
             self.owed.remove(&day);
             self.hourly.retain(|_, (hour, _)| day_of(*hour) != day);
         }
+        stalled
     }
 
     /// The hours of `day` that its lists miss and that they name, and the sum of the lists of its
@@ -935,15 +1128,16 @@ pub(super) const fn parts_after(early: bool, parts: u8) -> u8 {
 /// The month file of `month`, read first, and written again where a cut tore its tail: under
 /// `held`, where the caller holds the lock that keeps a backup out, else under a hold of its own.
 /// Where it holds the frame `doubt`, that frame is written again and synced, and its number comes
-/// back.
+/// back. Last, whether the open wrote the file: a repair, or the write again.
 fn open_month(
     tree: &Tree,
     month: (i32, u8),
     doubt: Option<&[u8]>,
     held: Option<&BackupsOut>,
-) -> Result<(MonthFile, Option<u32>), MonthError> {
+) -> Result<(MonthFile, Option<u32>, bool), MonthError> {
     let (year, number) = month;
     let mut read = read_month(tree, year, number)?;
+    let repaired = read.as_ref().is_some_and(|found| found.needs_repair());
     if let Some(found) = read.as_ref().filter(|found| found.needs_repair()) {
         match held {
             Some(out) => repair(tree, out, found)?,
@@ -964,9 +1158,9 @@ fn open_month(
     match held {
         Some((at, number, frame)) => {
             file.write_again(at, frame)?;
-            Ok((file, Some(number)))
+            Ok((file, Some(number), true))
         }
-        None => Ok((file, None)),
+        None => Ok((file, None, repaired)),
     }
 }
 

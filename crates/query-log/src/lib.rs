@@ -73,6 +73,7 @@ pub(crate) use hour::{Bucket, Tally, blocked_of, bucket_of, tally_of, top_of};
 #[cfg(test)]
 use hour::{IN_BAND, band_reads, holding, in_band};
 pub use kept::Kept;
+pub mod backup;
 pub mod bands;
 #[cfg(test)]
 mod bands_fold_tests;

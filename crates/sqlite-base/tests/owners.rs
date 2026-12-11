@@ -54,7 +54,7 @@ enum Role {
 ///
 /// The part of the query log keeps its own file, `telemetry/state.sqlite`, until the one state file
 /// holds it: it makes that file again where it is lost or damaged, so it names the file and makes
-/// it. Its rows are two functions of the one file.
+/// it. Its rows are three functions of the one file.
 ///
 /// The hooks of the tests of the ledger, behind the feature `test-support` and debug assertions,
 /// set an authorizer that fails each statement that names a table that a test lost, in place of a
@@ -568,6 +568,12 @@ const SITES: &[(&str, &str, Role)] = &[
     (
         "crates/query-log/src/part.rs",
         "file_in",
+        Role::Administrator,
+    ),
+    // The read of the redaction records of a part, read only, for the list of a restore.
+    (
+        "crates/query-log/src/part.rs",
+        "read_redactions",
         Role::Administrator,
     ),
     // The probe of the move aside of a damaged query log: a connection that folds the write-ahead

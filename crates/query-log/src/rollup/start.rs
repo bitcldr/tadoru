@@ -668,6 +668,7 @@ impl Rollups {
             purging: false,
             purged_hours: Default::default(),
             waits_on: None,
+            tries: Default::default(),
         }
     }
 
