@@ -8,10 +8,12 @@
 //! --ignored`. It shows that an entry answers, and nothing about its policy: a filtering service
 //! answers `example.com` like any other, and the test reads no response code.
 //!
-//! Each address is a result of its own. Every IPv4 address must answer. Every IPv6 address must
-//! answer too where the runner reaches IPv6 at all, which the test takes to hold where any IPv6
-//! address of the run answered. Where none did, the IPv6 addresses are listed as skipped in the
-//! output and do not fail the test. The message of a failure lists each address with its reason.
+//! Each address is a result of its own. The test asks an address up to three times, because one
+//! lost datagram must not fail the nightly job. Every IPv4 address must answer. Every IPv6 address
+//! must answer too where the runner reaches IPv6 at all, which the test takes to hold where any
+//! IPv6 address of the run answered. Where none did, the IPv6 addresses are listed as skipped in
+//! the output, get no second try, and do not fail the test. The message of a failure lists each
+//! address with its reason.
 
 use std::net::SocketAddr;
 
@@ -23,6 +25,9 @@ use resolver::dns_client::{
 use resolver::{Recursion, SocketBudget, TlsClients};
 use tadoru_core::{AttemptTime, ClientQuestion, ClientTarget};
 use tokio::time::{Duration, Instant};
+
+/// How many times the test asks an address before it counts the address as failed.
+const ATTEMPTS: usize = 3;
 
 /// The addresses that an entry of the catalog reaches, each as a query that is pinned to it.
 fn queries_of(entry: &str) -> Vec<(SocketAddr, ClientQuery)> {
@@ -66,29 +71,46 @@ async fn catalog_forwarders_answer() {
     let transports = Transports::new(SocketBudget::new(16)).with_tls(&clients);
     let lingering = Lingering::default();
 
-    // One result for each address: the profile, the transport, the address and the outcome.
-    let mut results: Vec<(String, SocketAddr, Result<(), String>)> = Vec::new();
+    let ask_once = async |query: &ClientQuery| -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        match ask(query, Gate::Local, &transports, &lingering, deadline)
+            .await
+            .outcome()
+        {
+            AttemptOutcome::Answered(_) => Ok(()),
+            other => Err(format!("{other:?}")),
+        }
+    };
+
+    // One result for each address: the profile, the transport, the address, the query and the
+    // outcome.
+    let mut results: Vec<(String, SocketAddr, ClientQuery, Result<(), String>)> = Vec::new();
     for profile in FORWARDERS {
         for offered in profile.entries() {
             for entry in offered.entries() {
                 for (address, query) in queries_of(entry) {
-                    let deadline = Instant::now() + Duration::from_secs(8);
-                    let reply = ask(&query, Gate::Local, &transports, &lingering, deadline).await;
-                    let result = match reply.outcome() {
-                        AttemptOutcome::Answered(_) => Ok(()),
-                        other => Err(format!("{other:?}")),
-                    };
+                    let result = ask_once(&query).await;
                     let label = format!("{} over {}", profile.id(), offered.transport().label());
-                    results.push((label, address, result));
+                    results.push((label, address, query, result));
                 }
             }
         }
     }
     let reaches_ipv6 = results
         .iter()
-        .any(|(_, address, result)| address.is_ipv6() && result.is_ok());
+        .any(|(_, address, _, result)| address.is_ipv6() && result.is_ok());
+    // A UDP datagram can be lost on the way, so an address that must answer and did not gets more
+    // tries. The IPv6 addresses of a runner without an IPv6 route get none.
+    for (_, address, query, result) in &mut results {
+        for _ in 1..ATTEMPTS {
+            if result.is_ok() || !(address.is_ipv4() || reaches_ipv6) {
+                break;
+            }
+            *result = ask_once(query).await;
+        }
+    }
     let mut failed = Vec::new();
-    for (label, address, result) in &results {
+    for (label, address, _, result) in &results {
         match result {
             Err(reason) if address.is_ipv4() || reaches_ipv6 => {
                 failed.push(format!("{label}: {address}: {reason}"));
