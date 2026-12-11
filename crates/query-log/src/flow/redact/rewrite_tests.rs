@@ -124,13 +124,16 @@ pub(super) fn with_flushes(keep_out: Arc<dyn KeepBackupsOut>, count: u32) -> Run
     run
 }
 
-/// Whether step 4 of `job` passed the last segment up to its boundary.
+/// Whether step 4 of `job` passed the last segment up to its boundary: its cursor is at that
+/// segment, or in the month files that a purge writes after the segments.
 pub(super) fn cleared(job: &Job) -> bool {
     job.in_work.is_none()
         && job
             .boundary
             .zip(job.cursor)
-            .is_some_and(|(boundary, cursor)| cursor.number == boundary.segment)
+            .is_some_and(|(boundary, cursor)| {
+                cursor.phase == crate::frame::Phase::Months || cursor.number == boundary.segment
+            })
 }
 
 /// Ask the clear of the names, and step until step 4 ends for the segments.

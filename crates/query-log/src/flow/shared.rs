@@ -412,8 +412,14 @@ pub(crate) struct RedactionHooks {
     pub(crate) in_step_three: Hook,
     /// In step 4, after the `.new` of a segment, before the check of its path.
     pub(crate) before_check: Hook,
-    /// In step 4, before the check of the path of a segment of a later version and its delete.
+    /// In step 4, before the check of the path of a file that this build cannot clear and its
+    /// delete: a segment of a later version or damaged, or a damaged month file.
     pub(crate) before_remove: Hook,
+    /// In step 4, under the hold, before the read of a month file for its rewrite.
+    pub(crate) before_month: Hook,
+    /// For each pass over the daily lists that a job owes after its step 4: whether it wrote every
+    /// day that was owed.
+    pub(crate) lists_paid: Mutex<Vec<bool>>,
     /// In step 3.6, after the seal and its open of the next segment, before the boundary.
     pub(crate) after_seal: Hook,
     /// The numbers of the segments that the rollups knew before and after the last delete of a

@@ -20,7 +20,7 @@ use crate::Column;
 use crate::durable::{BackupsOut, Tree};
 use crate::frame::{self, Before, Body, Kind, Mark, Position, Unwritable};
 
-use super::close::{Closed, Log, Rollups};
+use super::close::{Closed, Log, Owing, Rollups};
 use super::count::Plan;
 use super::lists::{DayHours, OwnedLists, daily_body};
 use super::month::{MonthError, MonthRead, read_month};
@@ -62,6 +62,23 @@ pub enum Rewritten {
     Grew,
     /// The store holds no such file.
     Gone,
+    /// The file holds a frame of a later version: this build passes it over, and a later step
+    /// deletes it.
+    Later,
+    /// The scan of the file ran out of its budget: no build can read it in full, so its keys
+    /// cannot be cleared, and the caller deletes it.
+    Damaged,
+}
+
+impl Rewritten {
+    /// What the read of a month file says before its rewrite: none where it can be written again.
+    const fn of(read: &MonthRead) -> Option<Self> {
+        match (read.later, read.unknown) {
+            (true, _) => Some(Self::Later),
+            (false, true) => Some(Self::Damaged),
+            (false, false) => None,
+        }
+    }
 }
 
 impl Rollups {
@@ -156,16 +173,34 @@ impl Rollups {
         Ok(())
     }
 
-    /// The purge ended: the daily lists that wait are written.
-    pub fn purged(&mut self, tree: &Tree) {
-        self.purged_under(tree, None);
+    /// The months whose file holds a frame that its open wrote again, which waits as settled for
+    /// the append that takes it.
+    #[cfg(test)]
+    pub(crate) fn settled_months(&self) -> Vec<(i32, u8)> {
+        self.settled.keys().copied().collect()
+    }
+
+    /// Whether a purge runs, and holds the daily lists.
+    #[must_use]
+    pub const fn purging(&self) -> bool {
+        self.purging
+    }
+
+    /// The purge ended: the daily lists that wait are written. What the write came to.
+    pub fn purged(&mut self, tree: &Tree) -> Owing {
+        self.purged_under(tree, None)
     }
 
     /// [`Self::purged`], where the caller holds `out`, the hold that keeps a backup out: a month
-    /// file that opens for the daily lists repairs its torn tail under it.
-    pub fn purged_under(&mut self, tree: &Tree, out: Option<&BackupsOut>) {
+    /// file that opens for the daily lists repairs its torn tail under it. Where a seal waits for
+    /// its commit, or frames of the start wait for their count, the purge stays and nothing is
+    /// written: [`Owing::Waits`]. Else the purge ends, and the days that wait are written.
+    pub fn purged_under(&mut self, tree: &Tree, out: Option<&BackupsOut>) -> Owing {
+        if self.pending.is_some() || self.replay.is_some() {
+            return Owing::Waits;
+        }
         self.purging = false;
-        self.write_owed(tree, out);
+        self.write_owed(tree, out)
     }
 
     /// Write the month file of `month` again with the keys of `columns` out of its daily lists,
@@ -180,11 +215,13 @@ impl Rollups {
     /// a torn tail by form 2 and mark the month. A rewrite holds the writer for the read and the
     /// write of one month file.
     ///
+    /// A file of a later version gives [`Rewritten::Later`], and one past the budget of its scan
+    /// [`Rewritten::Damaged`]: neither is written, and the file of the rollups closes.
+    ///
     /// # Errors
     ///
-    /// A file of a later version or past the budget of its scan, a frame in memory that does not
-    /// read, or a step of the rewrite that failed. The old file stays until the rename, and the
-    /// file of the rollups closes.
+    /// A frame in memory that does not read, or a step of the rewrite that failed. The old file
+    /// stays until the rename, and the file of the rollups closes.
     pub fn rewrite_month(
         &mut self,
         tree: &Tree,
@@ -208,6 +245,10 @@ impl Rollups {
             self.purge_held(month, columns)?;
             return Ok(Rewritten::Gone);
         };
+        if let Some(kept) = Rewritten::of(&read) {
+            self.close_month(month);
+            return Ok(kept);
+        }
         if known.is_some_and(|known| read.valid_end() > known) {
             tracing::warn!(target: TARGET, path = read.path, "a month file holds a frame that the rollups did not write, and its purge goes again");
             self.close_month(month);
@@ -254,6 +295,30 @@ impl Rollups {
         }
         Ok(())
     }
+}
+
+/// Write the month file of `month` of `tree` again by form 2, under `out`, with the keys of
+/// `columns` out of its daily lists, where no rollups run in this process: no file of them is open,
+/// so nothing syncs first and the file cannot grow under the read. What the rewrite did, as
+/// [`Rollups::rewrite_month`] says.
+///
+/// # Errors
+///
+/// A read or a step of the rewrite that failed. The old file stays until the rename.
+pub fn rewrite_alone(
+    tree: &Tree,
+    out: &BackupsOut,
+    month: (i32, u8),
+    columns: &[Column],
+) -> Result<Rewritten, MonthError> {
+    let Some(read) = read_month(tree, month.0, month.1)? else {
+        return Ok(Rewritten::Gone);
+    };
+    if let Some(kept) = Rewritten::of(&read) {
+        return Ok(kept);
+    }
+    rewrite_purged(tree, out, &read, columns)?;
+    Ok(Rewritten::Done)
 }
 
 /// Write the month file of `read` again by form 2, under `out`, with the keys of `columns` out of

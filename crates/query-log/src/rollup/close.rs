@@ -243,6 +243,53 @@ pub struct Pending {
     bytes: usize,
 }
 
+/// What a pass over the days that owe their daily lists came to.
+#[derive(Debug)]
+pub enum Owing {
+    /// A purge runs, and holds the daily lists: nothing is written.
+    Purging,
+    /// A seal waits for its commit, or frames of the start wait for their count: a day can still
+    /// take a seal, so the end of a purge writes nothing yet.
+    Waits,
+    /// Every day before the day of the open hour that owed its lists has them now.
+    Written,
+    /// A backup holds `rollups.lock` for its cut, or the lock for the repair of a month file: the
+    /// days that wait stay owed, and no step failed.
+    Backup,
+    /// A day stays owed, for the first reason that a step of the pass failed.
+    Left(Left),
+}
+
+/// Why a day stays owed after a pass.
+#[derive(Debug)]
+pub enum Left {
+    /// `rollups.lock` did not open.
+    Lock(String),
+    /// The hourly lists of a day did not read.
+    Read(String),
+    /// The write of the daily lists of a day failed.
+    Write(MonthError),
+}
+
+impl Owing {
+    /// Whether the close that ran the pass waits for its next try: a backup held it, or the lock
+    /// of the month files did not open.
+    #[must_use]
+    pub const fn stalls(&self) -> bool {
+        matches!(self, Self::Backup | Self::Left(Left::Lock(_)))
+    }
+}
+
+impl std::fmt::Display for Left {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Lock(why) => write!(f, "the lock of the month files: {why}"),
+            Self::Read(why) => write!(f, "the hourly lists did not read: {why}"),
+            Self::Write(error) => write!(f, "the write of the daily lists: {error}"),
+        }
+    }
+}
+
 /// The daily lists that a day owes: the seals that meet it, and the reads of its hourly lists
 /// that failed.
 #[derive(Debug, Default)]
@@ -579,7 +626,7 @@ impl Rollups {
         self.waiting = None;
         // The daily lists read no list of a segment that went.
         self.forget_all(log);
-        if self.write_owed(log.tree(), log.held()) {
+        if self.write_owed(log.tree(), log.held()).stalls() {
             return Closed::Waits(self.stall_why());
         }
         Closed::Done
@@ -985,11 +1032,11 @@ impl Rollups {
     /// Write the daily lists of each day before the day of the open hour that owes them. A day
     /// whose lists fail stays owed, for the next close, and the days after it go on. A debt or a
     /// list of a day before the days of the stats goes first. The pass runs under one shared hold
-    /// of `rollups.lock`, taken with no wait. Whether a backup stalled it: then the days that it
-    /// did not write stay owed.
-    pub(super) fn write_owed(&mut self, tree: &Tree, out: Option<&BackupsOut>) -> bool {
+    /// of `rollups.lock`, taken with no wait. What it came to: where a backup stalled it, or a step
+    /// failed, the days that it did not write stay owed.
+    pub(super) fn write_owed(&mut self, tree: &Tree, out: Option<&BackupsOut>) -> Owing {
         if self.purging {
-            return false;
+            return Owing::Purging;
         }
         let first_day = self.first_day();
         self.owed.retain(|day, _| *day >= first_day);
@@ -999,12 +1046,16 @@ impl Rollups {
         let today = day_of(self.counting.open().start());
         let days: Vec<i64> = self.owed.range(..today).map(|(day, _)| *day).collect();
         if days.is_empty() {
-            return false;
+            return Owing::Written;
         }
         let Some(_hold) = self.hold_months(tree) else {
-            return true;
+            return match &self.tries.stalled {
+                Some(Stall::Lock(why)) => Owing::Left(Left::Lock(why.clone())),
+                _ => Owing::Backup,
+            };
         };
         let mut stalled = false;
+        let mut left: Option<Left> = None;
         for day in days {
             let tries = self.owed.get(&day).map_or(0, |owed| owed.tries);
             let (mut hours, lists) = match self.day_lists(tree, day, tries >= OWED_TRIES) {
@@ -1014,6 +1065,7 @@ impl Rollups {
                     if let Some(owed) = self.owed.get_mut(&day) {
                         owed.tries = owed.tries.saturating_add(1);
                     }
+                    left.get_or_insert(Left::Read(why));
                     continue;
                 }
             };
@@ -1031,13 +1083,21 @@ impl Rollups {
                 if self.warns(kept) {
                     tracing::warn!(target: TARGET, day, %error, "the daily lists of a day were not written, and go at the next close");
                 }
+                if !kept {
+                    left.get_or_insert(Left::Write(error));
+                }
                 continue;
             }
             self.tries.kept_warned = false;
             self.owed.remove(&day);
             self.hourly.retain(|_, (hour, _)| day_of(*hour) != day);
         }
-        stalled
+        // A backup that held a day goes first, as the close that ran the pass waits for it.
+        match (stalled, left) {
+            (true, _) => Owing::Backup,
+            (false, Some(left)) => Owing::Left(left),
+            (false, None) => Owing::Written,
+        }
     }
 
     /// The hours of `day` that its lists miss and that they name, and the sum of the lists of its

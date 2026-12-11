@@ -9,7 +9,7 @@ use std::path::Path;
 use rustix::io::Errno;
 
 use super::bench::{Bench, in_the_log, in_the_seals, same};
-use super::close::{Closed, Log};
+use super::close::{Closed, Log, Owing};
 use super::hour::OPEN_HOUR;
 use super::hour_tests::{DAY, row};
 use super::month::{MonthFile, Months, month_of, month_path, read_month};
@@ -1353,4 +1353,264 @@ fn a_start_whose_close_waits_purges_in_the_run_from_its_wait() {
         assert!(hourly_names(&bench, hour).is_empty(), "{hour}");
     }
     counted_once(root.path());
+}
+
+/// A run with a question of `a.example` on [`DAY`], the close of that day while a purge of the
+/// names runs, and a question of `b.example` the next day: the day of [`H`] owes its lists.
+fn owed_under_a_purge(root: &Path) -> Bench {
+    let mut bench = Bench::fresh(root, H + MINUTE);
+    bench.rows(
+        vec![row(0, H + 2 * MINUTE, Some("a.example"), 1)],
+        OneIn::EVERY,
+    );
+    bench.flush(H + HOUR_MS + MINUTE);
+    bench.rollups.purge(&[Column::Name]).unwrap();
+    bench.flush(DAY + DAY_MS + MINUTE);
+    bench.rows(
+        vec![row(0, DAY + DAY_MS + 2 * MINUTE, Some("b.example"), 2)],
+        OneIn::EVERY,
+    );
+    assert!(bench.rollups.owed.contains_key(&DAY));
+    assert!(daily_keys(root, H).is_empty());
+    bench
+}
+
+/// The end of a purge while a seal waits for its commit: nothing is written, the purge stays,
+/// and the day stays owed. Once the seal is on the disk, the end of the purge writes the day.
+/// Break: no look at a seal that waits in `purged_under`.
+#[test]
+fn the_end_of_a_purge_waits_for_a_seal_that_waits() {
+    let root = tempfile::tempdir().unwrap();
+    let recorder = Recorder::attach(root.path());
+    let mut bench = owed_under_a_purge(root.path());
+    recorder.fail(Step::Write, &month_file(H), Errno::NOSPC);
+    let closed = bench.flush(DAY + DAY_MS + HOUR_MS + MINUTE);
+    assert!(matches!(closed, Closed::Waits(_)), "{closed:?}");
+    assert!(bench.rollups.pending.is_some());
+    assert!(bench.rollups.replay.is_none());
+    let owing = bench.rollups.purged_under(&bench.log.tree, None);
+    assert!(matches!(owing, Owing::Waits), "{owing:?}");
+    assert!(bench.rollups.purging());
+    assert!(bench.rollups.owed.contains_key(&DAY));
+    assert!(daily_keys(root.path(), H).is_empty());
+    assert_eq!(
+        bench.close(DAY + DAY_MS + HOUR_MS + 2 * MINUTE),
+        Closed::Done
+    );
+    let owing = bench.rollups.purged_under(&bench.log.tree, None);
+    assert!(matches!(owing, Owing::Written), "{owing:?}");
+    let daily = daily_keys(root.path(), H);
+    assert_eq!(daily.len(), 1, "{daily:?}");
+    assert!(daily[0].1.is_empty());
+}
+
+/// The end of a purge while frames of a start wait for their count, with no seal that waits: a
+/// backup held `rollups.lock` at the first seal of the replay, so the replay waits before any
+/// seal was tried. Nothing is written, and the purge stays. Break: no look at the replay in
+/// `purged_under`.
+#[test]
+fn the_end_of_a_purge_waits_for_the_frames_of_a_start() {
+    let root = tempfile::tempdir().unwrap();
+    let _recorder = Recorder::attach(root.path());
+    let mut bench = Bench::fresh(root.path(), H + MINUTE);
+    bench.rows_raw(
+        vec![row(0, H + 2 * MINUTE, Some("a.example"), 1)],
+        OneIn::EVERY,
+    );
+    bench.rows_raw(
+        vec![row(0, H + DAY_MS + 2 * MINUTE, Some("b.example"), 2)],
+        OneIn::EVERY,
+    );
+    bench.log.seal_for_redaction();
+    Log::sync(&mut bench.log).unwrap();
+    drop(bench);
+    let telemetry = root.path().join("telemetry");
+    crate::backup::make_lock(&telemetry).unwrap();
+    let cut = crate::backup::hold_cut(&telemetry).unwrap().unwrap();
+    let keep_out: std::sync::Arc<dyn KeepBackupsOut> =
+        std::sync::Arc::new(|| Ok(Some(Box::new(()) as Hold)));
+    let at = (H + DAY_MS + HOUR_MS + MINUTE, OPEN_HOUR, 400);
+    let purge: Option<(&[Column], Option<u64>)> = Some((&[Column::Name], Some(1)));
+    let (mut bench, closed) = Bench::try_start_purging(root.path(), at, keep_out, purge).unwrap();
+    assert!(matches!(closed, Closed::Waits(_)), "{closed:?}");
+    assert!(bench.rollups.replay.is_some());
+    assert!(bench.rollups.pending.is_none());
+    let owing = bench.rollups.purged_under(&bench.log.tree, None);
+    assert!(matches!(owing, Owing::Waits), "{owing:?}");
+    assert!(bench.rollups.purging());
+    drop(cut);
+    assert_eq!(bench.close(H + DAY_MS + HOUR_MS + 2 * MINUTE), Closed::Done);
+    assert!(bench.rollups.replay.is_none());
+    let owing = bench.rollups.purged_under(&bench.log.tree, None);
+    assert!(matches!(owing, Owing::Written), "{owing:?}");
+    let daily = daily_keys(root.path(), H);
+    assert_eq!(daily.len(), 1, "{daily:?}");
+    assert!(daily[0].1.is_empty(), "{daily:?}");
+}
+
+/// What a pass over the owed days gives: written, a backup that holds `rollups.lock`, a lock
+/// that does not open, and a write that fails. A close waits for the backup and for the lock as
+/// before, and not for a failed write. Break: the close does not wait for a backup.
+#[test]
+fn a_pass_over_the_owed_days_gives_what_it_came_to() {
+    let root = tempfile::tempdir().unwrap();
+    let recorder = Recorder::attach(root.path());
+    let mut bench = owed_under_a_purge(root.path());
+    assert!(matches!(
+        bench.rollups.write_owed(&bench.log.tree, None),
+        Owing::Purging
+    ));
+    bench.rollups.purging = false;
+    let telemetry = root.path().join("telemetry");
+    crate::backup::make_lock(&telemetry).unwrap();
+    let cut = crate::backup::hold_cut(&telemetry).unwrap().unwrap();
+    let owing = bench.rollups.write_owed(&bench.log.tree, None);
+    assert!(matches!(owing, Owing::Backup), "{owing:?}");
+    assert!(owing.stalls());
+    assert!(matches!(
+        bench.close(DAY + DAY_MS + HOUR_MS + MINUTE),
+        Closed::Waits(_)
+    ));
+    drop(cut);
+    recorder.fail(Step::Write, &month_file(H), Errno::NOSPC);
+    let owing = bench.rollups.write_owed(&bench.log.tree, None);
+    assert!(
+        matches!(&owing, Owing::Left(super::close::Left::Write(error)) if error.no_space()),
+        "{owing:?}"
+    );
+    assert!(!owing.stalls());
+    let lock = telemetry.join("rollups.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    let owing = bench.rollups.write_owed(&bench.log.tree, None);
+    assert!(
+        matches!(owing, Owing::Left(super::close::Left::Lock(_))),
+        "{owing:?}"
+    );
+    assert!(owing.stalls());
+    std::fs::remove_dir(&lock).unwrap();
+    let owing = bench.rollups.write_owed(&bench.log.tree, None);
+    assert!(matches!(owing, Owing::Written), "{owing:?}");
+    assert!(!bench.rollups.owed.contains_key(&DAY));
+    assert!(matches!(
+        bench.rollups.write_owed(&bench.log.tree, None),
+        Owing::Written
+    ));
+}
+
+/// A pass whose hourly lists do not read gives the read as its reason, and the close does not
+/// wait for it. Break: a failed read gives `Written`.
+#[test]
+fn a_pass_whose_hourly_lists_do_not_read_gives_the_read() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let _recorder = Recorder::attach(root.path());
+    let mut bench = owed_under_a_purge(root.path());
+    bench.rollups.purging = false;
+    bench.rollups.hourly.clear();
+    let telemetry = root.path().join("telemetry");
+    let segments = super::bench::segment_paths(&telemetry);
+    for path in &segments {
+        std::fs::set_permissions(telemetry.join(path), std::fs::Permissions::from_mode(0o000))
+            .unwrap();
+    }
+    let owing = bench.rollups.write_owed(&bench.log.tree, None);
+    for path in &segments {
+        std::fs::set_permissions(telemetry.join(path), std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+    }
+    assert!(
+        matches!(owing, Owing::Left(super::close::Left::Read(_))),
+        "{owing:?}"
+    );
+    assert!(!owing.stalls());
+    assert!(bench.rollups.owed.contains_key(&DAY));
+}
+
+/// Append to the month file of `at` under `root` candidates every 32 bytes whose lengths reach the
+/// end of the file and whose CRC fails: each costs the look ahead its whole length, so the scan
+/// runs out of its budget.
+pub(super) fn past_budget(path: &Path) {
+    let template = frame::write(900, &Body::Mark(Mark::Day(DAY))).unwrap();
+    let candidates: usize = 40_000;
+    let mut tail = Vec::new();
+    for n in 0..candidates {
+        let mut header = template[..32].to_vec();
+        let left = ((candidates - n) * 32).saturating_sub(frame::HEADER_BYTES) as u32;
+        header[8..12].copy_from_slice(&(frame::HEADER_BYTES as u32).to_le_bytes());
+        header[12..16].copy_from_slice(&left.min(frame::MAX_BODY as u32).to_le_bytes());
+        header[16..20].copy_from_slice(&0u32.to_le_bytes());
+        tail.extend_from_slice(&header);
+    }
+    let mut bytes = std::fs::read(path).unwrap();
+    bytes.extend_from_slice(&tail);
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// A frame of a later version, number `number`: version 2, with its CRC written again.
+fn later_mark(number: u32) -> Vec<u8> {
+    let mut bytes = frame::write(number, &Body::Mark(Mark::Day(DAY))).unwrap();
+    bytes[6] = 2;
+    let crc = frame::crc_for(&bytes).unwrap();
+    bytes[frame::CRC_AT..frame::CRC_AT + 4].copy_from_slice(&crc.to_le_bytes());
+    bytes
+}
+
+/// A rewrite by the rollups and a rewrite alone give a file of a later version as `Later` and a
+/// file past the budget of its scan as `Damaged`, and write neither. A rewrite alone gives a gone
+/// file as `Gone`, and writes a file of today with no key. Break: a file past the budget gives
+/// `Later`.
+#[test]
+fn a_rewrite_names_a_later_and_a_damaged_month_file() {
+    let root = tempfile::tempdir().unwrap();
+    let _recorder = Recorder::attach(root.path());
+    let mut bench = two_days(root.path());
+    let path = root.path().join(month_file(H));
+    let whole = std::fs::read(&path).unwrap();
+    let out = bench.log.tree.backups_out().unwrap().unwrap();
+    let month = month_of(H);
+    assert_eq!(
+        super::redact::rewrite_alone(&bench.log.tree, &out, (1999, 1), &[Column::Name]).unwrap(),
+        Rewritten::Gone
+    );
+    let mut later = whole.clone();
+    later.extend_from_slice(&later_mark(800));
+    std::fs::write(&path, &later).unwrap();
+    for rewritten in [
+        bench
+            .rollups
+            .rewrite_month(&bench.log.tree, &out, month, &[Column::Name])
+            .unwrap(),
+        super::redact::rewrite_alone(&bench.log.tree, &out, month, &[Column::Name]).unwrap(),
+    ] {
+        assert_eq!(rewritten, Rewritten::Later);
+        assert_eq!(std::fs::read(&path).unwrap(), later);
+    }
+    std::fs::write(&path, &whole).unwrap();
+    past_budget(&path);
+    let damaged = std::fs::read(&path).unwrap();
+    for rewritten in [
+        bench
+            .rollups
+            .rewrite_month(&bench.log.tree, &out, month, &[Column::Name])
+            .unwrap(),
+        super::redact::rewrite_alone(&bench.log.tree, &out, month, &[Column::Name]).unwrap(),
+    ] {
+        assert_eq!(rewritten, Rewritten::Damaged);
+        assert_eq!(std::fs::read(&path).unwrap(), damaged);
+    }
+    std::fs::write(&path, &whole).unwrap();
+    assert_eq!(
+        super::redact::rewrite_alone(&bench.log.tree, &out, month, &[Column::Name]).unwrap(),
+        Rewritten::Done
+    );
+    let daily = daily_keys(root.path(), H);
+    assert!(!daily.is_empty());
+    assert!(
+        daily.iter().all(|(_, names, _)| names.is_empty()),
+        "{daily:?}"
+    );
 }

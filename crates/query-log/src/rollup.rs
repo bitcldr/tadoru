@@ -55,7 +55,9 @@ mod seal_damage_tests;
 #[cfg(test)]
 mod start_tests;
 
-pub use close::{Closed, HOURLY_KEPT, Log, LogFault, OWED_TRIES, Origin, Rollups, target_before};
+pub use close::{
+    Closed, HOURLY_KEPT, Left, Log, LogFault, OWED_TRIES, Origin, Owing, Rollups, target_before,
+};
 pub use count::{Counting, MAX_CORRECTIONS, Plan};
 pub use frames::{
     Checked, Scan, Segment, each_frame, frames_checked, frames_of, hourly_lists, load,
@@ -73,7 +75,7 @@ pub use month::{
     SealKey, corrections_len, month_days, month_of, month_path, months, parse_month, read_month,
     repair, set_aside_unreadable,
 };
-pub use redact::{Due, EARLY_SEALS_A_DAY, NoShare, Rewritten, SealWaits};
+pub use redact::{Due, EARLY_SEALS_A_DAY, NoShare, Rewritten, SealWaits, rewrite_alone};
 pub use runs::Runs;
 pub use start::{Found, StartError};
 

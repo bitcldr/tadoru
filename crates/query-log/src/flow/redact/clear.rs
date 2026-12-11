@@ -37,8 +37,11 @@ pub(in crate::flow) enum Refused {
     /// It holds a frame of a later version: this build passes it over, and a later step deletes
     /// it.
     Later,
-    /// No build can clear it, or a frame of it cannot be written again, for this reason. No try
-    /// changes either.
+    /// No build can read it in full, for this reason: it holds no head, its first valid frame is
+    /// no head, or it holds frames past the budget of its scan. Its rows can hold values that no
+    /// build can clear, so step 4 deletes it.
+    Damaged(String),
+    /// A frame of it or its trailer cannot be written again, for this reason. No try changes it.
     Failed(String),
 }
 
@@ -49,9 +52,9 @@ pub(in crate::flow) enum Refused {
 /// # Errors
 ///
 /// [`Refused::Other`] where the head of the file names another store or number.
-/// [`Refused::Later`] where it holds a frame of a later version. [`Refused::Failed`] where its
-/// first valid frame is no head, where it holds frames past the budget of its scan, or where a
-/// frame or the trailer cannot be written.
+/// [`Refused::Later`] where it holds a frame of a later version. [`Refused::Damaged`] where it
+/// holds no head, where its first valid frame is no head, or where it holds frames past the budget
+/// of its scan. [`Refused::Failed`] where a frame or the trailer cannot be written.
 pub(in crate::flow) fn clear_segment(
     path: &str,
     bytes: &[u8],
@@ -61,6 +64,7 @@ pub(in crate::flow) fn clear_segment(
     purge: &[Column],
 ) -> Result<Cleared, Refused> {
     let failed = |why: String| Refused::Failed(format!("{path}: {why}"));
+    let damaged = |why: &str| Refused::Damaged(format!("{path}: {why}"));
     let mut cleared = Cleared {
         bytes: Vec::new(),
         entries: Vec::new(),
@@ -87,7 +91,7 @@ pub(in crate::flow) fn clear_segment(
                 if header.kind != Kind::TrailerPart {
                     if !headed {
                         let Body::Head(head) = &body else {
-                            return Err(failed("its first valid frame is no head".to_owned()));
+                            return Err(damaged("its first valid frame is no head"));
                         };
                         if (head.store, head.segment) != of {
                             return Err(Refused::Other);
@@ -120,9 +124,7 @@ pub(in crate::flow) fn clear_segment(
                 after: After::Unknown,
                 ..
             } => {
-                return Err(failed(
-                    "it holds frames past the budget of its scan".to_owned(),
-                ));
+                return Err(damaged("it holds frames past the budget of its scan"));
             }
             State::TornTail
             | State::Corrupt {
@@ -132,7 +134,7 @@ pub(in crate::flow) fn clear_segment(
         }
     }
     if !headed {
-        return Err(failed("it holds no head".to_owned()));
+        return Err(damaged("it holds no head"));
     }
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let end = cleared.bytes.len() as u64;

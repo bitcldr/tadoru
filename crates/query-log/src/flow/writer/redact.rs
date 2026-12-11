@@ -45,6 +45,7 @@ use crate::frame::{
 use crate::rollup::{Closed, Due, hour_of};
 use crate::segment::Rule;
 
+mod months;
 mod rewrite;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
@@ -82,6 +83,10 @@ const AGAIN: Duration = Duration::from_secs(1);
 /// The failed tries in a row of one operation after the seal of step 3, at which the job stalls
 /// in the run.
 const AGAIN_TRIES: u32 = 60;
+
+/// The rewrites in a row of one month file that found it grown, at which the job stalls in the
+/// run. Each goes again at the next tick.
+const GREW_TRIES: u32 = 10;
 
 /// The names of deleted files that a job lists one by one. Past them, the last item counts the
 /// rest.
@@ -123,6 +128,10 @@ struct Work {
     tries: Vec<(Operation, u32)>,
     /// The last take of the hold failed: the log warns once for a run of takes that fail.
     hold_failed: bool,
+    /// The daily lists that the purge of the job held are owed: set where step 4 ends, and at a
+    /// turn past step 4 where the rollups purge. Two things clear it: a pass that wrote every owed
+    /// day, and a turn with the rollups off, as no daily lists can be written then.
+    lists_owed: bool,
 }
 
 impl Work {
@@ -137,6 +146,7 @@ impl Work {
             owed_next: Duration::ZERO,
             tries: Vec::new(),
             hold_failed: false,
+            lists_owed: false,
         }
     }
 }
@@ -158,10 +168,11 @@ enum Step {
     Sealed(Boundary),
     /// Step 3.8: the hour that still needs a seal.
     Close(JobDue),
-    /// Step 4: the segments up to the boundary, one at a time past the cursor, by rising number.
+    /// Step 4: the segments up to the boundary, one at a time past the cursor, by rising number,
+    /// then with a purge each month file, by rising year and month.
     Rewrite,
-    /// Step 4 ended for the segments. The month files and steps 5 and 6 are not built yet, so
-    /// the job has no turn but the owed start of the rollups.
+    /// Step 4 ended. Steps 5 and 6 are not built yet, so the job has no turn but the owed start of
+    /// the rollups and the daily lists that the purge held.
     Cleared,
     /// Step 1 could not end in this run: a folder that the layer does not trust, or a list, a
     /// write of the job file or a delete that failed in each try. The job goes on from step 1 at
@@ -182,6 +193,12 @@ enum Operation {
     Close,
     /// One write of step 4 on the segment of this number.
     Segment(u64, Write),
+    /// The list of the month files in step 4.
+    Months,
+    /// One write of step 4 on the month file of this number, `year * 12 + month - 1`.
+    Month(u64, Write),
+    /// The daily lists that the purge held, after step 4.
+    Lists,
 }
 
 /// A write of step 4 on one file, which the rule of tries counts apart from each other write.
@@ -197,6 +214,12 @@ enum Write {
     Remove,
     Rename,
     Cursor,
+    /// The rewrite of a month file, from its read to its rename.
+    Rewrite,
+    /// A rewrite of a month file that found it grown past what the rollups wrote.
+    Grew,
+    /// The name of a damaged month file in the list of the job.
+    List,
 }
 
 impl std::fmt::Display for Operation {
@@ -204,22 +227,37 @@ impl std::fmt::Display for Operation {
         f.write_str(match self {
             Self::Boundary => "the write of the boundary",
             Self::Close => "the close of the hour of the boundary",
+            Self::Months => "the list of the month files",
+            Self::Lists => "the write of the daily lists",
+            Self::Month(number, write) => {
+                let (year, month) = (number / 12, number % 12 + 1);
+                return write!(f, "{} of month file {year}-{month:02}", write.name());
+            }
             Self::Segment(number, write) => {
-                let write = match write {
-                    Write::Hold => "the hold",
-                    Write::Read => "the read",
-                    Write::Clear => "the clear",
-                    Write::InWork => "the write of the file in work",
-                    Write::New => "the write of the .new",
-                    Write::Check => "the check of the path",
-                    Write::Delete => "the delete of the .new",
-                    Write::Remove => "the delete of the segment",
-                    Write::Rename => "the rename",
-                    Write::Cursor => "the write of the cursor",
-                };
-                return write!(f, "{write} of segment {number}");
+                return write!(f, "{} of segment {number}", write.name());
             }
         })
+    }
+}
+
+impl Write {
+    /// The name of the write, for the log and the health.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Hold => "the hold",
+            Self::Read => "the read",
+            Self::Clear => "the clear",
+            Self::InWork => "the write of the file in work",
+            Self::New => "the write of the .new",
+            Self::Check => "the check of the path",
+            Self::Delete => "the delete of the .new",
+            Self::Remove => "the delete of the file",
+            Self::Rename => "the rename",
+            Self::Cursor => "the write of the cursor",
+            Self::Rewrite => "the rewrite",
+            Self::Grew => "the rewrite of a file that grew",
+            Self::List => "the list of the file in the job",
+        }
     }
 }
 
@@ -311,7 +349,8 @@ impl Redaction {
         match work.step {
             Step::Drain(old) => shared.epoch_drained(old) || now >= self.next_look,
             Step::Pausing => acked || now >= self.next_look,
-            Step::Cleared | Step::Stopped => work.rollups_owed && now >= self.next_look,
+            Step::Cleared => (work.rollups_owed || work.lists_owed) && now >= self.next_look,
+            Step::Stopped => work.rollups_owed && now >= self.next_look,
             Step::Stalled => false,
             _ => now >= self.next_look,
         }
@@ -329,7 +368,8 @@ impl Redaction {
             .as_ref()
             .filter(|work| match work.step {
                 Step::Stalled => false,
-                Step::Cleared | Step::Stopped => work.rollups_owed,
+                Step::Cleared => work.rollups_owed || work.lists_owed,
+                Step::Stopped => work.rollups_owed,
                 _ => true,
             })
             .map(|_| self.next_look);
@@ -876,10 +916,14 @@ impl Writer {
             Step::Close(due) => self.step_close(due),
             Step::Rewrite => self.step_rewrite(),
             Step::Cleared | Step::Stopped => {
+                let paying = step == Step::Cleared && self.pay_lists();
                 if let Some(work) = self.redaction.work.as_ref()
                     && work.rollups_owed
                 {
-                    self.redaction.next_look = work.owed_next;
+                    self.redaction.next_look = match paying {
+                        true => self.redaction.next_look.min(work.owed_next),
+                        false => work.owed_next,
+                    };
                 }
             }
             Step::Stalled => {}
@@ -1094,7 +1138,8 @@ impl Writer {
             }
         };
         if let Some(why) = found.kept() {
-            tracing::warn!(target: TARGET, %why, "the rollups stay off, though a redaction deleted the segment that held them off");
+            tracing::warn!(target: TARGET, %why, "the rollups stay off, though a redaction deleted the file that held them off");
+            self.shared.restop_rollups(why);
             return self.rollups_done();
         }
         let mut segments = self.retain.numbered();
@@ -1115,6 +1160,15 @@ impl Writer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(self.shared.rollups_stopped().is_some());
+        #[cfg(test)]
+        if crate::flow::redact::damaged_tests::FAILED_STARTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|root| root == self.tree.path())
+        {
+            return self.owed_failed("a test fails the start".to_owned());
+        }
         self.start_rollups(found, segments, purge.as_ref());
         match self.rollups.is_some() {
             true => {
@@ -1489,7 +1543,9 @@ impl Writer {
 
     /// A try of `operation` after the seal failed for `why`. The hold drops. An error that no try
     /// clears (`lasting`) stalls the job at once. Another counts one try of `operation` alone, and
-    /// the next comes after [`AGAIN`]: at [`AGAIN_TRIES`] in a row, the job stalls.
+    /// the next comes after [`AGAIN`]: at [`AGAIN_TRIES`] in a row, the job stalls. A month file
+    /// that grew under its rewrite (`Write::Grew`) goes again at the next [`TICK`] instead, and
+    /// stalls the job at [`GREW_TRIES`] in a row.
     fn failed_try(&mut self, operation: Operation, why: &str, lasting: bool) {
         self.redaction.held = None;
         #[cfg(test)]
@@ -1512,13 +1568,18 @@ impl Writer {
                 1
             }
         };
-        if lasting || tries >= AGAIN_TRIES {
+        // A month file that grew under its rewrite goes again at the next tick, 10 times at most.
+        let (most, again) = match operation {
+            Operation::Month(_, Write::Grew) => (GREW_TRIES, TICK),
+            _ => (AGAIN_TRIES, AGAIN),
+        };
+        if lasting || tries >= most {
             return self.stall(format!(
                 "the job of a redaction stalled after its seal, at {operation}, after {tries} tries: {why}"
             ));
         }
         tracing::warn!(target: TARGET, %operation, tries, why, "an operation of a redaction after its seal failed, and is tried again");
-        self.redaction.next_look = self.shared.clock.mono() + AGAIN;
+        self.redaction.next_look = self.shared.clock.mono() + again;
     }
 
     /// `operation` ended well: the count of its failed tries goes. Only this clears it.

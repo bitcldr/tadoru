@@ -22,13 +22,19 @@ pub(in crate::flow) mod clear;
 #[cfg(test)]
 mod clear_tests;
 #[cfg(test)]
+pub(in crate::flow) mod damaged_tests;
+#[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
 mod forget_tests;
 #[cfg(test)]
 mod head_tests;
 #[cfg(test)]
+mod lists_tests;
+#[cfg(test)]
 mod lock_tests;
+#[cfg(test)]
+mod months_tests;
 #[cfg(test)]
 mod owed_tests;
 #[cfg(test)]
