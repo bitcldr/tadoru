@@ -25,6 +25,8 @@ mod shared;
 mod writer;
 
 #[cfg(test)]
+mod bound_tests;
+#[cfg(test)]
 mod counts_tests;
 #[cfg(test)]
 mod held_tests;

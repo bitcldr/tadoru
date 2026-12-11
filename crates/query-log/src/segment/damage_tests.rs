@@ -18,8 +18,9 @@ use super::read::{self, First, Footing, Reading, Trailing};
 use super::start_tests::{FIRST, begin, ids, later, read_file, segment_paths, shape_of};
 use super::tests::{DAY, HOUR, STORE, free, opened, rows, store};
 use super::*;
+use crate::HOUR_MS;
 use crate::durable::{SetAside, Step, Tree};
-use crate::frame::{self, Body, HEADER_BYTES, Head, IndexEntry, Kind, MAX_BODY};
+use crate::frame::{self, Body, HEADER_BYTES, Head, HeadBound, IndexEntry, Kind, MAX_BODY};
 use crate::index::INDEX_CACHE;
 use crate::page::{Cursor, Direction, Order, Page, Sort};
 use crate::reads::testing::{Asked, TestLog, read as read_page};
@@ -62,6 +63,7 @@ fn head(segment: u64) -> Vec<u8> {
             store: STORE,
             segment,
             opened_at: DAY,
+            bound: HeadBound::Unknown,
         }),
     )
     .unwrap()
@@ -1000,18 +1002,29 @@ fn every_head_lies_within_the_bounds_of_a_head() {
         }
         let segment = next() >> (next() % 64);
         let opened_at = (next() as i64) >> (next() % 64);
+        // Each state of the bound, and an hour of every length of varint, at the start of an hour.
+        let hour = ((next() as i64) >> (next() % 64)).div_euclid(HOUR_MS) * HOUR_MS;
+        let bound = match n % 4 {
+            0 => HeadBound::Unknown,
+            1 => HeadBound::Empty,
+            policy => HeadBound::Open {
+                hour,
+                policy: policy == 3,
+            },
+        };
         let frame = frame::write(
             0,
             &Body::Head(Head {
                 store,
                 segment,
                 opened_at,
+                bound,
             }),
         )
         .unwrap();
         assert!(
             (least..=most).contains(&frame.len()),
-            "{} for {store:?} {segment} {opened_at}",
+            "{} for {store:?} {segment} {opened_at} {bound:?}",
             frame.len()
         );
         assert!(!read::head_cut(&frame[..frame.len()]));

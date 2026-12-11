@@ -385,6 +385,7 @@ fn a_lost_seal_whose_input_went_counts_its_hour_too_low_as_an_estimate() {
         floor,
         open: None,
         keep_newest: true,
+        keep: None,
         slot: false,
     };
     let pruned = prune(&tree, &out, &account, &mut segments, &ask);

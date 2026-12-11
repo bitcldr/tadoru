@@ -78,6 +78,7 @@ fn the_trailer_of_a_sealed_file_gives_its_index_and_a_damaged_part_or_head_does_
             store: STORE,
             segment: 1,
             opened_at: DAY,
+            bound: frame::HeadBound::Unknown,
         },
         7,
     );

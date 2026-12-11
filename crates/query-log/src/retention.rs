@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 pub use account::{Account, Held, Hold, NoRoom, Policy, Usage};
 pub use charge::{allocation_blocks, depth, entries_of, split_blocks};
-pub use prune::{Ask, Bound, Pruned, prune};
+pub use prune::{Ask, Bound, Pruned, carrier, prune};
 
 use crate::durable::{DurableError, Tree};
 

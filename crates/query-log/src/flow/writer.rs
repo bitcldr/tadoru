@@ -57,7 +57,8 @@ use super::{FLUSH_BYTES, FLUSH_EVERY, FLUSH_ROWS, PUBLISH_ROWS, RETRY_ROOM, TAKE
 use super::{Settings, begin, panicked};
 use crate::durable::Tree;
 use crate::frame::{
-    Body, CountGroup, Counters, Gap, GapCause, MAX_HEADER, Position, Row, Run, Unwritable,
+    Body, CountGroup, Counters, Gap, GapCause, HeadBound, MAX_HEADER, Position, Row, Run,
+    Unwritable,
 };
 use crate::part::{Ids, Part};
 use crate::rollup::{
@@ -175,6 +176,12 @@ pub(crate) struct Writer {
     months_due: bool,
     /// A close or the start of the rollups holds them, apart from the writer.
     closing: bool,
+    /// The bound of the rollups at the time that a close took them. A segment that opens in the
+    /// close takes it. The start of the rollups saves `Unknown`, as its frames wait for their
+    /// count.
+    taken_bound: HeadBound,
+    /// The start opened its segment with no bound, and the bound roll has not run yet.
+    bound_owed: bool,
     /// The segments that a prune deleted while a close held the rollups: they forget them at
     /// their next append, before their daily lists, or once the close ends.
     forgotten: Vec<u64>,
@@ -359,6 +366,8 @@ impl Writer {
             wrote_input: false,
             months_due: false,
             closing: false,
+            taken_bound: HeadBound::Unknown,
+            bound_owed: false,
             forgotten: Vec::new(),
             redaction: redact::Redaction::default(),
         }
@@ -385,6 +394,7 @@ impl Writer {
         }
         let now = self.shared.clock.wall_ms();
         self.closing = true;
+        self.taken_bound = HeadBound::Unknown;
         let purge = purge.map(|(columns, boundary)| (columns.as_slice(), *boundary));
         // A job in work keeps no copy of a month file in `set-aside/`, with a purge or not: a
         // request that purges can still join it, and its step 1 does not run again.
@@ -407,6 +417,10 @@ impl Writer {
                 self.take_runs(&mut rollups);
                 self.retain.closed(rollups.take_committed());
                 self.rollups = Some(rollups);
+                self.bound_owed = self
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| !open.bound().is_known());
                 self.close(now, None);
             }
             Err(StartError::Stop(why)) => self.stop(why),
@@ -445,6 +459,7 @@ impl Writer {
     fn close_by(&mut self, now: i64, target: Option<i64>, early: bool) -> Option<Closed> {
         let mut rollups = self.rollups.take()?;
         self.closing = true;
+        self.taken_bound = rollups.open_bound();
         let closed = match (target, early) {
             (_, true) => rollups.close_early(self, now).ok(),
             (Some(target), false) => Some(rollups.close_to(self, now, target)),
@@ -811,6 +826,7 @@ impl Writer {
                         .store(rollups.late_dropped(), Ordering::Release);
                 }
                 if !self.shared.is_stopping() {
+                    self.bound_roll();
                     self.prune(false);
                 }
             }
@@ -840,10 +856,18 @@ impl Writer {
         if self.months_due && !slot {
             self.prune_months(now);
         }
-        let open = self.open.as_ref().map(OpenSegment::place);
-        let deleted = self
-            .retain
-            .turn(&self.tree, self.redaction.held(), now, open, slot);
+        // While the rollups are off, no head that the run writes has a bound, so the prune keeps no
+        // carrier. Where a redaction starts the rollups again in this run, the bound comes back
+        // only with the next head that the roll writes. A carrier that the prune took before then
+        // is gone, so that span has no bound, as after a crash before the next open head.
+        let carry = self.rollups.is_some() || self.closing;
+        let deleted = self.retain.turn(
+            &self.tree,
+            self.redaction.held(),
+            now,
+            (self.open.as_ref(), carry),
+            slot,
+        );
         match self.rollups.as_mut() {
             Some(rollups) => {
                 for number in &deleted {
@@ -1316,7 +1340,7 @@ impl Writer {
         let Some(open) = self.open.take() else {
             return Err(Fault::Again);
         };
-        let (number, opened_at) = (open.number(), open.opened_at());
+        let (number, head) = (open.number(), open.head(self.store));
         let sealed = match open.seal_or_back(rule) {
             Ok(sealed) => sealed,
             // The trailer found no room: the segment stays open and live, and takes no input this
@@ -1332,11 +1356,53 @@ impl Writer {
                 )));
             }
         };
-        self.retain
-            .sealed(segment::of_sealed(&sealed, self.store, opened_at));
+        self.retain.sealed(segment::of_sealed(&sealed, head));
         self.next_number = number + 1;
         self.published = 0;
         self.open_next()
+    }
+
+    /// The bound of the head of a segment that opens now. It is the open hour of the rollups where
+    /// they counted every frame, and the bound at the take where a close holds them. It is
+    /// `Unknown` where they are off or the start still holds them.
+    fn head_bound(&self) -> HeadBound {
+        match (&self.rollups, self.closing) {
+            (Some(rollups), _) => rollups.open_bound(),
+            (None, true) => self.taken_bound,
+            (None, false) => HeadBound::Unknown,
+        }
+    }
+
+    /// The bound roll. Where the start opened its segment with no bound, it seals that segment once
+    /// the rollups counted every frame. The next head then takes their open hour. It runs once for
+    /// each start. It waits for a turn where the trailer, a new head and a slot of the count fit.
+    /// It also waits while a job of a redaction runs. A roll that fails drops no input: the next
+    /// turn tries again.
+    fn bound_roll(&mut self) {
+        if !self.bound_owed {
+            return;
+        }
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        // A roll by another rule gave a head with a bound already.
+        if open.bound().is_known() {
+            self.bound_owed = false;
+            return;
+        }
+        if !matches!(self.head_bound(), HeadBound::Open { .. }) || self.redaction.in_work() {
+            return;
+        }
+        if self.retain.needs_slot() || self.retain.account.fits(segment::ROOM_STEP).is_err() {
+            return;
+        }
+        match self.roll(Rule::Bound) {
+            Ok(()) => self.bound_owed = false,
+            Err(Fault::Stop(why)) => self.stop(why),
+            Err(fault) => {
+                tracing::debug!(target: TARGET, ?fault, "the bound roll of the query log waits for a later turn");
+            }
+        }
     }
 
     /// Open the next segment where none is open.
@@ -1348,12 +1414,12 @@ impl Writer {
             self.prune(true);
         }
         let now = self.shared.clock.wall_ms();
-        let open = segment::open_next(
+        let open = segment::open_next_with(
             &self.tree,
             self.store,
             self.next_number,
-            now,
-            self.size_bound,
+            (now, self.size_bound),
+            self.head_bound(),
         )
         .map_err(|error| match error {
             // The file of the head stands with a head that no sync covers: a second try would

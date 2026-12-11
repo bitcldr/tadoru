@@ -17,7 +17,7 @@ use super::start::{
 };
 use super::{Rule, SegmentError};
 use crate::durable::Tree;
-use crate::frame::{self, Body, Gap, GapCause, Head, Position};
+use crate::frame::{self, Body, Gap, GapCause, Head, HeadBound, Position};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.
@@ -375,10 +375,12 @@ pub(super) fn open_with(
     };
     let place = new_place(tree, start)?;
     let path = place.path();
+    // A start opens it before the rollups of its run count, so its head knows no bound.
     let head = Head {
         store: start.store,
         segment: number,
         opened_at: start.now,
+        bound: HeadBound::Unknown,
     };
     let mut bytes = frame::write(0, &Body::Head(head))?;
     for (n, gap) in (1u32..).zip(gaps) {

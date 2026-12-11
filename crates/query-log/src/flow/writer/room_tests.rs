@@ -923,7 +923,8 @@ fn a_start_whose_segment_seals_first_waits_for_room_for_its_seal_and_its_next_he
 
 /// A start whose segment takes no start frame seals it and opens the next one in the same try. The
 /// sealed segment is in retention before the open one: a bound of size takes it at a prune of the
-/// run, and a restart then records no loss.
+/// run, and a restart then records no loss. The head of the segment of the start holds no bound.
+/// So the bound roll seals it at the first flush, and the size takes it too.
 #[test]
 fn a_segment_that_the_start_seals_first_goes_by_retention_before_the_open_one() {
     let mut run = Run::new();
@@ -938,17 +939,18 @@ fn a_segment_that_the_start_seals_first_goes_by_retention_before_the_open_one() 
     run.until_started();
     let account = Arc::clone(run.account.as_ref().unwrap());
     assert_eq!(numbers(&run), vec![1, 2]);
-    // A bound of size takes the sealed segment, and the open one stays.
+    run.flush_until("the bound roll", |_| numbers(&run) == [1, 2, 3]);
+    // A bound of size takes the sealed segments, and the open one stays.
     account.set_policy(Policy { target: 0, ..room });
     send(&run, 0, 10, NOW + 5_000);
-    run.flush_until("the delete of the sealed segment", |flow| {
+    run.flush_until("the delete of the sealed segments", |flow| {
         flow.health().retention.is_some()
     });
     assert_eq!(
         run.flow().health().retention.map(|retained| retained.bound),
         Some(Bound::Size)
     );
-    assert_eq!(numbers(&run), vec![2]);
+    assert_eq!(numbers(&run), vec![3]);
     assert!(run.stop());
     run.policy = Some(room);
     run.start(free());

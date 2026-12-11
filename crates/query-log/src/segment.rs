@@ -25,6 +25,8 @@ mod seal;
 mod start;
 
 #[cfg(test)]
+mod bound_tests;
+#[cfg(test)]
 mod damage_tests;
 #[cfg(test)]
 mod damaged_tests;
@@ -62,8 +64,8 @@ pub(crate) use read::{First, Footing, Reading, first, footing};
 pub use seal::Sealed;
 pub(crate) use seal::trailer;
 pub use start::{
-    DAMAGED_INPUT, Kept, Known, Log, Report, Shape, Start, of_sealed, open_next, start, start_into,
-    survey,
+    DAMAGED_INPUT, Kept, Known, Log, Report, Shape, Start, of_sealed, open_next, open_next_with,
+    start, start_into, survey,
 };
 
 use crate::frame::NAME_BLOOM_BYTES;
@@ -111,6 +113,9 @@ pub enum Rule {
     Index,
     /// A redaction starts.
     Redaction,
+    /// The head of the open segment knows no bound, and the rollups of the run counted every frame
+    /// before it: the next head takes their open hour. Once for each start.
+    Bound,
 }
 
 /// Where a segment is: the UTC day of its folder, and its number in that day, from 1.

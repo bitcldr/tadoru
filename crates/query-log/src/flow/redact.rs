@@ -26,6 +26,8 @@ mod fault_tests;
 #[cfg(test)]
 mod forget_tests;
 #[cfg(test)]
+mod head_tests;
+#[cfg(test)]
 mod lock_tests;
 #[cfg(test)]
 mod owed_tests;

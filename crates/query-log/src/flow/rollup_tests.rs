@@ -40,7 +40,7 @@ fn sealed(run: &Run, hour: i64) -> Option<Seal> {
 }
 
 /// Step the clock a flush at a time until the seal of `hour` with questions is on the disk.
-fn until_sealed(run: &Run, hour: i64) -> Seal {
+pub(super) fn until_sealed(run: &Run, hour: i64) -> Seal {
     let began = Instant::now();
     loop {
         if let Some(seal) = sealed(run, hour) {
@@ -288,7 +288,7 @@ fn a_start_after_a_seal_that_waited_counts_its_hour_again() {
 }
 
 /// The place and the length of the frame of the seal of `hour` in the month file of [`MONTH`].
-fn seal_frame(run: &Run, hour: i64) -> (usize, usize) {
+pub(super) fn seal_frame(run: &Run, hour: i64) -> (usize, usize) {
     let bytes = std::fs::read(run.root.path().join(MONTH)).unwrap();
     let mut at = 0;
     loop {
@@ -307,7 +307,7 @@ fn seal_frame(run: &Run, hour: i64) -> (usize, usize) {
 
 /// Write `version` into the frame at `at` of `len` bytes of the month file of [`MONTH`], with
 /// its CRC.
-fn put_version(run: &Run, place: (usize, usize), version: u16) {
+pub(super) fn put_version(run: &Run, place: (usize, usize), version: u16) {
     put_version_of(&run.root.path().join(MONTH), place, version);
 }
 
@@ -519,8 +519,9 @@ fn two_sampled_frames(run: &mut Run) {
 
 /// A start whose close before a frame of a later hour seals the open segment by its size, with
 /// the hourly lists of the hour that it closes: the next segment starts at one in 1, so its rows
-/// kept as one in 4 take a run frame first, and weigh 4 in the lists after a restart. Break: give
-/// the writer the run of the segment that the start read.
+/// kept as one in 4 take a run frame first, and weigh 4 in the lists after a restart. Its head
+/// holds no bound, as the start of the rollups held them. Breaks: give the writer the run of the
+/// segment that the start read, and give that head the bound of the rollups that the start reads.
 #[test]
 fn a_close_of_the_start_that_seals_the_segment_starts_the_next_at_one_in_one() {
     let mut run = Run::started();
@@ -548,6 +549,15 @@ fn a_close_of_the_start_that_seals_the_segment_starts_the_next_at_one_in_one() {
             .any(|frame| frame.kind == Kind::HourlyLists),
         "the close of the start seals the first segment"
     );
+    // The start of the rollups held them at that roll, with frames left to count: the head of
+    // the next segment holds no bound.
+    let tree = Tree::make(run.root.path(), "telemetry", free()).unwrap();
+    let second = crate::segment::survey(&tree)
+        .unwrap()
+        .into_iter()
+        .find(|known| known.number == Some(2))
+        .unwrap();
+    assert_eq!(second.bound, Some(crate::frame::HeadBound::Unknown));
     let now = NOW + 3 * HOUR_MS;
     let feed = run.flow().feed();
     for n in 6..9 {
@@ -558,12 +568,20 @@ fn a_close_of_the_start_that_seals_the_segment_starts_the_next_at_one_in_one() {
     run.flush_until("the rows of the next segment", |_| {
         run.ids_on_disk().len() == 9
     });
-    let kinds: Vec<Kind> = super::testing::frames(&telemetry)[1]
-        .1
+    // The bound roll can seal segment 2 before the rows come. They then go into segment 3, which
+    // starts at one in 1 as well.
+    let kinds: Vec<Kind> = super::testing::frames(&telemetry)
         .iter()
-        .map(|frame| frame.kind)
-        .filter(|kind| matches!(kind, Kind::Run | Kind::Rows))
-        .collect();
+        .skip(1)
+        .map(|file| {
+            file.1
+                .iter()
+                .map(|frame| frame.kind)
+                .filter(|kind| matches!(kind, Kind::Run | Kind::Rows))
+                .collect::<Vec<Kind>>()
+        })
+        .find(|kinds| !kinds.is_empty())
+        .unwrap_or_default();
     assert_eq!(kinds, [Kind::Run, Kind::Rows]);
     assert!(run.stop());
     run.start(free());

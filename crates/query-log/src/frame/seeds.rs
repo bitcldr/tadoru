@@ -56,6 +56,19 @@ fn small_bodies() -> Vec<(&'static str, Body<'static>)> {
                 store: [7; 16],
                 segment: 41,
                 opened_at: 1_764_633_600_000,
+                bound: HeadBound::Open {
+                    hour: 1_764_630_000_000,
+                    policy: false,
+                },
+            }),
+        ),
+        (
+            "head-empty",
+            Body::Head(Head {
+                store: [8; 16],
+                segment: 1,
+                opened_at: 1_764_633_600_000,
+                bound: HeadBound::Empty,
             }),
         ),
         (

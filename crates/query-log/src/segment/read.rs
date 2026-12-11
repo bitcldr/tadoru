@@ -20,10 +20,12 @@ use rustix::io::Errno;
 
 use super::open::{Names, Rows, entry};
 use super::{SegmentError, files};
+use crate::HOUR_MS;
 use crate::durable::{DurableError, Step, Tree, Untrusted};
 use crate::frame::{
     self, After, Before, Body, Budget, Envelope, FIXED_BYTES, FOOTER_BYTES, Footer, Gap, GapCause,
-    Head, IndexEntry, Kind, MAX_ENTRIES, MAX_FRAME, Magic, Read, Refusal, State, Trailer,
+    Head, HeadBound, IndexEntry, Kind, MAX_ENTRIES, MAX_FRAME, Magic, Read, Refusal, State,
+    Trailer,
 };
 use crate::retention::{self, Hold};
 
@@ -473,21 +475,23 @@ pub(crate) fn scan(file: &[u8]) -> Scan {
 /// The least and the most bytes of a frame of a head. The least is a head that packs well: a store
 /// of one byte, and the numbers of one byte. The most is the raw form of the longest body, which
 /// the packer takes where nothing packs: stores and numbers of the longest varints with no bytes
-/// that repeat, so at least one of them packs to nothing smaller.
+/// that repeat, so at least one of them packs to nothing smaller. The least bound is `Unknown`, of
+/// its tag alone, and the most is an `Open` bound whose hour takes the longest varint.
 fn head_bounds() -> (usize, usize) {
     static BOUNDS: OnceLock<(usize, usize)> = OnceLock::new();
     *BOUNDS.get_or_init(|| {
-        let len = |store, segment, opened_at| {
+        let len = |store, segment, opened_at, bound| {
             let head = Head {
                 store,
                 segment,
                 opened_at,
+                bound,
             };
             frame::write(0, &Body::Head(head)).map_or(0, |frame| frame.len())
         };
         let least = [[0; 16], [0xff; 16]]
             .into_iter()
-            .map(|store| len(store, 0, 0))
+            .map(|store| len(store, 0, 0, HeadBound::Unknown))
             .min()
             .unwrap_or(0);
         let mut state = 0x2545_f491_4f6c_dd1d_u64;
@@ -506,7 +510,14 @@ fn head_bounds() -> (usize, usize) {
                 // The top bit set gives a varint of 10 bytes, and so does a sign that is set.
                 let segment = next() | 1 << 63;
                 let opened_at = (next() | 1 << 63).cast_signed();
-                len(store, segment, opened_at)
+                // A magnitude of 2^62 and more, at the start of an hour, and negative: the zigzag
+                // of the varint then passes 2^63, which takes 10 bytes.
+                let far = (next() | 0b11 << 61) & !(1 << 63);
+                let hour = (far - far % HOUR_MS.cast_unsigned())
+                    .cast_signed()
+                    .wrapping_neg();
+                let bound = HeadBound::Open { hour, policy: true };
+                len(store, segment, opened_at, bound)
             })
             .max()
             .unwrap_or(usize::MAX);

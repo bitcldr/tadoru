@@ -752,3 +752,27 @@ fn each_image_of_a_seal_past_a_log_of_a_file_with_no_head_keeps_one_lost_gap() {
     );
     assert!(count > 5, "{count} images");
 }
+
+#[test]
+fn each_image_of_the_set_aside_of_the_only_file_keeps_the_evidence_of_the_log_before_it() {
+    // No seal covers a position, and the one file of the log holds no valid frame. The start moves
+    // it into `set-aside/` before its new head. A cut between the two leaves no file in `log/`, and
+    // the next start still knows that the log held a segment: its head names no empty log, and its
+    // number passes the one that the file took.
+    let count = images_of_starts(
+        |root, _| {
+            let day = root.join("telemetry/log/2026/12/03");
+            std::fs::create_dir_all(&day).unwrap();
+            std::fs::write(day.join("001.seg"), [9; 4096]).unwrap();
+        },
+        None,
+        at(DAY + HOUR),
+        &[at(DAY + 2 * HOUR), at(DAY + 3 * HOUR)],
+        &mut |image, _, log, n| {
+            let at = format!("{n} {}", image.describe());
+            assert_ne!(log.open.bound(), frame::HeadBound::Empty, "{at}");
+            assert!(log.open.number() >= 2, "{at}");
+        },
+    );
+    assert!(count > 5, "{count} images");
+}

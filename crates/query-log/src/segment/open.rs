@@ -13,8 +13,8 @@ use crate::Column;
 use crate::bands::{BANDS, band_of};
 use crate::durable::{Appending, DurableError, Room, Tree};
 use crate::frame::{
-    self, Begin, Body, Head, IndexEntry, Kind, MAX_ENTRIES, MAX_NAME_BYTES, MAX_NAMES, MAX_PARTS,
-    NAME_BLOOM_BYTES, Position, Read, Unwritable,
+    self, Begin, Body, Head, HeadBound, IndexEntry, Kind, MAX_ENTRIES, MAX_NAME_BYTES, MAX_NAMES,
+    MAX_PARTS, NAME_BLOOM_BYTES, Position, Read, Unwritable,
 };
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
@@ -156,6 +156,8 @@ pub struct OpenSegment {
     pub(crate) place: Place,
     pub(crate) number: u64,
     pub(crate) opened_at: i64,
+    /// The bound of its head.
+    pub(crate) bound: HeadBound,
     pub(crate) file: Appending,
     pub(crate) written_end: u64,
     pub(crate) durable_end: u64,
@@ -192,10 +194,34 @@ impl OpenSegment {
         now: i64,
         size_bound: u64,
     ) -> Result<Self, SegmentError> {
+        Self::open_with(
+            tree,
+            place,
+            number,
+            store,
+            (now, size_bound),
+            HeadBound::Unknown,
+        )
+    }
+
+    /// [`Self::open`], with `bound` in its head, at `now` and with the size bound of the pair.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    pub fn open_with(
+        tree: &Tree,
+        place: Place,
+        number: u64,
+        store: [u8; 16],
+        (now, size_bound): (i64, u64),
+        bound: HeadBound,
+    ) -> Result<Self, SegmentError> {
         let head = Body::Head(Head {
             store,
             segment: number,
             opened_at: now,
+            bound,
         });
         // The room of the head before the file is made, so a refusal leaves no file.
         let head_len = frame::write(0, &head).map_or(0, |bytes| bytes.len() as u64);
@@ -205,6 +231,7 @@ impl OpenSegment {
             place,
             number,
             opened_at: now,
+            bound,
             file,
             written_end: 0,
             durable_end: 0,
@@ -242,6 +269,23 @@ impl OpenSegment {
         self.opened_at
     }
 
+    /// The bound of its head.
+    #[must_use]
+    pub const fn bound(&self) -> HeadBound {
+        self.bound
+    }
+
+    /// Its head, which names the store `store`.
+    #[must_use]
+    pub const fn head(&self, store: [u8; 16]) -> Head {
+        Head {
+            store,
+            segment: self.number,
+            opened_at: self.opened_at,
+            bound: self.bound,
+        }
+    }
+
     /// The newest segment of a start, which takes the appends again: its head, its file, the end
     /// of its last valid frame, and what its scan found. Its next frame takes a number from
     /// `floor`, past each frame that a seal counted.
@@ -258,6 +302,7 @@ impl OpenSegment {
             place,
             number: head.segment,
             opened_at: head.opened_at,
+            bound: head.bound,
             file,
             written_end,
             durable_end: 0,

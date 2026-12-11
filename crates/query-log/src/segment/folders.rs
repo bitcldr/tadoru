@@ -175,6 +175,36 @@ fn aside_name(path: &str, now: i64, n: usize) -> String {
     }
 }
 
+/// The number of files in `set-aside/` that a set aside of a segment named: a name of `log/` with
+/// each `/` as `-`, and `.damaged-` in it. Each is a segment that the log held before, so it is
+/// evidence of the log past the start that moved it. Nothing where the folder is missing. A list
+/// that fails, as of a link, a file or a folder that the layer does not trust, warns and counts
+/// one: what the folder holds is not known, so the start takes it as evidence.
+///
+/// # Errors
+///
+/// Only [`DurableError::Stopped`]: a tree that stopped fails the start.
+pub fn segments_aside(tree: &Tree) -> Result<u64, DurableError> {
+    let prefix = format!("{}-", retention::LOG);
+    let listed = match super::files::list(tree, SET_ASIDE) {
+        Ok(listed) => listed,
+        Err(error) => {
+            tree.live()?;
+            tracing::warn!(target: TARGET, %error, "set-aside/ of the query log does not list, so the start takes it as evidence of an earlier log");
+            return Ok(1);
+        }
+    };
+    let count = listed
+        .iter()
+        .filter(|(name, kind)| {
+            *kind == super::files::Entry::File
+                && name.starts_with(&prefix)
+                && name.contains(".damaged-")
+        })
+        .count();
+    Ok(u64::try_from(count).unwrap_or(u64::MAX))
+}
+
 /// The file that a set aside moves: its identity and the bytes that it takes.
 #[derive(Debug, Clone, Copy)]
 pub struct Source {

@@ -9,7 +9,7 @@ use rand::{Rng, SeedableRng};
 
 use super::wire::{Crc, In, Out};
 use super::*;
-use crate::OneIn;
+use crate::{HOUR_MS, OneIn};
 
 /// A text of exactly `bytes` bytes, with letters of two bytes among those of one, so a bound
 /// counts bytes and not letters.
@@ -54,6 +54,14 @@ fn random_small_bodies_read_back_to_themselves() {
                 store: rng.random(),
                 segment: rng.random(),
                 opened_at: rng.random(),
+                bound: match rng.random_range(0..4) {
+                    0 => HeadBound::Unknown,
+                    1 => HeadBound::Empty,
+                    code => HeadBound::Open {
+                        hour: rng.random_range(i64::MIN / HOUR_MS..=i64::MAX / HOUR_MS) * HOUR_MS,
+                        policy: code == 3,
+                    },
+                },
             }),
         );
         let from_at: i64 = rng.random_range(i64::MIN / 2..i64::MAX / 2);

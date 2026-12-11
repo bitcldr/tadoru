@@ -325,9 +325,10 @@ fn seal_first(
         report,
         mut segments,
     } = log;
-    let (number, opened_at) = (open.number(), open.opened_at());
+    let number = open.number();
     // The store of the heads of the log, as the part takes it.
     let store = report.store.unwrap_or(fresh);
+    let head = open.head(store);
     tracing::info!(target: TARGET, number, ?rule, "the segment that the start took up again takes no start frame, and is sealed");
     let sealed = match open.seal_or_back(rule) {
         Ok(sealed) => sealed,
@@ -350,7 +351,7 @@ fn seal_first(
         .iter()
         .position(|known| known.number.is_none())
         .unwrap_or(segments.len());
-    segments.insert(at, segment::of_sealed(&sealed, store, opened_at));
+    segments.insert(at, segment::of_sealed(&sealed, head));
     match segment::open_next(tree, store, number + 1, now, size_bound) {
         Ok(open) => Ok(segment::Log {
             open,

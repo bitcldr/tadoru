@@ -10,7 +10,9 @@
 use std::collections::BTreeSet;
 
 use crate::Column;
-use crate::frame::{self, After, Before, Body, Budget, HourlyLists, IndexEntry, Kind, State};
+use crate::frame::{
+    self, After, Before, Body, Budget, HeadBound, HourlyLists, IndexEntry, Kind, State,
+};
 use crate::rollup::OwnedLists;
 use crate::segment::{clear_column, entry, trailer};
 
@@ -20,6 +22,8 @@ pub(in crate::flow) struct Cleared {
     pub(in crate::flow) bytes: Vec<u8>,
     pub(in crate::flow) entries: Vec<IndexEntry>,
     pub(in crate::flow) opened_at: i64,
+    /// The bound of its head, which the file written again keeps, as it copies the head.
+    pub(in crate::flow) bound: HeadBound,
     pub(in crate::flow) name_rows: u64,
     pub(in crate::flow) client_rows: u64,
 }
@@ -61,6 +65,7 @@ pub(in crate::flow) fn clear_segment(
         bytes: Vec::new(),
         entries: Vec::new(),
         opened_at: 0,
+        bound: HeadBound::Unknown,
         name_rows: 0,
         client_rows: 0,
     };
@@ -88,6 +93,7 @@ pub(in crate::flow) fn clear_segment(
                             return Err(Refused::Other);
                         }
                         cleared.opened_at = head.opened_at;
+                        cleared.bound = head.bound;
                         headed = true;
                     }
                     let written = again(&body, header.number, line, columns, purge, &mut cleared)

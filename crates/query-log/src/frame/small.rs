@@ -17,6 +17,41 @@ pub struct Head {
     pub segment: u64,
     /// When the writer opened the segment, in milliseconds since the Unix epoch.
     pub opened_at: i64,
+    /// How far the rollups counted the frames before the segment, at its open.
+    pub bound: HeadBound,
+}
+
+/// What a head knows of the questions in the frames before its segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadBound {
+    /// No bound is known: the segment opened at a start, after a panic, or in a run whose
+    /// rollups were off or had not counted every frame before it.
+    Unknown,
+    /// No frame before the segment holds a question: the first segment of a new store.
+    Empty,
+    /// The rollups of the run counted every frame before the segment, while their open hour was
+    /// `hour` at most. So each question of those frames counted into an hour of `hour` + 1 h at
+    /// most. `policy` marks a bound of a run whose start took its bound from the clock, as no head
+    /// held one.
+    Open { hour: i64, policy: bool },
+}
+
+impl HeadBound {
+    const fn code(self) -> u8 {
+        match self {
+            Self::Unknown => 0,
+            Self::Empty => 1,
+            Self::Open { policy: false, .. } => 2,
+            Self::Open { policy: true, .. } => 3,
+        }
+    }
+
+    /// Whether the bound is `Open` or `Empty`: a head that a prune keeps until a newer `Open` head
+    /// is durable.
+    #[must_use]
+    pub const fn is_known(self) -> bool {
+        !matches!(self, Self::Unknown)
+    }
 }
 
 /// Why rows of a range of time are not in the log.
@@ -62,17 +97,42 @@ pub(super) fn encode_head(head: &Head) -> Out {
     out.bytes(&head.store);
     out.varint(head.segment);
     out.signed(head.opened_at);
+    out.byte(head.bound.code());
+    if let HeadBound::Open { hour, .. } = head.bound {
+        out.signed(hour);
+    }
     out
 }
 
+/// A head, with its bound last. A head with no bound is of the form before the bound, and is
+/// refused: no store of that form runs. The hour of an `Open` bound is at the start of an hour.
+/// The write of a head reads it back, so no head with another hour reaches the disk.
 pub(super) fn decode_head(mut stream: In<'_>) -> Result<Head, Refusal> {
-    let head = Head {
-        store: stream.array()?,
-        segment: stream.varint()?,
-        opened_at: stream.signed()?,
+    let store = stream.array()?;
+    let segment = stream.varint()?;
+    let opened_at = stream.signed()?;
+    let bound = match stream.byte()? {
+        0 => HeadBound::Unknown,
+        1 => HeadBound::Empty,
+        code @ (2 | 3) => {
+            let hour = stream.signed()?;
+            if hour.rem_euclid(HOUR_MS) != 0 {
+                return Err(stream.fault(Fault::Align));
+            }
+            HeadBound::Open {
+                hour,
+                policy: code == 3,
+            }
+        }
+        _ => return Err(stream.fault(Fault::Code)),
     };
     stream.end()?;
-    Ok(head)
+    Ok(Head {
+        store,
+        segment,
+        opened_at,
+        bound,
+    })
 }
 
 impl GapCause {

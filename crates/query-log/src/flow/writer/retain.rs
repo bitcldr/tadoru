@@ -146,15 +146,20 @@ impl Retain {
     }
 
     /// One turn of the prune at `now`, with the open segment `open`, where no backup holds the
-    /// lock. The numbers of the segments that went, those with no number left out.
+    /// lock. With `carry`, where the run can still write a head with a bound, the newest one stands
+    /// against the target. The numbers of the segments that went, those with no number left out.
     pub(crate) fn turn(
         &mut self,
         tree: &Tree,
         job: Option<&BackupsOut>,
         now: i64,
-        open: Option<Place>,
+        (open, carry): (Option<&OpenSegment>, bool),
         slot: bool,
     ) -> Vec<u64> {
+        let keep = carry
+            .then(|| retention::carrier(&self.segments, open.map(OpenSegment::bound)))
+            .flatten();
+        let open = open.map(OpenSegment::place);
         let out = match super::redact::hold(job, tree) {
             Ok(Some(out)) => out,
             Ok(None) => return Vec::new(),
@@ -169,6 +174,7 @@ impl Retain {
             floor: self.floor,
             open,
             keep_newest: false,
+            keep,
             slot,
         };
         let pruned = retention::prune(tree, &out, &self.account, &mut self.segments, &ask);
@@ -198,6 +204,7 @@ impl Retain {
             floor: self.floor,
             open: None,
             keep_newest: true,
+            keep: retention::carrier(&surveyed, None),
             slot: self.needs_slot(),
         };
         let pruned = retention::prune(tree, &out, &self.account, &mut surveyed, &ask);
@@ -228,6 +235,7 @@ impl Retain {
             floor: self.floor,
             open: Some(place),
             keep_newest: false,
+            keep: retention::carrier(segments, Some(open.bound())),
             slot: self.needs_slot(),
         };
         let pruned = retention::prune(tree, &out, &self.account, segments, &ask);
@@ -274,9 +282,98 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::Retain;
-    use crate::flow::testing::{NOW, free};
+    use crate::durable::Tree;
+    use crate::flow::testing::{HOUR, NOW, free};
+    use crate::frame::{HeadBound, Position};
     use crate::retention::{self, Policy};
-    use crate::segment::{self, Kept, Shape};
+    use crate::segment::{self, Kept, Rule, Shape};
+
+    /// Segment `number`, opened at `at` with `bound` in its head and sealed.
+    fn sealed(tree: &Tree, at: i64, number: u64, bound: HeadBound) {
+        let place = segment::Place::of_day(at, u32::try_from(number).unwrap()).unwrap();
+        tree.make_folders(&place.folder()).unwrap();
+        let open = segment::OpenSegment::open_with(
+            tree,
+            place,
+            number,
+            [7; 16],
+            (at, segment::ROOM_STEP),
+            bound,
+        )
+        .unwrap();
+        open.seal(Rule::Size).unwrap();
+    }
+
+    /// The numbers of the segments of `tree` on the disk.
+    fn numbers(tree: &Tree) -> Vec<u64> {
+        let mut numbers: Vec<u64> = segment::survey(tree)
+            .unwrap()
+            .iter()
+            .filter_map(|known| known.number)
+            .collect();
+        numbers.sort_unstable();
+        numbers
+    }
+
+    /// The prunes of a start keep the carrier against the target: segment 1 with `Open`, and
+    /// segment 2, the newest, with `Unknown`, each sealed and covered, with no target. The prune
+    /// before a start keeps segment 2 for the start, and segment 1 as the newest head with a bound.
+    /// The prune of a start that waits for room holds an open segment 3 of `Unknown`. It stops at
+    /// segment 1, so segment 2 after it stays too. Where the open head holds a bound, both go.
+    /// Breaks: each of the two prunes asks to keep no carrier.
+    #[test]
+    fn the_prunes_of_a_start_keep_the_carrier() {
+        let root = tempfile::tempdir().unwrap();
+        let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
+        let open_hour = HeadBound::Open {
+            hour: NOW,
+            policy: false,
+        };
+        let policy = Policy {
+            limit: 1 << 30,
+            target: 0,
+            max_segments: 8,
+        };
+        retention::bind(&tree, policy).unwrap();
+        sealed(&tree, NOW, 1, open_hour);
+        sealed(&tree, NOW + 1, 2, HeadBound::Unknown);
+        let found = crate::rollup::Found::read(&tree).unwrap();
+        let fresh = |tree: &Tree| {
+            let account = retention::bind(tree, policy).unwrap();
+            let mut retain = Retain::new(account, 30, &found);
+            retain.floor = Some(Position {
+                segment: 2,
+                frame: u32::MAX,
+            });
+            retain
+        };
+        assert!(fresh(&tree).before_start(&tree, NOW + HOUR).is_none());
+        assert_eq!(numbers(&tree), [1, 2], "the prune before a start");
+
+        for (bound, kept) in [(HeadBound::Unknown, vec![1, 2, 3]), (open_hour, vec![3])] {
+            let copy = tempfile::tempdir().unwrap();
+            let tree = Tree::make(copy.path(), "telemetry", free()).unwrap();
+            retention::bind(&tree, policy).unwrap();
+            sealed(&tree, NOW, 1, open_hour);
+            sealed(&tree, NOW + 1, 2, HeadBound::Unknown);
+            let place = segment::Place::of_day(NOW + 2, 3).unwrap();
+            let open = segment::OpenSegment::open_with(
+                &tree,
+                place,
+                3,
+                [7; 16],
+                (NOW + 2, segment::ROOM_STEP),
+                bound,
+            )
+            .unwrap();
+            let mut segments = segment::survey(&tree).unwrap();
+            segments.retain(|known| known.number != Some(3));
+            let mut retain = fresh(&tree);
+            let retained = retain.prune_kept(&tree, NOW + HOUR, &mut segments, &open);
+            assert_eq!(numbers(&tree), kept, "an open head of {bound:?}");
+            assert_eq!(retained.is_some(), kept.len() < 3, "{bound:?}");
+        }
+    }
 
     /// Step 1 of a redaction takes each segment whose input is not known in full or that has no
     /// number, whatever its shape, with its number where it has one: a kept segment past a

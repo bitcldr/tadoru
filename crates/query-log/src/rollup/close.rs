@@ -29,8 +29,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::durable::{BackupsOut, DurableError, Tree};
 use crate::frame::{
-    self, Body, Correction, HourlyLists, MAX_EARLY_PARTS, Mark, Position, Sampling, Seal,
-    UNKNOWN_PARTS,
+    self, Body, Correction, HeadBound, HourlyLists, MAX_EARLY_PARTS, Mark, Position, Sampling,
+    Seal, UNKNOWN_PARTS,
 };
 
 use super::count::{Counting, Plan};
@@ -366,6 +366,22 @@ impl Rollups {
     pub(super) fn forget_all(&mut self, log: &mut dyn Log) {
         for number in log.forgotten() {
             self.forget_segment(number);
+        }
+    }
+
+    /// The bound that the head of a segment opened now takes: the open hour, where the start
+    /// counted every frame of the log. A frame counts right after its append, and the open hour
+    /// only rises. So every frame before the head counted with an open hour of that hour at most.
+    /// `Unknown` while the frames of the start still wait for their count.
+    #[must_use]
+    pub fn open_bound(&self) -> HeadBound {
+        let hour = self.counting.open().start();
+        match self.replay.is_none() && hour.rem_euclid(HOUR_MS) == 0 {
+            true => HeadBound::Open {
+                hour,
+                policy: false,
+            },
+            false => HeadBound::Unknown,
         }
     }
 

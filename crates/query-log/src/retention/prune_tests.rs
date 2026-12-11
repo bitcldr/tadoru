@@ -11,7 +11,8 @@ use super::{Account, Ask, Bound, Policy, bind, prune};
 use crate::durable::Tree;
 use crate::flow::testing::free;
 use crate::frame::{
-    self, Body, CRC_AT, Client, Gap, GapCause, HEADER_BYTES, Head, MAX_BODY, Position, Row, crc_for,
+    self, Body, CRC_AT, Client, Gap, GapCause, HEADER_BYTES, Head, HeadBound, MAX_BODY, Position,
+    Row, crc_for,
 };
 use crate::segment::{DAMAGED_INPUT, Kept, Known, OpenSegment, Place, Rule, Shape, survey};
 use crate::{Kind as Request, PolicyState, Source};
@@ -88,6 +89,7 @@ fn ask(now: i64, days: u32, floor: Option<Position>) -> Ask {
         floor,
         open: None,
         keep_newest: true,
+        keep: None,
         slot: false,
     }
 }
@@ -323,6 +325,7 @@ fn head(number: u64) -> Body<'static> {
         store: STORE,
         segment: number,
         opened_at: T0,
+        bound: HeadBound::Unknown,
     })
 }
 
@@ -831,7 +834,13 @@ fn damage_then_metadata_in_a_resumed_segment_counts_as_input_through_its_seal_an
     assert!(!log.report.damaged.is_empty());
     let sealed = log.open.seal(Rule::Size).unwrap();
     assert!(sealed.damaged);
-    let in_memory = crate::segment::of_sealed(&sealed, STORE, T0);
+    let head = Head {
+        store: STORE,
+        segment: sealed.number,
+        opened_at: T0,
+        bound: HeadBound::Unknown,
+    };
+    let in_memory = crate::segment::of_sealed(&sealed, head);
     assert_eq!(in_memory.last_input, Some(DAMAGED_INPUT));
     assert!(!in_memory.covered(at_the_rows));
     sealed_at(&tree, 2, T0 + 5);

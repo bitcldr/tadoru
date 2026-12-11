@@ -25,7 +25,9 @@ use super::read::{self, End, First, Footing, Reading, Scan, Trailing};
 use super::seal::{tiles, trailer};
 use super::{Place, SegmentError, files, segment_number, two_digits, year_of};
 use crate::durable::Tree;
-use crate::frame::{BLOOM_BYTES, FOOTER_BYTES, Gap, GapCause, IndexEntry, Kind, Position};
+use crate::frame::{
+    BLOOM_BYTES, FOOTER_BYTES, Gap, GapCause, Head, HeadBound, IndexEntry, Kind, Position,
+};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.
@@ -78,6 +80,8 @@ pub struct Known {
     pub number: Option<u64>,
     pub store: Option<[u8; 16]>,
     pub opened_at: Option<i64>,
+    /// The bound of its head, where its head reads.
+    pub bound: Option<HeadBound>,
     pub shape: Shape,
     pub first_id: Option<u64>,
     pub last_id: Option<u64>,
@@ -233,15 +237,21 @@ pub(super) fn known(
     entries: &[IndexEntry],
     damaged: bool,
 ) -> Known {
-    let (number, store, opened_at) = match first {
-        First::Head(head, _) => (Some(head.segment), Some(head.store), Some(head.opened_at)),
-        First::Later | First::Nothing => (None, None, None),
+    let (number, store, opened_at, bound) = match first {
+        First::Head(head, _) => (
+            Some(head.segment),
+            Some(head.store),
+            Some(head.opened_at),
+            Some(head.bound),
+        ),
+        First::Later | First::Nothing => (None, None, None, None),
     };
     let mut known = Known {
         place,
         number,
         store,
         opened_at,
+        bound,
         shape,
         first_id: None,
         last_id: None,
@@ -498,6 +508,13 @@ pub fn start_into(tree: &Tree, start: &Start, sink: &Damaged) -> Result<Log, Seg
         .iter()
         .filter_map(|found| number(found).map(|number| (number, found.place)))
         .max();
+    // With no head that reads, each segment that an earlier start set aside stands for the log
+    // before it. The file did the same in `log/` before its move. So a start that stopped between the
+    // move and its new head leaves the next start the same evidence and the same next number.
+    let aside = match newest {
+        None => folders::segments_aside(tree)?,
+        Some(_) => 0,
+    };
     let mut segments = Vec::new();
     let mut headless = 0u64;
     let mut newest_found = None;
@@ -544,8 +561,20 @@ pub fn start_into(tree: &Tree, start: &Start, sink: &Damaged) -> Result<Log, Seg
     let start = &Start { store, ..*start };
     let largest = newest.map_or(0, |(number, _)| number);
     let covered = start.covered.map_or(0, |covered| covered.segment);
-    let next_number = largest.max(covered) + 1 + headless;
+    let next_number = largest.max(covered) + 1 + headless + aside;
+    // A new store has no file of a segment, and no seal that covers a position. Nothing in it is set
+    // aside, now or before, cut, or deleted as empty. So no frame before its first segment holds a
+    // question.
+    let fresh = newest_found.is_none()
+        && segments.is_empty()
+        && headless == 0
+        && aside == 0
+        && start.covered.is_none()
+        && report.set_aside.is_empty()
+        && report.cut.is_empty()
+        && report.empty_deleted.is_empty();
     let mut open = match newest_found {
+        None if fresh => open_new_with(tree, start, next_number, HeadBound::Empty)?,
         None => {
             let gap = lost(start.covered, &segments, None)
                 .then(|| gap_of(GapCause::Lost, last_at(&segments, None), start.now));
@@ -907,15 +936,9 @@ pub(super) fn settle(
     Ok(Some(known))
 }
 
-/// What the store keeps of a segment that the writer sealed: `sealed`, of the store `store`, opened
-/// at `opened_at`.
+/// What the store keeps of a segment that the writer sealed: `sealed`, whose head is `head`.
 #[must_use]
-pub fn of_sealed(sealed: &super::Sealed, store: [u8; 16], opened_at: i64) -> Known {
-    let head = crate::frame::Head {
-        store,
-        segment: sealed.number,
-        opened_at,
-    };
+pub fn of_sealed(sealed: &super::Sealed, head: Head) -> Known {
     known(
         sealed.place,
         First::Head(head, 0),
@@ -955,7 +978,8 @@ pub(super) fn new_place(tree: &Tree, start: &Start) -> Result<Place, SegmentErro
 }
 
 /// Open the segment `number` of the store `store` after the open one was sealed: in the folder of
-/// the UTC day of `now`, under the next number of that day, with its head synced.
+/// the UTC day of `now`, under the next number of that day, with its head synced. Its head knows
+/// no bound.
 ///
 /// # Errors
 ///
@@ -967,28 +991,54 @@ pub fn open_next(
     now: i64,
     size_bound: u64,
 ) -> Result<OpenSegment, SegmentError> {
+    open_next_with(tree, store, number, (now, size_bound), HeadBound::Unknown)
+}
+
+/// [`open_next`], with `bound` in the head, at `now` and with the size bound of the pair.
+///
+/// # Errors
+///
+/// As [`open_next`].
+pub fn open_next_with(
+    tree: &Tree,
+    store: [u8; 16],
+    number: u64,
+    (now, size_bound): (i64, u64),
+    bound: HeadBound,
+) -> Result<OpenSegment, SegmentError> {
     let start = Start {
         store,
         now,
         covered: None,
         size_bound,
     };
-    open_new(tree, &start, number)
+    open_new_with(tree, &start, number, bound)
 }
 
-/// Open a new segment of number `number` in the folder of the day of the clock.
+/// Open a new segment of number `number` in the folder of the day of the clock. A start opens it
+/// before the rollups of its run count, so its head knows no bound.
 pub(super) fn open_new(
     tree: &Tree,
     start: &Start,
     number: u64,
 ) -> Result<OpenSegment, SegmentError> {
+    open_new_with(tree, start, number, HeadBound::Unknown)
+}
+
+/// [`open_new`], with `bound` in the head.
+pub(super) fn open_new_with(
+    tree: &Tree,
+    start: &Start,
+    number: u64,
+    bound: HeadBound,
+) -> Result<OpenSegment, SegmentError> {
     let place = new_place(tree, start)?;
-    OpenSegment::open(
+    OpenSegment::open_with(
         tree,
         place,
         number,
         start.store,
-        start.now,
-        start.size_bound,
+        (start.now, start.size_bound),
+        bound,
     )
 }

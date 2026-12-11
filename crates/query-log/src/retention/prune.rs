@@ -9,8 +9,8 @@
 //! is past the days of retention.
 
 use crate::durable::{BackupsOut, DurableError, Tree};
-use crate::frame::Position;
-use crate::segment::{Known, Place, remove_segment};
+use crate::frame::{HeadBound, Position};
+use crate::segment::{Known, Place, ROOM_STEP, remove_segment};
 
 use super::Account;
 
@@ -41,6 +41,12 @@ pub struct Ask {
     pub open: Option<Place>,
     /// Keep the newest numbered segment, as before a start, which takes it up again.
     pub keep_newest: bool,
+    /// The carrier: the newest segment whose head holds a bound, where the head of the open
+    /// segment holds none. While a roll still fits, the target of the size takes neither it nor
+    /// any after it. So it carries the bound until a newer head with one is durable. The days, the
+    /// count and the limit still take it. So it never keeps rows past their days, and never stops
+    /// the log.
+    pub keep: Option<u64>,
     /// Free one slot of the count: the oldest covered segment goes also at exactly the most
     /// segment files, so the next one can open.
     pub slot: bool,
@@ -72,9 +78,37 @@ fn due(account: &Account, known: &Known, ask: &Ask, unnumbered: bool) -> Option<
     if usage.bytes > policy.target {
         return Some(Bound::Size);
     }
-    let most = policy.max_segments;
-    let count = usage.segments > most || (ask.slot && usage.segments >= most);
-    (count && !unnumbered).then_some(Bound::Count)
+    (count_due(account, ask) && !unnumbered).then_some(Bound::Count)
+}
+
+/// Whether the count takes a segment at `ask`: past the most segment files, or at the most where
+/// the prune frees a slot.
+fn count_due(account: &Account, ask: &Ask) -> bool {
+    let (segments, most) = (account.usage().segments, account.policy().max_segments);
+    segments > most || (ask.slot && segments >= most)
+}
+
+/// The carrier of the bound of the log, of `segments` and of the open segment whose head holds
+/// `open`. It is none where that head holds a bound, as the open segment never goes. Else it is
+/// the newest numbered segment whose head holds one. So no prune by the target leaves the log with
+/// no head that bounds the frames that went.
+#[must_use]
+pub fn carrier(segments: &[Known], open: Option<HeadBound>) -> Option<u64> {
+    if open.is_some_and(HeadBound::is_known) {
+        return None;
+    }
+    segments
+        .iter()
+        .filter(|known| known.bound.is_some_and(HeadBound::is_known))
+        .filter_map(|known| known.number)
+        .max()
+}
+
+/// Whether the carrier stands against `bound` at `ask`: where the target of the size is the only
+/// bound that takes it, and only while a roll still fits. The count takes it also where the size
+/// takes it first. So the roll that writes a newer head with a bound can run.
+fn carried(account: &Account, bound: Bound, ask: &Ask) -> bool {
+    bound == Bound::Size && !count_due(account, ask) && account.fits(ROOM_STEP).is_ok()
 }
 
 /// Delete from `segments`, the segments of the log in its order, those that a bound takes at
@@ -114,6 +148,10 @@ pub fn prune(
         let Some(bound) = due(account, known, ask, false) else {
             return pruned;
         };
+        if ask.keep.is_some() && known.number == ask.keep && carried(account, bound, ask) {
+            tracing::debug!(target: TARGET, segment = %known.place.path(), "the segment that carries the bound of the query log waits for a newer head with one");
+            return pruned;
+        }
         if !known.covered(ask.floor) {
             tracing::debug!(target: TARGET, segment = %known.place.path(), ?bound, "the oldest segment of the query log waits for the seals to cover it");
             return pruned;

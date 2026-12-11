@@ -13,7 +13,7 @@ use crate::Column;
 use crate::durable::{DurableError, NEW, Tree};
 use crate::flow::redact::clear::{Refused, clear_segment};
 use crate::flow::writer::Writer;
-use crate::frame::{Cursor, Job, Phase};
+use crate::frame::{Cursor, Head, Job, Phase};
 use crate::segment::{Place, Reading, Sealed, SegmentError, of_sealed};
 
 /// The target of the events here.
@@ -234,8 +234,15 @@ impl Writer {
             damaged: false,
         };
         self.retain.deleted(&path);
-        self.retain
-            .sealed(of_sealed(&sealed, self.store, cleared.opened_at));
+        self.retain.sealed(of_sealed(
+            &sealed,
+            Head {
+                store: self.store,
+                segment: number,
+                opened_at: cleared.opened_at,
+                bound: cleared.bound,
+            },
+        ));
         tracing::info!(target: TARGET, segment = %path, number, "step 4 of a redaction wrote a segment again");
         Ok(Done::Written(cleared.name_rows, cleared.client_rows))
     }

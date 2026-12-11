@@ -38,6 +38,8 @@ mod wire;
 #[cfg(test)]
 mod body_tests;
 #[cfg(test)]
+mod bound_tests;
+#[cfg(test)]
 mod counts_tests;
 #[cfg(test)]
 mod rows_tests;
@@ -62,7 +64,7 @@ pub use job::{
 };
 pub use lists::{DailyLists, Entry, HourlyLists, List, TopLists};
 pub use rows::{Client, MAX_ID, Row};
-pub use small::{Begin, Gap, GapCause, Head, Mark, Run};
+pub use small::{Begin, Gap, GapCause, Head, HeadBound, Mark, Run};
 pub use trailer::{
     FOOTER_BYTES, Footer, IndexEntry, MAX_ENTRIES, MAX_NAME_BYTES, MAX_NAMES, MAX_PARTS, MIN_FRAME,
     NAME_BLOOM_BYTES, Trailer, TrailerPart,

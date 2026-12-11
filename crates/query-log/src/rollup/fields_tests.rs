@@ -22,8 +22,9 @@ use super::{DAY_MS, HOUR_MS, month_of};
 use crate::durable::hooks::Recorder;
 use crate::durable::{Step, Tree};
 use crate::frame::{
-    self, Before, Body, Budget, CountGroup, Counters, DailyLists, Head, Kind as FrameKind,
-    MAX_EARLY_PARTS, Mark, Position, Row, Run, Sampling, Seal, State, UNKNOWN_PARTS,
+    self, Before, Body, Budget, CountGroup, Counters, DailyLists, Head, HeadBound,
+    Kind as FrameKind, MAX_EARLY_PARTS, Mark, Position, Row, Run, Sampling, Seal, State,
+    UNKNOWN_PARTS,
 };
 use crate::keep_out::{Hold, KeepBackupsOut};
 use crate::{Kind, OneIn, Source};
@@ -819,6 +820,7 @@ fn each_check_of_a_new_store_alone_leaves_the_origin_unknown() {
             store: [9; 16],
             segment,
             opened_at: DAY,
+            bound: HeadBound::Unknown,
         })
     };
     let run = Body::Run(Run {
