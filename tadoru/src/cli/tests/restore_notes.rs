@@ -460,13 +460,13 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
 }
 
 /// `manual/server/backup.md` says each point of its sections "Notes, expiry times and the way back"
-/// and "Going back to an older build", so a later edit cannot drop one in silence: the notes of the
+/// and "Going back to an older build", so a later edit cannot drop one in silence. The notes of the
 /// journal after the last checkpoint are not in the archive, and a checkpoint before a backup
-/// carries them; a restore keeps the clock file of its root, so a root with none holds the clock
-/// until the resume; a zone that a restore lists keeps a record past its expiry time until the way
-/// out of its reason; and a build before schema 24 refuses the root, so the way back takes the
-/// older binary and a fresh state root, as it does for a build of schema 24 from before the merge,
-/// which cannot read the rows of a merge. Break: a sentence of one of them dropped.
+/// carries them. A restore keeps the clock file of its root, so a root with none holds the clock
+/// until the resume. A zone that a restore lists keeps a record past its expiry time until the way
+/// out of its reason. The build before this one refuses the state file, which holds the part
+/// `control`, so the way back takes the older binary and a fresh state root, as it does for a build
+/// from before the merge. Break: a sentence of one of them dropped.
 #[test]
 fn the_manual_says_what_an_archive_holds_and_the_way_back() {
     let page = std::fs::read_to_string(
@@ -483,11 +483,12 @@ fn the_manual_says_what_an_archive_holds_and_the_way_back() {
         "A restore over a state root that has the file keeps it",
         "So a record past its expiry time stays until the zone serves its journal again",
         "### Going back to an older build",
-        "a build before schema 24 refuses its `control.sqlite` at the open, and names both versions",
+        "The build before this one kept the ledger in `control.sqlite`, and refuses that state file",
         "takes the older binary and a fresh state root",
         "The older restore refuses the state root of this build",
-        "A build of schema 24 from before the merge of a zone file opens the state root",
-        "A pending or applied merge stops every zone at the start",
+        "because its state file holds the part `control`",
+        "A build from before the merge of a zone file also keeps the ledger in `control.sqlite`",
+        "a fresh state root, never the one of this build",
         "step 1 is yours to keep",
     ] {
         assert!(flat.contains(said), "manual/server/backup.md lacks: {said}");

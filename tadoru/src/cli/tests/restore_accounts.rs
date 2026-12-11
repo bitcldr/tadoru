@@ -141,6 +141,184 @@ fn a_run_without_the_passphrase_does_not_finish_a_run_with_it() {
     );
 }
 
+/// The key of DNSSEC under the state root, a secret that an archive seals.
+const KEY: &str = "secrets/dnssec/key";
+
+/// The octets of the key in the archive of [`archived_with_a_key`], and on the node after it.
+const ARCHIVED_KEY: &[u8] = b"the key of the archive";
+const NODE_KEY: &[u8] = b"the key of the node";
+
+/// The apex of no zone in wire form, whose row a `raise` writes.
+const OTHER: &[u8] = b"\x05other\x04test\x00";
+
+/// The last serial of the row of `apex` in the witness of `roots`, or `None`.
+fn serial_of(roots: &Roots, apex: &[u8]) -> Option<dns_proto::Serial> {
+    let store = state::testing::witness(&roots.state.path).unwrap();
+    let rows = store.read_all().unwrap().rows;
+    rows.into_iter()
+        .find(|row| row.apex == apex)
+        .map(|row| row.serial)
+}
+
+/// A node that served a zone through one start, with alice as a viewer, a key of DNSSEC and a row
+/// of `other.test` at 40 in its witness, and an archive of it with a passphrase, with the file of
+/// the passphrase. After the backup, alice is an admin, the key holds other octets and a reset
+/// forgets the row: only the archive holds the viewer, its key and the row.
+fn archived_with_a_key() -> (tempfile::TempDir, Roots, PathBuf, PathBuf) {
+    use crate::cli::zone_command::ZoneWitnessCommand;
+    let (dir, roots) = adopted_with_zone(ZONE);
+    super::witness_commands::a_start(&roots);
+    let raise = ZoneWitnessCommand::Raise {
+        apex: String::from("other.test"),
+        serial: 40,
+        max_expire: Some(3600),
+        old_serials: None,
+    };
+    witness::run(&roots, raise).unwrap();
+    with_store(add("alice", "viewer"), &roots, 100).unwrap();
+    let key = roots.state.path.join(KEY);
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, ARCHIVED_KEY).unwrap();
+    let passphrase = dir.path().join("passphrase");
+    std::fs::write(&passphrase, "a long enough passphrase\n").unwrap();
+    let archive = dir.path().join("backup.tar.gz");
+    backup(
+        &roots,
+        Some(archive.clone()),
+        false,
+        Some(&passphrase),
+        "0.1.0",
+    )
+    .unwrap();
+    with_store(promote(), &roots, 200).unwrap();
+    std::fs::write(&key, NODE_KEY).unwrap();
+    let forget = ZoneWitnessCommand::Reset {
+        apex: String::from("other.test"),
+    };
+    witness::run(&roots, forget).unwrap();
+    assert_eq!(serial_of(&roots, OTHER), None);
+    (dir, roots, archive, passphrase)
+}
+
+/// The key of the state root of `roots`.
+fn key_of(roots: &Roots) -> Vec<u8> {
+    std::fs::read(roots.state.path.join(KEY)).unwrap()
+}
+
+/// A first restore with no passphrase, of an archive with one, that a stop cuts short at each act
+/// of its publication, and a run of the same archive with the passphrase: the run finishes or
+/// clears what the first one left, builds again with the accounts of the archive, puts its secrets
+/// in place, and clears the mark. The first run keeps the key of the node, which it cannot open,
+/// and the accounts of the node, where alice is an admin. The archive holds her as a viewer, and
+/// its own key. The control: the first act, before anything of the publication is on the disk.
+/// Breaks: a run that finishes a publication of another selection goes on as if that selection
+/// were its own, and alice stays an admin. A run again where a mark stands skips the entries that
+/// are sealed, and the key of the node stays.
+#[cfg(debug_assertions)]
+#[test]
+fn a_run_with_the_passphrase_finishes_a_publication_of_a_run_without_it() {
+    for act in 0..state::publish::ACTS_OF_A_PUBLICATION {
+        let (_dir, roots, archive, passphrase) = archived_with_a_key();
+        state::publish::stop_after_act(act);
+        let stopped = restore(&roots, &archive, None, true, "0.1.0");
+        if let Err(error) = &stopped {
+            assert!(
+                error.contains("the test stops the publication here"),
+                "{act}: {error}"
+            );
+        }
+        assert_eq!(key_of(&roots), NODE_KEY, "{act}: the first run seals it");
+        restore(&roots, &archive, Some(&passphrase), true, "0.1.0")
+            .unwrap_or_else(|error| panic!("{act}: {error}"));
+        assert!(!state::backup::unfinished(&roots.state.path), "{act}");
+        assert!(
+            !roots.state.path.join(state::publish::MARKER).exists(),
+            "{act}"
+        );
+        assert_eq!(
+            key_of(&roots),
+            ARCHIVED_KEY,
+            "{act}: the secret of the archive"
+        );
+        assert_eq!(
+            role_of_alice(&roots),
+            tadoru_core::Role::Viewer,
+            "{act}: the archive"
+        );
+        assert_eq!(
+            serial_of(&roots, OTHER),
+            Some(dns_proto::Serial::new(40)),
+            "{act}"
+        );
+    }
+}
+
+/// A restore that a stop cuts short at each act of its publication, and a run of the same archive
+/// again, both with the passphrase and both without it. With it, alice ends as the viewer of the
+/// archive with its key. Without it, the accounts and the key of the node stay. Each ends with the
+/// row of the witness that only the archive holds, with no mark and no marker. Where the stop left
+/// a marker, the run finishes that publication and builds nothing: the state file is the file that
+/// the marker named, by its inode. The control: the first act, before anything of the publication
+/// is on the disk. Break: a run that finds a marker of the same selection builds a new file again.
+#[cfg(debug_assertions)]
+#[test]
+fn a_run_again_finishes_its_publication_and_builds_nothing() {
+    use std::os::unix::fs::MetadataExt as _;
+    for with_it in [true, false] {
+        let mut marked = Vec::new();
+        for act in 0..state::publish::ACTS_OF_A_PUBLICATION {
+            let (_dir, roots, archive, passphrase) = archived_with_a_key();
+            let given = with_it.then_some(passphrase.as_path());
+            state::publish::stop_after_act(act);
+            let stopped = restore(&roots, &archive, given, true, "0.1.0");
+            if let Err(error) = &stopped {
+                assert!(
+                    error.contains("the test stops the publication here"),
+                    "{with_it} {act}: {error}"
+                );
+            }
+            let root = &roots.state.path;
+            let named = root.join(state::publish::MARKER).exists().then(|| {
+                let waiting = root.join(state::publish::RESTORE_FILE);
+                let file = match waiting.exists() {
+                    true => waiting,
+                    false => root.join(state::STATE_FILE),
+                };
+                std::fs::metadata(file).unwrap().ino()
+            });
+            restore(&roots, &archive, given, true, "0.1.0")
+                .unwrap_or_else(|error| panic!("{with_it} {act}: {error}"));
+            assert!(!state::backup::unfinished(root), "{with_it} {act}");
+            assert!(
+                !root.join(state::publish::MARKER).exists(),
+                "{with_it} {act}"
+            );
+            if let Some(named) = named {
+                let now = std::fs::metadata(root.join(state::STATE_FILE))
+                    .unwrap()
+                    .ino();
+                assert_eq!(
+                    now, named,
+                    "{with_it} {act}: the file that the marker named"
+                );
+                marked.push(act);
+            }
+            let (key, role) = match with_it {
+                true => (ARCHIVED_KEY, tadoru_core::Role::Viewer),
+                false => (NODE_KEY, tadoru_core::Role::Admin),
+            };
+            assert_eq!(key_of(&roots), key, "{with_it} {act}");
+            assert_eq!(role_of_alice(&roots), role, "{with_it} {act}");
+            assert_eq!(
+                serial_of(&roots, OTHER),
+                Some(dns_proto::Serial::new(40)),
+                "{with_it} {act}"
+            );
+        }
+        assert!(!marked.is_empty(), "{with_it}");
+    }
+}
+
 /// What `list` and a change of a role give back, run now on this thread.
 fn both(roots: &Roots) -> [Result<(), String>; 2] {
     [

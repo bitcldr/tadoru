@@ -36,8 +36,8 @@ The backup needs free space while it runs:
 
 - In `$TMPDIR`, where it stages all that goes into the archive:
   - For each database that it copies: the size of its file and of its `-wal` file together. Pages
-    that are only in the `-wal` file go into the copy too. The databases are `control.sqlite`, the
-    parts `auth` and `serials` of `state.sqlite`, each copied into a file of its own, and the query
+    that are only in the `-wal` file go into the copy too. The databases are the parts `auth`,
+    `control` and `serials` of `state.sqlite`, each copied into a file of its own, and the query
     log `telemetry.sqlite` where the archive carries it.
   - The size of each [revision](glossary.md#revision) of the configuration that it carries, at most
     the `generations` directory of the state root.
@@ -329,43 +329,43 @@ each record of a zone last changed. Each machine keeps its own times, from the c
 The file is never in the archive, and its side files are not either. The server writes the part
 after each change of the records of a zone.
 
-A restore with `--yes` empties the part `record_times` of the file, before it replaces any other
-file. After the restore, every record shows no time until it changes again:
-`GET /api/zones/{id}/records` gives it no `modified_at`. How the restore empties the part depends
-on the accounts of the archive.
+A restore with `--yes` puts a new state file in place of the one here. It builds the new file
+before its mark, in a folder of the state root that only the user of the restore can enter,
+`.state-build-` and a random part, mode 0700, and checks it whole. The new file holds no time of
+records. After the restore, every record shows no time until it changes again:
+`GET /api/zones/{id}/records` gives it no `modified_at`. The other parts of the new file come from
+the archive or from the node:
 
-Where the archive carries accounts that the restore opens, the restore makes a new state file with
-the accounts of the archive and no time in it. An archive with no passphrase, or one whose
-passphrase the restore was given, is such an archive. The state file of the node goes aside as
-`state.sqlite.damaged`, mode 0600, with its side files. Where the serial witness of the node stays,
-the restore copies it into the new file first. Else it reads no page of the old file. The preview
-names the file and says which serial witness the new file holds: the one of the node, one with the
-mark of a lost history, or none. The file that goes aside still holds the accounts, the password
+- The accounts: those of the archive, where the archive carries accounts that the restore opens.
+  An archive with no passphrase, or one whose passphrase the restore was given, is such an archive.
+  Else the accounts of the node, copied whole into the new file.
+- The ledger: that of the archive, where the archive carries one. Else that of the node.
+- The serial witness: the one of the node, one with the mark of a lost history, or none, as
+  [The serial witness](#the-serial-witness) says.
+
+After its files, the restore publishes the new file at `state.sqlite`, and the file of the node
+goes aside as `state.sqlite.replaced`, mode 0600, with its side files. The preview names the file
+and says what the new file holds. The file that goes aside still holds the accounts, the password
 hashes and the sessions of the node, and the run names it. Delete it once the restore checks out.
 
-Where the accounts of the node stay, because the archive keeps its accounts sealed and no passphrase
-opens them, the file stays in place. The preview says `it empties the times of records in` and the
-path of the file. Where the part does not read, or a page that the parts of the file share does not,
-the restore makes a new state file with the part empty and the accounts of the node copied into it,
-and moves the damaged one aside as `state.sqlite.damaged`. The preview then says `so a new state
-file with no time in it takes its place`. Where the accounts of the node do not copy, the restore
-refuses before it replaces anything, and says to give the passphrase of the archive, so that its
-accounts take their place. Where there is no state file, the restore makes one where the archive
-carries accounts that it opens. It also makes one where the serial witness comes back with the mark
-of a lost history. Else it makes none, and the next start makes it. Where a name of the file or of
-its side files is no regular file, such as a directory or a link, the restore refuses before it
-replaces anything, and the preview names it. The restore also refuses before it replaces anything
-where the file is not the state file of this build: a file of another program, a file that is no
-database, or a file that a later build wrote. It refuses too where a new state file of a start waits
-to be put in place and cannot be, and where the marker of another restore stands, where the user of
-the restore cannot write the file, by its owner and its mode, and where the file has a second name,
-a hard link, whose times the empty would change too. To find all of this, the preview and the run
-with `--yes` check a copy of the file and of its side files, in a folder of the state root that only
-the user of the restore can enter: `.state-check-` and a random part, mode 0700. So the file of the
-node stays as it was. The folder goes when the check ends. The next run with `--yes` deletes a folder
-that a crash left, before its checks, and a preview leaves it. Where a restore stopped, a run of the same archive empties the part again. A restore
-refuses an archive that holds a name that starts with `state.sqlite` in any case, in its manifest or
-not. That includes its side files and every name of a publication or a copy aside.
+Where the part of the times does not read, or a page that the parts of the file share does not, the
+preview says `so a new state file with no time in it takes its place`. Where the accounts of the
+node stay and do not copy, the restore refuses before it replaces anything, and says to give the
+passphrase of the archive, so that its accounts take their place. Where there is no state file, the
+restore makes one. Where a name of the file or of its side files is no regular file, such as a
+directory or a link, the restore refuses before it replaces anything, and the preview names it. The
+restore also refuses before it replaces anything where the file is not the state file of this build:
+a file of another program, a file that is no database, or a file that a later build wrote. It
+refuses too where a new state file of a start waits to be put in place and cannot be, where the
+marker of another restore stands, where the user of the restore cannot write the file, by its owner
+and its mode, and where the file has a second name, a hard link. To find all of this, the preview
+and the run with `--yes` check a copy of the file and of its side files, in a folder of the state
+root that only the user of the restore can enter: `.state-check-` and a random part, mode 0700. So
+the file of the node stays as it was. The folder goes when the check ends. The next run with `--yes`
+deletes a folder that a crash left, before its checks, and a preview leaves it. Where a restore
+stopped, a run of the same archive takes it up again. A restore refuses an archive that holds a name
+that starts with `state.sqlite` in any case, in its manifest or not. That includes its side files
+and every name of a publication or a copy aside.
 
 The root keys file, `trust-anchors.toml`, is never in the archive either, and a restore leaves
 the file of the machine as it is. The root can withdraw a key because somebody else holds it. A
@@ -637,16 +637,16 @@ restore follows no link that is in the state root, and no link put in place of a
 it opened. It does not guard against another writer in the state root or its parent while it
 runs. A restore as the user of the server, with the server stopped, has no such writer.
 
-Before its mark, a restore holds `control.sqlite`, `control.sqlite-wal`, `control.sqlite-shm` and
-`control.sqlite-journal` of the state root each to a regular file with one name, or to no file.
-There are three reasons:
+Before its mark, a restore holds `state.sqlite`, `state.sqlite-wal`, `state.sqlite-shm` and
+`state.sqlite-journal` of the state root each to a regular file with one name, or to no file. The
+state file holds the ledger. There are three reasons:
 
-- A link sends each open and each write of the ledger to the file it names, outside the state
-  root.
-- A file with a second name is one file under both names, so a write here changes the file under
+- A link sends each read of the ledger and the move of the file aside to the file it names,
+  outside the state root.
+- A file with a second name is one file under both names, so a change here changes the file under
   the other name too.
-- A directory, a pipe or a device at that name is no ledger, so a restore can neither keep it nor
-  replace it.
+- A directory, a pipe or a device at that name is no state file, so a restore can neither keep its
+  ledger nor replace it.
 
 [Troubleshooting](troubleshooting.md) has the message of each.
 
@@ -658,7 +658,7 @@ So the revision of a restore cannot say which updates the restored files hold. I
 zone in two cases:
 
 - The archive's revision marked or listed it.
-- Its journal ends short of what the restored `control.sqlite` knows, or is gone, as on a new
+- Its journal ends short of what the restored ledger knows, or is gone, as on a new
   machine.
 
 A listed zone serves the records of the restored files and takes no update. Every update in its
@@ -713,7 +713,7 @@ was made, for example one that changed after a leak.
 A restore without the passphrase leaves that database alone, so the accounts and the
 sessions you have now are the ones you keep.
 
-`control.sqlite` keeps the stored answers of changes of records through the API, apart from the
+The ledger keeps the stored answers of changes of records through the API, apart from the
 commands of those changes in the audit. A restore puts back the stored answers of the archive and
 closes them at once, whatever their time. A settled answer of the archive is never sent again for
 its key. A change of the archive that was still pending never replays its answer. The commands
@@ -725,9 +725,9 @@ configuration does not read the journal of the change, and nothing says whether 
 takes none of these until a later build of this server settles the change: an update, a change of
 records, a checkpoint, a freeze and a thaw. `tadoru health` names the zone and the change.
 
-An archive that carries no `control.sqlite` keeps the one in the state root. The restore closes
-the stored answers of that one the same way. A restore refuses an archive whose stored answers it
-cannot close, before it replaces anything.
+An archive that carries no ledger keeps the one of the node, which the new state file takes. The
+restore closes the stored answers of that one the same way. A restore refuses an archive whose
+stored answers it cannot close, before it replaces anything.
 
 After a restore, a request of `POST /api/zones/{id}/records` under a key of the archive answers by
 what the archive kept for that key:
@@ -742,13 +742,13 @@ what the archive kept for that key:
 - A `429` or a `503`: the archive kept nothing, so the request runs as a new one.
 
 The commands of dynamic updates, of ACME, of aging, of serial witness moves and of expiry sweeps in
-`control.sqlite` carry a stamp. The server writes it after a command finishes, and deletes the
+the ledger carry a stamp. The server writes it after a command finishes, and deletes the
 command by it. A restore brings the stamps of the archive, or none from an archive of an older
 build. The first start after a restore deletes none of those commands in its first 7 days and 1
 hour. It stamps the commands that have no stamp, up to 1,000 a batch from its first batch on. Each
 command then waits 7 days and 1 hour from its own stamp. The start brings each stamp that is ahead
 of its own clock back to that clock. So a repeat of an id still gets its first answer for at least 7
-days. An archive with no `control.sqlite` keeps the ledger here, with its stamps.
+days. An archive with no ledger keeps the ledger here, with its stamps.
 
 ## The serial witness
 
@@ -771,12 +771,12 @@ a restore never replaces it. The restore merges the copy of the archive into it,
 - A whole-zone time whose deadline passed comes in from the archive while either side holds a row
   of its apex.
 
-The revision of the restore then judges each restored zone against the merged rows, as a start
-does. A zone backed up at serial 100 that served 105 since comes back at a serial past 105, with
-the records of the archive. The preview with no `--yes` prints what the merge would change: which
-zone moves to which serial, and which zone stops and why. It changes no name, byte or mode of a
-database file in the state root, or of its side files. It runs on copies of `control.sqlite` and of
-the state file. It can make a missing root and the lock files of the roots.
+The revision of the restore then judges each restored zone against the merged rows, as a start does.
+A zone backed up at serial 100 that served 105 since comes back at a serial past 105, with the
+records of the archive. The preview with no `--yes` prints what the merge would change: which zone
+moves to which serial, and which zone stops and why. It changes no name, byte or mode of a database
+file in the state root, or of its side files. It runs on copies of the state file. It can make a
+missing root and the lock files of the roots.
 
 On a new machine, with no witness of its own, the restore makes one with the mark of a lost
 history. So each restored zone comes in fenced, and answers SERVFAIL until `tadoru zone witness
@@ -810,8 +810,8 @@ them:
   valid, and misses what this node served since. `tadoru restore` brings a copy in the supported
   way.
 - A snapshot of the whole state root put back, by a VM or a file system such as ZFS. It takes
-  `control.sqlite`, the journals and the witness back together, and each zone goes back with no
-  word.
+  `state.sqlite`, with the ledger and the witness, and the journals back together, and each zone
+  goes back with no word.
 
 ## Notes, expiry times and the way back
 
@@ -834,9 +834,10 @@ reason.
 
 ### Going back to an older build
 
-An older build does not run on the state root of this build. This build writes schema 24 of
-`control.sqlite`, and a build before schema 24 refuses its `control.sqlite` at the open, and names
-both versions. An older build also refuses the new settings of `zone.toml`, and reads a journal frame
+An older build does not run on the state root of this build. This build keeps the ledger in the part
+`control` of `state.sqlite`. The build before this one kept the ledger in `control.sqlite`, and
+refuses that state file at its start, because it holds a part that the older build keeps in a file
+of its own. An older build also refuses the new settings of `zone.toml`, and reads a journal frame
 with notes as damage. So the way back takes the older binary and a fresh state root:
 
 1. Stop the server of this build. Move its state root aside, and keep it unchanged.
@@ -846,23 +847,18 @@ with notes as damage. So the way back takes the older binary and a fresh state r
 4. Start the older server on the new roots.
 
 The restore loses each change after that archive. The older restore refuses the state root of this
-build, because its `control.sqlite` is newer, so step 3 needs the new roots. The journals of the
-state root of this build stay in it, apart, and no build reads them. Each zone that took updates
-comes back as on a new machine.
+build, because its state file holds the part `control`, so step 3 needs the new roots. The journals
+of the state root of this build stay in it, apart, and no build reads them. Each zone that took
+updates comes back as on a new machine.
 
-A build of schema 24 from before the merge of a zone file opens the state root of this build,
-because the schema is the same. It cannot read some of the rows that a merge wrote: a pending,
-applied, unchanged or refused merge. A pending or applied merge stops every zone at the start. A
-change of records under the key of an unchanged or refused merge answers `500 row-unread`. That run
-then holds every zone until the next start. Such a build has no merge route, so a change of records
-is how a key meets it. So take the same way back for it: a fresh state root, never the one of this
-build. Nothing refuses the root of this build to that build, and its restore does not either, so
-step 1 is yours to keep.
+A build from before the merge of a zone file also keeps the ledger in `control.sqlite`, so the
+same way back holds for it: a fresh state root, never the one of this build. Nothing is known to
+refuse the root of this build to that build, or to its restore, so step 1 is yours to keep.
 
-A build from before allow lists is also a build before schema 24, so the same way back holds. Such
-a build does not know `action` of a source or `enabled` of `blocking.toml`, and holds each file of
-the config root to 4 MiB. You can take the configuration of this build along, rather than the one of an older archive. While
-this build runs, first make the changes that
+A build from before allow lists also keeps the ledger in `control.sqlite`, so the same way back
+holds. Such a build does not know `action` of a source or `enabled` of `blocking.toml`, and holds
+each file of the config root to 4 MiB. You can take the configuration of this build along, rather
+than the one of an older archive. While this build runs, first make the changes that
 [`blocking.toml`: the lists this server blocks from](configuration.md#blockingtoml-the-lists-this-server-blocks-from)
 names for an older build. Then start the older build on a copy of the config root with a new, empty
 state root. That start is a first start: the accounts, the history of revisions and the rest of the

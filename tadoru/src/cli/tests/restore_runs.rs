@@ -468,3 +468,94 @@ fn a_stop_at_each_step_then_the_same_archive_ends_as_a_run_with_no_stop() {
         }
     }
 }
+
+/// The paths of the files that a restore of `archive` puts in place one by one, in their order:
+/// each entry of its manifest but the copy of the serial witness and the parts of the state file,
+/// which go in another way.
+#[cfg(debug_assertions)]
+fn placed_files(archive: &Path) -> Vec<PathBuf> {
+    let staged = state::backup::stage(archive, "0.1.0", None).unwrap();
+    staged
+        .manifest
+        .entries
+        .iter()
+        .filter(|entry| {
+            !entry.encrypted
+                && !entry.path.starts_with("witness-copy")
+                && !entry.path.starts_with("parts")
+        })
+        .map(|entry| entry.path.clone())
+        .collect()
+}
+
+/// The octets of each of `paths` under the state root of `roots`, or none where it is not there.
+#[cfg(debug_assertions)]
+fn octets_of(roots: &Roots, paths: &[PathBuf]) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    paths
+        .iter()
+        .map(|path| {
+            (
+                path.clone(),
+                std::fs::read(roots.state.path.join(path)).ok(),
+            )
+        })
+        .collect()
+}
+
+/// A stop after each file that a restore puts in place, as a crash between two files there, then
+/// the same archive again, ends with the files, the rows and the serial of a run with no stop. A
+/// new generation made after the backup stands at the node, so a stop between two files leaves
+/// the files of two configurations mixed. The control: the run with no stop. Break: a run where
+/// the mark of a restore stands keeps each file that already stands at its name.
+#[cfg(debug_assertions)]
+#[test]
+fn a_stop_after_each_placed_file_then_the_same_archive_ends_as_a_run_with_no_stop() {
+    use state::backup::stops::{Side, stop_at};
+    let changed_after = || {
+        let (dir, roots, archive) = moved_after_the_backup();
+        super::applied(&roots, "enabled = false\n");
+        (dir, roots, archive)
+    };
+    let ended = |roots: &Roots| {
+        super::witness_commands::a_start(roots);
+        (text_serial(roots), rows_of(roots))
+    };
+    let (_dir, roots, archive) = changed_after();
+    let placed = placed_files(&archive);
+    assert!(placed.len() > 1, "{placed:?}");
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    let files = octets_of(&roots, &placed);
+    assert!(
+        files.iter().all(|(_, octets)| octets.is_some()),
+        "{files:?}"
+    );
+    let (serial, rows) = ended(&roots);
+    assert_eq!(serial, 6);
+
+    for path in &placed {
+        let (_dir, roots, archive) = changed_after();
+        stop_at(Some((path.clone(), Side::After)));
+        let stopped = restore(&roots, &archive, None, true, "0.1.0");
+        stop_at(None);
+        let stopped = stopped.unwrap_err();
+        assert!(
+            stopped.contains("a test stopped the restore after"),
+            "{}: {stopped}",
+            path.display()
+        );
+        assert!(
+            state::backup::unfinished(&roots.state.path),
+            "{}",
+            path.display()
+        );
+        restore(&roots, &archive, None, true, "0.1.0")
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        assert!(
+            !state::backup::unfinished(&roots.state.path),
+            "{}",
+            path.display()
+        );
+        assert_eq!(octets_of(&roots, &placed), files, "{}", path.display());
+        assert_eq!(ended(&roots), (serial, rows.clone()), "{}", path.display());
+    }
+}

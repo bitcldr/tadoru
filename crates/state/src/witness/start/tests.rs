@@ -743,17 +743,18 @@ fn a_kept_witness_that_is_gone_at_the_restore_comes_back_with_the_mark() {
                 }
             }
         }
-        let pinned = crate::backup::PinnedRoot::open(dir.path()).unwrap();
-        let held = crate::auth_lock::AuthLock::take_waiting(dir.path(), || {}).unwrap();
-        let restored =
-            crate::state_file::restore_parts(&pinned, &held, None, None, RestoreWitness::Kept)
-                .unwrap();
+        let restored = crate::state_file::testing::restored_in_place(
+            dir.path(),
+            None,
+            RestoreWitness::Kept,
+            false,
+        )
+        .unwrap();
         assert!(
             matches!(restored.witness, WitnessRestored::Marked { .. }),
             "{file_stands}: {:?}",
             restored.witness
         );
-        drop(held);
         match SerialWitness::look(dir.path()).unwrap() {
             WitnessLook::Store { file, rows } => {
                 assert!(file.history_lost.is_some(), "{file_stands}");
@@ -764,10 +765,10 @@ fn a_kept_witness_that_is_gone_at_the_restore_comes_back_with_the_mark() {
     }
 }
 
-/// The check before the mark plans what the act after it does for a witness that the preflight read
-/// as kept and that the file holds no more: a salvage of the witness, whose part comes back with
-/// the mark, and never the empty in place. Break: map `Kept` to the make in place where the file
-/// holds no part, and the plan is `InPlace`.
+/// The check before the mark plans what the build does for a witness that the preflight read as
+/// kept and that the file holds no more: a new witness, whose part comes back with the mark, and
+/// never the witness of the file. Break: map `Kept` to the witness of the file where the file holds
+/// no part, and the plan is `InPlace`.
 #[test]
 fn the_check_of_a_kept_witness_that_the_file_holds_no_more_plans_its_salvage() {
     use crate::state_file::{Emptying, RestoreWitness};
@@ -776,7 +777,7 @@ fn the_check_of_a_kept_witness_that_the_file_holds_no_more_plans_its_salvage() {
     no_part(&dir);
     let pinned = crate::backup::PinnedRoot::open(dir.path()).unwrap();
     let planned =
-        crate::state_file::restore_can_empty(&pinned, false, RestoreWitness::Kept).unwrap();
+        crate::state_file::testing::restore_plan(&pinned, false, RestoreWitness::Kept).unwrap();
     assert_eq!(planned.finishing, None);
     match planned.emptying {
         Emptying::Salvage {

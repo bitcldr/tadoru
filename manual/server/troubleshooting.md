@@ -79,7 +79,7 @@ lists the common cases first.
 - [The ACME store, in a backup](#the-acme-store-in-a-backup)
 - [The copies of the secondary zones on the disk](#the-copies-of-the-secondary-zones-on-the-disk)
 - [An account command beside a restore](#an-account-command-beside-a-restore)
-- [A restore and the times of records](#a-restore-and-the-times-of-records)
+- [A restore and the state file](#a-restore-and-the-state-file)
 
 If your problem is not here, the log says what the server refused. [Logs and metrics](observability.md) shows how to read it.
 
@@ -1115,7 +1115,7 @@ or files moved by hand. `PATCH /api/zones/{id}` refuses every change of the sett
 stub with 422 and the words `this stub holds the journal of a primary zone; delete the stub first,
 then make the zone again`, with what it found: the journal file, a row of the ledger, a statement
 of its freeze state, or history of a journal that the ledger holds without its row. A ledger that
-holds such history and no zone for it, which only an edit of `control.sqlite` by hand leaves, says
+holds such history and no zone for it, which only an edit of the ledger by hand leaves, says
 `a ledger that holds history of journal ... and no zone for it`, and then every stub takes no
 change of its settings until a restore puts back a whole ledger. Deleting a stub and making it again with new settings still
 works. A journal that a restore kept with an older ledger takes its row with its zone at the first
@@ -1190,7 +1190,7 @@ tadoru config: ./data/config/zones, setting zones: zone home changes, and the ne
 | The refusal says                                         | What to change                                                                                                                                                                                                                                                                                                                                                                                       |
 | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `the next start would stop it for its journal`           | The edit of `records.zone` does not fit the updates that the zone took since the last change. Undo the edit, or leave out the records that the updates changed. `tadoru zone journal cut` and `tadoru zone journal remake` take a journal only where the start stops the zone for it                                                                                                                 |
-| `The change can be submitted again`                      | The server failed to open or read `control.sqlite`, the journal file of the zone, or a directory above it. Those directories are the directory of the zone, `zones/` and the state root. A start opens each of them for writing or for a sync, so give the server read and write access to them. Then apply the change again                                                                         |
+| `The change can be submitted again`                      | The server failed to open or read the ledger, the journal file of the zone, or a directory above it. Those directories are the directory of the zone, `zones/` and the state root. A start opens each of them for writing or for a sync, so give the server read and write access to them. Then apply the change again                                                                         |
 | `break a rule of a set of zones`                         | The zones as the change serves them break the rule after the colon, such as an MX at a name that is an alias. Each zone counts with the updates of its journal, at its files where nothing says which updates the files hold, or by its name alone where it is stopped. A rule that only the files break, where an update mends it, refuses nothing. Change or remove the record that the rule names |
 | `changed on the disk during this change`                 | The `zone.toml` of the zone in the running generation, under `generations/` in the state root, changed while the server applied the change. Submit the change again. If the server then says that the revision does not match what was recorded, roll back with `tadoru config rollback` or restore from a backup                                                                                    |
 | `zone.toml of the running generation ... cannot be read` | The server cannot read that file under `generations/` in the state root. Give the server read access to it, or look at the disk, then submit the change again                                                                                                                                                                                                                                        |
@@ -1221,7 +1221,7 @@ such a zone replays, so `tadoru zone journal cut` and `tadoru zone journal remak
 
 A change of records reads, for every zone, which journals the running revision still reads, so
 that no command whose place a reading needs is pruned. Where the journal of one zone, or what
-`control.sqlite` says of it, does not read, every change of records answers 503 with `so no change
+the ledger says of it, does not read, every change of records answers 503 with `so no change
 of records goes in until zone <zone-id> is repaired`, whichever zone it changes. This holds too
 where the server cannot look at the journal file, for example for its permissions, and where the
 header of the journal names another zone. Repair that zone:
@@ -1295,7 +1295,7 @@ and the `zones` list of the health route names each zone with the reason.
 | ----------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `off`       | No name                    | `zone.toml` sets `enabled = false`. A name of the zone goes to the zone above it, a `[[forward]]`, a zone that this server holds itself, or the upstream. Set `enabled = true` to serve it again                                                                                                                                                                                                                                                                                |
 | `stopped`   | SERVFAIL                   | For example, the journal is lost, is damaged, does not read, ends short of what the server recorded, holds other updates than the ones that the server wrote, or holds an update that does not apply to the files. Or `the marks of the journal are out of order`: an update after a freeze, two freezes, or a thaw with no freeze before it. Or the updates break a rule with the rest of the configuration, such as a `[[forward]]` under a delegation that an update removed. Or the [serial witness](glossary.md#serial-witness) stops it, as [A zone that the serial witness stops](#a-zone-that-the-serial-witness-stops) says |
-| `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or the journal is missing, the files hold every update that the server knows, and the next update makes the journal again. Or an update could not make the missing journal again. Or `control.sqlite` cannot be read, so nothing says whether the zone had a journal                                                                                          |
+| `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or the journal is missing, the files hold every update that the server knows, and the next update makes the journal again. Or an update could not make the missing journal again. Or the ledger cannot be read, so nothing says whether the zone had a journal                                                                                          |
 | `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration                                                                                                                                                                                                                                                                           |
 | `unloaded`  | SERVFAIL                   | A secondary zone that holds no copy yet. Its first copy from its primaries serves it. `GET /api/zones/{id}` shows its primaries and its last try in `secondary` |
 | `expired`   | SERVFAIL                   | The copy of a secondary zone passed its deadline with no check of its primaries that worked. A check that works, or a new copy, serves it again. The copy stays on the disk |
@@ -1350,7 +1350,7 @@ that the configuration does not hold, with the reason after `takes no freeze:`. 
 | `the journal is missing, and the revision lists the zone as unmarked`       | This is the reason of a zone after a restore onto a new machine, whose archive carries no journal. Stop the server and run `tadoru zone journal remake <zone-id>`, which makes the journal again from the files. The remake cannot read the journal that it replaces, so then run `tadoru zone journal settle-freeze <zone-id> --not-frozen`, and start the server. Then freeze the zone. `tadoru zone checkpoint` refuses a zone with no journal |
 | `the ledger does not say that the journal was made while this revision was served` | Run `tadoru zone journal remake <zone-id>`. It makes the journal again from the files, and drops the updates past them. The zone takes no update until then. Where the journal ends in a freeze that stands, the refusal says so and names `tadoru zone thaw <zone-id>` instead, because the remake would drop the freeze: thaw the zone, then freeze it again |
 | `the revision lists the zone as unmarked, so nothing says which transactions its files hold` | The zone has a journal. Run `tadoru zone checkpoint <zone-id>`, which binds the journal to the files. A zone with no journal gives the reason above, whose way out is a remake. Where the journal ends in a freeze that stands, the refusal names `tadoru zone thaw <zone-id>` instead, because a frozen zone takes no checkpoint: thaw the zone, then freeze it again |
-| `the ledger cannot be read`                                                 | `control.sqlite` does not read. Freeze the zone again once it reads |
+| `the ledger cannot be read`                                                 | The ledger does not read. Freeze the zone again once it reads |
 
 A frozen zone
 answers as before, answers REFUSED to an update, and takes no checkpoint until its thaw. `tadoru
@@ -1407,8 +1407,8 @@ the zone takes changes again:
   change again. A request with its key answers 500 `unknown`. Read the records of the zone before
   you send the change again.
 
-Where the journal and `control.sqlite` disagree on the change, the start stops the zone, as below.
-For example, the frame of the change is at a place that `control.sqlite` gives to another update,
+Where the journal and the ledger disagree on the change, the start stops the zone, as below.
+For example, the frame of the change is at a place that the ledger gives to another update,
 a frame of another kind carries the id of the change, a cut should have kept the frame and lacks
 it, or the base of the journal is past the place of the change. A change of records that has no
 stored answer and whose frame the journal holds stops its zone too, and the reason says `it has no
@@ -1423,7 +1423,7 @@ journal until then`, with the command id. A start of this build settles it once 
   the change. Clear the stop, as below, and start the server again.
 - The cut of a torn frame at its place fails, or the journal does not read. Free the disk or put
   the right journal back, and start the server again.
-- `control.sqlite` did not take the outcome of the start twice. Start the server again.
+- The ledger did not take the outcome of the start twice. Start the server again.
 
 Where the running configuration does not read the journal of the change, as after a restore or a
 rollback that lists the zone, or after a change of the configuration that deleted it, the log says
@@ -1451,19 +1451,19 @@ ledger cannot say which commands are changes of records`, every zone is held, an
 start that reads the ledger decides those commands.
 
 A running server can owe the result of a change of records too: where the write or the sync of its
-append failed, where `control.sqlite` did not take its outcome, or where the version of the records
+append failed, where the ledger did not take its outcome, or where the version of the records
 after it is not known. The zone is then held the same way, and its reason in the health report says
 `owes the result of the change of records` with the command id and what did not settle. Where
-`control.sqlite` did not take the outcome but took the place of the change in the journal, the zone
-keeps the version of its records, because the change is served and witnessed. Where `control.sqlite`
+the ledger did not take the outcome but took the place of the change in the journal, the zone
+keeps the version of its records, because the change is served and witnessed. Where the ledger
 did not take the outcome, the next writer of the journal of the zone tries it again first: a client
 update, the record of an ACME challenge, a change of records, a checkpoint by hand, a freeze, a
 thaw, or the prune of the journal. Each change of the configuration tries every result that a zone
 owes first too, and so does each tick of the checkpoints, once a minute. Each goes on where a result
 stays owed, with that zone held. So a ledger that failed for a moment needs nothing. Where no change
 of the configuration came between, the zone takes changes again once a try settles the result. After
-such a change the try still settles `control.sqlite`, and the zone takes changes again at the next
-start. Where the try finds that `control.sqlite` holds another outcome, it stops the zone, as the
+such a change the try still settles the ledger, and the zone takes changes again at the next
+start. Where the try finds that the ledger holds another outcome, it stops the zone, as the
 next paragraph says. Until then, each of those writers is refused as above, and a request with the
 same key answers 503 `unsettled` with that command. A change whose version is not known settles only
 under the revision that ran it, so after a change of the configuration it waits for the next start.
@@ -1474,19 +1474,19 @@ whose append did not settle waits for the next start too. A change of records th
 left pending holds its zone the same way once the server meets it. So does a change of records that
 stopped inside the server after its pending row: its request answers 500 `internal`, the log says
 `a change of records stopped inside the server`, and the next start settles the change. Where the
-server meets a row of a change of records in `control.sqlite` that does not read, the request
+server meets a row of a change of records in the ledger that does not read, the request
 answers 500 `row-unread`. Nothing then says which journal that change can change, so every zone is
 held until the server stops, and each refusal says `does not read`. The next start reads the ledger
 again.
 
-Each start checks every change of records that `control.sqlite` keeps with a place in a journal
+Each start checks every change of records that the ledger keeps with a place in a journal
 against the journal of its zone, before it moves the command of any change on. Where they
-disagree, the start stops the zone. For example, `control.sqlite` says that a change failed and
+disagree, the start stops the zone. For example, the ledger says that a change failed and
 the journal holds it, or says that it applied and the journal lacks it. The zone answers SERVFAIL
 and takes no change until the server stops, and the other zones go on. A change that waits in that
 zone stays pending. The health report names the zone `stopped`, and the reason starts with `the
 ledger and the journal disagree on the change of records` and the command id. Each start checks
-the zone again. Where `control.sqlite` cannot say whether the journal of a change is a journal of
+the zone again. Where the ledger cannot say whether the journal of a change is a journal of
 its zone, the start checks no change of that zone and stops it the same way, and the reason says
 `cannot say whether a journal`. Where the start reads the journal of a zone and stops it too, the
 reason gives the reason of the start first, then `The replay of the start stops it too:` and the
@@ -1502,7 +1502,7 @@ not finish`, and the next start tries it again.
 The start stops every zone where nothing says which journal a change of records can change. The
 reason says `cannot tell which journal`, with the cause:
 
-- `the ledger cannot list the changes of records`: `control.sqlite` does not answer the read of
+- `the ledger cannot list the changes of records`: the ledger does not answer the read of
   them.
 - `the row ... of a change of records does not read`: a row of `record_changes` breaks a rule of
   the ledger, and the reason names the key of the row in hex.
@@ -1512,37 +1512,37 @@ reason says `cannot tell which journal`, with the cause:
 
 Every name of every zone answers SERVFAIL, and a zone that a change of the configuration adds stops
 too, until the server stops. No command is moved on. A cut or a remake does not clear it. A
-`control.sqlite` that the server wrote never holds such a row, so the file is damaged, or a person
-or another program changed it. To find the cause, stop the server and copy `control.sqlite` aside.
+ledger that the server wrote never holds such a row, so the file is damaged, or a person
+or another program changed it. To find the cause, stop the server and copy `state.sqlite` aside.
 Then check the file:
 
 ```bash
-sqlite3 /path/to/state/control.sqlite "PRAGMA integrity_check"
+sqlite3 /path/to/state/state.sqlite "PRAGMA integrity_check"
 ```
 
 Where the check prints anything but `ok`, the file is damaged. Restore the server from a backup
-whose `control.sqlite` reads, as [Backup and restore](backup.md) says. Where the check prints `ok`,
+whose ledger reads, as [Backup and restore](backup.md) says. Where the check prints `ok`,
 this lists each change of records with its zone and its journal, and the row of a key that the
 reason names, where `<key>` is the hex of the reason:
 
 ```bash
-sqlite3 /path/to/state/control.sqlite \
+sqlite3 /path/to/state/state.sqlite \
   "SELECT r.command, z.zone, hex(r.journal), r.sequence, r.result FROM record_changes r
      LEFT JOIN command_zones z ON z.command = r.command WHERE r.journal IS NOT NULL"
-sqlite3 /path/to/state/control.sqlite \
+sqlite3 /path/to/state/state.sqlite \
   "SELECT command, result, hex(journal), sequence FROM record_changes WHERE key_id = x'<key>'"
 ```
 
 Each change has one zone, a zone id, and a journal that the table `journals` gives to that zone.
-Put the copy that you made back where you changed `control.sqlite` by hand, or restore the server
+Put the copy that you made back where you changed the ledger by hand, or restore the server
 from a backup, and start the server.
 
-Where `control.sqlite` and the server disagree on a change of records, for example where the row
+Where the ledger and the server disagree on a change of records, for example where the row
 of the change says it settled another way, the server stops that zone. It answers SERVFAIL and
 takes no change until the server stops, and the other zones go on. The health report names the
 zone `stopped` with the reason, which starts with `the ledger and this process disagree on the
 change of records` and the command id. The next start reads the zone again from its journal.
-Where the row of the change in `control.sqlite` is still pending, the next start holds the zone as
+Where the row of the change in the ledger is still pending, the next start holds the zone as
 owing that change, as above.
 
 ### A lost journal
@@ -1550,7 +1550,7 @@ owing that change, as above.
 The server stops a zone whose journal is lost, and writes nothing for it. The reason starts with
 `the journal is lost:`, and says which of these holds:
 
-- `the journal does not reach sequence N of journal J, which is known`: `control.sqlite`, the marks
+- `the journal does not reach sequence N of journal J, which is known`: the ledger, the marks
   that the running configuration recorded, or this run knows an update past the end of the file.
   The file lost answered updates, for example a copy from a backup or a file cut by hand.
 - `the file holds journal J, which is not the current journal of the zone`: the file holds an older
@@ -1558,10 +1558,10 @@ The server stops a zone whose journal is lost, and writes nothing for it. The re
   A file of another zone stops the zone with `the journal belongs to another zone`.
 - `the journal is missing or its header is cut short, and a waiting command can have written to
 it`: a command that the last run did not finish can be in the missing file.
-- `the journal is missing, and the ledger cannot be read`: `control.sqlite` cannot be read, and
+- `the journal is missing, and the ledger cannot be read`: the ledger cannot be read, and
   something says that the zone had a journal.
 
-Put the right file back as `zones/<zone-id>/updates.jnl`, and start the server. If `control.sqlite`
+Put the right file back as `zones/<zone-id>/updates.jnl`, and start the server. If the ledger
 cannot be read, fix that first. Where the file is gone for good, stop the server and make a new
 journal:
 
@@ -1598,7 +1598,7 @@ its files, and the next update makes its journal again.
 ### A journal that an update cannot make again
 
 Where the journal of a zone is missing, the next update makes the journal again before the server
-applies the update. First the server reads `control.sqlite` to learn whether the files hold every
+applies the update. First the server reads the ledger to learn whether the files hold every
 update that it knows. If they can lack one, or the server cannot make the journal, it answers the
 update with SERVFAIL. The zone stays `at_files` with one of these reasons:
 
@@ -1608,7 +1608,7 @@ update with SERVFAIL. The zone stays `at_files` with one of these reasons:
   update of this run. The zone answers what it served before, which can hold updates that its files
   lack, and the next start stops it as lost.
 - `the remake of the missing journal did not finish: E`. The server could not write the new journal
-  or record it in `control.sqlite`, and E says why. The log names the zone too.
+  or record it in the ledger, and E says why. The log names the zone too.
 - `a journal that an earlier writer left cannot be finished: E`. The server could not read or move
   `updates.jnl.new`, the journal that a remake left, and E says why.
 
@@ -1721,7 +1721,7 @@ settles it the same way, and prints the line:
 - `... as unknown: nothing proves whether it landed`, at error. For example, the witness was lost
   after the command started. Compare the rows of the witness with the rows that the line names, and
   run the command again where they differ.
-- `... entry ... as unknown: its audit row is gone`, at error. This comes after `control.sqlite`
+- `... entry ... as unknown: its audit row is gone`, at error. This comes after the ledger
   was made again: the line names the id alone, because the rows that the command intended went with
   its audit row. Read the rows of the witness, and run the command again where they are not what
   you meant.
@@ -3744,7 +3744,7 @@ starts with `the state file does not open:` and names the file and the cause:
   because the file keeps the part of the later build.
 - A damaged page that the parts share, such as the schema: the start changed nothing, and a
   restore is the way back. The restore makes a new state file, and moves the damaged one aside as
-  `state.sqlite.damaged`. That works where the archive carries accounts that the restore opens, or
+  `state.sqlite.replaced`. That works where the archive carries accounts that the restore opens, or
   where the accounts of the node still copy. Else the restore refuses before it replaces anything,
   and says to give the passphrase of the archive, so that its accounts take their place.
 - A cause outside the file, such as its permissions or a full disk: fix it, and start again.
@@ -3934,7 +3934,7 @@ server makes it at its start, as its own user, with mode 0644. These refusals na
 | `is a link, which no backup writes` | The archive is not one that `tadoru backup` wrote: a backup writes no link. Use one that it wrote |
 | `is a hard link, which no backup writes` | The archive is not one that `tadoru backup` wrote: a backup writes plain files alone. Use one that it wrote |
 | `is in the archive and not in its manifest, which no backup writes` | The archive holds a file or a directory that its manifest does not list. A backup lists every file it writes, so somebody added it. Use another archive |
-| `the restore cannot delete ...-journal, because it is no file` | A directory, or another entry that is no file, stands at the name of a side file of a database that the restore puts in place, such as `control.sqlite-journal`. Remove it by hand, and run the same archive again |
+| `the restore cannot delete ...-journal, because it is no file` | A directory, or another entry that is no file, stands at the name of a side file of a database that the restore puts in place, such as `telemetry.sqlite-journal`. Remove it by hand, and run the same archive again |
 | `names `.` or an empty part in its path`                        | The archive is not one that `tadoru backup` wrote. Use one that it wrote                                            |
 | `spells a name that a backup writes in another case`            | The archive is not one that `tadoru backup` wrote. Use one that it wrote. A volume that ignores case, as on macOS, would take the name as the file of the backup |
 | `holds a first part outside ASCII`                              | The archive is not one that `tadoru backup` wrote: every name that a backup writes at the root of the state root is ASCII, and a volume such as APFS reads some other names as those names. Use an archive that `tadoru backup` wrote |
@@ -4114,10 +4114,10 @@ you want, restore it from a backup.
 
 ## A ledger that does not pass its check
 
-Each open of `control.sqlite` holds its schema to the one that this build makes, and reads the
-rows that a start reads. Where the file does not pass, the start stops, and so does each command
-that opens the ledger. The message has the form `TABLE row of the part control holds PROBLEM`,
-for example:
+Each open of the ledger, the part `control` of `state.sqlite`, holds its schema to the one that this
+build makes, and reads the rows that a start reads. Where the file does not pass, the start stops,
+and so does each command that opens the ledger. The message has the form `TABLE row of the part
+control holds PROBLEM`, for example:
 
 ```
 tadoru: sqlite_master row of the part control holds the trigger "extra" on "journals" is not the one of the part, with its text
@@ -4131,18 +4131,18 @@ or another program changed the file, or the disk damaged it.
 The way out is a restore of an archive that carries a ledger:
 
 1. Stop the server.
-2. Move `control.sqlite` out of the state root, and `control.sqlite-wal` and
-   `control.sqlite-shm` too, where they stand. Keep them, to find the cause.
-3. Restore an archive that carries `control.sqlite`, with `tadoru restore --yes`, as
+2. Copy `state.sqlite` out of the state root, and `state.sqlite-wal` and `state.sqlite-shm` too,
+   where they stand. Keep the copies, to find the cause.
+3. Restore an archive that carries a ledger, with `tadoru restore --yes`, as
    [Backup and restore](backup.md) says.
 4. Start the server.
 
-A restore with the ledger still in place refuses before it replaces anything, because it reads
-the ledger of the state root.
+The restore reads the ledger here only from a copy, so the damage does not stop it. The new state
+file holds the ledger of the archive, and the old file goes aside as `state.sqlite.replaced`.
 
 ## A ledger that keeps growing
 
-`control.sqlite` keeps each command of a dynamic update, of ACME and of aging that made no
+The ledger keeps each command of a dynamic update, of ACME and of aging that made no
 revision, so that a repeat of its id gets its first answer. The prune of the ledger stamps each
 such command after it finishes. It deletes the command more than 7 days and 1 hour after the
 stamp. It deletes nothing in the first 7 days and 1 hour after each start of the server, and
@@ -4163,7 +4163,7 @@ again, so the file stops growing rather than shrinks.
   the next tick tries again` once an hour, with the error. A batch that fails changes nothing, and
   the next tick tries again. Read the error:
   - `database or disk is full`: free disk in the state root.
-  - `database is locked`: another process writes `control.sqlite`. Find it and stop it. Only the
+  - `database is locked`: another process writes `state.sqlite`. Find it and stop it. Only the
     server that owns the state root writes that file, so do not open it for writes beside the
     server.
   - An error that starts with `the batch stopped` is a fault of the program. Report it with the
@@ -4302,40 +4302,40 @@ stands in the state root, restore another archive. Where the mark of an earlier 
 archive stands, the restore takes no other archive, and this build refuses that one. Finish that
 restore with the build that started it, and then restore another archive with this build.
 
-An archive that carries no `control.sqlite` keeps the one in the state root, and the restore
-closes the stored answers of that one. Where that ledger cannot be closed, the refusal ends with
-these words:
+An archive that carries no ledger, `parts/control.sqlite`, keeps the ledger here, the part
+`control` of the state file, and the restore closes the stored answers of that one in the new
+state file. Where that ledger cannot be closed, the refusal ends with these words:
 
 ```
-in the control.sqlite of this state root, which a restore of this archive keeps, because the archive carries none. Nothing was replaced. Restore an archive that carries control.sqlite
+in the ledger of this state root, which a restore of this archive keeps, because the archive carries none. Nothing was replaced. Restore an archive that carries a ledger
 ```
 
-Where that ledger cannot be opened, the refusal starts with these words:
+Where that ledger does not read, the refusal starts with these words:
 
 ```
-this archive carries no control.sqlite, so the restore keeps the one here, and that one cannot be opened
+this archive carries no ledger, so the restore keeps the one here, and that one does not read
 ```
 
-In both cases, restore an archive that carries `control.sqlite`.
+In both cases, restore an archive that carries a ledger.
 
-For every archive, `control.sqlite`, `control.sqlite-wal`, `control.sqlite-shm` and
-`control.sqlite-journal` of the state root must each be a regular file with one name, or not be
-there. Where a journal of the state root ends in a freeze, the restore opens the ledger to check
-the frozen zones. An archive with no `control.sqlite` keeps the ledger here and moves its era.
-The restore refuses before its mark in three cases, each for its own reason:
+For every archive, `state.sqlite`, `state.sqlite-wal`, `state.sqlite-shm` and
+`state.sqlite-journal` of the state root must each be a regular file with one name, or not be
+there. The restore reads the ledger here from a copy of these files, and moves them aside when the
+new state file takes their place. The restore refuses before its mark in three cases, each for its
+own reason:
 
-- A link sends those opens and writes to the file that it names, outside the state root.
-- A file of another kind, such as a directory, is no ledger, so the restore can neither keep it
-  nor replace it.
-- A file with a second name is one file under both names, so the writes change it under the
+- A link sends those reads and that move to the file that it names, outside the state root.
+- A file of another kind, such as a directory, is no state file, so the restore can neither keep
+  its ledger nor replace it.
+- A file with a second name is one file under both names, so a change of it changes it under the
   other name too.
 
 The messages, in that order:
 
 ```
-tadoru: /var/lib/tadoru/control.sqlite is a link, and a restore follows no link in the state root. Nothing was replaced. Put the file itself there, or remove the link, and run the restore again
-tadoru: /var/lib/tadoru/control.sqlite is not a regular file, so it is no part of a ledger that a restore can keep or replace. Nothing was replaced. Move it away, and run the restore again
-tadoru: /var/lib/tadoru/control.sqlite has 2 names, and a restore would change the file under each of them. Nothing was replaced. Give the state root a copy of its own, and run the restore again
+tadoru: /var/lib/tadoru/state.sqlite is a link, and a restore follows no link in the state root. Nothing was replaced. Put the file itself there, or remove the link, and run the restore again
+tadoru: /var/lib/tadoru/state.sqlite is not a regular file, so it is no part of a ledger that a restore can keep or replace. Nothing was replaced. Move it away, and run the restore again
+tadoru: /var/lib/tadoru/state.sqlite has 2 names, and a restore would change the file under each of them. Nothing was replaced. Give the state root a copy of its own, and run the restore again
 ```
 
 Each message names the file that it found, which can be the `-wal`, the `-shm` or the `-journal`
@@ -4346,25 +4346,26 @@ again with --yes to do it`.
 A restore can stop after it put the files in place, with one of these messages:
 
 ```
-the files are restored and the ledger could not be opened
-the files are restored and the stored answers of the archive are not closed yet
-the files are restored and the stored answers of the control.sqlite of this state root are not closed yet
+the files are restored and the state file is not yet
+the files are restored and the ledger cannot be opened
 ```
 
 The restore left its mark, and the message names the error. Fix the cause, and run the same
-archive again. Where the archive carries `control.sqlite`, the run puts that ledger back and moves
-its era once. Where it carries none, the run keeps the ledger here, and each run moves its era once
-more. A second move is safe, because it only closes the stored answers again.
+archive again, which takes the restore up where it stopped. Each build of the state file moves the
+era of its ledger once, whether the ledger is of the archive or of this node. A second move is safe,
+because it only closes the stored answers again.
 
 A restore that runs as root over a state root that another user owns is refused with `belongs to
 user N, and a restore that runs as root makes files that user cannot open`. Run it as the user of
 the server, with the server stopped, as in `sudo -u tadoru tadoru restore <archive> --yes`.
 
-### A restore and the times of records
+### A restore and the state file
 
-No archive carries the times of records. A restore empties the part `record_times` of
-`state.sqlite`, as [Backup and restore](backup.md#what-is-in-the-archive-and-what-is-not) says.
-Three messages come from this.
+No archive carries the state file `state.sqlite`, and no archive carries the times of records in
+it. A restore with `--yes` builds a new state file, with the accounts of the archive or of the
+node, the ledger of the archive or of the node, the serial witness that the restore decides, and no
+time of records, as [Backup and restore](backup.md#what-is-in-the-archive-and-what-is-not) says.
+The new file takes the place of the one here, which goes aside. These messages come from this.
 
 An archive with an entry under a name of the state file is refused before the mark, and nothing is
 replaced. The entry can be in the manifest or only in the archive:
@@ -4377,22 +4378,17 @@ tadoru: checking the archive: state.sqlite is a name of the state file of a node
 it. Restore an archive that `tadoru backup` wrote.
 
 A name of the state file or of its side files that is no regular file, such as a directory or a
-link, refuses the restore before the mark, and nothing is replaced. The preview names it under `the
-times of records cannot be emptied beside`:
-
-```
-tadoru: the restore cannot empty the times of records in the state file, because ./data/state/state.sqlite-journal is no regular file. A restore opens the state file and its side files with no link followed, and moves nothing at their names. Move it away by hand, then run the same archive again
-```
-
+link, refuses the restore before the mark, with the messages above that name the ledger here, and
+nothing is replaced. The preview also names it under `the state file cannot be replaced beside`.
 Move what stands at that name away, then run the same archive again.
 
 A file at `state.sqlite` that is not the state file of this build refuses the restore before the
 mark too, and nothing is replaced: a file of another program, a file that is no database, or a
-state file that a later build wrote. The preview names it under `the times of records cannot be
-emptied in`:
+state file that a later build wrote. The preview names it under `the state file cannot be replaced
+at`:
 
 ```
-tadoru: the restore cannot empty the times of records, because ./data/state/state.sqlite is not the state file of this server: its application id is 0x7. Nothing was changed. A restore replaces nothing at the name of the state file that it cannot read as the state file of this build. Move the file away by hand, then run the same archive again
+tadoru: the restore cannot replace the state file, because ./data/state/state.sqlite is not the state file of this server: its application id is 0x7. Nothing was changed. A restore replaces nothing at the name of the state file that it cannot read as the state file of this build. Move the file away by hand, then run the same archive again
 ```
 
 For a file of a later build, start that build again instead, or move the file away to keep it.
@@ -4401,7 +4397,8 @@ A publication of a new state file that a stop cut short, whose marker `state.sql
 refuses the restore before the mark where the restore could not finish it, with the words of that
 finish, such as `names a publication whose new file is gone, and no state file stands`. Look at the
 files that it names with the server stopped, as [The state file does not open](#the-state-file-does-not-open)
-says. Where the restore can finish it, the restore does, under its mark.
+says. Where the restore can finish it, the run with `--yes` finishes it first. The preview finishes
+nothing: it names the marker, and says that nothing was replaced.
 
 The preview and the run with `--yes` find all of this on a copy of the state file and its side
 files, in a folder of the state root, `.state-check-` and a random part, mode 0700. So the file of
@@ -4415,29 +4412,28 @@ narrow its mode to 0600, as every open does`. Give the file back to the user of 
 mode 0600, then run the same archive again.
 
 A state file or a side file with a second name, a hard link, refuses the restore before the mark
-with `it has 2 names`: the restore empties the times in place, so it would empty them under the
-other name too. Copy the file to a file of its own where you keep the other name, delete that name,
-then run the same archive again.
+with `it has 2 names`: the restore narrows the mode of the file as it moves it aside, so it would
+change the file under the other name too. Copy the file to a file of its own where you keep the
+other name, delete that name, then run the same archive again.
 
 A marker of a restore that a later build began, `state.sqlite.aside` with `state.sqlite.restore`,
 refuses the restore with `a later build began a restore here`. Finish it with that build. Or, with
 every process stopped, move the marker and `state.sqlite.restore` aside, then run the archive
-again. Where the part of the
-times, or a page that the parts of the file share, does not read, the preview says `so a new state
-file with no time in it takes its place, and the old one goes aside`.
+again.
 
-Where the archive carries accounts that the restore opens, the preview says `a new state file with
-the accounts of the archive and no time in it takes the place of` the state file, which goes aside
-unread as `state.sqlite.damaged`. The run names that file: it still holds the accounts, the
-password hashes and the sessions of the node, mode 0600. Delete it once the restore checks out.
-Where the accounts of the node stay and do not copy, the restore refuses before the mark with `the
-part auth does not read` and says to give the passphrase of the archive.
+Where the part of the times, or a page that the parts of the file share, does not read, the preview
+says `so a new state file with no time in it takes its place, and the old one goes aside`. Where the
+archive carries accounts that the restore opens, the preview says `a new state file with the
+accounts of the archive`, and the file here goes aside. The build reads from it only what the new
+file takes from the node: the serial witness, where it stays or its rows read, and the ledger, where
+the archive carries none. Where the accounts of the node stay and do not copy, the restore refuses
+before the mark with `the part auth does not read` and says to give the passphrase of the archive.
 
-An empty that fails after the mark, such as for the permissions of the state root, stops the
-restore before it replaces a file. The message starts with `putting the accounts and the times of
-records in place:` and names the cause. Fix it, then run the same archive again. Where the part
-does not read, the restore does not stop: it makes a new state file with no time in it, moves the
-damaged one aside as `state.sqlite.damaged`, and says so.
+In each case the file here goes aside as `state.sqlite.replaced`, mode 0600, with its side files.
+The run names it: it still holds the accounts, the password hashes and the sessions of the node.
+Delete it once the restore checks out. A publication that fails after the mark, such as for the
+permissions of the state root, starts with `the files are restored and the state file is not yet:`
+and names the cause. The mark stays. Fix the cause, then run the same archive again.
 
 ### A restore and the record of owed lists
 
@@ -4474,11 +4470,11 @@ steps before it stay, so a build that knows fewer steps refuses the database. Th
 
 `a row of journal_places names a row of commands that is not there` means a row of `commands` was
 deleted by hand. A database the server wrote never holds such a row. Stop the server, remove the
-rows that name nothing, and start the new build again. `control.sqlite` is in the state root, which
+rows that name nothing, and start the new build again. `state.sqlite` is in the state root, which
 [Install and run](install.md) places:
 
 ```bash
-sqlite3 /path/to/state/control.sqlite \
+sqlite3 /path/to/state/state.sqlite \
   "DELETE FROM journal_places WHERE command NOT IN (SELECT id FROM commands)"
 ```
 
@@ -4487,16 +4483,16 @@ not a change of records, with an id that starts with `records:`:
 
 ```text
 the prefix records: is for record changes, and these commands of the ledger have it: <ids>.
-Move them out of control.sqlite, then start again
+Move them out of the part control of state.sqlite, then start again
 ```
 
 From version 12 on, the prefix `records:` is for the changes of records through the API alone, and
 the server counts and prunes those commands as their audit. The message names up to 20 of the
-commands. Until they go, `control.sqlite` stays at version 11, and the server does not start. Stop
-the server, copy `control.sqlite` aside, and move those commands out of it. This lists them:
+commands. Until they go, the part `control` stays at version 11, and the server does not start. Stop
+the server, copy `state.sqlite` aside, and move those commands out of it. This lists them:
 
 ```bash
-sqlite3 /path/to/state/control.sqlite \
+sqlite3 /path/to/state/state.sqlite \
   "SELECT id, origin, state FROM commands WHERE id GLOB 'records:*'
      AND NOT (origin IS 'api' AND revision IS NULL AND generation IS NULL)"
 ```
@@ -4510,23 +4506,23 @@ about twice the size of the index: once in the file, and once in the write-ahead
 1,000,000 commands needs about 110 MB. The rest of the
 message gives the cause, such as `database or disk is full`. Free disk in the state root and in
 the temporary directory of the server, and start the new build again. Until the step ends,
-`control.sqlite` stays at version 12.
+the part `control` stays at version 12.
 
 `migration to version 14 failed` is the same case for the step that adds the stamp of the prune of
 the ledger. It adds a column to every command and an index of the commands that have no stamp yet,
 and it needs about twice the size of that index in free disk: about 100 MB for a ledger of
-1,000,000 commands. Until the step ends, `control.sqlite` stays at version 13.
+1,000,000 commands. Until the step ends, the part `control` stays at version 13.
 
 `migration to version 15 failed` is the same case for the step that drops the index of version 13,
 which the stamp replaced. It needs little free disk, about 2 MB for a ledger of 1,000,000 commands.
-Until the step ends, `control.sqlite` stays at version 14.
+Until the step ends, the part `control` stays at version 14.
 
 `migration to version 23 failed` is the same case for the step that builds the table
 `record_changes` again, for the new lists, the kind and the counts of an import. It copies every
 row of the table, so it needs about twice the size of the table in free disk: once in the file, and
 once in the write-ahead log. In one measure, 20,000 changes with an answer of 16 KiB each took 4
 seconds. The file grew from 353 MB to 694 MB, and the log held 345 MB. That is an example, not a
-bound. Until the step ends, `control.sqlite` stays at version 22, and the next start runs the step
+bound. Until the step ends, the part `control` stays at version 22, and the next start runs the step
 again. After the step, the start gives the space of the old table back to the file system and
 empties the log. A ledger that a build made before its file took `auto_vacuum` keeps its larger
 size until [`tadoru rewrite`](cli.md#tadoru-rewrite). Where the start cannot give the space back,
@@ -4538,17 +4534,17 @@ value of another class than its column, such as text where a number belongs:
 
 ```text
 migration 23 copies each row of record_changes as it is, and these rows hold a value of another
-class than their column: row <rowid> (<columns>). Mend or delete them in control.sqlite, then start
-again
+class than their column: row <rowid> (<columns>). Mend or delete them in the part control of
+state.sqlite, then start again
 ```
 
 A ledger that the server wrote never holds such a value, so the file is damaged or was changed by
 hand. The step refuses the row rather than change its value as it copies it. The message names up
-to 20 rows. Until they go, `control.sqlite` stays at version 22, and the server does not start.
-Stop the server, copy `control.sqlite` aside, and look at those rows:
+to 20 rows. Until they go, the part `control` stays at version 22, and the server does not start.
+Stop the server, copy `state.sqlite` aside, and look at those rows:
 
 ```bash
-sqlite3 /path/to/state/control.sqlite \
+sqlite3 /path/to/state/state.sqlite \
   "SELECT rowid, hex(key_id), result, settled_at, typeof(era), typeof(counts_shared_quotas)
      FROM record_changes WHERE rowid IN (<rowids>)"
 ```
@@ -5275,29 +5271,30 @@ configuration is refused for the same reason. The other files of the revision st
 ## `tadoru zone export` refuses
 
 `tadoru zone export` asks a running server for the zone over its socket. With the server stopped,
-it reads as the start reads, and writes no page of a database. Its read of `control.sqlite` can
-leave the `-shm` beside it, the index of its log, and an empty `control.sqlite-wal`. It takes the
-lock of the state root and reads the record of the revisions in `control.sqlite`. It holds every file of the running
-revision to its record, and replays the journal of every zone, then checks the whole set. So a
-damaged file or journal of another zone can refuse the export of this one, as it stops that zone
-at a start. Each refusal names the file or the answer:
+it reads as the start reads, and writes no page of a database. Its read of the ledger can leave
+`state.sqlite-shm`, the index of its log, and an empty `state.sqlite-wal`. It takes the lock of the
+state root and reads the record of the revisions in the ledger, the part `control` of
+`state.sqlite`. It holds every file of the running revision to its record, and replays the
+journal of every zone, then checks the whole set. So a damaged file or journal of another zone can
+refuse the export of this one, as it stops that zone at a start. Each refusal names the file or the
+answer:
 
 | The refusal says                                        | What it means, and what to do                                                                                                                                 |
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cannot be read by this user. It is the server's alone` | Run the command as the user of the server or as root: `sudo -u tadoru tadoru zone export <zone>`. A member of the group of the server gets this               |
 | `runs as the user of the server or as root`             | The lock of the state root cannot be taken by this user. Run the command as that user or root                                                                 |
 | `no server took this state root yet`                    | The state root has no `owner.lock`, the lock file, and the export makes none. Start the server once, then export                                              |
-| `does not exist, so nothing records the revisions`      | The state root has no `control.sqlite`. Restore it from a backup                                                                                              |
+| `does not exist: no server made it yet`                 | The state root has no `state.sqlite`, the state file. Start the server once, which makes it, or restore it from a backup, then export                         |
 | `whose ledger this reads`                               | With the server stopped, the export reads the whole ledger, which needs the schema of this build. Restart the server with this build, which brings it forward |
 | `there is no record of revision`                        | The running revision has no record to hold its files to. Roll back to a revision that verifies, or restore from a backup                                      |
 | `does not match what was recorded for it`               | A file of the running revision differs from its record, as the start finds it. Roll back to a revision that verifies, or restore from a backup                |
 | `this build knows`                                      | A newer build wrote the database. Run the newer build's `tadoru`                                                                                              |
 | `stops the zone, as the start would stop it`            | The journal of the zone does not place against its files, or its replay breaks a check of the set. The reason follows. A start stops the zone for it too      |
 | `which the next start decides`                          | The last run left a command unfinished, or a thaw that waits for its append. Start the server once, then export                                               |
-| `is not read alone`                                     | `control.sqlite-wal` holds a log that only a writer recovers, or a side file of it cannot be made. Start the server once, which recovers it, then export      |
+| `is not read alone`                                     | `state.sqlite-wal` holds a log that only a writer recovers, or a side file of it cannot be made. Start the server once, which recovers it, then export        |
 | `row of the part control holds`                         | The ledger does not pass the check of a start. See [A ledger that does not pass its check](#a-ledger-that-does-not-pass-its-check)                            |
-| `names, so a read of the ledger`                        | `control.sqlite-wal` or `control.sqlite-shm` has a second name, such as a hard link outside the state root. Remove it, then export                            |
-| `not a regular file. Move it away`                      | `control.sqlite-wal` or `control.sqlite-shm` is a link or another kind of file. Move it away, then export                                                     |
+| `names, so a read of the ledger`                        | `state.sqlite-wal` or `state.sqlite-shm` has a second name, such as a hard link outside the state root. Remove it, then export                                |
+| `not a regular file. Move it away`                      | `state.sqlite-wal` or `state.sqlite-shm` is a link or another kind of file. Move it away, then export                                                         |
 | `the running server answers`                            | The server refused the export over its socket, and its answer follows: 404 for a zone it does not hold, 503 for a zone it stops                               |
 | `no server answers on the socket`                       | Another command line holds the state root, such as a restore. Run the export again once it ends                                                               |
 | `did not finish`                                        | A restore of this state root did not finish. Finish the restore first                                                                                         |
@@ -6707,7 +6704,7 @@ server does not read as text, such as a list. The reason says why the record doe
 | `it is larger than 4194304 bytes`, `it holds more than 10000 lists` | The file is larger than a record this server writes |
 | `it is a link`, `it is not a regular file` | Something else is at the name |
 | `its version is ...`                     | A later build wrote it                                           |
-| `... so it is of another history`        | The ledger, `control.sqlite`, is not the one the record was written beside, such as a state root put together by hand |
+| `... so it is of another history`        | The ledger, the part `control` of `state.sqlite`, is not the one the record was written beside, such as a state root put together by hand |
 
 Stop the server and run `tadoru config recover-pending`. It moves the record to
 `pending-lists.toml.set-aside-<time>`, in UTC, and the next start applies the edits. A list that the

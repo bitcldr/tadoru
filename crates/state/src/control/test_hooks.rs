@@ -1,8 +1,9 @@
 //! The hooks of a test build that damage the ledger in place of a change of its schema, which the
 //! check at its open refuses: a write with triggers set aside and put back, a table that the store
-//! loses as a rename loses it, and statements that each open runs after its check. A take of the
-//! connection by a test lifts the guard of the part while it stands, so the test can damage the
-//! ledger as a writer that breaks the rules does.
+//! loses as a rename loses it, and statements that each open runs after its check. A test can also
+//! run a command of another store right after an open to read alone takes its snapshot. A take of
+//! the connection by a test lifts the guard of the part while it stands, so the test can damage
+//! the ledger as a writer that breaks the rules does.
 
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -42,6 +43,13 @@ static ON_OPEN: Mutex<Vec<(PathBuf, String, u64)>> = Mutex::new(Vec::new());
 
 /// The number of the next guard.
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// What the next open of a ledger to read alone on this thread runs once its snapshot is
+    /// taken, such as a command of another store of the file.
+    static AFTER_READ_ALONE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// The ledger of `state_root`, with every link of the root resolved, so each open of one root
 /// finds its hooks.
@@ -141,8 +149,8 @@ fn guarded(connection: &mut Connection, key: PathBuf) -> rusqlite::Result<()> {
 }
 
 /// The hooks of the open of the ledger `path` on `connection`, after its check: at the open of a
-/// writer, the statements of each open, with the guard of the part lifted, and the authorizer
-/// where the ledger lost a table.
+/// writer, the statements of each open, with the guard of the part lifted, the authorizer where
+/// the ledger lost a table, and at an open to read alone, what a test runs once there.
 pub(super) fn opened(
     connection: &mut Connection,
     path: &Path,
@@ -167,6 +175,9 @@ pub(super) fn opened(
     }
     if any_lost(&key) {
         authorize(connection, key).map_err(failed)?;
+    }
+    if !writer && let Some(run) = AFTER_READ_ALONE.with(std::cell::RefCell::take) {
+        run();
     }
     Ok(())
 }
@@ -296,6 +307,14 @@ impl ControlStore {
             panic!("the authorizer of a lost table: {error}");
         }
         guard
+    }
+
+    /// Run `run` once on this thread, right after the next open of a ledger to read alone takes
+    /// its snapshot and passes its check, before the open returns.
+    #[doc(hidden)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn after_the_next_read_alone_open_for_tests(run: impl FnOnce() + 'static) {
+        AFTER_READ_ALONE.with(|after| *after.borrow_mut() = Some(Box::new(run)));
     }
 
     /// Run `sql` at each open of the ledger of `state_root` after its check, while the guard

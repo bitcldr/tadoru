@@ -71,7 +71,8 @@ pub(in crate::control) const MIGRATION_23: &str = "
     BEGIN
       SELECT RAISE(ABORT, 'migration 23 copies each row of record_changes as it is, and these rows '
                           || 'hold a value of another class than their column: ' || NEW.found
-                          || '. Mend or delete them in control.sqlite, then start again');
+                          || '. Mend or delete them in the part control of state.sqlite, then '
+                          || 'start again');
     END;
     INSERT INTO record_rebuild_check
       SELECT group_concat(found, '; ') FROM (

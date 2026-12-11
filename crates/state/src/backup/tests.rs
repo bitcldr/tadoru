@@ -1736,9 +1736,9 @@ fn an_archive_holds_the_accounts_under_parts_alone() {
 
 /// An archive that names the state file, a side file of it, or a name that a publication, a
 /// salvage, a build or a rewrite gives it, in any case, is refused, so a crafted archive cannot put
-/// rows of another installation in place after the restore emptied them. A backup carries none of
-/// them, the query log asked for too. The control: the archive as written stages. Breaks: drop the
-/// refusal of the name, or list the file among the databases.
+/// rows of another installation in place of the new state file of a restore. A backup carries none
+/// of them, the query log asked for too. The control: the archive as written stages. Breaks: drop
+/// the refusal of the name, or list the file among the databases.
 #[test]
 fn an_archive_does_not_carry_the_state_file() {
     let (dir, mut what) = a_server();
@@ -2491,24 +2491,19 @@ fn the_credentials_are_encrypted_when_there_is_a_passphrase() {
         let _ = std::fs::remove_file(what.state_root.join(name));
     }
     let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
-    {
-        let held = crate::auth_lock::AuthLock::take_waiting(&what.state_root, || {}).unwrap();
-        let pinned = PinnedRoot::open(&what.state_root).unwrap();
-        let accounts = staged
-            .accounts()
-            .expect("the passphrase opened the accounts");
-        let restored = crate::state_file::restore_parts(
-            &pinned,
-            &held,
-            None,
-            Some(&accounts),
-            crate::state_file::RestoreWitness::Kept,
-        );
-        assert_eq!(
-            restored.unwrap().accounts,
-            crate::state_file::AccountsRestored::Made
-        );
-    }
+    let accounts = staged
+        .accounts()
+        .expect("the passphrase opened the accounts");
+    let restored = crate::state_file::testing::restored_in_place(
+        &what.state_root,
+        Some(&accounts),
+        crate::state_file::RestoreWitness::Kept,
+        false,
+    );
+    assert_eq!(
+        restored.unwrap().accounts,
+        crate::state_file::AccountsRestored::Made
+    );
     let store = crate::AuthStore::open(&what.state_root).unwrap();
     let restored = store.account_named("alice").unwrap().expect("the account");
     assert!(restored.can_log_in());

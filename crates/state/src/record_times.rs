@@ -310,29 +310,6 @@ impl RecordTimes {
         })
     }
 
-    /// Delete every point and every row, in one write, and give how many points went. For a
-    /// restore: the times are this node's, and no archive carries them.
-    pub(crate) fn empty(&self) -> Result<usize, StoreError> {
-        // A damaged page is damage of the part, so the restore makes the part again.
-        let failed = |error: rusqlite::Error| match error.sqlite_error_code() {
-            Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase) => {
-                StoreError::NotADatabase {
-                    path: PathBuf::from(Part::RecordTimes.name()),
-                    problem: error.to_string(),
-                }
-            }
-            _ => StoreError::failed("emptying the times", &error),
-        };
-        self.short(|transaction| {
-            transaction
-                .execute("DELETE FROM times", [])
-                .map_err(failed)?;
-            transaction
-                .execute("DELETE FROM points", [])
-                .map_err(failed)
-        })
-    }
-
     /// Every point and every row, each value checked, read through the part's own connection.
     #[cfg(test)]
     pub(crate) fn read_all(&self) -> Result<BTreeMap<String, ZoneTimes>, StoreError> {

@@ -1270,7 +1270,7 @@ mod tests {
         let said = refused.to_string();
         assert!(said.contains("no entry in acme_records"), "{said}");
         assert!(
-            said.contains("Restore control.sqlite from a backup"),
+            said.contains("Restore the state file from a backup"),
             "{said}"
         );
     }

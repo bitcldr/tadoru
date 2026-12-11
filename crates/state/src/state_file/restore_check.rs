@@ -1,6 +1,6 @@
-//! The check of a restore before its mark: what the empty of the part `record_times` after the mark
-//! does, found on a copy of the state file, so a restore that would stop under its mark refuses
-//! while nothing is replaced, and the preview says what the run does.
+//! The check of the dry run of a restore before its mark: what the restore does with the state
+//! file, found on a copy of it, so the preview says what the run does and refuses what the run
+//! refuses while nothing is replaced.
 //!
 //! The copy is in a folder of its own inside the state root, made with mode 0700 under a name with
 //! a random part. Only the user of the service writes the state root, so no other user can put a
@@ -20,19 +20,18 @@ use crate::witness::{SerialWitness, WitnessHere, WitnessLook};
 /// The start of the name of the folder of the copy, in the state root.
 pub const SCRATCH_PREFIX: &str = ".state-check-";
 
-/// What a restore does with the part `record_times`, as [`restore_can_empty`] finds it before the
-/// mark.
+/// What a restore does with the state file, as the dry run of [`restore_preview`] finds it before
+/// the mark.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Emptying {
-    /// No state file stands and no publication waits. Where the archive carries the accounts, or
-    /// where the witness comes back with the mark of a lost history, the restore makes the file,
-    /// with those accounts and that witness. Else it makes none, and the next start makes it with
-    /// every part empty.
+    /// No state file stands and no publication waits: the restore makes a new file, with the
+    /// parts that the archive carries and the rest made new.
     NoFile,
-    /// The file reads: the restore deletes every point and row of the part in `file`, in place.
+    /// The file reads: a new state file with the accounts of the node and no time of records takes
+    /// the place of `file`, which goes aside.
     InPlace { file: PathBuf },
     /// The part of `file`, or a page that the parts share, does not read, for the reason of
-    /// `problem`: a new file with the part empty takes its place, and the old one goes aside.
+    /// `problem`: a new file with no time of records takes its place, and the old one goes aside.
     /// `of_witness` says that the cause is the serial witness, which comes back in the new file
     /// with the mark of a lost history, and not the times of records.
     Salvage {
@@ -84,8 +83,7 @@ impl Emptying {
 }
 
 /// A publication of a start or a salvage that a stop cut short, which the restore finishes before
-/// it empties the part: it moves `moved` aside to `aside`, and puts `new` at the name of the state
-/// file.
+/// its build: it moves `moved` aside to `aside`, and puts `new` at the name of the state file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finishing {
     pub new: PathBuf,
@@ -94,57 +92,12 @@ pub struct Finishing {
     pub aside: PathBuf,
 }
 
-/// What [`restore_can_empty`] found: the publication that the restore finishes first, if one
-/// waits with its new file, and the empty after it.
+/// What [`restore_preview`] found: the publication that the restore finishes first, if one waits
+/// with its new file, and the new state file after it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Planned {
     pub finishing: Option<Finishing>,
     pub emptying: Emptying,
-}
-
-/// What a restore does with the part `record_times` in the state file of `state_root`, asked before
-/// its mark, so a restore that would stop after the mark refuses while nothing is replaced, and the
-/// preview says what the run does. It changes no file of the state root but its own folder: it
-/// deletes each folder of a copy that a crash left, looks at the owner and the mode of each file
-/// that the empty writes, reads the file that the empty would meet into a new folder, with its
-/// `-wal` and its `-journal`, and runs the checks of the empty there, steps 5 to 7 of a start, as an
-/// administrator. That file is the one that stands, or the new file that a publication of a start or
-/// a salvage puts in place when the empty finishes it, by the checks of that finish.
-///
-/// The caller holds the claim of the state root `pinned` and the hold of the accounts, as a restore
-/// does from its claim to its end, so no writer changes the file while it is read. The acts go by
-/// the path of the root, and each group of them runs only where that path still names the root
-/// that `pinned` holds open, and no link. A swap of the path between that look and an act is the
-/// one gap left: only a user who can write the parent of the state root can make it.
-///
-/// # Errors
-///
-/// [`StateFileError::Store`] with [`StoreError::NotTheStateFile`] where a file of another program,
-/// or a file that is no database, stands at the name, and with [`StoreError::Unopenable`] where
-/// this user could not write a file that the empty writes. [`StateFileError::PartOfAnotherBuild`]
-/// where the file holds a part that this build does not keep in it,
-/// [`StateFileError::RestoreBegun`] where a marker of a restore stands, [`StateFileError::Publish`]
-/// where the finish of another marker would refuse, and the errors of a look, of the copy and of
-/// the checks for a cause that is no damage. Each names the file of the state root, not the copy.
-///
-/// `accounts` says whether the archive replaces the accounts of the node. Where it does, the restore
-/// makes a new file with them and reads no page of the accounts of the node, so damage of them, or
-/// of a page that the parts share, is no refusal. Where it does not, the accounts of the node
-/// stay, and a salvage after the mark must copy them whole: where the times do not read, where a
-/// page that the parts share does not, or where the empty in place meets a damaged page that no
-/// check read. So the copy of the accounts runs here for every file, and accounts that do not copy
-/// refuse with [`StateFileError::PartDamaged`], with the part named. A page that the parts share
-/// that does not read plans a salvage where they copy.
-///
-/// `witness` is the decision of the restore for the serial witness, which the preflight took from
-/// the node: where it is a loss, a part with no mark yet, or a file with no part, plans a salvage,
-/// as the run makes the part again in a new file.
-pub fn restore_can_empty(
-    pinned: &PinnedRoot,
-    accounts: bool,
-    witness: RestoreWitness,
-) -> Result<Planned, StateFileError> {
-    planned(pinned, accounts, Mode::Run(witness)).map(|(planned, _)| planned)
 }
 
 /// Delete each folder of a check of a restore that a crash left in the state root of `pinned`,
@@ -160,8 +113,9 @@ pub fn restore_leftovers_removed(pinned: &PinnedRoot) -> Result<(), StateFileErr
     Ok(())
 }
 
-/// [`restore_can_empty`] for the dry run of a restore, which reads the witness of the node from
-/// the same copy of the file, and never from the file of the node. Where no file stands, it sorts
+/// What a restore does with the state file, found by its dry run before the mark on a copy of the
+/// file, so the preview says what the run does. The dry run reads the witness of the node from the
+/// same copy of the file, and never from the file of the node. Where no file stands, it sorts
 /// the node by its names alone: a `-wal`, a `-shm` or a `-journal` reads as a lost witness, as in
 /// the run. Where the copy holds a part that reads, the part is copied alone into a state file in a
 /// new folder under `staging`, which the caller holds, so the preview of the merge reads it.
@@ -171,8 +125,8 @@ pub fn restore_leftovers_removed(pinned: &PinnedRoot) -> Result<(), StateFileErr
 ///
 /// # Errors
 ///
-/// As [`restore_can_empty`], and the errors of the read of the witness of the copy that are no
-/// damage, such as a part of a newer build, or a folder under `staging` that cannot be made.
+/// As [`planned`], and the errors of the read of the witness of the copy that are no damage, such
+/// as a part of a newer build, or a folder under `staging` that cannot be made.
 pub fn restore_preview(
     pinned: &PinnedRoot,
     accounts: bool,
@@ -180,27 +134,21 @@ pub fn restore_preview(
     marked: bool,
     decide: &dyn Fn(&WitnessHere) -> RestoreWitness,
 ) -> Result<(Planned, WitnessHere), StateFileError> {
-    let mode = Mode::Preview {
+    let mode = Preview {
         staging,
         marked,
         decide,
     };
-    let (planned, here) = planned(pinned, accounts, mode)?;
-    let here = here.ok_or_else(|| StoreError::Failed {
-        operation: "reading the serial witness of the dry run",
-        problem: String::from("the check gave no witness"),
-    })?;
-    Ok((planned, here))
+    planned(pinned, accounts, &mode)
 }
 
-/// The run or the dry run of [`planned`].
-enum Mode<'a> {
-    Run(RestoreWitness),
-    Preview {
-        staging: &'a Path,
-        marked: bool,
-        decide: &'a dyn Fn(&WitnessHere) -> RestoreWitness,
-    },
+/// What the dry run of [`planned`] reads the witness with: the staging directory of the restore,
+/// whether the mark `witness_since` stands in the copy of the ledger, and the decision of the
+/// restore from what the copy holds.
+struct Preview<'a> {
+    staging: &'a Path,
+    marked: bool,
+    decide: &'a dyn Fn(&WitnessHere) -> RestoreWitness,
 }
 
 /// What the dry run reads of the witness where no state file stands, by the names in `state_root`
@@ -269,21 +217,47 @@ fn preview_here(scratch: &Path, staging: &Path, marked: bool) -> Result<WitnessH
 /// node.
 pub const HERE_FOLDER: &str = "witness-here";
 
-/// The checks of [`restore_can_empty`] and [`restore_preview`].
+/// The checks of [`restore_preview`], on the state file of the root of `pinned`. They change no
+/// file of the state root but their own folder: they look at the owner and the mode of each file
+/// that the restore reads, read the file into a new folder, with its `-wal` and its `-journal`, and
+/// run the checks there, steps 5 to 7 of a start, as an administrator. That file is the one that
+/// stands, or the new file that a publication of a start or a salvage puts in place when it
+/// finishes, by the checks of that finish.
+///
+/// The caller holds the claim of the state root `pinned` and the hold of the accounts, as a restore
+/// does from its claim to its end, so no writer changes the file while it is read. The acts go by
+/// the path of the root, and each group of them runs only where that path still names the root
+/// that `pinned` holds open, and no link. A swap of the path between that look and an act is the
+/// one gap left: only a user who can write the parent of the state root can make it.
+///
+/// `accounts` says whether the archive replaces the accounts of the node. Where it does, the build
+/// of the restore takes them and reads no page of the accounts of the node, so damage of them, or
+/// of a page that the parts share, is no refusal. Where it does not, the build copies the accounts
+/// of the node whole. So the copy of the accounts runs here for every file, and accounts that do
+/// not copy refuse with [`StateFileError::PartDamaged`], with the part named. The decision of the
+/// restore for the serial witness, from what the copy holds, plans a new witness with the mark of a
+/// lost history where it is a loss, a part with no mark yet, or a file with no part.
+///
+/// # Errors
+///
+/// [`StateFileError::Store`] with [`StoreError::NotTheStateFile`] where a file of another program,
+/// or a file that is no database, stands at the name, and with [`StoreError::Unopenable`] where
+/// this user could not read a file that the restore reads. [`StateFileError::PartOfAnotherBuild`]
+/// where the file holds a part that this build does not keep in it,
+/// [`StateFileError::RestoreBegun`] where a marker of a restore stands, [`StateFileError::Publish`]
+/// where the finish of another marker would refuse, and the errors of a look, of the copy and of
+/// the checks for a cause that is no damage. Each names the file of the state root, not the copy.
 fn planned(
     pinned: &PinnedRoot,
     accounts: bool,
-    mode: Mode<'_>,
-) -> Result<(Planned, Option<WitnessHere>), StateFileError> {
+    mode: &Preview<'_>,
+) -> Result<(Planned, WitnessHere), StateFileError> {
     let state_root = pinned.path();
     // Each act below goes by the path of the state root, so first the path names the root that the
     // restore holds, and no link to another.
     pinned.still_at_its_path()?;
-    // Only the run removes the folders of a copy that a stop left: the dry run changes no name of
-    // the state root but the folder that it makes and removes.
-    if matches!(mode, Mode::Run(_)) {
-        leftovers_removed(state_root, SCRATCH_PREFIX)?;
-    }
+    // The dry run removes no folder of a copy that a stop left: it changes no name of the state
+    // root but the folder that it makes and removes.
     let file = state_root.join(part::FILE);
     let (source, sides, finishing) = match publish::pending(state_root)? {
         Some(marker) => {
@@ -309,20 +283,16 @@ fn planned(
         None => {
             // The dry run sorts the node by its names alone where no file stands: a side file is
             // evidence of a lost witness, as the run reads it, and no copy is made.
-            let here = match &mode {
-                Mode::Run(_) => None,
-                Mode::Preview { marked, .. } => Some(here_by_names(state_root, *marked)?),
-            };
             return Ok((
                 Planned {
                     finishing: None,
                     emptying: Emptying::NoFile,
                 },
-                here,
+                here_by_names(state_root, mode.marked)?,
             ));
         }
     };
-    writable(state_root, &source, sides)?;
+    writable(state_root, &source, sides, finishing.is_some())?;
     pinned.still_at_its_path()?;
     let scratch = {
         use std::os::unix::fs::PermissionsExt as _;
@@ -340,26 +310,17 @@ fn planned(
     };
     // The dry run reads the witness from the copy, as the run reads it from the node, and decides.
     // A refusal of that read, such as a file of another program, names the file of the node.
-    let (witness, here) = match &mode {
-        Mode::Run(witness) => (*witness, None),
-        Mode::Preview {
-            staging,
-            marked,
-            decide,
-        } => {
-            // The words of a loss name the file that the copy is of, as the line of the preview
-            // says them, and never the copy.
-            let here = match preview_here(scratch.path(), staging, *marked)
-                .map_err(|error| names.error(StateFileError::Store(error)))?
-            {
-                WitnessHere::Lost { problem } => WitnessHere::Lost {
-                    problem: names.words(&problem),
-                },
-                here => here,
-            };
-            (decide(&here), Some(here))
-        }
+    // The words of a loss name the file that the copy is of, as the line of the preview says
+    // them, and never the copy.
+    let here = match preview_here(scratch.path(), mode.staging, mode.marked)
+        .map_err(|error| names.error(StateFileError::Store(error)))?
+    {
+        WitnessHere::Lost { problem } => WitnessHere::Lost {
+            problem: names.words(&problem),
+        },
+        here => here,
     };
+    let witness = (mode.decide)(&here);
     #[cfg(test)]
     tests::copied(scratch.path());
     let mut no_witness = |_: bool| {
@@ -377,13 +338,11 @@ fn planned(
             StateFileError::Store(StoreError::NotADatabase { .. })
             | StateFileError::PartDamaged { .. },
         ) if accounts => Emptying::Replaced { file, witness },
-        // The accounts of the node stay. A salvage after the mark copies them whole, where the
-        // times or a shared page do not read, and also where the empty in place meets a page that
-        // no check read, such as one of the free list. So the same copy runs here for each file,
-        // from the copy of the file into a new file of the folder: accounts that do not copy
-        // refuse before the mark, and the salvage after it does not stop on them at each run.
-        // A lost witness whose part holds no mark yet, and a file with no part beside a loss: the
-        // run makes the part again with the mark in a new file, by a salvage.
+        // The accounts of the node stay. The build of the restore copies them whole, so the same
+        // copy runs here for each file, from the copy of the file into a new file of the folder:
+        // accounts that do not copy refuse, as the build refuses them. A lost witness whose part
+        // holds no mark yet, and a file with no part beside a loss: the build makes the part again
+        // with the mark.
         Ok(check::Checked::Whole {
             witness: Some((found, _)),
             ..
@@ -418,7 +377,7 @@ fn planned(
                 of_witness: part == part::Part::Serials,
             }
         }
-        // A page that the parts share: the start refuses it, and the salvage is the way back
+        // A page that the parts share: the start refuses it, and the restore is the way back
         // where the accounts still copy.
         Err(StateFileError::Store(error @ StoreError::NotADatabase { .. })) => {
             // The refusal names the damage of the shared page too, which is its cause.
@@ -453,10 +412,9 @@ fn planned(
     ))
 }
 
-/// The copy of the accounts of the state file in `scratch` that a salvage runs, into a new file in
-/// a folder of its own inside `scratch`, which goes with it. Each error of the copy is
-/// [`StateFileError::PartDamaged`] of the accounts, since the salvage would stop on it under the
-/// mark at each run.
+/// The copy of the accounts of the state file in `scratch` that the build of a restore runs, into a
+/// new file in a folder of its own inside `scratch`, which goes with it. Each error of the copy is
+/// [`StateFileError::PartDamaged`] of the accounts, since the build would refuse on it at each run.
 fn accounts_copy(scratch: &Path) -> Result<(), StateFileError> {
     let folder = scratch.join("salvage");
     std::fs::create_dir(&folder)
@@ -523,18 +481,33 @@ pub(super) fn leftovers_removed(state_root: &Path, prefix: &str) -> Result<(), S
     Ok(())
 }
 
-/// Refuse where this user could not write a file that the empty after the mark writes: the state
-/// root, which takes a new side file and the files of a salvage, the file `source`, and each side
-/// file of it that stands where `sides`. A file with a second name refuses too: the empty changes
-/// it in place, so it would change the file under the other name. Each open narrows the mode of a file to 0600, which only
-/// its owner can do, so a file with a wider mode refuses where another user owns it.
-fn writable(state_root: &Path, source: &Path, sides: bool) -> Result<(), StoreError> {
+/// Refuse where this user could not write what the restore writes: the state root, in which it
+/// makes its new state file and the names aside, the file `source`, and each side file of it that
+/// stands where `sides`. `source` is the state file, which the restore moves aside, or, where
+/// `waiting`, the new file of a publication that waits, which the finish of that publication puts
+/// at the name of the state file. A file with a second name refuses too: the restore narrows its
+/// mode as it moves it, so it would change the file under the other name. Each open narrows the
+/// mode of a file to 0600, which only its owner can do, so a file with a wider mode refuses where
+/// another user owns it.
+fn writable(
+    state_root: &Path,
+    source: &Path,
+    sides: bool,
+    waiting: bool,
+) -> Result<(), StoreError> {
     use rustix::fs::{Access, AtFlags, CWD};
-    let refused = |path: &Path, problem: String| StoreError::Unopenable {
-        path: path.to_path_buf(),
-        problem: format!(
-            "{problem}, and the empty of the times of records writes it. Nothing was changed"
-        ),
+    let refused = |path: &Path, problem: String| {
+        let act = match path {
+            _ if path == state_root => "the restore makes its new state file in it",
+            _ if waiting && path == source => {
+                "the finish of the publication that waits puts it at the name of the state file"
+            }
+            _ => "the restore moves it aside",
+        };
+        StoreError::Unopenable {
+            path: path.to_path_buf(),
+            problem: format!("{problem}, and {act}. Nothing was changed"),
+        }
     };
     if rustix::fs::accessat(
         CWD,
@@ -566,8 +539,8 @@ fn writable(state_root: &Path, source: &Path, sides: bool) -> Result<(), StoreEr
             return Err(StoreError::Unopenable {
                 path: path.clone(),
                 problem: format!(
-                    "it has {} names, and the empty of the times of records would change the file \
-                     under each of them. Nothing was changed. Give it one name: copy it to a file of \
+                    "it has {} names, and the restore would change the file under each of them as \
+                     it moves it. Nothing was changed. Give it one name: copy it to a file of \
                      its own where you keep the other name, then delete that name",
                     stat.st_nlink
                 ),

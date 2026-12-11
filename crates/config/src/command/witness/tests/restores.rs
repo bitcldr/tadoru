@@ -24,17 +24,14 @@ pub(super) fn ledger() -> (tempfile::TempDir, ControlStore) {
     (dir, ledger)
 }
 
-/// The parts of the state file of `dir` as a restore puts them back before its merge, with the
-/// witness as `witness` decides: the part here stays, or comes back with the mark of a lost
-/// history, or none is made.
+/// The new state file of `dir` that a restore puts in place, with the accounts and the ledger of
+/// the node and the witness as `witness` decides: the part here stays, or comes back with the mark
+/// of a lost history, or none is made.
 pub(super) fn parts_restored(
     dir: &tempfile::TempDir,
     witness: state::state_file::RestoreWitness,
-) -> state::state_file::Restored {
-    let root = state_root(dir);
-    let pinned = state::backup::PinnedRoot::open(&root).unwrap();
-    let held = state::auth_lock::AuthLock::take_waiting(&root, || {}).unwrap();
-    state::state_file::restore_parts(&pinned, &held, None, None, witness).unwrap()
+) -> state::state_file::Built {
+    state::testing::restored_in_place(&state_root(dir), None, witness, false).unwrap()
 }
 
 /// The decision of a restore for the witness at `now` where a witness existed or a copy comes.

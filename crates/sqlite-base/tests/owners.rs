@@ -226,7 +226,7 @@ const SITES: &[(&str, &str, Role)] = &[
         Role::Administrator,
     ),
     // The open of the state file at a start: its make, its check, its salvage, and the check before
-    // the mark of a restore and the empty of the times after it, each of which names the file.
+    // the mark of a restore, each of which names the file.
     (
         "crates/state/src/state_file.rs",
         "open_at_start",
@@ -284,11 +284,6 @@ const SITES: &[(&str, &str, Role)] = &[
     (
         "crates/state/src/state_file/restore_check.rs",
         "words",
-        Role::Administrator,
-    ),
-    (
-        "crates/state/src/state_file.rs",
-        "restored",
         Role::Administrator,
     ),
     (
@@ -383,8 +378,14 @@ const SITES: &[(&str, &str, Role)] = &[
         Role::Administrator,
     ),
     // The fixtures of the tests of other crates: a table of the part `auth` broken, and the write
-    // lock of the file held, each on a connection of its own to the state file, and the store of a
-    // command on a file that a start made first.
+    // lock of the file held, each on a connection of its own to the state file, the store of a
+    // command on a file that a start made first, and the new state file of a restore put in place
+    // by its build.
+    (
+        "crates/state/src/state_file/testing.rs",
+        "restored_in_place",
+        Role::Administrator,
+    ),
     (
         "crates/state/src/state_file/testing.rs",
         "break_table",

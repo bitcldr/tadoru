@@ -258,17 +258,17 @@ fn publication(
     };
     let finished = match finished {
         state::publish::RestoreFinished::Same(finished) => {
-            finished_reported(Some(finished));
+            finished_reported(Some(finished), report)?;
             return Ok(Publication::Published);
         }
         state::publish::RestoreFinished::Other(finished) => {
             let moved = moved(&finished);
-            finished_reported(Some(finished));
+            finished_reported(Some(finished), report)?;
             moved
         }
         state::publish::RestoreFinished::Reselected { finished, .. } => {
             let moved = moved(&finished);
-            finished_reported(Some(finished));
+            finished_reported(Some(finished), report)?;
             println!(
                 "the restore of this archive that a stop cut short placed another selection of \
                  its entries, so this run builds again with its own"
@@ -296,7 +296,8 @@ struct Claimed {
     /// The state root, held open with no link followed. The mark, the preflight, the sweep and the
     /// restored files go through it.
     pinned: state::backup::PinnedRoot,
-    /// The hold of the accounts, which the empty of the times of records passes to a salvage.
+    /// The hold of the accounts, which the finish of a publication and the publication of the
+    /// build take.
     accounts: state::auth_lock::AuthLock,
     _claim: Owner,
 }
@@ -511,8 +512,8 @@ fn sweep_listed(
     Ok(blockers)
 }
 
-/// What a restore finds of the times of records before its mark: the names of the state file that
-/// stand as no regular file, and else what the empty after the mark does, or why it would refuse.
+/// What a restore finds of the state file before its mark: the names of the state file that stand
+/// as no regular file, and else what the restore does with the file, or why it would refuse.
 pub(super) struct TimesPlan {
     blockers: Vec<PathBuf>,
     /// `None` where a blocker stands, which refuses the restore first. The error is the refusal.
@@ -520,7 +521,7 @@ pub(super) struct TimesPlan {
 }
 
 impl TimesPlan {
-    /// What the empty does, where it would not refuse.
+    /// What the restore does with the state file, where it would not refuse.
     pub(super) fn emptying(&self) -> Option<&state::state_file::Planned> {
         self.emptying
             .as_ref()
@@ -528,22 +529,23 @@ impl TimesPlan {
     }
 }
 
-/// The plan of the times of records under the pinned state root, read before anything prints, so
-/// the preview and the refusals read one plan.
+/// The plan of the state file under the pinned state root, read before anything prints, so the
+/// preview and the refusals read one plan.
 pub(super) fn times_planned(
     pinned: &state::backup::PinnedRoot,
     accounts: bool,
     witnessed: &WitnessRead<'_>,
 ) -> Result<(TimesPlan, Option<state::WitnessHere>), String> {
-    // A name of the state file that stands as no regular file, such as a directory or a link, which
-    // the open of the part that the restore empties after the mark refuses. Then the checks of
-    // that empty, on a copy of the file in a scratch directory, so no file of the state root
-    // changes: a file that is not the state file of this build, such as a file of another program,
-    // one that is no database, or one that a later build wrote, refuses, and a part that does not
-    // read is made again. Where `accounts` says that the archive puts its accounts in place of
-    // those here, accounts here that do not read are no refusal: the salvage takes the archive's.
-    let blockers = state::backup::record_times_blockers(pinned)
-        .map_err(|error| format!("what a restore would empty cannot be read: {error}"))?;
+    // A name of the state file that stands as no regular file, such as a directory or a link,
+    // which the build and the publication of the new state file refuse. Then the checks of the
+    // file, on a copy of it in a scratch directory, so no file of the state root changes: a file
+    // that is not the state file of this build, such as a file of another program, one that is no
+    // database, or one that a later build wrote, refuses, and a part that does not read is made
+    // again in the build. Where `accounts` says that the archive puts its accounts in place of
+    // those here, accounts here that do not read are no refusal: the build takes the archive's.
+    let blockers = state::backup::record_times_blockers(pinned).map_err(|error| {
+        format!("what a restore would replace of the state file cannot be read: {error}")
+    })?;
     // The witness of the node, read from the same copy of the file, gives the decision that the
     // plan reads: the run decides again after its preflight.
     let (here_marked, put_back_marked) = witnessed.marks;
@@ -583,7 +585,7 @@ struct Named {
     ledger_here: Result<bool, String>,
     /// The names of the times of records that stand as no file.
     times_blockers: Vec<PathBuf>,
-    /// Why the empty of the times of records would refuse the state file that stands, if it would.
+    /// Why the restore would refuse the state file that stands, if it would.
     times_unread: Option<String>,
     /// The side files of a database that stand as no file.
     side_blockers: Vec<PathBuf>,
@@ -623,7 +625,7 @@ fn refusals_named(
         yes,
         times_refusal(&times_blockers),
         &listing(
-            "the times of records cannot be emptied beside",
+            "the state file cannot be replaced beside",
             &times_blockers,
             (
                 "entry that is no regular file",
@@ -632,14 +634,14 @@ fn refusals_named(
         ),
         report,
     )?;
-    // A state file that the empty after the mark refuses: it refuses the restore before the mark,
-    // and the preview names it.
+    // A state file that the restore cannot replace: it refuses the restore before the mark, and the
+    // preview names it.
     let times_unread = emptying.and_then(Result::err);
     refused_or_named(
         yes,
         times_unread.clone(),
         &[format!(
-            "the times of records cannot be emptied in {}",
+            "the state file cannot be replaced at {}",
             pinned.path().join(state::publish::FILE).display()
         )],
         report,
@@ -857,7 +859,7 @@ fn preflighted(
     // file before the stop.
     let finished = state::state_file::restore_finish(&claimed.pinned, &claimed.accounts)
         .map_err(|error| format!("{}. Nothing was replaced", unread_refusal(&error)))?;
-    finished_reported(finished);
+    finished_reported(finished, report)?;
     let preflown =
         restore_witness::preflight(roots, (&claimed.pinned, staged), copy, (at, line), report)?;
     // The lines of the merge into the build, which the report holds, as a dry run gives them.
@@ -1279,13 +1281,11 @@ pub(super) fn deletion_lines(
 }
 
 /// The lines of what a restore does with the state file by the plan `times`: the finish of a
-/// publication that a stop cut short, then the empty of the times of records or the new file that
-/// takes its place.
+/// publication that a stop cut short, then the new file that takes its place.
 fn times_lines(times: Option<&state::state_file::Planned>) -> Vec<String> {
     let mut lines = Vec::new();
     // The times of records, which no archive carries. A restore that finds no state file makes one
-    // only for the accounts of the archive or for a witness with the mark of a lost history, with
-    // no time in it. Else the next start makes it.
+    // with no time in it, and says no line of it.
     if let Some(finishing) = times.and_then(|times| times.finishing.as_ref()) {
         lines.push(match finishing.moved.as_slice() {
             [] => format!(
@@ -1336,8 +1336,9 @@ fn times_lines(times: Option<&state::state_file::Planned>) -> Vec<String> {
 }
 
 /// The line of the plan where the accounts of the archive go into a new state file in place of
-/// `file`, by the decision `witness` for the serial witness: the part of `file` is copied into the
-/// new file where it stays, and else no page of `file` is read.
+/// `file`, by the decision `witness` for the serial witness. The build reads from `file` only what
+/// the new file takes from the node: the witness where it stays or its rows read, and the ledger
+/// where the archive carries none.
 fn replaced_line(file: &Path, witness: state::state_file::RestoreWitness) -> String {
     match witness {
         state::state_file::RestoreWitness::Kept => format!(
@@ -1348,12 +1349,12 @@ fn replaced_line(file: &Path, witness: state::state_file::RestoreWitness) -> Str
         state::state_file::RestoreWitness::Lost { .. } => format!(
             "a new state file with the accounts of the archive, the serial witness with the mark \
              of a lost history and no time in it takes the place of {}, and the old one goes \
-             aside unread",
+             aside",
             file.display()
         ),
         state::state_file::RestoreWitness::Unmade => format!(
             "a new state file with the accounts of the archive and no time in it takes the place \
-             of {}, and the old one goes aside unread",
+             of {}, and the old one goes aside",
             file.display()
         ),
     }
@@ -1374,22 +1375,22 @@ fn entry_blocker_lines(blockers: &[PathBuf]) -> Vec<String> {
 fn times_refusal(blockers: &[PathBuf]) -> Option<String> {
     let first = blockers.first()?;
     Some(format!(
-        "the restore cannot empty the times of records in the state file, because {} is no \
+        "the restore cannot replace the state file, because {} is no \
          regular file. A restore opens the state file and its side files with no link followed, \
          and moves nothing at their names. Move it away by hand, then run the same archive again",
         first.display()
     ))
 }
 
-/// The refusal of a restore whose empty of the times of records would refuse, for the reason of
-/// `error`, with the advice of its kind.
+/// The refusal of a restore that cannot replace the state file, for the reason of `error`, with the
+/// advice of its kind.
 pub(super) fn unread_refusal(error: &state::state_file::StateFileError) -> String {
     use state::StoreError;
     use state::state_file::StateFileError;
     let advice = match error {
         // Its words hold their own advice.
         StateFileError::RestoreBegun { .. } => {
-            return format!("the restore cannot empty the times of records, because {error}");
+            return format!("the restore cannot replace the state file, because {error}");
         }
         StateFileError::Publish(_) => {
             "A restore finishes no publication of a new state file that would not finish. Look at \
@@ -1409,27 +1410,48 @@ pub(super) fn unread_refusal(error: &state::state_file::StateFileError) -> Strin
         }
         _ => "Fix the cause, then run the same archive again",
     };
-    format!("the restore cannot empty the times of records, because {error}. {advice}")
+    format!("the restore cannot replace the state file, because {error}. {advice}")
 }
 
-/// `paths`, each as it displays, in one line.
-/// The line of a publication of a new state file that a stop cut short, which the restore
-/// finished.
-fn finished_reported(finished: Option<state::publish::Finished>) {
-    match finished {
-        None => {}
-        Some(state::publish::Finished::Published(published)) => println!(
+/// Say in `report` the line of a publication of a new state file that a stop cut short, which the
+/// restore finished: the names that went aside now. Where none moved now, the old file that went
+/// aside before the stop, where a file stands at the name aside, or else that no old state file
+/// stood, as on an empty state root.
+fn finished_reported(
+    finished: Option<state::publish::Finished>,
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    let line = match finished {
+        None => return Ok(()),
+        // Nothing moved now: either the stop came after the move of the old file, which then
+        // stands at the name aside, or no old state file ever stood.
+        Some(state::publish::Finished::Published(published)) if published.moved.is_empty() => {
+            match std::fs::symlink_metadata(&published.aside) {
+                Ok(_) => format!(
+                    "a publication of a new state file that a stop cut short is finished: the old \
+                     state file already went aside to {}",
+                    published.aside.display()
+                ),
+                Err(_) => String::from(
+                    "a publication of a new state file that a stop cut short is finished: the new \
+                     file is now at the name of the state file, and no old state file stood",
+                ),
+            }
+        }
+        Some(state::publish::Finished::Published(published)) => format!(
             "a publication of a new state file that a stop cut short is finished: {} went aside \
              to {}",
             names_of(&published.moved),
             published.aside.display()
         ),
-        Some(state::publish::Finished::MarkerDeleted) => println!(
-            "a publication of a new state file that a stop cut short is finished: its marker went"
+        Some(state::publish::Finished::MarkerDeleted) => String::from(
+            "a publication of a new state file that a stop cut short is finished: its marker went",
         ),
-    }
+    };
+    reported(report, &line)
 }
 
+/// `paths`, each as it displays, in one line.
 fn names_of(paths: &[PathBuf]) -> String {
     paths
         .iter()

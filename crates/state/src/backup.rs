@@ -1692,9 +1692,9 @@ fn state_file_names() -> [String; 4] {
 }
 
 /// The names of the state file and of its side files under the pinned state root `root` that stand
-/// as no regular file, such as a directory or a link, which the open of the part that the restore
-/// empties refuses: read with no link followed, before the mark, so the restore refuses while
-/// nothing is replaced.
+/// as no regular file, such as a directory or a link, which the build and the publication of the
+/// new state file of a restore refuse: read with no link followed, before the mark, so the restore
+/// refuses while nothing is replaced.
 ///
 /// # Errors
 ///
@@ -1861,7 +1861,7 @@ impl PinnedRoot {
     /// restore read the state root by the path before the sweep, and the databases open by the
     /// path after the files are in place, so the restore goes on only where the path names the
     /// root that it changes: before the sweep and after the last file, and before each act of the
-    /// check and the empty of the times of records (`crate::state_file`).
+    /// check of the state file (`crate::state_file`).
     pub(crate) fn still_at_its_path(&self) -> Result<(), StoreError> {
         let opened = rustix::fs::fstat(&self.handle)
             .map_err(|error| failed_at("reading the state root", &self.path, error))?;
@@ -2479,7 +2479,7 @@ fn reserved(first: &str) -> Option<&'static str> {
     }
     // The state file, under its name, its side files and every name of a publication, a salvage,
     // a build and a rewrite of it: it is this node's, no backup writes it whole, and a restore
-    // empties the times of records in it. A planted entry would put rows of another installation in
+    // builds a new one in its place. A planted entry would put rows of another installation in
     // place, as times that no change of this node gave, or stand where a publication moves a file.
     if first.starts_with(sqlite_base::part::FILE) {
         return Some(STATE_FILE_REFUSAL);

@@ -381,8 +381,10 @@ enum Fault {
 
 /// A fault at each step of the first start. The next start reconciles the store: it keeps each
 /// row that the faulted start wrote, though a hand edit now serves the zone at a serial behind it
-/// with other records, so no row goes back. It seeds the row of a zone that has none, and writes
-/// the mark. A fault before the mark leaves no mark, and the replay publishes nothing.
+/// with other records, so no row goes back. It seeds the row of a zone that has none, with its
+/// entry of `uncovered`, and writes the mark. A fault before the mark leaves no mark, and the
+/// replay publishes nothing. Breaks: read a first file as a lost one, which holds the mark before
+/// its seed, and leave a seed out of `uncovered`.
 #[cfg(debug_assertions)]
 #[test]
 fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_reconciles() {
@@ -505,6 +507,20 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
             Some((Serial::new(9), Serial::new(9))),
             "{fault:?}"
         );
+        // Each row that the next start seeds stands in `uncovered`: its zone served before it.
+        if !matches!(fault, Fault::BeforeThePublish) {
+            for seeded in after
+                .rows
+                .iter()
+                .filter(|now| !before.rows.iter().any(|was| was.apex == now.apex))
+            {
+                assert!(
+                    after.uncovered.contains(&seeded.apex),
+                    "{fault:?}: {:?}",
+                    after.uncovered
+                );
+            }
+        }
         let mark = match fault {
             Fault::BeforeThePublish => NOW,
             _ => NOW + 100,

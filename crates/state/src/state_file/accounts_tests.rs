@@ -88,18 +88,16 @@ fn snapshot(root: &Path, directory: &Path) -> std::path::PathBuf {
         .expect("a state file stands")
 }
 
-/// Run the step of a restore with the accounts `accounts` on the state root `root`, as a restore
-/// holds it.
-fn restored(root: &Path, accounts: Option<&Path>) -> Result<Restored, StateFileError> {
-    let held = AuthLock::take_waiting(root, || {}).unwrap();
-    let pinned = PinnedRoot::open(root).unwrap();
+/// Build the state file of a restore with the accounts `accounts` over the state root `root`, and
+/// put it in place, as a restore does.
+fn restored(root: &Path, accounts: Option<&Path>) -> Result<Built, StateFileError> {
     // The decision of a preflight: the part of a file that stands stays, and a root with no file
     // has no witness.
     let witness = match root.join(FILE).exists() {
         true => crate::state_file::RestoreWitness::Kept,
         false => crate::state_file::RestoreWitness::Unmade,
     };
-    restore_parts(&pinned, &held, None, accounts, witness)
+    crate::state_file::testing::restored_in_place(root, accounts, witness, false)
 }
 
 /// A salvage of a file whose times do not read copies the accounts whole into the new file, their
@@ -150,9 +148,8 @@ fn a_salvage_over_accounts_that_do_not_copy_refuses_and_changes_nothing() {
 }
 
 /// A restore of an archive with accounts puts them in a new file in place of the file of the node,
-/// which goes aside, ends every session of the archive, and leaves no time. The control: the
-/// archive held alice and her session. Breaks: keep the sessions of the archive; copy the accounts
-/// of the node.
+/// which goes aside, and ends every session of the archive. The control: the archive held alice
+/// and her session. Breaks: keep the sessions of the archive, or copy the accounts of the node.
 #[test]
 fn a_restore_puts_the_accounts_of_the_archive_in_a_new_file_and_ends_their_sessions() {
     let root = tempfile::tempdir().unwrap();
@@ -167,16 +164,7 @@ fn a_restore_puts_the_accounts_of_the_archive_in_a_new_file_and_ends_their_sessi
     );
     let done = restored(root.path(), Some(&part)).unwrap();
     assert_eq!(done.accounts, AccountsRestored::Put);
-    let TimesEmptied::Replaced { moved } = &done.times else {
-        panic!("{done:?}");
-    };
-    assert!(
-        moved.contains(&root.path().join("state.sqlite.damaged")),
-        "{moved:?}"
-    );
-    assert_eq!(accounts_of(root.path()), [(String::from("alice"), false)]);
-    // A run again does the same.
-    restored(root.path(), Some(&part)).unwrap();
+    assert!(root.path().join("state.sqlite.replaced").exists());
     assert_eq!(accounts_of(root.path()), [(String::from("alice"), false)]);
 }
 
@@ -204,18 +192,19 @@ fn a_restore_with_accounts_reads_no_page_of_those_of_the_node() {
     assert!(AuthStore::open(root.path()).unwrap().accounts().is_err());
 
     let pinned = PinnedRoot::open(root.path()).unwrap();
-    let planned =
-        restore_can_empty(&pinned, true, crate::state_file::RestoreWitness::Kept).unwrap();
+    let planned = crate::state_file::testing::restore_plan(
+        &pinned,
+        true,
+        crate::state_file::RestoreWitness::Kept,
+    )
+    .unwrap();
     assert!(
         matches!(planned.emptying, Emptying::Replaced { .. }),
         "{planned:?}"
     );
     drop(pinned);
     let done = restored(root.path(), Some(&part)).unwrap();
-    assert!(
-        matches!(done.times, TimesEmptied::Replaced { .. }),
-        "{done:?}"
-    );
+    assert_eq!(done.accounts, AccountsRestored::Put);
     assert_eq!(accounts_of(root.path()), [(String::from("alice"), false)]);
 }
 
@@ -232,8 +221,12 @@ fn a_restore_that_keeps_accounts_that_no_salvage_copies_refuses_before_the_mark(
     break_table(root.path(), "tokens").unwrap();
     let before = files_of(root.path());
     let pinned = PinnedRoot::open(root.path()).unwrap();
-    let refused =
-        restore_can_empty(&pinned, false, crate::state_file::RestoreWitness::Kept).unwrap_err();
+    let refused = crate::state_file::testing::restore_plan(
+        &pinned,
+        false,
+        crate::state_file::RestoreWitness::Kept,
+    )
+    .unwrap_err();
     assert!(
         matches!(
             &refused,
@@ -299,9 +292,9 @@ pub(super) fn free_list_and_accounts_damaged(root: &Path) {
 }
 
 /// A restore that keeps the accounts of the node, over a file whose times read but whose free list
-/// and accounts are damaged, refuses before its mark with the part named, and changes no file:
-/// the empty in place would meet the free list after the mark, and its salvage would stop on the
-/// accounts at each run. Break: copy the accounts only where the times do not read.
+/// and accounts are damaged, refuses before its mark with the part named, and changes no file: the
+/// build of the restore copies the accounts whole, and these do not copy. Break: copy the accounts
+/// only where the times do not read.
 #[test]
 fn a_restore_that_keeps_accounts_that_do_not_copy_refuses_over_times_that_read() {
     let root = tempfile::tempdir().unwrap();
@@ -319,8 +312,12 @@ fn a_restore_that_keeps_accounts_that_do_not_copy_refuses_over_times_that_read()
     );
     let before = files_of(root.path());
     let pinned = PinnedRoot::open(root.path()).unwrap();
-    let refused =
-        restore_can_empty(&pinned, false, crate::state_file::RestoreWitness::Kept).unwrap_err();
+    let refused = crate::state_file::testing::restore_plan(
+        &pinned,
+        false,
+        crate::state_file::RestoreWitness::Kept,
+    )
+    .unwrap_err();
     assert!(
         matches!(
             &refused,
@@ -336,7 +333,7 @@ fn a_restore_that_keeps_accounts_that_do_not_copy_refuses_over_times_that_read()
 }
 
 /// A restore that keeps the accounts of the node over a page that the parts share that does not
-/// read plans a salvage where the accounts still copy, and the salvage ends with them. Break:
+/// read plans a new file where the accounts still copy, and the build ends with them. Break:
 /// refuse the shared page where the accounts of the node stay.
 #[test]
 fn a_damaged_shared_page_with_accounts_that_copy_plans_a_salvage() {
@@ -355,8 +352,12 @@ fn a_damaged_shared_page_with_accounts_that_copy_plans_a_salvage() {
     .unwrap();
     drop(raw);
     let pinned = PinnedRoot::open(root.path()).unwrap();
-    let planned =
-        restore_can_empty(&pinned, false, crate::state_file::RestoreWitness::Kept).unwrap();
+    let planned = crate::state_file::testing::restore_plan(
+        &pinned,
+        false,
+        crate::state_file::RestoreWitness::Kept,
+    )
+    .unwrap();
     assert!(
         matches!(&planned.emptying, Emptying::Salvage { problem, .. }
             if problem.contains("a page that the parts share does not read")),
@@ -364,18 +365,15 @@ fn a_damaged_shared_page_with_accounts_that_copy_plans_a_salvage() {
     );
     drop(pinned);
     let done = restored(root.path(), None).unwrap();
-    assert!(
-        matches!(done.times, TimesEmptied::Salvaged { .. }),
-        "{done:?}"
-    );
+    assert_eq!(done.accounts, AccountsRestored::Kept);
     assert_eq!(accounts_of(root.path()), [(String::from("alice"), true)]);
 }
 
-/// A salvage puts the file of the node aside with the mode of a database, and its side files too,
+/// A restore puts the file of the node aside with the mode of a database, and its side files too,
 /// whatever modes they had: they keep the accounts that the new file replaced. Break: move them
 /// aside with their modes.
 #[test]
-fn a_salvage_puts_the_file_aside_with_the_mode_of_a_database() {
+fn a_restore_puts_the_file_aside_with_the_mode_of_a_database() {
     use std::os::unix::fs::PermissionsExt as _;
     let root = tempfile::tempdir().unwrap();
     state_file(root.path()).unwrap();
@@ -392,9 +390,9 @@ fn a_salvage_puts_the_file_aside_with_the_mode_of_a_database() {
     }
     restored(root.path(), Some(&part)).unwrap();
     for name in [
-        "state.sqlite.damaged",
-        "state.sqlite.damaged-wal",
-        "state.sqlite.damaged-shm",
+        "state.sqlite.replaced",
+        "state.sqlite.replaced-wal",
+        "state.sqlite.replaced-shm",
     ] {
         let mode = std::fs::metadata(root.path().join(name))
             .unwrap()
@@ -495,7 +493,7 @@ fn a_restore_without_accounts_keeps_those_of_the_node() {
 }
 
 /// A restore on a state root with no state file makes one with the accounts of the archive, whose
-/// sessions end, and a restore without accounts makes none. Break: make no file there.
+/// sessions end. Break: copy the accounts from the node where no file stands.
 #[test]
 fn a_restore_with_no_state_file_makes_one_with_the_accounts() {
     let source = tempfile::tempdir().unwrap();
@@ -505,18 +503,8 @@ fn a_restore_with_no_state_file_makes_one_with_the_accounts() {
     let part = snapshot(source.path(), directory.path());
 
     let bare = tempfile::tempdir().unwrap();
-    let done = restored(bare.path(), None).unwrap();
-    assert_eq!(
-        (done.times, done.accounts),
-        (TimesEmptied::NoFile, AccountsRestored::Kept)
-    );
-    assert!(!bare.path().join(FILE).exists());
-
     let done = restored(bare.path(), Some(&part)).unwrap();
-    assert_eq!(
-        (done.times, done.accounts),
-        (TimesEmptied::NoFile, AccountsRestored::Made)
-    );
+    assert_eq!(done.accounts, AccountsRestored::Made);
     assert_eq!(accounts_of(bare.path()), [(String::from("alice"), false)]);
 }
 
@@ -535,8 +523,12 @@ fn a_restore_over_accounts_that_do_not_read_makes_a_new_file_with_those_of_the_a
     break_table(root.path(), "tokens").unwrap();
 
     let pinned = PinnedRoot::open(root.path()).unwrap();
-    let refused =
-        restore_can_empty(&pinned, false, crate::state_file::RestoreWitness::Kept).unwrap_err();
+    let refused = crate::state_file::testing::restore_plan(
+        &pinned,
+        false,
+        crate::state_file::RestoreWitness::Kept,
+    )
+    .unwrap_err();
     assert!(
         matches!(
             &refused,
@@ -547,8 +539,12 @@ fn a_restore_over_accounts_that_do_not_read_makes_a_new_file_with_those_of_the_a
         ),
         "{refused}"
     );
-    let planned =
-        restore_can_empty(&pinned, true, crate::state_file::RestoreWitness::Kept).unwrap();
+    let planned = crate::state_file::testing::restore_plan(
+        &pinned,
+        true,
+        crate::state_file::RestoreWitness::Kept,
+    )
+    .unwrap();
     assert!(
         matches!(planned.emptying, Emptying::Replaced { .. }),
         "{planned:?}"
@@ -561,13 +557,9 @@ fn a_restore_over_accounts_that_do_not_read_makes_a_new_file_with_those_of_the_a
         "{refused}"
     );
     let done = restored(root.path(), Some(&part)).unwrap();
-    assert!(
-        matches!(done.times, TimesEmptied::Replaced { .. }),
-        "{done:?}"
-    );
     assert_eq!(done.accounts, AccountsRestored::Put);
     assert_eq!(accounts_of(root.path()), [(String::from("alice"), false)]);
-    assert!(root.path().join("state.sqlite.damaged").exists());
+    assert!(root.path().join("state.sqlite.replaced").exists());
 }
 
 /// The check before the mark refuses accounts that would not go in: a file that is no database, a

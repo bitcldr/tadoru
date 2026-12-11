@@ -336,27 +336,6 @@ fn a_write_holds_the_write_lock_from_its_begin() {
     );
 }
 
-/// A restore empties every point and row of the part in one write, and a second empty finds
-/// nothing. Break: delete the points alone with the keys off (the rows stay).
-#[test]
-fn the_empty_of_a_restore_leaves_no_row() {
-    let root = tempfile::tempdir().unwrap();
-    written(root.path());
-    let store = start(root.path()).store;
-    assert_eq!(store.empty().unwrap(), 2);
-    let left: i64 = store
-        .connection
-        .take()
-        .query_row(
-            "SELECT (SELECT count(*) FROM times) + (SELECT count(*) FROM points)",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(left, 0);
-    assert_eq!(store.empty().unwrap(), 0);
-}
-
 /// The longest that a test in a child process may run: only a hang meets it.
 pub(crate) const HANG: std::time::Duration = std::time::Duration::from_secs(120);
 

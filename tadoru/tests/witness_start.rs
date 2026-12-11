@@ -65,7 +65,7 @@ fn a_deleted_witness_stops_every_zone_and_a_kept_one_serves() {
 /// `generations/current` of an earlier start. The ledger went with the file, so the step makes a
 /// new file with the marks of a loss, `witness_since` in the ledger and a lost history in the
 /// witness, and the start then refuses before it serves: the new ledger holds no record of the
-/// running revision to check it against, and a restore is the way back.
+/// running revision to check it against, and its words name a restore as the way back.
 /// Break: read a root with no file as a first start, so the new file holds no mark.
 #[cfg(debug_assertions)]
 #[test]
@@ -88,6 +88,7 @@ fn a_start_after_the_state_file_is_gone_marks_the_loss_and_refuses() {
         log.contains("there is no record of revision 1 to check it against"),
         "{log}"
     );
+    assert!(log.contains("or restore from a backup"), "{log}");
     let file = state.join("state.sqlite");
     let connection =
         rusqlite::Connection::open_with_flags(&file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)

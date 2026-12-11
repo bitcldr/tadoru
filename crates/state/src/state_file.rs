@@ -94,8 +94,8 @@ pub use build::{BUILD_PREFIX, Build, BuildSources, Built, restore_build, restore
 pub(crate) use check::Damage;
 pub use ledger::{FirstSnapshot, LEDGER_ENTRY_NAME, first_snapshot};
 pub use restore_check::{
-    Emptying, Finishing, HERE_FOLDER, Planned, SCRATCH_PREFIX, restore_can_empty,
-    restore_leftovers_removed, restore_preview,
+    Emptying, Finishing, HERE_FOLDER, Planned, SCRATCH_PREFIX, restore_leftovers_removed,
+    restore_preview,
 };
 
 /// The name of the state file in the state root, which holds the parts, for the paths that other
@@ -640,14 +640,8 @@ pub fn open_at_start(
                 part,
                 problem: &problem,
             };
-            let (moved, made, control) = salvage(
-                state_root,
-                &held,
-                backups.as_ref(),
-                found,
-                Accounts::Kept,
-                serials,
-            )?;
+            let (moved, made, control) =
+                salvage(state_root, &held, backups.as_ref(), found, serials)?;
             let witness = match part {
                 None => StepWitness::Lost {
                     moved: moved.clone(),
@@ -673,64 +667,11 @@ pub fn open_at_start(
     })
 }
 
-/// Put the parts of the state file of the state root `pinned` in the state that a restore gives
-/// them, under its mark: the part `record_times` empty, and the part `auth` with the accounts of the
-/// archive where `accounts` names their staged database, with every session of the archive ended.
-/// Where `accounts` is `None`, the accounts of the node stay, with their sessions.
-///
-/// The restore holds the claim of the state root, the hold `held` of the accounts and `backups`, its
-/// hold of the lock of the prune where the state root has one. The acts go by the path of the root,
-/// and each group of them runs only where that path still names the root that `pinned` holds open.
-/// It finishes first a publication of a start or a salvage that a stop cut short, and deletes a
-/// staged file that no marker names, as a start does. Then:
-///
-/// - Where no file stands, it makes one where the archive carries its accounts, which go into it,
-///   and where the witness comes back with the mark of a lost history, which its first commit
-///   holds. Else it makes none: the next start makes the file with every part empty.
-/// - Where the archive carries its accounts, it makes a new file with them and the times empty,
-///   by the salvage of a start, and the file of the node goes aside unread. No page of the
-///   accounts of the node is read, so a damaged one never stops the restore under its mark.
-/// - Else, where the file reads by steps 5 to 7 of a start, it deletes every point and row of the
-///   times in one write, and the accounts of the node stay.
-/// - Else, where the times or a page that the parts share do not read, it makes a new file by the
-///   salvage of a start, with the times empty and the accounts of the node copied whole, and the
-///   old file goes aside.
-///
-/// A run again does the same. [`restore_can_empty`] runs the same checks before the mark on a copy,
-/// the copy of the accounts of the node by a salvage included, so a file that this refuses refuses
-/// the restore there.
-///
-/// # Errors
-///
-/// The error of the publication, [`StateFileError::PartOfAnotherBuild`],
-/// [`StateFileError::PartDamaged`], and the errors of the open, of a check, of a copy or of a write
-/// where they are no damage.
-pub fn restore_parts(
-    pinned: &PinnedRoot,
-    held: &AuthLock,
-    backups: Option<&PruneLock>,
-    accounts: Option<&Path>,
-    witness: RestoreWitness,
-) -> Result<Restored, StateFileError> {
-    // Each act below goes by the path of the state root, so each group of them runs only where the
-    // path still names the root that the restore holds, and no link to another.
-    pinned.still_at_its_path()?;
-    let at_start = crate::publish::at_start(pinned.path(), held)?;
-    let (times, accounts, witness) = restored(pinned, held, backups, accounts, witness)?;
-    Ok(Restored {
-        finished: at_start.finished,
-        times,
-        accounts,
-        witness,
-    })
-}
-
 /// Finish a publication of a new state file that a stop cut short, for the preflight of a restore
 /// before its mark: the act that each start runs first, under the claim of the state root `pinned`
 /// and the hold of the accounts `held`. It decides nothing, because the marker named the new file
 /// before the stop, so a restore that refuses after it leaves the file that the next start makes.
-/// The preflight then reads the witness of the file that stands. [`restore_parts`] runs the same
-/// act again, which finds nothing where this one ran.
+/// The preflight then reads the witness of the file that stands.
 ///
 /// # Errors
 ///
@@ -742,150 +683,6 @@ pub fn restore_finish(
 ) -> Result<Option<crate::publish::Finished>, StateFileError> {
     pinned.still_at_its_path()?;
     Ok(crate::publish::at_start(pinned.path(), held)?.finished)
-}
-
-/// The acts of [`restore_parts`], after the finish of a publication.
-fn restored(
-    pinned: &PinnedRoot,
-    held: &AuthLock,
-    backups: Option<&PruneLock>,
-    accounts: Option<&Path>,
-    witness: RestoreWitness,
-) -> Result<(TimesEmptied, AccountsRestored, WitnessRestored), StateFileError> {
-    let state_root = pinned.path();
-    let file = state_root.join(part::FILE);
-    pinned.still_at_its_path()?;
-    if !stands(&file)? {
-        // A part that the preflight read and that is gone with the file now is a loss: the part
-        // comes back with the mark, and never as no part with no mark.
-        let serials = match witness {
-            RestoreWitness::Lost { at } => Serials::Marked { at: at.value() },
-            RestoreWitness::Kept => Serials::Marked { at: serials::now() },
-            RestoreWitness::Unmade => Serials::Left,
-        };
-        if accounts.is_none() && matches!(serials, Serials::Left) {
-            return Ok((
-                TimesEmptied::NoFile,
-                AccountsRestored::Kept,
-                WitnessRestored::Unmade,
-            ));
-        }
-        pinned.still_at_its_path()?;
-        let plan = Plan {
-            accounts: accounts.map(|source| (source.to_path_buf(), Source::Alone)),
-            control: Control::Steps,
-            serials,
-        };
-        let (published, made, _) = fresh(state_root, Kind::Made, held, backups, &plan)?;
-        let restored = match accounts {
-            Some(_) => AccountsRestored::Made,
-            None => AccountsRestored::Kept,
-        };
-        return Ok((
-            TimesEmptied::NoFile,
-            restored,
-            witness_restored(made, published.moved),
-        ));
-    }
-    // How a new file makes the witness: copied whole from the node where it stays, with the mark
-    // where it does not read, with the mark where it is lost, and none where there is none.
-    let at = match witness {
-        RestoreWitness::Lost { at } => at.value(),
-        RestoreWitness::Kept | RestoreWitness::Unmade => serials::now(),
-    };
-    let anew = |damaged: Option<Part>| match (witness, damaged) {
-        (RestoreWitness::Unmade, _) => Serials::Left,
-        (RestoreWitness::Lost { .. }, _) | (RestoreWitness::Kept, Some(Part::Serials)) => {
-            Serials::Marked { at }
-        }
-        (RestoreWitness::Kept, _) => Serials::Copied {
-            from: file.clone(),
-            at,
-            mark: true,
-        },
-    };
-    // The accounts of the archive go into a new file, with the times empty, and the file of the
-    // node goes aside: no page of the accounts of the node is read, so none that no check read can
-    // stop the restore under its mark.
-    if let Some(source) = accounts {
-        pinned.still_at_its_path()?;
-        let found = Found {
-            part: None,
-            problem: REPLACED,
-        };
-        let (moved, made, _) = salvage(
-            state_root,
-            held,
-            backups,
-            found,
-            Accounts::From(source),
-            anew(None),
-        )?;
-        let witness = witness_restored(made, moved.clone());
-        return Ok((
-            TimesEmptied::Replaced { moved },
-            AccountsRestored::Put,
-            witness,
-        ));
-    }
-    let mut no_witness = |_: bool| {
-        Ok(match witness {
-            // A part that the preflight read and that the file no longer holds is a loss.
-            RestoreWitness::Lost { .. } | RestoreWitness::Kept => check::NoWitness::Lost,
-            RestoreWitness::Unmade => check::NoWitness::Leave,
-        })
-    };
-    let (part, problem) = match check::parts(state_root, check::Reach::Migrated, &mut no_witness) {
-        // A lost witness whose part does not hold the mark yet comes back with it in a new file,
-        // and never in place: the publication holds the decision whole.
-        Ok(check::Checked::Whole {
-            witness: Some((file, _)),
-            ..
-        }) if matches!(witness, RestoreWitness::Lost { .. }) && file.history_lost.is_none() => {
-            (Some(Part::Serials), String::from(LOST_HERE))
-        }
-        Ok(check::Checked::Whole { witness: rows, .. }) => {
-            pinned.still_at_its_path()?;
-            match RecordTimes::open(state_root).and_then(|times| times.empty()) {
-                Ok(points) => {
-                    let kept = match rows {
-                        Some(_) => WitnessRestored::Kept,
-                        None => WitnessRestored::Unmade,
-                    };
-                    return Ok((TimesEmptied::Points(points), AccountsRestored::Kept, kept));
-                }
-                Err(error) => (
-                    Some(Part::RecordTimes),
-                    Damage::of(&error).ok_or(StateFileError::Store(error))?,
-                ),
-            }
-        }
-        Ok(check::Checked::Damaged { part, problem }) => (Some(part), problem),
-        Ok(check::Checked::WitnessLost) => {
-            let problem = match witness {
-                RestoreWitness::Kept => GONE_HERE,
-                RestoreWitness::Lost { .. } | RestoreWitness::Unmade => NO_WITNESS,
-            };
-            (Some(Part::Serials), String::from(problem))
-        }
-        // A page that the parts share: the start refuses it, and the restore is the way back.
-        Err(StateFileError::Store(error @ StoreError::NotADatabase { .. })) => {
-            (None, error.to_string())
-        }
-        Err(error) => return Err(error),
-    };
-    pinned.still_at_its_path()?;
-    let found = Found {
-        part,
-        problem: &problem,
-    };
-    let (moved, made, _) = salvage(state_root, held, backups, found, Accounts::Kept, anew(part))?;
-    let witness = witness_restored(made, moved.clone());
-    Ok((
-        TimesEmptied::Salvaged { moved, problem },
-        AccountsRestored::Kept,
-        witness,
-    ))
 }
 
 /// What a restore did with the witness, from what the make of a new file did with it.
@@ -970,7 +767,7 @@ const LOST_HERE: &str = "the restore found the serial witness of the node lost, 
 
 /// What a restore does with the serial witness, decided before its mark from what stands on the
 /// node, the copy of the archive and the mark `witness_since` that the restore puts back. The
-/// binary decides it, and [`restore_parts`] carries it into each path that makes or keeps the part.
+/// binary decides it, and the build of the restore carries it into the part that it makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestoreWitness {
     /// The part of the node reads, and stays with its rows and any mark of a loss that it holds.
@@ -984,10 +781,10 @@ pub enum RestoreWitness {
     Unmade,
 }
 
-/// What [`restore_parts`] did with the serial witness.
+/// What the build of a restore did with the serial witness.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WitnessRestored {
-    /// The part of the node stays, in place or copied whole into a new file.
+    /// The part of the node stays, copied whole into the new file.
     Kept,
     /// The part came back with the mark of a lost history, in a new file whose publication moved
     /// `moved` aside. `problem` says why where the copy of the part of the node did not read.
@@ -998,6 +795,7 @@ pub enum WitnessRestored {
     /// No part stands.
     Unmade,
 }
+
 /// Warn, once for a start, where the file of the accounts of an older build stands in
 /// `state_root`: this build keeps the accounts in the state file and never reads that file, so a
 /// person makes each account again by hand.
@@ -1014,21 +812,7 @@ fn older_accounts(state_root: &Path) {
     }
 }
 
-/// Why a restore makes a new state file where the archive carries its accounts: the words of the
-/// log of [`salvage`].
-const REPLACED: &str = "the archive puts its accounts in place of those of the node";
-
-/// What [`restore_parts`] did: the publication that it finished first, where a marker stood, the
-/// empty of the times, and the accounts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Restored {
-    pub finished: Option<publish::Finished>,
-    pub times: TimesEmptied,
-    pub accounts: AccountsRestored,
-    pub witness: WitnessRestored,
-}
-
-/// What [`restore_parts`] did with the accounts.
+/// What the build of a restore did with the accounts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountsRestored {
     /// The archive carries none that this run opened: the accounts of the node stay, with their
@@ -1042,36 +826,8 @@ pub enum AccountsRestored {
     Made,
 }
 
-/// What the empty of [`restore_parts`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TimesEmptied {
-    /// No state file stood before the restore. The next start makes the part.
-    NoFile,
-    /// The part read, and this many points went with their rows.
-    Points(usize),
-    /// The file did not read. It is empty in a new file, and the old one went aside.
-    Salvaged {
-        moved: Vec<PathBuf>,
-        problem: String,
-    },
-    /// The archive carries its accounts: a new file holds them with no time, and the file of the
-    /// node went aside, with these names, unread.
-    Replaced { moved: Vec<PathBuf> },
-}
-
-/// Where the part `auth` of the new file of a salvage comes from.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Accounts<'a> {
-    /// The part of the damaged file, copied whole with its sessions: the accounts of the node.
-    Kept,
-    /// The database of the part alone at this path, as an archive carries it, which a restore
-    /// puts in place of the accounts of the node. Its sessions end.
-    From(&'a Path),
-}
-
 /// What a salvage found: the first part that the checks found damaged, none where a page that the
-/// parts share does not read or where a restore puts the accounts of its archive in place, and why,
-/// in words for the log.
+/// parts share does not read, and why, in words for the log.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Found<'a> {
     pub(crate) part: Option<Part>,
@@ -1081,16 +837,14 @@ pub(crate) struct Found<'a> {
 /// Make a new file in place of the damaged one, with each damaged part made again by its rule,
 /// and publish it, of the kind "a salvage". The damaged file and its side files go aside. `held`
 /// is the hold of the accounts that the caller took exclusive, and `backups` its hold of the lock
-/// of the prune, `None` where the state root holds no such lock: a start and a restore pass theirs,
-/// so the salvage takes no lock of its own, never waits for its own process, and no account command
-/// writes the file during the copy. Gives the names that it moved aside.
+/// of the prune, `None` where the state root holds no such lock: a start passes its own, so the
+/// salvage takes no lock of its own, never waits for its own process, and no account command
+/// writes the file during the copy.
 ///
-/// The part `record_times` comes back empty. The part `auth` comes from `accounts`: copied whole
-/// from the damaged file, which is never made again, or from a database of the part alone. The
-/// part `control` is copied whole from the damaged file, which is never made again either. Where
-/// one does not copy whole, the new file is deleted, the damaged file stays as it is, and the
-/// salvage refuses. Gives the names that it moved aside, what it made of the witness, and the
-/// version of the ledger that it copied.
+/// The part `record_times` comes back empty. The parts `auth` and `control` are copied whole from
+/// the damaged file, which never makes them again. Where one does not copy whole, the new file is
+/// deleted, the damaged file stays as it is, and the salvage refuses. Gives the names that it moved
+/// aside, what it made of the witness, and the version of the ledger that it copied.
 ///
 /// # Errors
 ///
@@ -1101,36 +855,23 @@ fn salvage(
     held: &AuthLock,
     backups: Option<&PruneLock>,
     found: Found<'_>,
-    accounts: Accounts<'_>,
     serials: Serials,
 ) -> Result<(Vec<PathBuf>, SerialsMade, u32), StateFileError> {
     let Found { part, problem } = found;
     let damaged = part.map_or("", Part::name);
-    match accounts {
-        Accounts::Kept => tracing::warn!(
-            target: "state::open",
-            file = %state_root.join(part::FILE).display(),
-            damaged,
-            problem,
-            "the state file does not read whole, so a new file takes its place with the part \
-             record_times empty, the parts auth and control copied whole from the file, and the \
-             serial witness copied whole where it reads, else made with the mark of a lost \
-             history, and the damaged file goes aside"
-        ),
-        Accounts::From(_) => tracing::info!(
-            target: "state::open",
-            file = %state_root.join(part::FILE).display(),
-            problem,
-            "a restore puts the accounts of its archive in a new state file with the part \
-             record_times empty, and the file of the node goes aside unread"
-        ),
-    }
+    tracing::warn!(
+        target: "state::open",
+        file = %state_root.join(part::FILE).display(),
+        damaged,
+        problem,
+        "the state file does not read whole, so a new file takes its place with the part \
+         record_times empty, the parts auth and control copied whole from the file, and the \
+         serial witness copied whole where it reads, else made with the mark of a lost \
+         history, and the damaged file goes aside"
+    );
     // The file of the node goes aside with what it holds of the accounts: the publication gives it
     // and its side files the mode of a database before it moves them.
-    let accounts = match accounts {
-        Accounts::Kept => (state_root.join(part::FILE), Source::Whole),
-        Accounts::From(path) => (path.to_path_buf(), Source::Alone),
-    };
+    let accounts = (state_root.join(part::FILE), Source::Whole);
     let plan = Plan {
         accounts: Some(accounts),
         control: Control::Copied(state_root.join(part::FILE)),

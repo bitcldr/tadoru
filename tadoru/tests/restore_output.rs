@@ -258,9 +258,9 @@ const TWO_BLOCKED: &[&str] = &[
     "with --yes, <dir>/state/state.sqlite-journal is not a regular file, so it is no part of a \
      ledger that a restore can keep or replace. Nothing was replaced. Move it away, and run the \
      restore again",
-    "the times of records cannot be emptied beside 1 entry that is no regular file, including:",
+    "the state file cannot be replaced beside 1 entry that is no regular file, including:",
     "  <dir>/state/state.sqlite-journal",
-    "with --yes, the restore cannot empty the times of records in the state file, because \
+    "with --yes, the restore cannot replace the state file, because \
      <dir>/state/state.sqlite-journal is no regular file. A restore opens the state file and its \
      side files with no link followed, and moves nothing at their names. Move it away by hand, \
      then run the same archive again",

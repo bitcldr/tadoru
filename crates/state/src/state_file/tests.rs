@@ -686,18 +686,13 @@ fn a_part_of_a_later_build_refuses_the_start() {
 
 /// A damaged page that the parts share, here the schema on page 1 after the header, refuses the
 /// start. The check of a restore that puts the accounts of its archive in place passes it, and one
-/// that keeps the accounts of the node refuses, since they do not read. The parts of the restore
-/// then refuse too, since the ledger of the node does not copy and nothing makes it again, and the
-/// file stays. A file of another program, by its header, refuses both, and stays as it was.
-/// Breaks: make the ledger again in the new file, or salvage the file of another program.
+/// that keeps the accounts of the node refuses, since they do not read, and the file stays. A file
+/// of another program, by its header, refuses the check, and stays as it was. Break: plan a new
+/// file over the file of another program.
 #[test]
 fn a_damaged_schema_refuses_a_start_and_a_restore_makes_the_file_again() {
     let root = tempfile::tempdir().unwrap();
     written(root.path());
-    let parts = tempfile::tempdir().unwrap();
-    let accounts = accounts_snapshot(root.path(), parts.path())
-        .unwrap()
-        .expect("a state file stands");
     let path = root.path().join(FILE);
     let mut bytes = std::fs::read(&path).unwrap();
     for byte in &mut bytes[100..4096] {
@@ -708,14 +703,14 @@ fn a_damaged_schema_refuses_a_start_and_a_restore_makes_the_file_again() {
     assert!(opened(root.path()).is_err());
     assert_eq!(bytes_of(root.path()), before, "the start");
 
-    let refused = restore_can_empty(
+    let refused = testing::restore_plan(
         &pinned(root.path()),
         false,
         crate::state_file::RestoreWitness::Kept,
     )
     .unwrap_err();
     assert!(refused.to_string().contains("malformed"), "{refused}");
-    let emptying = restore_can_empty(
+    let emptying = testing::restore_plan(
         &pinned(root.path()),
         true,
         crate::state_file::RestoreWitness::Kept,
@@ -727,33 +722,13 @@ fn a_damaged_schema_refuses_a_start_and_a_restore_makes_the_file_again() {
         "{emptying:?}"
     );
     assert_eq!(bytes_of(root.path()), before, "the check before the mark");
-    let held = AuthLock::take_waiting(root.path(), || {}).unwrap();
-    let refused = restore_parts(
-        &pinned(root.path()),
-        &held,
-        None,
-        Some(&accounts),
-        crate::state_file::RestoreWitness::Kept,
-    )
-    .unwrap_err();
-    drop(held);
-    assert!(refused.to_string().contains("unable to open"), "{refused}");
-    // The copy of the ledger of the node reads the file, and a reader of a file in WAL mode can
-    // build its `-shm` and an empty `-wal`: no byte of the file changes.
-    let read: Vec<(String, Vec<u8>)> = bytes_of(root.path())
-        .into_iter()
-        .filter(|(name, bytes)| {
-            !(name.ends_with("-shm") || (name.ends_with("-wal") && bytes.is_empty()))
-        })
-        .collect();
-    assert_eq!(read, before, "the parts of the restore");
 
     let root = tempfile::tempdir().unwrap();
     raw(root.path())
         .execute_batch("PRAGMA application_id = 7; CREATE TABLE notes (note TEXT)")
         .unwrap();
     let before = bytes_of(root.path());
-    let refused = restore_can_empty(
+    let refused = testing::restore_plan(
         &pinned(root.path()),
         false,
         crate::state_file::RestoreWitness::Kept,
@@ -826,10 +801,10 @@ fn scratch_names(root: &Path) -> Vec<String> {
 
 /// The check before the mark of a restore copies the file into a folder of the state root, of mode
 /// 0700, with the copy at mode 0600, and the folder goes when it ends. A folder of a copy that a
-/// crash left goes at the next check, and so does a link at such a name, with the database that it
-/// names left as it was. Breaks: make the folder under `TMPDIR` (its parent is not the state root),
-/// keep a leftover (it stands after the check), or follow a link at the name of a leftover (the
-/// database that it names goes).
+/// crash left goes at the removal that a run with `--yes` makes before its check, and so does a
+/// link at such a name, with the database that it names left as it was. Breaks: make the folder
+/// under `TMPDIR` (its parent is not the state root), keep a leftover (it stands after the check),
+/// or follow a link at the name of a leftover (the database that it names goes).
 #[test]
 fn the_copy_of_a_check_is_a_folder_of_the_state_root_and_a_leftover_goes() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -856,12 +831,10 @@ fn the_copy_of_a_check_is_a_folder_of_the_state_root_and_a_leftover_goes() {
             mode(&scratch.join(FILE)),
         ));
     });
-    let planned = restore_can_empty(
-        &pinned(root.path()),
-        false,
-        crate::state_file::RestoreWitness::Kept,
-    )
-    .unwrap();
+    let held = pinned(root.path());
+    restore_leftovers_removed(&held).unwrap();
+    let planned =
+        testing::restore_plan(&held, false, crate::state_file::RestoreWitness::Kept).unwrap();
     assert_eq!(
         planned.emptying,
         Emptying::InPlace {
@@ -876,11 +849,12 @@ fn the_copy_of_a_check_is_a_folder_of_the_state_root_and_a_leftover_goes() {
 }
 
 /// A `-journal` that a stop left hot beside the file is copied with it, so the check of the copy
-/// reads the file as SQLite rolls it back, and the file and its journal stay as they were. The
-/// control: the file read alone is not that file: it holds the rows of the transaction that the
-/// journal undoes, or it does not read at all, as a page of the part `auth` that the transaction
-/// overwrote shows. Break: copy the file alone (the check meets the part of a later build that the
-/// journal undoes, or a malformed file).
+/// meets the journal that waits for its recovery and refuses with the words of a start, and the
+/// file and its journal stay as they were. The control: the file read alone is not that file: it
+/// holds the rows of the transaction that the journal undoes, or it does not read at all, as a page
+/// of the part `auth` that the transaction overwrote shows. Break: copy the file alone (the check
+/// meets the part of a later build that the journal undoes, or a malformed file, and not the
+/// journal).
 #[test]
 fn a_hot_journal_is_copied_with_the_file() {
     let root = tempfile::tempdir().unwrap();
@@ -925,22 +899,102 @@ fn a_hot_journal_is_copied_with_the_file() {
     }
     drop(connection);
 
-    let planned = restore_can_empty(
+    let refused = testing::restore_plan(
         &pinned(root.path()),
         false,
         crate::state_file::RestoreWitness::Kept,
     )
-    .unwrap();
-    assert_eq!(planned.emptying, Emptying::InPlace { file: file.clone() });
+    .unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            StateFileError::Store(StoreError::Unopenable { path, problem })
+                if path == &file && problem.contains("waits for the recovery that a writer runs")
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(bytes_of(root.path()), before);
+    assert_eq!(scratch_names(root.path()), Vec::<String>::new());
+}
+
+/// A state root that this user cannot write refuses the check before the mark of a restore, with
+/// words that say that the restore makes its new state file in it, and no byte of the root changes.
+/// A user that is root writes any directory, so the test does not run as root. Break: give the
+/// root the words of a file that the restore moves aside.
+#[test]
+fn a_state_root_that_this_user_cannot_write_refuses_with_its_own_words() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    written(root.path());
+    let held = pinned(root.path());
+    let before = bytes_of(root.path());
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let refused = testing::restore_plan(&held, false, crate::state_file::RestoreWitness::Kept);
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let refused = refused.unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            StateFileError::Store(StoreError::Unopenable { path, problem })
+                if path == root.path()
+                    && problem == "this user cannot make a file in it, and the restore makes its \
+                                   new state file in it. Nothing was changed"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(bytes_of(root.path()), before);
+}
+
+/// A publication of a start that waits, with its new file at mode 0400, refuses the check before
+/// the mark of a restore, with words that say that the finish of that publication puts the file at
+/// the name of the state file, and no byte of the root changes. A user that is root writes any
+/// file, so the test does not run as root. Break: give the waiting file the words of a file that
+/// the restore moves aside.
+#[test]
+fn a_waiting_new_file_that_this_user_cannot_write_refuses_with_its_own_words() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let _ = damaged_with_a_log(root.path());
+    hooks::set(None, Some(Event::SyncedPlaced));
+    assert!(opened(root.path()).is_err());
+    hooks::set(None, None);
+    let new = root.path().join(crate::publish::NEW_FILE);
+    assert!(new.exists());
+    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let held = pinned(root.path());
+    let before = bytes_of(root.path());
+    let refused = testing::restore_plan(&held, false, crate::state_file::RestoreWitness::Kept);
+    let refused = refused.unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            StateFileError::Store(StoreError::Unopenable { path, problem })
+                if *path == new
+                    && problem.starts_with("this user cannot write it: its mode is 0400")
+                    && problem.ends_with(
+                        ", and the finish of the publication that waits puts it at the name of \
+                         the state file. Nothing was changed"
+                    )
+        ),
+        "{refused:?}"
+    );
     assert_eq!(bytes_of(root.path()), before);
 }
 
 /// A state root swapped for a link to another root after the restore held it open: the check
-/// before the mark and the empty after it refuse, and the other root keeps its file, its bytes and
-/// the folder of a copy that stands in it. Breaks: drop the look at the path in the check (it
-/// deletes the folder in the other root), or in the empty (it empties the other file).
+/// before the mark and the removal of the folders of a copy that a stop left refuse, and the other
+/// root keeps its file, its bytes and the folder of a copy that stands in it. Breaks: drop both
+/// looks at the path in the check, the one before the read of a marker and the one before the copy
+/// (it copies the other file). Or drop the look in the removal (it deletes the folder in the other
+/// root). The check keeps two looks, so one of them alone dropped still refuses.
 #[test]
-fn a_check_and_an_empty_refuse_a_state_root_swapped_for_a_link() {
+fn a_check_and_a_removal_refuse_a_state_root_swapped_for_a_link() {
     let parent = tempfile::tempdir().unwrap();
     let root = parent.path().join("root");
     let other = parent.path().join("other");
@@ -956,8 +1010,8 @@ fn a_check_and_an_empty_refuse_a_state_root_swapped_for_a_link() {
     std::fs::rename(&root, &moved).unwrap();
     std::os::unix::fs::symlink(&other, &root).unwrap();
 
-    let refused =
-        restore_can_empty(&held_open, false, crate::state_file::RestoreWitness::Kept).unwrap_err();
+    let refused = testing::restore_plan(&held_open, false, crate::state_file::RestoreWitness::Kept)
+        .unwrap_err();
     assert!(
         refused
             .to_string()
@@ -966,16 +1020,7 @@ fn a_check_and_an_empty_refuse_a_state_root_swapped_for_a_link() {
     );
     assert_eq!((bytes_of(&other), scratch_names(&other)), before);
 
-    let held = AuthLock::take_waiting(&moved, || {}).unwrap();
-    let refused = restore_parts(
-        &held_open,
-        &held,
-        None,
-        None,
-        crate::state_file::RestoreWitness::Kept,
-    )
-    .unwrap_err();
-    drop(held);
+    let refused = restore_leftovers_removed(&held_open).unwrap_err();
     assert!(
         refused
             .to_string()
@@ -1112,7 +1157,7 @@ fn the_dry_run_changes_no_name_byte_or_mode_of_the_state_root() {
         );
         drop(held);
         if case == "leftover" {
-            restore_can_empty(&pinned(root.path()), false, RestoreWitness::Kept).unwrap();
+            restore_leftovers_removed(&pinned(root.path())).unwrap();
             assert_eq!(
                 scratch_names(root.path()),
                 Vec::<String>::new(),

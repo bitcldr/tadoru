@@ -181,8 +181,8 @@ fn reported(roots: &Roots, archive: &Path) -> String {
 /// Each archive onto each node ends with the part of the table of the decision, in one run and in
 /// a run that stops after the first publication of the state file and runs again. The stop already
 /// holds that part. A node with no witness of its own says so, and an archive that gives it no
-/// witness says that the next start is a first start. Breaks: make the part plain in the first make
-/// of `restore_parts`, and each new node holds no mark. Run the steps of the part in place where no
+/// witness says that the next start is a first start. Breaks: make the part plain in the build of
+/// the restore, and each new node holds no mark. Run the steps of the part in place where no
 /// part is made, and a node whose file holds no part, over an archive with neither a copy nor a
 /// mark, holds a plain part. Read a lone side file as no witness where no mark stands, and the run
 /// onto the node with an orphan log refuses after its files, since it left no state file beside
@@ -302,8 +302,10 @@ fn a_restore_finishes_a_publication_of_a_start_before_it_reads_the_witness() {
 /// A restore whose own publication, the new file with the accounts of the archive, a stop cut short
 /// after it moved the file of the node aside: the run again finishes that publication first, and
 /// then reads the part that it holds, the witness of the node copied whole. So the part stays with
-/// its row and no mark of a loss. The control: the run with no stop ends the same. Break: read the
-/// witness before the finish, and the run again takes it for lost.
+/// its row and no mark of a loss. The report says that the old file already went aside, since
+/// nothing moves at the finish. The control: the run with no stop ends the same, and says no
+/// finish. Breaks: read the witness before the finish, and the run again takes it for lost. Name
+/// the moves of the finish alone, and the line names nothing before "went aside".
 #[cfg(debug_assertions)]
 #[test]
 fn a_run_again_after_a_stop_inside_the_publication_of_the_restore_keeps_the_witness() {
@@ -326,7 +328,40 @@ fn a_run_again_after_a_stop_inside_the_publication_of_the_restore_keeps_the_witn
         assert_eq!(part_of(&roots), Some(false), "{stop}: {said}");
         assert_eq!(row_of_home(&roots), Some(row), "{stop}: {said}");
         assert!(!said.contains("of this node was lost"), "{stop}: {said}");
+        let finished = "is finished: the old state file already went aside to";
+        assert_eq!(said.contains(finished), stop, "{said}");
     }
+}
+
+/// A restore onto an empty state root that a stop cuts short inside its publication, where no old
+/// state file stood to move aside: the run again finishes that publication, and its report says
+/// that the new file is at the name of the state file and that no old state file stood, never that
+/// an old one went aside. Break: drop the look at the name aside, and the line says that the old
+/// file already went aside.
+#[cfg(debug_assertions)]
+#[test]
+fn a_run_again_onto_an_empty_root_says_that_no_old_state_file_stood() {
+    let (_dir, _roots, archive) = started_and_archived();
+    let (_node, roots) = node_of(Node::New);
+    // The stop after the sync of the marker in place, before the rename, so the finish puts the
+    // new file at the name. The act that moves the old file is skipped, since none stands.
+    state::publish::stop_after_act(4);
+    let stopped = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(
+        stopped.contains("the test stops the publication here"),
+        "{stopped}"
+    );
+    assert!(roots.state.path.join(state::publish::MARKER).exists());
+    let said = reported(&roots, &archive);
+    assert!(!said.contains("already went aside"), "{said}");
+    assert!(
+        said.contains(
+            "is finished: the new file is now at the name of the state file, and no old state \
+             file stood"
+        ),
+        "{said}"
+    );
+    assert!(!roots.state.path.join(state::publish::MARKER).exists());
 }
 
 /// Drop the part `serials` from the state file of `roots` by hand, as a file of an earlier build
@@ -345,12 +380,14 @@ fn without_the_part(roots: &Roots) {
 /// The plan before the mark, the lines of the preview and the act after the mark agree where the
 /// witness comes back with the mark in a new file: a file that holds the part no more where the
 /// preflight read it as kept, and a part with no mark where the decision is a loss. Each is a
-/// salvage of the witness, the preview says that the witness comes back with the mark, and the act
-/// makes the part with the mark and no row. Breaks: plan either in place, or say the line of
-/// damaged times for a salvage of the witness.
+/// salvage of the witness, the preview says that the witness comes back with the mark, and the
+/// build of the restore makes the part with the mark in the new file: with no row where the file
+/// holds no part, and with the rows of the part that reads where the decision is a loss. Breaks:
+/// plan either in place, say the line of damaged times for a salvage of the witness, or make the
+/// part of a loss again with no row.
 #[test]
 fn a_witness_that_comes_back_with_the_mark_is_planned_said_and_done_so() {
-    use state::state_file::{Emptying, RestoreWitness, TimesEmptied, WitnessRestored};
+    use state::state_file::{Emptying, RestoreWitness, WitnessRestored};
     for lost in [false, true] {
         let (_dir, roots, archive) = started_and_archived();
         let root = &roots.state.path;
@@ -367,7 +404,7 @@ fn a_witness_that_comes_back_with_the_mark_is_planned_said_and_done_so() {
             }
         };
         let pinned = state::backup::PinnedRoot::open(root).unwrap();
-        let planned = state::state_file::restore_can_empty(&pinned, false, witness).unwrap();
+        let planned = state::testing::restore_plan(&pinned, false, witness).unwrap();
         assert_eq!(planned.finishing, None, "{lost}");
         let Emptying::Salvage {
             file,
@@ -392,23 +429,17 @@ fn a_witness_that_comes_back_with_the_mark_is_planned_said_and_done_so() {
             "{lost}: {lines:#?}"
         );
         drop(staged);
+        drop(pinned);
 
-        let held = state::auth_lock::AuthLock::take_waiting(root, || {}).unwrap();
-        let restored =
-            state::state_file::restore_parts(&pinned, &held, None, None, witness).unwrap();
-        drop(held);
-        assert!(
-            matches!(&restored.times, TimesEmptied::Salvaged { problem: done, .. } if done == problem),
-            "{lost}: {:?}",
-            restored.times
-        );
+        let restored = state::testing::restored_in_place(root, None, witness, false).unwrap();
         assert!(
             matches!(restored.witness, WitnessRestored::Marked { .. }),
             "{lost}: {:?}",
             restored.witness
         );
         assert_eq!(part_of(&roots), Some(true), "{lost}");
-        assert_eq!(row_of_home(&roots), None, "{lost}");
+        let kept = lost.then_some((dns_proto::Serial::new(1), state::WitnessState::Served));
+        assert_eq!(row_of_home(&roots), kept, "{lost}");
     }
 }
 
@@ -450,7 +481,7 @@ fn a_waiting_publication_whose_new_file_has_a_damaged_shared_page_plans_one_act(
         let witness = state::state_file::RestoreWitness::Lost {
             at: tadoru_core::UnixSeconds::new(at),
         };
-        let after = state::state_file::restore_can_empty(&pinned, accounts, witness);
+        let after = state::testing::restore_plan(&pinned, accounts, witness);
         drop(held);
         match (early, after) {
             (Ok((early, here)), Ok(after)) => {

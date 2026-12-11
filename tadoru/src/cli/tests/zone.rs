@@ -2491,6 +2491,54 @@ fn an_export_with_no_server_names_the_lock() {
     );
 }
 
+/// `tadoru zone export` with the server stopped, beside account commands that run right after its
+/// read of the ledger takes its snapshot: an add, and a remove, whose cut of the `-wal` of the
+/// state file waits behind that snapshot. The export reads one snapshot: it gives the text of an
+/// export with nothing beside it, and the `-wal` still holds frames after the remove, until the
+/// export ends. Each account change lands. The control: the export with nothing beside it. Break:
+/// a read of the ledger that ends its read transaction after its check.
+#[cfg(debug_assertions)]
+#[test]
+fn an_export_beside_an_account_command_reads_one_snapshot() {
+    use crate::accounts::{AccountCommand, with_store};
+    let (_dir, roots) = adopted();
+    journaled(&roots, "home-arpa", "home.arpa");
+    let alone = zone_text(&roots, "home-arpa").unwrap();
+    assert!(alone.text.contains("192.0.2.3"), "{}", alone.text);
+
+    let wal = roots.state.path.join(format!("{}-wal", state::STATE_FILE));
+    let beside = roots.clone();
+    let logged = std::rc::Rc::new(std::cell::Cell::new(None));
+    let held = std::rc::Rc::clone(&logged);
+    state::testing::after_the_next_read_alone_open(move || {
+        let add = AccountCommand::Add {
+            name: String::from("bob"),
+            role: String::from("viewer"),
+            password_file: None,
+            display: None,
+        };
+        with_store(add, &beside, 300).unwrap();
+        let remove = AccountCommand::Remove {
+            name: String::from("bob"),
+        };
+        with_store(remove, &beside, 301).unwrap();
+        held.set(Some(std::fs::metadata(&wal).map_or(0, |meta| meta.len())));
+    });
+    let read = zone_text(&roots, "home-arpa").unwrap();
+    assert_eq!(read.text, alone.text);
+    assert!(
+        logged.get().is_some_and(|bytes| bytes > 0),
+        "{:?}",
+        logged.get()
+    );
+    // The remove landed: a second one finds no account.
+    let again = AccountCommand::Remove {
+        name: String::from("bob"),
+    };
+    let refused = with_store(again, &roots, 302).expect_err("bob is gone");
+    assert!(refused.contains("bob has no account"), "{refused}");
+}
+
 /// A lock that no server holds is another command line, and the export refuses rather than
 /// read the state root while it works.
 #[test]

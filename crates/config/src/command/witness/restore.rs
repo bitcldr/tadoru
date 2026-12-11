@@ -1,12 +1,14 @@
 //! The serial witness of a restore.
 //!
-//! A restore meets the witness twice. Before its mark `restore-unfinished`, the preflight
-//! ([`WitnessRestore::preflight`]) settles the audit rows of the node against the ledger in place
-//! and runs the preview of the merge, so each refusal of the merge comes while nothing is replaced.
-//! After its files, the merge ([`WitnessRestore::merge`]) settles the restored ledger, opens the
-//! witness as a start does, merges the copy of the archive, and writes the mark `witness_since`
-//! where a store stands. The order of the settles is this: the stores in place first, then the
-//! restored ledger, then the open entries of the copy inside the merge.
+//! A restore meets the witness twice, both before its mark `restore-unfinished`, so each refusal
+//! comes while nothing is replaced. The preflight ([`WitnessRestore::preflight_on`]) settles the
+//! audit rows of the copy of the ledger of the node and runs the preview of the merge. The merge
+//! into the build of the state file ([`WitnessRestore::merge_built`]) settles the open entries of
+//! the built part by the audit rows of the node, settles the ledger that the restore puts in place,
+//! opens the witness of the build, merges the copy of the archive, and writes the mark
+//! `witness_since` where a store stands. The order of the settles is this: the ledger of the node
+//! first, then the ledger that the restore puts in place, then the open entries of the copy inside
+//! the merge.
 //!
 //! Neither step logs: a restore is a command, with no log of its own, so it prints the lines that
 //! [`restore_settle_line`] gives.
@@ -243,19 +245,17 @@ pub struct WitnessRestore<'a> {
 }
 
 impl WitnessRestore<'_> {
-    /// The preflight, before the mark of the restore: settle the audit rows of the node, and run
-    /// the preview of the merge against the store that reads, or against a store with a lost
-    /// history under `scratch` where none reads. `staged` is the ledger that the restore puts in
-    /// place. `rerun` says that the mark of an unfinished restore stands, so the ledger in place
-    /// can be the archive's: its rows at `received` settle `unknown` first.
+    /// The preflight on the stores in place, for the tests of this crate: settle the audit rows of
+    /// the node, and run the preview of the merge against the store that reads, or against a store
+    /// with a lost history under `scratch` where none reads. `staged` is the ledger that the
+    /// restore puts in place. `rerun` says that the mark of an unfinished restore stands, so the
+    /// ledger in place can be the archive's: its rows at `received` settle `unknown` first. A
+    /// restore runs [`WitnessRestore::preflight_on`] on the copies instead.
     ///
     /// # Errors
     ///
-    /// [`WitnessRestoreRefused`], with each settle that the preflight wrote before the refusal:
-    /// [`WitnessRestoreError::Merge`] for each refusal of the merge,
-    /// [`WitnessRestoreError::Settle`] for a settle that failed, and
-    /// [`WitnessRestoreError::Store`] for a witness that cannot be read for a cause that is no
-    /// damage.
+    /// As [`WitnessRestore::preflight_on`].
+    #[cfg(test)]
     pub fn preflight(
         &self,
         staged: &ControlStore,
@@ -291,7 +291,11 @@ impl WitnessRestore<'_> {
     ///
     /// # Errors
     ///
-    /// As [`WitnessRestore::preflight`].
+    /// [`WitnessRestoreRefused`], with each settle that the preflight wrote before the refusal:
+    /// [`WitnessRestoreError::Merge`] for each refusal of the merge,
+    /// [`WitnessRestoreError::Settle`] for a settle that failed, and
+    /// [`WitnessRestoreError::Store`] for a witness that cannot be read for a cause that is no
+    /// damage.
     pub fn preflight_on(
         &self,
         staged: &ControlStore,
@@ -318,12 +322,16 @@ impl WitnessRestore<'_> {
     /// The merge of a run before its mark, into the build of the state file under
     /// `self.state_root`, with `self.ledger` the ledger that the restore puts in place: the open
     /// entries of the built part settle by the audit rows of `node`, the copy of the ledger of the
-    /// node, and the prunes run. Then the rest is the merge of [`WitnessRestore::merge`]. No file
-    /// of the node changes, so a refusal leaves the node as it was.
+    /// node, and the prunes run. Then it settles the rows at `received` of `self.ledger` as
+    /// `unknown`, opens the part of the build with no make ([`SerialWitness::open_at_restore`]),
+    /// merges the copy, and writes the mark `witness_since` where a part stands. Where no part
+    /// stands, which the build leaves where the node had no witness and the archive no copy, it
+    /// changes nothing of the witness. No file of the node changes, so a refusal leaves the node as
+    /// it was.
     ///
     /// # Errors
     ///
-    /// As [`WitnessRestore::merge`].
+    /// As [`WitnessRestore::preflight_on`], with each settle that the merge wrote.
     pub fn merge_built(
         &self,
         node: &ControlStore,
@@ -551,13 +559,13 @@ impl WitnessRestore<'_> {
     /// `state::state_file::restore_preview` read of the witness of the node from its copy of the
     /// state file, with the part copied alone into a state file under the staging directory where
     /// it reads, and `unknown` says that the node mark that the restore goes by did not read. It
-    /// runs [`WitnessRestore::preflight`] on the copies. `copy` is the copy of the archive, which
-    /// the preview reads alone.
+    /// runs the preflight on the copies, as [`WitnessRestore::preflight_on`] does. `copy` is the
+    /// copy of the archive, which the preview reads alone.
     ///
     /// # Errors
     ///
-    /// As [`WitnessRestore::preflight`], with each settle that it would write, and a scratch place
-    /// that cannot be made, [`WitnessRestoreError::Scratch`].
+    /// As [`WitnessRestore::preflight_on`], with each settle that it would write, and a scratch
+    /// place that cannot be made, [`WitnessRestoreError::Scratch`].
     pub fn dry_run(
         copies: DryCopies,
         (here, unknown): (WitnessHere, bool),
@@ -612,16 +620,14 @@ impl WitnessRestore<'_> {
         }
     }
 
-    /// The merge, after the files of the restore are in place: `ledger` is the restored ledger.
-    /// It settles that ledger's rows at `received` as `unknown`, opens the part that the restore
-    /// left with no make ([`SerialWitness::open_at_restore`]), merges the copy, and writes the mark
-    /// `witness_since` where a part stands. Where no part stands, which the restore leaves where
-    /// the node had no witness and the archive no copy, it changes nothing of the witness.
+    /// The merge on the stores in place, for the tests of this crate: the rest of
+    /// [`WitnessRestore::merge_built`] after its settle by the node. A restore runs
+    /// [`WitnessRestore::merge_built`] on its build instead.
     ///
     /// # Errors
     ///
-    /// As [`WitnessRestore::preflight`], with each settle that the merge wrote. The mark of the
-    /// restore stands, so a run of the same archive takes it up again.
+    /// As [`WitnessRestore::merge_built`].
+    #[cfg(test)]
     pub fn merge(&self) -> Result<WitnessRestored, WitnessRestoreRefused> {
         let mut settled = Vec::new();
         match self.merge_into(&mut settled) {

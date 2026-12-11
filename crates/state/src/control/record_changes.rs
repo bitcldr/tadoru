@@ -387,7 +387,8 @@ pub(super) const MIGRATION_12: &str = "
     BEGIN
       SELECT RAISE(ABORT, 'the prefix records: is for record changes, and these commands of the '
                           || 'ledger have it: ' || NEW.found
-                          || '. Move them out of control.sqlite, then start again');
+                          || '. Move them out of the part control of state.sqlite, then start '
+                          || 'again');
     END;
     INSERT INTO record_audit_check
       SELECT group_concat(id, ', ') FROM (

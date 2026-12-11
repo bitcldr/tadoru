@@ -1,6 +1,6 @@
-//! A restore of an archive that holds a side file of a database that its manifest does not list:
-//! the restore refuses it,
-//! writes no mark, and every file of the installation stays as it was.
+//! A restore of an archive that holds a side file of a database that its manifest does not list,
+//! or that lists a name of the node: the restore refuses it, writes no mark, and every file of the
+//! installation stays as it was. The entries under `parts/` reach only the new state file.
 
 use super::*;
 use crate::cli::archive::backup;
@@ -93,4 +93,120 @@ fn an_unlisted_log_of_the_ledger_is_refused_and_changes_nothing() {
         .collect();
     assert_eq!(after, before);
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
+}
+
+/// `archive` unpacked into `into`, with its manifest read.
+fn unpacked(archive: &Path, into: &Path) -> state::backup::Manifest {
+    std::fs::create_dir_all(into).unwrap();
+    let unpacked = std::process::Command::new("tar")
+        .arg("-xzf")
+        .arg(archive)
+        .arg("-C")
+        .arg(into)
+        .status()
+        .unwrap();
+    assert!(unpacked.success());
+    serde_json::from_slice(&std::fs::read(into.join(state::backup::MANIFEST)).unwrap()).unwrap()
+}
+
+/// `archive` again at `crafted`, with an entry at `name` that its manifest lists: the octets, the
+/// size and the checksum of its first entry, so the checksum of the entry holds.
+fn with_a_listed(archive: &Path, crafted: &Path, name: &str) {
+    let work = tempfile::tempdir().unwrap();
+    let tree = work.path().join("tree");
+    let mut manifest = unpacked(archive, &tree);
+    let mut planted = manifest.entries[0].clone();
+    std::fs::copy(
+        tree.join("state").join(&planted.path),
+        tree.join("state").join(name),
+    )
+    .unwrap();
+    planted.path = PathBuf::from(name);
+    manifest.entries.push(planted);
+    std::fs::write(
+        tree.join(state::backup::MANIFEST),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    // The manifest first, as a backup writes it, then the files.
+    let packed = std::process::Command::new("tar")
+        .arg("-czf")
+        .arg(crafted)
+        .arg("-C")
+        .arg(&tree)
+        .arg(state::backup::MANIFEST)
+        .arg("state")
+        .status()
+        .unwrap();
+    assert!(packed.success());
+}
+
+/// Each file under `root` but the locks that a restore takes first, which are no file of the
+/// installation.
+fn files_but_the_locks(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let locks = [state::auth_lock::FILE, state::auth_lock::GATE];
+    every_file(root)
+        .into_iter()
+        .filter(|(path, _)| !locks.iter().any(|lock| path == Path::new(lock)))
+        .collect()
+}
+
+/// An archive whose manifest lists an entry at a name of the state file, of its side files, of
+/// the build of a restore or of the lock of the node, with a checksum that holds, refuses with the
+/// words of that name before the mark, and no file of the state root changes. The control: the
+/// archive as the backup wrote it restores, and then no file of the state root has the name or the
+/// octets of an entry under `parts/`, which reach only the copy of a part into the new state file.
+/// Breaks: drop the refusal of the names of the state file in the stage, or put the entries under
+/// `parts/` in place as files.
+#[test]
+fn a_listed_name_of_the_node_refuses_and_the_parts_reach_only_the_state_file() {
+    let (dir, roots) = adopted();
+    let archive = dir.path().join("backup.tar.gz");
+    backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+    let crafted = dir.path().join("crafted.tar.gz");
+    for (name, words) in [
+        (
+            "state.sqlite.restore",
+            "is a name of the state file of a node",
+        ),
+        ("STATE.SQLITE", "is a name of the state file of a node"),
+        ("state.sqlite-wal", "is a name of the state file of a node"),
+        (state::owner::FILE, "is a lock of the node"),
+    ] {
+        with_a_listed(&archive, &crafted, name);
+        let before = files_but_the_locks(&roots.state.path);
+        let refused = restore(&roots, &crafted, None, true, "0.1.0").expect_err(name);
+        assert!(refused.contains(words), "{name}: {refused}");
+        assert!(!state::backup::unfinished(&roots.state.path), "{name}");
+        assert_eq!(files_but_the_locks(&roots.state.path), before, "{name}");
+    }
+
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    let tree = dir.path().join("tree");
+    let manifest = unpacked(&archive, &tree);
+    let parts: Vec<_> = manifest
+        .entries
+        .iter()
+        .filter(|entry| entry.path.starts_with("parts"))
+        .map(|entry| {
+            let octets = std::fs::read(tree.join("state").join(&entry.path)).unwrap();
+            (entry.path.clone(), octets)
+        })
+        .collect();
+    assert!(!parts.is_empty(), "{:?}", manifest.entries);
+    for (path, octets) in every_file(&roots.state.path) {
+        for (part, held) in &parts {
+            assert!(
+                path != *part && path.file_name() != part.file_name(),
+                "{}",
+                path.display()
+            );
+            assert!(
+                octets != *held,
+                "{} holds {}",
+                path.display(),
+                part.display()
+            );
+        }
+    }
 }

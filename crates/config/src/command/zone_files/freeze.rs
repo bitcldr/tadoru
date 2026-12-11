@@ -798,7 +798,7 @@ fn at_files_refusal(
                 format!("A checkpoint by hand comes first: `tadoru zone checkpoint {zone}`")
             }
             AtFilesReason::LedgerUnread => {
-                "Freeze the zone again once control.sqlite reads".to_string()
+                "Freeze the zone again once the ledger reads".to_string()
             }
         },
     };
@@ -1238,13 +1238,13 @@ mod tests {
                 AtFilesReason::Unmarked,
                 "`tadoru zone checkpoint example-test`",
             ),
-            (AtFilesReason::LedgerUnread, "once control.sqlite reads"),
+            (AtFilesReason::LedgerUnread, "once the ledger reads"),
         ];
         let named = [
             "/records",
             "journal remake",
             "zone checkpoint",
-            "control.sqlite reads",
+            "the ledger reads",
         ];
         for (reason, way) in ways {
             let refusal = at_files_refusal(&zone, reason, None);

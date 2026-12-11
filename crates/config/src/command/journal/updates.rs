@@ -539,7 +539,7 @@ pub(in crate::command) fn row_digest(
             id: row.id.as_str().to_owned(),
             problem: String::from(
                 "the origin acme and no entry in acme_records, so its transaction cannot be \
-                 found. Restore control.sqlite from a backup, or start with a fresh state root",
+                 found. Restore the state file from a backup, or start with a fresh state root",
             ),
         }),
     }
@@ -4420,7 +4420,7 @@ impl<'a> ZoneRecord<'a> {
 /// refusal give.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::command) enum AtFilesReason {
-    /// The journal file is missing, and `control.sqlite` cannot be read, so nothing says whether
+    /// The journal file is missing, and the ledger cannot be read, so nothing says whether
     /// the zone had one. Nothing changes until the ledger reads again.
     LedgerUnread,
     /// The journal is missing and not lost: the zone has an anchor, or the revision marks

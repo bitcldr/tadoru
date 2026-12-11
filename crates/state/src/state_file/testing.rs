@@ -452,3 +452,87 @@ fn busy(tries: i32) -> bool {
     std::thread::sleep(std::time::Duration::from_millis(1));
     true
 }
+
+/// The plan of the dry run of a restore over the state root of `pinned`, with `accounts` saying
+/// whether the archive carries its accounts and `witness` the decision for the serial witness,
+/// whatever the copy holds: [`super::restore_preview`] with a staging directory of its own, which
+/// goes before it returns.
+///
+/// # Errors
+///
+/// The errors of [`super::restore_preview`], and of the make of the staging directory.
+pub fn restore_plan(
+    pinned: &crate::backup::PinnedRoot,
+    accounts: bool,
+    witness: super::RestoreWitness,
+) -> Result<super::Planned, StateFileError> {
+    let staging = tempfile::tempdir()
+        .map_err(|error| StoreError::failed("making a staging directory for a test", &error))?;
+    super::restore_preview(pinned, accounts, staging.path(), false, &|_| witness)
+        .map(|(planned, _)| planned)
+}
+
+/// Put a new state file in `state_root` as a restore puts its build in place: the accounts of the
+/// database at `accounts`, or those of the node where `None`, the serial witness by `witness`, no
+/// time of records, and a ledger. Gives what the build made.
+///
+/// The ledger is a new one made by its steps where `fresh`. Else it is the ledger of the node,
+/// copied whole, or a new one where the node has no state file or its file holds no part
+/// `control`. A restore also moves the era of the ledger and merges the copy of the serial witness
+/// of the archive into the build (`config::WitnessRestore::merge_built`) before it publishes it.
+/// This runs neither.
+///
+/// # Errors
+///
+/// [`StateFileError::PartDamaged`] of `control` where the ledger of the node does not copy whole
+/// and `fresh` is not asked, and the errors of the build, of its checks and of its publication.
+pub fn restored_in_place(
+    state_root: &Path,
+    accounts: Option<&Path>,
+    witness: super::RestoreWitness,
+    fresh: bool,
+) -> Result<super::Built, StateFileError> {
+    let folder = || {
+        tempfile::tempdir()
+            .map_err(|error| StoreError::failed("making a folder for a test ledger", &error))
+    };
+    let mut ledger = folder()?;
+    let node = state_root.join(part::FILE);
+    let found = match fresh || !node.exists() {
+        true => super::LedgerFound::Absent,
+        false => super::scratch_ledger(ledger.path(), &super::LedgerScratch::Whole(node.clone()))?,
+    };
+    match found {
+        super::LedgerFound::Made => {}
+        super::LedgerFound::Absent => {
+            ledger = folder()?;
+            super::scratch_ledger(ledger.path(), &super::LedgerScratch::Steps)?;
+        }
+        super::LedgerFound::Damaged { problem } => {
+            return Err(StateFileError::PartDamaged {
+                path: node,
+                part: part::Part::Control,
+                problem,
+            });
+        }
+    }
+    let sources = super::BuildSources { accounts, witness };
+    let build = super::restore_build(state_root, state_root, &sources)?;
+    let built = super::restore_built(build, &ledger.path().join(part::FILE))?;
+    let pinned = crate::backup::PinnedRoot::open(state_root)?;
+    let held = crate::auth_lock::AuthLock::take_waiting(state_root, || {})?;
+    let restored = crate::publish::Restored {
+        fingerprint: String::from("a test"),
+        selection: Vec::new(),
+    };
+    crate::backup::publish_restore(&pinned, &held, restored)?;
+    Ok(built)
+}
+
+/// Run `run` once on this thread, right after the next open of the ledger to read alone takes its
+/// snapshot and passes its check: for a test of a command that runs beside a read of the ledger
+/// with the server stopped.
+#[cfg(any(test, debug_assertions))]
+pub fn after_the_next_read_alone_open(run: impl FnOnce() + 'static) {
+    crate::ControlStore::after_the_next_read_alone_open_for_tests(run);
+}

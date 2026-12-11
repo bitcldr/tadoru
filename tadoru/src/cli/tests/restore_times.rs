@@ -29,7 +29,7 @@ fn names(root: &Path) -> [PathBuf; 4] {
 /// restore holds it, for an archive whose accounts stay sealed, as each archive here does that a
 /// restore with no passphrase reads: the accounts of the node stay.
 fn planned(root: &Path) -> Result<state::state_file::Planned, state::state_file::StateFileError> {
-    state::state_file::restore_can_empty(
+    state::testing::restore_plan(
         &state::backup::PinnedRoot::open(root).unwrap(),
         false,
         state::state_file::RestoreWitness::Kept,
@@ -124,7 +124,7 @@ fn archived() -> (tempfile::TempDir, Roots, PathBuf) {
     let (dir, roots) = adopted();
     let archive = dir.path().join("backup.tar.gz");
     // Sealed with a passphrase that no restore here gives, so the accounts of the node stay, and
-    // the times are emptied in place or by a salvage of the file.
+    // the new state file of the restore holds no time.
     let passphrase = dir.path().join("passphrase");
     std::fs::write(&passphrase, "a long enough passphrase\n").unwrap();
     backup(
@@ -157,7 +157,7 @@ fn archived_plain() -> (tempfile::TempDir, Roots, PathBuf) {
 fn replaced_by_the_restore(roots: &Roots, archive: &Path) {
     let root = &roots.state.path;
     let file = root.join(FILE);
-    let planned = state::state_file::restore_can_empty(
+    let planned = state::testing::restore_plan(
         &state::backup::PinnedRoot::open(root).unwrap(),
         true,
         state::state_file::RestoreWitness::Kept,
@@ -198,9 +198,9 @@ fn replaced_by_the_restore(roots: &Roots, archive: &Path) {
 }
 
 /// An archive with its accounts in the clear puts them in a new state file over a state file that
-/// reads: nothing of the file here is emptied in place. The control: the sealed archive of
-/// `a_restore_leaves_no_row` keeps the file. Break: empty the times in place where the archive
-/// carries accounts.
+/// reads, and the old file goes aside. The control: the sealed archive of
+/// `a_restore_leaves_no_row` keeps the accounts of the file. Break: plan the accounts of the node
+/// where the archive carries accounts.
 #[test]
 fn a_restore_with_the_accounts_of_its_archive_makes_a_new_state_file() {
     let (_dir, roots, archive) = archived_plain();
@@ -269,9 +269,8 @@ fn free_list_and_accounts_damaged(root: &Path) {
 
 /// A restore that keeps the accounts of the node, over times that read beside a damaged free list
 /// and damaged accounts, refuses before its mark with the part named, in the preview and the run,
-/// and every byte stays: the empty in place would meet the free list after the mark, and the
-/// salvage after it would stop on the accounts at each run. Break: copy the accounts only where the
-/// times do not read.
+/// and every byte stays: the build of the restore copies the accounts whole, and these do not
+/// copy. Break: copy the accounts only where the times do not read.
 #[test]
 fn accounts_that_do_not_copy_beside_times_that_read_refuse_before_the_mark() {
     let (_dir, roots, archive) = archived();
@@ -391,8 +390,8 @@ fn a_restore_over_a_damaged_part_makes_it_again_empty() {
     assert!(start.zones.is_empty());
 }
 
-/// A preview empties nothing: the rows stand, and the deletion lines say that a run empties them
-/// in the state file. The control of the test above.
+/// A preview changes nothing: the rows stand, and the deletion lines say that a run puts a new
+/// state file with no time of records in place of the one here. The control of the test above.
 #[test]
 fn a_preview_keeps_the_times_of_records() {
     let (_dir, roots, archive) = archived();
@@ -441,10 +440,10 @@ fn later_files(root: &Path) -> PathBuf {
     later
 }
 
-/// The deletion lines of the preview end with the line of the state file whose times the restore
-/// empties, after more swept files than the list shows, so the cut of the list never hides it.
-/// The state file is in no list of deletions. Breaks: leave the line out, or list the file among
-/// the deletions.
+/// The deletion lines of the preview end with the line of the state file that the new file of the
+/// restore replaces, after more swept files than the list shows, so the cut of the list never
+/// hides it. The state file is in no list of deletions. Breaks: leave the line out, or list the
+/// file among the deletions.
 #[test]
 fn the_preview_names_the_state_file_whose_times_it_empties() {
     let (_dir, roots, archive) = archived();
@@ -478,7 +477,7 @@ fn the_preview_names_the_state_file_whose_times_it_empties() {
 /// is replaced or deleted, the part keeps its rows, and the mark is not written. The run refuses
 /// it first at the check of the names of the state file, which holds the ledger. The preview names
 /// it and the refusal of the times too. The control: with the directory gone, the same archive
-/// restores. Break: check the names at the empty alone, after the mark.
+/// restores. Break: check the names at the build alone, after the mark.
 #[test]
 fn a_directory_at_a_name_of_the_state_file_refuses_before_the_mark() {
     let (_dir, roots, archive) = archived();
@@ -492,10 +491,10 @@ fn a_directory_at_a_name_of_the_state_file_refuses_before_the_mark() {
     let report = String::from_utf8(report).unwrap();
     assert!(
         report.contains(
-            "the times of records cannot be emptied beside 1 entry that is no regular file, \
+            "the state file cannot be replaced beside 1 entry that is no regular file, \
              including:"
         ) && report.contains(&format!("  {}", journal.display()))
-            && report.contains("with --yes, the restore cannot empty the times of records"),
+            && report.contains("with --yes, the restore cannot replace the state file"),
         "{report}"
     );
 
@@ -593,9 +592,9 @@ fn refused_before_the_mark(roots: &Roots, archive: &Path, words: &str) {
     let report = String::from_utf8(report).unwrap();
     assert!(
         report.contains(&format!(
-            "the times of records cannot be emptied in {}",
+            "the state file cannot be replaced at {}",
             file.display()
-        )) && report.contains("with --yes, the restore cannot empty the times of records, because")
+        )) && report.contains("with --yes, the restore cannot replace the state file, because")
             && report.contains(words),
         "{report}"
     );
@@ -608,9 +607,9 @@ fn refused_before_the_mark(roots: &Roots, archive: &Path, words: &str) {
     assert_eq!(as_it_was(root), before, "the run with --yes");
 }
 
-/// The refusal of a run with `--yes` of [`refused_before_the_mark`]: the refusal of the empty of
-/// the times, with `words` and the name of `file`. A second name of the file refuses first at the
-/// check of the names of the state file, which holds the ledger, with its own words.
+/// The refusal of a run with `--yes` of [`refused_before_the_mark`]: the refusal of the check of
+/// the state file, with `words` and the name of `file`. A second name of the file refuses first at
+/// the check of the names of the state file, which holds the ledger, with its own words.
 fn run_refused(refused: &str, file: &Path, words: &str) {
     if words == SECOND_NAME {
         assert!(
@@ -621,14 +620,14 @@ fn run_refused(refused: &str, file: &Path, words: &str) {
         return;
     }
     assert!(
-        refused.starts_with("the restore cannot empty the times of records, because")
+        refused.starts_with("the restore cannot replace the state file, because")
             && refused.contains(&file.display().to_string())
             && refused.contains(words),
         "{refused}"
     );
 }
 
-/// The words of the empty of the times where the state file has a second name.
+/// The words of the refusal where the state file has a second name.
 const SECOND_NAME: &str = "it has 2 names";
 
 /// The state file of `root` gone, with its side files, and a database of another program in its
@@ -654,7 +653,7 @@ fn another_programs_database(root: &Path) {
 /// A database of another program at `state.sqlite`, with its side files, refuses a restore before
 /// its mark with the words of a file that is not the state file, and the preview names it. Its
 /// bytes stay. The control: with it moved away, the same archive restores. Break: leave the look
-/// at the file to the empty after the mark (the run stops under its mark).
+/// at the file to the build (the preview names no refusal).
 #[test]
 fn a_database_of_another_program_at_the_state_file_refuses_a_restore_before_the_mark() {
     let (_dir, roots, archive) = archived();
@@ -722,8 +721,8 @@ fn a_state_file_of_a_later_build_refuses_a_restore_before_the_mark() {
 
 /// A part of the times at its version with a table gone, `times` or `points`, does not stop a
 /// restore under its mark: the check of a start finds the damage, and the restore makes the part
-/// again empty in a new file. The run ends with no mark, and a start finds no time. Break: empty
-/// the part with no check of its structure (the delete fails, and every run stops under the mark).
+/// again empty in a new file. The run ends with no mark, and a start finds no time. Break: copy
+/// the part with no check of its structure (the build fails its check, and every run refuses).
 #[test]
 fn a_restore_over_a_part_with_a_table_gone_makes_it_again_empty() {
     for table in ["times", "points"] {
@@ -751,9 +750,9 @@ fn a_restore_over_a_part_with_a_table_gone_makes_it_again_empty() {
 
 /// A salvage of a start, here of a part whose table `times` is gone, that a stop cut short after it
 /// moved the damaged file aside leaves its marker and no state file. A restore finishes that
-/// publication under its mark, empties the new file, and ends: the marker is gone, and a start
-/// finds no time. Break: leave the publication to the next start (the marker stands after the
-/// restore).
+/// publication before its build, puts its own new file in place, and ends: the marker is gone, and
+/// a start finds no time. Break: leave the publication to the next start (the marker stands after
+/// the restore).
 // The stop of a publication is a hook of a build with debug assertions alone.
 #[cfg(debug_assertions)]
 #[test]
@@ -895,7 +894,7 @@ fn a_version_that_no_build_writes_is_made_again_by_a_restore() {
 
 /// A damaged schema on page 1, a page that the parts share, refuses a start, and the preview of a
 /// restore says that a new state file takes the place of the old one, which the run does. Break:
-/// say that the run empties the part in place.
+/// say the line of a file that reads in place of the line of the damage.
 #[test]
 fn the_preview_says_that_a_new_state_file_takes_the_place_of_a_damaged_one() {
     let (_dir, roots, archive) = archived_plain();
@@ -911,9 +910,9 @@ fn the_preview_says_that_a_new_state_file_takes_the_place_of_a_damaged_one() {
 }
 
 /// A row of `schema_parts` whose value is past the bound of a value is damage of a page that the
-/// parts share: a start refuses with those words, the check before the mark and the empty after it
-/// agree that a new file takes its place, and the restore ends. Break: take a value past the bound
-/// as no damage (the check before the mark refuses, the empty after it does too).
+/// parts share: a start refuses with those words, the check before the mark and the build agree
+/// that a new file takes its place, and the restore ends. Break: take a value past the bound as no
+/// damage (the check before the mark refuses, the build does too).
 #[test]
 fn a_value_past_the_bound_in_the_parts_is_made_again_by_a_restore() {
     let (_dir, roots, archive) = archived_plain();
@@ -1007,8 +1006,7 @@ fn a_marker_of_a_restore_refuses_a_restore_before_the_mark() {
 /// A state file that the user of the restore cannot write, here mode 0400, refuses a restore with
 /// `--yes` before its mark, with words that name its mode and its owner, and the preview names it.
 /// The rows stand. A user that is root writes any file, so the test does not run as root. Break:
-/// copy the file with no look at what the empty after the mark writes (the delete fails under the
-/// mark).
+/// copy the file with no look at its owner and its mode (the publication fails under the mark).
 #[test]
 fn a_state_file_that_this_user_cannot_write_refuses_a_restore_before_the_mark() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -1140,10 +1138,10 @@ fn a_salvage_that_waits_is_named_by_the_preview_and_finished_by_the_run() {
 }
 
 /// A state file with a second name outside the state root, a hard link, refuses a restore with
-/// `--yes` before its mark: the empty would change the file under that name too. The run refuses
-/// it first at the check of the names of the state file, which holds the ledger. The preview names
-/// it, and the file under the other name keeps its bytes. Break: take a file with two names (the
-/// empty deletes the rows under both).
+/// `--yes` before its mark: the restore would change the mode of the file under that name too as it
+/// moves it aside. The run refuses it first at the check of the names of the state file, which
+/// holds the ledger. The preview names it, and the file under the other name keeps its bytes.
+/// Break: take a file with two names (the move aside narrows the mode under both).
 #[test]
 fn a_state_file_with_a_second_name_refuses_a_restore_before_the_mark() {
     let (dir, roots, archive) = archived();
