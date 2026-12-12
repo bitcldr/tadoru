@@ -25,6 +25,8 @@ mod clear_tests;
 #[cfg(test)]
 pub(in crate::flow) mod damaged_tests;
 #[cfg(test)]
+mod done_tests;
+#[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
 mod finish_tests;

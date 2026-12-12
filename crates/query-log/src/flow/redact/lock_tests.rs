@@ -1,7 +1,8 @@
 //! A job of a redaction with a provider of `prune.lock` that one process takes once: the seal of
 //! step 3.6 at the most segments, a close in step 3.3 that seals the open segment at the most
 //! segments, and a month file with a torn tail that a close in step 3.3 opens. Each path that
-//! takes the lock under the job goes through the hold of the job, and the job ends.
+//! takes the lock under the job goes through the hold of the job, and the job ends with `Done`
+//! and a walk of the log that finds no cleared name.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -9,7 +10,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use super::fault_tests::{after_step_2, job_file, seal_of, spread_row, step_until_job, synced};
+use super::fault_tests::{
+    after_step_2, frames_under, job_file, seal_of, spread_row, step_until_job, synced,
+};
+use super::finish_tests::{dirt, open_gate, until_done};
+use super::{Cleared, Ticket};
 use crate::Column;
 use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, taken};
 use crate::frame::{self, Body};
@@ -84,10 +89,31 @@ fn most_files(run: &Run) -> Arc<AtomicU64> {
 }
 
 /// Ask for a redaction of the names in `run`.
-fn redact(run: &Run) {
+fn redact(run: &Run) -> Ticket {
     run.flow()
         .redact(Column::Name, false, "admin", NOW, PATIENCE)
-        .unwrap();
+        .unwrap()
+}
+
+/// Let the job of `ticket` finish, and step until it gives `Done`. Then no job file stands, a
+/// walk of the log finds no row with a name and no file of the job, and nothing of the run is
+/// lost.
+fn ends_clean(run: &Run, ticket: Ticket) {
+    open_gate(run);
+    assert_eq!(until_done(run, ticket), Cleared { record_lost: false });
+    assert!(job_file(run).is_none());
+    let mut named = Vec::new();
+    frames_under(&run.telemetry().join("log"), &mut |path, body| {
+        if let Body::Rows(rows) = body {
+            for row in rows.iter().filter(|row| row.name.is_some()) {
+                named.push(format!("{}: row {}", path.display(), row.id));
+            }
+        }
+    });
+    assert!(named.is_empty(), "{named:?}");
+    let dirt = dirt(&run.telemetry());
+    assert!(dirt.is_empty(), "{dirt:?}");
+    nothing_lost(run);
 }
 
 /// Nothing of the run dropped, the writes go on, and the rollups run.
@@ -101,8 +127,8 @@ fn nothing_lost(run: &Run) {
 
 /// At the most segments, with a lock that one process takes once: the seal of step 3.6 opens the
 /// next segment through the prune of a slot, under the hold of the job, and the hour T, which
-/// still needs a seal, closes in that segment. No item drops. Break: the prune of a slot takes a hold of
-/// its own.
+/// still needs a seal, closes in that segment. No item drops, and the job ends with `Done` and
+/// a clean walk. Break: the prune of a slot takes a hold of its own.
 #[test]
 fn the_seal_of_step_3_frees_a_slot_under_the_hold_of_the_job() {
     let run = at_the_most();
@@ -118,7 +144,7 @@ fn the_seal_of_step_3_frees_a_slot_under_the_hold_of_the_job() {
     }
     let oldest = numbers(&run)[0];
     let most = most_files(&run);
-    redact(&run);
+    let ticket = redact(&run);
     let job = step_until_job(&run, "the boundary", |job| job.boundary.is_some());
     let boundary = job.boundary.unwrap();
     run.recorder.after_each(None);
@@ -132,11 +158,13 @@ fn the_seal_of_step_3_frees_a_slot_under_the_hold_of_the_job() {
     assert!(numbers(&run)[0] > oldest, "{:?}", numbers(&run));
     assert!(numbers(&run).contains(&(boundary.segment + 1)));
     nothing_lost(&run);
+    ends_clean(&run, ticket);
 }
 
 /// At the most segments, with the open segment at its bound of size for the hourly lists of its
 /// hour, by the hook of the seal before a kind: a close in step 3.3 appends them, which seals
-/// that segment, and the prune of a slot runs under the hold of the job. No seal waits, and no item drops. Break: the prune of a slot takes a hold
+/// that segment, and the prune of a slot runs under the hold of the job. No seal waits, no item
+/// drops, and the job ends with `Done` and a clean walk. Break: the prune of a slot takes a hold
 /// of its own.
 #[test]
 fn a_close_of_step_3_that_seals_the_open_segment_frees_a_slot_under_the_hold() {
@@ -172,7 +200,7 @@ fn a_close_of_step_3_that_seals_the_open_segment_frees_a_slot_under_the_hold() {
             clock.step(Duration::from_secs(3_600));
         }
     });
-    redact(&run);
+    let ticket = redact(&run);
     let job = step_until_job(&run, "the boundary", |job| job.boundary.is_some());
     let boundary = job.boundary.unwrap();
     assert!(
@@ -182,11 +210,13 @@ fn a_close_of_step_3_that_seals_the_open_segment_frees_a_slot_under_the_hold() {
     assert!(seal_of(&run.telemetry(), T));
     assert_eq!(run.flow().health().rollups_waits, None, "a seal waits");
     nothing_lost(&run);
+    shared.redaction_hooks.in_step_three.clear();
+    ends_clean(&run, ticket);
 }
 
 /// A month file with a torn tail that no start opened: a close in step 3.3 opens it under the
-/// hold of the job, its repair writes under that hold, and the job ends. Break: the repair takes
-/// a hold of its own.
+/// hold of the job, its repair writes under that hold, and the job ends with `Done` and a clean
+/// walk. Break: the repair takes a hold of its own.
 #[test]
 fn a_month_file_that_a_close_of_step_3_repairs_writes_under_the_hold() {
     let mut run = Run::new();
@@ -226,7 +256,7 @@ fn a_month_file_that_a_close_of_step_3_repairs_writes_under_the_hold() {
         let clock = Arc::clone(&run.clock);
         move || clock.step(Duration::from_secs(3_600))
     });
-    redact(&run);
+    let ticket = redact(&run);
     let job = step_until_job(&run, "the boundary", |job| job.boundary.is_some());
     assert!(after_step_2(&run));
     assert!(seal_of(&run.telemetry(), H + HOUR));
@@ -241,4 +271,5 @@ fn a_month_file_that_a_close_of_step_3_repairs_writes_under_the_hold() {
         (health.writes_stopped, health.rollups_stopped),
         (None, None)
     );
+    ends_clean(&run, ticket);
 }
