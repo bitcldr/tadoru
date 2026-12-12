@@ -41,6 +41,10 @@ mod catalog_member;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod catalog_member_tests;
+mod catalog_standing;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod catalog_standing_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod catalog_tests;
@@ -66,6 +70,7 @@ mod zonemd;
 mod zonemd_tests;
 
 pub use catalog_member::{CatalogMember, SaltedMember};
+pub use catalog_standing::{CatalogStanding, catalog_standing_in, catalog_standing_in_set};
 pub use catalog_zone::{Catalogs, MAX_APEX, QUERY_FROM, Rows, no_row, serial_without_row};
 use consumer_member::{ConsumerMember, Consumers};
 pub(crate) use local_root::local_roots_in_set;
@@ -1151,10 +1156,23 @@ fn read_entry_with(
 /// gathered, in the order of the ids: each entry whose `zone.toml` says `kind = "stub"`, with every
 /// check of its files. A primary is left to
 /// [`assemble`], and a refusal of one shows there.
+///
+/// With `forwards`, the forwards of `server.toml`, a stub or a forward at or below a member of a
+/// secondary catalog zone is refused. A generation of the history passes `None`: a build from
+/// before the refusal took such a set, and a rollback to it refuses it.
 pub fn stubs_in(
     root: &Path,
     parts: &BTreeMap<ZoneId, Parts<'_>>,
+    forwards: Option<&tadoru_core::Forwards>,
 ) -> Result<(Vec<zone::StubZone>, Vec<tadoru_core::StubRule>), ConfigError> {
+    let members = match forwards {
+        Some(forwards) => {
+            let members = catalog_standing::member_names(root, parts);
+            catalog_standing::no_forward_in_a_member(root, forwards, &members)?;
+            members
+        }
+        None => Vec::new(),
+    };
     let mut stubs = Vec::new();
     let mut rules = Vec::new();
     for (id, parts) in parts {
@@ -1164,6 +1182,7 @@ pub fn stubs_in(
         if let Entry::Stub(stub, rule) =
             read_entry(root, id, parts, false, Logging::Warn, Key::Written)?
         {
+            catalog_standing::no_stub_in_a_member(root, id, stub.apex(), &members)?;
             stubs.push(stub);
             rules.push(rule);
         }
@@ -2620,7 +2639,7 @@ pub(crate) mod tests {
             collect(Path::new(path), text, &mut parts)?;
         }
         // The stubs first, as every reader of a set takes them.
-        stubs_in(Path::new(""), &parts)?;
+        stubs_in(Path::new(""), &parts, Some(&Default::default()))?;
         assemble(Path::new(""), parts, Served::Upstream, &Catalogs::default())
     }
 
@@ -2690,7 +2709,8 @@ pub(crate) mod tests {
         for (path, text) in &files {
             collect(Path::new(path), text, &mut parts).expect("a file of a zone");
         }
-        let (stubs, rules) = stubs_in(Path::new(""), &parts).expect("two stubs");
+        let (stubs, rules) =
+            stubs_in(Path::new(""), &parts, Some(&Default::default())).expect("two stubs");
         let apexes: Vec<String> = stubs.iter().map(|stub| stub.apex().to_string()).collect();
         assert_eq!(apexes, ["corp.example.", "lab.example."]);
         assert!(matches!(stubs[0].source(), zone::StubSource::Static(_)));
@@ -2706,7 +2726,8 @@ pub(crate) mod tests {
         let mut parts = BTreeMap::new();
         let text = "name = \"lab.example\"\nkind = \"stub\"\nprimaries = [\"192.0.2.9\"]\n";
         collect(Path::new(&learned), text, &mut parts).expect("a file of a zone");
-        let (stubs, _) = stubs_in(Path::new(""), &parts).expect("a learned stub");
+        let (stubs, _) =
+            stubs_in(Path::new(""), &parts, Some(&Default::default())).expect("a learned stub");
         let primaries: &[std::net::SocketAddr] = match stubs[0].source() {
             zone::StubSource::Learned { primaries } => primaries,
             zone::StubSource::Static(_) => panic!("a static stub"),

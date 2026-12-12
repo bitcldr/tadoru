@@ -86,6 +86,19 @@ impl SecondaryCatalog {
         &self.groups
     }
 
+    /// The scope of the plan of the catalog `id` at `apex`: `member_names`, `max_members`, and
+    /// each profile with its `take`, in the order of the file.
+    pub fn scope(&self, id: ZoneId, apex: Name<'static>) -> zone::catalog::Scope {
+        let profiles = self
+            .groups
+            .iter()
+            .map(|profile| zone::catalog::Profile::new(profile.name.clone(), profile.take))
+            .collect();
+        // `max_members` is at most `MAX_MEMBERS`, so it fits.
+        let max_members = usize::try_from(self.max_members).unwrap_or(zone::MAX_ZONES);
+        zone::catalog::Scope::new(id, apex, self.member_names.clone(), max_members, profiles)
+    }
+
     /// Whether `member_names` holds the root, so the catalog can make a member of any name.
     pub(super) fn covers_every_name(&self) -> bool {
         self.member_names.iter().any(Name::is_root)

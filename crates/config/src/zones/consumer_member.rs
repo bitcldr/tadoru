@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dns_proto::{IpNet, Name};
-use zone::catalog::GroupValue;
+use zone::catalog::{GroupValue, Label};
 use zone::copy::{CopyBounds, CopyBoundsError};
 use zone::{NotifyTargets, TransferRules, ZoneId};
 
@@ -27,11 +27,11 @@ use crate::error::ConfigError;
 use crate::raw;
 
 /// The member keys of the `zone.toml` of a secondary, each checked alone: the zone is a member
-/// that a secondary catalog zone made. `member_label` is checked and not kept, as no reader of
-/// this build takes it.
+/// that a secondary catalog zone made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsumerMember {
     catalog: ZoneId,
+    label: Label,
     groups: Vec<GroupValue>,
 }
 
@@ -39,6 +39,11 @@ impl ConsumerMember {
     /// `member_of`: the id of the secondary catalog zone that made the zone.
     pub fn catalog(&self) -> &ZoneId {
         &self.catalog
+    }
+
+    /// `member_label`: the label of the member node of the zone in its catalog, in lower case.
+    pub fn label(&self) -> &Label {
+        &self.label
     }
 
     /// `member_groups`: the groups of the zone in its catalog, each once, in the order of the file.
@@ -78,13 +83,20 @@ pub(super) fn member_of(
              beside member_of. Write the label, or delete member_of",
         ));
     };
-    label_of(label, meta)?;
+    // A label of a name holds 1 to 63 octets, so the check of the text gives one.
+    let label = Label::new(&label_of(label, meta)?).ok_or_else(|| {
+        ConfigError::invalid(meta, "member_label", "is not one label of 1 to 63 octets")
+    })?;
     let groups = super::catalog_member::groups_of(
         raw.member_groups.as_deref().unwrap_or_default(),
         meta,
         "member_groups",
     )?;
-    Ok(Some(ConsumerMember { catalog, groups }))
+    Ok(Some(ConsumerMember {
+        catalog,
+        label,
+        groups,
+    }))
 }
 
 /// `member_label`: the octets of one label in the text form of a master file, as written, in lower

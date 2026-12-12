@@ -3887,7 +3887,8 @@ fn validate(
     // whether the reverse zones this server answers itself are in the set, so the settings are
     // read first. The four special names are in it whatever that setting says. The rules of the
     // names run here, and those of the records on the set that the caller serves.
-    let (stubs, stub_rules) = crate::zones::stubs_in(&roots.config.path, &zone_parts)?;
+    let (stubs, stub_rules) =
+        crate::zones::stubs_in(&roots.config.path, &zone_parts, Some(server.forwards()))?;
     let secondaries = std::sync::Arc::new(crate::zones::secondary_ids(&zone_parts));
     let local_root = copies::root::root_part(&zone_parts);
     let catalogs =

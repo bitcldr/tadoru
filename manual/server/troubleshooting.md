@@ -64,6 +64,7 @@ lists the common cases first.
 - [A start that a secret of the node stops](#a-start-that-a-secret-of-the-node-stops)
 - [A restore that did not finish](#a-restore-that-did-not-finish)
 - [A database that does not upgrade](#a-database-that-does-not-upgrade)
+- [A stub or a forward inside a member of a catalog](#a-stub-or-a-forward-inside-a-member-of-a-catalog)
 - [A state root an older build wrote](#a-state-root-an-older-build-wrote)
 - [A certificate file the server will not take](#a-certificate-file-the-server-will-not-take)
 - [A log setting the server will not take](#a-log-setting-the-server-will-not-take)
@@ -667,6 +668,30 @@ tadoru config: ./data/config/server.toml, setting forward[0].suffix: is the name
 A stub turned off still counts against a zone, so turning the stub off does not clear `the name of
 the zone`. A dynamic update that deletes the cut over a stub is refused with `inside the zone`, and
 the zone keeps the cut. Delete the stub first, and then send the update.
+
+## A stub or a forward inside a member of a catalog
+
+A member of a secondary catalog zone answers every name at and below its own name. So a stub zone or
+a `[[forward]]` at or below the name of a member is refused: it would be a second answer for those
+names. A delegation in the member makes no exception, and neither does a member that is turned off,
+stopped or has no copy yet. The message names the stub or the forward, the member and its catalog:
+
+```
+tadoru: ./data/config/zones/lab/zone.toml, setting name: is lab.shop.partner.example., at or below the name shop.partner.example. of the zone shop, a member of the secondary catalog zone catalog. The member answers that name itself, so a stub for it is a second answer. Remove the member at its producer, or delete its catalog, then add the stub
+```
+
+For a forward, the message names `server.toml` and the setting `forward[0].suffix`, with the place
+of the entry. A change that adds such a stub or forward is refused, and the configuration in force
+stays. Remove the member at its producer: the next sync of the catalog removes it. Or delete the
+catalog. Then add the stub or the forward.
+
+This build makes no member and runs no sync yet, and it refuses a secondary catalog zone. So the
+case below applies once a build makes members. An older build took such a set where the member had
+no copy yet, was turned off, or held a delegation at that name. After the upgrade, the start stops
+with the message above. Stop the service, for example with `systemctl stop tadoru`. Delete the `[[forward]]` with
+`tadoru config edit server.toml`, or delete the folder of the stub, such as
+`./data/config/zones/lab`. Then start the service again. Remove the member at its producer, and add
+the stub or the forward once the sync has removed the member.
 
 ## A refresh of a stub that is refused
 

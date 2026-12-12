@@ -286,7 +286,7 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
     let node = Node::read(&roots.config.path.join(node::FILE))?;
     let server = cross_file::routed(server, node.routes(), cross_file::Judged::New)?;
     let parts = zone_root::parts_under(&roots.config.path)?;
-    let (stubs, stub_rules) = zones::stubs_in(&roots.config.path, &parts)?;
+    let (stubs, stub_rules) = zones::stubs_in(&roots.config.path, &parts, Some(server.forwards()))?;
     // The bounds of each secondary against `[zones]`, the one check of a secondary across files.
     zones::secondaries_in(&roots.config.path, &parts, server.zone_defaults())?;
     let built = zones::Catalogs::of(server.zone_defaults());
@@ -567,7 +567,8 @@ pub fn check_set_of_running(
 /// The forwarders of its `server.toml` take their routes from the `node.toml` of the same set, so a
 /// generation whose two files disagree is refused, as an active one is. A forwarder under `onion`
 /// with addresses passes, which a build from before the refusal of a listed `onion` forwarder took,
-/// and a rollback refuses it.
+/// and a rollback refuses it. So does a stub or a `[[forward]]` at or below a member of a secondary
+/// catalog zone.
 pub fn check_set_of_history(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError> {
     check_set_as(root, files, Held::History, cross_file::Judged::History).map(|_| ())
 }
@@ -657,7 +658,10 @@ fn check_set_as(
     // start after it will build. Review found the hard-coded value: the two agree today, because
     // the built-in zones add no refusal of their own, but a check that reads the setting stays
     // right when that stops being true.
-    let (stubs, _) = zones::stubs_in(root, &zone_parts)?;
+    // A generation of the history skips the check of the stubs and the forwards against the
+    // members: a build from before the refusal took such a set.
+    let forwards = (held == Held::Active).then_some(server.forwards());
+    let (stubs, _) = zones::stubs_in(root, &zone_parts, forwards)?;
     // The secondaries of the set, with the bounds of their timers beside `[zones]`.
     zones::secondaries_in(root, &zone_parts, server.zone_defaults())?;
     let local_roots = zones::local_root_ids(&zone_parts);

@@ -1923,7 +1923,9 @@ because it hands the names at and below it to another server. A forward at or be
 is allowed, and it answers the clients that ask with recursion. A delegation that a dynamic update
 added counts too, where the journal of the zone replays. A zone stopped for its journal counts by
 its name alone, so a forward inside it is allowed. A zone stopped earlier whose journal now replays
-counts with its updates, as any other. A delegation to a server inside your network
+counts with its updates, as any other. A member of a secondary catalog zone has none of these
+exceptions: a forward at or below its name is refused, with a delegation there or not, and while
+the member is turned off, stopped or has no copy yet. A delegation to a server inside your network
 needs one, because the forwarders cannot see that server.
 [Local Zones](zones.md) has the delegation.
 
@@ -3195,6 +3197,12 @@ of `node.toml`. A name server on this machine, such as `127.0.0.1:5353`, can be 
 link-local primary needs the number of its link after a `%`, such as `[fe80::53%2]:53`, because
 the address alone is a different machine on each link. So `fe80::53` alone is refused. A stub
 and a `[[forward]]` for one name are refused, and so is a stub at the name of a primary zone.
+A stub or a `[[forward]]` at or below the name of a member of a secondary catalog zone is refused
+too, because the member answers those names itself. A delegation in the member makes no exception,
+and neither does a member that is turned off, stopped or has no copy yet. Remove the member at its
+producer, or delete its catalog, then add the stub. This build makes no member and runs no sync
+yet, so the rule waits for a build that makes members. From that build on, a set that an older build
+took can stop the start ([A stub or a forward inside a member of a catalog](troubleshooting.md#a-stub-or-a-forward-inside-a-member-of-a-catalog)).
 
 A zone with `enabled = false` stays in the configuration with its journal. Its own records are
 read and checked. The checks between zones, and against `server.toml`, wait until it is turned on,
@@ -3579,7 +3587,7 @@ Each member that a secondary catalog zone makes is a zone of kind `secondary`. I
 names its catalog with three keys:
 
 ```toml
-# zones/example-com-k3j9a2bq/zone.toml: a member of the catalog partner-catalog
+# zones/example-com-l2i3xp2h/zone.toml: a member of the catalog partner-catalog
 name = "example.com"
 kind = "secondary"
 member_of = "partner-catalog"
