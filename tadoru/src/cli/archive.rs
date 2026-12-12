@@ -249,18 +249,10 @@ pub(super) fn backup_reporting(
         // after the generations, which a restore merges into the witness of its node.
         witness: true,
     };
-    // A change of the certificate that the node makes holds its store for a moment, and the
-    // backup waits for it, and says so here: the command logs nothing, since no subscriber of the
-    // log runs before a start.
-    let backed = state::backup::write_reporting(&what, &archive, &mut |lock| {
-        let _ = writeln!(
-            report,
-            "a change of the certificate that the node makes holds {}. The backup waits for it to \
-             finish",
-            lock.display()
-        );
-    })
-    .map_err(|error| error.to_string())?;
+    // Each event of the backup as it happens, flushed, so a line stands while the backup waits and
+    // after a kill: the command logs nothing, since no subscriber of the log runs before a start.
+    let backed = state::backup::write_with(&what, &archive, &mut Said(report))
+        .map_err(|error| error.to_string())?;
 
     // The revision this archive says it carries has to be in it. Pruning never deletes the
     // generation the pointer names, and this one stopped being that the moment a change
@@ -383,6 +375,23 @@ pub(super) fn backup_reporting(
     if let Some(why) = &backed.telemetry_left_out {
         say(format!("{why}. The archive carries no query log"))?;
     }
+    // The tree of the query log: its count, each name that the copy left out, and a segment whose
+    // copy still held damage.
+    if let Some(tree) = &backed.tree {
+        say(format!(
+            "the archive carries {} files of the tree of the query log",
+            tree.files.len()
+        ))?;
+        for (path, why) in &tree.left_out {
+            say(format!("the backup left out {path}: {why}"))?;
+        }
+        if let Some(segment) = &tree.damaged {
+            say(format!(
+                "the copy of {segment} still held damage after each try, as the server wrote it \
+                 in place, so a restored start counts the rows there as rows of an unknown number"
+            ))?;
+        }
+    }
     if backed.manifest.encryption.is_some() {
         say(String::from(
             "the secrets are encrypted with the passphrase you gave, and a restore with it \
@@ -391,6 +400,59 @@ pub(super) fn backup_reporting(
         ))?;
     }
     Ok(())
+}
+
+/// What a backup says while it runs, each line written to the report and flushed at once.
+struct Said<'a>(&'a mut dyn std::io::Write);
+
+impl Said<'_> {
+    fn line(&mut self, line: &str) {
+        let _ = writeln!(self.0, "{line}").and_then(|()| self.0.flush());
+    }
+}
+
+impl state::backup::Report for Said<'_> {
+    fn certificate_waits(&mut self, lock: &Path) {
+        self.line(&format!(
+            "a change of the certificate that the node makes holds {}. The backup waits for it to \
+             finish",
+            lock.display()
+        ));
+    }
+
+    fn months_wait(&mut self, lock: &Path) {
+        self.line(&format!(
+            "the query log writes its month files and holds {}. The backup waits for it to finish",
+            lock.display()
+        ));
+    }
+
+    fn stale(&mut self, stale: &state::backup::Stale) {
+        self.line(&stale.to_string());
+    }
+
+    fn staging(&mut self, folder: &Path, fell_back: Option<&str>, unclaimed: Option<&str>) {
+        if let Some(why) = fell_back {
+            self.line(&format!(
+                "the backup does not stage beside the archive, because {why}. It stages in TMPDIR"
+            ));
+        }
+        self.line(&format!(
+            "the backup stages in {}, which it removes when it ends",
+            folder.display()
+        ));
+        if let Some(why) = unclaimed {
+            self.line(why);
+        }
+    }
+
+    fn partial(&mut self, path: &Path) {
+        self.line(&format!(
+            "the backup writes the archive as {}, mode 0600, and renames it when it is whole. A \
+             backup that is killed leaves that file, and no later backup removes it there",
+            path.display()
+        ));
+    }
 }
 
 /// The revisions whose generations `manifest` carries, oldest first.

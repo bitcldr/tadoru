@@ -1,0 +1,221 @@
+//! The tree of the query log, `telemetry/`, in an archive: the room that a backup stages at its
+//! peak, and the copy of the tree under the holds of the backup.
+
+use std::os::fd::OwnedFd;
+use std::path::Path;
+
+use ::query_log::backup::{Copied, CopyError, CutHold, ROLLUPS_LOCK, TREE};
+use rustix::fs::{FlockOperation, Mode, OFlags};
+
+use super::staging::{Place, SLACK};
+use super::{Carry, Report, SECRET_DIRECTORIES, SLACK_PER_ENTRY, StoreError};
+
+/// Why an entry under `telemetry/` refuses an archive, after its name.
+pub(super) const NO_KIND: &str = "is under telemetry/ and is no segment, no month file, no job \
+     file and no part of the query log, which are all that a backup writes there";
+
+/// The entries of `manifest` under the tree of the query log.
+pub(super) fn entries(manifest: &super::Manifest) -> Vec<std::path::PathBuf> {
+    manifest
+        .entries
+        .iter()
+        .filter(|entry| entry.path.starts_with(TREE))
+        .map(|entry| entry.path.clone())
+        .collect()
+}
+
+/// The bytes that the seal of one file adds: its nonce and its tag.
+const SEAL_BYTES: u64 = 24 + 16;
+
+/// What a backup stages at its peak, read before any copy and any lock.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Sizes {
+    /// The state file with its `-wal`: the bound of each snapshot of its parts.
+    pub(super) state_file: u64,
+    /// Whether a passphrase seals the accounts: their sealed copy stands beside the clear snapshot
+    /// until the clear one goes.
+    pub(super) sealed: bool,
+    /// The databases of the query log, each with its `-wal`, where the archive carries the log.
+    pub(super) log: u64,
+    /// The generations, the secrets and the tree, with the seal of each secret.
+    pub(super) files: u64,
+    /// How many files the archive can hold.
+    pub(super) count: u64,
+}
+
+impl Sizes {
+    /// The most bytes that the staging folder holds at once, before the archive.
+    pub(super) fn peak(&self) -> u64 {
+        let accounts = match self.sealed {
+            true => self.state_file.saturating_add(SEAL_BYTES),
+            false => 0,
+        };
+        self.state_file
+            .saturating_add(accounts)
+            .saturating_add(self.log)
+            .saturating_add(self.files)
+    }
+
+    /// The most bytes of the archive: the staged files and the slack of each entry.
+    pub(super) fn archive(&self) -> u64 {
+        self.peak()
+            .saturating_add(self.count.saturating_mul(SLACK_PER_ENTRY))
+            .saturating_add(super::MAX_MANIFEST_BYTES)
+    }
+
+    /// Refuse where the place of the staging, or the folder of the archive where the staging is in
+    /// `TMPDIR`, has too little room for the backup. Where the two are on one file system, the
+    /// staged copies and the archive stand there together, so that one place needs both.
+    pub(super) fn room(&self, place: &Place, archive: &Path) -> Result<(), StoreError> {
+        let folder = match archive.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        if place.beside() || place.shares_file_system(folder)? {
+            let needed = self
+                .peak()
+                .saturating_add(self.archive())
+                .saturating_add(SLACK);
+            return place.room(needed, "the backup, with its staged copies and its archive");
+        }
+        place.room(
+            self.peak().saturating_add(SLACK),
+            "the staged copies of the backup",
+        )?;
+        super::staging::room_at(
+            folder,
+            self.archive().saturating_add(SLACK),
+            "the archive of the backup",
+        )
+    }
+}
+
+/// The sizes of a backup of `state_root`, with `state_file` the bytes of the state file and its
+/// `-wal` and `log` those of the databases of the query log that it carries, `sealed` where a
+/// passphrase seals the accounts, and `telemetry` where it carries the tree.
+pub(super) fn sizes(
+    state_root: &Path,
+    (state_file, log): (u64, u64),
+    sealed: bool,
+    telemetry: bool,
+) -> Result<Sizes, StoreError> {
+    let mut sizes = Sizes {
+        state_file,
+        sealed,
+        log,
+        files: 0,
+        count: 8,
+    };
+    let (bytes, count) = under(&state_root.join("generations"), 0);
+    sizes.files = sizes.files.saturating_add(bytes);
+    sizes.count = sizes.count.saturating_add(count);
+    for name in SECRET_DIRECTORIES {
+        let (bytes, count) = under(&state_root.join(name), SEAL_BYTES);
+        sizes.files = sizes.files.saturating_add(bytes);
+        sizes.count = sizes.count.saturating_add(count);
+    }
+    if telemetry {
+        let bytes = ::query_log::backup::tree_bytes(state_root).map_err(|error| {
+            StoreError::failed("measuring the query log for the backup", &error)
+        })?;
+        sizes.files = sizes.files.saturating_add(bytes);
+        sizes.count = sizes
+            .count
+            .saturating_add(under(&state_root.join(TREE), 0).1);
+    }
+    Ok(sizes)
+}
+
+/// The bytes of the files below `folder`, each with `more` bytes, and how many, by a walk of the
+/// path with no link followed. A folder that is not there holds none. What does not read counts as
+/// nothing: the copy refuses it later with its reason.
+fn under(folder: &Path, more: u64) -> (u64, u64) {
+    let mut found = (0u64, 0u64);
+    let mut waiting = vec![folder.to_path_buf()];
+    while let Some(next) = waiting.pop() {
+        let Ok(entries) = std::fs::read_dir(&next) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if metadata.is_dir() {
+                waiting.push(entry.path());
+            } else if metadata.is_file() {
+                found.0 = found.0.saturating_add(metadata.len()).saturating_add(more);
+                found.1 = found.1.saturating_add(1);
+            }
+        }
+    }
+    found
+}
+
+/// Copy the tree of `state_root` into the staging folder `staging`. The caller holds `prune.lock`
+/// shared from before this to after the copy of the part, so the hold of the copy is no new one.
+/// The cut of the month files takes `rollups.lock` exclusive, and says first where a writer holds
+/// it. Beside a running server (`Carry::These`), a missing lock file refuses, since the writer
+/// makes it at its start. With the state root held, no writer runs.
+pub(super) fn copy(
+    state_root: &Path,
+    staging: &Path,
+    carry: &Carry,
+    report: &mut dyn Report,
+) -> Result<Copied, StoreError> {
+    let months = |tree: &Path| -> Result<Option<Box<dyn CutHold>>, CopyError> {
+        probe(tree, report);
+        match (::query_log::backup::hold_cut(tree)?, carry) {
+            (Some(lock), _) => Ok(Some(Box::new(lock))),
+            (None, Carry::These(_)) => Err(CopyError::NoLock(tree.join(ROLLUPS_LOCK))),
+            (None, Carry::Everything) => Ok(None),
+        }
+    };
+    ::query_log::backup::copy_tree(state_root, staging, || Ok(()), months)
+        .map_err(|error| StoreError::failed("copying the query log", &error))
+}
+
+/// Say in `report` that a writer holds `rollups.lock` of the tree `tree`, where a try of the lock
+/// with no wait finds it so. The open of the try closes before the hold of the cut opens the file
+/// again, since two opens of one file in one process exclude each other.
+fn probe(tree: &Path, report: &mut dyn Report) {
+    let opened = |path: &Path| -> rustix::io::Result<OwnedFd> {
+        let folder = rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        rustix::fs::openat(
+            &folder,
+            ROLLUPS_LOCK,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+    };
+    let Ok(file) = opened(tree) else {
+        return;
+    };
+    if rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive)
+        == Err(rustix::io::Errno::WOULDBLOCK)
+    {
+        report.months_wait(&tree.join(ROLLUPS_LOCK));
+    }
+    drop(file);
+}
+
+/// The point between the copy of the tree and the copy of its part, where a test steps in. Nothing
+/// happens there outside the tests.
+pub(super) fn after_tree() {
+    #[cfg(test)]
+    AFTER_TREE.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook();
+        }
+    });
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test runs after the copy of the tree and before the copy of its part.
+    pub(super) static AFTER_TREE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}

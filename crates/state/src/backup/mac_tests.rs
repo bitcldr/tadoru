@@ -402,6 +402,8 @@ fn the_head_is_read_within_its_limit() {
         created: UnixSeconds::new(0),
         encryption: None,
         entries: Vec::new(),
+        telemetry_copied_at: None,
+        node: None,
     };
     let manifest = raw_entry(MANIFEST, tar::EntryType::Regular, &text_of(&manifest));
     let mac = raw_entry(MANIFEST_MAC, tar::EntryType::Regular, &[b'0'; 64]);
@@ -738,6 +740,8 @@ fn an_archive_with_no_mac_is_refused_before_it_is_staged() {
                 encrypted: false,
             })
             .collect(),
+        telemetry_copied_at: None,
+        node: None,
     };
     let crafted = dir.path().join("crafted.tar.gz");
     packed(&crafted, &[(String::from(MANIFEST), text_of(&manifest))]);

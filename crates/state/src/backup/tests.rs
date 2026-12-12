@@ -2433,6 +2433,8 @@ fn two_archives_in_one_second_have_two_fingerprints() {
         created: UnixSeconds::new(1_000),
         encryption: None,
         entries: vec![],
+        telemetry_copied_at: None,
+        node: None,
     };
     let other = Manifest {
         entries: vec![Entry {

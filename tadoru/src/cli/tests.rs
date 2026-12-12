@@ -216,6 +216,8 @@ mod restore_side_files;
 mod restore_stub;
 /// The times of records that a restore deletes and a backup leaves out.
 mod restore_times;
+/// The tree of the query log in a backup and a restore.
+mod restore_tree;
 /// The frozen journals that the dry run of a restore leaves unjudged past a refusal of the run.
 mod restore_unjudged;
 /// The serial witness of a restore: the ledger that it puts in place, and the claim of its dry

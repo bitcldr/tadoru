@@ -45,8 +45,9 @@ query-log.workspace = true
 rusqlite = { workspace = true, features = ["hooks", "limits", "functions"] }
 tracing.workspace = true
 # The sweep of a restore removes relative to directories it opened with no link followed, so a
-# link swapped in after the listing sends no removal outside the state root.
-rustix.workspace = true
+# link swapped in after the listing sends no removal outside the state root. `system` gives the
+# name of the host by `uname`, which the claim of a staging folder of a backup holds.
+rustix = { workspace = true, features = ["system"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 exacl.workspace = true

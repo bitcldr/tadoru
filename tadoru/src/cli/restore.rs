@@ -457,6 +457,14 @@ fn warnings_reported(
     for warning in usable(staged)? {
         writeln!(report, "{warning}").map_err(|error| format!("the report failed: {error}"))?;
     }
+    if staged.holds_back_tree() {
+        writeln!(
+            report,
+            "this build does not restore the tree of the query log in this archive, telemetry/, so \
+             the tree here stays as it is"
+        )
+        .map_err(|error| format!("the report failed: {error}"))?;
+    }
     if !staged.sealed.is_empty() {
         println!(
             "{} secrets stay in the archive, because no passphrase opened them",

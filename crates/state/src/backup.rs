@@ -41,6 +41,14 @@ pub struct Manifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encryption: Option<Encryption>,
     pub entries: Vec<Entry>,
+    /// When the backup started its copy of the tree of the query log, in milliseconds since the
+    /// Unix epoch, and the host name of the node that wrote it, where a claim can hold that name.
+    /// Absent where the archive carries no tree, and in an archive of an older build, and then left
+    /// out when the manifest is written again, so the fingerprint of the mark of its restore stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_copied_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
 }
 
 /// One file in the archive.
@@ -101,6 +109,9 @@ pub struct Backed {
     /// held still so, where no try held whole. It says what the archive holds, as the store stood
     /// when that try read it, and not what the node holds now.
     pub acme_unserved: Option<PathBuf>,
+    /// The copy of the tree of the query log, where the archive carries one: the names that it left
+    /// out, and a segment whose copy still held damage.
+    pub tree: Option<::query_log::backup::Copied>,
 }
 
 /// What to put in the archive.
@@ -280,32 +291,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Refuse an archive whose directory is in the state root. A file renamed into place there can
-/// take the name of a file that the server holds, such as `prune.lock`, whose lock holds its inode
-/// and not its name. Review found a backup to `prune.lock` replacing the lock it held.
-fn outside(state_root: &Path, archive: &Path) -> Result<(), StoreError> {
-    let parent = match archive.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    let (Ok(root), Ok(directory)) = (state_root.canonicalize(), parent.canonicalize()) else {
-        // A directory that does not resolve fails at the write, with its own reason.
-        return Ok(());
-    };
-    if directory.starts_with(&root) {
-        return Err(StoreError::failed(
-            "writing the backup",
-            &Message(format!(
-                "{} is in the state root {}, which holds the files that the server runs on. \
-                 Write the archive somewhere else",
-                archive.display(),
-                state_root.display()
-            )),
-        ));
-    }
-    Ok(())
-}
-
 /// Write one archive.
 ///
 /// The order is the whole design. Each database goes through SQLite's backup
@@ -324,7 +309,19 @@ pub fn write_reporting(
     archive: &Path,
     waiting: &mut dyn FnMut(&Path),
 ) -> Result<Backed, StoreError> {
-    outside(&what.state_root, archive)?;
+    write_with(what, archive, &mut written::Waits(waiting))
+}
+
+/// The copies of [`write_with`] into the staging folder `staging` of `place`, the manifest and the
+/// archive.
+fn packed(
+    what: &What,
+    archive: &Path,
+    (place, staging): (&staging::Place, &staging::Folder),
+    telemetry_left_out: Option<String>,
+    report: &mut dyn Report,
+) -> Result<Backed, StoreError> {
+    let telemetry = what.telemetry && telemetry_left_out.is_none();
     // The lock of the prune, shared, from before the first snapshot of the state file to after the
     // last copy into the staging directory. A prune that holds it finishes first, and a restore
     // that holds it keeps this waiting. The archive carries no journal today, so the hold only
@@ -339,31 +336,10 @@ pub fn write_reporting(
             Carry::These(_) => return Err(crate::prune_lock::missing(&what.state_root)),
         },
     };
-    let staging = tempfile::tempdir()
-        .map_err(|error| StoreError::failed("making a place to stage the backup", &error))?;
-
     let mut entries = Vec::new();
     let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
     // The revisions this archive holds, which is not always the ones the caller named.
     let mut carried: Vec<Revision> = Vec::new();
-
-    // The query log only where `telemetry.place` names the state root, or is missing. Where it
-    // names the runtime root, the file of the state root is an old copy of a change, and no archive
-    // carries it as the log.
-    let telemetry_left_out = match what.telemetry {
-        false => None,
-        true => match ::query_log::place_file::query_log_root(&what.state_root) {
-            ::query_log::place_file::QueryLogRoot::State => None,
-            ::query_log::place_file::QueryLogRoot::Runtime => Some(String::from(
-                "the query log is in memory, and a backup carries only a query log in the state \
-                 root",
-            )),
-            ::query_log::place_file::QueryLogRoot::Unknown(unread) => Some(format!(
-                "{unread}, so where the query log is cannot be known"
-            )),
-        },
-    };
-    let telemetry = what.telemetry && telemetry_left_out.is_none();
 
     // The databases first, each through SQLite rather than through a file copy.
     for (name, always) in DATABASES {
@@ -546,6 +522,7 @@ pub fn write_reporting(
                 Carry::These(_) => self_signed::Server::Running,
                 Carry::Everything => self_signed::Server::Stopped,
             };
+            let waiting = &mut |lock: &Path| report.certificate_waits(lock);
             let copied =
                 self_signed::copy(&what.state_root, server, waiting, &mut |relative, plain| {
                     let sealed = staging.path().join("sealed").join(relative);
@@ -596,6 +573,12 @@ pub fn write_reporting(
             })?;
         }
         seal(&staged_auth, &sealed, &sealing.seal, &accounts)?;
+        // The clear snapshot goes once its sealed copy is on the disk, so the peak of the staging
+        // holds both only during the seal, and fewer copies of the verifiers stay on the disk.
+        flush(&sealed)?;
+        std::fs::remove_file(&staged_auth).map_err(|error| {
+            StoreError::failed("removing the clear copy of the accounts", &error)
+        })?;
         for entry in &mut files {
             if entry.0 == accounts {
                 entry.1 = sealed.clone();
@@ -604,9 +587,37 @@ pub fn write_reporting(
         encrypted_auth = true;
     }
 
+    // The tree of the query log, then its part, under the one hold of `prune.lock` above: no
+    // redaction changes the part after the tree and its job file are copied, so the end of the ids
+    // of the part is at or past each id of the segments.
+    let tree = match telemetry {
+        true => Some(tree::copy(
+            &what.state_root,
+            staging.path(),
+            &what.carry,
+            report,
+        )?),
+        false => None,
+    };
+    for (path, _) in tree.iter().flat_map(|copied| &copied.files) {
+        files.push((PathBuf::from(path), staging.path().join(path)));
+    }
+    tree::after_tree();
+    let part = Path::new(::query_log::backup::TREE).join(sqlite_base::part::FILE);
+    if tree
+        .as_ref()
+        .is_some_and(|copied| copied.copied_at.is_some())
+        && what.state_root.join(&part).exists()
+    {
+        let copy = staging.path().join(&part);
+        online_backup(&what.state_root.join(&part), &copy)?;
+        files.push((part, copy));
+    }
+
     // Every copy is in the staging directory, so the prune can go on while this seals and packs.
     drop(prune);
 
+    staging.look()?;
     // The checksums, over what is in the archive rather than over the original, so
     // a reader can check the archive without a key.
     for (relative, full) in &files {
@@ -621,102 +632,56 @@ pub fn write_reporting(
         });
     }
 
+    let copied_at = tree.as_ref().and_then(|copied| copied.copied_at);
     let manifest = Manifest {
         version: what.version.clone(),
         revision: what.revision,
         created: now(),
         encryption: sealing.as_ref().map(|(encryption, _)| encryption.clone()),
         entries,
+        telemetry_copied_at: copied_at,
+        node: copied_at.and_then(|_| staging::claimed_host()),
     };
-
-    // Written beside the final name and renamed onto it at the end. Writing the
-    // final name directly truncates it first, so a backup that failed halfway had
-    // already destroyed the archive it was replacing. Found by review.
-    //
-    // The name carries this process's number, so two backups writing to one output path
-    // cannot unlink each other's half-written file. The state root's lock stops two
-    // backups of one state root, and nothing stops two of different roots aiming at the
-    // same output. Found by review.
-    let partial = archive.with_extension(format!("partial-{}", std::process::id()));
-
-    // The owner, and nobody else. An archive can hold password verifiers in the clear
-    // when no passphrase was given, and the process umask is not a promise about who
-    // reads it. The mode is set as the file is made, so there is no moment where a
-    // wider one exists. Found by review.
-    //
-    // Created fresh rather than opened. The name is predictable, so a link planted at
-    // it would send the whole archive wherever it points, and `create` follows one.
-    // Whatever holds the name is removed first, which removes a link itself and not
-    // what it points at. Found by review.
-    match std::fs::remove_file(&partial) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(StoreError::failed(
-                "clearing a leftover half-written archive",
-                &error,
-            ));
-        }
-    }
-    let mut opening = std::fs::OpenOptions::new();
-    opening.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opening.mode(ARCHIVE_MODE);
-    }
-    let file = opening
-        .open(&partial)
-        .map_err(|error| StoreError::failed("creating the archive", &error))?;
-    let compressed = flate2::write::GzEncoder::new(file, flate2::Compression::default());
-    let mut writing = tar::Builder::new(compressed);
-
-    // The manifest first, so a reader can check what it is about to unpack.
+    // The manifest first, so a reader can check what it is about to unpack, and no larger than a
+    // restore reads.
     let text = serde_json::to_vec_pretty(&manifest)
         .map_err(|error| StoreError::failed("writing the manifest", &error))?;
-    let mut header = tar::Header::new_gnu();
-    header.set_size(text.len() as u64);
-    header.set_mode(0o600);
-    header.set_cksum();
-    writing
-        .append_data(&mut header, MANIFEST, &text[..])
-        .map_err(|error| StoreError::failed("writing the manifest", &error))?;
-    // The MAC of those bytes, right after them.
-    if let Some(signed) = sealing
+    if text.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(StoreError::failed(
+            "writing the manifest",
+            &format!(
+                "it holds {} bytes, past the {MAX_MANIFEST_BYTES} that a restore reads. No archive \
+                 was written",
+                text.len()
+            ),
+        ));
+    }
+    let mac = sealing
         .as_ref()
-        .and_then(|(_, sealing)| sealing.sign(&text))
-    {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(signed.len() as u64);
-        header.set_mode(0o600);
-        header.set_cksum();
-        writing
-            .append_data(&mut header, MANIFEST_MAC, signed.as_bytes())
-            .map_err(|error| StoreError::failed("writing the MAC of the manifest", &error))?;
-    }
+        .and_then(|(_, sealing)| sealing.sign(&text));
+    staging.look()?;
 
-    for (relative, full) in &files {
-        let inside = inside(relative);
-        writing
-            .append_path_with_name(full, &inside)
-            .map_err(|error| StoreError::failed("adding a file to the archive", &error))?;
+    // Written fresh with mode 0600 and renamed onto the final name at the end, so a backup that
+    // failed halfway leaves the archive it replaces whole, and no wider mode ever exists. Inside
+    // the staging folder where it stands beside the archive, else in the folder of the archive.
+    let mut partial = staging::Partial::make(place, staging, archive)?;
+    if !place.beside() {
+        report.partial(partial.path());
     }
-    let file = writing
-        .into_inner()
-        .and_then(flate2::write::GzEncoder::finish)
-        .map_err(|error| StoreError::failed("finishing the archive", &error))?;
-    // Flushed, renamed onto the final name, and the directory flushed. The rename is
-    // what publishes it: until then the old archive under that name is untouched, and
-    // a failure leaves a `.partial` beside it rather than a truncated archive.
-    file.sync_all()
-        .map_err(|error| StoreError::failed("flushing the archive", &error))?;
-    drop(file);
-    std::fs::rename(&partial, archive)
-        .map_err(|error| StoreError::failed("publishing the archive", &error))?;
-    if let Some(parent) = archive.parent()
-        && parent.as_os_str() != ""
-    {
-        flush(parent)?;
+    let tarred = partial
+        .take_file()
+        .ok_or_else(|| StoreError::failed("writing the archive", &"its file is gone"))
+        .and_then(|file| written::tarred(file, &text, mac.as_deref(), &files))
+        .and_then(|file| partial.publish(&file));
+    if let Err(error) = tarred {
+        let shown = partial.path().display().to_string();
+        return Err(match partial.remove() {
+            Ok(()) => error,
+            Err(left) => StoreError::failed(
+                "writing the backup",
+                &format!("{error}. The partial archive {shown} stays: {left}"),
+            ),
+        });
     }
 
     Ok(Backed {
@@ -731,6 +696,7 @@ pub fn write_reporting(
         telemetry_left_out,
         self_signed_left_out,
         acme_unserved,
+        tree,
     })
 }
 
@@ -882,6 +848,14 @@ impl Staged {
         self.held_back
             .iter()
             .any(|held| held == Path::new(::query_log::FILE))
+    }
+
+    /// Whether the restore leaves an entry of the tree of the query log, `telemetry/`, in the
+    /// archive.
+    pub fn holds_back_tree(&self) -> bool {
+        self.held_back
+            .iter()
+            .any(|held| held.starts_with(::query_log::backup::TREE))
     }
 
     /// Whether the restore leaves `path` in the archive: sealed, or held back.
@@ -1212,12 +1186,15 @@ pub fn stage_with(
         }
     }
 
+    // This build does not put the tree of the query log in place, so it leaves every entry of the
+    // tree in the archive, and no step of the restore reads one.
+    let held_back = tree::entries(&manifest);
     Ok(Staged {
         directory,
         manifest,
         sealed,
         checked,
-        held_back: Vec::new(),
+        held_back,
     })
 }
 
@@ -2412,6 +2389,10 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
             "spells a name that a backup writes in another case",
         ));
     }
+    // Under the tree of the query log, the four kinds of file that a backup writes there.
+    if first == ::query_log::backup::TREE && ::query_log::backup::kind_of(text).is_none() {
+        return Err(refused(tree::NO_KIND));
+    }
     Ok(())
 }
 
@@ -2509,6 +2490,12 @@ fn reserved(first: &str) -> Option<&'static str> {
             "is the record of the place of the query log of the node, which no archive holds and a \
              restore leaves as it is",
         );
+    }
+    // The mark of a restore and each name that starts so, its kept list of redactions among them,
+    // and the staging folders and the partial archive of a run: this node's, and no backup writes
+    // them.
+    if first.starts_with(UNFINISHED) || staging::PREFIXES.iter().any(|at| first.starts_with(at)) {
+        return Some("is a name of a restore or a backup of the node, which no archive holds");
     }
     // The log files of the node, which the prune of the logs counts.
     if first == LOGS {
@@ -2770,6 +2757,7 @@ const ROOT_NAMES: &[&str] = &[
     "pki",
     "cluster",
     "witness-copy",
+    ::query_log::backup::TREE,
 ];
 
 /// The one identity of an archive path for its checks: the path as text, with ASCII folded to
@@ -3249,16 +3237,14 @@ mod parts;
 use parts::{PARTS_DIRECTORY, under_parts, witness_entry, written_part};
 pub use parts::{accounts_entry, ledger_entry};
 mod query_log;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the staging of a backup and of a restore is its caller to come"
-    )
-)]
 mod safe_path;
 pub mod self_signed;
+pub mod staging;
+pub use staging::{Report, Stale};
+mod tree;
+mod written;
 pub use query_log::{QueryLogPlan, plan_query_log, write_query_log_place};
+pub use written::write_with;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -3270,4 +3256,12 @@ mod query_log_tests;
 mod safe_path_tests;
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod staging_tests;
+
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tree_tests;

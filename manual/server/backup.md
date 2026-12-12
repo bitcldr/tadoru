@@ -32,18 +32,33 @@ the backup up. What the server writes during the pass stays in the write-ahead l
 beside the database) until the pass ends. The server folds it in afterwards. A pass reads the
 whole file, so a large query log takes seconds to copy, and longer on a slow disk.
 
+The backup stages all that goes into the archive in a staging folder of its own. The folder is
+beside the archive where no other user can change a part of the path of the folder of the archive:
+each part is owned by this user or by root, and no group or other user can write it.
+
+- On Linux, a part that group or other can write passes where it has the sticky bit, as `/tmp` has.
+- On macOS, the sticky bit does not help: a part with the sticky bit fails, so `/tmp` fails. A part
+  also fails where an entry of its access control list lets a user change it. `ls -le` shows the
+  list.
+
+Else the folder is in `$TMPDIR`, which must pass the same test, and the backup says why on a line of
+its own. Where neither passes, the backup refuses before it copies anything, and names the part of
+each path that failed.
+
 The backup needs free space while it runs:
 
-- In `$TMPDIR`, where it stages all that goes into the archive:
+- Where it stages:
   - For each database that it copies: the size of its file and of its `-wal` file together. Pages
     that are only in the `-wal` file go into the copy too. The databases are the parts `auth`,
     `control` and `serials` of `state.sqlite`, each copied into a file of its own, and the query
-    log `telemetry.sqlite` where the archive carries it.
+    log `telemetry.sqlite` with the part `telemetry/state.sqlite` where the archive carries them.
   - The size of each [revision](glossary.md#revision) of the configuration that it carries, at most
     the `generations` directory of the state root.
-  - With a passphrase: the size of the secrets, which it stages sealed. Add the size of the copy of
-    `auth.sqlite` once more, its file and its `-wal` file together, for its sealed copy beside the
-    plain one. Each sealed file is 40 bytes larger than what it seals.
+  - Where the archive carries the query log: the size of its tree, `telemetry/`.
+  - With a passphrase: the size of the secrets, which it stages sealed. Add the size of
+    `state.sqlite` once more, its file and its `-wal` file together, for the sealed copy of the
+    accounts beside the plain one. The plain copy goes once the sealed one is on the disk. Each
+    sealed file is 40 bytes larger than what it seals.
 
   Where `$TMPDIR` is in memory, such as a `tmpfs`, all of it takes memory.
 - Where the archive goes: the size of the archive, beside the old archive until the new one replaces
@@ -53,10 +68,20 @@ The backup needs free space while it runs:
 
 Where two of these places are on one file system, add their sizes.
 
+The backup reads these sizes before it copies anything, and refuses where a place has too little
+room. It checks two places: where it stages, and the folder of the archive. Where those two are on
+one file system, it adds their sizes. It does not check the disk of the state root, so size that
+disk yourself. Each place keeps 64 MiB to spare. The refusal names the place, its free bytes and
+the bytes that the backup needs there.
+
+The backup takes a ZFS dataset, an APFS volume or a btrfs subvolume as a file system of its own,
+even where it shares the free space of one pool with another. Where the staging and the archive
+are in two such parts of one pool, add their sizes yourself.
+
 Until the new archive is renamed onto the output path, the archive that was already there stays as
 it was. After the rename, the output path holds the new archive, whole. A backup that is killed
-before the rename can leave its staging directory and a `.partial-<number>` file behind, as the end
-of this section says.
+before the rename can leave its staging folder and a partial archive behind, as the end of this
+section says.
 
 A backup beside a running server differs from one taken with the server stopped, and the output
 says so. With the server stopped, the archive carries every revision on disk. With it running, the
@@ -153,16 +178,28 @@ moved while it copies writes nothing and says to run it again:
 No archive carries `lock`. A name in `pki/` that spells `self-signed` in another case, and that is
 not the store, is left out of the archive, with a line that names it.
 
-A backup that fails changes nothing in the state root and removes what it staged. The archive is
-renamed onto its name only once it is whole. A backup that is killed, as with Ctrl-C or `kill
--9`, can leave two things behind:
+A backup that fails changes nothing in the state root, and removes its staging folder and its
+partial archive. Where a removal fails, the error names what stays. The archive is renamed onto its
+name only once it is whole, and the backup looks at its staging folder by its device and inode
+before it takes the checksums and before it writes the archive. A backup that is killed, as with
+Ctrl-C or `kill -9`, can leave two things behind:
 
-- A `.partial-<number>` file beside the name of the archive.
-- Its staging directory in the temporary directory of the system (`$TMPDIR`, often `/tmp`). It is
-  named `.tmp` and six more characters, with mode 0700, of the user who ran the backup.
+- Its staging folder, `.tadoru-backup-` and 16 hex digits, with mode 0700, of the user who ran the
+  backup. It is beside the archive, or in `$TMPDIR` where the backup said that it stages there. The
+  backup prints its path as soon as it makes it.
+- Its partial archive, with mode 0600. Beside the archive it is `archive.partial` inside the staging
+  folder. Where the backup stages in `$TMPDIR`, it is `.tadoru-archive-` and 16 hex digits in the
+  folder of the archive, and the backup prints its path as soon as it makes it.
 
-That directory holds plain copies of the databases, `auth.sqlite` included, and the sealed
-secrets, so delete both.
+The staging folder holds plain copies of the databases, the accounts included where no passphrase
+seals them, and the sealed secrets. Each staging folder holds a claim, `.tadoru-staging`, which the
+backup locks and gives a line that names the folder and the host, by the name that `uname -n`
+prints. The next backup that stages in the same place removes a staging folder whose claim proves
+it stale: a folder and a claim of this user with modes 0700 and 0600, a line that names the folder
+and this host, and a lock that no backup holds. It says each folder that it removes, and each one
+that it keeps with the reason. A file system that takes no lock, or a host with no name, leaves the
+claim empty, and the backup says so. Delete such a folder by hand, and each partial archive of a
+backup that no longer runs.
 
 The archive is written outside the state root, and a path inside it is refused. The backup reads
 that path once, at its start. Run it as the user of the server, as the restore. It does not guard
@@ -210,6 +247,12 @@ build that wrote it, or make a new backup.
 
 The query log is left out unless `--include-telemetry` asks for it. It is the one an
 operator sometimes wants and never needs. A backup carries the query log only from the state root.
+With the query log, the archive also carries its tree, `telemetry/`: the segments, the month files,
+the job of a redaction that waits, and the part `telemetry/state.sqlite`. The backup says how many
+files of the tree it carries, and each name of the tree that it leaves out with the reason, such as
+a file in its write, `set-aside/` or a link. Where a writer of the query log holds
+`telemetry/rollups.lock`, the backup says that it waits for it. A restore of this build leaves the
+tree of the archive in the archive, says so, and keeps the tree of the node as it is.
 
 - Where `telemetry.place` names the [runtime root](glossary.md#runtime-root), the query log is in
   memory. The archive carries none, and the backup says so. The files of the query log in the state
