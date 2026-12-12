@@ -353,7 +353,7 @@ pub enum ZoneCommand {
     /// Make the journal of dynamic updates of a zone again, or cut it, where the server cannot use
     /// it, or state whether a zone was frozen.
     ///
-    /// It needs the server stopped, because it writes the journal and `control.sqlite`.
+    /// It needs the server stopped, because it writes the journal and the state file.
     Journal {
         #[command(subcommand)]
         what: ZoneJournalCommand,

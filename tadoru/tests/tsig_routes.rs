@@ -231,8 +231,8 @@ fn files_under(dir: &Path, skip: &Path, found: &mut Vec<(PathBuf, Vec<u8>)>) {
     }
 }
 
-/// Each SQLite store of the state root, in the order of its name: `state.sqlite`, and
-/// `control.sqlite` in a build that keeps the part `control` in a file of its own.
+/// Each SQLite store of the state root, in the order of its name: `state.sqlite`, and the ledger
+/// file of an older build that keeps the part `control` in a file of its own.
 fn stores(state: &Path) -> Vec<PathBuf> {
     let mut stores: Vec<PathBuf> = std::fs::read_dir(state)
         .expect("the state root reads")

@@ -1,4 +1,4 @@
-//! The statements of a freeze state, in `control.sqlite`.
+//! The statements of a freeze state, in the ledger.
 //!
 //! `tadoru zone journal settle-freeze` states, with the server stopped, that a zone whose freeze
 //! state is not certain is not frozen, or is frozen at a serial. Each statement is a row of
@@ -19,7 +19,7 @@ use tadoru_core::{ChangeOrigin, CommandId, CommandState, UnixSeconds};
 use super::{ControlStore, Length, MAX_TEXT, Outcome, not_a_record_change, read_one, truncated};
 use crate::error::StoreError;
 
-/// Migration 21 of `control.sqlite`.
+/// Migration 21 of the ledger.
 pub(super) const MIGRATION_21: &str = "
     -- One row per statement of a freeze state. `journal` is NULL only for a zone whose journal is
     -- gone and of which the ledger records no journal. `bound` says whether the statement was made

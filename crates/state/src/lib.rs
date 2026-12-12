@@ -23,6 +23,7 @@ mod flock;
 /// for public APIs that speak domain types; a connection is the opposite of
 /// that. Found by review.
 use sqlite_base::open;
+pub mod older_build;
 pub mod owner;
 #[cfg(test)]
 mod page_tests;

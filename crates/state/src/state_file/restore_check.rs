@@ -23,13 +23,13 @@ pub const SCRATCH_PREFIX: &str = ".state-check-";
 /// What a restore does with the state file, as the dry run of [`restore_preview`] finds it before
 /// the mark.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Emptying {
+pub enum StateFilePlan {
     /// No state file stands and no publication waits: the restore makes a new file, with the
     /// parts that the archive carries and the rest made new.
     NoFile,
     /// The file reads: a new state file with the accounts of the node and no time of records takes
     /// the place of `file`, which goes aside.
-    InPlace { file: PathBuf },
+    Renewed { file: PathBuf },
     /// The part of `file`, or a page that the parts share, does not read, for the reason of
     /// `problem`: a new file with no time of records takes its place, and the old one goes aside.
     /// `of_witness` says that the cause is the serial witness, which comes back in the new file
@@ -48,7 +48,7 @@ pub enum Emptying {
     },
 }
 
-impl Emptying {
+impl StateFilePlan {
     /// Whether `self` and `other` plan the same act on the same file, with no regard to the words
     /// of a problem or to the time of a mark: two reads of one damage can name it in other words,
     /// such as the file that each read, and the lines of a restore say the act and its file.
@@ -56,7 +56,7 @@ impl Emptying {
     pub fn same_act(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::NoFile, Self::NoFile) => true,
-            (Self::InPlace { file }, Self::InPlace { file: other }) => file == other,
+            (Self::Renewed { file }, Self::Renewed { file: other }) => file == other,
             (
                 Self::Salvage {
                     file, of_witness, ..
@@ -97,7 +97,7 @@ pub struct Finishing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Planned {
     pub finishing: Option<Finishing>,
-    pub emptying: Emptying,
+    pub plan: StateFilePlan,
 }
 
 /// Delete each folder of a check of a restore that a crash left in the state root of `pinned`,
@@ -286,7 +286,7 @@ fn planned(
             return Ok((
                 Planned {
                     finishing: None,
-                    emptying: Emptying::NoFile,
+                    plan: StateFilePlan::NoFile,
                 },
                 here_by_names(state_root, mode.marked)?,
             ));
@@ -330,14 +330,14 @@ fn planned(
             RestoreWitness::Unmade => check::NoWitness::Leave,
         })
     };
-    let emptying = match check::parts(scratch.path(), check::Reach::Migrated, &mut no_witness) {
+    let plan = match check::parts(scratch.path(), check::Reach::Migrated, &mut no_witness) {
         // The checks still refuse a file of another program or of a later build, whose name a
         // restore must not take.
         Ok(_)
         | Err(
             StateFileError::Store(StoreError::NotADatabase { .. })
             | StateFileError::PartDamaged { .. },
-        ) if accounts => Emptying::Replaced { file, witness },
+        ) if accounts => StateFilePlan::Replaced { file, witness },
         // The accounts of the node stay. The build of the restore copies them whole, so the same
         // copy runs here for each file, from the copy of the file into a new file of the folder:
         // accounts that do not copy refuse, as the build refuses them. A lost witness whose part
@@ -348,7 +348,7 @@ fn planned(
             ..
         }) if matches!(witness, RestoreWitness::Lost { .. }) && found.history_lost.is_none() => {
             accounts_copy(scratch.path()).map_err(|error| names.error(error))?;
-            Emptying::Salvage {
+            StateFilePlan::Salvage {
                 file,
                 problem: String::from(super::LOST_HERE),
                 of_witness: true,
@@ -356,7 +356,7 @@ fn planned(
         }
         Ok(check::Checked::WitnessLost) => {
             accounts_copy(scratch.path()).map_err(|error| names.error(error))?;
-            Emptying::Salvage {
+            StateFilePlan::Salvage {
                 file,
                 problem: String::from(match witness {
                     RestoreWitness::Kept => super::GONE_HERE,
@@ -367,11 +367,11 @@ fn planned(
         }
         Ok(check::Checked::Whole { .. }) => {
             accounts_copy(scratch.path()).map_err(|error| names.error(error))?;
-            Emptying::InPlace { file }
+            StateFilePlan::Renewed { file }
         }
         Ok(check::Checked::Damaged { part, problem }) => {
             accounts_copy(scratch.path()).map_err(|error| names.error(error))?;
-            Emptying::Salvage {
+            StateFilePlan::Salvage {
                 file,
                 problem: names.words(&problem),
                 of_witness: part == part::Part::Serials,
@@ -395,7 +395,7 @@ fn planned(
                     copy => copy,
                 })
             })?;
-            Emptying::Salvage {
+            StateFilePlan::Salvage {
                 file,
                 problem: names.words(&error.to_string()),
                 of_witness: false,
@@ -403,13 +403,7 @@ fn planned(
         }
         Err(error) => return Err(names.error(error)),
     };
-    Ok((
-        Planned {
-            finishing,
-            emptying,
-        },
-        here,
-    ))
+    Ok((Planned { finishing, plan }, here))
 }
 
 /// The copy of the accounts of the state file in `scratch` that the build of a restore runs, into a

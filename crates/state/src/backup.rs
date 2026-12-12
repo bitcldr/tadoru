@@ -505,7 +505,7 @@ fn packed(
         for (relative, full) in found {
             // Under its own relative path, not its base name. Two zones with a file
             // called `key` shared one staged name, so both entries in the archive
-            // held the last of them, and a secret called `control.sqlite` could
+            // held the last of them, and a secret called like a database could
             // overwrite the staged database. Found by review.
             let sealed = staging.path().join("sealed").join(&relative);
             if let Some(parent) = sealed.parent() {
@@ -1375,7 +1375,7 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
     // The mode that the server writes, whatever the archive or the umask said. A secret and a
     // database are owner-only, by the path of the file and not by the flag of the manifest, and
     // everything else follows the mode this server writes a configuration file with. Without this a
-    // restored file took the umask of whoever ran the restore, so a restored `auth.sqlite` could be
+    // restored file took the umask of whoever ran the restore, so a restored state file could be
     // world-readable while the same file written by the server is not. Found by review. Set on the
     // open file, before its rename, so no path is followed and the file has no other mode under its
     // name.
@@ -2338,7 +2338,7 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
         )
     };
     // A first part outside ASCII, before any other check. A volume that folds Unicode case and
-    // normalization, as APFS does, takes `ſerials.sqlite` (long s) as `serials.sqlite` and
+    // normalization, as APFS does, takes `ſtate.sqlite` (long s) as `state.sqlite` and
     // `auth.locK` (Kelvin sign) as `auth.lock`, and the ASCII fold of [`folded`] misses both. Every
     // name that a restore treats in a special way is a first part: the locks, the witness, the
     // databases, the generations, the secret directories and `witness-copy`. A part below it can be
@@ -2469,7 +2469,7 @@ fn reserved(first: &str) -> Option<&'static str> {
     // The file of the serial witness of an older build, which kept it apart, under each of its
     // names and below them: a restore merges the copy of the part into the state file, and never
     // puts a file of the witness in place. No backup writes an entry at one of these names.
-    if first.starts_with(crate::witness::FILE) {
+    if first.starts_with(crate::older_build::SERIALS) {
         return Some(
             "is the serial witness of the node, which a restore merges and never replaces",
         );
@@ -2770,11 +2770,12 @@ pub const PENDING_LISTS_NEW: &str = "pending-lists.toml.new";
 /// locks and the serial witness.
 const NODE_NAMES: &[&str] = &[COPIES, PROJECTION];
 
-/// The names that a backup writes at the root of the state root: the databases, the generation
-/// store, the secret directories, and the copy of the serial witness.
+/// The names that a backup writes at the root of the state root (the query log, the parts, the
+/// generation store and the secret directories), and those that an archive of an older build held
+/// (its two files and `witness-copy`).
 const ROOT_NAMES: &[&str] = &[
-    crate::control::FILE,
-    crate::auth::FILE,
+    crate::older_build::CONTROL,
+    crate::older_build::AUTH,
     PARTS_DIRECTORY,
     ::query_log::FILE,
     "generations",

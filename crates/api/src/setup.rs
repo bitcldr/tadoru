@@ -779,7 +779,7 @@ mod tests {
         );
     }
 
-    /// Every file under `root`, with its bytes and, on Unix, its mode. Not `auth.sqlite-shm`: it is
+    /// Every file under `root`, with its bytes and, on Unix, its mode. Not `state.sqlite-shm`: it is
     /// the shared memory of SQLite, where every reader marks what it reads. The database and its
     /// write-ahead log are in.
     fn every_file(root: &Path) -> Vec<(PathBuf, Vec<u8>, u32)> {

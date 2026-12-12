@@ -121,7 +121,7 @@ const ADDITIVE: &[(&str, &str, usize, &str)] = &[
         "crates/state/src/auth.rs",
         "any(test, feature = \"test-support\")",
         1,
-        "`older`, which writes an `auth.sqlite` of an older build for a test and which no path of \
+        "`older`, which writes the accounts file of an older build for a test and which no path of \
          production calls",
     ),
     (

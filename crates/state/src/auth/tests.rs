@@ -985,7 +985,7 @@ fn a_damaged_verifier_is_not_a_way_in() {
 /// The lockout. A damaged verifier leaves nobody able to log in, so the start
 /// writes a setup token. Redeeming it asked whether an administrator row
 /// existed rather than whether one could log in, so the damaged row refused the
-/// token the damaged row had caused. Deleting `auth.sqlite` was the only way
+/// token the damaged row had caused. Deleting the file of the accounts was the only way
 /// out, and no message said so. Found by review.
 #[test]
 fn a_setup_token_mends_an_administrator_nobody_can_log_in_as() {

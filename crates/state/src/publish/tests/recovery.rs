@@ -156,7 +156,7 @@ fn the_marker_of_a_restore_holds_its_archive_and_only_a_restore_finishes_it() {
     let restored = Restored {
         fingerprint: String::from("6f1c"),
         selection: vec![
-            String::from("parts/control.sqlite"),
+            format!("parts/{}", crate::state_file::LEDGER_ENTRY_NAME),
             String::from("generations/7"),
         ],
     };

@@ -1,6 +1,6 @@
 //! The lock that keeps `tadoru accounts` out of a restore.
 //!
-//! A restore replaces `auth.sqlite`: it removes the write-ahead log and the shared-memory file of
+//! A restore replaces `state.sqlite`: it removes the write-ahead log and the shared-memory file of
 //! the database there, and renames the restored file over it. An account command that runs then
 //! writes into a database that is about to go, and says that it worked. One that holds the
 //! database open across the rename can leave its write-ahead log beside the restored database,

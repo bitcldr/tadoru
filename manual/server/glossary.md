@@ -46,7 +46,7 @@ that client.
 
 ## Ledger
 
-The file `control.sqlite` of the [state root](#state-root). It records each command, applied or refused, in the
+The part `control` of `state.sqlite` in the [state root](#state-root). It records each command, applied or refused, in the
 order that it ran, with the [revision](#revision) that it made, if it made one.
 
 ## Pass
@@ -67,7 +67,7 @@ where a reboot empties it. It is `/usr/local/var/run/tadoru` by default on macOS
 
 ## Serial witness
 
-The record of the serials that each zone has served, in `serials.sqlite` of the [state root](#state-root). The server
+The record of the serials that each zone has served, in the part `serials` of `state.sqlite` in the [state root](#state-root). The server
 checks each change of a zone against it, so that a serial does not go back unless an operator resets the apex.
 
 ## Source

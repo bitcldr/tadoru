@@ -1072,7 +1072,7 @@ fn log_settle(settled: &SettledCommand) {
         .map(|octet| format!("{octet:02x}"))
         .collect();
     let Some(intent) = settled.summary.as_deref() else {
-        // An entry whose audit row is gone, as with a `control.sqlite` made again: the rows that
+        // An entry whose audit row is gone, as with a ledger made again: the rows that
         // its command intended went with the row.
         tracing::error!(
             %command,

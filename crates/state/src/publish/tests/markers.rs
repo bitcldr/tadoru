@@ -161,7 +161,7 @@ fn every_marker_that_is_written_reads_back_after_a_stop() {
         "é",
         "日",
         "\u{1f600}",
-        "parts/auth.sqlite",
+        "parts/state.sqlite",
         " ",
     ];
     let (mut written, mut refused) = (0, 0);

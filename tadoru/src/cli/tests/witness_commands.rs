@@ -44,9 +44,9 @@ fn witnessed() -> (tempfile::TempDir, Roots) {
     (dir, roots)
 }
 
-/// The octets of the two stores and their logs, which a refused command leaves as they were.
+/// The octets of the state file and its log, which a refused command leaves as they were.
 fn stores(roots: &Roots) -> Vec<Option<Vec<u8>>> {
-    ["control.sqlite", "state.sqlite"]
+    ["state.sqlite"]
         .iter()
         .flat_map(|name| ["", "-wal"].map(|side| format!("{name}{side}")))
         .map(|name| std::fs::read(roots.state.path.join(name)).ok())

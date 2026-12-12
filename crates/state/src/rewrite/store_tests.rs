@@ -10,17 +10,10 @@ use rusqlite::Connection;
 
 use super::hooks;
 use super::*;
-use crate::open::{Durability, open};
 
 /// Make `store` under `root` through its own open, at the newest schema.
 fn made(root: &Path, store: Store) {
-    let path = root.join(store.file());
     match store {
-        // The accounts and the ledger are parts of the state file in this build: the store of
-        // each of its own is the file of an older build.
-        Store::Auth => drop(open(&path, Durability::Flush, crate::auth::MIGRATIONS).unwrap()),
-        Store::Control => drop(open(&path, Durability::Flush, crate::control::MIGRATIONS).unwrap()),
-        Store::Serials => drop(open(&path, Durability::Flush, crate::witness::MIGRATIONS).unwrap()),
         Store::State => drop(
             crate::state_file::open_at_start(root, &mut |_| {})
                 .unwrap()
@@ -37,21 +30,6 @@ fn made(root: &Path, store: Store) {
 /// `store`, and the statement that deletes the rows of the markers that start with `dropped-`.
 fn marked(store: Store) -> (&'static str, &'static str) {
     match store {
-        Store::Auth => (
-            "INSERT INTO account_changes (at, actor, actor_name, action, account, name, detail)
-             VALUES (?2, 'cli', 'cli', 'created', 'a', ?1, ?1)",
-            "DELETE FROM account_changes WHERE name LIKE 'dropped-%'",
-        ),
-        Store::Control => (
-            "INSERT INTO commands (id, revision, origin, summary, state, received_at)
-             VALUES (?1, ?2, 'api', ?1, 'failed', 1)",
-            "DELETE FROM commands WHERE id LIKE 'dropped-%'",
-        ),
-        Store::Serials => (
-            "INSERT INTO witness (apex, name, first, serial, digest_version, state, served_at)
-             VALUES (CAST(?1 AS BLOB), ?1, 1, ?2, 0, 'served', 1)",
-            "DELETE FROM witness WHERE name LIKE 'dropped-%'",
-        ),
         Store::State => (
             "INSERT INTO points (zone, version, revision, record, files, journal, sequence)
              VALUES (substr(?1, 1, 40), zeroblob(16), ?2, zeroblob(32), zeroblob(32), NULL, 0)",
@@ -63,6 +41,57 @@ fn marked(store: Store) -> (&'static str, &'static str) {
             "DELETE FROM queries WHERE name LIKE 'dropped-%'",
         ),
     }
+}
+
+/// The rows of the parts that an older build kept in files of their own, which the state file
+/// holds now: three of the history of the accounts, two commands of the ledger and two rows of the
+/// serial witness. Each is written by its own statement here, so the test of the rewrite counts them
+/// by what it wrote, and not by what a dump finds.
+const MOVED_PARTS: [(&str, &str, i64); 3] = [
+    (
+        "account_changes",
+        "INSERT INTO account_changes (at, actor, actor_name, action, account, name, detail)
+         VALUES (?1, 'cli', 'cli', 'created', 'a', 'kept-account', 'kept-account')",
+        3,
+    ),
+    (
+        "commands",
+        "INSERT INTO commands (id, revision, origin, summary, state, received_at)
+         VALUES ('kept-command-' || ?1, ?1, 'api', 'kept-command', 'failed', 1)",
+        2,
+    ),
+    (
+        "witness",
+        "INSERT INTO witness (apex, name, first, serial, digest_version, state, served_at)
+         VALUES (CASE ?1 WHEN 1 THEN X'076578616d706c6503636f6d00' ELSE X'047465737400' END,
+                 CASE ?1 WHEN 1 THEN 'example.com.' ELSE 'test.' END, 1, ?1, 0, 'served', 1)",
+        2,
+    ),
+];
+
+/// Write the rows of [`MOVED_PARTS`] into the state file at `connection`.
+fn moved_parts(connection: &Connection) {
+    for (_, insert, count) in MOVED_PARTS {
+        for i in 1..=count {
+            connection.execute(insert, [i]).unwrap();
+        }
+    }
+}
+
+/// The rows of each table of [`MOVED_PARTS`] in the file at `path`.
+fn moved_counts(path: &Path) -> Vec<(&'static str, i64)> {
+    let connection = Connection::open(path).unwrap();
+    MOVED_PARTS
+        .iter()
+        .map(|(table, _, _)| {
+            let rows: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            (*table, rows)
+        })
+        .collect()
 }
 
 /// `store` under `root`, with rows that stay (`live-`) and rows that a build with no zeroing
@@ -85,6 +114,9 @@ fn fixture(root: &Path, store: Store) {
             .unwrap();
     }
     connection.execute_batch(delete).unwrap();
+    if store == Store::State {
+        moved_parts(&connection);
+    }
     connection
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
         .unwrap();
@@ -184,8 +216,11 @@ fn forgotten(mut rows: Vec<String>) -> Vec<String> {
 
 /// Each store keeps its rows, each with its rowid or its key, and loses the bytes of what it
 /// deleted. The query log forgets the count of the pages of its lists, with its epoch one higher,
-/// and nothing else changes. Breaks: the copy not renamed; the forget left out (the dump of the
-/// query log differs); the forget on another row.
+/// and nothing else changes. The state file keeps the rows of the parts that an older build kept
+/// apart: the history of the accounts, the commands and the serial witness, counted by what the
+/// fixture wrote. Breaks: the copy not renamed; the forget left out (the dump of the query log
+/// differs); the forget on another row; the fixture without the inserts of one moved part (each
+/// of the three fails on its count).
 #[test]
 fn each_store_keeps_its_rows_and_loses_what_it_dropped() {
     for store in Store::ALL {
@@ -197,6 +232,23 @@ fn each_store_keeps_its_rows_and_loses_what_it_dropped() {
             "{store:?}: this tests nothing"
         );
         let before = dump(&path);
+        if store == Store::State {
+            // The rows of the moved parts, as the fixture wrote them and not as a dump finds them,
+            // so a fixture that leaves a part out fails here and not later.
+            let wanted: Vec<_> = MOVED_PARTS
+                .iter()
+                .map(|(table, _, count)| (*table, *count))
+                .collect();
+            assert_eq!(
+                moved_counts(&path),
+                wanted,
+                "the fixture of the moved parts"
+            );
+            assert_eq!(
+                wanted,
+                [("account_changes", 3), ("commands", 2), ("witness", 2)]
+            );
+        }
         let expected = match store {
             Store::Telemetry => forgotten(before.clone()),
             _ => before.clone(),
@@ -208,6 +260,17 @@ fn each_store_keeps_its_rows_and_loses_what_it_dropped() {
         assert!(!holds(&path, "dropped-mark-"), "{store:?}");
         assert!(holds(&path, "live-mark-"), "{store:?}");
         assert_eq!(dump(&path), expected, "{store:?}");
+        if store == Store::State {
+            let wanted: Vec<_> = MOVED_PARTS
+                .iter()
+                .map(|(table, _, count)| (*table, *count))
+                .collect();
+            assert_eq!(
+                moved_counts(&path),
+                wanted,
+                "the moved parts after the rewrite"
+            );
+        }
         // The store opens as it always does afterwards, back in write-ahead logging.
         made(dir.path(), store);
         assert_eq!(dump(&path), expected, "{store:?}: after its open");
@@ -306,17 +369,16 @@ fn a_refused_query_log_keeps_its_count_of_the_lists() {
     assert_eq!(row, (3, 1, 5));
 }
 
-/// A store at an older schema, at a newer one, the prerelease `auth.sqlite`, and a database that
-/// holds the tables but another application id: each refused, with its rows. The state file with a
-/// part past the build, and with a part that this build keeps in a file of its own, too. Breaks:
-/// the version alone (the prerelease file passes); no list of tables; no check of the application
-/// id; no check of each part.
+/// A store at an older schema, at a newer one, and a state file that holds the tables but another
+/// application id: each refused, with its rows. The state file with a part past the build, and
+/// with a part that this build keeps in a file of its own, too. Breaks: no list of tables; no
+/// check of the application id; no check of each part.
 #[test]
 fn a_store_of_another_schema_is_refused() {
     type Change = fn(&Connection);
-    let cases: [(Store, Change, &str); 7] = [
+    let cases: [(Store, Change, &str); 5] = [
         (
-            Store::Control,
+            Store::Telemetry,
             |c| {
                 c.execute_batch(
                     "DELETE FROM schema_version WHERE version = (SELECT MAX(version) FROM schema_version)",
@@ -326,28 +388,12 @@ fn a_store_of_another_schema_is_refused() {
             "Start the server once",
         ),
         (
-            Store::Serials,
+            Store::Telemetry,
             |c| {
                 c.execute_batch("INSERT INTO schema_version (version) VALUES (99)")
                     .unwrap();
             },
             "a later build wrote",
-        ),
-        (
-            Store::Auth,
-            |c| {
-                c.execute_batch(
-                    "DROP TABLE account_changes; DROP TABLE sessions; DROP TABLE tokens;
-                     DROP TABLE accounts; CREATE TABLE credentials (name TEXT);",
-                )
-                .unwrap();
-            },
-            "not a database of this server",
-        ),
-        (
-            Store::Auth,
-            |c| c.execute_batch("PRAGMA application_id = 7").unwrap(),
-            "not a database of this server",
         ),
         (
             Store::State,
@@ -396,8 +442,6 @@ fn a_store_of_another_schema_is_refused() {
 #[test]
 fn the_files_of_a_start_refuse_their_store() {
     for (store, blocker) in [
-        (Store::Serials, "serials.sqlite.new"),
-        (Store::Serials, "serials.sqlite.aside"),
         (Store::State, crate::publish::NEW_FILE),
         (Store::State, crate::publish::RESTORE_FILE),
         (Store::State, sqlite_base::part::MARKER),
@@ -448,7 +492,7 @@ fn every_store_is_rewritten_or_named_left() {
         }
     }
     assert!(
-        found.contains("auth.sqlite"),
+        found.contains("state.sqlite"),
         "the scan found nothing: {found:?}"
     );
     let named: BTreeSet<String> = Store::ALL
@@ -530,7 +574,9 @@ fn the_sweep_of_a_start_deletes_every_copy() {
     }
     // The old file of a store that a publication held aside, as a crash after the exchange left
     // it: its name holds its own identity, so the sweep of a start deletes it too.
-    let held = dir.path().join("control.sqlite.rewrite-aside-held");
+    let held = dir
+        .path()
+        .join(format!("{}.rewrite-aside-held", Store::State.file()));
     std::fs::write(&held, b"the old file").unwrap();
     let identity = {
         use std::os::unix::fs::MetadataExt as _;
@@ -538,35 +584,45 @@ fn the_sweep_of_a_start_deletes_every_copy() {
         (metadata.dev(), metadata.ino())
     };
     let aside = aside_name(
-        "control.sqlite",
+        Store::State.file(),
         identity,
         (identity.0, identity.1 + 1),
         &"0".repeat(64),
     );
     std::fs::rename(&held, dir.path().join(&aside)).unwrap();
-    expected.insert(4, Swept::Deleted(aside));
-    std::fs::write(dir.path().join("auth.sqlite"), b"kept").unwrap();
+    expected.insert(2, Swept::Deleted(aside));
+    std::fs::write(dir.path().join(crate::older_build::AUTH), b"kept").unwrap();
     let deleted = sweep_all(dir.path()).unwrap();
     assert_eq!(deleted, expected);
-    let left: Vec<_> = std::fs::read_dir(dir.path())
+    let mut left: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(left, ["auth.sqlite"]);
+    left.sort();
+    // The sweep of the state file takes the lock of the accounts, which makes its files, and
+    // leaves the file of an older build as it was.
+    assert_eq!(
+        left,
+        [
+            crate::auth_lock::GATE,
+            crate::auth_lock::FILE,
+            crate::older_build::AUTH
+        ]
+    );
     assert_eq!(
         sweep_all(&dir.path().join("none")).unwrap(),
         Vec::<Swept>::new()
     );
 }
 
-/// The sweep of a start sorts out a file aside of `auth.sqlite` under the lock of the accounts: it
+/// The sweep of a start sorts out a file aside of `state.sqlite` under the lock of the accounts: it
 /// waits for an account command that holds it, which can be writing the copy. Break: the sweep of a
 /// start with no lock of the accounts.
 #[test]
 fn the_sweep_of_a_start_waits_for_an_account_command() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("auth.sqlite"), b"a store").unwrap();
-    let stranger = format!("auth.sqlite{COPY_SUFFIX}-aside-1-2-3-{}", "0".repeat(64));
+    std::fs::write(dir.path().join(Store::State.file()), b"a store").unwrap();
+    let stranger = format!("state.sqlite{COPY_SUFFIX}-aside-1-2-3-{}", "0".repeat(64));
     std::fs::write(dir.path().join(&stranger), b"rows of somebody").unwrap();
     let held = match crate::auth_lock::AuthLock::share_now(dir.path()).unwrap() {
         crate::auth_lock::Shared::Held(held) => held,

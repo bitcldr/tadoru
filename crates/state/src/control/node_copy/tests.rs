@@ -262,7 +262,7 @@ fn no_ledger_is_a_first_start_only_where_the_root_shows_one() {
     for (beside, mark) in [
         (Some(crate::state_file::STATE_FILE), NodeMark::Unknown),
         (Some("generations/current"), NodeMark::Unknown),
-        (Some(super::super::FILE), NodeMark::Unknown),
+        (Some(crate::older_build::CONTROL), NodeMark::Unknown),
         (None, NodeMark::Known(None)),
     ] {
         let node = tempfile::tempdir().unwrap();

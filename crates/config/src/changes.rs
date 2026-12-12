@@ -73,7 +73,7 @@ impl<'a> Side<'a> {
 /// What changed in the files of one revision: each file, and the settings of each, by name and
 /// with no value. At most 64 files, and 32 settings for each file.
 //
-// Its TOML form, from `Changes::to_text`, is what `control.sqlite` keeps:
+// Its TOML form, from `Changes::to_text`, is what the ledger keeps:
 //
 // ```toml
 // more = 3

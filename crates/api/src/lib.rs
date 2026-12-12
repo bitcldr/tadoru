@@ -4,7 +4,7 @@
 //! running. Every change becomes a command and goes through
 //! the one write path. No handler writes a file of the config root, which
 //! keeps the single-writer rule true. The handlers of accounts and setup write
-//! their own rows of `auth.sqlite` and the setup token file.
+//! their own rows of the accounts and the setup token file.
 //!
 //! The default listener is a socket in the runtime directory, not a port. That
 //! makes the default reachable by a local administrator and by nothing on the

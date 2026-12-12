@@ -1,4 +1,4 @@
-//! The retry of the cut of the write-ahead log of `auth.sqlite`.
+//! The retry of the cut of the write-ahead log of the state file.
 //!
 //! Each call of the store that deletes a verifier or a session cuts the log after its commit, and
 //! a reader of the file makes that cut answer at once rather than wait. This task tries again: at

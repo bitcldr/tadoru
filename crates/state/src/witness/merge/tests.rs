@@ -10,7 +10,7 @@ use crate::witness::{
 
 const HALF: u32 = 1 << 31;
 
-/// A `control.sqlite` of its own, as a restore puts it in place.
+/// A ledger file of its own, as a restore puts it in place.
 fn ledger() -> (tempfile::TempDir, ControlStore) {
     let dir = tempfile::tempdir().unwrap();
     let ledger = crate::state_file::testing::control(dir.path()).unwrap();

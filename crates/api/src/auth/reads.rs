@@ -1,4 +1,4 @@
-//! The reads of `auth.sqlite`, on blocking threads and a few at a time.
+//! The reads of the accounts, on blocking threads and a few at a time.
 //!
 //! The store has one connection under one lock. A write, the cut of its log, a slow
 //! disk or a `tadoru accounts` command beside the server can hold that lock for seconds. A read
@@ -18,7 +18,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::ApiState;
 use crate::problem::Problem;
 
-/// The places of the reads of `auth.sqlite`, and the budget of one request.
+/// The places of the reads of the accounts, and the budget of one request.
 #[derive(Debug)]
 pub struct Reads {
     places: Arc<Semaphore>,
@@ -310,7 +310,7 @@ fn late(stage: Stage, budget: Duration) -> Problem {
         "accounts-busy",
         "The accounts did not answer in time",
         format!(
-            "a read of auth.sqlite was {} after {:.1} seconds. Nothing changed. Try again in a \
+            "a read of the accounts was {} after {:.1} seconds. Nothing changed. Try again in a \
              moment",
             stage.waiting(),
             budget.as_secs_f64()
@@ -358,7 +358,7 @@ fn noted(stage: Stage) {
             place,
             thread,
             read,
-            "reads of auth.sqlite ran past their budget, so their requests answered 503 \
+            "reads of the accounts ran past their budget, so their requests answered 503 \
              accounts-busy. Look for a tadoru accounts command that holds its write, a slow disk \
              or a cut of the log of the accounts"
         );
@@ -369,7 +369,7 @@ fn noted(stage: Stage) {
 fn stopped() -> Problem {
     Problem::storage(
         "The accounts could not be read",
-        "the read of auth.sqlite stopped before its answer",
+        "the read of the accounts stopped before its answer",
     )
 }
 
@@ -377,7 +377,7 @@ fn stopped() -> Problem {
 fn closed() -> Problem {
     Problem::storage(
         "The accounts could not be read",
-        "the reads of auth.sqlite are closed",
+        "the reads of the accounts are closed",
     )
 }
 

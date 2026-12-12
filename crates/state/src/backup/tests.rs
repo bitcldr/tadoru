@@ -704,20 +704,22 @@ fn no_archive_unpacks_the_serial_witness_of_the_node() {
         rewrite(&archive, &crafted, &manifest, &added);
         stage(&crafted, "0.1.0", what.passphrase.as_ref())
     };
-    for name in [
-        "serials.sqlite",
-        "./serials.sqlite",
-        "SERIALS.SQLITE",
-        "Serials.sqlite-wal",
-        "serials.sqlite-wal/x",
-        "serials.sqlite.damaged.3/x",
-        "serials.sqlite-wal",
-        "serials.sqlite-shm",
-        "serials.sqlite.new",
-        "serials.sqlite.aside",
-        "serials.sqlite.damaged",
-        "serials.sqlite.damaged.2",
-    ] {
+    let own = crate::older_build::SERIALS;
+    let names = [
+        own.to_owned(),
+        format!("./{own}"),
+        own.to_uppercase(),
+        format!("Serials{}-wal", own.trim_start_matches("serials")),
+        format!("{own}-wal/x"),
+        format!("{own}.damaged.3/x"),
+        format!("{own}-wal"),
+        format!("{own}-shm"),
+        format!("{own}.new"),
+        format!("{own}.aside"),
+        format!("{own}.damaged"),
+        format!("{own}.damaged.2"),
+    ];
+    for name in names.iter().map(String::as_str) {
         let error = staged_with(name).expect_err("the witness of the node");
         let said = match name.starts_with("./") {
             true => "names `.`",
@@ -822,12 +824,10 @@ fn a_path_is_checked_by_one_identity_whatever_its_case() {
         rewrite(&archive, &crafted, &manifest, &added);
         stage(&crafted, "0.1.0", what.passphrase.as_ref())
     };
+    let upper = format!("PARTS/{}", crate::state_file::LEDGER_ENTRY_NAME);
+    let lower = ledger_entry().display().to_string();
     for (name, from, said) in [
-        (
-            "PARTS/control.sqlite",
-            "parts/control.sqlite",
-            "in another case",
-        ),
+        (upper.as_str(), lower.as_str(), "in another case"),
         (
             "Generations/1/server.toml",
             "generations/1/server.toml",
@@ -1716,11 +1716,12 @@ fn an_archive_holds_the_accounts_under_parts_alone() {
             .any(|entry| entry.path == accounts_entry())
     );
     let words = "is a part of the state file that no backup of this build writes";
-    for name in [
-        "parts/record_times.sqlite",
-        "parts/auth.sqlite.old",
-        "parts/x/auth.sqlite",
-    ] {
+    let names = [
+        format!("parts/{}", crate::older_build::RECORD_TIMES),
+        format!("{}.old", accounts_entry().display()),
+        format!("parts/x/{}", crate::state_file::ACCOUNTS_ENTRY_NAME),
+    ];
+    for name in names.iter().map(String::as_str) {
         let mut manifest = backed.manifest.clone();
         let mut planted = manifest.entries[0].clone();
         planted.path = PathBuf::from(name);
@@ -2438,7 +2439,7 @@ fn two_archives_in_one_second_have_two_fingerprints() {
     };
     let other = Manifest {
         entries: vec![Entry {
-            path: PathBuf::from("auth.sqlite"),
+            path: PathBuf::from(crate::older_build::AUTH),
             bytes: 1,
             blake3: String::from("different"),
             encrypted: false,

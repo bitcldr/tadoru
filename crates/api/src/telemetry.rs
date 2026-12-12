@@ -29,7 +29,7 @@ pub const ACCOUNTS_GUESSED: &str = "dns_api_accounts_guessed_total";
 /// Answers of 503 `busy`, where the bodies in flight filled their budget, labelled `door`.
 pub const BODIES_WAITING: &str = "dns_api_bodies_waiting_total";
 
-/// Reads of `auth.sqlite` whose request stopped waiting for them, at the end of the budget of the
+/// Reads of the accounts whose request stopped waiting for them, at the end of the budget of the
 /// request, labelled `stage`: `place`, `thread` or `read` (`auth::Reads`). It has no label `door`,
 /// because the store is one for every door, the socket included.
 pub const AUTH_READS_LATE: &str = "dns_auth_reads_late_total";

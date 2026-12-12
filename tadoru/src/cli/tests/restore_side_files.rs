@@ -27,7 +27,7 @@ fn every_file(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     found
 }
 
-/// `archive` again at `crafted`, with an unlisted `state/control.sqlite-wal` that `tar` appends.
+/// `archive` again at `crafted`, with an unlisted log of another database in `state/` that `tar` appends.
 fn with_an_unlisted_log(archive: &Path, crafted: &Path) {
     let work = tempfile::tempdir().unwrap();
     let plain = work.path().join("archive.tar");
@@ -40,7 +40,7 @@ fn with_an_unlisted_log(archive: &Path, crafted: &Path) {
     assert!(unpacked.success());
     std::fs::create_dir(work.path().join("state")).unwrap();
     std::fs::write(
-        work.path().join("state/control.sqlite-wal"),
+        work.path().join("state/other.sqlite-wal"),
         b"frames of another store",
     )
     .unwrap();
@@ -51,7 +51,7 @@ fn with_an_unlisted_log(archive: &Path, crafted: &Path) {
         .arg(&plain)
         .arg("-C")
         .arg(work.path())
-        .arg("state/control.sqlite-wal")
+        .arg("state/other.sqlite-wal")
         .status()
         .unwrap();
     assert!(appended.success());
@@ -68,7 +68,7 @@ fn with_an_unlisted_log(archive: &Path, crafted: &Path) {
 /// leaves every file of the state root byte for byte. The control: the archive as the backup wrote
 /// it restores. Break: drop the side-file check of the walk, and the restore goes on.
 #[test]
-fn an_unlisted_log_of_the_ledger_is_refused_and_changes_nothing() {
+fn an_unlisted_log_of_another_database_is_refused_and_changes_nothing() {
     let (dir, roots) = adopted();
     let archive = dir.path().join("backup.tar.gz");
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
@@ -77,7 +77,7 @@ fn an_unlisted_log_of_the_ledger_is_refused_and_changes_nothing() {
     let before = every_file(&roots.state.path);
     let refused = restore(&roots, &crafted, None, true, "0.1.0").expect_err("a side file");
     assert!(
-        refused.contains("control.sqlite-wal is a side file of a database"),
+        refused.contains("other.sqlite-wal is a side file of a database"),
         "{refused}"
     );
     assert!(!state::backup::unfinished(&roots.state.path));

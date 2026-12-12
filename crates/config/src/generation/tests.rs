@@ -414,7 +414,7 @@ fn files(marker: &str) -> FileSet {
 }
 
 /// Stage and activate `count` revisions, returning what each was recorded
-/// as holding, which is what `control.sqlite` will hold later.
+/// as holding, which is what the ledger will hold later.
 fn make(store: &Generations, count: u64) -> Vec<ConfigGeneration> {
     let mut made = Vec::new();
     for revision in 1..=count {

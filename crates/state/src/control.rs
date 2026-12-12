@@ -1,4 +1,4 @@
-//! `control.sqlite`: revisions, the command log, and the audit trail.
+//! The ledger, the part `control` of `state.sqlite`: revisions, the command log, and the audit trail.
 //!
 //! One writer, which is the command applier. SQLite permits one writer anyway;
 //! naming it means the serialization happens in code that can be reasoned about
@@ -64,9 +64,6 @@ pub use record_changes::{
     RecordSettled, RecordSettlement, RecordStart, RecordStarted, RecordsVersion, RefusedLine,
     SettledRecordChange,
 };
-
-/// The file name inside the state root.
-pub const FILE: &str = "control.sqlite";
 
 /// The longest text this store keeps in a summary or a reason.
 ///

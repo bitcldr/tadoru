@@ -94,7 +94,7 @@ pub use build::{BUILD_PREFIX, Build, BuildSources, Built, restore_build, restore
 pub(crate) use check::Damage;
 pub use ledger::{FirstSnapshot, LEDGER_ENTRY_NAME, first_snapshot};
 pub use restore_check::{
-    Emptying, Finishing, HERE_FOLDER, Planned, SCRATCH_PREFIX, restore_leftovers_removed,
+    Finishing, HERE_FOLDER, Planned, SCRATCH_PREFIX, StateFilePlan, restore_leftovers_removed,
     restore_preview,
 };
 
@@ -704,7 +704,7 @@ fn witness_restored(made: SerialsMade, moved: Vec<PathBuf>) -> WitnessRestored {
 /// Warn, once for a start, where the ledger of an older build stands in `state_root`: this build
 /// keeps the ledger in the state file and never opens that file.
 fn older_ledger(state_root: &Path) {
-    let older = state_root.join(crate::control::FILE);
+    let older = state_root.join(crate::older_build::CONTROL);
     if std::fs::symlink_metadata(&older).is_ok() {
         tracing::warn!(
             target: "state::open",
@@ -729,8 +729,8 @@ pub(crate) fn shows_a_first_start(state_root: &Path) -> Result<bool, StoreError>
         .chain(side_names(&file))
         .chain([
             state_root.join("generations").join("current"),
-            state_root.join(crate::control::FILE),
-            state_root.join(crate::witness::FILE),
+            state_root.join(crate::older_build::CONTROL),
+            state_root.join(crate::older_build::SERIALS),
         ]);
     for name in names {
         if stands(&name)? {
@@ -743,7 +743,7 @@ pub(crate) fn shows_a_first_start(state_root: &Path) -> Result<bool, StoreError>
 /// Warn, once for a start, where the file of the serial witness of an older build stands in
 /// `state_root`: this build keeps the witness in the state file and never reads that file.
 fn older_witness(state_root: &Path) {
-    let older = state_root.join(crate::witness::FILE);
+    let older = state_root.join(crate::older_build::SERIALS);
     if std::fs::symlink_metadata(&older).is_ok() {
         tracing::warn!(
             target: "state::open",
@@ -800,14 +800,16 @@ pub enum WitnessRestored {
 /// `state_root`: this build keeps the accounts in the state file and never reads that file, so a
 /// person makes each account again by hand.
 fn older_accounts(state_root: &Path) {
-    let older = state_root.join(crate::auth::FILE);
+    let older = state_root.join(crate::older_build::AUTH);
     if std::fs::symlink_metadata(&older).is_ok() {
         tracing::warn!(
             target: "state::open",
             file = %older.display(),
             "this file holds the accounts of an older build, which kept them in a file of their \
              own, and this build does not read it: make each account again by hand with `tadoru \
-             accounts add`, then delete the file"
+             accounts add`, then delete the file and each file that begins with its name and a dot \
+             beside it, which are copies that a rewrite by an older build left, and that a later \
+             start does not name"
         );
     }
 }

@@ -1202,7 +1202,7 @@ jobs:
             echo "after --uninstall the service is '$state'" >&2
             exit 1
           }
-          for file in /etc/tadoru/node.toml /var/lib/tadoru/control.sqlite; do
+          for file in /etc/tadoru/node.toml /var/lib/tadoru/state.sqlite; do
             sudo test -f "$file" || {
               echo "$file is gone, and the removal keeps the roots" >&2
               exit 1

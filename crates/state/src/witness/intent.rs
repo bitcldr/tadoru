@@ -254,7 +254,7 @@ impl WitnessIntent {
 }
 
 /// A fresh id of an audited command: 128 random bits from the generator of the operating system, as
-/// a command of the ledger draws its own. An older `control.sqlite` that a restore brings back
+/// a command of the ledger draws its own. An older ledger that a restore brings back
 /// cannot make an id that `applied` holds.
 pub fn new_command_id() -> [u8; 16] {
     rand::random()

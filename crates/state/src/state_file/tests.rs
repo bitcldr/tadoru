@@ -85,7 +85,7 @@ fn a_new_state_root_has_the_state_file_and_no_store_of_the_times() {
     assert!(times.zones.is_empty());
     drop(times);
     assert!(root.path().join(FILE).is_file());
-    assert!(!root.path().join("record_times.sqlite").exists());
+    assert!(!root.path().join(crate::older_build::RECORD_TIMES).exists());
     assert_eq!(beside(root.path()), Vec::<String>::new());
     let version: u32 = raw(root.path())
         .query_row(
@@ -710,16 +710,16 @@ fn a_damaged_schema_refuses_a_start_and_a_restore_makes_the_file_again() {
     )
     .unwrap_err();
     assert!(refused.to_string().contains("malformed"), "{refused}");
-    let emptying = testing::restore_plan(
+    let plan = testing::restore_plan(
         &pinned(root.path()),
         true,
         crate::state_file::RestoreWitness::Kept,
     )
     .unwrap()
-    .emptying;
+    .plan;
     assert!(
-        matches!(&emptying, Emptying::Replaced { file, .. } if file == &path),
-        "{emptying:?}"
+        matches!(&plan, StateFilePlan::Replaced { file, .. } if file == &path),
+        "{plan:?}"
     );
     assert_eq!(bytes_of(root.path()), before, "the check before the mark");
 
@@ -836,8 +836,8 @@ fn the_copy_of_a_check_is_a_folder_of_the_state_root_and_a_leftover_goes() {
     let planned =
         testing::restore_plan(&held, false, crate::state_file::RestoreWitness::Kept).unwrap();
     assert_eq!(
-        planned.emptying,
-        Emptying::InPlace {
+        planned.plan,
+        StateFilePlan::Renewed {
             file: root.path().join(FILE)
         }
     );
@@ -1271,12 +1271,12 @@ fn a_row() -> crate::witness::WitnessRow {
 #[test]
 fn two_plans_are_the_same_act_with_no_regard_to_the_words_of_a_problem() {
     let file = PathBuf::from("/state/state.sqlite");
-    let salvage = |problem: &str, of_witness| Emptying::Salvage {
+    let salvage = |problem: &str, of_witness| StateFilePlan::Salvage {
         file: file.clone(),
         problem: String::from(problem),
         of_witness,
     };
-    let lost = |at| Emptying::Replaced {
+    let lost = |at| StateFilePlan::Replaced {
         file: file.clone(),
         witness: RestoreWitness::Lost {
             at: tadoru_core::UnixSeconds::new(at),
@@ -1285,18 +1285,18 @@ fn two_plans_are_the_same_act_with_no_regard_to_the_words_of_a_problem() {
     assert!(salvage("page 3 of state.sqlite.new", false).same_act(&salvage("page 3", false)));
     assert!(!salvage("page 3", true).same_act(&salvage("page 3", false)));
     assert!(lost(1).same_act(&lost(2)));
-    assert!(!lost(1).same_act(&Emptying::Replaced {
+    assert!(!lost(1).same_act(&StateFilePlan::Replaced {
         file: file.clone(),
         witness: RestoreWitness::Kept,
     }));
-    let in_place = |path: &str| Emptying::InPlace {
+    let in_place = |path: &str| StateFilePlan::Renewed {
         file: PathBuf::from(path),
     };
     assert!(in_place("/state/state.sqlite").same_act(&in_place("/state/state.sqlite")));
     assert!(!in_place("/state/state.sqlite").same_act(&in_place("/other/state.sqlite")));
     assert!(!in_place("/state/state.sqlite").same_act(&salvage("page 3", false)));
-    assert!(Emptying::NoFile.same_act(&Emptying::NoFile));
-    assert!(!Emptying::NoFile.same_act(&in_place("/state/state.sqlite")));
+    assert!(StateFilePlan::NoFile.same_act(&StateFilePlan::NoFile));
+    assert!(!StateFilePlan::NoFile.same_act(&in_place("/state/state.sqlite")));
 }
 
 /// Each open of the state file with a writer in the code of this crate, through `open_administrator`

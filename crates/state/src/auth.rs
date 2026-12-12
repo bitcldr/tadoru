@@ -39,10 +39,6 @@ use crate::error::StoreError;
 use crate::open::Migration;
 use crate::part_lock::{PartLock, Taken};
 
-/// The file name of the store of an older build, which kept the accounts in a file of their own.
-/// This build never opens it.
-pub const FILE: &str = "auth.sqlite";
-
 /// The longest wait of a write of a command of a person, such as `tadoru accounts`, for the lock
 /// of the state file. The write queue of the server does not order another process, so its writers
 /// can take the lock before such a command again and again: the command waits longer than the
@@ -511,7 +507,7 @@ impl AccountChange {
 /// a `seq` never moves and is never handed out twice. A restore of an older backup puts the whole
 /// file back: the history is then the archive's, later changes take the numbers after it, and a
 /// reader starts again at the first page. A `seq` is a cursor of one server, as each node writes
-/// its own `auth.sqlite`.
+/// its own state file.
 #[derive(Debug)]
 pub struct AuthStore {
     connection: PartLock,
@@ -527,12 +523,12 @@ pub struct AuthStore {
 
 /// The names of the metrics of this store.
 pub mod names {
-    /// 1 while the write-ahead log of `auth.sqlite` holds frames that the last cut of this
+    /// 1 while the write-ahead log of `state.sqlite` holds frames that the last cut of this
     /// process could not take, and 0 after a cut.
     pub const LOG_CUT_PENDING: &str = "dns_auth_log_cut_pending";
 }
 
-/// What a cut of the write-ahead log of `auth.sqlite` did.
+/// What a cut of the write-ahead log of `state.sqlite` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogCut {
     /// Nothing was owed and the log was empty, so nothing ran.
@@ -566,7 +562,7 @@ fn gauge_of(pending: &Option<String>) {
     metrics::gauge!(names::LOG_CUT_PENDING).set(if pending.is_some() { 1.0 } else { 0.0 });
 }
 
-/// The most that `auth.sqlite-wal` keeps on the disk after SQLite resets it, in bytes: a log that a
+/// The most that `state.sqlite-wal` keeps on the disk after SQLite resets it, in bytes: a log that a
 /// long reader let grow goes back to this, even where a cut never ends.
 pub const LOG_LIMIT: i64 = 1024 * 1024;
 
@@ -697,12 +693,12 @@ impl AuthStore {
             (None, Some(problem)) => tracing::warn!(
                 path = %self.path.display(),
                 %problem,
-                "the write-ahead log of auth.sqlite could not be cut, so it can keep older copies \
+                "the write-ahead log of the state file could not be cut, so it can keep older copies \
                  of the rows that changed. The server retries every minute"
             ),
             (Some(_), None) => tracing::info!(
                 path = %self.path.display(),
-                "the write-ahead log of auth.sqlite is cut"
+                "the write-ahead log of the state file is cut"
             ),
             _ => {}
         }
@@ -1218,7 +1214,7 @@ impl AuthStore {
                 // The question is whether one can log in, and this asked whether a row
                 // existed. A damaged verifier is a row that exists and answers nothing, so
                 // the start wrote a token because nobody could log in and this call refused
-                // it because somebody was there. Deleting `auth.sqlite` was the only way out
+                // it because somebody was there. Deleting the file of the accounts was the only way out
                 // and no message said so. Found by review. One function answers the question
                 // for both callers now.
                 if administrator_can_log_in_on(transaction)? {

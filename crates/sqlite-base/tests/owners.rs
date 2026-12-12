@@ -1,7 +1,7 @@
 //! Who opens each SQLite store, and who gets a raw connection.
 //!
 //! The open of this crate hands out a raw `rusqlite::Connection`. Each store has one owner, the
-//! crate whose type opens it for writes: `state` owns `control.sqlite` of an older build, and
+//! crate whose type opens it for writes: `state` owns the ledger file of an older build, and
 //! `query-log` owns `telemetry.sqlite`. The parts `auth`, `control`, `record_times` and `serials`
 //! of the state file are opened by their owner types alone. The backup, the restore, the rewrite
 //! and the open of the state file at a start reach every store as an administrator. And no
@@ -408,7 +408,7 @@ const SITES: &[(&str, &str, Role)] = &[
     ),
     // The fixtures of the ledger in the state file: the file of a test with the ledger, with the
     // ledger at given steps, with every part but `serials`, with the part `serials` dropped, and a
-    // `control.sqlite` of an older build.
+    // ledger file of an older build.
     (
         "crates/state/src/state_file/testing.rs",
         "control",
@@ -448,7 +448,7 @@ const SITES: &[(&str, &str, Role)] = &[
     (
         "crates/state/src/auth/older.rs",
         "older_accounts_file",
-        Role::Owner("auth.sqlite"),
+        Role::Owner("accounts file of an older build"),
     ),
     (
         "crates/state/src/state_file/testing.rs",
@@ -600,8 +600,8 @@ const SITES: &[(&str, &str, Role)] = &[
 
 /// The module of each store: the files whose path starts so may own it.
 const MODULES: [(&str, &str); 3] = [
-    ("auth.sqlite", "crates/state/src/auth"),
-    ("control.sqlite", "crates/state/src/control"),
+    ("accounts file of an older build", "crates/state/src/auth"),
+    ("ledger file of an older build", "crates/state/src/control"),
     ("telemetry.sqlite", "crates/query-log/src/"),
 ];
 
@@ -1575,7 +1575,7 @@ fn site_problems(
 }
 
 /// Each site that opens a connection is a row of `SITES`, each row matches a site, and an owner
-/// opens only from the module of its store. Break: a `Connection::open` of `control.sqlite` in
+/// opens only from the module of its store. Break: a `Connection::open` of the ledger file of an older build in
 /// `state::witness`, and this fails.
 #[test]
 fn each_store_is_opened_by_its_owner_or_an_administrator() {
@@ -1778,8 +1778,11 @@ fn a_site_that_breaks_a_rule_of_the_parts_fails() {
             .is_some_and(|line| line.contains("outside"))
     );
     assert!(
-        found("crates/state/src/auth_lock.rs", Role::Owner("auth.sqlite"))
-            .is_some_and(|line| line.contains("outside"))
+        found(
+            "crates/state/src/auth_lock.rs",
+            Role::Owner("accounts file of an older build")
+        )
+        .is_some_and(|line| line.contains("outside"))
     );
     assert!(
         found("crates/state/src/control.rs", Role::Part("auth"))
@@ -1800,8 +1803,11 @@ fn a_site_that_breaks_a_rule_of_the_parts_fails() {
             .is_some_and(|line| line.contains("no backup"))
     );
     assert!(
-        found("crates/state/src/witness.rs", Role::Owner("control.sqlite"))
-            .is_some_and(|line| line.contains("outside"))
+        found(
+            "crates/state/src/witness.rs",
+            Role::Owner("ledger file of an older build")
+        )
+        .is_some_and(|line| line.contains("outside"))
     );
     assert!(in_module(
         "crates/state/src/part_copy/attach.rs",
@@ -1821,7 +1827,7 @@ fn a_site_that_breaks_a_rule_of_the_parts_fails() {
         (
             "crates/state/src/auth.rs",
             "old",
-            Role::Owner("auth.sqlite"),
+            Role::Owner("accounts file of an older build"),
         ),
         ("crates/state/src/backup.rs", "copy", Role::Administrator),
         ("crates/state/src/rewrite.rs", "start", Role::Administrator),

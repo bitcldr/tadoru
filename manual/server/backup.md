@@ -255,7 +255,7 @@ witness of the node. It puts no file of it in place, as [The serial witness](#th
 says. Where the part is no witness that a restore can read, the backup leaves the copy out. It says
 so on a line of its own. A state root with no state file, or a state file with no part `serials`,
 gives an archive with no copy. An archive of an older build, which kept the witness in
-`witness-copy/serials.sqlite`, is refused before the restore changes anything. Restore it with the
+`witness-copy/`, is refused before the restore changes anything. Restore it with the
 build that wrote it, or make a new backup.
 
 The query log is left out unless `--include-telemetry` asks for it. It is the one an
@@ -359,7 +359,7 @@ file. In the first cases the file is whole at the last step that committed. The 
 tries the upgrade again at its start. Where the restore cannot fold the staged log into one file, it
 stops and replaces nothing. [Troubleshooting](troubleshooting.md) lists the notes.
 
-An archive holds `auth.sqlite` as the backup's copy of it ended, and that copy comes before the
+An archive holds the part `auth` as the backup's copy of it ended, and that copy comes before the
 archive is written. The archive keeps what a later change removed: a removed account, an old
 password, a session that ended or a revoked token. That holds also where the archive ended after
 the change. A change before the copy left no verifier in the space that it freed, so the archive
@@ -702,7 +702,7 @@ removes and writes each file relative to a directory it opened, and follows no l
 Right after it takes the state root's lock, a restore takes `auth.gate` and `auth.lock` in the
 state root. A preview does too. Each holds them until it is done. An `accounts` command holds the lock
 while it runs, and refuses while a restore holds either. So no account changes while the restore
-can replace `auth.sqlite`. Where an `accounts` command runs, the restore waits for it, and says so
+can replace `state.sqlite`. Where an `accounts` command runs, the restore waits for it, and says so
 on standard error. A new `accounts` command is refused while it waits.
 
 A retry of a restore that stopped needs the passphrase file of the first run, where the first run
@@ -922,11 +922,12 @@ reason.
 
 ### Going back to an older build
 
-An older build does not run on the state root of this build. This build keeps the ledger in the part
-`control` of `state.sqlite`. The build before this one kept the ledger in `control.sqlite`, and
-refuses that state file at its start, because it holds a part that the older build keeps in a file
-of its own. An older build also refuses the new settings of `zone.toml`, and reads a journal frame
-with notes as damage. So the way back takes the older binary and a fresh state root:
+Do not run an older build on the state root of this build. This build keeps the ledger in the part
+`control` of `state.sqlite`. The build before this one kept the ledger in a file of its own, which
+this build never opens and leaves as it was. No check makes the older build refuse the state root
+of this build, so it can start on its own old files and serve what they held. An older build also
+refuses the new settings of `zone.toml`, and reads a journal frame with notes as damage. So the way
+back takes the older binary and a fresh state root:
 
 1. Stop the server of this build. Move its state root aside, and keep it unchanged.
 2. Install the older binary.
@@ -934,16 +935,16 @@ with notes as damage. So the way back takes the older binary and a fresh state r
    state root and a new, empty config root.
 4. Start the older server on the new roots.
 
-The restore loses each change after that archive. The older restore refuses the state root of this
-build, because its state file holds the part `control`, so step 3 needs the new roots. The journals
+The restore loses each change after that archive. Step 3 needs the new roots, so that the older
+build finds none of the files of this build. The journals
 of the state root of this build stay in it, apart, and no build reads them. Each zone that took
 updates comes back as on a new machine.
 
-A build from before the merge of a zone file also keeps the ledger in `control.sqlite`, so the
+A build from before the merge of a zone file also keeps the ledger in a file of its own, so the
 same way back holds for it: a fresh state root, never the one of this build. Nothing is known to
 refuse the root of this build to that build, or to its restore, so step 1 is yours to keep.
 
-A build from before allow lists also keeps the ledger in `control.sqlite`, so the same way back
+A build from before allow lists also keeps the ledger in a file of its own, so the same way back
 holds. Such a build does not know `action` of a source or `enabled` of `blocking.toml`, and holds
 each file of the config root to 4 MiB. You can take the configuration of this build along, rather
 than the one of an older archive. While this build runs, first make the changes that

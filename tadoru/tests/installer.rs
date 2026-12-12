@@ -1216,11 +1216,11 @@ impl Machine {
                 let line = |message: &str| {
                     if self.service.json_log {
                         format!(
-                            "{{\"timestamp\":\"2026-11-30T10:00:00Z\",\"level\":\"INFO\",\"message\":\"{message}\",\"database\":\"/var/lib/tadoru/control.sqlite\",\"version\":3,\"target\":\"state::open\"}}"
+                            "{{\"timestamp\":\"2026-11-30T10:00:00Z\",\"level\":\"INFO\",\"message\":\"{message}\",\"database\":\"/var/lib/tadoru/state.sqlite\",\"version\":3,\"target\":\"state::open\"}}"
                         )
                     } else {
                         format!(
-                            "2026-11-30T10:00:00Z  INFO state::open: {message} database=/var/lib/tadoru/control.sqlite version=3"
+                            "2026-11-30T10:00:00Z  INFO state::open: {message} database=/var/lib/tadoru/state.sqlite version=3"
                         )
                     }
                 };

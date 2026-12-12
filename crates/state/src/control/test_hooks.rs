@@ -14,7 +14,7 @@ use rusqlite::Connection;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use sqlite_base::part::Part;
 
-use super::{ControlStore, FILE};
+use super::ControlStore;
 use crate::error::StoreError;
 use crate::part_lock::Taken;
 
@@ -56,7 +56,7 @@ thread_local! {
 fn key(state_root: &Path) -> PathBuf {
     std::fs::canonicalize(state_root)
         .unwrap_or_else(|_| state_root.to_path_buf())
-        .join(FILE)
+        .join(crate::state_file::STATE_FILE)
 }
 
 /// The ledger of the database `path` of a store.

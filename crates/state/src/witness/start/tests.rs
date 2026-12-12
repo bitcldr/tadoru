@@ -113,7 +113,10 @@ fn a_first_start_makes_the_part_and_the_mark_tells_the_next_ones_apart() {
         control(&dir).witness_since().unwrap(),
         Some(UnixSeconds::new(NOW - 10))
     );
-    assert!(!dir.path().join(FILE).exists(), "no file of an older build");
+    assert!(
+        !dir.path().join(crate::older_build::SERIALS).exists(),
+        "no file of an older build"
+    );
 }
 
 /// Leave the sign of a root that a server ran on, its `generations/current`, so a start that finds
@@ -715,12 +718,16 @@ fn a_part_of_the_first_step_reads_and_a_gap_in_it_is_damage() {
 #[test]
 fn a_start_beside_the_file_of_an_older_build_leaves_it() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join(FILE), b"the witness of an older build").unwrap();
+    std::fs::write(
+        dir.path().join(crate::older_build::SERIALS),
+        b"the witness of an older build",
+    )
+    .unwrap();
     let first = start(&dir);
     assert_eq!(first.found, WitnessFound::Lost { moved: vec![] });
     assert!(first.store.file().unwrap().history_lost.is_some());
     assert_eq!(
-        std::fs::read(dir.path().join(FILE)).unwrap(),
+        std::fs::read(dir.path().join(crate::older_build::SERIALS)).unwrap(),
         b"the witness of an older build"
     );
 }
@@ -768,10 +775,10 @@ fn a_kept_witness_that_is_gone_at_the_restore_comes_back_with_the_mark() {
 /// The check before the mark plans what the build does for a witness that the preflight read as
 /// kept and that the file holds no more: a new witness, whose part comes back with the mark, and
 /// never the witness of the file. Break: map `Kept` to the witness of the file where the file holds
-/// no part, and the plan is `InPlace`.
+/// no part, and the plan is `Renewed`.
 #[test]
 fn the_check_of_a_kept_witness_that_the_file_holds_no_more_plans_its_salvage() {
-    use crate::state_file::{Emptying, RestoreWitness};
+    use crate::state_file::{RestoreWitness, StateFilePlan};
     let dir = tempfile::tempdir().unwrap();
     with_a_row(&dir);
     no_part(&dir);
@@ -779,8 +786,8 @@ fn the_check_of_a_kept_witness_that_the_file_holds_no_more_plans_its_salvage() {
     let planned =
         crate::state_file::testing::restore_plan(&pinned, false, RestoreWitness::Kept).unwrap();
     assert_eq!(planned.finishing, None);
-    match planned.emptying {
-        Emptying::Salvage {
+    match planned.plan {
+        StateFilePlan::Salvage {
             file,
             problem,
             of_witness: true,

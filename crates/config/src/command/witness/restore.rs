@@ -486,7 +486,7 @@ impl WitnessRestore<'_> {
         Ok(preflight)
     }
 
-    /// The scratch copies of the dry run: `control.sqlite` of `state_root`, with its side files,
+    /// The scratch copies of the dry run: the ledger file of `state_root`, with its side files,
     /// and the ledger in `staged` that the restore puts in place, copied into `scratch` and opened
     /// there. `staged` is the directory of that ledger, or `state_root` itself where the archive
     /// carries none and the ledger here stays. The caller holds the lock of the state root, so no
@@ -880,7 +880,7 @@ pub(super) fn no_room(error: &StoreError) -> bool {
 /// A step of the preflight that writes on the stores, where a test can make the next write fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
-    /// The open of the copy of `control.sqlite`, which can make its `-shm` or migrate it.
+    /// The open of the copy of the ledger, which can make its `-shm` or migrate it.
     Open,
     /// The settle of the audit rows of this node.
     Settle,

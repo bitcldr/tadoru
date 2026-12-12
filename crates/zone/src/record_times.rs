@@ -15,7 +15,7 @@ use crate::journal::{Kind, Transaction};
 use crate::{RecordKey, Zone, key_of, record_key};
 
 /// The tag that the digest of an identity starts with. It names the version of the encoding, and
-/// the schema version of `record_times.sqlite` names the same version, so a new encoding is a new
+/// the schema version of the part `record_times` names the same version, so a new encoding is a new
 /// tag and a new schema.
 pub const RECORD_IDENTITY_TAG: &[u8] = b"tadoru/record-times/1";
 

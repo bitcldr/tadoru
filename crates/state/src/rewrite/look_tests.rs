@@ -28,7 +28,7 @@ fn a_link_at_the_store_is_refused() {
 }
 
 /// A copy left by a rewrite that stopped, with no store beside it, is deleted by the sweep, and the
-/// look finds no store. A copy of `auth.sqlite` holds verifiers. Break: the return for a missing
+/// look finds no store. A copy of the state file holds verifiers. Break: the return for a missing
 /// store before the sweep.
 #[test]
 fn a_copy_left_with_no_store_is_deleted() {

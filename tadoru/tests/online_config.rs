@@ -592,7 +592,7 @@ fn making_an_administrator_settles_the_setup_token() {
 /// Every account command works while the server runs, reads and writes alike.
 ///
 /// The state root's lock is about configuration generations, which no database orders
-/// for us. An account is a few statements in `auth.sqlite`, and SQLite orders those, so
+/// for us. An account is a few statements in the state file, and SQLite orders those, so
 /// these commands take no lock at all. Found by the
 /// maintainer.
 #[test]

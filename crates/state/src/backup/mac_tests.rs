@@ -13,7 +13,7 @@ const CHEAP: Cost = Cost {
 };
 
 /// The archive that `tadoru backup` wrote at b924d293d, before the MAC: alice as a viewer, a sealed
-/// `auth.sqlite`, and the passphrase below. Made once by the binary of that commit, and never
+/// accounts file, and the passphrase below. Made once by the binary of that commit, and never
 /// written again.
 const FIXTURE: &str = "tests/fixtures/archive-b924d293d.tar.gz";
 const FIXTURE_PASSPHRASE: &str = "the passphrase of the archive of b924d293d";
@@ -571,8 +571,8 @@ fn without_a_passphrase_nothing_is_checked() {
 
 /// The archive that b924d293d wrote: refused with a passphrase by default for its MAC, and with
 /// `WithoutMac::Accept`, after one run at the frozen settings, and with no passphrase, for its
-/// `control.sqlite`, the first file of an older build that it names: it comes from an older build,
-/// which kept the ledger in a file of its own. Break: take an archive that names `control.sqlite`.
+/// the ledger file, the first file of an older build that it names: it comes from an older build,
+/// which kept the ledger in a file of its own. Break: take an archive that names that file.
 #[test]
 fn an_archive_of_b924d293d_is_refused_as_one_of_an_older_build() {
     let archive = fixture();
@@ -585,7 +585,10 @@ fn an_archive_of_b924d293d_is_refused_as_one_of_an_older_build() {
         "{error}"
     );
 
-    let older = "control.sqlite is the file of the ledger of an older build";
+    let older = format!(
+        "{} is the file of the ledger of an older build",
+        crate::older_build::CONTROL
+    );
     let before = runs();
     let error = refusal(stage_with(
         &archive,
@@ -595,16 +598,16 @@ fn an_archive_of_b924d293d_is_refused_as_one_of_an_older_build() {
     ));
     assert_eq!(runs(), before + 1);
     assert!(
-        error.contains(older) && error.contains("comes from an older build"),
+        error.contains(&older) && error.contains("comes from an older build"),
         "{error}"
     );
     let error = refusal(stage(&archive, "0.1.0", None));
-    assert!(error.contains(older), "{error}");
+    assert!(error.contains(&older), "{error}");
 }
 
-/// An archive whose manifest names `auth.sqlite`, the file of the accounts of an older build, and
-/// no `control.sqlite`, is refused as one of an older build, with words that name the file of the
-/// accounts. Break: drop the check of `auth.sqlite`.
+/// An archive whose manifest names the file of the accounts of an older build, and
+/// not the ledger file, is refused as one of an older build, with words that name the file of the
+/// accounts. Break: drop the check of that file.
 #[test]
 fn an_archive_that_names_the_older_file_of_the_accounts_is_refused() {
     let (dir, _what, archive, backed) = written_at(CHEAP);
@@ -615,12 +618,12 @@ fn an_archive_that_names_the_older_file_of_the_accounts_is_refused() {
         .iter_mut()
         .find(|entry| entry.path == accounts_entry())
         .unwrap()
-        .path = PathBuf::from(crate::auth::FILE);
+        .path = PathBuf::from(crate::older_build::AUTH);
     assert!(
         manifest
             .entries
             .iter()
-            .all(|entry| entry.path != Path::new(crate::control::FILE))
+            .all(|entry| entry.path != Path::new(crate::older_build::CONTROL))
     );
     changed(&archive, &crafted, |name, bytes| match name {
         MANIFEST => Some(text_of(&manifest)),
@@ -628,8 +631,10 @@ fn an_archive_that_names_the_older_file_of_the_accounts_is_refused() {
     });
     let error = refusal(stage(&crafted, "0.1.0", None));
     assert!(
-        error.contains("auth.sqlite is the file of the accounts of an older build")
-            && error.contains("comes from an older build"),
+        error.contains(&format!(
+            "{} is the file of the accounts of an older build",
+            crate::older_build::AUTH
+        )) && error.contains("comes from an older build"),
         "{error}"
     );
 }

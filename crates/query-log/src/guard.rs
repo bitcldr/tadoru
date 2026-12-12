@@ -3,7 +3,7 @@
 //! With `temp_store = MEMORY`, SQLite sorts in the heap of the process, and does not spill to a
 //! file as it does with a temporary directory: its sorter has no bound then, and `cache_size` does
 //! not bound it. SQLite has no limit of memory for one connection, and its limit of the heap is one
-//! for the whole process, which would fail the writes of `control.sqlite` and `auth.sqlite` too.
+//! for the whole process, which would fail the writes of the state file too.
 //! So two bounds of its own:
 //!
 //! - **A guard per statement.** A progress handler reads the resident size of the process from

@@ -1,7 +1,7 @@
 //! The way back to an older build, through the binaries. Each test takes an older build from a
 //! variable and runs at the check of a release:
 //!
-//! - `TADORU_OLD_BINARY`: a build before schema 24 of `control.sqlite`, such as one of schema 23.
+//! - `TADORU_OLD_BINARY`: a build before schema 24 of the ledger, such as one of schema 23.
 //!   The way back of the lists needs
 //!   it to be from before the key `action` of a source too, such as the parent of `b6dc7bf9c`,
 //!   which is before schema 24 as well, so one build serves both.
@@ -175,82 +175,6 @@ fn digests(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
-/// What each store under `root` holds, by its path: its `user_version` and `application_id`, each
-/// row of `sqlite_master`, and each table and each row of it, in order, as SQLite gives them. A store keeps its data whatever its write-ahead log and its pages did, so this
-/// is what an open that changes nothing leaves as it was. The other files go by their octets.
-fn held(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<String>> {
-    let mut found = std::collections::BTreeMap::new();
-    for (path, octets) in digests(root) {
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if name.ends_with("-wal") || name.ends_with("-shm") {
-            continue;
-        }
-        if !name.ends_with(".sqlite") {
-            found.insert(path, vec![format!("{octets:?}")]);
-            continue;
-        }
-        let connection = rusqlite::Connection::open_with_flags(
-            &path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
-        let pragma = |name: &str| -> i64 {
-            connection
-                .query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
-                .unwrap()
-        };
-        let mut lines = vec![
-            format!("user_version {}", pragma("user_version")),
-            format!("application_id {}", pragma("application_id")),
-        ];
-        let master: Vec<String> = connection
-            .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
-            .unwrap()
-            .query_map([], |row| {
-                Ok(format!(
-                    "{}|{}|{}|{:?}",
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?
-                ))
-            })
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        lines.extend(master);
-        let tables: Vec<(String, String)> = connection
-            .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY name")
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        for (table, sql) in tables {
-            lines.push(sql);
-            let mut statement = connection
-                .prepare(&format!("SELECT * FROM \"{table}\" ORDER BY 1"))
-                .unwrap();
-            let columns = statement.column_count();
-            let rows: Vec<String> = statement
-                .query_map([], |row| {
-                    Ok((0..columns)
-                        .map(|at| {
-                            format!("{:?}", row.get::<_, rusqlite::types::Value>(at).unwrap())
-                        })
-                        .collect::<Vec<_>>()
-                        .join("|"))
-                })
-                .unwrap()
-                .map(Result::unwrap)
-                .collect();
-            lines.extend(rows);
-        }
-        found.insert(path, lines);
-    }
-    found
-}
-
 /// Copy the tree `from` to `to`, as `cp -a` does.
 fn copied(from: &Path, to: &Path) {
     let status = Command::new("cp")
@@ -262,12 +186,31 @@ fn copied(from: &Path, to: &Path) {
     assert!(status.success());
 }
 
-/// The way back through a start: the older build makes an archive, and this
-/// build upgrades a copy of its root at a start. The older build refuses to start on the upgraded
-/// copy, and names both versions of the schema. It restores the archive into a fresh state root,
-/// and the older server starts on it. The upgraded copy holds what this build left in it: each
-/// store the same tables and rows, and each other file the same octets. Break: this build in place
-/// of the older one, which reads the upgraded root.
+/// The files under `state` whose name begins with a name of `state::older_build::FILES`, which are
+/// the files of an older build and their side files, with their octets.
+fn older_files(state: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    digests(state)
+        .into_iter()
+        .filter(|(path, _)| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            state::older_build::FILES
+                .iter()
+                .any(|older| name.starts_with(older))
+        })
+        .collect()
+}
+
+/// The way back from this build. No older build is started on the root that this build started
+/// on: nothing makes it refuse that root, so the supported way back is the archive of the older
+/// build, restored into a fresh root.
+///
+/// The older build makes a node with a zone and an archive. A copy of the node, without the
+/// `owner.sqlite` that the older build leaves, which stops this build at its start by design, is
+/// started by this build. This build keeps `tadoru health` at exit 0 there, though its witness
+/// of the serials found no file of the older build to read, and leaves each file of
+/// `state::older_build::FILES`, and each side file of one, byte for byte. The older build then
+/// restores its archive into a fresh root and starts on it. Break: this build that opens, writes
+/// or deletes a file of an older build.
 #[test]
 #[ignore = "needs an older build, named by TADORU_OLD_BINARY"]
 fn the_way_back_takes_an_archive_of_the_older_build_and_a_fresh_root() {
@@ -287,57 +230,29 @@ fn the_way_back_takes_an_archive_of_the_older_build_and_a_fresh_root() {
         String::from_utf8_lossy(&made.stderr)
     );
 
+    // The copy that this build can start on: the lock of an older build is no file of the node.
     let upgraded = dir.path().join("upgraded");
     copied(&older, &upgraded);
-    Server::start(Path::new(NEW), &upgraded).stop();
-    let after_the_upgrade = held(&upgraded.join("state"));
-
-    // The older build refuses the upgraded root at the open, and names both versions.
-    let schema: i64 = rusqlite::Connection::open(upgraded.join("state/control.sqlite"))
-        .unwrap()
-        .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    let mut refused = Command::new(&old)
-        .arg("--data-dir")
-        .arg(&upgraded)
-        .arg("--runtime-dir")
-        .arg(upgraded.join("run"))
-        .env_remove("TADORU_LOG_FORMAT")
-        .env_remove("RUST_LOG")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let status = loop {
-        if let Some(status) = refused.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() > deadline {
-            let _ = refused.kill();
-            panic!("the older server ran on the upgraded root");
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    let mut said = String::new();
-    refused
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut said)
-        .unwrap();
-    assert!(!status.success());
+    std::fs::remove_file(upgraded.join("state").join(state::owner::OLDER)).unwrap();
+    let before = older_files(&upgraded.join("state"));
     assert!(
-        said.contains(&format!(
-            "is at schema version {schema} and this build knows"
-        )),
-        "{said}"
+        before
+            .keys()
+            .any(|path| path.ends_with(state::older_build::CONTROL)),
+        "the older build left no ledger file: {before:?}"
     );
+    let server = Server::start(Path::new(NEW), &upgraded);
+    let health = run(Path::new(NEW), &upgraded, &["health"]);
     assert!(
-        said.contains("An older build must not run against a newer database"),
-        "{said}"
+        health.status.success(),
+        "{}",
+        String::from_utf8_lossy(&health.stdout)
+    );
+    server.stop();
+    assert_eq!(
+        older_files(&upgraded.join("state")),
+        before,
+        "this build changed a file of an older build"
     );
 
     // The way back: the archive of the older build, into a fresh root.
@@ -361,14 +276,6 @@ fn the_way_back_takes_an_archive_of_the_older_build_and_a_fresh_root() {
         String::from_utf8_lossy(&health.stdout)
     );
     server.stop();
-
-    let now = held(&upgraded.join("state"));
-    let changed: Vec<&PathBuf> = now
-        .keys()
-        .chain(after_the_upgrade.keys())
-        .filter(|path| now.get(*path) != after_the_upgrade.get(*path))
-        .collect();
-    assert!(changed.is_empty(), "the upgraded root changed: {changed:?}");
 }
 
 /// The uid of this process, as the socket of a server tells it to the server.
@@ -698,7 +605,7 @@ fn large_list() -> String {
 /// allow source with its file, the delete of the large list with its file, and one `PATCH` that
 /// writes `ads.example.com` as an `[[allow]]` entry, the nearest form that the older build has, and
 /// sends `enabled` as `null`, which leaves its line as a comment. An older build is before schema
-/// 24 of `control.sqlite` too, so it refuses the state root of this build. So the older build
+/// 24 of the ledger too, and nothing makes it refuse the state root of this build. So the older build
 /// starts on a copy of the config root that this build wrote, with a fresh state root, as a first
 /// start, as "Going back to an older build" of `manual/server/backup.md` says. It blocks
 /// `tracker.example.com`, answers `ads.example.com` and `big.example.org` normally, and names no

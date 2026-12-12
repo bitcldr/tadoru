@@ -136,15 +136,15 @@ pub fn witness_dropped(state_root: &Path) -> Result<(), StoreError> {
     connection.execute_batch(&statements).map_err(failed)
 }
 
-/// Make `control.sqlite` in `state_root`, the file of the ledger of a build before the ledger moved
-/// into the state file, with every step of the ledger and no row: the file that `tadoru rewrite`
-/// still takes with `--only control`, and that a start leaves as it is.
+/// Make the file of the ledger of an older build in `state_root`, a build before the ledger moved
+/// into the state file, with every step of the ledger and no row: the file that a start leaves as
+/// it is.
 ///
 /// # Errors
 ///
 /// The errors of the open.
 pub fn older_ledger_file(state_root: &Path) -> Result<(), StoreError> {
-    let path = state_root.join(crate::control::FILE);
+    let path = state_root.join(crate::older_build::CONTROL);
     drop(crate::open::open(
         &path,
         crate::open::Durability::Flush,

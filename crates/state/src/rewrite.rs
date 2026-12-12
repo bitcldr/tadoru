@@ -711,7 +711,7 @@ fn sort_out(root: &Root, file: &str, name: String) -> Result<Swept, String> {
 }
 
 /// Delete what a rewrite of `file` that stopped left: the copy and its side files, each a link as
-/// a link, and a file that its publication held aside. A copy of `auth.sqlite` holds verifiers, so
+/// a link, and a file that its publication held aside. A copy of the state file holds verifiers, so
 /// this runs whether the store is there or not.
 ///
 /// A file held aside is the old file of the store, which goes; the copy, which goes where nobody

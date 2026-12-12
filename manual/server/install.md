@@ -526,7 +526,7 @@ sudo cat /var/lib/tadoru/setup-token   # the systemd unit
 The first start of a new build can bring each database under the state root up to the schema of
 that build. The log shows a `migrating` line before each step and a `migrated` line after it. On
 a large [ledger](glossary.md#ledger), this start takes longer. On the test machine, a
-`control.sqlite` of 1,000,000 commands took about 7 seconds with the file already in memory, and
+ledger of 1,000,000 commands took about 7 seconds with the file already in memory, and
 about 10 seconds where it came from a build before the prune of the ledger. A first start reads the whole file
 from disk, so on slow storage, such as an SD card, it can take many times longer.
 
@@ -536,7 +536,7 @@ next start runs it again. If a step fails, the server does not start.
 [Troubleshooting](troubleshooting.md) says what the message means.
 
 The server deletes old commands of dynamic updates, of ACME, of aging, of
-[serial witness](glossary.md#serial-witness) moves and of expiry sweeps from `control.sqlite`.
+[serial witness](glossary.md#serial-witness) moves and of expiry sweeps from the ledger.
 It deletes none in the first 7 days and 1 hour after each start. So the ledger stops growing only
 on a server that runs that long. After an upgrade, the first start stamps up to 1,000 finished
 commands, and each later tick goes on with the rest. Each command then waits that long from its own
@@ -874,14 +874,15 @@ it while the server is stopped. The next start then begins again from the root k
 the server. A root key that the server learned after its build waits its 30 days again. The file
 belongs to one machine, so a backup does not carry it and a restore does not replace it.
 
-The server keeps the serial witness in `STATE/serials.sqlite`, at mode 0600: the first and the
+The server keeps the serial witness in the part `serials` of `STATE/state.sqlite`, at mode 0600: the first and the
 last serial that each zone served. The first start of a build with the witness makes it, and the
 log says `made the serial witness, and the zones start their history now`. Do not delete it. A
 start that finds it gone stops every zone until `tadoru zone witness accept` or `raise` names it,
 as [A zone that the serial witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops)
 says. The file belongs to one machine: a backup carries a copy, and a restore merges the copy into
-it and never replaces it. A start moves a file that does not read aside to
-`STATE/serials.sqlite.damaged`, which the server never reads.
+it and never replaces it. A start that finds the part damaged makes it again with the mark of a
+lost history, so the zones stop as they do for a lost witness, and it moves the old file aside
+where the troubleshooting page says.
 
 With `log_file_days` above 0 in `node.toml`, the server writes the log to `STATE/logs/`. It writes
 one file a day, `tadoru-YYYY-MM-DD.log`, at mode 0600, in a directory at mode 0700. It keeps

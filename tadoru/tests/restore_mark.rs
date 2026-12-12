@@ -65,7 +65,7 @@ fn a_start_over_the_mark_of_a_restore_refuses() {
     for name in [
         "owner.lock",
         "prune.lock",
-        "auth.sqlite",
+        "state.sqlite-wal",
         "telemetry.sqlite",
     ] {
         assert!(!state_root.join(name).exists(), "{name}");

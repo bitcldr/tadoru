@@ -91,7 +91,7 @@ const ANSWER_ALLOWANCE: Duration = Duration::from_millis(500);
 const STOPPING: Duration = Duration::from_secs(5);
 
 /// Stop the runtime: its tasks, and its blocking threads for `STOPPING` at most. A read of
-/// `auth.sqlite` that a held store keeps on its blocking thread does not hold the stop past that.
+/// the accounts that a held store keeps on its blocking thread does not hold the stop past that.
 /// Dropping the runtime instead waits for every blocking thread, for ever.
 fn stop_runtime(runtime: tokio::runtime::Runtime) {
     runtime.shutdown_timeout(STOPPING);
@@ -945,7 +945,7 @@ fn claim_state(roots: &Roots) -> Result<config::Owner, Box<dyn std::error::Error
 
     let owner = owned_and_whole(roots)?;
     state::backup::restore_staging_swept(&roots.state.path);
-    // A copy that a rewrite left when it stopped, before any store opens: a copy of `auth.sqlite`
+    // A copy that a rewrite left when it stopped, before any store opens: a copy of the state file
     // holds verifiers, and no store reads it. A failure is said and the start goes on. A
     // publication that a rewrite left unresolved stops the start before any store opens, so no
     // server writes a store whose other version waits aside. A copy that does not delete is said,
@@ -1023,7 +1023,7 @@ fn open_node(roots: &Roots, auth: state::AuthStore) -> Result<Opened, Box<dyn st
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    // The cut of the write-ahead log of `auth.sqlite` at the start, and its retry every minute.
+    // The cut of the write-ahead log of the state file at the start, and its retry every minute.
     runtime.spawn(auth_log::watch(Arc::downgrade(&auth), auth_log::EVERY));
     Ok(Opened {
         runtime,

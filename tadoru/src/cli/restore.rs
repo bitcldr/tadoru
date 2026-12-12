@@ -576,7 +576,7 @@ fn sweep_listed(
     print_lines(&deletion_lines(
         staged,
         &roots.state.path,
-        times.emptying(),
+        times.file_plan(),
     )?);
     // The accounts of the archive, where this run opened them: no file of the archive carries
     // them in place, so the list of the files that it replaces does not name them.
@@ -615,15 +615,15 @@ fn sweep_listed(
 pub(super) struct TimesPlan {
     blockers: Vec<PathBuf>,
     /// `None` where a blocker stands, which refuses the restore first. The error is the refusal.
-    emptying: Option<Result<state::state_file::Planned, String>>,
+    file_plan: Option<Result<state::state_file::Planned, String>>,
 }
 
 impl TimesPlan {
     /// What the restore does with the state file, where it would not refuse.
-    pub(super) fn emptying(&self) -> Option<&state::state_file::Planned> {
-        self.emptying
+    pub(super) fn file_plan(&self) -> Option<&state::state_file::Planned> {
+        self.file_plan
             .as_ref()
-            .and_then(|emptying| emptying.as_ref().ok())
+            .and_then(|file_plan| file_plan.as_ref().ok())
     }
 }
 
@@ -650,7 +650,7 @@ pub(super) fn times_planned(
     let leaves_witness = witnessed.copy || put_back_marked;
     let decide =
         |here: &state::WitnessHere| config::decided_here(here, leaves_witness, witnessed.now);
-    let (emptying, here) = match blockers.is_empty() {
+    let (file_plan, here) = match blockers.is_empty() {
         false => (None, None),
         true => match state::state_file::restore_preview(
             pinned,
@@ -663,7 +663,13 @@ pub(super) fn times_planned(
             Err(error) => (Some(Err(unread_refusal(&error))), None),
         },
     };
-    Ok((TimesPlan { blockers, emptying }, here))
+    Ok((
+        TimesPlan {
+            blockers,
+            file_plan,
+        },
+        here,
+    ))
 }
 
 /// What the plan of the times reads to decide for the serial witness, as the preflight decides: the
@@ -717,7 +723,7 @@ fn refusals_named(
     // mark, and the preview names it.
     let TimesPlan {
         blockers: times_blockers,
-        emptying,
+        file_plan,
     } = times;
     refused_or_named(
         yes,
@@ -734,7 +740,7 @@ fn refusals_named(
     )?;
     // A state file that the restore cannot replace: it refuses the restore before the mark, and the
     // preview names it.
-    let times_unread = emptying.and_then(Result::err);
+    let times_unread = file_plan.and_then(Result::err);
     refused_or_named(
         yes,
         times_unread.clone(),
@@ -1242,7 +1248,6 @@ pub(super) fn accounts_lock(
     command: &str,
     take: impl FnOnce(&mut dyn FnMut()) -> Result<state::auth_lock::AuthLock, state::StoreError>,
 ) -> Result<state::auth_lock::AuthLock, String> {
-    let lock = roots.state.path.join(state::auth_lock::FILE);
     take(&mut || {
         #[cfg(test)]
         RESTORE_WAITS.with(|told| {
@@ -1250,14 +1255,20 @@ pub(super) fn accounts_lock(
                 let _ = told.send(());
             }
         });
-        eprintln!(
-            "tadoru {command}: an account command is using {}, and holds {}. The {command} waits \
-             for it to finish",
-            roots.state.path.join(state::auth::FILE).display(),
-            lock.display()
-        );
+        eprintln!("{}", accounts_wait_line(roots, command));
     })
     .map_err(|error| error.to_string())
+}
+
+/// What a restore or a rewrite says while it waits for an account command: the command holds the
+/// lock of the accounts, and uses the state file that holds them.
+pub(super) fn accounts_wait_line(roots: &Roots, command: &str) -> String {
+    format!(
+        "tadoru {command}: an account command is using {}, and holds {}. The {command} waits for \
+         it to finish",
+        roots.state.path.join(state::STATE_FILE).display(),
+        roots.state.path.join(state::auth_lock::FILE).display()
+    )
 }
 
 #[cfg(test)]
@@ -1423,14 +1434,14 @@ fn times_lines(times: Option<&state::state_file::Planned>) -> Vec<String> {
             ),
         });
     }
-    match times.map(|times| &times.emptying) {
-        None | Some(state::state_file::Emptying::NoFile) => {}
-        Some(state::state_file::Emptying::InPlace { file }) => lines.push(format!(
+    match times.map(|times| &times.plan) {
+        None | Some(state::state_file::StateFilePlan::NoFile) => {}
+        Some(state::state_file::StateFilePlan::Renewed { file }) => lines.push(format!(
             "a new state file with the accounts of this node and no time of records takes the \
              place of {}, and the old one goes aside",
             file.display()
         )),
-        Some(state::state_file::Emptying::Salvage {
+        Some(state::state_file::StateFilePlan::Salvage {
             file,
             problem,
             of_witness: true,
@@ -1440,7 +1451,7 @@ fn times_lines(times: Option<&state::state_file::Planned>) -> Vec<String> {
              the old one goes aside",
             file.display()
         )),
-        Some(state::state_file::Emptying::Salvage {
+        Some(state::state_file::StateFilePlan::Salvage {
             file,
             problem,
             of_witness: false,
@@ -1449,7 +1460,7 @@ fn times_lines(times: Option<&state::state_file::Planned>) -> Vec<String> {
              in it takes its place, and the old one goes aside",
             file.display()
         )),
-        Some(state::state_file::Emptying::Replaced { file, witness }) => {
+        Some(state::state_file::StateFilePlan::Replaced { file, witness }) => {
             lines.push(replaced_line(file, *witness));
         }
     }

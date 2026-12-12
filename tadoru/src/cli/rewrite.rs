@@ -2,8 +2,7 @@
 //! deleted and cleared values that the pages still in use keep go with the old file.
 //!
 //! The locks come in the order of a restore: the claim of the state root, the mark of a
-//! restore, then the gate and the lock of the accounts where `auth.sqlite` or `state.sqlite` is
-//! chosen. The state
+//! restore, then the gate and the lock of the accounts where `state.sqlite` is chosen. The state
 //! crate holds each file itself, from before its copy to after its rename.
 
 use std::time::{Duration, Instant};
@@ -16,12 +15,6 @@ use super::restore::accounts_lock;
 /// A store, as `--only` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum RewriteStore {
-    /// `auth.sqlite`: the accounts, the tokens and the sessions.
-    Auth,
-    /// `control.sqlite`: the ledger of an older build, which kept it in a file of its own.
-    Control,
-    /// `serials.sqlite`: the serial witness of an older build, which kept it in a file of its own.
-    Serials,
     /// `state.sqlite`: the state file, which holds the accounts, the ledger, the serial witness and
     /// the time each record last changed.
     State,
@@ -32,9 +25,6 @@ pub enum RewriteStore {
 impl RewriteStore {
     const fn store(self) -> Store {
         match self {
-            Self::Auth => Store::Auth,
-            Self::Control => Store::Control,
-            Self::Serials => Store::Serials,
             Self::State => Store::State,
             Self::Telemetry => Store::Telemetry,
         }
@@ -122,10 +112,9 @@ pub(super) fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<
             state::backup::unfinished_path(&roots.state.path).display()
         ));
     }
-    // An account command writes `auth.sqlite` beside a running server with no claim of the root,
-    // so the claim alone does not keep it out. Only where a file that holds the accounts or
-    // replaces them with the whole file is chosen, `auth.sqlite` or `state.sqlite`, so a rewrite of
-    // the query log does not wait for one.
+    // An account command writes the state file beside a running server with no claim of the root,
+    // so the claim alone does not keep it out. Only where the state file is chosen, so a rewrite
+    // of the query log alone does not wait for one.
     let _accounts = match chosen.iter().any(|store| store.holds_accounts()) {
         true => Some(accounts_lock(roots, "rewrite", |waiting| {
             root.take_accounts_waiting(waiting)
@@ -164,7 +153,7 @@ pub(super) fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<
         }
     }
 
-    // The copies that an earlier rewrite left, a copy of `auth.sqlite` with its verifiers among
+    // The copies that an earlier rewrite left, a copy of the state file with its verifiers among
     // them, go first, whether their store is there or not.
     for store in &chosen {
         for swept in state::rewrite::sweep(&root, *store).map_err(|error| error.to_string())? {
@@ -192,12 +181,18 @@ pub(super) fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<
                 println!("no {}, nothing to rewrite", store.file());
                 absent.push(*store);
             }
-            // Nothing is rewritten yet, so every other chosen store that is there is not reached.
+            // Nothing is rewritten yet, so every other chosen store that is there is not reached. A
+            // store that is not there is no store that was not reached.
             Err(error) => {
                 let others: Vec<Store> = chosen
                     .iter()
                     .enumerate()
-                    .filter(|(other, store)| *other != at && !absent.contains(store))
+                    .filter(|(other, store)| {
+                        *other != at
+                            && !absent.contains(store)
+                            && std::fs::symlink_metadata(roots.state.path.join(store.file()))
+                                .is_ok()
+                    })
                     .map(|(_, store)| *store)
                     .collect();
                 return Err(stopped(&error.to_string(), &[], *store, &others));
@@ -369,7 +364,7 @@ mod tests {
         for root in [&one, &other] {
             let state = root.join("state");
             std::fs::create_dir_all(&state).unwrap();
-            state::testing::older_ledger_file(&state).unwrap();
+            state::testing::state_file(&state).unwrap();
         }
         // The lock file of a start, in the root that the rewrite opens alone.
         drop(state::Owner::take(&one.join("state")).unwrap());
@@ -380,8 +375,8 @@ mod tests {
         .unwrap();
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&one, &link).unwrap();
-        let control = one.join("state").join(state::control::FILE);
-        let before = std::fs::metadata(&control).unwrap().ino();
+        let file = one.join("state").join(state::STATE_FILE);
+        let before = std::fs::metadata(&file).unwrap().ino();
         let moved = link.clone();
         let target = other.clone();
         AFTER_THE_PIN.with(|hook| {
@@ -396,7 +391,7 @@ mod tests {
             words.contains("a restore of this state root started"),
             "{words}"
         );
-        assert_eq!(std::fs::metadata(&control).unwrap().ino(), before);
+        assert_eq!(std::fs::metadata(&file).unwrap().ino(), before);
         assert!(!other.join("state").join(state::owner::FILE).exists());
     }
 
@@ -410,14 +405,14 @@ mod tests {
         for root in [&one, &other] {
             let state = root.join("state");
             std::fs::create_dir_all(&state).unwrap();
-            state::testing::older_ledger_file(&state).unwrap();
+            state::testing::state_file(&state).unwrap();
         }
         // The lock file of a start, in the root that the rewrite opens alone.
         drop(state::Owner::take(&one.join("state")).unwrap());
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&one, &link).unwrap();
-        let control = one.join("state").join(state::control::FILE);
-        let before = std::fs::metadata(&control).unwrap().ino();
+        let file = one.join("state").join(state::STATE_FILE);
+        let before = std::fs::metadata(&file).unwrap().ino();
         let moved = link.clone();
         let target = other.clone();
         AFTER_THE_PIN.with(|hook| {
@@ -429,7 +424,7 @@ mod tests {
         let refused = rewrite_reporting(&roots_at(&link.join("state"), dir.path()), &[]);
         let words = refused.unwrap_err();
         assert!(words.contains("is no longer the directory"), "{words}");
-        assert_eq!(std::fs::metadata(&control).unwrap().ino(), before);
+        assert_eq!(std::fs::metadata(&file).unwrap().ino(), before);
     }
 
     /// The rewrite of a test, on a thread of its own.
@@ -495,14 +490,13 @@ mod tests {
     }
 
     /// Two roots: `one/state`, the root that the rewrite opens, by real directories, and
-    /// `other/state`. Each holds `auth.sqlite` and `control.sqlite` of an older build.
+    /// `other/state`. Each holds a state file.
     fn two_roots(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
         let (one, other) = (dir.join("one"), dir.join("other"));
         for root in [&one, &other] {
             let state = root.join("state");
             std::fs::create_dir_all(&state).unwrap();
-            state::testing::older_ledger_file(&state).unwrap();
-            state::testing::older_accounts_file(&state).unwrap();
+            state::testing::state_file(&state).unwrap();
         }
         // The lock file of a start, in the root that the rewrite opens alone.
         drop(state::Owner::take(&one.join("state")).unwrap());
@@ -553,7 +547,7 @@ mod tests {
 
     /// The same replacement, put back before the check of the path: the lock of the accounts that
     /// the rewrite waits for is the one of the opened root, which an account command holds there,
-    /// and the other root gets no file. The rewrite of `auth.sqlite` runs once the command lets go.
+    /// and the other root gets no file. The rewrite of `state.sqlite` runs once the command lets go.
     /// Break: the locks of the accounts by a path (the rewrite takes those of the other root, and
     /// does not wait).
     #[test]
@@ -565,7 +559,7 @@ mod tests {
             state::auth_lock::Shared::Held(held) => held,
             state::auth_lock::Shared::Busy => panic!("the lock is free"),
         };
-        let auth = state_one.join(state::auth::FILE);
+        let auth = state_one.join(state::STATE_FILE);
         let inode = std::fs::metadata(&auth).unwrap().ino();
         let before = names(&other.join("state"));
         let (waits, waited) = std::sync::mpsc::channel();
@@ -579,7 +573,7 @@ mod tests {
                 *hook.borrow_mut() = Some(Box::new(move || restore_the_parent(&back)));
             });
             super::super::restore::RESTORE_WAITS.with(|told| *told.borrow_mut() = Some(waits));
-            rewrite_reporting(&roots, &[RewriteStore::Auth])
+            rewrite_reporting(&roots, &[RewriteStore::State])
         }));
         if let Err(words) = told_or_why(&waited, &mut rewrite) {
             panic!("the rewrite does not wait for the lock of the opened root: {words}");
@@ -589,7 +583,7 @@ mod tests {
         assert_ne!(
             std::fs::metadata(&auth).unwrap().ino(),
             inode,
-            "auth.sqlite was rewritten"
+            "state.sqlite was rewritten"
         );
         assert_eq!(names(&other.join("state")), before);
     }

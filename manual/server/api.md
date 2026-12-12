@@ -4198,7 +4198,7 @@ What every blocklist source is doing.
 
 The answer to "why is this list not blocking", in one read. It comes from the two pointers the
 refresh task publishes and the running configuration, so the report itself reads no file: the
-credential a caller sends is read from `auth.sqlite` the same as on every other route.
+credential a caller sends is read from the accounts the same as on every other route.
 
 This takes no parameters and no body.
 

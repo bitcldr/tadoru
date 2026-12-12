@@ -1,5 +1,5 @@
 //! The audit rows of the commands of the serial witness, and the mark `witness_since`, in
-//! `control.sqlite`.
+//! the ledger.
 //!
 //! A table of their own, and no rows of `commands`. A row of `commands` at `received` is one that
 //! the recovery of a start discards, and an audit row at `received` settles by the id that
@@ -20,7 +20,7 @@ use crate::witness::{
     WitnessIntent, WitnessState,
 };
 
-/// Migration 17 of `control.sqlite`.
+/// Migration 17 of the ledger.
 pub(super) const MIGRATION_17: &str = "
     -- One row per audited command of the serial witness: `accept`, `raise` or `reset`.
     -- `settled_at` is set exactly when the row is no longer 'received'. `intent_version` names
@@ -77,7 +77,7 @@ pub(super) const MIGRATION_17: &str = "
     ) STRICT;
 ";
 
-/// Migration 20 of `control.sqlite`: an intent of version 2 holds, for each apex, the EXPIRE that
+/// Migration 20 of the ledger: an intent of version 2 holds, for each apex, the EXPIRE that
 /// the command states and the quarantine row that it writes, before and after. The table
 /// of the commands is made again, because its check of `intent_version` takes 1 alone, with its
 /// index of the rows at `received`. The migration runs with foreign keys off, so the rows of
@@ -119,7 +119,7 @@ pub(super) const MIGRATION_20: &str = "
         CHECK (q_new_expire IS NULL OR q_new_expire BETWEEN 0 AND 4294967295);
 ";
 
-/// Migration 22 of `control.sqlite`: an intent of version 3 holds the arc of old serials of the
+/// Migration 22 of the ledger: an intent of version 3 holds the arc of old serials of the
 /// quarantine row before and after, and the arc that the command states. The table of
 /// the commands is made again for its check of `intent_version`, as migration 20 made it, with
 /// foreign keys off, so the rows of `witness_command_rows` stay. A row of version 1 or 2 holds

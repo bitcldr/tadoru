@@ -1,6 +1,6 @@
 //! The counters, the gauge and the warning of the ledger with real rounds of the prunes over a real
 //! store. The rows of the ledger and the failure of the store come through a second connection to
-//! `control.sqlite`: a trigger that aborts the stamp rolls the whole batch back, as a full disk
+//! `state.sqlite`: a trigger that aborts the stamp rolls the whole batch back, as a full disk
 //! does. Each test opens that connection once, before the trigger goes in, and keeps it: an open
 //! checks the schema of the ledger and refuses a trigger that is not of the part.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]

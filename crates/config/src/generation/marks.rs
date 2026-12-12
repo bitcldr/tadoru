@@ -703,17 +703,17 @@ mod tests {
     #[test]
     fn a_chain_that_does_not_read_says_its_cause_in_words() {
         let unopened = || state::StoreError::Unopenable {
-            path: PathBuf::from("control.sqlite"),
+            path: PathBuf::from("state.sqlite"),
             problem: String::from("locked"),
         };
         assert_eq!(ChainError::NoGeneration.to_string(), "no generation runs");
         assert_eq!(
             ChainError::Chain(unopened()).to_string(),
-            "the ledger cannot give the chain: control.sqlite: locked"
+            "the ledger cannot give the chain: state.sqlite: locked"
         );
         assert_eq!(
             ChainError::Ends(unopened()).to_string(),
-            "the ledger cannot say where the journal ends: control.sqlite: locked"
+            "the ledger cannot say where the journal ends: state.sqlite: locked"
         );
     }
 

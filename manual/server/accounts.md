@@ -1,7 +1,7 @@
 # Accounts
 
 An account is what the management API authenticates. There are three roles, an account is
-not configuration, and there is no account file: the whole of one lives in `auth.sqlite`
+not configuration, and there is no account file: the whole of one lives in the part `auth` of `state.sqlite`
 inside the [state root](glossary.md#state-root). The name, the role, the password verifier, the API tokens and the
 sessions have one lifecycle, so they live in one place.
 
@@ -333,14 +333,14 @@ replace the accounts with those of its archive. It then reads and changes no acc
 ## What a removal leaves in the file
 
 A removed account, a new password, a logout, a session that ran out and a revoked token remove
-rows from `auth.sqlite`. The verifier of a password lets somebody guess the password offline, so
+rows from `state.sqlite`. The verifier of a password lets somebody guess the password offline, so
 the server zeroes each copy of a removed row that it can reach. Three things hold, at three
 moments:
 
 - When the change answers, the row is gone, and nothing reads it again.
 - At the same moment, the space of the row and every page that the change freed hold zeros. A
   backup after the change copies those zeros.
-- Then the server folds the change into the file and empties `auth.sqlite-wal`, so no older copy of
+- Then the server folds the change into the file and empties `state.sqlite-wal`, so no older copy of
   the page stays in the two files.
 
 A program that reads the file at that moment, such as a `tadoru accounts` command beside the
@@ -362,10 +362,10 @@ which is small unless a reader held the file for long.
 Some copies stay, by design or because only a rewrite of the file clears them:
 
 - The unused space inside a page that stays in use can keep a copy of a removed row. A rewrite of
-  the file with the server stopped clears it: `tadoru rewrite --only auth`, as
+  the file with the server stopped clears it: `tadoru rewrite --only state`, as
   [The command line](cli.md#tadoru-rewrite) says.
 - A file that an older build wrote keeps what its deletions left in its free pages.
-- An archive keeps what `auth.sqlite` held at the end of the backup's copy of it, as
+- An archive keeps what the part `auth` held at the end of the backup's copy of it, as
   [Backup and restore](backup.md#what-is-in-the-archive-and-what-is-not) says.
 - The history of the accounts keeps each account name, the name of each actor, each display name
   that a change recorded, and the identifier of each token. A removal does not erase them, so
@@ -387,7 +387,9 @@ Give that redemption the name you cannot log in as. It mends that account rather
 refusing the name: the same account, the same history, and a new password. Give it another
 name instead, and you get a second administrator beside the one you cannot use.
 
-A state root from an earlier build does not open, and that is the other way to lose the
-accounts. This project has no release, so such a root is a development one: `auth.sqlite`
-records a schema version this build refuses, and deleting that file is the way on. A start
-with no account then writes a setup token.
+A state root of an older build, which kept the accounts in a file of its own, `auth.sqlite`, is
+the other way to lose the accounts. This build never reads that file, and a start logs one
+warning that names it. The start makes the part `auth` empty and writes a setup token. Add each
+account again with `tadoru accounts add`, then delete the old file and each file beside it whose
+name begins with `auth.sqlite.`. Those are copies that a rewrite by the older build left, and a
+copy can stay without the old file, so no later warning names it.

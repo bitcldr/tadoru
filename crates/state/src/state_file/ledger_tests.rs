@@ -53,8 +53,8 @@ fn with_no_file_the_root_decides_a_first_start_or_a_loss() {
     for beside in [
         None,
         Some("generations/current"),
-        Some(crate::control::FILE),
-        Some(crate::witness::FILE),
+        Some(crate::older_build::CONTROL),
+        Some(crate::older_build::SERIALS),
     ] {
         let root = tempfile::tempdir().unwrap();
         if let Some(beside) = beside {
@@ -79,7 +79,7 @@ fn with_no_file_the_root_decides_a_first_start_or_a_loss() {
     }
 }
 
-/// g9: an older `control.sqlite` beside a state file that reads is never opened: the start passes,
+/// g9: an older ledger file beside a state file that reads is never opened: the start passes,
 /// and the older file and its `-wal`, which holds a commit that a crash of the older build left
 /// there, keep their bytes, with no `-shm` or `-journal` beside them. Any open of the file reads
 /// the `-wal` and folds it in at its close, so a read alone changes the bytes. Break: read its
@@ -88,11 +88,13 @@ fn with_no_file_the_root_decides_a_first_start_or_a_loss() {
 fn an_older_file_of_the_ledger_is_never_opened() {
     let root = tempfile::tempdir().unwrap();
     testing::state_file(root.path()).unwrap();
-    let older = root.path().join(crate::control::FILE);
-    let wal = root.path().join(format!("{}-wal", crate::control::FILE));
+    let older = root.path().join(crate::older_build::CONTROL);
+    let wal = root
+        .path()
+        .join(format!("{}-wal", crate::older_build::CONTROL));
     let crashed = tempfile::tempdir().unwrap();
     testing::older_ledger_file(crashed.path()).unwrap();
-    let left = crashed.path().join(crate::control::FILE);
+    let left = crashed.path().join(crate::older_build::CONTROL);
     let connection = rusqlite::Connection::open(&left).unwrap();
     connection
         .pragma_update_and_check(None, "journal_mode", "wal", |row| row.get::<_, String>(0))
@@ -103,7 +105,9 @@ fn an_older_file_of_the_ledger_is_never_opened() {
     connection.pragma_update(None, "user_version", 9).unwrap();
     std::fs::copy(&left, &older).unwrap();
     std::fs::copy(
-        crashed.path().join(format!("{}-wal", crate::control::FILE)),
+        crashed
+            .path()
+            .join(format!("{}-wal", crate::older_build::CONTROL)),
         &wal,
     )
     .unwrap();
@@ -119,7 +123,7 @@ fn an_older_file_of_the_ledger_is_never_opened() {
         "the older file and its -wal keep their bytes"
     );
     for side in ["-shm", "-journal"] {
-        let name = format!("{}{side}", crate::control::FILE);
+        let name = format!("{}{side}", crate::older_build::CONTROL);
         assert!(!root.path().join(name).exists(), "{side}");
     }
 }

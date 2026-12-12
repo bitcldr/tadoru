@@ -1,6 +1,6 @@
 //! The era of record changes that a restore moves up.
 //!
-//! A restore puts the archive's `control.sqlite` in place, and then moves the era up by one, so
+//! A restore puts the archive's ledger in place, and then moves the era up by one, so
 //! every row of the archive answers no more. That closes the rows only where each holds an era
 //! that the ledger has had, and only where the move itself takes, so one rule here holds the
 //! ledger to both: before the files are replaced, by a move that it rolls back, and again in the

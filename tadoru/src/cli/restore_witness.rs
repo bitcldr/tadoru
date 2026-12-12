@@ -79,7 +79,7 @@ fn mark_by(
     }
 }
 
-/// The scratch copies of `control.sqlite` here and of the ledger that the restore puts in place,
+/// The scratch copies of the ledger here and of the ledger that the restore puts in place,
 /// first in a preview and in a run, so each reads the mark `witness_since` of each from its copy
 /// and opens no ledger of the node.
 pub(super) fn dry_copies(
@@ -310,7 +310,7 @@ pub(super) enum DryLedger {
     Unwritten,
 }
 
-/// The dry run of the witness: the preflight on the scratch copies of `control.sqlite` and of the
+/// The dry run of the witness: the preflight on the scratch copies of the ledger here and of the
 /// ledger that the restore puts in place from `dry`, and on `here`, the witness that the plan of
 /// the times read from its copy of the state file. It changes no file of this node, and says what
 /// it would settle, the preview of the merge, what the revision of the restore does with
@@ -465,7 +465,7 @@ pub(super) struct Preflown {
 /// 3. The settle and the preview of the merge, the thaws and the frozen journals.
 /// 4. The build of the state file, by the decision, with the witness of the node in it.
 /// 5. L, the ledger that the restore puts in place: the staged one of an archive that carries
-///    one, and else N, which then lies in the staging directory as `state/control.sqlite`. Its era
+///    one, and else N, which then lies in the staging directory as the ledger file of the state root. Its era
 ///    moves, and the merge writes its mark.
 /// 6. The merge into the build, after the settle of its open entries by N and the prunes.
 /// 7. L closed with its log folded into its file, and the build checked and renamed.

@@ -71,9 +71,9 @@ one command's own.
 | `zone clock resume` | Works. The server resumes its [zone clock](glossary.md#zone-clock)                        |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
 | `zone journal cut`  | Refused. It writes the journal that the server holds            |
-| `zone journal settle-freeze` | Refused. It writes the journal and `control.sqlite`, which the server holds |
+| `zone journal settle-freeze` | Refused. It writes the journal and `state.sqlite`, which the server holds |
 | `zone witness list` | Refused. It reads the part `serials` of `state.sqlite`, which the server writes, as a file that nothing changes |
-| `zone witness accept`, `raise`, `reset` | Refused. They write `state.sqlite` and `control.sqlite`, which the server holds |
+| `zone witness accept`, `raise`, `reset` | Refused. They write `state.sqlite`, which the server holds |
 | `cache show`        | Needs it. The cache is in the server's memory                   |
 | `cache flush`       | Needs it, except `--all`, which then deletes the snapshot       |
 | `acme rotate-account-key` | Refused. The server writes the ACME account itself       |
@@ -93,7 +93,7 @@ takes the state root's lock. `rewrite` replaces each state store with a copy of 
 lock too. `acme rotate-account-key` writes the account key, which the
 running server writes too. `zone journal
 remake`, `zone journal cut` and `zone journal settle-freeze` write the journal of a zone and
-`control.sqlite`, which the server holds. The four commands of `zone witness` read or write the
+`state.sqlite`, which the server holds. The four commands of `zone witness` read or write the
 [serial witness](glossary.md#serial-witness), the part `serials` of `state.sqlite`, which the server writes at each change of a zone. Each of those
 five also refuses while the mark of a restore that did not finish stands, as `zone export` does,
 and writes nothing. `zone checkpoint`, `zone freeze` and `zone thaw` write them too. While the server runs, they
@@ -109,10 +109,10 @@ database, and the database is what orders them, so the command and the server ca
 last-administrator rule still holds, because the check and the change are one
 transaction.
 
-A restore can replace `auth.sqlite`, so it keeps the `accounts` commands out while it runs. Each
+A restore can replace `state.sqlite`, so it keeps the `accounts` commands out while it runs. Each
 command holds `auth.lock` in the state root shared, `list` included. A restore holds it exclusive,
 behind `auth.gate`. That gate keeps a new command out while the restore waits for one that runs. A
-`tadoru rewrite` of `auth.sqlite` holds them the same way. A command that finds a restore or a
+`tadoru rewrite` of `state.sqlite` holds them the same way. A command that finds a restore or a
 rewrite there refuses at once and reads and changes no account. Run it again when that has finished.
 After a restore that stopped half-way, the commands refuse until the same archive runs again.
 
@@ -732,7 +732,7 @@ record](zones.md#the-comment-of-a-record)). A zone with ANAME records prints the
 command names them on standard error, because this server alone reads those lines.
 
 Run `zone export` as the user of the server or as root. It asks the server over its socket, or it
-takes the lock of the state root and reads `control.sqlite`. Each of them is the server's alone:
+takes the lock of the state root and reads `state.sqlite`. Each of them is the server's alone:
 
 ```
 sudo -u tadoru tadoru zone export home-arpa > home.arpa.zone
@@ -742,11 +742,11 @@ With the server stopped, the command takes the lock of the state root and prints
 head. That is the files with the updates of its journal applied, as the server serves them after a
 start. It reads every file of the running revision, each checked against what was recorded for it,
 as the start reads them. So a damaged file of any zone stops it as it stops the start. It writes no
-page of a database. Its read of `control.sqlite` can leave the `-shm` beside it, the index of its
-log, and an empty `control.sqlite-wal`. A `control.sqlite` that is missing is refused and stays
+page of a database. Its read of `state.sqlite` can leave the `-shm` beside it, the index of its
+log, and an empty `state.sqlite-wal`. A `state.sqlite` that is missing is refused and stays
 missing. A log that only a writer recovers is refused with the advice to start the server once, and
 a log that a reader can read is read with the file. A `-wal` or a `-shm` with a second name is
-refused, and so is a `control.sqlite` that the check of a start refuses. So are an older schema, a
+refused, and so is a `state.sqlite` that the check of a start refuses. So are an older schema, a
 command that the last run did not finish, and a thaw that waits for its append. A zone that the start would stop, for
 its journal or for the checks across the files, is refused with the reason. A journal that ends in a
 torn append is read up to it, and the command says so on standard error. A frozen zone prints the
@@ -2128,26 +2128,29 @@ exist creates it.
 ## `tadoru rewrite`
 
 ```bash
-# Rewrite every state store, with the server stopped.
+# Rewrite the state file and the query log, with the server stopped.
 tadoru rewrite --data-dir ./data
 
-# Rewrite the query log and the accounts alone.
-tadoru rewrite --data-dir ./data --only telemetry --only auth
+# Rewrite the state file alone.
+tadoru rewrite --data-dir ./data --only state
 ```
 
 | Option         | What it does                                                                     |
 | -------------- | -------------------------------------------------------------------------------- |
-| `--only STORE` | Rewrite this store alone. It repeats. Without it, every store                    |
+| `--only STORE` | Rewrite this store alone. It repeats. Without it, both stores                    |
 
 A store is one of these, and the rewrite takes them in this order:
 
 | `STORE`        | File                  |
 | -------------- | --------------------- |
-| `auth`         | `auth.sqlite`         |
-| `control`      | `control.sqlite`      |
-| `serials`      | `serials.sqlite`      |
 | `state`        | `state.sqlite`        |
 | `telemetry`    | `telemetry.sqlite`    |
+
+`state` is the whole state file: the accounts, the ledger, the serial witness and the times of
+records, which are its parts. No other word is taken, and the command refuses the words `auth`,
+`control` and `serials` of an older build with the list of the two that it takes. The command
+never reads or changes a file of an older build that stands in the state root. An operator who
+must rewrite such a file runs the older build, which still has those words.
 
 SQLite leaves copies of old values inside the pages of a file that stay in use. Such copies sit in a
 page that it rebuilds. They sit in a free page that comes back as part of the free list. They sit in
@@ -2160,7 +2163,7 @@ the accounts still works, and nobody is logged out. A store also gets incrementa
 it had none.
 
 Run it as the user of the server, with the server stopped. It takes the lock of the state root, and
-refuses while the server or another command holds it. Where `auth.sqlite` or `state.sqlite` is
+refuses while the server or another command holds it. Where `state.sqlite` is
 chosen, it also waits for an `accounts` command that is running, and says so. It never makes a root: with no state root,
 it says so and ends.
 
@@ -2177,17 +2180,17 @@ room of the state root. Where the room is short, it rewrites nothing. The figure
 While a large store is copied, standard error says how far the copy is every 5 seconds.
 
 ```
-auth.sqlite: main file 212.0 KiB, free pages 96.0 KiB; about 116.0 KiB after the rewrite
+state.sqlite: main file 212.0 KiB, free pages 96.0 KiB; about 116.0 KiB after the rewrite
 telemetry.sqlite: main file 1.9 GiB, write-ahead log 4.1 MiB, free pages 0.7 GiB; about 1.2 GiB after the rewrite. It has no incremental auto-vacuum, and it gets it
 the rewrite needs about 1.3 GiB free at most in /var/lib/tadoru/state, and 41.2 GiB is free
-rewrote auth.sqlite: 212.0 KiB to 116.0 KiB, in 0.1 s
+rewrote state.sqlite: 212.0 KiB to 116.0 KiB, in 0.1 s
 rewrote telemetry.sqlite: 1.9 GiB to 1.2 GiB, in 41.0 s, and it has auto-vacuum now
 ```
 
 A store whose file is not there is skipped. A copy that an earlier rewrite left, such as
-`auth.sqlite.rewrite`, is deleted first, and the start of the server deletes one too. A rewrite that
+`state.sqlite.rewrite`, is deleted first, and the start of the server deletes one too. A rewrite that
 stopped while it put its copy in place can leave a file under a name such as
-`auth.sqlite.rewrite-aside-...`. The next rewrite and the next start sort it out where they can
+`state.sqlite.rewrite-aside-...`. The next rewrite and the next start sort it out where they can
 prove which file holds the rows. Where they cannot, both files stay, the rewrite refuses that store,
 and the server does not start until you keep one of them. The first store that refuses stops the
 run. The refusal says whether that store is unchanged or holds the same rows. The run lists the

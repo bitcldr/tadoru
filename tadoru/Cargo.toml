@@ -116,7 +116,7 @@ tracing-log = "0.2"
 # (`tests/log_stuck.rs`).
 rustix = { workspace = true, features = ["pipe", "termios", "pty"] }
 tempfile.workspace = true
-# A reader that holds `auth.sqlite`, for the tests of the cut of its log that a reader keeps from
+# A reader that holds `state.sqlite`, for the tests of the cut of its log that a reader keeps from
 # its end.
 rusqlite.workspace = true
 # The certificates of the tests of the trust store of the machine and of a backup of the

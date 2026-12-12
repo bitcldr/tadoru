@@ -1,4 +1,4 @@
-//! The audit of `accept`, `raise` and `reset`: the audit row that `control.sqlite` keeps, the rule
+//! The audit of `accept`, `raise` and `reset`: the audit row that the ledger keeps, the rule
 //! that settles an audit row left at `received`, and the settle that every writer of the witness
 //! runs before it writes.
 //!
@@ -72,7 +72,7 @@ impl AuditState {
     }
 }
 
-/// The audit row of a command in `control.sqlite`.
+/// The audit row of a command in the ledger.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WitnessAudit {
     pub command: [u8; 16],
@@ -227,7 +227,7 @@ pub struct SettledCommand {
 /// 2. Each entry still open takes the state of its audit row where that row settled: a crash came
 ///    between the two settles.
 /// 3. Each entry still open with no audit row settles `unknown`, for good. Its audit row was lost
-///    with a `control.sqlite` made again, so nothing proves what it did, and an open entry would
+///    with a ledger made again, so nothing proves what it did, and an open entry would
 ///    hold every later command.
 pub fn settle_witness_commands(
     control: &ControlStore,
@@ -278,7 +278,7 @@ pub fn settle_witness_commands_into(
     Ok(())
 }
 
-/// The settle of each audit row at `received` in `ledger`, the `control.sqlite` that a restore
+/// The settle of each audit row at `received` in `ledger`, the ledger that a restore
 /// puts in place, at `now`. A restore runs it before it merges the copy of the witness, and gives
 /// each settle for the log.
 ///

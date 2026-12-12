@@ -148,7 +148,9 @@ fn a_restore_places_no_file_of_the_copy() {
         let target = dir.path().join("target");
         std::fs::create_dir_all(target.join("generations/1")).unwrap();
         std::fs::write(target.join("generations/1/server.toml"), "old\n").unwrap();
-        let older = target.join("witness-copy/serials.sqlite");
+        let older = target
+            .join("witness-copy")
+            .join(crate::older_build::SERIALS);
         if stray {
             std::fs::create_dir_all(older.parent().unwrap()).unwrap();
             std::fs::write(&older, b"left by an older build").unwrap();
@@ -184,7 +186,7 @@ fn a_restore_places_no_file_of_the_copy() {
             false => assert!(!target.join("witness-copy").exists()),
         }
         assert!(!target.join("parts").exists());
-        assert!(!target.join(crate::witness::FILE).exists());
+        assert!(!target.join(crate::older_build::SERIALS).exists());
     }
 }
 
@@ -253,7 +255,7 @@ fn a_part_that_does_not_read_stays_out_of_the_archive() {
     }
 }
 
-/// An archive that names the copy of the witness of an older build, `witness-copy/serials.sqlite`,
+/// An archive that names the copy of the witness of an older build, in `witness-copy/`,
 /// is refused at its stage, before any mark of a restore: this build restores no archive of a build
 /// that kept the witness in a file of its own. The control: the archive as written stages. Break:
 /// accept the old entry.
@@ -269,15 +271,16 @@ fn an_archive_with_the_copy_of_an_older_build_is_refused() {
         .find(|entry| entry.path == witness_entry())
         .expect("the copy")
         .clone();
-    planted.path = PathBuf::from("witness-copy/serials.sqlite");
+    planted.path = Path::new("witness-copy").join(crate::older_build::SERIALS);
     manifest.entries.push(planted);
     let crafted = dir.path().join("crafted.tar.gz");
     super::tests::rewrite_with(&archive, &crafted, &manifest);
     let error = stage(&crafted, "0.1.0", None).unwrap_err().to_string();
     assert!(
-        error.contains(
-            "witness-copy/serials.sqlite is the copy of the serial witness of an older build"
-        ),
+        error.contains(&format!(
+            "witness-copy/{} is the copy of the serial witness of an older build",
+            crate::older_build::SERIALS
+        )),
         "{error}"
     );
     stage(&archive, "0.1.0", None).unwrap();

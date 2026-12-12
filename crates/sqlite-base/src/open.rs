@@ -66,10 +66,10 @@ pub enum Freed {
     /// Zeroed where that costs no write of its own (`PRAGMA secure_delete = FAST`): what a delete
     /// or an update frees inside a page that stays in use. A page that goes to the free list keeps
     /// its bytes. The query log, whose redaction zeroes those too (`scrub.rs` of `query-log`), and
-    /// the stores that hold no secret: `control.sqlite`, `serials.sqlite`, `record_times.sqlite`.
+    /// the parts that hold no secret: `control`, `serials` and `record_times`.
     ZeroedInPlace,
     /// Zeroed whatever it costs (`PRAGMA secure_delete = ON`): the cells that a delete drops, and
-    /// each page that it frees, at one more write for each freed page. `auth.sqlite`.
+    /// each page that it frees, at one more write for each freed page. The part `auth`.
     Zeroed,
 }
 
@@ -430,7 +430,7 @@ pub type CommitStep<'a> = &'a dyn Fn(&dyn Fn() -> rusqlite::Result<()>) -> rusql
 pub type PrepareStep<'a> = &'a dyn Fn(&Connection, u32) -> Result<(), StoreError>;
 
 /// The hooks of the steps of an open. [`open`] and [`open_versioned`] give a prepare that does
-/// nothing and a commit that commits, so `control.sqlite`, `auth.sqlite` and the serial witness
+/// nothing and a commit that commits, so the ledger, the accounts and the serial witness
 /// migrate as they always did.
 pub struct Steps<'a> {
     pub prepare: PrepareStep<'a>,
@@ -1796,15 +1796,15 @@ mod copy_tests {
         use rusqlite::backup::StepResult;
         use rusqlite::ffi;
         let (from, to) = (
-            Path::new("/state/control.sqlite"),
-            Path::new("/stage/control.sqlite"),
+            Path::new("/state/state.sqlite"),
+            Path::new("/stage/state.sqlite"),
         );
         let error = |code| Err(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None));
         let refusal = |step| match copied(from, to, step) {
             Err(StoreError::Failed { operation, problem }) => {
                 assert_eq!(operation, "copying a database");
                 assert!(
-                    problem.starts_with("/state/control.sqlite to /stage/control.sqlite: "),
+                    problem.starts_with("/state/state.sqlite to /stage/state.sqlite: "),
                     "{problem}"
                 );
                 problem

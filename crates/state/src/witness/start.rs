@@ -1,7 +1,7 @@
 //! What a start found of the serial witness, the part `serials` of the state file, and the read of
 //! the part with no writer.
 //!
-//! The mark `witness_since` of `control.sqlite` says that the witness exists. The step of the state
+//! The mark `witness_since` of the ledger says that the witness exists. The step of the state
 //! file at a start makes, checks, migrates and salvages the part with the other parts, and decides
 //! by the mark where it makes the part: a part made where a witness existed comes back with the
 //! mark of a lost history from the first commit of its new file. [`WitnessFound`] is what the start
@@ -12,9 +12,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 use sqlite_base::part::{self, Part};
 
-use super::{
-    COLUMNS, FILE, MIGRATIONS, SerialWitness, WitnessRows, applied, quarantine, uncovered,
-};
+use super::{COLUMNS, MIGRATIONS, SerialWitness, WitnessRows, applied, quarantine, uncovered};
 use crate::error::StoreError;
 
 /// What a start found of the witness, beside the mark `witness_since`.
@@ -175,7 +173,7 @@ pub(crate) fn schema_stands(connection: &Connection) -> Result<(), StoreError> {
         };
         return Err(StoreError::unreadable(
             "schema",
-            FILE,
+            crate::state_file::STATE_FILE,
             format!("a part of its schema is missing: {lacks}"),
         ));
     }

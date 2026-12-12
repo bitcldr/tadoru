@@ -5,7 +5,7 @@
 use std::os::unix::fs::MetadataExt as _;
 
 use state::publish::FILE;
-use state::state_file::Emptying;
+use state::state_file::StateFilePlan;
 use state::{Switch, Timed, TimesFound, TimesHead, TimesPoint, TimesStart, TimesWrite};
 
 use super::*;
@@ -164,8 +164,8 @@ fn replaced_by_the_restore(roots: &Roots, archive: &Path) {
     )
     .unwrap();
     assert_eq!(
-        planned.emptying,
-        Emptying::Replaced {
+        planned.plan,
+        StateFilePlan::Replaced {
             file: file.clone(),
             witness: state::state_file::RestoreWitness::Kept,
         }
@@ -397,8 +397,8 @@ fn a_preview_keeps_the_times_of_records() {
     let (_dir, roots, archive) = archived();
     restore(&roots, &archive, None, false, "0.1.0").unwrap();
     assert_eq!(
-        planned(&roots.state.path).unwrap().emptying,
-        Emptying::InPlace {
+        planned(&roots.state.path).unwrap().plan,
+        StateFilePlan::Renewed {
             file: roots.state.path.join(FILE)
         }
     );
@@ -834,11 +834,11 @@ fn salvaged_by_the_restore(roots: &Roots, archive: &Path, words: &str) {
     let root = &roots.state.path;
     let file = root.join(FILE);
     let planned = planned(root).unwrap();
-    let Emptying::Salvage {
+    let StateFilePlan::Salvage {
         file: named,
         problem,
         ..
-    } = &planned.emptying
+    } = &planned.plan
     else {
         panic!("{planned:?}");
     };

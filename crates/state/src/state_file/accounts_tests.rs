@@ -199,7 +199,7 @@ fn a_restore_with_accounts_reads_no_page_of_those_of_the_node() {
     )
     .unwrap();
     assert!(
-        matches!(planned.emptying, Emptying::Replaced { .. }),
+        matches!(planned.plan, StateFilePlan::Replaced { .. }),
         "{planned:?}"
     );
     drop(pinned);
@@ -359,7 +359,7 @@ fn a_damaged_shared_page_with_accounts_that_copy_plans_a_salvage() {
     )
     .unwrap();
     assert!(
-        matches!(&planned.emptying, Emptying::Salvage { problem, .. }
+        matches!(&planned.plan, StateFilePlan::Salvage { problem, .. }
             if problem.contains("a page that the parts share does not read")),
         "{planned:?}"
     );
@@ -463,7 +463,7 @@ fn captured() -> (
 #[test]
 fn a_start_beside_the_accounts_of_an_older_build_warns_once() {
     let root = tempfile::tempdir().unwrap();
-    let older = root.path().join(crate::auth::FILE);
+    let older = root.path().join(crate::older_build::AUTH);
     let words = "this file holds the accounts of an older build";
     {
         let (_guard, log) = captured();
@@ -478,6 +478,10 @@ fn a_start_beside_the_accounts_of_an_older_build_warns_once() {
     assert_eq!(text.matches(words).count(), 1, "{text}");
     assert!(text.contains(&older.display().to_string()), "{text}");
     assert!(text.contains("make each account again by hand"), "{text}");
+    assert!(
+        text.contains("each file that begins with its name"),
+        "{text}"
+    );
 }
 
 /// A restore of an archive whose accounts stay sealed keeps the accounts of the node, with their
@@ -546,7 +550,7 @@ fn a_restore_over_accounts_that_do_not_read_makes_a_new_file_with_those_of_the_a
     )
     .unwrap();
     assert!(
-        matches!(planned.emptying, Emptying::Replaced { .. }),
+        matches!(planned.plan, StateFilePlan::Replaced { .. }),
         "{planned:?}"
     );
     drop(pinned);

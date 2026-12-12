@@ -414,7 +414,7 @@ fn only_the_names_of_the_store_are_reported() {
     let roots = roots();
     let _fake = tmpfs(&roots);
     let neighbours = [
-        "control.sqlite",
+        "state.sqlite",
         "telemetry.sqlite.bak",
         "telemetry.sqlite-other",
         "telemetry.sqlite.rewrites",

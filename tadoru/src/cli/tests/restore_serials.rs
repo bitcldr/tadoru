@@ -387,7 +387,7 @@ fn without_the_part(roots: &Roots) {
 /// part of a loss again with no row.
 #[test]
 fn a_witness_that_comes_back_with_the_mark_is_planned_said_and_done_so() {
-    use state::state_file::{Emptying, RestoreWitness, WitnessRestored};
+    use state::state_file::{RestoreWitness, StateFilePlan, WitnessRestored};
     for lost in [false, true] {
         let (_dir, roots, archive) = started_and_archived();
         let root = &roots.state.path;
@@ -406,11 +406,11 @@ fn a_witness_that_comes_back_with_the_mark_is_planned_said_and_done_so() {
         let pinned = state::backup::PinnedRoot::open(root).unwrap();
         let planned = state::testing::restore_plan(&pinned, false, witness).unwrap();
         assert_eq!(planned.finishing, None, "{lost}");
-        let Emptying::Salvage {
+        let StateFilePlan::Salvage {
             file,
             problem,
             of_witness: true,
-        } = &planned.emptying
+        } = &planned.plan
         else {
             panic!("{lost}: {planned:?}");
         };
@@ -496,10 +496,7 @@ fn a_waiting_publication_whose_new_file_has_a_damaged_shared_page_plans_one_act(
                 );
                 assert!(early.finishing.is_some(), "{early:?}");
                 assert!(after.finishing.is_none(), "{after:?}");
-                assert!(
-                    early.emptying.same_act(&after.emptying),
-                    "{early:?} {after:?}"
-                );
+                assert!(early.plan.same_act(&after.plan), "{early:?} {after:?}");
             }
             (Err(early), Err(after)) => {
                 assert!(!accounts);

@@ -84,10 +84,6 @@ pub use audit::{
     settle_restored_witness_commands, settle_witness_commands, settle_witness_commands_into,
 };
 
-/// The name of the file of the serial witness of an older build, which kept it in a file of its own
-/// in the state root. This build never reads it: a start warns once where it stands.
-pub const FILE: &str = "serials.sqlite";
-
 /// How many rows the witness holds. A row stays after its zone goes, so a zone made again at the
 /// apex counts from it. A row is about 120 octets. The quarantine has a limit of its own
 /// ([`MAX_QUARANTINE_ROWS`]), so a reset of an apex with no zone frees a place here at once.

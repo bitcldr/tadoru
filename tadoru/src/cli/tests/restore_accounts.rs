@@ -490,6 +490,15 @@ fn a_restore_waits_for_an_account_command_to_end() {
         auth_before,
         "the restore replaced the accounts beside the command"
     );
+    // The line that the restore and the rewrite say names the state file, which holds the accounts.
+    for command in ["restore", "rewrite"] {
+        let line = super::super::restore::accounts_wait_line(&roots, command);
+        assert!(
+            line.contains(&roots.state.path.join("state.sqlite").display().to_string()),
+            "{line}"
+        );
+        assert!(line.contains("auth.lock"), "{line}");
+    }
     let second = with_store(add("bob", "viewer"), &roots, 250);
     let refused = second.expect_err("a command that starts while the restore waits");
     assert!(

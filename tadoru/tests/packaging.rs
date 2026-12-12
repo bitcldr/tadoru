@@ -1133,7 +1133,7 @@ fn unit_installs_starts_and_removes_through_the_install_script() {
         "for path in /usr/bin/tadoru /etc/systemd/system/tadoru.service; do",
         "if [ -e \"$path\" ] || [ -L \"$path\" ]; then",
         "[ \"$state\" = \"inactive\" ] || {",
-        "for file in /etc/tadoru/node.toml /var/lib/tadoru/control.sqlite; do",
+        "for file in /etc/tadoru/node.toml /var/lib/tadoru/state.sqlite; do",
         "sudo test -f \"$file\" || {",
         "getent passwd tadoru >/dev/null || {",
         "getent group tadoru >/dev/null || {",

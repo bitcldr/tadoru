@@ -3950,7 +3950,7 @@ server makes it at its start, as its own user, with mode 0644. These refusals na
 | `prune.lock: is made by a hard link, and the file system of the state root refuses one` | Put the state root on a file system that allows hard links, such as ext4, XFS or Btrfs. The same refusal names `auth.gate` or `auth.lock` for an `accounts` command or a restore |
 | `is in the state root`                                          | Write the archive of a backup somewhere outside the state root                                                      |
 | `is a lock of the node that the archive came from`              | The archive is not one that `tadoru backup` wrote. Use one that it wrote                                            |
-| `is the serial witness of the node, which a restore merges and never replaces` | The archive is not one that `tadoru backup` wrote. Use one that it wrote. A restore never puts a `serials.sqlite` in place |
+| `is the serial witness of the node, which a restore merges and never replaces` | The archive is not one that `tadoru backup` wrote. Use one that it wrote. A restore never puts a file of the serial witness in place |
 | `is the file of the zone clock of the node, which no archive holds and a restore keeps` | The archive is not one that `tadoru backup` wrote. Use one that it wrote. A restore keeps the `aging.clock` of this machine |
 | `is the record of the place of the query log of the node`, `is the directory of the log files of the node` or `is a file of the query log in memory` | The archive is not one that `tadoru backup` wrote: no archive holds `telemetry.place`, `logs/`, a marker of a reset or a directory of a store in memory. Use an archive that it wrote |
 | `is a side file of a database, which no backup writes` | The archive is not one that `tadoru backup` wrote: a backup copies each database through SQLite as one file, with no `-wal`, `-shm` or `-journal` beside it. Use an archive that it wrote |
@@ -4240,7 +4240,7 @@ A run that finishes another run must open at least what that run opened. A first
 passphrase file, and a second one without it, gives:
 
 ```
-tadoru: checking the mark a restore left: a restore of this archive started here and can have restored files that this run cannot open, such as auth.sqlite (1 in all), so this run would leave them as they were and clear the mark over part of one installation and part of another. Run it again with the passphrase file of the first run. The mark is ./data/state/restore-unfinished
+tadoru: checking the mark a restore left: a restore of this archive started here and can have restored files that this run cannot open, such as parts/auth.sqlite (1 in all), so this run would leave them as they were and clear the mark over part of one installation and part of another. Run it again with the passphrase file of the first run. The mark is ./data/state/restore-unfinished
 ```
 
 Run it again with the same passphrase file.
@@ -4269,15 +4269,15 @@ it. Where no such file stands, a delete changes nothing and refuses nothing:
 
 ### An account command beside a restore
 
-`tadoru accounts` refuses while a restore or a `tadoru rewrite` of `auth.sqlite` runs, while a start
+`tadoru accounts` refuses while a restore or a `tadoru rewrite` of `state.sqlite` runs, while a start
 of the server opens the state file, and after a restore that stopped half-way. The command reads and changes no account then:
 
 ```
-tadoru accounts: a restore, a rewrite or a start of the server that opens the state file holds ./data/state/auth.gate, and a restore or a rewrite can replace ./data/state/auth.sqlite, so this command neither read nor changed an account. Run it again when it has finished
+tadoru accounts: a restore, a rewrite or a start of the server that opens the state file holds ./data/state/auth.gate, and a restore or a rewrite can replace ./data/state/state.sqlite, so this command neither read nor changed an account. Run it again when it has finished
 ```
 
 ```
-tadoru accounts: a restore of this state root started and did not finish, so ./data/state/auth.sqlite can belong to either installation, and the next run of that restore can replace it. This command neither read nor changed an account. Run the same archive again with tadoru restore --yes, with the passphrase file of the first run where it had one, then this command. The mark is ./data/state/restore-unfinished
+tadoru accounts: a restore of this state root started and did not finish, so ./data/state/state.sqlite can belong to either installation, and the next run of that restore can replace it. This command neither read nor changed an account. Run the same archive again with tadoru restore --yes, with the passphrase file of the first run where it had one, then this command. The mark is ./data/state/restore-unfinished
 ```
 
 Wait for the restore, or finish it, and run the command again. A restore that finds an account
@@ -4488,9 +4488,11 @@ file. Fix the cause that it names, then run the same archive again.
 
 ## A state root an older build wrote
 
-A state root from an earlier build does not open. This project has no release, so such a
-root is a development one: `auth.sqlite` records a schema version this build refuses.
-Deleting that file is the way on, and a start with no account then writes a setup token.
+A state root of an older build keeps its accounts in a file of its own, which this build never
+reads. A start logs one warning that names the file, makes the part `auth` empty and writes a
+setup token. Add each account again with `tadoru accounts add`, then delete the old file and each
+file beside it whose name begins with `auth.sqlite.`. Those are copies that a rewrite by the older
+build left, and a copy can stay without the old file, so no later warning names it.
 
 ## A database that does not upgrade
 
@@ -4742,7 +4744,7 @@ zone, so delete the zone and make it again.
 
 ## The API answers accounts-busy
 
-A request that reads the accounts in `auth.sqlite` answers 503 `accounts-busy` where its reads do
+A request that reads the accounts answers 503 `accounts-busy` where its reads do
 not end within 3 seconds in all. Every request with a token or a session cookie reads them to know
 who is calling, and so do the lists of the accounts, of their history and of the tokens, a change
 of an account, the state of setup, a setup token and a login. A request with no credential to a
@@ -4762,7 +4764,7 @@ counts each late read, and its label `stage` says where the read was:
 | `thread` | a thread of the server, which other work held         | the load of the machine                                  |
 | `read`   | the store, which a write or the disk held             | a `tadoru accounts` command that holds its write, the disk of the state root, and `dns_auth_log_cut_pending` |
 
-The line `reads of auth.sqlite ran past their budget` comes at most once a minute, with the count
+The line `reads of the accounts ran past their budget` comes at most once a minute, with the count
 of each stage since the last line.
 
 While the accounts do not answer, more than 30 requests at once with credentials from one address
@@ -5035,14 +5037,14 @@ says how the figure is made.
 ## The write-ahead log of the accounts is not cut
 
 After a change that removes a verifier or a session, the server folds the change into
-`auth.sqlite` and empties `auth.sqlite-wal`, as [Accounts](accounts.md#what-a-removal-leaves-in-the-file)
+`state.sqlite` and empties `state.sqlite-wal`, as [Accounts](accounts.md#what-a-removal-leaves-in-the-file)
 says. It retries at its start and every minute, wherever the log holds anything, a login too. While
 that step waits, `dns_auth_log_cut_pending` reads 1, and older copies of the rows that changed can
 stay in the two files. The change itself took.
 
 | The server log says                                                                 | What it means and what to do |
 | ----------------------------------------------------------------------------------- | ---------------------------- |
-| `the write-ahead log of auth.sqlite could not be cut, so it can keep older copies of the rows that changed` | Its `problem` says why. `another connection reads or writes the file` is a `tadoru accounts` command, a backup in its copy, or a `sqlite3` shell left open on `auth.sqlite`. Close a shell that you left open. `N bytes stay in the log` and any other `problem` is a failure, such as a full disk or a file that does not read: free space on the disk of the state root, or fix the permissions of the file. The server retries every minute, and the line `the write-ahead log of auth.sqlite is cut` follows a retry that ended |
+| `the write-ahead log of the state file could not be cut, so it can keep older copies of the rows that changed` | Its `problem` says why. `another connection reads or writes the file` is a `tadoru accounts` command, a backup in its copy, or a `sqlite3` shell left open on `state.sqlite`. Close a shell that you left open. `N bytes stay in the log` and any other `problem` is a failure, such as a full disk or a file that does not read: free space on the disk of the state root, or fix the permissions of the file. The server retries every minute, and the line `the write-ahead log of the state file is cut` follows a retry that ended |
 
 When its own step waits, `tadoru accounts` says so on standard error. The line is `the write-ahead log of ... was not cut after this change (problem)`, with a
 `problem` from the table above. A running server retries every minute, and its next start retries too.
@@ -5069,12 +5071,12 @@ store again, which costs only time.
 | The refusal says                                             | What to do |
 | ------------------------------------------------------------ | ---------- |
 | `a restore of this state root started and did not finish`    | Finish the restore first, as [A restore that did not finish](#a-restore-that-did-not-finish) says |
-| `an account command is using ... The rewrite waits for it to finish` | Not a refusal. The rewrite of `auth.sqlite` waits for a `tadoru accounts` command that runs, then goes on |
+| `an account command is using ... The rewrite waits for it to finish` | Not a refusal. The rewrite of `state.sqlite` waits for a `tadoru accounts` command that runs, then goes on |
 | `something else has it open, such as the sqlite3 shell or another program` | A program that is not the server holds the file, such as a `sqlite3` shell. Close it, and run the rewrite again |
 | `it would not leave write-ahead logging`                     | The same: something else holds the file. Close it |
 | `it is a link, and the rewrite follows none`, `is not a regular file`, `is a link or no directory` | Put the file, or the state root, back as a plain file or a plain directory. The rewrite follows no link |
 | `it belongs to user N, and this runs as user M`              | Run it as the user of the server, as in `sudo -u tadoru tadoru rewrite` |
-| `a start of the server did not finish with it, and left serials.sqlite.new` (or `serials.sqlite.aside`, or `state.sqlite.new`, `state.sqlite.restore`, `state.sqlite.aside` or `state.sqlite.aside.new`) | Start the server once, so it finishes, stop it, and run the rewrite again. For `state.sqlite.restore`, run the same restore again first |
+| `a start of the server did not finish with it, and left state.sqlite.new` (or `state.sqlite.restore`, `state.sqlite.aside` or `state.sqlite.aside.new`) | Start the server once, so it finishes, stop it, and run the rewrite again. For `state.sqlite.restore`, run the same restore again first |
 | `its part record_times is at schema version N, and this build writes M`, or `it holds no part record_times` | Start the server once, so it brings the state file up, stop it, and run the rewrite again |
 | `it holds the part NAME, which this build keeps in a file of its own, so a later build wrote it` | A later build wrote the state file. Run the rewrite of that build |
 | `it is at schema version N, and this build writes M`         | Start the server once, so it brings the store up, stop it, and run the rewrite again. The start serves, so the query log can take new rows meanwhile |
@@ -5106,11 +5108,11 @@ which file holds the rows. Look at both with `sqlite3`, keep the one with the ro
 under the name of the store, delete the other, and start the server again. The command trusts its
 own process and the folders of the state root: keep other programs out of them while it runs.
 
-A line `deleted a copy that an earlier rewrite left, auth.sqlite.rewrite`, or the line `deleted a
+A line `deleted a copy that an earlier rewrite left, state.sqlite.rewrite`, or the line `deleted a
 copy that a rewrite left when it stopped` in the log of a start, is not an error. Neither is `put
 back the file that another process wrote while an earlier rewrite published its copy`: the file of
 that program is back at its name. A rewrite that
-stopped left that copy, and nothing reads it. A copy of `auth.sqlite` holds the verifiers of the
+stopped left that copy, and nothing reads it. A copy of `state.sqlite` holds the verifiers of the
 accounts, so it goes as soon as it is found.
 
 ## The query log refuses a cursor

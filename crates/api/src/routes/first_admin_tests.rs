@@ -419,7 +419,7 @@ fn a_refusal_of_setup_that_is_a_500_names_no_cause() {
         (
             Refusal::Store(state::StoreError::Failed {
                 operation: "redeeming a setup token",
-                problem: String::from("disk I/O at /var/lib/tadoru/auth.sqlite"),
+                problem: String::from("disk I/O at /var/lib/tadoru/state.sqlite"),
             }),
             "The credential could not be written",
         ),

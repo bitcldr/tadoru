@@ -71,12 +71,12 @@ fn a_side_file_named_in_the_manifest_is_refused() {
     let archive = dir.path().join("backup.tar.gz");
     let backed = write(&what, &archive).unwrap();
     for name in [
-        "control.sqlite-wal",
+        "other.sqlite-wal",
         "telemetry.sqlite-wal",
-        "control.sqlite-shm",
-        "auth.sqlite-journal",
+        "other.sqlite-shm",
+        "other.sqlite-journal",
         "CONTROL.SQLITE-WAL",
-        "witness-copy/serials.sqlite-wal",
+        "witness-copy/other.sqlite-wal",
         "secrets/dnssec/zones.sqlite-journal",
     ] {
         for front in [true, false] {
@@ -104,7 +104,7 @@ fn a_side_file_named_in_the_manifest_is_refused() {
 
 /// A side file that the manifest does not list, which `tar` unpacks all the same, is refused
 /// before any staged database opens: committed frames of a real store at the name of the log of
-/// `control.sqlite`, the others in another case, deeper, as a link and as a directory. The same
+/// the ledger file of an older build, the others in another case, deeper, as a link and as a directory. The same
 /// frames listed in the manifest with their own checksum are refused too. Break: drop the check of
 /// side files in the walk, and the unlisted ones stage.
 #[test]
@@ -140,8 +140,8 @@ fn an_unpacked_side_file_is_refused() {
     let cases: [(&str, &str, Extra); 5] = [
         (
             "the frames",
-            "control.sqlite-wal",
-            Box::new(a_file("state/control.sqlite-wal", &frames)),
+            "other.sqlite-wal",
+            Box::new(a_file("state/other.sqlite-wal", &frames)),
         ),
         (
             "another case",
@@ -150,11 +150,8 @@ fn an_unpacked_side_file_is_refused() {
         ),
         (
             "deeper",
-            "witness-copy/serials.sqlite-journal",
-            Box::new(a_file(
-                "state/witness-copy/serials.sqlite-journal",
-                b"pages",
-            )),
+            "witness-copy/other.sqlite-journal",
+            Box::new(a_file("state/witness-copy/other.sqlite-journal", b"pages")),
         ),
         // A link is refused as a link, before it is unpacked.
         ("a link", "telemetry.sqlite-wal", Box::new(link)),
@@ -185,21 +182,17 @@ fn an_unpacked_side_file_is_refused() {
     // The frames listed, with their own size and checksum, after the database.
     let mut manifest = backed.manifest.clone();
     manifest.entries.push(Entry {
-        path: PathBuf::from("control.sqlite-wal"),
+        path: PathBuf::from("other.sqlite-wal"),
         bytes: frames.len() as u64,
         blake3: blake3::hash(&frames).to_hex().to_string(),
         encrypted: false,
     });
     let listed = dir.path().join("listed.tar.gz");
     rewrite_with(&archive, &listed, &manifest);
-    with_unlisted(
-        &listed,
-        &crafted,
-        a_file("state/control.sqlite-wal", &frames),
-    );
+    with_unlisted(&listed, &crafted, a_file("state/other.sqlite-wal", &frames));
     let error = stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err("listed frames");
     assert!(
-        refusal(&error).contains("control.sqlite-wal is a side file of a database"),
+        refusal(&error).contains("other.sqlite-wal is a side file of a database"),
         "{error}"
     );
 }
@@ -238,7 +231,10 @@ fn an_unpacked_reserved_name_is_refused() {
         ("owner.sqlite", "is a lock of the node"),
         ("OWNER.LOCK", "is a lock of the node"),
         ("AUTH.LOCK", "is a lock of the node"),
-        ("serials.sqlite.new", "is the serial witness of the node"),
+        (
+            format!("{}.new", crate::older_build::SERIALS).as_str(),
+            "is the serial witness of the node",
+        ),
         (
             "aging.clock.new",
             "is the file of the zone clock of the node",
@@ -349,10 +345,10 @@ fn a_name_beside_the_state_root_is_refused() {
     let crafted = dir.path().join("crafted.tar.gz");
     for (name, top) in [
         (
-            "witness-preflight/serials.sqlite-journal",
+            "witness-preflight/other.sqlite-journal",
             "witness-preflight",
         ),
-        ("witness-dry-run/here/control.sqlite-wal", "witness-dry-run"),
+        ("witness-dry-run/here/other.sqlite-wal", "witness-dry-run"),
         ("notes.txt", "notes.txt"),
     ] {
         with_unlisted(&archive, &crafted, a_file(name, b"pages"));

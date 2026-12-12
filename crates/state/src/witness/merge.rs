@@ -95,7 +95,7 @@ enum Run {
 
 impl SerialWitness {
     /// Merge `copy`, the witness of an archive, into this one, in one transaction, at `now`, and
-    /// give what changed. `ledger` is the `control.sqlite` that the restore puts in place. The
+    /// give what changed. `ledger` is the ledger that the restore puts in place. The
     /// lineage of this witness stays.
     ///
     /// Before any write, it counts the union of the apexes of the two, and refuses a union past
@@ -120,7 +120,7 @@ impl SerialWitness {
     /// entries, the table holds at most [`MAX_RESTORED_APPLIED`] after it.
     ///
     /// The restore runs [`crate::settle_witness_commands`] on its own stores before it replaces
-    /// `control.sqlite`, so no entry of this witness is open, and
+    /// the ledger, so no entry of this witness is open, and
     /// [`crate::settle_restored_witness_commands`] on `ledger` before this.
     ///
     /// # Errors

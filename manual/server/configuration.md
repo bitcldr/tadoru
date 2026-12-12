@@ -2929,7 +2929,7 @@ with its `path`, then to the name you want, with its `path`.
   `sources = [...]` of `clients.toml`. Make the change while this build runs, so that it takes the
   change as a revision and writes it into the config root. An older build holds every such file to
   4 mebibytes, so it refuses a config root that holds one. A build from before allow lists is also
-  a build before schema 24 of `control.sqlite`, so it does not open the state root of this build.
+  a build before the ledger moved into the state file, and nothing is known to refuse the state root of this build to it.
   After the change, start the older build on a copy of the config root with a new, empty state
   root, as [Going back to an older build](backup.md#going-back-to-an-older-build) says. That start
   is a first start: the accounts, the history of revisions and the rest of the state root of this

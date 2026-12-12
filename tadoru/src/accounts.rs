@@ -12,7 +12,7 @@
 //! SQLite orders their statements against the server's own. Each one holds
 //! `auth.lock` shared for the whole command, after it passes `auth.gate`, and refuses at once where
 //! a restore holds either or where a restore stopped half-way, because a restore can replace
-//! `auth.sqlite`.
+//! `state.sqlite`.
 //! They are the way back in when nobody can log in, and the everyday way is the API.
 
 use std::path::Path;
@@ -124,9 +124,9 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
     // Before any lock file is made: a state root that no start made gets no file from here.
     made_by_a_start(roots)?;
 
-    // The lock of the accounts, shared, before anything opens `auth.sqlite`, and held until the
+    // The lock of the accounts, shared, before anything opens the state file, and held until the
     // store has closed: `held` is declared before `store`, so it drops after it. A restore holds it
-    // exclusive from its claim on the state root to its end, and replaces `auth.sqlite` in between,
+    // exclusive from its claim on the state root to its end, and replaces the state file in between,
     // so a command beside it would change a database that is about to go, or leave its write-ahead
     // log beside the restored one. So this refuses at once rather than waiting for a restore that
     // can take minutes, and refuses too where a restore waits for the commands that hold the lock
@@ -149,7 +149,7 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
     // The state root's lock exists because two processes writing configuration
     // generations would each stage directories and flip one pointer without seeing the
     // other, and no database serializes that. An account is not configuration:
-    // a change to one is a few statements in `auth.sqlite`, and SQLite is what orders
+    // a change to one is a few statements in the state file, and SQLite is what orders
     // them. Every write here takes the write lock for its whole transaction, checks what
     // it needs inside that transaction, and waits its turn when the server is writing
     // (`state::open::BUSY_TIMEOUT`).
@@ -260,7 +260,7 @@ fn restore_running(roots: &Roots) -> String {
          restore or a rewrite can replace {}, so this command neither read nor changed an \
          account. Run it again when it has finished",
         roots.state.path.join(state::auth_lock::GATE).display(),
-        roots.state.path.join(state::auth::FILE).display()
+        roots.state.path.join(state::STATE_FILE).display()
     )
 }
 
@@ -271,7 +271,7 @@ fn restore_unfinished(roots: &Roots) -> String {
          installation, and the next run of that restore can replace it. This command neither read \
          nor changed an account. Run the same archive again with tadoru restore --yes, with the \
          passphrase file of the first run where it had one, then this command. The mark is {}",
-        roots.state.path.join(state::auth::FILE).display(),
+        roots.state.path.join(state::STATE_FILE).display(),
         state::backup::unfinished_path(&roots.state.path).display()
     )
 }

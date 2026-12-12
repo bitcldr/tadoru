@@ -1,7 +1,7 @@
 //! The lock that keeps the prune of a journal out of a backup and a restore.
 //!
 //! The prune raises the header base of a journal in place. A live backup is to copy
-//! `control.sqlite` first and the journals after it, and a restore replaces the ledger, the
+//! the ledger first and the journals after it, and a restore replaces the ledger, the
 //! generations and the journals. A prune between two of those copies leaves an archive whose ledger
 //! and journals disagree. So a backup holds this lock shared while it copies, a restore holds it
 //! exclusive, and the prune tries it exclusive with no wait and skips its tick where it is busy. No

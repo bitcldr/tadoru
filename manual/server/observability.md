@@ -43,7 +43,7 @@ A stop waits, for 2 seconds at most, until standard output took each line still 
 the stop came. A full queue does not keep the stop out. A second signal ends the stop half a second
 after it at most, where that comes first, and then the exit status is 1. Lines that still wait then
 are lost, and no counter counts them. The users and the changes of the configuration are not log
-lines. `auth.sqlite` and the command [ledger](glossary.md#ledger) keep them whatever happens to the
+lines. The accounts and the command [ledger](glossary.md#ledger), both in `state.sqlite`, keep them whatever happens to the
 log.
 
 Standard error is outside the queue. A panic message and the last error of a start that fails go
@@ -500,7 +500,7 @@ These lines say that a part of the server is not working, while the rest goes on
 | `the TLS certificate did not reload, and the old one keeps serving`                     | Look at the certificate files that `node.toml` names          |
 | `an ACME order failed`                                                                  | [A certificate from ACME](encrypted-dns.md#a-certificate-from-acme) has the steps of an order   |
 | `the clock reads earlier than this build, so no signature can be judged and signed names outside the grace names fail` | Set the clock, or start the time client. [The time client](install.md#the-time-client) explains the grace names |
-| `reads of auth.sqlite ran past their budget, so their requests answered 503 accounts-busy` | `place`, `thread` and `read` count the late reads since the last such line, which comes once a minute at most. Read [The API answers accounts-busy](troubleshooting.md#the-api-answers-accounts-busy) |
+| `reads of the accounts ran past their budget, so their requests answered 503 accounts-busy` | `place`, `thread` and `read` count the late reads since the last such line, which comes once a minute at most. Read [The API answers accounts-busy](troubleshooting.md#the-api-answers-accounts-busy) |
 | `cannot watch the configuration directory; falling back to the timer`                   | A change to a file takes effect at the next pass, at most 30 seconds later |
 | `a record is too large for a zone transfer`                                             | A record of the zone fits no message, so each transfer of the zone ends with SERVFAIL. Make the record smaller. The line names its owner and its type |
 | `a write of the serial witness failed, so the change of a zone is refused`              | Look at the disk of the state root. The `error` says what failed. [A zone that the serial witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops) has the rest |
@@ -944,7 +944,7 @@ While a kind fails, the server logs one warning an hour for it: `the prune of th
 hour again. A batch that stops with an error of the program logs `the prunes of a tick stopped, and
 the next tick tries again`. Read the error to know what to do:
 
-- For `window`, the error is of the disk or of the lock of `control.sqlite`.
+- For `window`, the error is of the disk or of the lock of the ledger.
 - For `audit`, the prune reads the journals of the running revision to know which commands a
   journal still needs. It keeps every command until it can. Each kind of error has its own way out:
   - The record of the running revision does not read. The error says `the record of revision N
@@ -957,7 +957,7 @@ the next tick tries again`. Read the error to know what to do:
   Until then the audit keeps every command, and its bound holds through the starts.
 
 The prune of the ledger runs in the same ticks and shares their budget. A command of a dynamic
-update, of ACME or of aging that made no revision stays in `control.sqlite`. So a repeat of its id
+update, of ACME or of aging that made no revision stays in the ledger. So a repeat of its id
 gets its first answer.
 
 A batch stamps each such command after it finishes, from a clock of the server process. It deletes a
@@ -975,7 +975,7 @@ commits starts the hour again, also when it changed no row.
 
 ### The serial witness
 
-The serial witness, `serials.sqlite` in the state root, holds the first and the last serial that the
+The serial witness, the part `serials` of `state.sqlite`, holds the first and the last serial that the
 apex of each zone served. [The serial](zones.md#the-serial) says what it does.
 
 | Metric                            | Type    | Labels             | What it counts                                                    |
@@ -1105,8 +1105,8 @@ The checks of a start count in the same metrics. Two lines at the level `warn` c
 | `dns_querylog_scrubs_total`    | counter | `outcome` | Scrubs that ended: `complete`, or `limited` for a file without auto-vacuum, whose free pages keep what earlier deletions left |
 | `dns_log_dropped_total`        | counter | `reason` | Log lines lost while the server ran: `stdout_full` for a full queue of standard output, `queue_full` for a full pipe, which the thread `log` did not empty in time, `too_large` for a line larger than the pipe, `write_failed` for a line that standard output refused, `writer_gone` for the lines of a thread of the log, `log`, `log-out` or `log-file`, that ended in a panic, `ring_busy` for a line that the ring of recent lines had no room for while a read held it, `file_full` for a line that the log file did not take because of its cap or the floor of free room, `file_write_failed` for a line whose write to the log file failed or whose file of the day was refused, and `file_queue_full` for a line that the queue of the log file had no room for. A line lost in the pipe counts once. A line that the thread `log` took, and that both standard output and the ring then lost, counts once for each. Each reason is on the page from the start, at 0. It counts while standard output is blocked, and while a level hides the warning of a loss. Lines that still wait at the exit are not counted |
 | `dns_config_running_revision`  | gauge   |        | The revision of the configuration that the server answers under |
-| `dns_auth_log_cut_pending`     | gauge   |        | 1 while the write-ahead log of `auth.sqlite` holds frames that the last cut of the server could not take, and 0 after a cut. A reader of the file, such as a `tadoru accounts` command, or a failure such as a full disk, holds the cut. The server retries every minute, and the log line gives the reason |
-| `dns_auth_reads_late_total`    | counter | `stage` | Reads of `auth.sqlite` that did not end within the 3 seconds that a request gives them, so the request answered 503 `accounts-busy`. `stage` says where the read was: `place` while it waited for one of the 16 places of the reads, `thread` while it waited for a thread, `read` while the store did not answer |
+| `dns_auth_log_cut_pending`     | gauge   |        | 1 while the write-ahead log of `state.sqlite` holds frames that the last cut of the server could not take, and 0 after a cut. A reader of the file, such as a `tadoru accounts` command, or a failure such as a full disk, holds the cut. The server retries every minute, and the log line gives the reason |
+| `dns_auth_reads_late_total`    | counter | `stage` | Reads of the accounts that did not end within the 3 seconds that a request gives them, so the request answered 503 `accounts-busy`. `stage` says where the read was: `place` while it waited for one of the 16 places of the reads, `thread` while it waited for a thread, `read` while the store did not answer |
 
 ### The doors of the API
 

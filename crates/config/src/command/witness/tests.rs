@@ -923,7 +923,7 @@ fn the_start_prunes_the_quarantine_rows_whose_deadline_passed() {
     }
 }
 
-/// An entry of `applied` left open, whose audit row is gone with its `control.sqlite`, settles
+/// An entry of `applied` left open, whose audit row is gone with its ledger, settles
 /// `unknown` at the start with a line of its own: nothing says which rows its command intended.
 /// Its control is an entry whose audit row stands, which settles `applied` with the line that
 /// names its rows.

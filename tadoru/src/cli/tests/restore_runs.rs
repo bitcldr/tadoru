@@ -22,7 +22,7 @@ type Entry = (u32, u64, i128, Option<Vec<u8>>);
 enum Opened {
     /// Nothing: every octet and every time stays.
     Nothing,
-    /// Each database, as a start opens it. An open of `control.sqlite` or `state.sqlite` by
+    /// Each database, as a start opens it. An open of the ledger file of an older build or `state.sqlite` by
     /// this build moves the file change counter of the header of SQLite and the number beside it
     /// that says for which change the header holds (octets 24 to 27 and 92 to 95), and the time
     /// of the file, with no row written. Those eight octets and the time are left out; every

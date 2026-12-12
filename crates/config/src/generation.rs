@@ -459,7 +459,7 @@ impl Generations {
 
     /// Write a file set into a new generation and verify what was written.
     ///
-    /// `revision` is supplied rather than allocated here. The number is kept in `control.sqlite`,
+    /// `revision` is supplied rather than allocated here. The number is kept in the ledger,
     /// inside the transaction that records the command that caused the change, so that two writers
     /// cannot get the same one. Counting the directories instead would give a number that goes
     /// backwards after a restore, so this takes the number from whoever allocated it.

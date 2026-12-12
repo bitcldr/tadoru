@@ -4,7 +4,7 @@
 //! serial witness run, then the prunes run one batch of each arm, the ledger among them, then the
 //! updates are answered, then the timer of the checkpoints starts. The start names each step in a
 //! line at debug of target `tadoru::start`, and this test reads their order from a real start of
-//! the binary. The new state root holds `state.sqlite` after it, and no `record_times.sqlite`.
+//! the binary. The new state root holds `state.sqlite` after it, and no file of the times of records of an older build.
 
 #![allow(clippy::expect_used)]
 
@@ -92,5 +92,5 @@ fn the_start_prunes_after_the_publish_and_before_the_updates_and_the_timer() {
     // the times of its own.
     let state = dir.path().join("state");
     assert!(state.join("state.sqlite").is_file());
-    assert!(!state.join("record_times.sqlite").exists());
+    assert!(!state.join(state::older_build::RECORD_TIMES).exists());
 }

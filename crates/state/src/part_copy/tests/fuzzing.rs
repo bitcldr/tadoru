@@ -131,7 +131,7 @@ fn seeds_for_the_copy() {
         let bytes = std::fs::read(&path).unwrap();
         written.push((format!("file-{part}"), file(part, Source::Alone, &bytes)));
     }
-    let times = std::fs::read(dir.path().join("record_times.sqlite")).unwrap();
+    let times = std::fs::read(dir.path().join(crate::older_build::RECORD_TIMES)).unwrap();
     let mut damaged = times.clone();
     let at = damaged
         .windows(5)

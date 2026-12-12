@@ -1,7 +1,7 @@
 //! The table `applied` of the part `serials`: one entry per audited command, `accept`, `raise` or
 //! `reset`, written in the transaction of its rows.
 //!
-//! The command writes its audit row in `control.sqlite` first, at `received`. Then it writes its
+//! The command writes its audit row in the ledger first, at `received`. Then it writes its
 //! rows here with its entry, in one transaction. The entry holds the id of the command, the lineage
 //! of this store and the fingerprint of the intent. So a settle of an audit row that a crash left
 //! at `received` reads the id here and compares no values.

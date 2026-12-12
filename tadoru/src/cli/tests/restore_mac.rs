@@ -8,7 +8,7 @@ use crate::cli::archive::backup;
 use crate::cli::restore::restore_checking;
 
 /// The archive that `tadoru backup` wrote at b924d293d, before the MAC: alice as a viewer and a
-/// sealed `auth.sqlite` (`crates/state/tests/fixtures/`).
+/// sealed accounts file (`crates/state/tests/fixtures/`).
 fn old_archive() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../crates/state/tests/fixtures/archive-b924d293d.tar.gz")
@@ -74,13 +74,15 @@ fn an_archive_with_no_mac_needs_its_flag() {
         let (result, _) = restored(&roots, &old_archive(), Some(&passphrase), yes, true);
         let error = result.expect_err("an archive of an older build");
         assert!(
-            error.contains("control.sqlite is the file of the ledger of an older build")
-                && error.contains("comes from an older build"),
+            error.contains(&format!(
+                "{} is the file of the ledger of an older build",
+                state::older_build::CONTROL
+            )) && error.contains("comes from an older build"),
             "{error}"
         );
         assert!(!state::backup::unfinished(&roots.state.path), "a mark");
     }
-    assert!(!roots.state.path.join(state::auth::FILE).exists());
+    assert!(!roots.state.path.join(state::older_build::AUTH).exists());
     assert_eq!(role_of(&roots, "alice"), None);
 }
 
@@ -96,7 +98,7 @@ fn an_archive_of_an_older_build_is_refused_without_its_passphrase_too() {
         assert!(error.contains("comes from an older build"), "{error}");
         assert!(!state::backup::unfinished(&roots.state.path), "a mark");
     }
-    assert!(!roots.state.path.join(state::auth::FILE).exists());
+    assert!(!roots.state.path.join(state::older_build::AUTH).exists());
 }
 
 /// An archive with a passphrase restores with it and says nothing of a MAC; without it, the
