@@ -24,10 +24,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use query_log::Privacy;
 use query_log::durable::Tree;
 use query_log::durable::counts::{SyncDelay, delay_syncs_for_tests};
 use query_log::flow::{Feed, Flow, Manual, Settings};
-use query_log::{Hold, KeepBackupsOut, Privacy, Retention};
 
 use super::disk;
 use super::measure;
@@ -43,23 +43,7 @@ const BATCH_ROWS: u64 = query_log::flow::PUBLISH_ROWS as u64;
 /// How long the driver looks for a batch in the snapshot before it steps the clock a second.
 const SHOW_WAIT: Duration = Duration::from_millis(50);
 
-/// A hold of `prune.lock` that no backup holds.
-pub fn free() -> Arc<dyn KeepBackupsOut> {
-    Arc::new(|| Ok(Some(Box::new(()) as Hold)))
-}
-
-/// The settings of a store on the disk with the defaults of retention.
-pub fn settings() -> Settings {
-    let retention = Retention::default();
-    let mib = retention.max_bytes >> 20;
-    Settings {
-        privacy: Privacy::STORE_ALL,
-        size_bound: query_log::segment::segment_bytes(mib),
-        stats_days: u32::try_from(retention.stats_max_age.as_secs() / 86_400).unwrap_or(u32::MAX),
-        log_bytes: retention.max_bytes,
-        retention_days: u32::try_from(retention.max_age.as_secs() / 86_400).unwrap_or(u32::MAX),
-    }
-}
+pub use super::tree::{free, settings};
 
 /// Wait in real time until `holds`, or fail the run with `what` after [`PATIENCE`].
 pub fn until(what: &dyn Fn() -> String, mut holds: impl FnMut() -> bool) {

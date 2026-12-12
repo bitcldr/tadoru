@@ -58,5 +58,12 @@ name = "life"
 harness = false
 required-features = ["test-support"]
 
+# The cold reads of a stored day: in a build with debug assertions on a day that it writes, and in
+# any build on a fixture that it kept.
+[[bench]]
+name = "reads"
+harness = false
+required-features = ["test-support"]
+
 [lints]
 workspace = true

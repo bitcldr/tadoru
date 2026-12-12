@@ -5,12 +5,13 @@
 //! 25 have a name. The sources are 62 percent cache, 25 percent forwarded with a path of 1 step,
 //! 5 percent recursed with a path of 2 to 4 steps, 7 percent blocked and 1 percent local.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use dns_proto::Name;
+use query_log::bands::{BANDS, band_of};
 use query_log::testing;
 use query_log::{BlockOrigin, OneIn, Privacy, QueryCount, QueryFacts, QueryRow, Source};
 use tadoru_core::{ClientName, Destination, GroupName, Transport, UnixMillis};
@@ -329,6 +330,174 @@ impl Day {
             .map(|minute| self.in_minute(minute))
             .sum()
     }
+
+    /// The planted row that the question `at` of the `count` of the minute `minute` is, if it is
+    /// one. A window of 20 minutes or more holds every one of them, and a minute of 3 questions.
+    fn planted(&self, minute: u32, at: u64, count: u64) -> Option<Planted> {
+        let (from, minutes) = (minute.checked_sub(self.first_minute)?, self.minutes);
+        match at {
+            0 if from.is_multiple_of(15) => Some(Planted::Client),
+            _ if count < 3 => None,
+            1 if from == minutes / 2 => Some(Planted::OneName),
+            1 if from == minutes * 3 / 4 => Some(Planted::Slowest),
+            2 => (0..RARE_NAMES)
+                .find(|k| from == (2 * k + 1) * minutes / (2 * RARE_NAMES))
+                .map(Planted::Rare),
+            _ => None,
+        }
+    }
+}
+
+#[allow(
+    dead_code,
+    reason = "the benches of the reads use them, and the bench of the life does not"
+)]
+impl Day {
+    /// The window of the day that starts at `start`: the start of its first minute that holds
+    /// questions, and the end of its last.
+    pub const fn window(&self, start: i64) -> (i64, i64) {
+        let first = start + self.first_minute as i64 * MINUTE;
+        (first, first + self.minutes as i64 * MINUTE)
+    }
+
+    /// The hour of the day that holds the middle minute of the window, from 0.
+    pub const fn middle_hour(&self) -> usize {
+        ((self.first_minute + self.minutes / 2) / 60) as usize
+    }
+}
+
+/// The client of the planted rows that ask once each 15 minutes of the day, from its first.
+pub const RARE_CLIENT: Ipv4Addr = Ipv4Addr::new(10, 9, 9, 9);
+
+/// The name that one planted row asks, in the middle minute of the day, and no other row.
+pub const ONE_NAME: &str = "only.zqx-once.example";
+
+/// The part that the names of [`RARE_NAMES`] planted rows hold, and no other name.
+pub const RARE_PART: &str = "zqx-rare";
+
+/// The zone of the names of the planted part: each of them is under it, and no name of the mix.
+pub const RARE_ZONE: &str = "zqx-rare.example";
+
+/// The planted rows whose names hold [`RARE_PART`], each name its own, spread over the day.
+pub const RARE_NAMES: u32 = 10;
+
+/// The time that the planted row of the minute at three quarters of the day took: slower than
+/// any question of the mix, which takes 420 ms at most.
+pub const SLOWEST_US: u64 = 5_000_000;
+
+/// A planted row of the reads: a question of the mix that a day of [`Questions::planted`] changes,
+/// and always keeps as a row. So the day holds exactly its questions still.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Planted {
+    /// The first question of every 15th minute asks from [`RARE_CLIENT`].
+    Client,
+    /// The second question of the middle minute asks [`ONE_NAME`].
+    OneName,
+    /// The third question of the minute at `(2k + 1) / 20` of the day asks the name `k` of the
+    /// part [`RARE_PART`].
+    Rare(u32),
+    /// The second question of the minute at three quarters of the day took [`SLOWEST_US`].
+    Slowest,
+}
+
+impl Planted {
+    /// The name of the planted row `k` of the part.
+    pub fn rare_name(k: u32) -> String {
+        format!("n{k}.{RARE_ZONE}")
+    }
+
+    fn apply(self, facts: &mut QueryFacts<'static>) {
+        match self {
+            Self::Client => {
+                facts.client = Some(IpAddr::V4(RARE_CLIENT));
+                facts.client_name = None;
+            }
+            Self::OneName => facts.name = Some(testing::name(ONE_NAME)),
+            Self::Rare(k) => facts.name = Some(testing::name(&Self::rare_name(k))),
+            Self::Slowest => facts.elapsed = Duration::from_micros(SLOWEST_US),
+        }
+    }
+}
+
+/// The slowest rows that a tally keeps.
+pub const SLOW_ROWS: usize = 100;
+
+/// What the checks of the reads need of a day where every question is a row: the index of each
+/// planted row, the questions and the blocked ones of each name over the day and over its middle
+/// hour, the blocked questions of each hour, the bands of the time taken, and the slowest rows.
+/// The index of a row counts the rows of the day from 0, so its id is the first id plus it. The
+/// names hold about 42,400 keys at most, a few MiB.
+#[allow(
+    dead_code,
+    reason = "the benches of the reads read it, and the bench of the life does not"
+)]
+#[derive(Debug)]
+pub struct Tally {
+    pub rows: u64,
+    pub client: Vec<u64>,
+    pub one_name: Vec<u64>,
+    pub rare: Vec<u64>,
+    pub slowest: Vec<u64>,
+    pub names: HashMap<String, (u64, u64)>,
+    pub middle_hour: usize,
+    pub middle: HashMap<String, (u64, u64)>,
+    pub blocked: [u64; 24],
+    pub bands: [u64; BANDS],
+    /// The time taken, the time and the index of the slowest rows, at most [`SLOW_ROWS`].
+    pub slow: BTreeSet<(u64, i64, u64)>,
+}
+
+impl Tally {
+    /// An empty tally of a day whose middle hour is `middle_hour`.
+    fn new(middle_hour: usize) -> Self {
+        Self {
+            rows: 0,
+            client: Vec::new(),
+            one_name: Vec::new(),
+            rare: Vec::new(),
+            slowest: Vec::new(),
+            names: HashMap::new(),
+            middle_hour,
+            middle: HashMap::new(),
+            blocked: [0; 24],
+            bands: [0; BANDS],
+            slow: BTreeSet::new(),
+        }
+    }
+
+    /// Count the question `facts` of the hour `hour`, which is a row where `kept` is some, and
+    /// then a planted one where it holds one.
+    fn add(&mut self, facts: &QueryFacts<'_>, hour: usize, kept: Option<Option<Planted>>) {
+        let blocked = u64::from(facts.source == Source::Blocked);
+        if let Some(name) = &facts.name {
+            let key = name.to_string();
+            if hour == self.middle_hour {
+                let middle = self.middle.entry(key.clone()).or_default();
+                *middle = (middle.0 + 1, middle.1 + blocked);
+            }
+            let day = self.names.entry(key).or_default();
+            *day = (day.0 + 1, day.1 + blocked);
+        }
+        self.blocked[hour] += blocked;
+        let micros = u64::try_from(facts.elapsed.as_micros()).unwrap_or(u64::MAX);
+        self.bands[band_of(i64::try_from(micros).unwrap_or(i64::MAX))] += 1;
+        let Some(planted) = kept else {
+            return;
+        };
+        let index = self.rows;
+        self.rows += 1;
+        match planted {
+            Some(Planted::Client) => self.client.push(index),
+            Some(Planted::OneName) => self.one_name.push(index),
+            Some(Planted::Rare(_)) => self.rare.push(index),
+            Some(Planted::Slowest) => self.slowest.push(index),
+            None => {}
+        }
+        self.slow.insert((micros, facts.at.value(), index));
+        if self.slow.len() > SLOW_ROWS {
+            self.slow.pop_first();
+        }
+    }
 }
 
 /// One question of a minute, as the query path hands it over.
@@ -371,6 +540,10 @@ pub struct Questions {
     pub model: Model,
     /// The most items made and not yet fed, by [`FED`].
     most_ahead: u64,
+    /// Whether the day holds the planted rows of the reads.
+    plant: bool,
+    /// What the checks of the reads need, where the day keeps it.
+    pub tally: Option<Box<Tally>>,
 }
 
 /// The items that the driver of the process fed to the queue: what a bench made and holds is the
@@ -388,6 +561,33 @@ impl Questions {
                 ..Model::default()
             },
             most_ahead: 0,
+            plant: false,
+            tally: None,
+        }
+    }
+
+    /// The questions of `day` with the planted rows of the reads in it.
+    #[allow(
+        dead_code,
+        reason = "the benches of the reads plant rows, and the bench of the life does not"
+    )]
+    pub fn planted(day: Day) -> Self {
+        Self {
+            plant: true,
+            ..Self::new(day)
+        }
+    }
+
+    /// These questions, with the tally of the checks of the reads kept as they go.
+    #[allow(
+        dead_code,
+        reason = "the benches of the reads keep a tally, and the bench of the life does not"
+    )]
+    pub fn tallied(self) -> Self {
+        let middle_hour = self.day.middle_hour();
+        Self {
+            tally: Some(Box::new(Tally::new(middle_hour))),
+            ..self
         }
     }
 
@@ -413,11 +613,24 @@ impl Questions {
     )]
     fn item(&mut self, base: i64, minute: u32, at: u64, count: u64) -> Item {
         let hour = (minute / 60) as usize;
-        let facts = self
+        let mut facts = self
             .mix
             .question(base + (at as i64) * MINUTE / count as i64);
+        let planted = self
+            .plant
+            .then(|| self.day.planted(minute, at, count))
+            .flatten();
+        if let Some(planted) = planted {
+            planted.apply(&mut facts);
+        }
         let one_in = u64::from(self.day.one_in);
-        let kept = one_in == 1 || self.index.is_multiple_of(one_in) || at + 1 == count;
+        let kept = one_in == 1
+            || self.index.is_multiple_of(one_in)
+            || at + 1 == count
+            || planted.is_some();
+        if let Some(tally) = &mut self.tally {
+            tally.add(&facts, hour, kept.then_some(planted));
+        }
         self.index += 1;
         self.model.questions[hour] += 1;
         let ahead = self.index.saturating_sub(FED.load(Ordering::Relaxed));
