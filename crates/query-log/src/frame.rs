@@ -42,6 +42,8 @@ mod bound_tests;
 #[cfg(test)]
 mod counts_tests;
 #[cfg(test)]
+pub(crate) mod decode_bound_tests;
+#[cfg(test)]
 mod rows_tests;
 #[cfg(test)]
 mod seeds;
@@ -731,8 +733,13 @@ pub struct Budget {
 impl Budget {
     /// The budget of the scan of `file`.
     pub const fn of_file(file: &[u8]) -> Self {
+        Self::of_len(file.len())
+    }
+
+    /// The budget of the scan of a file of `len` bytes, as [`Self::of_file`] gives it.
+    pub const fn of_len(len: usize) -> Self {
         Self {
-            left: file.len().saturating_mul(4).saturating_add(MAX_FRAME),
+            left: len.saturating_mul(4).saturating_add(MAX_FRAME),
             spent: 0,
         }
     }
@@ -746,7 +753,7 @@ impl Budget {
     }
 
     /// No bound, for the read of one frame that a caller knows.
-    const fn unlimited() -> Self {
+    pub(crate) const fn unlimited() -> Self {
         Self {
             left: usize::MAX,
             spent: 0,
@@ -758,7 +765,9 @@ impl Budget {
         self.spent
     }
 
-    fn spend(&mut self, bytes: usize) -> Result<(), Refusal> {
+    /// Take `bytes` from the budget, or refuse as [`Refusal::Budget`] where it does not hold
+    /// them, and leave nothing.
+    pub(crate) fn spend(&mut self, bytes: usize) -> Result<(), Refusal> {
         match self.left.checked_sub(bytes) {
             Some(left) => {
                 self.left = left;
@@ -812,17 +821,39 @@ pub fn state<'u>(
     }
     let rest = file.get(at..).unwrap_or_default();
     let zeros = |bytes: &[u8]| bytes.iter().all(|byte| *byte == 0);
-    let torn = match refusal {
-        Refusal::PastEnd => true,
-        Refusal::Crc => Envelope::parse(rest)
+    let torn = match torn_if(&refusal) {
+        TornIf::Always => true,
+        TornIf::ZerosAfterFrame => Envelope::parse(rest)
             .ok()
             .and_then(|envelope| rest.get(envelope.frame_len()..))
             .is_some_and(zeros),
-        _ => zeros(rest),
+        TornIf::ZerosFromAt => zeros(rest),
     };
     match (torn, after) {
         (true, After::Nothing) => State::TornTail,
         (_, after) => State::Corrupt { refusal, after },
+    }
+}
+
+/// Which bytes make a frame that does not read for `refusal` a torn tail, where no intact frame
+/// follows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TornIf {
+    /// None: the frame runs past the end of the file.
+    Always,
+    /// The bytes after the frame of its full length, whose CRC fails, are all zeros.
+    ZerosAfterFrame,
+    /// The bytes from the start of the frame to the end of the file are all zeros.
+    ZerosFromAt,
+}
+
+/// The rule of a torn tail for a frame that `refusal` refused. A read of a whole file and a read
+/// of a file a frame at a time both take it, so both judge a tail alike.
+pub(crate) const fn torn_if(refusal: &Refusal) -> TornIf {
+    match refusal {
+        Refusal::PastEnd => TornIf::Always,
+        Refusal::Crc => TornIf::ZerosAfterFrame,
+        _ => TornIf::ZerosFromAt,
     }
 }
 

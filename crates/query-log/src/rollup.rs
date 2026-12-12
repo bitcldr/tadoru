@@ -35,6 +35,8 @@ mod damage_tests;
 #[cfg(test)]
 mod fields_tests;
 #[cfg(test)]
+pub(crate) mod frames_tests;
+#[cfg(test)]
 mod hour_tests;
 #[cfg(test)]
 mod lists_tests;
@@ -59,9 +61,9 @@ pub use close::{
     Closed, HOURLY_KEPT, Left, Log, LogFault, OWED_TRIES, Origin, Owing, Rollups, target_before,
 };
 pub use count::{Counting, MAX_CORRECTIONS, Plan};
-pub use frames::{
-    Checked, Scan, Segment, each_frame, frames_checked, frames_of, hourly_lists, load,
-};
+#[cfg(test)]
+pub(crate) use frames::frames_read;
+pub use frames::{Checked, Scan, Segment, each_frame, frames_checked, frames_of, hourly_lists};
 pub use hour::{
     Bounds, DEVICE_BYTES, Figures, Hour, MAX_DEVICES, MAX_TIMES, OPEN_HOUR, TOP_BYTES, TOP_KEYS,
     add_counters,

@@ -60,7 +60,9 @@ pub use folders::{
 pub use open::{AppendError, OpenSegment, SegmentError};
 pub(crate) use open::{clear_column, entry};
 pub(crate) use read::after_panic;
-pub(crate) use read::{First, Footing, Reading, first, footing};
+pub(crate) use read::{First, Footing, Frames, Reading, first, footing};
+#[cfg(test)]
+pub(crate) use read::{WINDOW_BYTES, hooks as read_hooks};
 pub use seal::Sealed;
 pub(crate) use seal::trailer;
 pub use start::{

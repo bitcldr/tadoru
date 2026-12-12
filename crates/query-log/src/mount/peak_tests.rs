@@ -1,6 +1,7 @@
 //! The peak of the memory of the store, by phase, each in a fresh child process: the start of the
 //! log and of the rollups, the flow with the rows that wait beside a counting of an open hour and a
-//! next hour filled past their bounds, and the reads with their copies, their heaps and two merges.
+//! next hour filled past their bounds, the reads with their copies, their heaps and two merges, and
+//! the read of the frames of a segment of the largest frames, a frame at a time.
 //! Each phase sets up first, then resets the peak of the resident memory and reads its baseline,
 //! runs, and reads the peak again. The parent checks the rise of each phase against its ceiling:
 //! the sum of the rows of the table of memory that the phase presses, the pages of code that it
@@ -27,7 +28,8 @@ use crate::flow::testing::{NOW, PATIENCE, Run, free};
 use crate::frame::{Body, Client, Position, Row};
 use crate::index::Catalog;
 use crate::reads::Reads;
-use crate::rollup::{Counting, HOUR_MS, OPEN_HOUR};
+use crate::rollup::frames_tests::{a_small_read, bound, the_largest_read};
+use crate::rollup::{Counting, HOUR_MS, OPEN_HOUR, Scan, frames_read};
 use crate::segment::{AppendError, OpenSegment, Place, segment_bytes};
 use crate::testing::facts;
 use crate::{Kind, PolicyState, Privacy, QueryRow, Source};
@@ -46,8 +48,9 @@ const STACKS: u64 = 4 * MIB;
 /// The ceiling of the rise of each phase, in bytes: the rows of the table of memory that it
 /// presses and that resident memory can see, the pages of code that it makes resident, and
 /// [`STACKS`]. The pages of code, by the rise of `RssFile` in each child: about 10 MiB in the
-/// start, 14 MiB in the flow, and under 1 MiB in the reads, whose setup runs that code first.
-const CEILINGS: [(&str, u64); 3] = [
+/// start, 14 MiB in the flow, and under 1 MiB in the reads and the read of frames, whose setups
+/// run that code first.
+const CEILINGS: [(&str, u64); 4] = [
     // One segment of 64 MiB read whole, 1.5 KiB for each seal of five years, the seals of the
     // 400 days of the stats of the run that owe their daily lists, at 2 KiB each, and one month
     // file read whole, at most the reserve of 8 MiB.
@@ -67,6 +70,10 @@ const CEILINGS: [(&str, u64); 3] = [
     // of the four pages are left out: a page pushes no item into the room that it makes, so no
     // page of it is resident, and the counter of the heap of one thread measures it instead.
     ("reads", 25 * MIB + 32 * MIB + MIB + STACKS),
+    // The bound of the read of the frames of a segment: two frames, their two bodies, a window,
+    // one decoded body at the bound of its kind and its small parts, and 1 MiB for the context of
+    // zstd, which is not on the heap of Rust, with the pages of code.
+    ("frames", bound() as u64 + MIB + MIB + STACKS),
 ];
 
 /// One field of `/proc/self/status`, in bytes, or why it cannot be read.
@@ -89,7 +96,8 @@ fn status_field(field: &str) -> Result<u64, String> {
 /// whether the reset was written. Where it was not, the peak stays that of the whole child, an
 /// upper bound.
 fn reset() -> (u64, bool) {
-    let reset = std::fs::write("/proc/self/clear_refs", "5").is_ok();
+    let reset = std::env::var_os(NO_RESET).is_none()
+        && std::fs::write("/proc/self/clear_refs", "5").is_ok();
     (status_field("VmRSS:").unwrap(), reset)
 }
 
@@ -164,11 +172,77 @@ fn peak_child_reads() {
     measure("reads", reads_setup, reads);
 }
 
+/// The variable of the environment that names the folder of the segments of the read of frames,
+/// which the parent makes beside the store of the start, so neither phase sees the files of the
+/// other.
+const FRAMES_STORE: &str = "TADORU_PEAK_FRAMES";
+
+/// The variable of the environment that gives the child the count of the frames that the read of
+/// the segment of the largest frames gives.
+const FRAMES_COUNT: &str = "TADORU_PEAK_FRAMES_COUNT";
+
+/// The variable of the environment that keeps the child from the reset of the peak, so the
+/// peak is of the whole child.
+const NO_RESET: &str = "TADORU_PEAK_NO_RESET";
+
+/// The segment of the largest frames in the store of the read of frames.
+const LARGEST: &str = "log/2026/12/12/001.seg";
+
+/// The small segment of that store, whose read the setup runs first.
+const SMALL: &str = "log/2026/12/12/002.seg";
+
+/// The child of the read of frames: the read of the segment of the largest frames, after a read of
+/// the small one that makes the pages of its code resident. It runs only from the parent.
+#[test]
+#[ignore = "a child of the_peak_of_memory_stays_within_the_rows"]
+fn peak_child_frames() {
+    let (Some(made), Some(count)) = (
+        std::env::var_os(FRAMES_STORE),
+        std::env::var(FRAMES_COUNT).ok(),
+    ) else {
+        eprintln!("skipped: the parent names the store of the read of frames");
+        return;
+    };
+    let count: usize = count.parse().unwrap();
+    let setup = || {
+        let tree = Tree::make(std::path::Path::new(&made), super::TREE, free()).unwrap();
+        let warm = frames_read(
+            &tree,
+            SMALL,
+            &mut |_, _| std::ops::ControlFlow::Continue(()),
+        );
+        assert_eq!(warm.unwrap().map(|checked| checked.passed), Some(1));
+        tree
+    };
+    measure("frames", setup, |tree| {
+        let mut read = 0;
+        let checked = frames_read(&tree, LARGEST, &mut |_, _| {
+            read += 1;
+            std::ops::ControlFlow::Continue(())
+        });
+        let checked = checked.unwrap().expect("the segment of the largest frames");
+        assert_eq!(
+            (checked.scan, checked.passed, checked.torn, read),
+            (Scan::Whole, 1, false, count)
+        );
+    });
+}
+
+/// Make the store of the read of frames in `parent`: the segment of the largest frames and the
+/// small one. The frames that the read of the first gives.
+fn make_the_frames(parent: &std::path::Path) -> usize {
+    let tree = Tree::make(parent, super::TREE, free()).unwrap();
+    a_small_read(&tree, SMALL);
+    the_largest_read(&tree, LARGEST, 64)
+}
+
 /// The parent: it runs each phase in a child of its own, so no memory that a phase or a setup
 /// before it freed is still resident for the next to take, and checks the rise of each phase
-/// against its ceiling. It makes the store of the start first. It skips where
-/// `/proc/self/status` cannot be read. Breaks: keep the counters of types and codes of each seal
-/// in the summary of a start, or lift `TOP_BYTES` or `MERGE_BYTES` to twice its figure.
+/// against its ceiling. It makes the store of the start and that of the read of frames first. The
+/// read of frames runs twice: with the reset of the peak, and without it, where the peak is of the
+/// whole child. It skips where `/proc/self/status` cannot be read. Breaks: keep the counters of
+/// types and codes of each seal in the summary of a start, lift `TOP_BYTES` or `MERGE_BYTES` to
+/// twice its figure, or read the segment of the read of frames whole.
 #[test]
 fn the_peak_of_memory_stays_within_the_rows() {
     if let Err(why) = status_field("VmHWM:") {
@@ -177,9 +251,20 @@ fn the_peak_of_memory_stays_within_the_rows() {
     }
     let store = tempfile::tempdir().unwrap();
     make_the_start(store.path());
+    let frames = tempfile::tempdir().unwrap();
+    let count = make_the_frames(frames.path());
+    let stores = Stores {
+        start: store.path(),
+        frames: frames.path(),
+        count,
+    };
     let mut failed = Vec::new();
-    for (name, ceiling) in CEILINGS {
-        let (success, stdout, stderr) = run_child(name, store.path());
+    let runs = CEILINGS
+        .iter()
+        .map(|&(name, ceiling)| (name, ceiling, true))
+        .chain([("frames", CEILINGS[3].1, false)]);
+    for (name, ceiling, reset) in runs {
+        let (success, stdout, stderr) = run_child(name, &stores, reset);
         assert!(success, "the child of {name} failed: {stdout}{stderr}");
         for line in stdout.lines().filter(|line| line.contains("PARTS")) {
             eprintln!("{line}");
@@ -199,6 +284,10 @@ fn the_peak_of_memory_stays_within_the_rows() {
         if stdout.contains("PEAK-SKIP") {
             eprintln!("{name}: the peak is of the whole child, with no reset");
         }
+        assert!(
+            reset || stdout.contains("PEAK-SKIP"),
+            "{name} ran with the reset"
+        );
         if rise > ceiling {
             failed.push(format!("{name} rose {rise} bytes past {ceiling}"));
         }
@@ -209,12 +298,24 @@ fn the_peak_of_memory_stays_within_the_rows() {
 /// The longest that a child may run before the parent kills it and fails.
 const CHILD_DEADLINE: Duration = Duration::from_secs(3 * PATIENCE.as_secs());
 
-/// Run the child of the phase `name`, with the store of the start in `store`. Its output is read on
-/// threads of their own while the parent polls the child against [`CHILD_DEADLINE`]. Past it, the
-/// parent kills the child, waits for it and fails with the output so far. Whether the child
-/// succeeded, and its output and its errors.
-fn run_child(name: &str, store: &std::path::Path) -> (bool, String, String) {
-    let mut child = Command::new(std::env::current_exe().unwrap())
+/// The stores that the parent makes for its children: that of the start, and that of the read of
+/// frames with the count of the frames of its read.
+struct Stores<'s> {
+    start: &'s std::path::Path,
+    frames: &'s std::path::Path,
+    count: usize,
+}
+
+/// Run the child of the phase `name`, with the stores of `stores`, and with the reset of the peak
+/// where `reset`. Its output is read on threads of their own while the parent polls the child
+/// against [`CHILD_DEADLINE`]. Past it, the parent kills the child, waits for it and fails with the
+/// output so far. Whether the child succeeded, and its output and its errors.
+fn run_child(name: &str, stores: &Stores<'_>, reset: bool) -> (bool, String, String) {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    if !reset {
+        command.env(NO_RESET, "1");
+    }
+    let mut child = command
         .args([
             "--exact",
             &format!("{CHILD}_{name}"),
@@ -224,7 +325,9 @@ fn run_child(name: &str, store: &std::path::Path) -> (bool, String, String) {
         ])
         .env("MALLOC_MMAP_THRESHOLD_", "131072")
         .env("MALLOC_TRIM_THRESHOLD_", "131072")
-        .env(STORE, store)
+        .env(STORE, stores.start)
+        .env(FRAMES_STORE, stores.frames)
+        .env(FRAMES_COUNT, stores.count.to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

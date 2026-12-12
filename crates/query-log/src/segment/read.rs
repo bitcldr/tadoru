@@ -24,7 +24,7 @@ use crate::HOUR_MS;
 use crate::durable::{DurableError, Step, Tree, Untrusted};
 use crate::frame::{
     self, After, Before, Body, Budget, Envelope, FIXED_BYTES, FOOTER_BYTES, Footer, Gap, GapCause,
-    Head, HeadBound, IndexEntry, Kind, MAX_ENTRIES, MAX_FRAME, Magic, Read, Refusal, State,
+    Head, HeadBound, IndexEntry, Kind, MAX_ENTRIES, MAX_FRAME, Magic, Read, Refusal, State, TornIf,
     Trailer,
 };
 use crate::retention::{self, Hold};
@@ -147,6 +147,282 @@ impl Reading {
             source: io::Error::from(io::ErrorKind::FileTooLarge),
         })?;
         self.read(0, len)
+    }
+
+    /// The bytes from `at` for `len` into `bytes`, which must be inside the size of the file.
+    /// Where the capacity of `bytes` is less than `len`, it grows to `len` exactly, by [`fit`].
+    fn read_into(&self, at: usize, len: usize, bytes: &mut Vec<u8>) -> Result<(), SegmentError> {
+        fit(bytes, len);
+        bytes.clear();
+        bytes.resize(len, 0);
+        let failed = |source| SegmentError::Read {
+            path: self.path.clone(),
+            source,
+        };
+        #[cfg(test)]
+        if hooks::read_fails(&self.path, at, len) {
+            return Err(failed(io::Error::other("a read that a test fails")));
+        }
+        self.file.read_exact_at(bytes, at as u64).map_err(failed)
+    }
+}
+
+/// Make the capacity of `bytes` at least `len`. Where it is less, the old buffer goes first and
+/// the new one takes `len` exactly: so the two are never held at once, as in a copy that grows
+/// a vector, and no growth doubles the capacity.
+pub(crate) fn fit(bytes: &mut Vec<u8>, len: usize) {
+    if bytes.capacity() < len {
+        *bytes = Vec::new();
+        bytes.reserve_exact(len);
+    }
+}
+
+/// The bytes of a window of the search for an intact frame, and of the check for zeros.
+pub(crate) const WINDOW_BYTES: usize = 64 << 10;
+
+/// The frames of a segment file, read a frame at a time and never whole. A read holds at most
+/// the frame at its place and a candidate of its look ahead, each up to [`MAX_FRAME`], their two
+/// unpacked bodies, one decoded body and a window of [`WINDOW_BYTES`].
+///
+/// Its states are those of [`frame::state`] on the whole file: the same places, the same
+/// charges to the budget, and the same rule of a torn tail, against the size of the file at its
+/// open. Bytes below that size do not change while it reads: an append writes past it, the
+/// room of `fallocate` keeps the size, and a rewrite renames a new file over the old name while
+/// this read keeps the old one.
+#[derive(Debug)]
+pub(crate) struct Frames {
+    reading: Reading,
+    size: usize,
+    /// The bytes of the frame at the place that the read asked for.
+    frame: Vec<u8>,
+    /// The bytes of a candidate of the look ahead, and its unpacked body.
+    candidate: Vec<u8>,
+    unpacked: Vec<u8>,
+    /// A window of the search for a magic, and of the check for zeros.
+    window: Vec<u8>,
+}
+
+impl Frames {
+    /// The frames of the segment file at `path` below the root of `tree`, opened as
+    /// [`Reading::open`] opens it, or none where it is not there.
+    ///
+    /// # Errors
+    ///
+    /// A folder or a file that the layer does not trust, a failed open, or a file too large for
+    /// the memory of this machine to name its places.
+    pub(crate) fn open(tree: &Tree, path: &str) -> Result<Option<Self>, SegmentError> {
+        let Some(reading) = Reading::open(tree, path)? else {
+            return Ok(None);
+        };
+        let size = usize::try_from(reading.size()).map_err(|_| SegmentError::Read {
+            path: reading.path.clone(),
+            source: io::Error::from(io::ErrorKind::FileTooLarge),
+        })?;
+        Ok(Some(Self {
+            reading,
+            size,
+            frame: Vec::new(),
+            candidate: Vec::new(),
+            unpacked: Vec::new(),
+            window: Vec::new(),
+        }))
+    }
+
+    /// The size of the file at its open: the end of the read.
+    pub(crate) const fn size(&self) -> usize {
+        self.size
+    }
+
+    /// The state of the frame at `at`, judged against `before`, as [`frame::state`] judges it on
+    /// the whole file. `unpacked` takes the unpacked body of a frame that reads.
+    ///
+    /// # Errors
+    ///
+    /// A read of the file that failed.
+    pub(crate) fn state<'u>(
+        &mut self,
+        at: usize,
+        before: Before,
+        unpacked: &'u mut Vec<u8>,
+        budget: &mut Budget,
+    ) -> Result<State<'u>, SegmentError> {
+        let mut work = Budget::unlimited();
+        let read = frame_at(
+            &self.reading,
+            self.size,
+            &mut self.frame,
+            (at, before),
+            unpacked,
+            &mut work,
+        )?;
+        let refusal = match read {
+            Ok(Read::Valid { header, body }) => return Ok(State::Valid { header, body }),
+            Ok(Read::Unsupported(envelope)) => return Ok(State::Unsupported(envelope)),
+            Err(refusal) => refusal,
+        };
+        let unknown = State::Corrupt {
+            refusal: Refusal::Budget,
+            after: After::Unknown,
+        };
+        if budget.spend(work.spent()).is_err() {
+            return Ok(unknown);
+        }
+        let after = self.look_ahead(at.saturating_add(1), budget)?;
+        if after == After::Unknown {
+            return Ok(unknown);
+        }
+        // The zeros matter only where no intact frame follows, so only then are they read.
+        let torn = after == After::Nothing
+            && match frame::torn_if(&refusal) {
+                TornIf::Always => true,
+                TornIf::ZerosAfterFrame => self.zeros_after_frame(at)?,
+                TornIf::ZerosFromAt => self.zeros_from(at)?,
+            };
+        Ok(match torn {
+            true => State::TornTail,
+            false => State::Corrupt { refusal, after },
+        })
+    }
+
+    /// The first place at or after `from` where an intact frame starts, as the look ahead of
+    /// [`frame::state`] finds it. The windows start at `from`, each of [`WINDOW_BYTES`] or up to
+    /// the end, and each next one starts 3 bytes before the end of the one before it: so a magic
+    /// across their edge is found once, in the next window.
+    fn look_ahead(&mut self, from: usize, budget: &mut Budget) -> Result<After, SegmentError> {
+        let mut place = from;
+        while self.size.saturating_sub(place) >= 4 {
+            let len = WINDOW_BYTES.min(self.size - place);
+            self.reading.read_into(place, len, &mut self.window)?;
+            for offset in 0..=len - 4 {
+                let magic = self.window.get(offset..offset + 4);
+                if magic.and_then(Magic::of_bytes).is_none() {
+                    continue;
+                }
+                let at = (place + offset, Before::default());
+                let read = frame_at(
+                    &self.reading,
+                    self.size,
+                    &mut self.candidate,
+                    at,
+                    &mut self.unpacked,
+                    budget,
+                )?;
+                match read {
+                    Ok(_) => return Ok(After::Frame(at.0)),
+                    Err(Refusal::Budget) => return Ok(After::Unknown),
+                    Err(_) => {}
+                }
+            }
+            if place + len == self.size {
+                break;
+            }
+            place += len - 3;
+        }
+        Ok(After::Nothing)
+    }
+
+    /// Whether the bytes after the frame at `at` of its full length are all zeros, or false where
+    /// its envelope does not read or runs past the end.
+    fn zeros_after_frame(&mut self, at: usize) -> Result<bool, SegmentError> {
+        let left = self.size.saturating_sub(at);
+        self.reading
+            .read_into(at, left.min(FIXED_BYTES), &mut self.window)?;
+        let Ok(envelope) = Envelope::parse(&self.window) else {
+            return Ok(false);
+        };
+        match envelope.frame_len() <= left {
+            true => self.zeros_from(at + envelope.frame_len()),
+            false => Ok(false),
+        }
+    }
+
+    /// Whether every byte from `from` to the end is zero, read a window at a time.
+    fn zeros_from(&mut self, from: usize) -> Result<bool, SegmentError> {
+        let mut place = from;
+        while place < self.size {
+            let len = WINDOW_BYTES.min(self.size - place);
+            self.reading.read_into(place, len, &mut self.window)?;
+            if self.window.iter().any(|byte| *byte != 0) {
+                return Ok(false);
+            }
+            place += len;
+        }
+        Ok(true)
+    }
+
+    /// The capacity of each buffer that the read keeps: the frame, the candidate, its unpacked
+    /// body and the window.
+    #[cfg(test)]
+    pub(crate) fn capacities(&self) -> [usize; 4] {
+        [
+            self.frame.capacity(),
+            self.candidate.capacity(),
+            self.unpacked.capacity(),
+            self.window.capacity(),
+        ]
+    }
+}
+
+/// The frame at `at` of the file of `reading` of `size` bytes, read into `bytes`, as
+/// [`frame::read_within`] reads it from the whole file: its 32 fixed bytes first, then the frame
+/// by its lengths. `unpacked` fits its unpacked length before the unpack, so the unpack does not
+/// grow it.
+fn frame_at<'u>(
+    reading: &Reading,
+    size: usize,
+    bytes: &mut Vec<u8>,
+    (at, before): (usize, Before),
+    unpacked: &'u mut Vec<u8>,
+    budget: &mut Budget,
+) -> Result<Result<Read<'u>, Refusal>, SegmentError> {
+    let left = size.saturating_sub(at);
+    reading.read_into(at, left.min(FIXED_BYTES), bytes)?;
+    let envelope = match Envelope::parse(bytes) {
+        Ok(envelope) => envelope,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    if envelope.frame_len() > left {
+        return Ok(Err(Refusal::PastEnd));
+    }
+    fit(unpacked, envelope.unpacked_len as usize);
+    reading.read_into(at, envelope.frame_len(), bytes)?;
+    Ok(frame::read_within(bytes, 0, before, unpacked, budget))
+}
+
+/// The faults of the reads of a segment that the tests of this crate set, on their own thread.
+#[cfg(test)]
+pub(crate) mod hooks {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    thread_local! {
+        static FAILS: RefCell<Option<(PathBuf, usize)>> = const { RefCell::new(None) };
+    }
+
+    /// While the guard lives, each read of [`super::Frames`] on this thread of the file at `path`
+    /// that reaches past the byte `offset` fails.
+    pub(crate) fn fail_reads_past(path: PathBuf, offset: usize) -> Fails {
+        FAILS.with(|fails| *fails.borrow_mut() = Some((path, offset)));
+        Fails
+    }
+
+    /// The guard of [`fail_reads_past`].
+    pub(crate) struct Fails;
+
+    impl Drop for Fails {
+        fn drop(&mut self) {
+            FAILS.with(|fails| fails.borrow_mut().take());
+        }
+    }
+
+    /// Whether the read of `len` bytes from `at` of the file at `path` fails.
+    pub(super) fn read_fails(path: &Path, at: usize, len: usize) -> bool {
+        FAILS.with(|fails| {
+            fails
+                .borrow()
+                .as_ref()
+                .is_some_and(|(failing, offset)| failing == path && at + len > *offset)
+        })
     }
 }
 

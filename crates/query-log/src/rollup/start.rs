@@ -52,15 +52,16 @@
 //! cover only positions before it.
 
 use std::collections::BTreeSet;
+use std::ops::ControlFlow;
 
 use crate::durable::Tree;
 use crate::frame::{Body, Position, Seal, UNKNOWN_PARTS};
-use crate::segment::{Aside, Damaged, Evidence, SegmentError, Stayed};
+use crate::segment::{Aside, Damaged, Evidence, Frames, SegmentError, Stayed};
 use crate::{Column, Kind};
 
 use super::close::{Closed, Log, Origin, Rollups, target_before};
 use super::count::Counting;
-use super::frames::{Scan, Segment, frames_checked, load};
+use super::frames::{Scan, Segment, walk_frames};
 use super::hour::Bounds;
 use super::month::{self, MonthError, Months, SealKey};
 use super::runs::Runs;
@@ -517,12 +518,14 @@ impl Rollups {
             }
             runs = Runs::new();
             let number = segment.number;
-            let Some(file) = load(log.tree(), &segment.path)? else {
+            let Some(mut frames) = Frames::open(log.tree(), &segment.path)? else {
                 replay.new_store = false;
                 continue;
             };
             let mut stopped = None;
-            let checked = frames_checked(&file, &mut |frame, body| {
+            // The read ends at the frame where a close waits or stops, so no read after it can
+            // hide that close behind an error of its own.
+            let read = walk_frames(&mut frames, &mut |frame, body| {
                 let at = Position {
                     segment: number,
                     frame,
@@ -532,18 +535,15 @@ impl Rollups {
                 }
                 if let Body::Run(run) = body {
                     runs.apply(run);
-                    return;
+                    return ControlFlow::Continue(());
                 }
                 let counted =
                     |position: Option<Position>| position.is_some_and(|known| at <= known);
-                if stopped.is_some()
-                    || counted(replay.skip)
-                    || replay.from.is_some_and(|from| at < from)
-                {
-                    return;
+                if counted(replay.skip) || replay.from.is_some_and(|from| at < from) {
+                    return ControlFlow::Continue(());
                 }
                 let Some((least, latest)) = hours_of(body) else {
-                    return;
+                    return ControlFlow::Continue(());
                 };
                 // A frame past the boundary keeps its keys: the purge of the frames up to the
                 // boundary comes before it counts, in either of the two ways below.
@@ -554,7 +554,7 @@ impl Rollups {
                     .is_some_and(|boundary| number > boundary);
                 if past && !self.purge_past(&mut replay) {
                     stopped = Some((at, purge_waits()));
-                    return;
+                    return ControlFlow::Break(());
                 }
                 if Some(at) <= replay.covered {
                     let open = self.counting.open().start();
@@ -568,7 +568,7 @@ impl Rollups {
                         hours.retain(|hour| *hour != open);
                     }
                     self.recount(at, body, &runs, Some(&hours));
-                    return;
+                    return ControlFlow::Continue(());
                 }
                 if !replay.opened {
                     replay.opened = true;
@@ -577,15 +577,16 @@ impl Rollups {
                 if self.split_hour(now).is_some_and(|split| latest > split) {
                     if !past && !self.purge_replay(&replay) {
                         stopped = Some((at, purge_waits()));
-                        return;
+                        return ControlFlow::Break(());
                     }
                     let closed = self.close_plain(log, now, target_before(latest, now));
                     if closed != Closed::Done {
                         stopped = Some((at, closed));
-                        return;
+                        return ControlFlow::Break(());
                     }
                 }
                 self.recount(at, body, &runs, None);
+                ControlFlow::Continue(())
             });
             match stopped {
                 Some((at, Closed::Waits(why))) => {
@@ -596,6 +597,7 @@ impl Rollups {
                 Some((_, closed)) => return Ok(closed),
                 None => {}
             }
+            let checked = read?;
             replay.new_store &= checked.passed == 0 && !checked.torn;
             if let Scan::Incomplete(why) = checked.scan {
                 return Err(StartError::Incomplete(format!("{}: {why}", segment.path)));
