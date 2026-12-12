@@ -19,7 +19,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::rewrite::still_at;
-use super::{Held, Operation, Step, TICK, Write, lasting, list_batch, purge_columns};
+use super::{Batch, Held, Operation, Step, TICK, Write, lasting, list_batch, purge_columns};
 use crate::flow::writer::Writer;
 use crate::frame::{Cursor, Job, Phase};
 use crate::rollup::{Left, MonthError, Owing, Rewritten, month_path, months, rewrite_alone};
@@ -151,7 +151,11 @@ impl Writer {
         let Some(mut job) = self.redaction.work.as_ref().map(|work| work.file.clone()) else {
             return Ok(());
         };
-        list_batch(&mut job.deleted, &[path.to_owned()]);
+        list_batch(
+            &mut job.deleted,
+            &[path.to_owned()],
+            Batch::Four('m', number),
+        );
         if let Err(error) = self.write_job(job) {
             return Err(failed(Write::List, error.to_string(), error.lasting()));
         }

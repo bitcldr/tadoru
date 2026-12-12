@@ -88,9 +88,9 @@ const AGAIN_TRIES: u32 = 60;
 /// run. Each goes again at the next tick.
 const GREW_TRIES: u32 = 10;
 
-/// The names of deleted files that a job lists one by one. Past them, the last item counts the
-/// rest.
-const NAMED: usize = DELETED_NAMES - 1;
+/// The names of deleted files that a job lists one by one. Past them, an item of each step counts
+/// the rest.
+const NAMED: usize = DELETED_NAMES - 3;
 
 /// The state of the redaction in the writer.
 #[derive(Default)]
@@ -461,23 +461,90 @@ const fn owed_start_runs(step: Step) -> bool {
     )
 }
 
-/// The bytes that the item which counts the names left out takes at most.
-const SUMMARY_BYTES: usize = 24;
+/// The bytes that the item of each step which counts the names left out takes at most: `+N` of
+/// step 1, `+N@4:` with the kind and the number of the last file that step 4 counted, and `+N@5:N`
+/// of step 5, each number of 20 digits at most.
+const SUMMARY_BYTES: usize = 21 + 45 + 44;
 
-/// List the names of `batch` among the deleted names, each once, in the bounds of the names: 256
-/// names, [`NAME_BYTES`] for each and [`DELETED_BYTES`] in all. Past them, the last item counts the names that the list
-/// leaves out of this batch. A batch that goes again after a cut finds its names listed, and its
-/// count left out is the larger of the two, so it is not added twice. Two files whose names are
-/// the same once lossy are two files: the second counts as left out.
-fn list_batch(deleted: &mut Vec<String>, batch: &[String]) {
-    let before = match deleted.last().and_then(|item| item.strip_prefix('+')) {
-        Some(count) => {
-            let count = count.parse::<u64>().unwrap_or(0);
+const _: () = assert!(NAMED + 3 == DELETED_NAMES && SUMMARY_BYTES < DELETED_BYTES);
+
+/// The step of a batch of names of deleted files, for the count of the names that the list leaves
+/// out of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Batch {
+    /// Step 1: one batch, which a cut runs again, so its count is the larger of the two.
+    One,
+    /// Step 4: one file, a segment (`'s'`) or a month file (`'m'`), by its number. Step 4 takes
+    /// each file once, and a cut runs only the last one again, so each file counts once.
+    Four(char, u64),
+}
+
+/// The names that the list of a job leaves out, by step, as its last items hold them.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct LeftOut {
+    /// Step 1.
+    one: u64,
+    /// Step 4, and the last file that it counted.
+    four: u64,
+    four_last: Option<String>,
+    /// Step 5: the batches that ended, and the batch that runs now.
+    five_done: u64,
+    five: u64,
+}
+
+impl LeftOut {
+    /// Take the items that count the names left out off the end of `deleted`. A list of an older
+    /// build can hold more names than this build lists, in its bounds: the rest count in step 1.
+    fn take(deleted: &mut Vec<String>) -> Self {
+        let mut counts = Self::default();
+        while let Some(item) = deleted.last().and_then(|item| item.strip_prefix('+')) {
+            let number = |text: &str| text.parse::<u64>().unwrap_or(0);
+            match item.split_once('@') {
+                Some((count, four)) if four.starts_with("4:") => {
+                    counts.four = number(count);
+                    counts.four_last = Some(four[2..].to_owned());
+                }
+                Some((done, five)) if five.starts_with("5:") => {
+                    counts.five_done = number(done);
+                    counts.five = number(&five[2..]);
+                }
+                Some((count, _)) => counts.one = counts.one.saturating_add(number(count)),
+                None => counts.one = counts.one.saturating_add(number(item)),
+            }
             deleted.pop();
-            count
         }
-        None => 0,
-    };
+        let mut bytes: usize = deleted.iter().map(String::len).sum();
+        while deleted.len() > NAMED || bytes > DELETED_BYTES - SUMMARY_BYTES {
+            let Some(name) = deleted.pop() else {
+                break;
+            };
+            bytes -= name.len();
+            counts.one = counts.one.saturating_add(1);
+        }
+        counts
+    }
+
+    /// Put the items of the counts that are not 0 at the end of `deleted`.
+    fn put(&self, deleted: &mut Vec<String>) {
+        if self.one > 0 {
+            deleted.push(format!("+{}", self.one));
+        }
+        if let (true, Some(last)) = (self.four > 0, &self.four_last) {
+            deleted.push(format!("+{}@4:{last}", self.four));
+        }
+        if self.five_done > 0 || self.five > 0 {
+            deleted.push(format!("+{}@5:{}", self.five_done, self.five));
+        }
+    }
+}
+
+/// List the names of `batch` of the step `step` among the deleted names, each once, in the
+/// bounds of the names: [`NAMED`] names, [`NAME_BYTES`] for each and [`DELETED_BYTES`] in all,
+/// with room for an item of each step that counts the names left out. A batch that goes again
+/// after a cut finds its names listed, and the count of its step does not add it twice. Two files
+/// whose names are the same once lossy are two files: the second counts as left out.
+fn list_batch(deleted: &mut Vec<String>, batch: &[String], step: Batch) {
+    let mut counts = LeftOut::take(deleted);
     let mut bytes: usize = deleted.iter().map(String::len).sum();
     let mut left_out = 0u64;
     let mut seen = std::collections::HashSet::new();
@@ -500,10 +567,17 @@ fn list_batch(deleted: &mut Vec<String>, batch: &[String]) {
             false => left_out += 1,
         }
     }
-    let left_out = left_out.max(before);
-    if left_out > 0 {
-        deleted.push(format!("+{left_out}"));
+    match step {
+        Batch::One => counts.one = counts.one.max(left_out),
+        Batch::Four(kind, number) => {
+            let file = format!("{kind}{number}");
+            if left_out > 0 && counts.four_last.as_deref() != Some(file.as_str()) {
+                counts.four = counts.four.saturating_add(left_out);
+                counts.four_last = Some(file);
+            }
+        }
     }
+    counts.put(deleted);
 }
 
 /// The bytes of a name that is not UTF-8, from the leaf of a path that [`crate::segment::stat_files`]
@@ -1021,7 +1095,7 @@ impl Writer {
             file.starts = file.starts.saturating_add(1);
         }
         let listed: Vec<String> = strays.iter().map(|stray| stray.listed.clone()).collect();
-        list_batch(&mut file.deleted, &listed);
+        list_batch(&mut file.deleted, &listed, Batch::One);
         if let Err(error) = self.write_job(file) {
             let lasting = error.lasting();
             return self.step_one_failed("the write of the job file", &error.to_string(), lasting);
@@ -1603,10 +1677,13 @@ impl Writer {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{DELETED_BYTES, NAMED, Stray, list_batch};
+    use super::{Batch, DELETED_BYTES, LeftOut, NAMED, Stray, list_batch};
+    use crate::flow::redact::{Found, job_bytes, job_of};
+    use crate::frame::{Job, NAME_BYTES};
 
-    /// A batch of 300 names lists 256 and counts 44. The same batch after a cut, and the rest of
+    /// A batch of 300 names lists 254 and counts 46. The same batch after a cut, and the rest of
     /// it after the listed files went, find the names listed and count the 44 once. A batch of
     /// long names stops at the bound of the bytes, with room for the count. Break: add the count
     /// left out to the one that the list holds.
@@ -1614,19 +1691,19 @@ mod tests {
     fn a_batch_that_goes_again_counts_the_names_left_out_once() {
         let batch: Vec<String> = (0..300).map(|n| format!("set-aside/f{n:03}")).collect();
         let mut deleted = Vec::new();
-        list_batch(&mut deleted, &batch);
+        list_batch(&mut deleted, &batch, Batch::One);
         assert_eq!(deleted.len(), NAMED + 1);
-        assert_eq!(deleted.last().map(String::as_str), Some("+44"));
+        assert_eq!(deleted.last().map(String::as_str), Some("+46"));
         let first = deleted.clone();
-        list_batch(&mut deleted, &batch);
+        list_batch(&mut deleted, &batch, Batch::One);
         assert_eq!(deleted, first);
-        list_batch(&mut deleted, &batch[NAMED..]);
+        list_batch(&mut deleted, &batch[NAMED..], Batch::One);
         assert_eq!(deleted, first);
         let long: Vec<String> = (0..40)
             .map(|n| format!("set-aside/{n:02}{}", "x".repeat(2_000)))
             .collect();
         let mut deleted = Vec::new();
-        list_batch(&mut deleted, &long);
+        list_batch(&mut deleted, &long, Batch::One);
         let bytes: usize = deleted.iter().map(String::len).sum();
         assert!(bytes <= DELETED_BYTES, "{bytes}");
         assert_eq!(deleted.last().map(String::as_str), Some("+8"));
@@ -1640,12 +1717,12 @@ mod tests {
         let lossy = "set-aside/a\u{fffd}".to_owned();
         let batch = vec![lossy.clone(), lossy.clone(), "set-aside/b".to_owned()];
         let mut deleted = Vec::new();
-        list_batch(&mut deleted, &batch);
+        list_batch(&mut deleted, &batch, Batch::One);
         assert_eq!(
             deleted,
             [lossy.clone(), "set-aside/b".to_owned(), "+1".to_owned()]
         );
-        list_batch(&mut deleted, &batch);
+        list_batch(&mut deleted, &batch, Batch::One);
         assert_eq!(deleted, [lossy, "set-aside/b".to_owned(), "+1".to_owned()]);
     }
 
@@ -1660,8 +1737,81 @@ mod tests {
         assert_eq!(first.listed, "set-aside/a\u{fffd}#61ff");
         assert_eq!(second.parts, [b"set-aside".to_vec(), vec![0x61, 0xfe]]);
         let mut deleted = Vec::new();
-        list_batch(&mut deleted, std::slice::from_ref(&first.listed));
-        list_batch(&mut deleted, &[first.listed.clone(), second.listed.clone()]);
+        list_batch(
+            &mut deleted,
+            std::slice::from_ref(&first.listed),
+            Batch::One,
+        );
+        list_batch(
+            &mut deleted,
+            &[first.listed.clone(), second.listed.clone()],
+            Batch::One,
+        );
         assert_eq!(deleted, [first.listed, second.listed]);
+    }
+
+    /// A full list of step 1, then a file of step 4 that the list leaves out, the same file again
+    /// after a cut, and a second file: step 4 counts each file once, apart from step 1. A list of
+    /// an older build with 256 names and its count moves the names past the bound into the count
+    /// of step 1. Breaks: one count by the larger of two across the steps, and a step 4 count that
+    /// adds the same file again.
+    #[test]
+    fn each_step_counts_the_names_that_it_leaves_out_apart() {
+        let batch: Vec<String> = (0..300).map(|n| format!("set-aside/f{n:03}")).collect();
+        let mut deleted = Vec::new();
+        list_batch(&mut deleted, &batch, Batch::One);
+        let segment = ["log/2026/12/03/007.seg".to_owned()];
+        list_batch(&mut deleted, &segment, Batch::Four('s', 7));
+        list_batch(&mut deleted, &segment, Batch::Four('s', 7));
+        assert_eq!(&deleted[NAMED..], ["+46".to_owned(), "+1@4:s7".to_owned()]);
+        let month = ["rollups/2026-12.month".to_owned()];
+        list_batch(&mut deleted, &month, Batch::Four('m', 24_323));
+        list_batch(&mut deleted, &batch, Batch::One);
+        assert_eq!(
+            &deleted[NAMED..],
+            ["+46".to_owned(), "+2@4:m24323".to_owned()]
+        );
+        let mut older: Vec<String> = batch[..256].to_vec();
+        older.push("+44".to_owned());
+        let counts = LeftOut::take(&mut older);
+        assert_eq!(older.len(), NAMED);
+        assert_eq!((counts.one, counts.four, counts.five), (46, 0, 0));
+    }
+
+    /// The most names that a list holds, and an item of each step with the longest counts and
+    /// file, encode into a job file that reads back: as many names as the list takes, and names
+    /// up to the bound of the bytes. Break: room for one item alone, as before three steps.
+    #[test]
+    fn a_full_list_with_an_item_of_each_step_encodes() {
+        let longest = LeftOut {
+            one: u64::MAX,
+            four: u64::MAX,
+            four_last: Some(format!("s{}", u64::MAX)),
+            five_done: u64::MAX,
+            five: u64::MAX,
+        };
+        let many: Vec<String> = (0..300).map(|n| format!("set-aside/f{n:03}")).collect();
+        let long: Vec<String> = (0..40)
+            .map(|n| format!("set-aside/{n:02}{}", "x".repeat(NAME_BYTES - 12)))
+            .collect();
+        for batch in [many, long] {
+            let mut deleted = Vec::new();
+            list_batch(&mut deleted, &batch, Batch::One);
+            LeftOut::take(&mut deleted);
+            longest.put(&mut deleted);
+            let job = Job {
+                id: 1,
+                started_at: 0,
+                requests: Vec::new(),
+                deleted,
+                boundary: None,
+                cursor: None,
+                in_work: None,
+                starts: 0,
+                next: None,
+            };
+            let bytes = job_bytes(&job).unwrap();
+            assert!(matches!(job_of(&bytes), Found::Job(read) if *read == job));
+        }
     }
 }

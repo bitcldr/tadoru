@@ -9,7 +9,7 @@
 //! on a segment is its own operation of the rule of tries. After the segments, a job that purges
 //! goes on with the month files.
 
-use super::{Held, Operation, Step, Work, Write, lasting, list_batch, purge_columns};
+use super::{Batch, Held, Operation, Step, Work, Write, lasting, list_batch, purge_columns};
 use crate::Column;
 use crate::durable::{DurableError, NEW, Tree};
 use crate::flow::redact::clear::{Refused, clear_segment};
@@ -289,7 +289,11 @@ impl Writer {
             client_rows: counts.1,
         });
         if let Some(path) = deleted {
-            list_batch(&mut job.deleted, &[path.to_owned()]);
+            list_batch(
+                &mut job.deleted,
+                &[path.to_owned()],
+                Batch::Four('s', number),
+            );
         }
         self.write_job(job).map_err(|error| Failed {
             write: Write::InWork,

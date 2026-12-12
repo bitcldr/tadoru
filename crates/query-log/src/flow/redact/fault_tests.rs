@@ -349,11 +349,11 @@ fn a_send_that_retries_its_epoch_wakes_the_job() {
     shared.leave_epoch(epoch);
 }
 
-/// A cut after step 1 wrote its names, with more than 256 files: the next try and the next start
+/// A cut after step 1 wrote its names, with more than 254 files: the next try and the next start
 /// find the names listed, and the count of the names left out is not added again. The list
 /// stays in its bounds. Break: add the count left out to the one that the job holds.
 #[test]
-fn a_cut_in_step_1_with_more_than_256_files_counts_the_rest_once() {
+fn a_cut_in_step_1_with_more_than_254_files_counts_the_rest_once() {
     let mut run = Run::new();
     // The files are there before the start, so the recorder knows their folder by its path.
     let aside = run.telemetry().join("set-aside");
@@ -374,8 +374,8 @@ fn a_cut_in_step_1_with_more_than_256_files_counts_the_rest_once() {
     until_job_now(&run, "the names", |job| !job.deleted.is_empty());
     until("the failed delete", || fired(&run, Step::Unlink, first));
     let job = job_file(&run).unwrap();
-    assert_eq!(job.deleted.len(), 257);
-    assert_eq!(job.deleted.last().map(String::as_str), Some("+44"));
+    assert_eq!(job.deleted.len(), 255);
+    assert_eq!(job.deleted.last().map(String::as_str), Some("+46"));
     assert_eq!(std::fs::read_dir(&aside).unwrap().count(), 300);
     // A cut, then a start: step 1 goes again from its names, and its first delete fails again.
     assert!(run.stop());
@@ -388,14 +388,14 @@ fn a_cut_in_step_1_with_more_than_256_files_counts_the_rest_once() {
     });
     assert_eq!(std::fs::read_dir(&aside).unwrap().count(), 300);
     let job = job_file(&run).unwrap();
-    assert_eq!(job.deleted.len(), 257);
-    assert_eq!(job.deleted.last().map(String::as_str), Some("+44"));
+    assert_eq!(job.deleted.len(), 255);
+    assert_eq!(job.deleted.last().map(String::as_str), Some("+46"));
     // The next try of the run: the same names again, and each file goes.
     let job = step_until_job(&run, "the deletes", |_| {
         std::fs::read_dir(&aside).map_or(0, Iterator::count) == 0
     });
-    assert_eq!(job.deleted.len(), 257);
-    assert_eq!(job.deleted.last().map(String::as_str), Some("+44"));
+    assert_eq!(job.deleted.len(), 255);
+    assert_eq!(job.deleted.last().map(String::as_str), Some("+46"));
     let bytes: usize = job.deleted.iter().map(String::len).sum();
     assert!(bytes <= DELETED_BYTES);
 }

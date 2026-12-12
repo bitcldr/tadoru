@@ -419,7 +419,8 @@ fn a_segment_of_a_later_version_is_deleted_in_step_4() {
 
 /// Step 1 fills the list of the deleted names with 300 files of `set-aside/`, so the list ends
 /// in a count. Then step 4 finds a segment with a frame of a later version: it is gone after step
-/// 4 all the same, as no step rests on the list. Break: pass the segment with no delete.
+/// 4 all the same, as no step rests on the list, and the count of step 4 holds it. Break: pass the
+/// segment with no delete.
 #[test]
 fn a_segment_of_a_later_version_goes_with_a_full_list_of_names() {
     let (run, path, number, later) = with_later(8, |run| {
@@ -431,9 +432,10 @@ fn a_segment_of_a_later_version_goes_with_a_full_list_of_names() {
     });
     let job = clear(&run, Column::Name, false);
     assert!(stalled(&run).is_none(), "{:?}", stalled(&run));
-    assert_eq!(job.deleted.len(), 257, "{:?}", job.deleted);
-    assert!(
-        job.deleted.last().is_some_and(|last| last.starts_with('+')),
+    assert_eq!(job.deleted.len(), 256, "{:?}", job.deleted);
+    assert_eq!(
+        job.deleted[254..],
+        ["+46".to_owned(), format!("+1@4:s{number}")],
         "{:?}",
         job.deleted
     );
