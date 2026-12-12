@@ -85,6 +85,7 @@ impl From<ReadError> for StatsError {
             ReadError::Segment(error) => Self::File(error),
             ReadError::Busy(_) => Self::Busy,
             ReadError::Refused(why) => Self::Refused(why),
+            ReadError::Clearing => Self::Clearing,
         }
     }
 }
@@ -337,7 +338,9 @@ impl Stats {
     ///
     /// [`StatsError::Busy`] where the cache of the index or the catalog had no room, the walk of
     /// an index ran out of its time, or a file changed. A month file or a segment that did not
-    /// read.
+    /// read. [`StatsError::Clearing`] where `slot` holds no lease, as a job of a redaction runs,
+    /// and [`StatsError::Refused`] where its lease is not of the barrier of the stats: both before
+    /// any read.
     #[expect(
         clippy::too_many_arguments,
         reason = "the parts of the read that its caller holds"
@@ -352,6 +355,7 @@ impl Stats {
         limit: usize,
         now: i64,
     ) -> Result<Rounded<RankedTop>, StatsError> {
+        crate::reads::admits(slot, &self.barrier)?;
         let kind = match which {
             Top::Domains => ListKind::Names,
             Top::Clients => ListKind::Clients,
@@ -377,6 +381,7 @@ impl Stats {
         limit: usize,
         now: i64,
     ) -> Result<Rounded<BlockedTop>, StatsError> {
+        crate::reads::admits(slot, &self.barrier)?;
         let log = Log { slot, reads, take };
         let found = self.top_read(&log, ListKind::Blocked, range, now, MERGE_BYTES)?;
         Ok(blocked_answer(found, limit))

@@ -8,23 +8,37 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::Busy;
+use super::barrier::Lease;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.
 const TARGET: &str = "state::telemetry::reads::threads";
 
-/// The proof that a job runs on a thread of the reads: only that thread makes one.
+/// The proof that a job runs on a thread of the reads: only that thread makes one, for that job
+/// alone. It holds the lease of the job, where the barrier gave one.
 #[derive(Debug)]
-pub struct Slot(());
+pub struct Slot {
+    lease: Option<Lease>,
+}
+
+impl Slot {
+    /// The lease of the job, where the barrier gave one.
+    pub(crate) const fn lease(&self) -> Option<&Lease> {
+        self.lease.as_ref()
+    }
+}
 
 /// A job, with what frees its thread.
-type Job = Box<dyn FnOnce(&Slot, &dyn Fn()) + Send>;
+type Job = Box<dyn FnOnce(&dyn Fn()) + Send>;
 
 /// The threads, each with its own queue of one job, and the threads that wait for one.
 #[derive(Debug)]
 pub(super) struct Threads {
     senders: Vec<Sender<Job>>,
     idle: Arc<Mutex<Vec<usize>>>,
+    /// What a test runs at the points of each job.
+    #[cfg(test)]
+    pub(super) hooks: Hooks,
 }
 
 fn lock(idle: &Mutex<Vec<usize>>) -> MutexGuard<'_, Vec<usize>> {
@@ -53,21 +67,37 @@ impl Threads {
                 }
             }
         }
-        Self { senders, idle }
+        Self {
+            senders,
+            idle,
+            #[cfg(test)]
+            hooks: Hooks::default(),
+        }
     }
 
-    /// Run `job` on a free thread.
+    /// Run `job` on a free thread, with `lease` in its slot. The slot, and so the lease, drops once
+    /// the job returned or panicked: before the thread is free, and before the answer goes out. A
+    /// job whose receiver dropped keeps its lease until it ends.
     pub(super) fn run<T: Send + 'static>(
         &self,
+        lease: Option<Lease>,
         job: impl FnOnce(&Slot) -> T + Send + 'static,
     ) -> Result<Receiver<T>, Busy> {
         let Some(n) = lock(&self.idle).pop() else {
             return Err(Busy::Threads);
         };
         let (answer, answered) = channel();
-        let job: Job = Box::new(move |slot, free| {
-            let done = std::panic::catch_unwind(AssertUnwindSafe(|| job(slot)));
+        #[cfg(test)]
+        let hooks = self.hooks.clone();
+        let job: Job = Box::new(move |free| {
+            let slot = Slot { lease };
+            let done = std::panic::catch_unwind(AssertUnwindSafe(|| job(&slot)));
+            drop(slot);
+            #[cfg(test)]
+            hooks.run(Point::BeforeFree);
             free();
+            #[cfg(test)]
+            hooks.run(Point::BeforeAnswer);
             match done {
                 Ok(value) => {
                     let _ = answer.send(value);
@@ -87,7 +117,6 @@ impl Threads {
 /// The loop of thread `n`: each job, then back to the threads that wait, once. A job that panics
 /// ends with no answer, and the thread goes on.
 fn work(n: usize, jobs: &Receiver<Job>, idle: &Mutex<Vec<usize>>) {
-    let slot = Slot(());
     while let Ok(job) = jobs.recv() {
         let freed = Cell::new(false);
         let free = || {
@@ -95,7 +124,57 @@ fn work(n: usize, jobs: &Receiver<Job>, idle: &Mutex<Vec<usize>>) {
                 lock(idle).push(n);
             }
         };
-        job(&slot, &free);
+        job(&free);
         free();
+    }
+}
+
+/// A point of a job of the reads where a test runs its hook.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Point {
+    /// The job ended and its slot dropped, before its thread is free.
+    BeforeFree,
+    /// The thread is free, before the answer goes out.
+    BeforeAnswer,
+}
+
+/// The hook of the tests at the points of each job of the reads.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct Hooks(Arc<Mutex<Option<Hook>>>);
+
+/// The hook of a test at the points of a job.
+#[cfg(test)]
+type Hook = Arc<dyn Fn(Point) + Send + Sync>;
+
+#[cfg(test)]
+impl std::fmt::Debug for Hooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Hooks")
+    }
+}
+
+#[cfg(test)]
+impl Hooks {
+    /// Run `hook` at each point of each job, until [`Self::clear`].
+    pub(crate) fn set(&self, hook: impl Fn(Point) + Send + Sync + 'static) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(hook));
+    }
+
+    /// Take the hook away.
+    pub(crate) fn clear(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    fn run(&self, point: Point) {
+        let hook = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(hook) = hook {
+            hook(point);
+        }
     }
 }

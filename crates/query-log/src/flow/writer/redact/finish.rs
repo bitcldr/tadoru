@@ -290,6 +290,11 @@ impl Writer {
         };
         #[cfg(test)]
         self.shared.redaction_hooks.before_publish.run();
+        // The job file is gone where no job is next: the reads go on before the results publish,
+        // so a caller that sees its result reads at once.
+        if next.is_none() {
+            self.shared.barrier.open_after_job();
+        }
         let cleared = Cleared {
             record_lost: work.recorded.unwrap_or(true),
         };
@@ -310,6 +315,8 @@ impl Writer {
                 .store(starts, Ordering::Release);
         }
         self.shared.turned.notify_all();
+        #[cfg(test)]
+        self.shared.redaction_hooks.after_publish.run();
         self.redaction.held = None;
         tracing::info!(target: TARGET, job = work.file.id, record_lost = cleared.record_lost, next = next.as_ref().map(|job| job.id), "the job of a redaction ended");
         self.redaction.work = next.map(|job| Work::new(job, Step::Files, false));

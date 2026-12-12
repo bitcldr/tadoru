@@ -308,6 +308,9 @@ pub(crate) struct Shared {
     epoch: AtomicU64,
     /// The sends of each of the last two epochs that the intake has not kept or counted yet.
     inflight: [AtomicU64; 2],
+    /// The barrier of the reads of the flow: set from the start of a run while the job file of a
+    /// redaction can exist, and while the job writes.
+    pub(crate) barrier: Arc<crate::reads::Barrier>,
     /// The starts of the process that went on with the job of a redaction from step 1.
     pub(crate) redaction_starts: AtomicU32,
     /// Why the job of a redaction stopped in this run at its step 1.
@@ -362,6 +365,9 @@ pub(crate) struct Shared {
     /// What a stop within its limit runs before each wait.
     #[cfg(test)]
     pub(crate) within_wait: Hook,
+    /// The bound of the drain of the leases of the reads at a stop, which a test can make short.
+    #[cfg(test)]
+    pub(crate) drain_limit: std::sync::Mutex<Duration>,
     /// What the writer runs in a flush for each counts frame, before its append.
     #[cfg(test)]
     pub(crate) in_counts: Hook,
@@ -402,6 +408,15 @@ pub(crate) struct RedactionHooks {
     pub(crate) after_hold: Hook,
     /// After a request is set written, before its write.
     pub(crate) before_write: Hook,
+    /// Just before the replace of the job file of a request, once the barrier is set for a new
+    /// job.
+    pub(crate) before_replace: Hook,
+    /// After the refusal of a replace of the job file that failed, before the answer.
+    pub(crate) after_failed_replace: Hook,
+    /// Where a step of the job waits, as a lease of the reads is out.
+    pub(crate) lease_waits: Hook,
+    /// Once the results of a job that ended are published and the waits woken.
+    pub(crate) after_publish: Hook,
     /// Where the writer looked at what a job waits for, and before it waits.
     pub(crate) before_wait: Hook,
     /// In a send, once it counted in its epoch, before it reads the epoch again.
@@ -566,6 +581,7 @@ impl Shared {
             rollups_stopped: Mutex::new(None),
             epoch: AtomicU64::new(0),
             inflight: [AtomicU64::new(0), AtomicU64::new(0)],
+            barrier: Arc::new(crate::reads::Barrier::new()),
             redaction_starts: AtomicU32::new(0),
             redaction_stopped: Mutex::new(None),
             #[cfg(test)]
@@ -602,6 +618,8 @@ impl Shared {
             past_look: Hook::default(),
             #[cfg(test)]
             within_wait: Hook::default(),
+            #[cfg(test)]
+            drain_limit: std::sync::Mutex::new(crate::reads::READ_TIME),
             #[cfg(test)]
             in_counts: Hook::default(),
             #[cfg(test)]

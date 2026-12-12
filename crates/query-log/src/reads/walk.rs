@@ -337,7 +337,8 @@ impl<'w, C> Walk<'w, C> {
         let reads = self.reads;
         let bounds = self.bounds;
         let mut missed = false;
-        let loaded = reads.cache.get(segment.number, || {
+        let cache = reads.cache();
+        let loaded = cache.get(segment.number, || {
             missed = true;
             let (_, head) = self.open(segment.number)?;
             let reading = match &self.reading {

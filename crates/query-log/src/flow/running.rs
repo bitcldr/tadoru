@@ -15,6 +15,10 @@ use super::{Feed, QUEUE_DEPTH, intake, micros, writer};
 use crate::durable::Tree;
 use crate::{Column, Privacy};
 
+/// The target of the events here. It is fixed, so that a move of the module keeps it, and the
+/// tests of the targets hold it to the path of this file.
+const TARGET: &str = "state::telemetry::flow::running";
+
 /// The age of the oldest item in the queue from which the health says `lag`.
 pub const LAG_FROM: Duration = Duration::from_secs(1);
 
@@ -136,6 +140,8 @@ impl Flow {
 
     pub(crate) fn start_on(tree: Tree, settings: Settings, clock: Clock) -> std::io::Result<Self> {
         let shared = Arc::new(Shared::new(clock));
+        // The job file of a redaction can exist until the writer looks: no read runs before.
+        shared.barrier.shut();
         shared.switches.set(settings.privacy);
         let (items, taken) = std::sync::mpsc::sync_channel(QUEUE_DEPTH);
         let (ends, ended) = std::sync::mpsc::channel();
@@ -182,6 +188,21 @@ impl Flow {
         self.shared.snapshot()
     }
 
+    /// The reads of the log of `tree`, the tree of the store of the flow, whose first level is
+    /// `catalog`, behind the barrier of the flow: while the job file of a redaction exists, from
+    /// the start of the run, each read refuses with [`crate::reads::ReadError::Clearing`].
+    #[must_use]
+    pub fn reads(&self, tree: Arc<Tree>, catalog: crate::index::Catalog) -> crate::reads::Reads {
+        crate::reads::Reads::with_barrier(tree, catalog, Arc::clone(&self.shared.barrier))
+    }
+
+    /// The reads of the stats of `tree`, the tree of the store of the flow, which keeps
+    /// `stats_days` days of stats, behind the barrier of the flow, as [`Self::reads`].
+    #[must_use]
+    pub fn stats(&self, tree: Tree, stats_days: u32) -> crate::stats::Stats {
+        crate::stats::Stats::with_barrier(tree, stats_days, Arc::clone(&self.shared.barrier))
+    }
+
     /// Write what `privacy` lets a row hold, from the next row on.
     pub fn set_privacy(&self, privacy: Privacy) {
         self.shared.switches.set(privacy);
@@ -198,16 +219,32 @@ impl Flow {
     /// writes what waits. What nothing can write is counted as dropped. Past `limit`, the stop waits
     /// on only for that count, while no step on the disk runs, and for one second at most. Whether
     /// both threads ended: within `limit`, or past it with no step on the disk.
+    ///
+    /// The reads and the stats of the flow refuse from the start of the stop. Once the threads
+    /// ended, or the wait for them did, the stop waits until no read of the flow holds a lease, for
+    /// [`crate::reads::READ_TIME`] at most, so a later flow on the tree runs no job under a read of this one. A
+    /// read that holds its lease longer is not waited for: the stop logs a warning and returns.
     pub fn stop(self, limit: Duration) -> bool {
         let shared = &self.shared;
         let by = micros(shared.clock.mono().saturating_add(limit));
         shared.stop_by.store(by, Ordering::Release);
         shared.stopping.store(true, Ordering::Release);
+        // The reads of a flow that stops refuse, also where its writer ended before: a later flow
+        // on the tree can run a job. A writer that still runs shuts the bit again as it ends.
+        shared.barrier.shut();
         {
             let _state = shared.lock();
             shared.turned.notify_all();
         }
         self.feed.wake();
+        let ended = self.ends(limit);
+        self.drain();
+        ended
+    }
+
+    /// Wait for the end of the two threads, as [`Self::stop`] says.
+    fn ends(&self, limit: Duration) -> bool {
+        let shared = &self.shared;
         let deadline = Instant::now() + limit;
         let mut running = 2;
         let mut past = false;
@@ -244,6 +281,25 @@ impl Flow {
         // also where that wait began before the limit.
         let past = past || Instant::now() >= deadline;
         !(past && shared.late())
+    }
+
+    /// Wait until no read of the flow holds a lease, for [`crate::reads::READ_TIME`] at most.
+    fn drain(&self) {
+        #[cfg(not(test))]
+        let limit = crate::reads::READ_TIME;
+        #[cfg(test)]
+        let limit = *self
+            .shared
+            .drain_limit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.shared.barrier.drain(limit) {
+            tracing::warn!(
+                target: TARGET,
+                waited_ms = limit.as_millis(),
+                "a read of the log still holds its lease after the stop waited: a later flow on the tree can change files under it"
+            );
+        }
     }
 
     /// Ask the writer to clear `column` from every row sent before this call, and with `purge`

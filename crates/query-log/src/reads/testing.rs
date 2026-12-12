@@ -126,12 +126,19 @@ fn free() -> Arc<dyn KeepBackupsOut> {
 impl TestLog {
     /// An empty log, whose cache of the index holds `cache` bytes.
     pub(crate) fn new(cache: usize) -> Self {
+        Self::behind(cache, super::Barrier::unbound())
+    }
+
+    /// An empty log, whose cache of the index holds `cache` bytes, with its reads behind
+    /// `barrier`.
+    pub(crate) fn behind(cache: usize, barrier: Arc<super::Barrier>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let tree = Arc::new(Tree::make(root.path(), "telemetry", free()).unwrap());
-        let reads = Arc::new(Reads::with_cache(
+        let reads = Arc::new(Reads::behind(
             Arc::clone(&tree),
             Catalog::default(),
             cache,
+            barrier,
         ));
         let empty = Arc::new(Published {
             open: None,
@@ -376,4 +383,39 @@ pub(crate) fn start(
             held.page_within(slot, &take, view, &ask, asked.bounds)
         })
     })
+}
+
+/// The catalog of the sealed segments of `tree`, each with the entries of its trailer, as the
+/// writer gives them at each seal. The open segment is not in it.
+pub(crate) fn catalog_of(tree: &Tree) -> Catalog {
+    let catalog = Catalog::default();
+    for known in crate::segment::survey(tree).unwrap() {
+        let Some(number) = known.number else {
+            continue;
+        };
+        if known.shape != crate::segment::Shape::Sealed {
+            continue;
+        }
+        let reading = crate::segment::Reading::open(tree, &known.place.path())
+            .unwrap()
+            .unwrap();
+        let head = crate::segment::first(&reading).unwrap();
+        let Ok(loaded) = super::walk::index_of(
+            &reading,
+            head,
+            true,
+            &mut super::walk::Spent::new(),
+            &Bounds::PAGE,
+        ) else {
+            panic!("the index of segment {number} did not read");
+        };
+        catalog.sealed(&Sealed {
+            place: known.place,
+            number,
+            entries: loaded.entries,
+            size: 0,
+            damaged: false,
+        });
+    }
+    catalog
 }

@@ -45,6 +45,8 @@ use crate::frame::{
 use crate::rollup::{Closed, Due, hour_of};
 use crate::segment::Rule;
 
+#[cfg(test)]
+mod barrier_tests;
 mod finish;
 mod months;
 mod rewrite;
@@ -780,6 +782,7 @@ impl Writer {
         let file = match found {
             Found::None => {
                 self.shared.lock().redaction.part = Some(part);
+                self.shared.barrier.open_unchanged();
                 return;
             }
             Found::Job(job) => *job,
@@ -805,6 +808,8 @@ impl Writer {
                 }
             }
         };
+        // The start set the barrier, and it stays set until the job file is gone.
+        self.shared.barrier.shut();
         let past_two = file.boundary.is_some() || file.cursor.is_some() || file.in_work.is_some();
         let step = match file.boundary {
             None => Step::Files,
@@ -916,15 +921,29 @@ impl Writer {
         let Some(out) = own.or(self.redaction.held.as_ref()) else {
             return self.answer(ask.token, Asked::Refused(RedactError::Busy));
         };
-        let written = job_bytes(&file)
-            .map_err(|error| RedactError::Failed(error.to_string()))
-            .and_then(|bytes| {
-                self.tree
-                    .replace(out, JOB_FILE, &bytes)
-                    .map_err(|error| refusal_of(&error))
-            });
-        if let Err(refused) = written {
-            return self.answer(ask.token, Asked::Refused(refused));
+        let bytes = match job_bytes(&file) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let refused = RedactError::Failed(error.to_string());
+                return self.answer(ask.token, Asked::Refused(refused));
+            }
+        };
+        // A new job sets the barrier before its file can exist, and the reads that run end
+        // before its first step.
+        let new_job = self.redaction.work.is_none();
+        if new_job {
+            self.shared.barrier.shut();
+        }
+        #[cfg(test)]
+        self.shared.redaction_hooks.before_replace.run();
+        if let Err(error) = self.tree.replace(out, JOB_FILE, &bytes) {
+            // A replace can fail after its rename: the barrier opens only where no file is there.
+            if new_job && crate::flow::begin::job_absent_in(&self.tree) {
+                self.shared.barrier.open_unchanged();
+            }
+            #[cfg(test)]
+            self.shared.redaction_hooks.after_failed_replace.run();
+            return self.answer(ask.token, Asked::Refused(refusal_of(&error)));
         }
         match self.redaction.work.as_mut() {
             Some(work) => work.file = file,
@@ -1082,6 +1101,12 @@ impl Writer {
         let Some(step) = self.redaction.work.as_ref().map(|work| work.step) else {
             return;
         };
+        // The job writes nothing while a read holds a lease, and the writer never waits for one.
+        if !self.shared.barrier.quiet() {
+            #[cfg(test)]
+            self.shared.redaction_hooks.lease_waits.run();
+            return self.look_later();
+        }
         if owed_start_runs(step) {
             self.rollups_again();
         }

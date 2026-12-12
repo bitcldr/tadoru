@@ -17,6 +17,7 @@
 //! frames that it holds ([`READ_ENTRIES`]). A page that a bound ends gives its certified rows, and a
 //! cursor that never passes a row that it did not see.
 
+mod barrier;
 mod hooks;
 mod merge;
 mod newer;
@@ -26,6 +27,8 @@ mod threads;
 mod trailer;
 mod walk;
 
+#[cfg(test)]
+mod barrier_tests;
 #[cfg(test)]
 mod cursor_tests;
 #[cfg(test)]
@@ -45,9 +48,12 @@ mod time_tests;
 #[cfg(test)]
 mod trailer_tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+#[cfg(test)]
+pub(crate) use barrier::Point as BarrierPoint;
+pub(crate) use barrier::{Barrier, Lease};
 pub use threads::Slot;
 
 use crate::Filter;
@@ -149,6 +155,9 @@ pub enum ReadError {
     Refused(String),
     #[error(transparent)]
     Segment(#[from] SegmentError),
+    /// A redaction runs: the log answers again once its job ends.
+    #[error("a redaction runs: the log answers again once its job ends")]
+    Clearing,
 }
 
 impl From<CacheFull> for ReadError {
@@ -216,12 +225,21 @@ impl Bounds {
     };
 }
 
-/// The reads of the log: the two levels of the index and the threads.
+/// The reads of the log: the two levels of the index, the threads, and the barrier that a job of a
+/// redaction sets.
 pub struct Reads {
     tree: Arc<Tree>,
     catalog: Catalog,
-    cache: Cache,
+    cache: Mutex<Cached>,
     threads: Threads,
+    barrier: Arc<Barrier>,
+}
+
+/// The cache of the second level, and the generation of the barrier that it is of.
+struct Cached {
+    generation: u64,
+    cache: Arc<Cache>,
+    bound: usize,
 }
 
 /// The `Debug` of the reads holds no entry of the cache and no row: nothing but its name.
@@ -232,19 +250,69 @@ impl std::fmt::Debug for Reads {
 }
 
 impl Reads {
-    /// The reads of the log of `tree`, whose first level is `catalog`.
+    /// The reads of the log of `tree`, whose first level is `catalog`, behind the barrier that no
+    /// flow holds.
     #[must_use]
     pub fn new(tree: Arc<Tree>, catalog: Catalog) -> Self {
         Self::with_cache(tree, catalog, INDEX_CACHE)
     }
 
     pub(crate) fn with_cache(tree: Arc<Tree>, catalog: Catalog, cache: usize) -> Self {
+        Self::behind(tree, catalog, cache, Barrier::unbound())
+    }
+
+    /// The reads of the log of `tree`, whose first level is `catalog`, behind `barrier`.
+    pub(crate) fn with_barrier(tree: Arc<Tree>, catalog: Catalog, barrier: Arc<Barrier>) -> Self {
+        Self::behind(tree, catalog, INDEX_CACHE, barrier)
+    }
+
+    pub(crate) fn behind(
+        tree: Arc<Tree>,
+        catalog: Catalog,
+        cache: usize,
+        barrier: Arc<Barrier>,
+    ) -> Self {
         Self {
             tree,
             catalog,
-            cache: Cache::new(cache),
+            cache: Mutex::new(Cached {
+                generation: barrier.generation(),
+                cache: Arc::new(Cache::new(cache)),
+                bound: cache,
+            }),
             threads: Threads::new(READ_THREADS),
+            barrier,
         }
+    }
+
+    /// What a test runs at the points of each job of the threads.
+    #[cfg(test)]
+    pub(crate) const fn thread_hooks(&self) -> &threads::Hooks {
+        &self.threads.hooks
+    }
+
+    fn cached(&self) -> std::sync::MutexGuard<'_, Cached> {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A read of `slot` may go on: its lease is of this barrier. Where the generation of the
+    /// barrier moved since the cache was made, a new cache takes its place, so no index of before
+    /// a job serves a read after it.
+    ///
+    /// # Errors
+    ///
+    /// [`ReadError::Clearing`] where the slot holds no lease, as a job of a redaction runs, and
+    /// [`ReadError::Refused`] where its lease is of another barrier.
+    pub(crate) fn admit(&self, slot: &Slot) -> Result<(), ReadError> {
+        admits(slot, &self.barrier)?;
+        let generation = self.barrier.generation();
+        let mut cached = self.cached();
+        if cached.generation != generation {
+            let bound = cached.bound;
+            cached.cache = Arc::new(Cache::new(bound));
+            cached.generation = generation;
+        }
+        Ok(())
     }
 
     /// The first level of the index, which the writer changes at each open, seal and delete.
@@ -255,18 +323,20 @@ impl Reads {
 
     /// The cache of the second level.
     #[must_use]
-    pub const fn cache(&self) -> &Cache {
-        &self.cache
+    pub fn cache(&self) -> Arc<Cache> {
+        Arc::clone(&self.cached().cache)
     }
 
     /// The segment `number` was deleted: its entry and its index go.
     pub fn forget(&self, number: u64) {
         self.catalog.forget(number);
-        self.cache.forget(number);
+        self.cache().forget(number);
     }
 
     /// Run `job` on a free thread of the reads. Its answer comes on the receiver; a job that
-    /// panicked drops it with no answer.
+    /// panicked drops it with no answer. The job holds a lease of the barrier, taken here, until it
+    /// ends. Where a job of a redaction set the barrier, it runs with no lease, and its reads
+    /// refuse with [`ReadError::Clearing`].
     ///
     /// # Errors
     ///
@@ -275,7 +345,7 @@ impl Reads {
         &self,
         job: impl FnOnce(&Slot) -> T + Send + 'static,
     ) -> Result<std::sync::mpsc::Receiver<T>, Busy> {
-        self.threads.run(job)
+        self.threads.run(self.barrier.lease(), job)
     }
 
     /// One page of the rows of `ask`, from the snapshots that `take` gives. A read runs on a
@@ -319,12 +389,13 @@ impl Reads {
     /// [`Self::frame_at`] within `bounds`, so a test can end the walk of an index.
     pub(crate) fn frame_within<C>(
         &self,
-        _slot: &Slot,
+        slot: &Slot,
         published: &Published<C>,
         held: &mut Held,
         position: Position,
         bounds: &Bounds,
     ) -> Result<Option<Vec<u8>>, ReadError> {
+        self.admit(slot)?;
         let number = position.segment;
         if held.gone.contains(&number) {
             return Ok(None);
@@ -352,7 +423,7 @@ impl Reads {
         let at = if published.open == Some(number) {
             published.frames.iter().find_map(|frames| found(frames))
         } else {
-            let loaded = self.cache.get(number, || {
+            let loaded = self.cache().get(number, || {
                 walk::index_of(
                     &last.reading,
                     last.head,
@@ -405,12 +476,13 @@ impl Reads {
 
     pub(crate) fn page_within<C>(
         &self,
-        _slot: &Slot,
+        slot: &Slot,
         take: &dyn Fn() -> Arc<Published<C>>,
         view: &View<'_, C>,
         ask: &Ask<'_>,
         bounds: Bounds,
     ) -> Result<Page, ReadError> {
+        self.admit(slot)?;
         if let Cursor::Before(position) = ask.cursor
             && position.order != ask.order
         {
@@ -441,5 +513,21 @@ impl Reads {
                 Ok(page) => return Ok(page),
             }
         }
+    }
+}
+
+/// Whether a read of `slot` may go on behind `barrier`.
+///
+/// # Errors
+///
+/// [`ReadError::Clearing`] where the slot holds no lease, and [`ReadError::Refused`] where its
+/// lease is of another barrier.
+pub(crate) fn admits(slot: &Slot, barrier: &Arc<Barrier>) -> Result<(), ReadError> {
+    match slot.lease() {
+        None => Err(ReadError::Clearing),
+        Some(lease) if !lease.of(barrier) => Err(ReadError::Refused(String::from(
+            "the read runs on a slot of another store",
+        ))),
+        Some(_) => Ok(()),
     }
 }

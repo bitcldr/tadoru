@@ -37,10 +37,11 @@ mod top_tests;
 #[cfg(test)]
 mod view_tests;
 
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::durable::Tree;
+use crate::reads::{Barrier, Lease};
 
 pub use catalog::{
     CATALOG_BYTES, DAILY_READ_BYTES, LISTS_UNPACKED_BYTES, SEAL_BASE_BYTES, SEAL_READ_BYTES,
@@ -81,6 +82,9 @@ pub enum StatsError {
     /// The month files did not list.
     #[error("the month files did not list: {0}")]
     List(#[from] crate::rollup::MonthError),
+    /// A redaction runs: the stats answer again once its job ends.
+    #[error("a redaction runs: the stats answer again once its job ends")]
+    Clearing,
 }
 
 /// The reads of the stats: the catalog of the month files and the slot of the view.
@@ -90,6 +94,8 @@ pub struct Stats {
     catalog: Mutex<catalog::Catalog>,
     view: Mutex<Option<View>>,
     places: Places,
+    /// The barrier that a job of a redaction sets: each read holds a lease of it.
+    barrier: Arc<Barrier>,
     /// The count of the views of the slot and of the one built, for a test.
     #[cfg(test)]
     views: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -109,15 +115,22 @@ impl std::fmt::Debug for Stats {
 }
 
 impl Stats {
-    /// The reads of the store whose root is `tree`, which keeps `stats_days` days of stats.
+    /// The reads of the store whose root is `tree`, which keeps `stats_days` days of stats,
+    /// behind the barrier that no flow holds.
     #[must_use]
     pub fn new(tree: Tree, stats_days: u32) -> Self {
+        Self::with_barrier(tree, stats_days, Barrier::unbound())
+    }
+
+    /// The reads of the stats behind `barrier`.
+    pub(crate) fn with_barrier(tree: Tree, stats_days: u32, barrier: Arc<Barrier>) -> Self {
         Self {
             tree,
             stats_days,
             catalog: Mutex::new(catalog::Catalog::new(stats_days)),
             view: Mutex::new(None),
             places: Places::new(STATS_WAIT),
+            barrier,
             #[cfg(test)]
             views: std::sync::Arc::default(),
         }
@@ -138,9 +151,17 @@ impl Stats {
         drop(old);
     }
 
-    /// A place of the reads, within the wait.
-    fn place(&self) -> Result<Place<'_>, StatsError> {
-        self.places.take()
+    /// A place of the reads, within the wait, with a lease of the barrier that the place holds
+    /// until it drops.
+    ///
+    /// # Errors
+    ///
+    /// [`StatsError::Busy`] where no place came within the wait, and [`StatsError::Clearing`]
+    /// where a job of a redaction set the barrier.
+    pub(crate) fn place(&self) -> Result<Place<'_>, StatsError> {
+        let mut place = self.places.take()?;
+        place.1 = Some(self.barrier.lease().ok_or(StatsError::Clearing)?);
+        Ok(place)
     }
 }
 
@@ -152,9 +173,9 @@ struct Places {
     wait: Duration,
 }
 
-/// A place that a read holds until it ends.
+/// A place that a read holds until it ends, with its lease of the barrier.
 #[derive(Debug)]
-struct Place<'p>(&'p Places);
+pub(crate) struct Place<'p>(&'p Places, Option<Lease>);
 
 impl Places {
     fn new(wait: Duration) -> Self {
@@ -175,7 +196,7 @@ impl Places {
             return Err(StatsError::Busy);
         }
         *held += 1;
-        Ok(Place(self))
+        Ok(Place(self, None))
     }
 }
 

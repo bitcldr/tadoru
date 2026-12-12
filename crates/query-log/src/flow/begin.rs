@@ -189,6 +189,21 @@ fn publish(shared: &Shared, retained: Option<Retained>) {
     }
 }
 
+/// [`job_absent_in`] as a step on the disk of its own, for a caller that runs in no step.
+pub(super) fn job_absent(shared: &Shared, tree: &Tree) -> bool {
+    shared.on_disk(|| job_absent_in(tree))
+}
+
+/// Whether the job file of a redaction is surely absent: the layer opens no file at its path. A
+/// file there, or an open that fails, says no: the barrier of the reads then stays set. It runs
+/// within the step on the disk of its caller.
+pub(super) fn job_absent_in(tree: &Tree) -> bool {
+    matches!(
+        crate::segment::Reading::open(tree, super::redact::JOB_FILE),
+        Ok(None)
+    )
+}
+
 /// The job file of a redaction, read once the log started and before the rollups start. A read
 /// that failed for a cause that can pass, as an error of I/O, tries again each [`START_AGAIN`], and
 /// is never taken for a file that does not read. A file that the layer does not trust, as a folder
