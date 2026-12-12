@@ -177,6 +177,18 @@ pub(crate) fn reverse_zones() -> Result<Vec<Zone>, ZoneError> {
         .collect()
 }
 
+/// The apexes of [`special`], in its order. `the_special_apexes_are_the_special_zones` holds the two
+/// to one list.
+const SPECIAL: [&str; 7] = [
+    "localhost",
+    "test",
+    "invalid",
+    "home.arpa",
+    "local",
+    "onion",
+    "resolver.arpa",
+];
+
 /// The special names this server answers whatever `local_zones` says.
 ///
 /// `localhost` is loopback to every program on every client, and `test` and `invalid` resolve
@@ -217,6 +229,20 @@ pub(crate) fn special() -> Result<Vec<Zone>, ZoneError> {
     ])
 }
 
+/// The apex of every zone that this build can serve itself: the special names and the reverse
+/// zones, whatever `local_zones` says. The plan of a secondary catalog zone reads them, so a change
+/// of that setting never adds or removes a member. A name of the lists that does not read is left
+/// out, which the tests of the lists refuse.
+pub(crate) fn apexes() -> Vec<Name<'static>> {
+    SPECIAL
+        .iter()
+        .copied()
+        .map(String::from)
+        .chain(reverse().into_iter().map(|(apex, _)| apex))
+        .filter_map(|apex| Name::from_text(&apex))
+        .collect()
+}
+
 /// One served zone, compiled from its apex and its text.
 fn one(apex: &str, id: ZoneId, text: &str, shape: Shape) -> Result<Zone, ZoneError> {
     let name = Name::from_text(apex).ok_or_else(|| ZoneError::BuiltIn {
@@ -234,6 +260,25 @@ mod tests {
     use super::*;
     use crate::{Found, MAX_ZONES};
     use dns_proto::{RData, RecordType};
+
+    #[test]
+    fn the_special_apexes_are_the_special_zones() {
+        let zones: Vec<Name<'static>> = special()
+            .expect("the special zones compile")
+            .iter()
+            .map(|zone| zone.apex.clone())
+            .collect();
+        let named: Vec<Name<'static>> = SPECIAL
+            .iter()
+            .map(|apex| Name::from_text(apex).expect("a special apex reads"))
+            .collect();
+        assert_eq!(named, zones);
+        // Every apex of both lists, once, whatever `local_zones` says.
+        let mut all = special().expect("the special zones compile");
+        all.extend(reverse_zones().expect("the reverse zones compile"));
+        let apexes: Vec<Name<'static>> = all.iter().map(|zone| zone.apex.clone()).collect();
+        assert_eq!(super::apexes(), apexes);
+    }
 
     /// Every served zone, both lists, for a test that reads one of them.
     fn built() -> Vec<Zone> {

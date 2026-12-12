@@ -17,6 +17,9 @@
 //! - The words of a reason are at most 2,000 characters, for the apex of this target. A name
 //!   writes at most four characters for each of its 255 octets, a reason names a zone and two
 //!   labels below the apex at most, and a version shows 64 characters.
+//! - A catalog that reads also plans, against a fixed standing of a primary, a stub, a forward, a
+//!   member in force and another catalog, and the plan returns. Two plans of one input are the
+//!   same, because a plan reads nothing but its inputs.
 //!
 //! The seeds come from `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`.
 
@@ -25,7 +28,10 @@
 use libfuzzer_sys::fuzz_target;
 
 use dns_proto::{Name, Record};
-use zone::catalog::{Broken, Catalog};
+use zone::catalog::{
+    Broken, Budget, Catalog, CatalogPlan, GroupValue, InForce, Inputs, Label, Other, Profile, Role,
+    Scope, Standing,
+};
 use zone::copy::Copy;
 use zone::{Zone, ZoneId};
 
@@ -81,6 +87,51 @@ fn outcome(read: &Result<Catalog, Broken>) -> Outcome {
     }
 }
 
+fn name(text: &str) -> Name<'static> {
+    Name::from_text(text).expect("a name")
+}
+
+fn id(text: &str) -> ZoneId {
+    ZoneId::new(text).expect("an id")
+}
+
+/// The plan of `catalog` against the fixed standing of this target.
+fn plan(catalog: &Catalog) -> CatalogPlan {
+    let label = Label::new(b"m").expect("a label");
+    let groups = vec![GroupValue::new(b"g").expect("a group")];
+    let profiles = vec![Profile::new(groups[0].clone(), false)];
+    let scope = Scope::new(
+        id("catalog"),
+        name("catalog.invalid"),
+        vec![name(".")],
+        20,
+        profiles,
+    );
+    let member = Role::Member {
+        catalog: id("catalog"),
+        label,
+        groups,
+    };
+    let zones = vec![
+        InForce::new(id("primary"), name("example"), Role::Zone),
+        InForce::new(id("stub"), name("corp.example"), Role::Stub),
+        InForce::new(id("member"), name("m.example.net"), member),
+    ];
+    let standing = Standing::new(zones, vec![name("f.example.org")]);
+    let x = id("x");
+    let others = [Other::new(&x, Some(catalog), None)];
+    let witnessed = |apex: &Name<'_>| apex.label_count() % 2 == 0;
+    let inputs = Inputs {
+        scope: &scope,
+        catalog,
+        standing: &standing,
+        others: &others,
+        budget: Budget::new(&witnessed, 190, 10_010),
+        last_sync: None,
+    };
+    CatalogPlan::of(&inputs)
+}
+
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
@@ -91,6 +142,9 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let read = Catalog::read(&zone);
+    if let Ok(catalog) = &read {
+        assert_eq!(plan(catalog), plan(catalog));
+    }
     let records: Vec<&Record<'static>> = zone.holds().collect();
     assert_eq!(outcome(&read), catalog_rules::expected(&apex, &records));
     if let Err(broken) = &read {
