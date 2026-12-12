@@ -41,8 +41,10 @@ use dns_proto::{Name, RData, Record, RecordType, Serial};
 use crate::{Zone, canonical_data};
 
 mod build;
+mod digest;
 
 pub use build::{BuildError, Epoch, Listing, Salted, Timers, build, build_salted, label_of};
+pub use digest::{Changed, Listed, MembersDigest, PlanDigest, member_id};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -320,9 +322,20 @@ impl Member {
 }
 
 impl Label {
+    /// The most octets of a label of a name (RFC 1035 section 2.3.4).
+    pub const MAX: usize = 63;
+
     /// The label in lower case. A label of a name holds 1 to 63 octets, so this one does too.
     fn of(label: &[u8]) -> Self {
         Self(label.to_ascii_lowercase())
+    }
+
+    /// The label of the octets `label`, in lower case, where it is one label of a name: 1 to 63
+    /// octets. `None` for any other length. A label read from `zone.toml` takes this.
+    pub fn new(label: &[u8]) -> Option<Self> {
+        (1..=Self::MAX)
+            .contains(&label.len())
+            .then(|| Self::of(label))
     }
 
     /// The octets of the label, in lower case.

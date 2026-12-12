@@ -662,3 +662,12 @@ fn seeds_for_the_catalog_read_target() {
         );
     }
 }
+
+#[test]
+fn a_label_from_a_file_holds_one_to_63_octets_in_lower_case() {
+    assert_eq!(Label::new(b""), None);
+    assert_eq!(Label::new(&[b'a'; 64]), None);
+    // The controls: 1 and 63 octets read, in lower case.
+    assert_eq!(Label::new(b"X").unwrap().as_bytes(), b"x");
+    assert_eq!(Label::new(&[b'A'; 63]).unwrap().as_bytes(), &[b'a'; 63][..]);
+}

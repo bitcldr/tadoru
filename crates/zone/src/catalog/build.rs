@@ -242,21 +242,25 @@ pub fn label_of(zone: &Name<'_>, epoch: Epoch, salt: u8) -> Label {
     hasher.update(&wire);
     hasher.update(&epoch.0.to_be_bytes());
     hasher.update(&[salt]);
-    let hash = hasher.finalize();
+    Label(base32_of(hasher.finalize().as_bytes()))
+}
+
+/// The first 40 bits of `hash` as 8 characters of the base32 alphabet of RFC 4648 section 6, in
+/// lower case: the hash part of a label, and of the id of a member of a secondary catalog zone.
+pub(super) fn base32_of(hash: &[u8]) -> Vec<u8> {
     let mut bits = [0u8; 8];
     // The first 40 bits, as the low 40 bits of a number in network order.
-    if let (Some(to), Some(from)) = (bits.get_mut(3..), hash.as_bytes().get(..5)) {
+    if let (Some(to), Some(from)) = (bits.get_mut(3..), hash.get(..5)) {
         to.copy_from_slice(from);
     }
     let bits = u64::from_be_bytes(bits);
-    let label = (0..LABEL_CHARACTERS)
+    (0..LABEL_CHARACTERS)
         .rev()
         .map(|at| {
             let index = usize::try_from((bits >> (at * 5)) & 0x1F).unwrap_or_default();
             BASE32.get(index).copied().unwrap_or(b'a')
         })
-        .collect();
-    Label(label)
+        .collect()
 }
 
 /// The catalog zone `id` at `apex` that lists `members`, in any order, at `serial`, with the SOA of
