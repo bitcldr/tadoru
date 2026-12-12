@@ -224,8 +224,21 @@ These rules hold for the names in an archive:
 - Beside its state root, an archive holds its manifest and nothing else.
 - A restore refuses an archive that holds a link, since no backup writes one.
 
-The restore unpacks the archive into a directory that only its own user can enter, whatever modes
-the archive gives. Before a restore puts a database in place, it deletes the `-wal`, the `-shm` and
+The restore unpacks the archive into a folder of the state root, `.restore-stage-` and 16 hex
+digits, with mode 0700, whatever modes the archive gives. So it needs room in the state root for
+the files of the archive, with 64 MiB to spare, and refuses before it unpacks where the room is
+less. Before its mark it also needs room for each file that it puts in place, since the staged copy
+stays until the end. It checks that room after it builds the new state file in the state root, and
+refuses before its mark, with nothing replaced, where the room is less. It counts as free only the
+blocks of each file that it deletes and that has no other name, so a link or a sparse file counts
+for less than its size. The preview checks that room before it builds the state file, and says when `--yes`
+would refuse for it. So `--yes` can still refuse before its mark where the preview did not. The preview stages there
+too, and makes its scratch copies there. A restore needs a state root that only its user and root
+can change: it refuses where group or other can write the state root, or where a folder above it
+fails the test of the staging of a backup. The staging folder has no claim. The restore and the
+server both hold the lock of the state root, so a folder of that prefix there is one that a
+restore which stopped left. A run with `--yes` removes each one before it stages, and says so. The
+start of the server removes them too, and logs each one. A preview names them and removes none. Before a restore puts a database in place, it deletes the `-wal`, the `-shm` and
 the `-journal` of that database here. So no page of the store that was there is read over the
 restored one. Where one of those names is no file, such as a directory, the restore refuses before
 it replaces anything, and the preview names it.
@@ -251,8 +264,39 @@ With the query log, the archive also carries its tree, `telemetry/`: the segment
 the job of a redaction that waits, and the part `telemetry/state.sqlite`. The backup says how many
 files of the tree it carries, and each name of the tree that it leaves out with the reason, such as
 a file in its write, `set-aside/` or a link. Where a writer of the query log holds
-`telemetry/rollups.lock`, the backup says that it waits for it. A restore of this build leaves the
-tree of the archive in the archive, says so, and keeps the tree of the node as it is.
+`telemetry/rollups.lock`, the backup says that it waits for it.
+
+A restore of an archive with the tree puts it in place of `telemetry/` here. The tree here goes
+whole: its segments, its month files, `set-aside/`, its job and its part. Only
+`telemetry/rollups.lock` stays, because a writer holds it by its inode. The restored files have mode
+0600, in folders of mode 0700. The preview and the run say the tree in one line with its counts,
+and name each file of `set-aside/` that goes. They also say where the newest segment of the archive
+ends in half of a frame, which the restored server cuts at its start with a gap of an unknown count,
+and where the archive holds a redaction job, which the restored server runs at its start. A restore
+replays no redaction.
+
+The tree of the archive brings back each value that a redaction of this node cleared after the
+copy. So before it replaces anything, the restore lists every redaction of this node that it
+replaces, with no look at a clock: each retained record of the part here, and each request of the
+pending job here. A record of the archive that equals one here marks that line, but an equal record
+proves no redaction, so the line stays. The list names the node that wrote the archive and the time
+of its copy. The preview prints it, and the run with `--yes` prints it again before its mark. Run
+those redactions again after the restore. Where the query log here is in memory, the job is in the
+tree of the runtime root, and the list says that the restored server does not run it. On a new
+machine, with no query log in the state root, the list says that no redaction of this node comes
+back.
+
+The run with `--yes` keeps the list beside its mark, in `restore-unfinished.redactions` of the state
+root, with mode 0600. It writes the list whole and durable before its first change. A run again of
+the same archive after a crash past the mark prints that list, since the query log here is then the
+log of the archive. The list goes with the mark: first the mark, then the list. A list that stands
+with no mark goes at the next run with `--yes` or the next start. Where a mark of the archive stands
+and the list is missing or does not read, the run refuses before it changes anything, and names the
+list. Where you know that the list is lost, write an empty file at that path. The run then says that
+values of unknown redactions can come back, and goes on. The server never writes an empty list.
+
+Where the restored configuration keeps the query log in memory, or `telemetry.place` does not read,
+the restore leaves the whole tree in the archive with the old file, and the tree here stays.
 
 - Where `telemetry.place` names the [runtime root](glossary.md#runtime-root), the query log is in
   memory. The archive carries none, and the backup says so. The files of the query log in the state
@@ -295,7 +339,9 @@ keeps one old copy only.
 That restore refuses before it changes anything in these cases:
 
 - The state root holds a file of the query log already, an old copy of an earlier change. Remove
-  those files by hand, and run it again.
+  those files by hand, and run it again. Under `telemetry/` this is any file but the part
+  `state.sqlite`, its side files, its `state.sqlite.make` and `rollups.lock`, which stay in the state
+  root while the log runs in memory.
 - The store in memory is, holds or sits inside the state root, since the server could not report it
   as an old copy then.
 - A rewrite of the query log left a file aside in the state root. This holds for a restore that puts
@@ -305,8 +351,8 @@ That restore refuses before it changes anything in these cases:
 Where `telemetry.place` does not read, the log of the archive stays in the archive, and the restore
 says so and goes on.
 
-A query log from an older build is upgraded on the copy in the staging directory, a temporary
-directory under `TMPDIR` that the restore removes. Where that fails, the restore goes on and prints
+A query log from an older build is upgraded on the copy in the staging directory, a folder of the
+state root that the restore removes. Where that fails, the restore goes on and prints
 a note. The first two notes name the staging directory: it had too little room, or the upgrade did
 not finish with an error. The others say that the open failed, or that this build cannot read the
 file. In the first cases the file is whole at the last step that committed. The restored server
@@ -511,11 +557,10 @@ the restored revision serves other files. Thaw the zone, then restore. The previ
 then names each frozen zone and when `--yes` refuses the restore for it.
 
 The preview judges the serial witness and each frozen zone over scratch copies of the stores. The
-copies are in the staging directory of the restore, a folder under `TMPDIR`. The preview can fail
-to write those copies, or find no room for what it writes on them. Then it says that it could not
-judge them, and names each frozen zone from its journal. `--yes` makes no such copies. Free space
-on the disk of `TMPDIR`, or run the preview with `TMPDIR` on a larger disk, to see what `--yes`
-does.
+copies are in the staging directory of the restore, a folder of the state root. The preview can
+fail to write those copies, or find no room for what it writes on them. Then it says that it could
+not judge them, and names each frozen zone from its journal. `--yes` makes no such copies. Free
+space on the disk of the state root to see what `--yes` does.
 
 A preview with no copy of the ledger also judges no stub zone. This happens where it could not
 write its copies, or where the serial witness refused before the copy was made. It then names each

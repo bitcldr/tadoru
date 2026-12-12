@@ -201,6 +201,13 @@ const SITES: &[(&str, &str, Role)] = &[
     // The backup: the online backup of each database and of the part of the query log, and the
     // name of the state file in a warning.
     ("crates/state/src/backup.rs", "packed", Role::Administrator),
+    // The old copy of the tree of the query log at a restore that moves the log from memory: each
+    // file under `telemetry/` but the part, its side files and its make, which it names to keep.
+    (
+        "crates/state/src/backup/query_log.rs",
+        "old_tree_files",
+        Role::Administrator,
+    ),
     // A hook of the tests behind `test-support` and debug assertions: the authorizer of a table
     // that a test of the ledger lost. It opens nothing, and only a test build holds it.
     (

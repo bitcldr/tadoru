@@ -35,7 +35,7 @@ fn an_archive_with_a_query_log() -> (tempfile::TempDir, What, Staged, PathBuf) {
 
 /// `telemetry.place` naming the store in memory at `runtime/telemetry-<ID>`, made, with the
 /// identity of that directory.
-fn in_memory(state_root: &Path, runtime: &Path) -> Recorded {
+pub(super) fn in_memory(state_root: &Path, runtime: &Path) -> Recorded {
     let directory = runtime.join(ID.directory_name());
     std::fs::create_dir_all(&directory).unwrap();
     let recorded = Recorded {
@@ -50,7 +50,7 @@ fn in_memory(state_root: &Path, runtime: &Path) -> Recorded {
     recorded
 }
 
-fn plan(
+pub(super) fn plan(
     staged: &mut Staged,
     state_root: &Path,
     runtime: &Path,

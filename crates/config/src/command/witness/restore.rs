@@ -46,10 +46,10 @@ pub enum WitnessRestoreError {
     /// The dry run could not write its scratch copies of the stores, such as on a full staging
     /// disk. The run with `--yes` makes no such copy, so this is no refusal of it.
     #[error(
-        "the dry run could not write its scratch copies in the staging directory, a folder under \
-         TMPDIR that the restore removes ({0}). It judged neither the serial witness nor the \
-         frozen journals here, and the run with --yes makes no such copies. Free space on the \
-         disk of TMPDIR, or run the dry run with TMPDIR on a larger disk, to see what --yes does"
+        "the dry run could not write its scratch copies in the staging directory, a folder in \
+         the state root that the restore removes ({0}). It judged neither the serial witness nor \
+         the frozen journals here, and the run with --yes makes no such copies. Free space on the \
+         disk of the state root to see what --yes does"
     )]
     Scratch(StoreError),
 }

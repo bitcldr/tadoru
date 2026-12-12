@@ -188,9 +188,9 @@ pub(super) fn frozen_preview(
                     &format!(
                         "zone {zone} is frozen at serial {serial} by its journal here. The dry \
                          run could not write its scratch copies in the staging directory, a \
-                         folder under TMPDIR that the restore removes, so it could not judge that \
-                         journal. Free space on the disk of TMPDIR, or run the dry run with TMPDIR \
-                         on a larger disk, to see whether --yes refuses the restore for it"
+                         folder in the state root that the restore removes, so it could not judge \
+                         that journal. Free space on the disk of the state root to see whether \
+                         --yes refuses the restore for it"
                     ),
                 )?;
             }

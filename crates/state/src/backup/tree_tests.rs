@@ -1,6 +1,6 @@
 //! The tree of the query log, `telemetry/`, in an archive: what a backup copies and leaves out,
 //! the holds of its copy, the bound of the manifest, the planted entries that a restore refuses,
-//! and the hold back of the tree by this build.
+//! and the restore of the tree in `restore_tree_tests.rs`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -8,7 +8,7 @@ use std::time::Duration;
 use ::query_log::backup::{ROLLUPS_LOCK, TREE};
 
 use super::staging_tests::{Heard, folder};
-use super::tests::{a_server_with_telemetry, placed, rewrite_with};
+use super::tests::{a_server_with_telemetry, rewrite_with};
 use super::*;
 
 /// The month file, the two segments and the job file of [`a_tree`], by their paths from the
@@ -167,29 +167,6 @@ fn an_archive_with_a_planted_entry_is_refused() {
             .to_string();
         assert!(error.contains(why), "{planted}: {error}");
     }
-}
-
-/// This build puts no entry of the tree in place: the restore leaves each in the archive, says
-/// so, the selection of the run names none, and the state root holds no tree after it.
-#[test]
-fn this_build_holds_the_tree_back_at_a_restore() {
-    let (dir, what, backed) = an_archive();
-    let staged = stage(&backed.archive, "0.1.0", what.passphrase.as_ref()).unwrap();
-    assert!(staged.holds_back_tree());
-    let selection = staged.selection();
-    assert!(
-        !selection
-            .iter()
-            .any(|entry| entry.starts_with("telemetry/")),
-        "the selection holds an entry of the tree: {selection:?}"
-    );
-    let target = dir.path().join("target");
-    let written = placed(&staged, &target).unwrap();
-    assert!(
-        !written.iter().any(|path| path.starts_with(TREE)),
-        "the restore put the tree in place: {written:?}"
-    );
-    assert!(!target.join(TREE).exists());
 }
 
 /// The bound of the manifest: a backup whose manifest would pass what a restore reads refuses

@@ -852,6 +852,12 @@ pub(super) fn outside(state_root: &Path, archive: &Path) -> Result<(), StoreErro
     Ok(())
 }
 
+mod restore;
+pub(super) use restore::for_restore;
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use restore::free_room;
+pub use restore::{left_in, restore_staging_swept, room_before_mark};
+
 /// The points where a test steps into the staging. Nothing happens at them outside the tests.
 #[cfg(test)]
 pub(super) mod hooks {

@@ -3,6 +3,7 @@
 
 use super::archive::read_passphrase;
 use super::config_command::setting_off_line;
+use super::restore_query_log::{redactions_reported, tree_lines};
 use super::restore_usable::usable;
 use super::restore_zones::{
     Judged, frozen_at_restore, frozen_preview, places_readable, stubs_preview,
@@ -74,7 +75,13 @@ pub(super) fn restore_checking(
 ) -> Result<(), String> {
     // Bound whole: the state root, the lock of the accounts and the claim are held to the return.
     let claimed = claimed(roots)?;
-    let mut staged = staged_archive(archive, passphrase_file, version, without_mac, report)?;
+    let mut staged = staged_archive(
+        (archive, &claimed.pinned, yes),
+        passphrase_file,
+        version,
+        without_mac,
+        report,
+    )?;
     let (retry, line) = mark_checked(&claimed.pinned, &staged, roots)?;
 
     // Intact is not the same as usable. The checksums say the archive is what it was
@@ -90,13 +97,47 @@ pub(super) fn restore_checking(
     let (query_log, query_log_lines) =
         query_log_planned(&mut staged, &claimed.pinned, roots, yes, report)?;
     warnings_reported(&staged, report)?;
+    // The list of the redactions whose values the tree of the archive brings back, said and
+    // flushed, and kept whole beside the place of the mark, before any change of the run.
+    let kept = redactions_reported(
+        &staged,
+        &claimed.pinned,
+        &roots.runtime.path,
+        (yes, retry),
+        report,
+    )?;
+    let marked = std::cell::Cell::new(false);
+    let ran = rest_of_run(
+        (roots, archive, &claimed, &marked),
+        &staged,
+        (query_log.as_ref(), &query_log_lines),
+        (yes, retry, line),
+        report,
+    );
+    // A refusal of a first run before its mark takes the list that it kept away again. While a
+    // mark stands, and once this run made one, the list stays, whatever the run met.
+    if ran.is_err() && kept && !marked.get() && !state::backup::unfinished(&roots.state.path) {
+        let _ = state::backup::kept_list::removed(&claimed.pinned);
+    }
+    ran
+}
+
+/// The run past the list of the redactions: the marker of a publication, then the build with the
+/// checks, the mark, the files and the steps after them, or the dry run.
+fn rest_of_run(
+    (roots, archive, claimed, made): (&Roots, &Path, &Claimed, &std::cell::Cell<bool>),
+    staged: &state::backup::Staged,
+    (query_log, query_log_lines): (Option<&state::backup::QueryLogPlan>, &[String]),
+    (yes, retry, line): (bool, bool, Option<state::NodeMark>),
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
     // The marker of a publication that stands: a preview reports it and stops, and a run finishes
     // it. A marker of this restore with the same selection proves every other file in place.
     let restored = state::publish::Restored {
         fingerprint: state::backup::fingerprint(&staged.manifest),
         selection: staged.selection(),
     };
-    let finished_first = match publication(&claimed, &restored, yes, report)? {
+    let finished_first = match publication(claimed, &restored, yes, report)? {
         Publication::Reported => return Ok(()),
         Publication::Published => {
             let holds = matches!(
@@ -104,7 +145,7 @@ pub(super) fn restore_checking(
                 Ok(state::WitnessLook::Store { .. } | state::WitnessLook::Older { .. })
             );
             let at = state::backup::now().value();
-            return after_files(roots, &claimed, &staged, (holds, at), report);
+            return after_files(roots, claimed, staged, (holds, at), report);
         }
         Publication::Build { finished } => finished,
     };
@@ -113,7 +154,7 @@ pub(super) fn restore_checking(
     let built = || -> Result<(), String> {
         // The copy of the serial witness, which the restore merges and puts in no place. It opens
         // once, from its manifest entry alone, and before anything else opens it.
-        let copy = restore_witness::copy_of(&staged)?;
+        let copy = restore_witness::copy_of(staged)?;
         let at = state::backup::now().value();
         // A run first deletes the folders of a check that a crash left, which hold copies of the
         // accounts of the node. A dry run deletes none.
@@ -123,7 +164,7 @@ pub(super) fn restore_checking(
         }
         // The ledgers are copied first, so the plan of the times reads their marks from the copies
         // and opens no ledger of the node.
-        let dry = restore_witness::dry_copies(roots, &staged, line)?;
+        let dry = restore_witness::dry_copies(roots, staged, line)?;
         let witnessed = WitnessRead {
             staging: staged.directory.path(),
             marks: restore_witness::marks(&dry),
@@ -132,8 +173,8 @@ pub(super) fn restore_checking(
         };
         let (times, here) =
             times_planned(&claimed.pinned, staged.accounts().is_some(), &witnessed)?;
-        let blockers = sweep_listed(&staged, roots, (&claimed.pinned, &times), yes)?;
-        let named = refusals_named(&staged, &claimed.pinned, roots, (yes, times), report)?;
+        let blockers = sweep_listed(staged, roots, (&claimed.pinned, &times), yes, report)?;
+        let named = refusals_named(staged, &claimed.pinned, roots, (yes, times), report)?;
         // The archive carries no journal, so a zone frozen here stays frozen over the restore: the
         // projection would leave its files in the config root while the restored revision serves
         // others, and a zone that the archive lacks would come back frozen with no files to thaw. A
@@ -145,12 +186,12 @@ pub(super) fn restore_checking(
         if !yes {
             let checked = DryRun {
                 blockers: &blockers,
-                query_log: query_log.as_ref(),
+                query_log,
                 named: &named,
                 retry,
             };
             let witness = (dry, here);
-            return dry_run(roots, &staged, copy.as_ref(), at, witness, &checked, report);
+            return dry_run(roots, staged, copy.as_ref(), at, witness, &checked, report);
         }
         // Bound by name, not to `_`, so the lock of the prune is held to the return.
         let prune = prune_held(roots)?;
@@ -158,18 +199,24 @@ pub(super) fn restore_checking(
         // The plan of the times read the witness for its preview alone. The preflight reads it
         // again, after the finish of a publication that waits, and decides.
         drop(here);
-        let preflown = preflighted(roots, &claimed, &staged, copy.as_ref(), (at, line), report)?;
+        let preflown = preflighted(roots, claimed, staged, copy.as_ref(), (at, line), report)?;
+        // The room of the state root for the files that the restore puts in place, checked after
+        // the build of the new state file there, which stays until the publication, and after any
+        // publication that the preflight finished.
+        state::backup::room_before_mark(staged, &claimed.pinned)
+            .map_err(|refusal| format!("this restore is refused: {refusal}"))?;
         marked(
             &claimed.pinned,
             (archive, preflown.mark),
-            &staged,
-            &query_log_lines,
+            staged,
+            query_log_lines,
             report,
         )?;
-        files_placed(&claimed.pinned, prune.as_ref(), &staged, query_log.as_ref())?;
-        published(&claimed, restored, &preflown.built)?;
+        made.set(true);
+        files_placed(&claimed.pinned, prune.as_ref(), staged, query_log)?;
+        published(claimed, restored, &preflown.built)?;
         let holds = config::restore_holds_witness(&preflown.restored, &roots.state.path);
-        after_files(roots, &claimed, &staged, (holds, at), report)
+        after_files(roots, claimed, staged, (holds, at), report)
     };
     built().map_err(|error| match finished_first {
         true => finished_first_said(&error),
@@ -353,15 +400,39 @@ fn claimed(roots: &Roots) -> Result<Claimed, String> {
 /// The archive staged, with the line of the revision that it holds and the line of a MAC that
 /// nothing checked. The passphrase is read here, and drops once the stage is made.
 fn staged_archive(
-    archive: &Path,
+    (archive, pinned, yes): (&Path, &state::backup::PinnedRoot, bool),
     passphrase_file: Option<&Path>,
     version: &str,
     without_mac: state::backup::WithoutMac,
     report: &mut dyn std::io::Write,
 ) -> Result<state::backup::Staged, String> {
     let passphrase = read_passphrase(passphrase_file)?;
-    let staged = state::backup::stage_with(archive, version, passphrase.as_ref(), without_mac)
-        .map_err(|error| error.to_string())?;
+    // The staging folders that a restore which stopped left in the state root: a run removes them
+    // before it stages, under the claim of the state root, and a preview names them alone.
+    let place =
+        state::backup::staging::Place::state_root(pinned).map_err(|error| error.to_string())?;
+    let prefix = state::backup::staging::RESTORE_PREFIX;
+    let stale = match yes {
+        true => state::backup::staging::stale(&place, prefix, false)
+            .map(|found| found.iter().map(ToString::to_string).collect()),
+        false => state::backup::staging::left_in(&place, prefix).map(|found| {
+            let said = |path: &PathBuf| {
+                format!(
+                    "with --yes, the restore removes {}, a staging folder that a restore which \
+                     stopped left",
+                    path.display()
+                )
+            };
+            found.iter().map(said).collect::<Vec<String>>()
+        }),
+    };
+    for line in stale.map_err(|error| error.to_string())? {
+        reported(report, &line)?;
+    }
+    drop(place);
+    let staged =
+        state::backup::stage_in(pinned, archive, version, passphrase.as_ref(), without_mac)
+            .map_err(|error| error.to_string())?;
     archive_ledger_staged(&staged)?;
 
     println!(
@@ -457,13 +528,8 @@ fn warnings_reported(
     for warning in usable(staged)? {
         writeln!(report, "{warning}").map_err(|error| format!("the report failed: {error}"))?;
     }
-    if staged.holds_back_tree() {
-        writeln!(
-            report,
-            "this build does not restore the tree of the query log in this archive, telemetry/, so \
-             the tree here stays as it is"
-        )
-        .map_err(|error| format!("the report failed: {error}"))?;
+    for line in tree_lines(staged) {
+        writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))?;
     }
     if !staged.sealed.is_empty() {
         println!(
@@ -481,10 +547,26 @@ fn sweep_listed(
     roots: &Roots,
     (pinned, times): (&state::backup::PinnedRoot, &TimesPlan),
     yes: bool,
+    report: &mut dyn std::io::Write,
 ) -> Result<Vec<PathBuf>, String> {
-    let replacing = state::backup::would_replace(staged, &roots.state.path);
+    // The files of the tree of the query log in one line with their count.
+    let tree = roots.state.path.join(query_log::backup::TREE);
+    let (tree_files, replacing): (Vec<PathBuf>, Vec<PathBuf>) =
+        state::backup::would_replace(staged, &roots.state.path)
+            .into_iter()
+            .partition(|path| path.starts_with(&tree));
     print_lines(&listing("this replaces", &replacing, ("file", "files")));
-    if replacing.is_empty() {
+    if !tree_files.is_empty() {
+        reported(
+            report,
+            &format!(
+                "this replaces {} files of the tree of the query log in {}",
+                tree_files.len(),
+                tree.display()
+            ),
+        )?;
+    }
+    if replacing.is_empty() && tree_files.is_empty() {
         println!("nothing here will be replaced");
     }
     // What goes, as well as what is replaced. The sweep removes whatever the archive
@@ -516,6 +598,14 @@ fn sweep_listed(
         }
         print_lines(&blocker_lines(&blockers));
         println!("with --yes, {refusal}");
+    }
+    // The room of the state root for the files that the restore puts in place: a preview says
+    // what --yes would refuse. A run checks it after its build, right before its mark.
+    if !yes && let Err(refusal) = state::backup::room_before_mark(staged, pinned) {
+        reported(
+            report,
+            &format!("with --yes, this restore is refused: {refusal}"),
+        )?;
     }
     Ok(blockers)
 }
@@ -1283,7 +1373,30 @@ pub(super) fn deletion_lines(
     // generations past the archive's revision, so the preview and the sweep stay one plan.
     let emptied = state::backup::would_remove_directories(staged, state_root)
         .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
-    let mut lines = deletions(&removing, &emptied);
+    // The files of the tree of the query log here in one line with their count, and each file that
+    // it set aside by its name.
+    let tree = state_root.join(query_log::backup::TREE);
+    let (tree_files, removing): (Vec<PathBuf>, Vec<PathBuf>) = removing
+        .into_iter()
+        .partition(|path| path.starts_with(&tree));
+    let mut lines = match tree_files.is_empty() || !removing.is_empty() || !emptied.is_empty() {
+        true => deletions(&removing, &emptied),
+        false => Vec::new(),
+    };
+    if !tree_files.is_empty() {
+        lines.push(format!(
+            "this deletes {} files of the tree of the query log in {}",
+            tree_files.len(),
+            tree.display()
+        ));
+    }
+    let aside = tree.join(query_log::segment::SET_ASIDE);
+    for path in tree_files.iter().filter(|path| path.starts_with(&aside)) {
+        lines.push(format!(
+            "  {}, which the query log set aside",
+            path.display()
+        ));
+    }
     lines.extend(times_lines(times));
     Ok(lines)
 }

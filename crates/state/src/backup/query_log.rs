@@ -6,9 +6,10 @@
 //! state root as the place that ran, and finds no move and no old copy to refuse.
 
 use std::os::unix::fs::MetadataExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{Message, PinnedRoot, Staged, StoreError};
+use ::query_log::backup::{ROLLUPS_LOCK, TREE};
 use ::query_log::place_file::{self, Cleanup, PLACE_FILE_NEW, PlaceFile, Recorded};
 use ::query_log::placing::{Runs, boot_at, old_copy_of, pending_record};
 use ::query_log::{OldCopy, Place, Root, Storage, StoreId};
@@ -79,8 +80,10 @@ fn plan_for(
     runtime_root: &Path,
     storage: Storage,
 ) -> Result<QueryLogPlan, StoreError> {
+    // The old file of the log, or any entry of its tree.
     let carried = staged.manifest.entries.iter().any(|entry| {
-        entry.path == Path::new(::query_log::FILE) && !staged.sealed.contains(&entry.path)
+        (entry.path == Path::new(::query_log::FILE) || entry.path.starts_with(TREE))
+            && !staged.sealed.contains(&entry.path)
     });
     if !carried {
         return Ok(QueryLogPlan::NotCarried);
@@ -144,7 +147,8 @@ fn plan_for(
             unkept: None,
         },
         Some(found) => {
-            let old = old_copy_files(state_root)?;
+            let mut old = old_copy_files(state_root)?;
+            old.extend(old_tree_files(state_root)?);
             if !old.is_empty() {
                 let total: u64 = old.iter().map(|(_, octets)| octets).sum();
                 let files: Vec<String> = old
@@ -321,6 +325,47 @@ fn old_copy_files(state_root: &Path) -> Result<Vec<(String, u64)>, StoreError> {
             Err(error) => return Err(StoreError::unopenable(&state_root.join(&name), &error)),
         }
     }
+    Ok(found)
+}
+
+/// The files of the tree in the state root, `telemetry/`, by a walk with no link followed, and the
+/// octets of each, but the part, its side files, its make and `rollups.lock`, which stay in the
+/// state root while the log runs in memory. Each other file is an old copy of the tree, from before
+/// the log moved to memory. A link or anything else that is no folder counts as a file.
+fn old_tree_files(state_root: &Path) -> Result<Vec<(String, u64)>, StoreError> {
+    let part = sqlite_base::part::FILE;
+    let mut stays: Vec<String> = [
+        part.to_owned(),
+        format!("{part}.make"),
+        ROLLUPS_LOCK.to_owned(),
+    ]
+    .into_iter()
+    .collect();
+    stays.extend(super::SIDE_FILES.iter().map(|side| format!("{part}{side}")));
+    let mut found = Vec::new();
+    let mut waiting = vec![PathBuf::from(TREE)];
+    while let Some(next) = waiting.pop() {
+        let entries = match std::fs::read_dir(state_root.join(&next)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(StoreError::unopenable(&state_root.join(&next), &error)),
+        };
+        for entry in entries {
+            let entry =
+                entry.map_err(|error| StoreError::unopenable(&state_root.join(&next), &error))?;
+            let relative = next.join(entry.file_name());
+            let metadata = std::fs::symlink_metadata(entry.path())
+                .map_err(|error| StoreError::unopenable(&entry.path(), &error))?;
+            if metadata.is_dir() {
+                waiting.push(relative);
+            } else if next != Path::new(TREE)
+                || !stays.iter().any(|name| entry.file_name() == name.as_str())
+            {
+                found.push((relative.display().to_string(), metadata.len()));
+            }
+        }
+    }
+    found.sort();
     Ok(found)
 }
 

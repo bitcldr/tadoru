@@ -890,7 +890,7 @@ fn a_copy_of_a_store_says_which_side_failed() {
 
 /// The place of the merge of the dry run that cannot be made is `Scratch`, as the copies are, since
 /// the run with `--yes` makes no such place: here a file stands where it goes. The words name the
-/// staging directory under TMPDIR. The control: with room, the dry run passes. Break: give the
+/// staging directory in the state root. The control: with room, the dry run passes. Break: give the
 /// place of the merge as a store of the node, and it is `Store`.
 #[test]
 fn a_dry_run_with_no_place_for_its_merge_is_scratch() {
@@ -921,7 +921,7 @@ fn a_dry_run_with_no_place_for_its_merge_is_scratch() {
                 assert!(
                     refused.to_string().contains(
                         "could not write its scratch copies in the staging directory, a folder \
-                         under TMPDIR that the restore removes"
+                         in the state root that the restore removes"
                     ),
                     "{refused}"
                 );

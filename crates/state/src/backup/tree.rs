@@ -219,3 +219,19 @@ thread_local! {
     pub(super) static AFTER_TREE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
+
+/// Whether a restore of `staged` puts an entry of the tree in place, so it owns `telemetry/` and
+/// sweeps it: the tree of the archive then goes in place of the tree here.
+pub(super) fn placed(staged: &super::Staged) -> bool {
+    staged
+        .manifest
+        .entries
+        .iter()
+        .any(|entry| entry.path.starts_with(TREE) && !staged.left_in_archive(&entry.path))
+}
+
+/// Whether the sweep of a tree that a restore owns leaves `relative`, a path from the state root:
+/// `telemetry/rollups.lock`, whose inode a holder holds.
+pub(super) fn stays(relative: &Path) -> bool {
+    relative == Path::new(TREE).join(ROLLUPS_LOCK)
+}

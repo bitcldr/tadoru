@@ -233,8 +233,8 @@ impl Preview {
         let line = match self.ledger {
             DryLedger::Unwritten => String::from(
                 "the dry run could not write its scratch copies, so it judged no stub zone of the \
-                 running revision. Free space on the disk of TMPDIR, or run the dry run with TMPDIR \
-                 on a larger disk, to see whether --yes refuses the restore for one",
+                 running revision. Free space on the disk of the state root to see whether --yes \
+                 refuses the restore for one",
             ),
             DryLedger::Settled(_) | DryLedger::Refused => String::from(
                 "the dry run of the serial witness was refused before it made its copy of the \
@@ -584,7 +584,7 @@ pub(super) fn preflight(
     folded.map_err(|error| {
         format!(
             "the ledger that the restore puts in place could not be written whole in the staging \
-             directory, a folder under TMPDIR that the restore removes ({error}). Nothing was \
+             directory, a folder in the state root that the restore removes ({error}). Nothing was \
              replaced. Run the restore again"
         )
     })?;

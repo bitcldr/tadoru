@@ -20,6 +20,7 @@ use tadoru_core::{Revision, UnixSeconds};
 
 use crate::error::StoreError;
 pub use crate::open::online_backup;
+use ::query_log::backup::TREE;
 
 /// The manifest's name inside the archive.
 ///
@@ -821,8 +822,9 @@ fn head_of(archive: &Path) -> Result<Head, StoreError> {
 /// What a staged restore holds, before anything is put in place.
 #[derive(Debug)]
 pub struct Staged {
-    /// Where the files were unpacked.
-    pub directory: tempfile::TempDir,
+    /// Where the files were unpacked: a folder of the state root for a restore, of `TMPDIR` for a
+    /// stage that puts nothing in place.
+    pub directory: staging::Folder,
     pub manifest: Manifest,
     /// The secrets that were left sealed, because no passphrase was given.
     pub sealed: Vec<PathBuf>,
@@ -834,12 +836,15 @@ pub struct Staged {
 }
 
 impl Staged {
-    /// Leave the query log of the archive in it: no put in place writes it, and no listing names it
-    /// as replaced.
+    /// Leave the query log of the archive in it, the old file and each entry of the tree: no put
+    /// in place writes them, and no listing names them as replaced.
     pub fn hold_back_query_log(&mut self) {
-        let file = PathBuf::from(::query_log::FILE);
-        if !self.held_back.contains(&file) {
-            self.held_back.push(file);
+        for path in
+            std::iter::once(PathBuf::from(::query_log::FILE)).chain(tree::entries(&self.manifest))
+        {
+            if !self.held_back.contains(&path) {
+                self.held_back.push(path);
+            }
         }
     }
 
@@ -850,12 +855,10 @@ impl Staged {
             .any(|held| held == Path::new(::query_log::FILE))
     }
 
-    /// Whether the restore leaves an entry of the tree of the query log, `telemetry/`, in the
-    /// archive.
-    pub fn holds_back_tree(&self) -> bool {
-        self.held_back
-            .iter()
-            .any(|held| held.starts_with(::query_log::backup::TREE))
+    /// Whether the restore puts an entry of the tree of the query log, `telemetry/`, in place, in
+    /// place of the tree here.
+    pub fn places_tree(&self) -> bool {
+        tree::placed(self)
     }
 
     /// Whether the restore leaves `path` in the archive: sealed, or held back.
@@ -915,7 +918,8 @@ impl Staged {
 /// Nothing is put in place here. A damaged archive is refused with the name of the
 /// file whose checksum failed, and the caller has changed nothing.
 ///
-/// With a passphrase, an archive with no MAC is refused ([`stage_with`]).
+/// With a passphrase, an archive with no MAC is refused ([`stage_with`]). It stages in `TMPDIR`, for
+/// a test or an inspection: a restore stages in its state root ([`stage_in`]).
 pub fn stage(
     archive: &Path,
     version: &str,
@@ -930,6 +934,29 @@ pub fn stage(
 /// and before any entry is read past the head. [`WithoutMac::Accept`] never
 /// passes a MAC that is there and does not match.
 pub fn stage_with(
+    archive: &Path,
+    version: &str,
+    passphrase: Option<&tadoru_core::Secret>,
+    without_mac: WithoutMac,
+) -> Result<Staged, StoreError> {
+    staged_at(None, archive, version, passphrase, without_mac)
+}
+
+/// [`stage_with`] for a restore into `root`: in a folder of the state root, which must be a safe
+/// place ([`staging::Place::state_root`]) with room for the files of the archive.
+pub fn stage_in(
+    root: &PinnedRoot,
+    archive: &Path,
+    version: &str,
+    passphrase: Option<&tadoru_core::Secret>,
+    without_mac: WithoutMac,
+) -> Result<Staged, StoreError> {
+    staged_at(Some(root), archive, version, passphrase, without_mac)
+}
+
+/// The stage of [`stage_with`], in the state root `root` where one is given, else in `TMPDIR`.
+fn staged_at(
+    root: Option<&PinnedRoot>,
     archive: &Path,
     version: &str,
     passphrase: Option<&tadoru_core::Secret>,
@@ -990,19 +1017,6 @@ pub fn stage_with(
     };
     let Head { manifest, mac, .. } = head;
 
-    // Owner-only from its make, whatever the umask: no other user enters the staged tree, whatever
-    // modes the archive gives the directories in it, so nothing comes into it between the checks
-    // below and the opens of its databases.
-    let directory = {
-        use std::os::unix::fs::PermissionsExt as _;
-        tempfile::Builder::new()
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir()
-    }
-    .map_err(|error| StoreError::failed("making a place to stage the restore", &error))?;
-    let file = std::fs::File::open(archive)
-        .map_err(|error| StoreError::failed("opening the archive", &error))?;
-
     // An archive unpacks to no more than it says it holds. Compressed bytes say nothing
     // about how many come out: a kilobyte of zeros is a gigabyte of zeros, and without a
     // bound the staging directory fills before a single checksum is read. Review found it.
@@ -1034,6 +1048,17 @@ pub fn stage_with(
                 )),
             )
         })?;
+    // Owner-only from its make, whatever the umask, in a place that only this user and root can
+    // change: no other user enters the staged tree, whatever modes the archive gives the
+    // directories in it, so nothing comes into it between the checks below and the opens of its
+    // databases. The place has room for every byte that the archive unpacks to.
+    let place = match root {
+        Some(root) => staging::Place::state_root(root)?,
+        None => staging::Place::temporary()?,
+    };
+    let directory = staging::for_restore(&place, allowed)?;
+    let file = std::fs::File::open(archive)
+        .map_err(|error| StoreError::failed("opening the archive", &error))?;
     let mut reading = tar::Archive::new(flate2::read::GzDecoder::new(file).take(allowed));
     let unpacking = |error: std::io::Error| {
         StoreError::failed(
@@ -1186,15 +1211,12 @@ pub fn stage_with(
         }
     }
 
-    // This build does not put the tree of the query log in place, so it leaves every entry of the
-    // tree in the archive, and no step of the restore reads one.
-    let held_back = tree::entries(&manifest);
     Ok(Staged {
         directory,
         manifest,
         sealed,
         checked,
-        held_back,
+        held_back: Vec::new(),
     })
 }
 
@@ -1357,7 +1379,7 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
     // world-readable while the same file written by the server is not. Found by review. Set on the
     // open file, before its rename, so no path is followed and the file has no other mode under its
     // name.
-    let mode = if in_secret_directory(&entry.path) || database {
+    let mode = if in_secret_directory(&entry.path) || database || entry.path.starts_with(TREE) {
         crate::open::DATABASE_MODE
     } else {
         RESTORED_FILE_MODE
@@ -1387,7 +1409,7 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
 fn restored_directory(root: &PinnedRoot, relative: &Path) -> Result<OwnedFd, StoreError> {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags};
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mode = if in_secret_directory(relative) {
+    let mode = if in_secret_directory(relative) || relative.starts_with(TREE) {
         SECRET_DIRECTORY_MODE
     } else {
         RESTORED_DIRECTORY_MODE
@@ -1480,6 +1502,7 @@ fn owned_names(staged: &Staged) -> Vec<&'static str> {
             })
         };
     let mut owned = vec!["generations"];
+    owned.extend(tree::placed(staged).then_some(TREE));
     owned.extend(
         SECRET_DIRECTORIES
             .iter()
@@ -1507,6 +1530,7 @@ fn owned_directories(staged: &Staged, state_root: &Path) -> Vec<PathBuf> {
             })
         };
     let mut owned = vec![state_root.join("generations")];
+    owned.extend(tree::placed(staged).then(|| state_root.join(TREE)));
     for directory in SECRET_DIRECTORIES {
         if carries_secrets(directory) {
             owned.push(state_root.join(directory));
@@ -1551,7 +1575,8 @@ pub fn would_remove(staged: &Staged, state_root: &Path) -> Result<Vec<PathBuf>, 
         // same directory, succeed or fail on its own, and delete files the preview never
         // listed. Found by review.
         for (_, path) in walk(&owned, &owned)? {
-            if !carried.contains(&path) {
+            let relative = path.strip_prefix(state_root).unwrap_or(&path);
+            if !carried.contains(&path) && !tree::stays(relative) {
                 going.push(path);
             }
         }
@@ -2039,7 +2064,7 @@ impl Sweep {
                 kind = FileType::from_raw_mode(stat.st_mode);
             }
             match kind {
-                FileType::RegularFile if self.carried.contains(&path) => {}
+                FileType::RegularFile if self.carried.contains(&path) || tree::stays(&path) => {}
                 FileType::RegularFile => {
                     rustix::fs::unlinkat(directory, name.as_os_str(), AtFlags::empty()).map_err(
                         |error| {
@@ -3158,15 +3183,9 @@ pub fn mark_allows(
 }
 
 /// Say that the restore finished, through the pinned state root.
+/// The mark goes durably first, then its kept list of redactions ([`kept_list`]).
 pub fn mark_finished(root: &PinnedRoot) -> Result<(), StoreError> {
-    let shown = unfinished_path(root.path());
-    match rustix::fs::unlinkat(root.handle(), UNFINISHED, rustix::fs::AtFlags::empty()) {
-        Ok(()) => {}
-        Err(rustix::io::Errno::NOENT) => return Ok(()),
-        Err(error) => return Err(failed_at("clearing the mark a restore left", &shown, error)),
-    }
-    rustix::fs::fsync(root.handle())
-        .map_err(|error| failed_at("clearing the mark a restore left", &shown, error))
+    kept_list::finished(root)
 }
 
 /// Whether a restore started and did not finish.
@@ -3226,6 +3245,7 @@ mod acme_tests;
 
 pub mod acme;
 mod clock;
+pub mod kept_list;
 mod mac;
 pub use clock::{now, stamp};
 pub use mac::{
@@ -3240,7 +3260,7 @@ mod query_log;
 mod safe_path;
 pub mod self_signed;
 pub mod staging;
-pub use staging::{Report, Stale};
+pub use staging::{Report, Stale, restore_staging_swept, room_before_mark};
 mod tree;
 mod written;
 pub use query_log::{QueryLogPlan, plan_query_log, write_query_log_place};
@@ -3254,6 +3274,10 @@ mod query_log_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod safe_path_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod restore_tree_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

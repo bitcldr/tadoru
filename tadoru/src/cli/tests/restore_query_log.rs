@@ -182,7 +182,7 @@ fn frames_left_in_the_staged_log_stop_the_checks() {
     let held = query_log::hold_read(&root);
     let refused = usable_staged(&staged).expect_err("frames are left");
     assert!(
-        refused.contains("Free space on the disk of TMPDIR"),
+        refused.contains("Free space on the disk of the state root"),
         "{refused}"
     );
     assert!(refused.contains("Nothing was replaced"), "{refused}");

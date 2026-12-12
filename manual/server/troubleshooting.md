@@ -4056,7 +4056,12 @@ that a refusal wrote comes first.
 | `the copy of the serial witness in the archive holds serial S of A, at or past 2^31 from its first serial` | The copy is damaged or was edited. Restore another archive, or reset the apex on the node that made it and back it up again |
 | `holds a quarantine row of A with the deadline ...`                    | The copy is damaged. Restore another archive                                                                      |
 | `the restore could not settle the commands of the serial witness that did not finish` | Fix the cause that it names, such as a full disk, and run the same archive again                    |
-| `the command log of this archive could not be written whole in the staging directory` | The restore could not fold the mark of the witness into the ledger that it puts in place. Free space on the disk of `TMPDIR`, and run it again |
+| `the command log of this archive could not be written whole in the staging directory` | The restore could not fold the mark of the witness into the ledger that it puts in place. Free space on the disk of the state root, and run it again |
+| `... is not safe: group or other can write it (mode M)`              | The restore stages in the state root, so it needs a state root that only its user and root can change. Remove the write bits of group and other from the state root, or from the folder above it that the refusal names, and run the restore again. Nothing was replaced |
+| `... no longer names the state root that this run holds`              | The folder at the path of the state root changed while the restore ran, such as by a rename. Put the state root back at its path, and run the restore again. Nothing was replaced |
+| `... the staged archive of the restore needs N bytes there`           | The state root has too little free room to unpack the archive, with 64 MiB to spare. Free space on the disk of the state root, and run the restore again. Nothing was replaced |
+| `... the restore, with the files that it puts in place, needs N bytes there ... Nothing was replaced` | The state root has too little free room for the files that the restore puts in place, after the build of the new state file. The restore refused before its mark. Free space on the disk of the state root, and run the same archive again |
+| `... does not read: ... write an empty file at P and run the same archive again` | A restore of this archive stopped after its mark, and the list of the redactions that it kept at P is missing or damaged. Find the list in the output of the first run, and keep it. Then write an empty file at P, and run the same archive again. The run warns that values of unknown redactions can come back |
 | `zone Z is frozen at serial H by its journal here, and the serial witness holds serial S ... too far past it` | Thaw the zone first with `tadoru zone thaw Z`, then restore. Where its journal holds a damaged frame after the freeze, the refusal names the cut, the statement of the freeze, a start and the thaw. Where `Z` runs here as a stub zone, or is not a zone of this server, no thaw, cut or statement takes its journal, and the refusal says so: restore an archive that does not hold `Z`, or start the server and make `Z` here as a primary zone first, after the deletion of the stub, which takes the journal back. Then stop the server and restore again: the refusal then names the way out of a primary |
 | `zone Z: revision N of this archive thaws the zone, and its journal here does not hold that thaw yet` | Start the server first, so that it appends the thaw, then restore |
 | `zone Z: revision N of this archive thaws the zone, and the journal of the zone here does not hold that thaw, and a start here cannot append it` | Restore an archive of a revision made after that thaw, or of one from before it. A machine that holds no journal of the zone, such as a new one, takes this archive |
@@ -4862,23 +4867,22 @@ check` is a warning. The copy runs. Where the disk fills during it, the copy is 
 error of the log says `database or disk is full`.
 
 A restore of an archive from an older build upgrades its query log too. It does so on a copy in a
-staging directory, a temporary directory under `TMPDIR` (or `/tmp` where `TMPDIR` is not set) that
-the restore removes when it ends. The copy, the rewrite of the names and the index of the sort
+staging directory, a folder of the state root that the restore removes when it ends. The copy, the rewrite of the names and the index of the sort
 need room there. The
 restore tells these cases apart:
 
 | The restore says                                                                  | What it means and what to do |
 | --------------------------------------------------------------------------------- | ---------------------------- |
-| `... its upgrade writes much of it ... The upgrade needs N bytes free and had M in the staging directory D` | The staging directory had too little room, so the upgrade did not run. The restored server upgrades the log at its start, and needs that room free on the state root then. To upgrade it during the restore, free space on the disk of `TMPDIR`, or run the restore with `TMPDIR` on a disk with room for about twice the log |
-| `the upgrade of this archive's query log did not finish in the staging directory D ...` | The upgrade stopped, for a cause such as a full disk or an error of the step. The file is whole at the last step that committed, which the note names. The restored server tries the upgrade again at its start. Read the error: if it names the disk, free space on the disk of `TMPDIR` and on the state root. If it fails again, the server log has the line `the query log could not be opened, so nothing is recorded`, and the table above applies |
+| `... its upgrade writes much of it ... The upgrade needs N bytes free and had M in the staging directory D` | The staging directory had too little room, so the upgrade did not run. The restored server upgrades the log at its start, and needs that room free on the state root then. To upgrade it during the restore, free space on the disk of the state root, about twice the size of the log |
+| `the upgrade of this archive's query log did not finish in the staging directory D ...` | The upgrade stopped, for a cause such as a full disk or an error of the step. The file is whole at the last step that committed, which the note names. The restored server tries the upgrade again at its start. Read the error: if it names the disk, free space on the disk of the state root. If it fails again, the server log has the line `the query log could not be opened, so nothing is recorded`, and the table above applies |
 | `the upgrade of this archive's query log to version N found a schema that is not the one its version names ...` | Somebody changed the file by hand. A new try fails the same way. Move `telemetry.sqlite` out of the state root after the restore, and the server starts an empty log |
-| `the open of this archive's query log failed in the staging directory D ...`      | The open failed for a cause that is not the file, such as a full disk. The restored server tries again at its start. Free space on the disk of `TMPDIR` |
+| `the open of this archive's query log failed in the staging directory D ...`      | The open failed for a cause that is not the file, such as a full disk. The restored server tries again at its start. Free space on the disk of the state root |
 | `this archive's query log failed the check before its upgrade copies it: ...` | The query log of the archive is damaged, as [A damaged query log was moved aside](#a-damaged-query-log-was-moved-aside) says. The restore goes on. The restored server moves the file aside at its start and records into a new log. The kept file keeps the rows of the archive |
 | `... is not one this build can read`                                              | The file is a newer version, damaged, or not a database. The restored server records no queries until you replace the file |
 
 Where the upgrade leaves part of its work in the log of the staging directory and the restore
 cannot fold it into the file, the restore stops with `could not be written whole in the staging
-directory`, replaces nothing, and says to free space on the disk of `TMPDIR` and run it again.
+directory`, replaces nothing, and says to free space on the disk of the state root and run it again.
 
 ## A damaged query log was moved aside
 

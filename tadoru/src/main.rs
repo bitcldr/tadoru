@@ -944,6 +944,7 @@ fn claim_state(roots: &Roots) -> Result<config::Owner, Box<dyn std::error::Error
     config::make_roots(roots)?;
 
     let owner = owned_and_whole(roots)?;
+    state::backup::restore_staging_swept(&roots.state.path);
     // A copy that a rewrite left when it stopped, before any store opens: a copy of `auth.sqlite`
     // holds verifiers, and no store reads it. A failure is said and the start goes on. A
     // publication that a rewrite left unresolved stops the start before any store opens, so no
