@@ -15,6 +15,11 @@
 //! `only.zqx-once.example` in the middle minute, and 10 names under `zqx-rare.example` are spread
 //! over the day. The mix never makes such a client or such a part of a name.
 //!
+//! The phases of the start after a crash are those of the bench of the start: the crash image of
+//! the day to 23:59, then the starts of the open hour, of a torn tail, of a day to count again and
+//! of a clean stop, each in its child. Each prints the peak of its start beside the bounds that a
+//! start presses.
+//!
 //! The child of the phase `reads` starts the log of that store as a restart does, with its
 //! catalog, its reads and the reads of the stats. Then it resets the peak and turns the count of
 //! the heap on, and runs six reads, four at once on the four threads of the reads: the first four
@@ -80,6 +85,7 @@ mod run {
     use query_log::stats::Rounded;
     use query_log::{BlockedTop, Filter, OTHER, Page, RankedTop, StatsError, Top};
 
+    use super::common::crash;
     use super::common::disk;
     use super::common::drive::{Drive, PATIENCE, Pace};
     use super::common::measure;
@@ -108,7 +114,10 @@ mod run {
 
     pub fn main() {
         if let Some(phase) = peak::phase() {
-            child(&phase);
+            match phase.starts_with("reads:") {
+                true => child(&phase),
+                false => crash::child(&phase),
+            }
             return;
         }
         let quick = std::env::var("TADORU_BENCH_QUICK").is_ok_and(|quick| quick == "1");
@@ -150,6 +159,7 @@ mod run {
             if !keep {
                 std::fs::remove_dir_all(&root).expect("the fixture goes");
             }
+            crash::cases(&base, crash::day(day.rate, quick), deadline, keep);
         }
         if quick {
             println!("peak: the quick run passed");

@@ -71,5 +71,11 @@ name = "peak"
 harness = false
 required-features = ["test-support"]
 
+# The start after a crash of the process, a torn tail, a day to count again and a clean stop.
+[[bench]]
+name = "start"
+harness = false
+required-features = ["test-support"]
+
 [lints]
 workspace = true
