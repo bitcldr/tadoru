@@ -21,6 +21,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use query_log::durable::Tree;
@@ -30,7 +31,8 @@ use query_log::{Hold, KeepBackupsOut, Privacy, Retention};
 
 use super::disk;
 use super::measure;
-use super::workload::{DAY, HOUR, Item, MINUTE, Rng};
+use super::peak;
+use super::workload::{DAY, FED, HOUR, Item, MINUTE, Rng};
 
 /// The longest that a wait of the driver takes, in real time.
 pub const PATIENCE: Duration = Duration::from_secs(120);
@@ -111,23 +113,33 @@ pub struct Drive {
 impl Drive {
     /// Start a new store in `root` with the clock at `at`, and wait until the writer gives ids.
     pub fn start(root: &Path, at: i64, pace: Pace) -> Self {
+        Self::start_with(root, at, pace, settings())
+    }
+
+    /// [`Drive::start`] with the settings `settings`.
+    pub fn start_with(root: &Path, at: i64, pace: Pace, settings: Settings) -> Self {
         let delay = (pace == Pace::Shaken).then(|| {
             delay_syncs_for_tests(root, Duration::from_millis(20)).expect("the delay of the syncs")
         });
         let before = measure::threads();
         let tree = Tree::make(root, "telemetry", free()).expect("the tree of the store");
         let clock = Manual::at(at);
-        let flow = Flow::start_manual_for_tests(tree, settings(), Arc::clone(&clock))
+        let flow = Flow::start_manual_for_tests(tree, settings, Arc::clone(&clock))
             .expect("the threads of the flow");
         let feed = flow.feed();
+        // A new thread takes its name once it runs, so the driver waits until each one shows.
         let new = |name: &str| {
-            measure::threads()
-                .into_iter()
-                .find(|(tid, comm)| {
-                    comm.starts_with(name) && !before.iter().any(|(old, _)| old == tid)
-                })
-                .map(|(tid, _)| tid)
-                .expect("the thread of the flow")
+            let mut found = None;
+            until(&|| format!("the thread {name} of the flow"), || {
+                found = measure::threads()
+                    .into_iter()
+                    .find(|(tid, comm)| {
+                        comm.starts_with(name) && !before.iter().any(|(old, _)| old == tid)
+                    })
+                    .map(|(tid, _)| tid);
+                found.is_some()
+            });
+            found.expect("the thread of the flow")
         };
         let drive = Self {
             writer: new("query-log-writ"),
@@ -221,6 +233,7 @@ impl Drive {
     }
 
     fn send(&mut self, item: Item) {
+        FED.fetch_add(1, Ordering::Relaxed);
         match item {
             Item::Row(row) => {
                 self.feed.record(row);
@@ -231,7 +244,7 @@ impl Drive {
     }
 
     /// Feed the minute that starts at `at` with `items`, then end it.
-    pub fn minute(&mut self, at: i64, items: Vec<Item>) {
+    pub fn minute(&mut self, at: i64, items: impl IntoIterator<Item = Item>) {
         let end = at + MINUTE;
         self.step_to(at);
         self.part(items, end);
@@ -244,11 +257,12 @@ impl Drive {
     }
 
     /// Feed `items`, part of the minute that ends at `end`, and wait until the intake took them.
-    pub fn part(&mut self, items: Vec<Item>, end: i64) {
-        if !items.is_empty() {
+    /// The items are taken from `items` as they go, so a lazy `items` holds one batch at most.
+    pub fn part(&mut self, items: impl IntoIterator<Item = Item>, end: i64) {
+        let mut items = items.into_iter().peekable();
+        if items.peek().is_some() {
             self.days.insert(self.now().div_euclid(DAY) * DAY);
         }
-        let mut items = items.into_iter().peekable();
         if self.first.is_none()
             && let Some(Item::Row(_)) = items.peek()
         {
@@ -314,15 +328,12 @@ impl Drive {
             || self.clock.writer_waits() >= mono,
         );
         if now % HOUR == 0 {
-            let sealed = disk::months(&telemetry).sealed_to;
+            let sealed = peak::apart(|| disk::months(&telemetry).sealed_to);
             assert!(sealed >= now, "{what}: the seals end at {sealed}");
         }
         if now % DAY == 0 && self.days.contains(&(now - DAY)) {
-            let daily = disk::months(&telemetry).daily;
-            assert!(
-                daily.contains(&(now - DAY)),
-                "{what}: no daily lists of the day before"
-            );
+            let daily = peak::apart(|| disk::months(&telemetry).daily.contains(&(now - DAY)));
+            assert!(daily, "{what}: no daily lists of the day before");
         }
     }
 

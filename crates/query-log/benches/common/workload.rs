@@ -6,13 +6,14 @@
 //! 5 percent recursed with a path of 2 to 4 steps, 7 percent blocked and 1 percent local.
 
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use dns_proto::Name;
 use query_log::testing;
 use query_log::{BlockOrigin, OneIn, Privacy, QueryCount, QueryFacts, QueryRow, Source};
-use tadoru_core::{ClientName, Destination, Transport, UnixMillis};
+use tadoru_core::{ClientName, Destination, GroupName, Transport, UnixMillis};
 
 /// 2026-12-03 00:00 UTC, in milliseconds: the first day of every bench.
 pub const D1: i64 = 1_796_256_000_000;
@@ -368,7 +369,13 @@ pub struct Questions {
     /// The index of the next question in the day, from 0.
     index: u64,
     pub model: Model,
+    /// The most items made and not yet fed, by [`FED`].
+    most_ahead: u64,
 }
+
+/// The items that the driver of the process fed to the queue: what a bench made and holds is the
+/// items that it made less these.
+pub static FED: AtomicU64 = AtomicU64::new(0);
 
 impl Questions {
     pub fn new(day: Day) -> Self {
@@ -376,44 +383,99 @@ impl Questions {
             mix: Mix::new(),
             day,
             index: 0,
-            model: Model::default(),
+            model: Model {
+                minute_rows: Vec::with_capacity(day.minutes as usize),
+                ..Model::default()
+            },
+            most_ahead: 0,
         }
     }
 
     /// The items of the minute `minute` of the day that starts at `start`, their times spread
-    /// over the minute.
+    /// over the minute, all at once.
+    pub fn minute(&mut self, start: i64, minute: u32) -> Vec<Item> {
+        self.minute_items(start, minute).collect()
+    }
+
+    /// The items of [`Questions::minute`], each made as it is taken, with the model counted as
+    /// they go. So a driver that takes them one at a time holds no minute of items.
+    pub fn minute_items(&mut self, start: i64, minute: u32) -> impl Iterator<Item = Item> + '_ {
+        let count = self.day.in_minute(minute);
+        let base = start + i64::from(minute) * MINUTE;
+        self.model.minute_rows.push(0);
+        (0..count).map(move |at| self.item(base, minute, at, count))
+    }
+
+    /// The question `at` of the `count` of the minute `minute`, which starts at `base`.
     #[expect(
         clippy::cast_possible_wrap,
         reason = "a minute holds far fewer than 2^63"
     )]
-    pub fn minute(&mut self, start: i64, minute: u32) -> Vec<Item> {
-        let count = self.day.in_minute(minute);
+    fn item(&mut self, base: i64, minute: u32, at: u64, count: u64) -> Item {
         let hour = (minute / 60) as usize;
-        let base = start + i64::from(minute) * MINUTE;
-        let mut items = Vec::with_capacity(count as usize);
-        let mut rows = 0;
-        for at in 0..count {
-            let facts = self
-                .mix
-                .question(base + (at as i64) * MINUTE / count as i64);
-            let one_in = u64::from(self.day.one_in);
-            let kept = one_in == 1 || self.index.is_multiple_of(one_in) || at + 1 == count;
-            self.index += 1;
-            self.model.questions[hour] += 1;
-            items.push(match kept {
-                true => {
-                    rows += 1;
-                    let row = QueryRow::new(facts, Privacy::STORE_ALL);
-                    Item::Row(match one_in {
-                        1 => row,
-                        _ => row.kept_one_in(OneIn::of(self.day.one_in)),
-                    })
+        let facts = self
+            .mix
+            .question(base + (at as i64) * MINUTE / count as i64);
+        let one_in = u64::from(self.day.one_in);
+        let kept = one_in == 1 || self.index.is_multiple_of(one_in) || at + 1 == count;
+        self.index += 1;
+        self.model.questions[hour] += 1;
+        let ahead = self.index.saturating_sub(FED.load(Ordering::Relaxed));
+        self.most_ahead = self.most_ahead.max(ahead);
+        match kept {
+            true => {
+                self.model.rows[hour] += 1;
+                if let Some(rows) = self.model.minute_rows.last_mut() {
+                    *rows += 1;
                 }
-                false => Item::Count(QueryCount::new(&facts, Privacy::STORE_ALL)),
-            });
+                let row = QueryRow::new(facts, Privacy::STORE_ALL);
+                Item::Row(match one_in {
+                    1 => row,
+                    _ => row.kept_one_in(OneIn::of(self.day.one_in)),
+                })
+            }
+            false => Item::Count(QueryCount::new(&facts, Privacy::STORE_ALL)),
         }
-        self.model.rows[hour] += rows;
-        self.model.minute_rows.push(rows);
-        items
     }
+
+    /// The most items that the questions made before a driver fed them, in a process whose driver
+    /// counts each item that it feeds in [`FED`].
+    pub const fn most_ahead(&self) -> u64 {
+        self.most_ahead
+    }
+}
+
+/// The worst row of the memory: each column at the longest that a row takes, and the name, the
+/// client and its name, and the time taken of each `key` its own, below 2^20 keys.
+#[expect(clippy::cast_possible_truncation, reason = "a code below 64")]
+pub fn worst(at: i64, key: u32) -> QueryRow {
+    let mut facts = testing::facts(at, 1, 3, Source::Blocked);
+    facts.name = Some(testing::longest_name(key));
+    facts.client = Some(IpAddr::V6(Ipv6Addr::from(
+        0xfd00_u128 << 112 | u128::from(key),
+    )));
+    facts.client_name = Some(testing::client(&format!(
+        "{key:0>width$}",
+        width = ClientName::MAX
+    )));
+    let group = testing::group(&"g".repeat(GroupName::MAX));
+    facts.client_group = Some(group.clone());
+    facts.via = Some(IpAddr::V6(Ipv6Addr::from(u128::MAX)));
+    facts.elapsed = Duration::from_micros(u64::from(key));
+    facts.upstream = Some(testing::longest_upstream());
+    facts.dnssec = Some(testing::dnssec("indeterminate"));
+    facts.block_group = Some(group);
+    facts.block_origin = Some(BlockOrigin::Source);
+    facts.block_list = Some("l".repeat(query_log::MAX_ROW_TEXT));
+    facts.block_rule = Some("r".repeat(query_log::MAX_RULE_TEXT));
+    facts.block_name = Some("n".repeat(query_log::MAX_NAME_TEXT));
+    facts.chain = Some("c".repeat(query_log::MAX_CHAIN_TEXT));
+    facts.extended_errors = Some(testing::codes(
+        (0..query_log::MAX_ROW_CODES)
+            .map(|code| code as u16)
+            .collect(),
+    ));
+    facts.path = Some("p".repeat(query_log::MAX_PATH_TEXT));
+    facts.transport = Some(Transport::Https);
+    QueryRow::new(facts, Privacy::STORE_ALL)
 }

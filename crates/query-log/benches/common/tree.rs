@@ -1,0 +1,58 @@
+//! The place of the stores of a bench, and the copy of a store for a case that changes it.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use tempfile::TempDir;
+
+/// The folder of the stores of a run: a new temporary folder under `TADORU_BENCH_DIR`, or under
+/// the temporary folder of the system. With `TADORU_BENCH_KEEP=1` it stays after the run.
+pub struct Base {
+    held: TempDir,
+    keep: bool,
+}
+
+impl Base {
+    pub fn from_env() -> Self {
+        let held = match std::env::var_os("TADORU_BENCH_DIR") {
+            Some(dir) => tempfile::tempdir_in(dir),
+            None => tempfile::tempdir(),
+        }
+        .expect("the folder of the bench");
+        let keep = std::env::var("TADORU_BENCH_KEEP").is_ok_and(|keep| keep == "1");
+        Self { held, keep }
+    }
+
+    pub fn path(&self) -> &Path {
+        self.held.path()
+    }
+
+    /// End the run: the folder goes, or stays where the run keeps it.
+    pub fn finish(self, what: &str) {
+        if self.keep {
+            let kept = self.held.keep();
+            println!("{what}: the fixtures stay in {}", kept.display());
+        }
+    }
+}
+
+/// Copy the store in `from` to the new folder `to`, file by file, each folder with the mode of
+/// its source, so the layer trusts the copy as it trusts the store.
+pub fn copy(from: &Path, to: &Path) {
+    fs::create_dir(to).expect("the folder of the copy");
+    let mode = fs::metadata(from)
+        .expect("the folder of the store")
+        .permissions();
+    fs::set_permissions(to, fs::Permissions::from_mode(mode.mode())).expect("the mode of a copy");
+    for entry in fs::read_dir(from).expect("the folder of the store") {
+        let entry = entry.expect("an entry of the store");
+        let (path, into): (PathBuf, PathBuf) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type().expect("the kind of an entry");
+        if kind.is_dir() {
+            copy(&path, &into);
+        } else if kind.is_file() {
+            fs::copy(&path, &into).expect("the copy of a file of the store");
+        }
+    }
+}

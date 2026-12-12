@@ -30,6 +30,16 @@
 //!   id sent once. The questions of each hour, as the stats read them, are those sent.
 //! - The sampled day holds counts frames.
 //!
+//! On a copy of each fixture where every question is a row, one prune drops the oldest segments
+//! that hold 30 percent of the sealed data, or more, by the target of the size. It must take the
+//! oldest segments in their order, by that bound alone. The files that stand after it, read
+//! again, must be exactly the newer segments that the blocks and the target name, the newest of
+//! all among them, and the account must hold their blocks. The record gives its time and its ops.
+//!
+//! The peak of the memory runs in a child process of the bench for each phase: `life`, the day of
+//! the mix, and `worst`, one hour of the worst rows and its close. Each prints the rise of the heap
+//! of every thread, of `VmHWM` and of `RssFile`, beside the sum of the bounds that it presses.
+//!
 //! A run with no question on the same clock gives the fixed cost of a store: its start, its empty
 //! flushes, its seals and its stop.
 //!
@@ -43,7 +53,8 @@
 //!   million a day, every question a row, run twice: plainly, and with the timing of the threads
 //!   shaken, which must give the same frames and the same counts of the ops. Then the sampled day
 //!   on the same hours, and the two hard cases of the driver: a minute that comes in two bursts,
-//!   and a minute whose rows pass the 4 MiB of a flush.
+//!   and a minute whose rows pass the 4 MiB of a flush. The drop runs on the same hours in
+//!   segments of 512 KiB, and the peak of `life` on those hours, and of `worst` for 5 minutes.
 
 #![allow(
     clippy::expect_used,
@@ -72,6 +83,7 @@ mod run {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
     use query_log::durable::counts::{Counts, counts};
@@ -79,12 +91,15 @@ mod run {
     use query_log::frame::Kind;
     use query_log::index::Catalog;
     use query_log::reads::{Ask, Published, Reads};
+    use query_log::retention::{self, Bound, Policy};
+    use query_log::rollup::Found;
     use query_log::{Cursor, Direction, Filter, MAX_PAGE, Order, Sort, Stats};
 
     use super::common::disk::{self, Months, Segment};
     use super::common::drive::{Drive, Pace, free, settings};
-    use super::common::measure;
-    use super::common::workload::{D1, DAY, Day, HOUR, Item, MINUTE, Model, Questions};
+    use super::common::tree::{self, Base};
+    use super::common::workload::{D1, DAY, Day, FED, HOUR, Item, MINUTE, Model, Questions, worst};
+    use super::common::{measure, peak};
 
     /// The end of the clock of every run: 00:00 of the day after the next.
     const END: i64 = D1 + 2 * DAY;
@@ -94,6 +109,8 @@ mod run {
         name: String,
         day: Day,
         pace: Pace,
+        /// The bound of the size of a segment, where it is not that of the settings.
+        size_bound: Option<u64>,
     }
 
     /// What a run gave.
@@ -113,13 +130,12 @@ mod run {
     }
 
     pub fn main() {
-        let quick = std::env::var("TADORU_BENCH_QUICK").is_ok_and(|quick| quick == "1");
-        let keep = std::env::var("TADORU_BENCH_KEEP").is_ok_and(|keep| keep == "1");
-        let held = match std::env::var_os("TADORU_BENCH_DIR") {
-            Some(dir) => tempfile::tempdir_in(dir),
-            None => tempfile::tempdir(),
+        if let Some(phase) = peak::phase() {
+            child(&phase);
+            return;
         }
-        .expect("the directory of the bench");
+        let quick = std::env::var("TADORU_BENCH_QUICK").is_ok_and(|quick| quick == "1");
+        let held = Base::from_env();
         let base = held.path().to_path_buf();
         println!(
             "life: {} processors, load {}, in {}, the settings {:?}",
@@ -132,13 +148,11 @@ mod run {
             true => self::quick(&base),
             false => full(&base),
         }
-        if keep {
-            let kept = held.keep();
-            println!("life: the fixtures stay in {}", kept.display());
-        }
+        held.finish("life");
     }
 
     fn quick(base: &Path) {
+        peak::check_failures();
         let window = |rate: u64, one_in: u32| Day {
             rate,
             one_in,
@@ -149,6 +163,7 @@ mod run {
             name: name.to_owned(),
             day,
             pace,
+            size_bound: None,
         };
         let control = life(base, &shape("control", window(0, 1), Pace::Plain));
         report(&control, None);
@@ -168,10 +183,23 @@ mod run {
         check(&sampled);
         report(&sampled, Some(&control));
         hard(base);
+        let small = life(
+            base,
+            &Shape {
+                size_bound: Some(512 << 10),
+                ..shape("1m-every-small", window(1_000_000, 1), Pace::Plain)
+            },
+        );
+        check(&small);
+        drop_oldest(&small);
+        let deadline = Duration::from_secs(600);
+        peak::run("life:1000000:1260:180", base, deadline);
+        peak::run("worst:1000000:5", base, deadline);
         println!("life: the quick run passed");
     }
 
     fn full(base: &Path) {
+        peak::check_failures();
         let rates: Vec<u64> = match std::env::var("TADORU_BENCH_RATE").as_deref() {
             Ok("1m") => vec![1_000_000],
             Ok("5m") => vec![5_000_000],
@@ -189,6 +217,7 @@ mod run {
                 name: "control".to_owned(),
                 day: day(0, 1),
                 pace: Pace::Plain,
+                size_bound: None,
             },
         );
         report(&control, None);
@@ -201,11 +230,18 @@ mod run {
                         name: format!("{}m-{kind}", rate / 1_000_000),
                         day: day(rate, one_in),
                         pace: Pace::Plain,
+                        size_bound: None,
                     },
                 );
                 check(&outcome);
                 report(&outcome, Some(&control));
+                if one_in == 1 {
+                    drop_oldest(&outcome);
+                }
             }
+            let deadline = Duration::from_secs(4 * 3_600);
+            peak::run(&format!("life:{rate}:0:1440"), base, deadline);
+            peak::run(&format!("worst:{rate}:60"), base, deadline);
         }
     }
 
@@ -220,7 +256,12 @@ mod run {
             measure::load(),
             Instant::now(),
         );
-        let mut drive = Drive::start(&root, D1 + i64::from(day.first_minute) * MINUTE, shape.pace);
+        let settings = query_log::flow::Settings {
+            size_bound: shape.size_bound.unwrap_or(settings().size_bound),
+            ..settings()
+        };
+        let at = D1 + i64::from(day.first_minute) * MINUTE;
+        let mut drive = Drive::start_with(&root, at, shape.pace, settings);
         let mut questions = Questions::new(day);
         for minute in day.first_minute..day.first_minute + day.minutes {
             let items = questions.minute(D1, minute);
@@ -573,6 +614,226 @@ mod run {
         println!(
             "life: hard: {rows} rows in {} frames of rows, as sent",
             ids.len()
+        );
+    }
+
+    /// The bounds of the memory that the phases of this bench press, of the table of the memory of
+    /// the store, in MiB.
+    const TABLE: &str = "the bounds that the phase presses sum to 177 MiB: the queue 16, the rows \
+        that wait 8, the maps of the top lists of two hours 64, the devices and the times of two \
+        hours 24, the lists of the days 48, the dictionary and the index 6, the encoder 5, and the \
+        index of each segment 6";
+
+    /// A child of the peak: run `phase`, `life:<rate>:<first minute>:<minutes>` or
+    /// `worst:<rate>:<minutes>`, in a new store, and check that the store holds each row sent.
+    fn child(phase: &str) {
+        let held = Base::from_env();
+        let root = held.path().join("store");
+        std::fs::create_dir_all(&root).expect("the folder of the store");
+        let parts: Vec<&str> = phase.split(':').collect();
+        let number = |at: usize| -> u32 {
+            parts
+                .get(at)
+                .and_then(|part| part.parse().ok())
+                .unwrap_or_else(|| panic!("the phase {phase} has no number at {at}"))
+        };
+        let (rate, (drive, ahead)) = (
+            u64::from(number(1)),
+            match parts[0] {
+                "life" => {
+                    let day = Day {
+                        rate: u64::from(number(1)),
+                        one_in: 1,
+                        first_minute: number(2),
+                        minutes: number(3),
+                    };
+                    let at = D1 + i64::from(day.first_minute) * MINUTE;
+                    let setup = || (Questions::new(day), Drive::start(&root, at, Pace::Plain));
+                    peak::measure(phase, TABLE, setup, |(mut questions, mut drive)| {
+                        for minute in day.first_minute..day.first_minute + day.minutes {
+                            let items = questions.minute_items(D1, minute);
+                            drive.minute(D1 + i64::from(minute) * MINUTE, items);
+                        }
+                        drive.empty_hours_to(END);
+                        (drive, questions.most_ahead())
+                    })
+                }
+                "worst" => {
+                    let at = D1 + 12 * HOUR;
+                    let setup = || Drive::start(&root, at, Pace::Loose);
+                    peak::measure(phase, TABLE, setup, |mut drive| {
+                        let (mut key, mut ahead) = (0, 0);
+                        for minute in 0..number(2) {
+                            let count = Day {
+                                rate: u64::from(number(1)),
+                                one_in: 1,
+                                first_minute: 0,
+                                minutes: 1440,
+                            }
+                            .in_minute(12 * 60 + minute);
+                            let start = at + i64::from(minute) * MINUTE;
+                            // Each row is made as the driver takes it, so the bench holds no
+                            // more than the row in hand beside what the store holds.
+                            let items = (0..count).map(|n| {
+                                key += 1;
+                                ahead = ahead.max(
+                                    u64::from(key).saturating_sub(FED.load(Ordering::Relaxed)),
+                                );
+                                let spread = i64::try_from(n).expect("a row") * MINUTE;
+                                let count = i64::try_from(count).expect("a count");
+                                Item::Row(worst(start + spread / count, key))
+                            });
+                            drive.minute(start, items);
+                        }
+                        drive.empty_hours_to(at + HOUR);
+                        (drive, ahead)
+                    })
+                }
+                other => panic!("no phase is named {other}"),
+            },
+        );
+        let (rows, telemetry) = (drive.rows, drive.telemetry.clone());
+        drive.stop();
+        let frames: Vec<_> = disk::segments(&telemetry)
+            .into_iter()
+            .flat_map(|segment| segment.frames)
+            .collect();
+        assert!(
+            frames.iter().all(|frame| frame.kind != Kind::Gap),
+            "{phase}: a gap frame"
+        );
+        let kept: u64 = frames
+            .iter()
+            .filter(|frame| frame.kind == Kind::Rows)
+            .map(|frame| u64::from(frame.rows))
+            .sum();
+        assert_eq!(kept, rows, "{phase}: the rows on the disk");
+        // The driver takes one item past the one that it sends: the bench holds no buffer of its
+        // own beside the store.
+        assert!(
+            ahead <= 2,
+            "{phase}: the bench made {ahead} items before the driver fed them"
+        );
+        println!(
+            "peak: {phase}: {rows} rows at {rate} a day, each on the disk, at most {ahead} made ahead of the queue"
+        );
+    }
+
+    /// The drop of the oldest 30 percent of the sealed data, by one prune on a copy of the store of
+    /// `outcome`, with the target of the size there. The sealed data is every segment but the
+    /// newest, which a prune before a start keeps.
+    fn drop_oldest(outcome: &Outcome) {
+        let name = format!("{}-drop", outcome.name);
+        let root = outcome.root.with_file_name(&name);
+        tree::copy(&outcome.root, &root);
+        let on_disk = disk::segments(&root.join("telemetry"));
+        let newest = on_disk.last().expect("a segment");
+        let usage: u64 = on_disk.iter().map(|segment| segment.blocks).sum();
+        let data = usage - newest.blocks;
+        let target = usage - data.div_ceil(10) * 3;
+        let tree = Tree::make(&root, "telemetry", free()).expect("the tree of the copy");
+        let policy = Policy {
+            limit: settings().log_bytes,
+            target,
+            max_segments: retention::MAX_SEGMENTS,
+        };
+        let account = retention::bind(&tree, policy).expect("the account of the log");
+        assert_eq!(
+            account.usage().bytes,
+            usage,
+            "{name}: the account against the blocks of the segments"
+        );
+        // What the drop must do, from the blocks alone: the oldest segments go, in their order,
+        // until the blocks that stand are at the target, and the newest stays.
+        let mut expected = 0;
+        let mut planned = 0;
+        while usage - planned > target {
+            assert!(
+                expected + 1 < on_disk.len(),
+                "{name}: the target needs the newest segment"
+            );
+            planned += on_disk[expected].blocks;
+            expected += 1;
+        }
+        let found = Found::read(&tree).expect("the month files");
+        let mut segments = query_log::segment::survey(&tree).expect("a survey of the log");
+        let ask = retention::Ask {
+            now: END,
+            days: settings().retention_days,
+            floor: Found::floor_rule(found.seal_ends(), END),
+            open: None,
+            keep_newest: true,
+            keep: retention::carrier(&segments, None),
+            slot: false,
+        };
+        let out = tree
+            .backups_out()
+            .expect("the hold of the backups")
+            .expect("no backup holds the store");
+        let (before, began) = (counts(), Instant::now());
+        let pruned = retention::prune(&tree, &out, &account, &mut segments, &ask);
+        let took = began.elapsed();
+        let ops = counts().since(&before);
+        assert!(pruned.failed.is_none(), "{name}: {:?}", pruned.failed);
+        // The state after the prune, read again from the files.
+        let standing = disk::segments(&root.join("telemetry"));
+        let paths = |segments: &[Segment]| -> Vec<String> {
+            segments
+                .iter()
+                .map(|segment| segment.path.clone())
+                .collect()
+        };
+        assert_eq!(
+            paths(&standing),
+            paths(&on_disk[expected..]),
+            "{name}: the segments that stand after the prune"
+        );
+        assert_eq!(
+            standing.last().map(|segment| &segment.path),
+            Some(&newest.path),
+            "{name}: the newest segment stands"
+        );
+        let left: u64 = standing.iter().map(|segment| segment.blocks).sum();
+        let freed = usage - left;
+        assert!(
+            freed * 10 >= data * 3,
+            "{name}: the drop freed {freed} of {data} bytes"
+        );
+        assert_eq!(
+            account.usage().bytes,
+            left,
+            "{name}: the account against the blocks that stand"
+        );
+        assert!(
+            left <= target,
+            "{name}: {left} bytes stand past the target {target}"
+        );
+        let gone: Vec<String> = pruned
+            .deleted
+            .iter()
+            .map(|(place, _, bound)| {
+                assert_eq!(
+                    *bound,
+                    Bound::Size,
+                    "{name}: a segment went by another bound"
+                );
+                place.path()
+            })
+            .collect();
+        assert_eq!(
+            gone,
+            paths(&on_disk[..expected]),
+            "{name}: the segments that the prune names against those that went"
+        );
+        println!(
+            "\nlife: {name}: the prune dropped {} of {} segments, {freed} of {data} bytes of sealed \
+             data, in {:.2} ms, with {} unlink, {} fsync and {} fdatasync",
+            gone.len(),
+            on_disk.len(),
+            took.as_secs_f64() * 1e3,
+            ops.of(Step::Unlink).count,
+            ops.of(Step::Sync).count,
+            ops.of(Step::SyncData).count
         );
     }
 
