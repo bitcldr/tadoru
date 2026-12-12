@@ -1,7 +1,11 @@
 //! The faults that the tests of the part give it, on the thread of the test: the next read of a
-//! row that fails with a code of SQLite, and the next commit that fails.
+//! row that fails with a code of SQLite, and the next commit that fails. And by the path of a part,
+//! for the writer of a flow: the records whose commit fails, the steps around the commit of a
+//! record, the rows that a read of the records decoded, and a step at the take-up of a job.
 
 use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use rusqlite::Connection;
 
@@ -36,5 +40,130 @@ pub(super) fn arm(connection: &mut Connection) -> rusqlite::Result<()> {
     match COMMIT.take() {
         true => connection.commit_hook(Some(|| true)),
         false => connection.commit_hook(None::<fn() -> bool>),
+    }
+}
+
+/// A step that runs at a record of the part at a path.
+type Around = Box<dyn FnMut() + Send>;
+
+/// The faults and the steps of the records of the parts at their paths. The writer runs its
+/// records on its own thread, so a fault of the thread of the test does not reach them.
+#[derive(Default)]
+struct Records {
+    /// The commits of records that fail next, by the path of the part.
+    fails: Vec<(PathBuf, u32)>,
+    /// The steps before and after the commit of each record, by the path of the part.
+    around: Vec<(PathBuf, Around, Around)>,
+    /// The rows that the last read of the records decoded, by the path of the part.
+    decoded: Vec<(PathBuf, usize)>,
+    /// The steps at the start of the take-up of a job by the writer, by the path of the part.
+    resumes: Vec<(PathBuf, Around)>,
+}
+
+static RECORDS: Mutex<Option<Records>> = Mutex::new(None);
+
+fn records<T>(each: impl FnOnce(&mut Records) -> T) -> T {
+    let mut records = RECORDS.lock().unwrap_or_else(PoisonError::into_inner);
+    each(records.get_or_insert_with(Records::default))
+}
+
+/// Make the commits of the next `count` records of the part at `path` fail.
+pub(crate) fn fail_records(path: &Path, count: u32) {
+    records(|records| {
+        records.fails.retain(|(at, _)| at != path);
+        records.fails.push((path.to_path_buf(), count));
+    });
+}
+
+/// Run `before` just before and `after` just after the commit of each record of the part at
+/// `path`.
+pub(crate) fn around_record(
+    path: &Path,
+    before: impl FnMut() + Send + 'static,
+    after: impl FnMut() + Send + 'static,
+) {
+    records(|records| {
+        records.around.retain(|(at, _, _)| at != path);
+        records
+            .around
+            .push((path.to_path_buf(), Box::new(before), Box::new(after)));
+    });
+}
+
+/// The rows that the last read of the records of the part at `path` decoded.
+pub(crate) fn decoded_rows(path: &Path) -> Option<usize> {
+    records(|records| {
+        records
+            .decoded
+            .iter()
+            .find(|(at, _)| at == path)
+            .map(|(_, rows)| *rows)
+    })
+}
+
+/// Whether the commit of this record of the part at `path` fails, as a test asked.
+pub(super) fn record_fails(path: &Path) -> bool {
+    records(
+        |records| match records.fails.iter_mut().find(|(at, _)| at == path) {
+            Some((_, count)) if *count > 0 => {
+                *count -= 1;
+                true
+            }
+            _ => false,
+        },
+    )
+}
+
+/// Run the step before the commit of a record of the part at `path`, where a test gave one.
+pub(super) fn before_record(path: &Path) {
+    run_around(path, true);
+}
+
+/// Run the step after the commit of a record of the part at `path`, where a test gave one.
+pub(super) fn after_record(path: &Path) {
+    run_around(path, false);
+}
+
+fn run_around(path: &Path, before: bool) {
+    // The step runs with no lock held, so it can read the part.
+    let taken = records(|records| {
+        let at = records.around.iter().position(|(at, _, _)| at == path)?;
+        Some(records.around.swap_remove(at))
+    });
+    if let Some((at, mut first, mut second)) = taken {
+        match before {
+            true => first(),
+            false => second(),
+        }
+        records(|records| records.around.push((at, first, second)));
+    }
+}
+
+/// Keep the rows that a read of the records of the part at `path` decoded.
+pub(super) fn decoded(path: &Path, rows: usize) {
+    records(|records| {
+        records.decoded.retain(|(at, _)| at != path);
+        records.decoded.push((path.to_path_buf(), rows));
+    });
+}
+
+/// Run `step` at the start of the next take-up of a job by the writer of the part at `path`,
+/// before the writer publishes anything of the job.
+pub(crate) fn at_resume(path: &Path, step: impl FnMut() + Send + 'static) {
+    records(|records| {
+        records.resumes.retain(|(at, _)| at != path);
+        records.resumes.push((path.to_path_buf(), Box::new(step)));
+    });
+}
+
+/// Run the step of the take-up of a job by the writer of the part at `path`, once, where a test
+/// gave one.
+pub(crate) fn resumed(path: &Path) {
+    let taken = records(|records| {
+        let at = records.resumes.iter().position(|(at, _)| at == path)?;
+        Some(records.resumes.swap_remove(at))
+    });
+    if let Some((_, mut step)) = taken {
+        step();
     }
 }

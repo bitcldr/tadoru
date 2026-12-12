@@ -739,27 +739,32 @@ fn part_with(folder: &Path, records: &[Redaction]) -> Part {
     part
 }
 
-fn record(who: &str, column: Column, at_ms: i64) -> Redaction {
+fn record(job: u64, who: &str, column: Column, at_ms: i64) -> Redaction {
     Redaction {
+        job,
+        request: 0,
         at_ms,
         column,
         rows: 3,
         who: who.to_owned(),
+        deleted: None,
     }
 }
 
 /// The redactions of the target of a restore: every retained record of its part, those in its
-/// `-wal` file too, each marked where an equal record is in the archive, two equal records taking
-/// two marks, and the job file of the target. With no part in the archive, no record carries a
-/// mark, and the list says why. A part or a job file that does not read says so.
+/// `-wal` file too, each marked where a record of the same request is in the archive, two requests
+/// of one asker in two jobs apart, and the job file of the target. With no part in the archive,
+/// no record carries a mark, and the list says why. A part or a job file that does not read says
+/// so.
 #[test]
 fn the_redactions_of_a_target_with_their_marks_and_its_job() {
     let target = tempfile::tempdir().unwrap();
     let archive = tempfile::tempdir().unwrap();
-    let a = record("a", Column::Client, OPEN);
-    let b = record("b", Column::Name, OPEN + 1);
+    let a = record(1, "a", Column::Client, OPEN);
+    let again = record(2, "a", Column::Client, OPEN);
+    let b = record(3, "b", Column::Name, OPEN + 1);
     let _archived = part_with(archive.path(), std::slice::from_ref(&a));
-    let _live = part_with(target.path(), &[a.clone(), a.clone(), b.clone()]);
+    let _live = part_with(target.path(), &[a.clone(), again.clone(), b.clone()]);
     let part = target.path().join(TREE).join("state.sqlite");
     assert!(target.path().join(TREE).join("state.sqlite-wal").exists());
     let staged = archive.path().join(TREE).join("state.sqlite");
@@ -767,7 +772,11 @@ fn the_redactions_of_a_target_with_their_marks_and_its_job() {
     let found = target_redactions(&part, Some(&job), Some(&staged));
     assert_eq!(
         found.records.unwrap(),
-        vec![(b.clone(), false), (a.clone(), true), (a.clone(), false)]
+        vec![
+            (b.clone(), false),
+            (again.clone(), false),
+            (a.clone(), true)
+        ]
     );
     assert_eq!(found.no_mark, None);
     assert!(matches!(found.job, Ok(None)));
@@ -777,6 +786,26 @@ fn the_redactions_of_a_target_with_their_marks_and_its_job() {
     std::fs::write(&job, b"no job").unwrap();
     let found = target_redactions(&target.path().join("missing"), Some(&job), Some(&staged));
     assert!(found.records.is_err() && found.job.is_err());
+}
+
+/// A record of the target whose list of deleted files grew after the archive, as a second write of
+/// the record after a cut adds to it, is still of the request of the archive: it takes its mark.
+/// Break: mark by the whole record.
+#[test]
+fn a_record_whose_deleted_files_grew_keeps_its_mark() {
+    let target = tempfile::tempdir().unwrap();
+    let archive = tempfile::tempdir().unwrap();
+    let a = record(1, "a", Column::Name, OPEN);
+    let grown = Redaction {
+        deleted: Some(vec!["log/2026/12/03/001.seg.new".to_owned()]),
+        ..a.clone()
+    };
+    let _archived = part_with(archive.path(), std::slice::from_ref(&a));
+    let _live = part_with(target.path(), std::slice::from_ref(&grown));
+    let part = target.path().join(TREE).join("state.sqlite");
+    let staged = archive.path().join(TREE).join("state.sqlite");
+    let found = target_redactions(&part, None, Some(&staged));
+    assert_eq!(found.records.unwrap(), vec![(grown, true)]);
 }
 
 /// A kind of each staged file of a backup, as a restore checks it.

@@ -59,6 +59,15 @@ const MAKING: &str = ".make";
 /// The first bytes of a database of SQLite.
 const SQLITE_HEADER: &[u8] = b"SQLite format 3\0";
 
+/// The write of a record. A record of the same job, request and column stands where a cut came
+/// after its first write: it stays, and takes the names of the deleted files of the second. A row
+/// that fails a check of the table still fails.
+const RECORD: &str =
+    "INSERT INTO query_log_redactions (job, request, at, column_name, rows, who, deleted)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+    ON CONFLICT (job, request, column_name)
+    DO UPDATE SET deleted = excluded.deleted WHERE excluded.deleted IS NOT NULL";
+
 /// The delete of the records past the newest [`MAX_REDACTIONS`], the oldest first.
 const TRIM: &str = "DELETE FROM query_log_redactions WHERE id < (
     SELECT min(id) FROM (SELECT id FROM query_log_redactions ORDER BY id DESC LIMIT ?1))";
@@ -82,10 +91,17 @@ const MIGRATIONS: &[Migration] = &[Migration {
         ) STRICT;
         CREATE TABLE query_log_redactions (
             id          INTEGER PRIMARY KEY,
+            -- The id of the job of the redaction, and the number of the request in it.
+            job         INTEGER NOT NULL CHECK (job >= 1),
+            request     INTEGER NOT NULL CHECK (request >= 0),
             at          INTEGER NOT NULL,
             column_name TEXT    NOT NULL CHECK (column_name IN ('name', 'client')),
             rows        INTEGER NOT NULL CHECK (rows >= 0),
-            who         TEXT    NOT NULL CHECK (length(CAST(who AS BLOB)) BETWEEN 1 AND 1024)
+            who         TEXT    NOT NULL CHECK (length(CAST(who AS BLOB)) BETWEEN 1 AND 1024),
+            -- The names of the files that the job deleted, as a JSON array of text, on the row of
+            -- its first request alone.
+            deleted     TEXT,
+            UNIQUE (job, request, column_name)
         ) STRICT;
     ",
 }];
@@ -99,16 +115,21 @@ pub struct Made {
     pub lost: bool,
 }
 
-/// The record of one redaction.
+/// The record of one request of a redaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Redaction {
-    /// In milliseconds since the Unix epoch.
+    /// The id of the job, and the number of the request in it.
+    pub job: u64,
+    pub request: u32,
+    /// When it was asked, in milliseconds since the Unix epoch.
     pub at_ms: i64,
     pub column: Column,
     /// The rows that it cleared.
     pub rows: u64,
     /// Who asked: an account name, or the command line.
     pub who: String,
+    /// The names of the files that the job deleted, on the record of its first request alone.
+    pub deleted: Option<Vec<String>>,
 }
 
 /// What a start of the part gives.
@@ -258,29 +279,68 @@ impl Part {
     ///
     /// # Errors
     ///
-    /// [`PartError::Who`] where the name of who asked is empty or too long, and the write that
-    /// fails.
+    /// As [`Part::record_job`].
     pub fn record(&mut self, redaction: &Redaction) -> Result<(), PartError> {
-        let bytes = redaction.who.len();
-        if !(1..=MAX_WHO).contains(&bytes) {
-            return Err(PartError::Who { bytes });
+        self.record_job(std::slice::from_ref(redaction))
+    }
+
+    /// Write the records of each request of a job, and push out the oldest past
+    /// [`MAX_REDACTIONS`], in one transaction. A record that stands for the same job, request and
+    /// column keeps its row.
+    ///
+    /// # Errors
+    ///
+    /// [`PartError::Who`] where the name of who asked is empty or too long, and the write that
+    /// fails, a row that fails a check of the table among them. Then no row is written.
+    pub fn record_job(&mut self, redactions: &[Redaction]) -> Result<(), PartError> {
+        for redaction in redactions {
+            let bytes = redaction.who.len();
+            if !(1..=MAX_WHO).contains(&bytes) {
+                return Err(PartError::Who { bytes });
+            }
         }
         let path = &self.path;
+        #[cfg(test)]
+        {
+            hooks::before_record(path);
+            if hooks::record_fails(path) {
+                hooks::fail_next_commit();
+            }
+        }
         let transaction = write(&mut self.connection, path)?;
-        let done = transaction
-            .execute(
-                "INSERT INTO query_log_redactions (at, column_name, rows, who)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    redaction.at_ms,
-                    redaction.column.label(),
-                    as_sql(redaction.rows),
-                    redaction.who,
-                ],
-            )
-            .and_then(|_| transaction.execute(TRIM, [MAX_REDACTIONS]))
-            .and_then(|_| transaction.commit());
-        done.map_err(|error| failed(path, "recording a redaction", &error))
+        let mut done = Ok(());
+        for redaction in redactions {
+            let deleted = redaction
+                .deleted
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .unwrap_or(None);
+            done = transaction
+                .execute(
+                    RECORD,
+                    params![
+                        as_sql(redaction.job),
+                        redaction.request,
+                        redaction.at_ms,
+                        redaction.column.label(),
+                        as_sql(redaction.rows),
+                        redaction.who,
+                        deleted,
+                    ],
+                )
+                .map(|_| ());
+            if done.is_err() {
+                break;
+            }
+        }
+        let done = done
+            .and_then(|()| transaction.execute(TRIM, [MAX_REDACTIONS]).map(|_| ()))
+            .and_then(|()| transaction.commit());
+        done.map_err(|error| failed(path, "recording a redaction", &error))?;
+        #[cfg(test)]
+        hooks::after_record(path);
+        Ok(())
     }
 
     /// The records of the redactions, the newest first.
@@ -289,7 +349,7 @@ impl Part {
     ///
     /// The read that fails, and a record whose column this build does not know.
     pub fn redactions(&self) -> Result<Vec<Redaction>, PartError> {
-        redactions_of(&self.connection, &self.path)
+        redactions_of(&self.connection, &self.path, None)
     }
 
     /// Open the part that stands in `folder`, and check its tables and its rows.
@@ -395,6 +455,30 @@ impl Part {
             if stands.is_none() {
                 return Err(self.damaged(table, "no table"));
             }
+        }
+        // A file of an older form of migration 1 lacks the columns of the record of a job, or its
+        // key, so each record of the jobs would fail: it is damage, which a start makes again.
+        if let Err(error) = self
+            .connection
+            .prepare("SELECT job, request, deleted FROM query_log_redactions LIMIT 0")
+        {
+            return match error.to_string().contains("no such column") {
+                true => Err(self.damaged("query_log_redactions", "no column of a job")),
+                false => Err(failed(error)),
+            };
+        }
+        let keyed: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT 1 FROM main.sqlite_master WHERE type = 'index'
+                 AND name = 'sqlite_autoindex_query_log_redactions_1'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(failed)?;
+        if keyed.is_none() {
+            return Err(self.damaged("query_log_redactions", "no key of a job"));
         }
         for table in part::Part::QueryLog.tables() {
             let mut statement = self
@@ -537,40 +621,72 @@ fn write<'c>(
 }
 
 /// The records of the redactions of the part file at `path`, the newest first, by a normal open
-/// read only with no start: each retained record, with those that wait in its `-wal` file.
+/// read only with no start: each retained record, with those that wait in its `-wal` file. With
+/// `of`, only the record of that job and request, read by its key.
 ///
 /// # Errors
 ///
 /// The open or the read that fails, and a record whose column this build does not know.
-pub fn read_redactions(path: &Path) -> Result<Vec<Redaction>, PartError> {
+pub fn read_redactions(path: &Path, of: Option<(u64, u32)>) -> Result<Vec<Redaction>, PartError> {
     let flags =
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let connection = Connection::open_with_flags(path, flags)
         .map_err(|error| failed(path, "opening the part to read its redactions", &error))?;
-    redactions_of(&connection, path)
+    redactions_of(&connection, path, of)
 }
 
+/// The read of every record, the newest first.
+const READ_ALL: &str = "SELECT id, job, request, at, column_name, rows, who, deleted
+    FROM query_log_redactions ORDER BY id DESC";
+
+/// The read of the record of one job and request, by the key of the records.
+pub(crate) const READ_ONE: &str = "SELECT id, job, request, at, column_name, rows, who, deleted
+    FROM query_log_redactions WHERE job = ?1 AND request = ?2 ORDER BY id DESC";
+
+/// The rows of the records of a read, as SQLite gives them.
+type Row = (i64, i64, i64, i64, String, i64, String, Option<String>);
+
 /// The records of the redactions of the part open at `connection`, from the file at `path`, the
-/// newest first.
-fn redactions_of(connection: &Connection, path: &Path) -> Result<Vec<Redaction>, PartError> {
+/// newest first, or only the record of the job and request `of`. A list of deleted names that
+/// does not read leaves the record with none, and the log says so, so one row fails no read.
+fn redactions_of(
+    connection: &Connection,
+    path: &Path,
+    of: Option<(u64, u32)>,
+) -> Result<Vec<Redaction>, PartError> {
     let failed = |error: rusqlite::Error| failed(path, "reading the redactions", &error);
-    let mut statement = connection
-        .prepare("SELECT id, at, column_name, rows, who FROM query_log_redactions ORDER BY id DESC")
-        .map_err(failed)?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, String>(4)?,
-            ))
-        })
-        .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
-        .map_err(failed)?;
+    // The rows that SQLite gives, before any step of this build looks at them.
+    #[cfg(test)]
+    let decoded = std::cell::Cell::new(0_usize);
+    let read = |row: &rusqlite::Row<'_>| -> rusqlite::Result<Row> {
+        #[cfg(test)]
+        decoded.set(decoded.get() + 1);
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+            row.get(5)?,
+            row.get(6)?,
+            row.get(7)?,
+        ))
+    };
+    let rows: Vec<Row> = match of {
+        Some((job, request)) => connection.prepare(READ_ONE).and_then(|mut statement| {
+            statement
+                .query_map(params![as_sql(job), request], read)?
+                .collect()
+        }),
+        None => connection
+            .prepare(READ_ALL)
+            .and_then(|mut statement| statement.query_map([], read)?.collect()),
+    }
+    .map_err(failed)?;
+    #[cfg(test)]
+    hooks::decoded(path, decoded.get());
     rows.into_iter()
-        .map(|(id, at_ms, column, rows, who)| {
+        .map(|(id, job, request, at_ms, column, rows, who, deleted)| {
             let column = match column.as_str() {
                 "name" => Column::Name,
                 "client" => Column::Client,
@@ -583,11 +699,21 @@ fn redactions_of(connection: &Connection, path: &Path) -> Result<Vec<Redaction>,
                     .into());
                 }
             };
+            let deleted = deleted.and_then(|text| {
+                serde_json::from_str::<Vec<String>>(&text)
+                    .inspect_err(|error| {
+                        tracing::warn!(target: TARGET, id, %error, "the names of the deleted files of a record of a redaction do not read");
+                    })
+                    .ok()
+            });
             Ok(Redaction {
+                job: u64::try_from(job).unwrap_or(0),
+                request: u32::try_from(request).unwrap_or(u32::MAX),
                 at_ms,
                 column,
                 rows: u64::try_from(rows).unwrap_or(0),
                 who,
+                deleted,
             })
         })
         .collect()

@@ -35,7 +35,7 @@ fn number_of((year, month): (i32, u8)) -> u64 {
 
 /// Whether no try clears `error` of a month file: an error of the layer of files that no try
 /// clears, or a frame that cannot be written again.
-fn month_lasting(error: &MonthError) -> bool {
+pub(super) fn month_lasting(error: &MonthError) -> bool {
     match error {
         MonthError::Durable(error) | MonthError::Read(SegmentError::Durable(error)) => {
             lasting(error)
@@ -191,23 +191,24 @@ impl Writer {
             .map_err(|error| failed(Write::Remove, error.to_string(), lasting(&error)))?;
         self.try_done(Operation::Month(number, Write::Remove));
         tracing::warn!(target: TARGET, path, "step 4 of a redaction deleted a month file past the budget of its scan, which no build can clear");
-        self.rollups_from_disk();
+        self.rollups_from_disk("a damaged month file");
         Ok(())
     }
 
     /// The rollups start again from the disk with the purge of the job, at the next turn: the
     /// rollups that run, where they do, go with every frame of a deleted month file that they
-    /// hold, its file, its frame in doubt, its settled frame and a seal that waits for it.
-    fn rollups_from_disk(&mut self) {
+    /// hold, its file, its frame in doubt, its settled frame and a seal that waits for it. The
+    /// health says why: the job deleted `why`.
+    pub(super) fn rollups_from_disk(&mut self, why: &str) {
         if self.rollups.take().is_some() {
             self.seal_waits = None;
             self.busy_again = None;
             self.shared.seal_waits.store(false, Ordering::Release);
             self.shared.set_rollups_waits(None);
         }
-        self.shared.restop_rollups(
-            "a redaction deleted a damaged month file, and the rollups start again".to_owned(),
-        );
+        self.shared.restop_rollups(format!(
+            "a redaction deleted {why}, and the rollups start again"
+        ));
         if let Some(work) = self.redaction.work.as_mut() {
             work.rollups_owed = true;
             work.owed_tries = 0;
@@ -248,7 +249,7 @@ impl Writer {
         if let Some(work) = self.redaction.work.as_mut() {
             work.lists_owed |= purges;
         }
-        self.go_to(Step::Cleared);
+        self.go_to(Step::Strays);
     }
 
     /// The daily lists that the purge of the job held, at a turn past step 4: where the rollups

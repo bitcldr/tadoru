@@ -166,7 +166,8 @@ fn a_backup_says_why_it_stages_in_tmpdir() {
 }
 
 /// The part of the query log of `roots`, `telemetry/state.sqlite`, with the records `records` of
-/// redactions added: each its time, its column and who asked.
+/// redactions added: each its time, its column and who asked, as the first request of a job of
+/// its own, whose id is one past the highest id in the part.
 fn recorded(roots: &Roots, records: &[(i64, &str, &str)]) {
     let part = roots
         .state
@@ -176,15 +177,18 @@ fn recorded(roots: &Roots, records: &[(i64, &str, &str)]) {
     let connection = rusqlite::Connection::open(part).unwrap();
     connection
         .execute_batch(
-            "CREATE TABLE IF NOT EXISTS query_log_redactions (id INTEGER PRIMARY KEY, at INTEGER \
-             NOT NULL, column_name TEXT NOT NULL, rows INTEGER NOT NULL, who TEXT)",
+            "CREATE TABLE IF NOT EXISTS query_log_redactions (id INTEGER PRIMARY KEY, job \
+             INTEGER NOT NULL, request INTEGER NOT NULL, at INTEGER NOT NULL, column_name TEXT \
+             NOT NULL, rows INTEGER NOT NULL, who TEXT, deleted TEXT, UNIQUE (job, request, \
+             column_name))",
         )
         .unwrap();
     for (at, column, who) in records {
         connection
             .execute(
-                "INSERT INTO query_log_redactions (at, column_name, rows, who) VALUES (?1, ?2, 3, \
-                 ?3)",
+                "INSERT INTO query_log_redactions (job, request, at, column_name, rows, who) \
+                 VALUES ((SELECT coalesce(max(job), 0) + 1 FROM query_log_redactions), 0, ?1, ?2, \
+                 3, ?3)",
                 rusqlite::params![at, column, who],
             )
             .unwrap();

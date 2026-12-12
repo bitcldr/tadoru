@@ -430,6 +430,15 @@ pub(crate) struct RedactionHooks {
     pub(crate) owed_starts: Mutex<Vec<bool>>,
     /// The operation of each failed try of a job after its seal, in order.
     pub(crate) tries: Mutex<Vec<String>>,
+    /// The gate of step 5: shut by default, so a job waits after step 4 with no turn but its
+    /// debts, until a test lets it finish.
+    pub(crate) let_finish: AtomicBool,
+    /// In step 6, after the change-over write, before the results and the tickets are published.
+    pub(crate) before_publish: Hook,
+    /// In step 6, once its debts are paid, before the take of its hold.
+    pub(crate) before_finish: Hook,
+    /// The times that a wait for a ticket went to sleep until a wake of the state.
+    pub(crate) waits: std::sync::atomic::AtomicUsize,
 }
 
 /// A step that a test runs on a thread of the flow: once, or at each turn until the test clears it.

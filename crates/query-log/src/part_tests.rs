@@ -93,10 +93,13 @@ fn log(store: StoreId, newest: u64) -> Log {
 
 fn redaction(who: &str) -> Redaction {
     Redaction {
+        job: 1,
+        request: 0,
         at_ms: NOW,
         column: Column::Client,
         rows: 12,
         who: who.to_owned(),
+        deleted: None,
     }
 }
 
@@ -828,8 +831,8 @@ fn the_records_keep_the_newest_ten_thousand() {
         .execute_batch(
             "BEGIN;
              WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
-             INSERT INTO query_log_redactions (id, at, column_name, rows, who)
-             SELECT i, i, 'name', i, 'filler' FROM n;
+             INSERT INTO query_log_redactions (id, job, request, at, column_name, rows, who)
+             SELECT i, i + 1, 0, i, 'name', i, 'filler' FROM n;
              COMMIT;",
         )
         .unwrap();
@@ -852,8 +855,8 @@ fn a_start_holds_the_records_to_their_bound() {
     raw(&tree)
         .execute_batch(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10005)
-             INSERT INTO query_log_redactions (id, at, column_name, rows, who)
-             SELECT i, i, 'client', 0, 'filler' FROM n;",
+             INSERT INTO query_log_redactions (id, job, request, at, column_name, rows, who)
+             SELECT i, i, 0, i, 'client', 0, 'filler' FROM n;",
         )
         .unwrap();
     let part = start(&tree, Log::default(), 0).unwrap().part;
@@ -877,10 +880,213 @@ fn the_name_of_who_asked_is_held_to_its_bound_in_bytes() {
         Err(PartError::Who { bytes: 1026 })
     ));
     part.record(&redaction(&"é".repeat(512))).unwrap();
-    let refused = raw(&tree).execute(
-        "INSERT INTO query_log_redactions (at, column_name, rows, who) VALUES (0, 'name', 0, ?1)",
-        [&"é".repeat(600)],
+    let refused = raw(&tree)
+        .execute(
+            "INSERT INTO query_log_redactions (job, request, at, column_name, rows, who)
+             VALUES (2, 0, 0, 'name', 0, ?1)",
+            [&"é".repeat(600)],
+        )
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("CHECK constraint failed")
+            && refused.to_string().contains("who"),
+        "600 characters of 1200 bytes: {refused}"
     );
-    assert!(refused.is_err(), "600 characters of 1200 bytes");
     assert_eq!(part.redactions().unwrap().len(), 1);
+}
+
+/// The record of request `request` of the job `job`, of `column`, with `deleted`.
+fn of_job(job: u64, request: u32, column: Column, deleted: Option<Vec<String>>) -> Redaction {
+    Redaction {
+        job,
+        request,
+        column,
+        deleted,
+        ..redaction("admin")
+    }
+}
+
+/// 12c-18: migration 1 keys the records by job, request and column. A record that stands for
+/// the same key keeps its row: a later write with names puts them on it, and one with none keeps
+/// them. Break: no unique key, so a second write adds a row.
+#[test]
+fn the_records_are_keyed_by_job_request_and_column() {
+    let (_root, tree) = root();
+    let mut part = start(&tree, Log::default(), 0).unwrap().part;
+    let sql: String = raw(&tree)
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'query_log_redactions'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(sql.contains("UNIQUE (job, request, column_name)"), "{sql}");
+    let names = Some(vec!["set-aside/a".to_owned(), "+3".to_owned()]);
+    part.record_job(&[
+        of_job(4, 0, Column::Name, None),
+        of_job(4, 1, Column::Client, None),
+    ])
+    .unwrap();
+    part.record_job(&[
+        of_job(4, 0, Column::Name, names.clone()),
+        of_job(4, 1, Column::Client, None),
+    ])
+    .unwrap();
+    part.record_job(&[of_job(4, 0, Column::Name, None)])
+        .unwrap();
+    let records = part.redactions().unwrap();
+    assert_eq!(records.len(), 2, "{records:?}");
+    let first = records.iter().find(|record| record.request == 0).unwrap();
+    assert_eq!(first.deleted, names);
+    let duplicate = raw(&tree).execute(
+        "INSERT INTO query_log_redactions (job, request, at, column_name, rows, who)
+         VALUES (4, 1, 0, 'client', 0, 'admin')",
+        [],
+    );
+    assert!(
+        duplicate
+            .unwrap_err()
+            .to_string()
+            .contains("UNIQUE constraint failed")
+    );
+    // Another column of the same request is another record.
+    part.record_job(&[of_job(4, 1, Column::Name, None)])
+        .unwrap();
+    assert_eq!(part.redactions().unwrap().len(), 3);
+}
+
+/// The table of the records in an older form of migration 1, with no columns of a job or with
+/// no key: `columns` and `key` say which of the two it holds.
+fn older_records(tree: &Tree, columns: bool, key: bool) {
+    let job = match columns {
+        true => "job INTEGER NOT NULL, request INTEGER NOT NULL, deleted TEXT,",
+        false => "",
+    };
+    let unique = match key {
+        true => ", UNIQUE (at, column_name, who)",
+        false => "",
+    };
+    raw(tree)
+        .execute_batch(&format!(
+            "DROP TABLE query_log_redactions;
+             CREATE TABLE query_log_redactions (
+                 id          INTEGER PRIMARY KEY,
+                 {job}
+                 at          INTEGER NOT NULL,
+                 column_name TEXT    NOT NULL CHECK (column_name IN ('name', 'client')),
+                 rows        INTEGER NOT NULL CHECK (rows >= 0),
+                 who         TEXT    NOT NULL CHECK (length(CAST(who AS BLOB)) BETWEEN 1 AND 1024)
+                 {unique}
+             ) STRICT;"
+        ))
+        .unwrap();
+}
+
+/// 12c-18b: a part whose table of the records lacks the columns of a job, or has them with no
+/// key of a job, is damage at a start, and is made again: a record of a job could not be written
+/// to it. Break: the check of the part reads no columns, or no key.
+#[test]
+fn a_part_with_an_older_table_of_records_is_made_again() {
+    for (columns, key) in [(false, false), (false, true), (true, false)] {
+        let (_root, tree, store) = started_with_a_record();
+        older_records(&tree, columns, key);
+        made_again(&tree, store);
+        let mut part = start(&tree, Log::default(), 0).unwrap().part;
+        part.record_job(&[of_job(5, 0, Column::Name, None)])
+            .unwrap();
+    }
+}
+
+/// A fresh part passes the check of its records at each later start: it is not lost, and keeps
+/// its record. Break: a check of the key by a name that SQLite does not give.
+#[test]
+fn a_fresh_part_passes_the_check_of_its_records() {
+    let (_root, tree, store) = started_with_a_record();
+    let again = start(&tree, log(store, 0), 0).unwrap();
+    assert!(!again.made.lost);
+    assert_eq!(again.part.redactions().unwrap(), [redaction("admin")]);
+}
+
+/// 12c-21: a job of two records whose second fails a check of the table: the write gives the
+/// error, and no record of the job is written. Break: `INSERT OR IGNORE`, which passes over the
+/// row that fails.
+#[test]
+fn a_record_that_fails_a_check_writes_no_record_of_its_job() {
+    let (_root, tree) = root();
+    let mut part = start(&tree, Log::default(), 0).unwrap().part;
+    let error = part
+        .record_job(&[
+            of_job(6, 0, Column::Name, None),
+            of_job(0, 1, Column::Client, None),
+        ])
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("recording a redaction"),
+        "{error}"
+    );
+    assert_eq!(part.redactions().unwrap(), []);
+    part.record_job(&[of_job(6, 0, Column::Name, None)])
+        .unwrap();
+    assert_eq!(part.redactions().unwrap().len(), 1);
+}
+
+/// The read of one record by its job and request decodes one row of 10,000, by the filter in
+/// SQL. A list of deleted names that does not read leaves its record with none, and fails no
+/// read. Breaks: the filter after the read of the whole table; a bad list fails the read.
+#[test]
+fn a_read_of_one_record_decodes_one_row() {
+    let (_root, tree) = root();
+    drop(start(&tree, Log::default(), 0).unwrap());
+    raw(&tree)
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
+             INSERT INTO query_log_redactions (job, request, at, column_name, rows, who, deleted)
+             SELECT i, 0, i, 'name', i, 'filler', '[\"set-aside/a\"]' FROM n;
+             UPDATE query_log_redactions SET deleted = '[1, 2' WHERE job = 77;",
+        )
+        .unwrap();
+    let path = file(&tree);
+    let one = crate::part::read_redactions(&path, Some((5_000, 0))).unwrap();
+    assert_eq!(one.len(), 1);
+    assert_eq!((one[0].job, one[0].rows), (5_000, 5_000));
+    assert_eq!(one[0].deleted, Some(vec!["set-aside/a".to_owned()]));
+    assert_eq!(hooks::decoded_rows(&path), Some(1));
+    assert_eq!(
+        crate::part::read_redactions(&path, Some((5_000, 1))).unwrap(),
+        []
+    );
+    let bad = crate::part::read_redactions(&path, Some((77, 0))).unwrap();
+    assert_eq!(bad[0].deleted, None);
+    let all = crate::part::read_redactions(&path, None).unwrap();
+    assert_eq!(all.len(), 10_000);
+    assert_eq!(hooks::decoded_rows(&path), Some(10_000));
+}
+
+/// The read of one record searches the index of the key of the records, with no scan of the
+/// table. Break: one statement for both reads, whose filter on a null job scans the table.
+#[test]
+fn the_read_of_one_record_searches_the_index_of_the_key() {
+    let (_root, tree) = root();
+    drop(start(&tree, Log::default(), 0).unwrap());
+    let connection = raw(&tree);
+    let mut statement = connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", crate::part::READ_ONE))
+        .unwrap();
+    let plan: Vec<String> = statement
+        .query_map(rusqlite::params![5_000_i64, 0_i64], |row| row.get(3))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|step| step.starts_with("SEARCH query_log_redactions")
+                && step.contains("sqlite_autoindex_query_log_redactions_1")),
+        "{plan:?}"
+    );
+    assert!(
+        !plan
+            .iter()
+            .any(|step| step.starts_with("SCAN query_log_redactions")),
+        "{plan:?}"
+    );
 }

@@ -271,7 +271,7 @@ fn a_clear_of_the_client_empties_the_fields_of_the_client() {
 /// Make the first rows frame of the segment at `path` a frame of a later version, with its CRC
 /// written again: the head, the trailer and the footer stay, so a start reads it as sealed. The
 /// bytes of the frame of a later version.
-fn later_rows(path: &Path) -> Vec<u8> {
+pub(super) fn later_rows(path: &Path) -> Vec<u8> {
     let mut bytes = std::fs::read(path).unwrap();
     let mut at = 0;
     let (at, len) = loop {

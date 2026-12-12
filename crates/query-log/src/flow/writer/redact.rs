@@ -45,6 +45,7 @@ use crate::frame::{
 use crate::rollup::{Closed, Due, hour_of};
 use crate::segment::Rule;
 
+mod finish;
 mod months;
 mod rewrite;
 
@@ -132,6 +133,16 @@ struct Work {
     /// turn past step 4 where the rollups purge. Two things clear it: a pass that wrote every owed
     /// day, and a turn with the rollups off, as no daily lists can be written then.
     lists_owed: bool,
+    /// Step 6 wrote the record of the job in this run, or gave it up: whether it is lost. A
+    /// return to step 5 clears it, as the list of the deleted files can grow there.
+    recorded: Option<bool>,
+    /// The writes of the record in a row that failed.
+    record_tries: u32,
+    /// Step 5 waits at the gate of the tests, with no turn but its debts. It holds from the start
+    /// of the job until a turn of step 5 finds the gate open, so a job that reaches step 5 with no
+    /// debt and the gate shut has no look.
+    #[cfg(test)]
+    gated: bool,
 }
 
 impl Work {
@@ -147,8 +158,45 @@ impl Work {
             tries: Vec::new(),
             hold_failed: false,
             lists_owed: false,
+            recorded: None,
+            record_tries: 0,
+            #[cfg(test)]
+            gated: true,
         }
     }
+
+    /// Whether step 5 waits at the gate of the tests.
+    #[cfg(test)]
+    const fn gated(&self) -> bool {
+        self.gated
+    }
+
+    /// A build of the server has no gate of the tests.
+    #[cfg(not(test))]
+    #[allow(clippy::unused_self)]
+    const fn gated(&self) -> bool {
+        false
+    }
+
+    /// Whether a debt of steps 5 and 6 stands: the owed start of the rollups, or the daily lists.
+    const fn owes(&self) -> bool {
+        self.rollups_owed || self.lists_owed
+    }
+}
+
+/// Whether the gate of the tests holds a job at step 5: shut until a test lets the job finish.
+#[cfg(test)]
+fn gate_closed(shared: &crate::flow::shared::Shared) -> bool {
+    !shared
+        .redaction_hooks
+        .let_finish
+        .load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// A build of the server has no gate of the tests.
+#[cfg(not(test))]
+const fn gate_closed(_: &crate::flow::shared::Shared) -> bool {
+    false
 }
 
 /// The step of the job that comes next.
@@ -171,9 +219,11 @@ enum Step {
     /// Step 4: the segments up to the boundary, one at a time past the cursor, by rising number,
     /// then with a purge each month file, by rising year and month.
     Rewrite,
-    /// Step 4 ended. Steps 5 and 6 are not built yet, so the job has no turn but the owed start of
-    /// the rollups and the daily lists that the purge held.
-    Cleared,
+    /// Step 5: the files that no build can clear, and the stray `.new` files, scanned again after
+    /// the debts of the rollups, until a scan finds none.
+    Strays,
+    /// Step 6: the last scan, the record, and the change-over to the next job or to none.
+    Finish,
     /// Step 1 could not end in this run: a folder that the layer does not trust, or a list, a
     /// write of the job file or a delete that failed in each try. The job goes on from step 1 at
     /// the next start.
@@ -199,6 +249,14 @@ enum Operation {
     Month(u64, Write),
     /// The daily lists that the purge held, after step 4.
     Lists,
+    /// One write of step 5 that is not the delete of a file.
+    Strays(Write),
+    /// The delete of a file of step 5, by the hash of its path.
+    Stray(u64),
+    /// One write of step 6 before the change-over.
+    Finish(Write),
+    /// The change-over: the next job in place of the job, or the delete of the job file.
+    ChangeOver,
 }
 
 /// A write of step 4 on one file, which the rule of tries counts apart from each other write.
@@ -220,6 +278,8 @@ enum Write {
     Grew,
     /// The name of a damaged month file in the list of the job.
     List,
+    /// The count of the names that a batch of step 5 left out, once its deletes ended.
+    Count,
 }
 
 impl std::fmt::Display for Operation {
@@ -229,6 +289,10 @@ impl std::fmt::Display for Operation {
             Self::Close => "the close of the hour of the boundary",
             Self::Months => "the list of the month files",
             Self::Lists => "the write of the daily lists",
+            Self::Stray(_) => "the delete of a file of step 5",
+            Self::ChangeOver => "the change-over of the job file",
+            Self::Strays(write) => return write!(f, "{} of step 5", write.name()),
+            Self::Finish(write) => return write!(f, "{} of step 6", write.name()),
             Self::Month(number, write) => {
                 let (year, month) = (number / 12, number % 12 + 1);
                 return write!(f, "{} of month file {year}-{month:02}", write.name());
@@ -257,6 +321,7 @@ impl Write {
             Self::Rewrite => "the rewrite",
             Self::Grew => "the rewrite of a file that grew",
             Self::List => "the list of the file in the job",
+            Self::Count => "the write of the count of the names left out",
         }
     }
 }
@@ -349,7 +414,7 @@ impl Redaction {
         match work.step {
             Step::Drain(old) => shared.epoch_drained(old) || now >= self.next_look,
             Step::Pausing => acked || now >= self.next_look,
-            Step::Cleared => (work.rollups_owed || work.lists_owed) && now >= self.next_look,
+            Step::Strays if gate_closed(shared) => work.owes() && now >= self.next_look,
             Step::Stopped => work.rollups_owed && now >= self.next_look,
             Step::Stalled => false,
             _ => now >= self.next_look,
@@ -368,7 +433,7 @@ impl Redaction {
             .as_ref()
             .filter(|work| match work.step {
                 Step::Stalled => false,
-                Step::Cleared => work.rollups_owed || work.lists_owed,
+                Step::Strays if work.gated() => work.owes(),
                 Step::Stopped => work.rollups_owed,
                 _ => true,
             })
@@ -456,7 +521,8 @@ const fn owed_start_runs(step: Step) -> bool {
             | Step::Hold
             | Step::Close(_)
             | Step::Rewrite
-            | Step::Cleared
+            | Step::Strays
+            | Step::Finish
             | Step::Stopped
     )
 }
@@ -477,6 +543,9 @@ pub(super) enum Batch {
     /// Step 4: one file, a segment (`'s'`) or a month file (`'m'`), by its number. Step 4 takes
     /// each file once, and a cut runs only the last one again, so each file counts once.
     Four(char, u64),
+    /// Step 5: one batch, which a cut or a scan runs again until its deletes end, so its count is
+    /// the larger of the two. Once they end, [`close_five`] adds it to the count of step 5.
+    Five,
 }
 
 /// The names that the list of a job leaves out, by step, as its last items hold them.
@@ -569,6 +638,7 @@ fn list_batch(deleted: &mut Vec<String>, batch: &[String], step: Batch) {
     }
     match step {
         Batch::One => counts.one = counts.one.max(left_out),
+        Batch::Five => counts.five = counts.five.max(left_out),
         Batch::Four(kind, number) => {
             let file = format!("{kind}{number}");
             if left_out > 0 && counts.four_last.as_deref() != Some(file.as_str()) {
@@ -578,6 +648,32 @@ fn list_batch(deleted: &mut Vec<String>, batch: &[String], step: Batch) {
         }
     }
     counts.put(deleted);
+}
+
+/// The batch of step 5 ended, with each of its deletes: its count of the names left out goes to
+/// the batches of step 5 that ended, so a later batch counts on its own. Whether `deleted`
+/// changed.
+fn close_five(deleted: &mut Vec<String>) -> bool {
+    let mut counts = LeftOut::take(deleted);
+    let open = counts.five;
+    counts.five_done = counts.five_done.saturating_add(open);
+    counts.five = 0;
+    counts.put(deleted);
+    open > 0
+}
+
+/// The names of the deleted files of `deleted` for the record of the job: each name, then one
+/// item `+N` with the sum of the names that each step left out, where it left out any.
+fn record_names(deleted: &[String]) -> Vec<String> {
+    let mut names = deleted.to_vec();
+    let counts = LeftOut::take(&mut names);
+    let left_out = [counts.one, counts.four, counts.five_done, counts.five]
+        .into_iter()
+        .fold(0u64, u64::saturating_add);
+    if left_out > 0 {
+        names.push(format!("+{left_out}"));
+    }
+    names
 }
 
 /// The bytes of a name that is not UTF-8, from the leaf of a path that [`crate::segment::stat_files`]
@@ -604,6 +700,8 @@ struct Stray {
     parts: Vec<Vec<u8>>,
     /// Where the file is a segment: its number, where it has one.
     segment: Option<Option<u64>>,
+    /// The file is a month file of a later version, which step 5 deletes.
+    month: bool,
 }
 
 impl Stray {
@@ -633,6 +731,7 @@ impl Stray {
             listed,
             parts,
             segment,
+            month: false,
         }
     }
 }
@@ -670,11 +769,19 @@ impl Writer {
     /// A job with a boundary or a cursor of step 4 is past its step 2: "after step 2" is set under
     /// the lock of the state now, so each request goes to the next job. A job with no boundary
     /// goes on from step 1, and seals again. A file that does not read counts as a job that clears
-    /// both columns with `purge`.
+    /// both columns with `purge`. A wait for a ticket of a job that ended in an earlier run looks
+    /// at the records of the part, so the path of the part comes in the same lock as the tickets
+    /// of the job: a wait never reads a record of the job before it holds the job.
     pub(in crate::flow) fn resume(&mut self, found: Found) {
         let now = self.shared.clock.wall_ms();
+        let part = crate::part::file_in(self.tree.path());
+        #[cfg(test)]
+        crate::part::hooks::resumed(&part);
         let file = match found {
-            Found::None => return,
+            Found::None => {
+                self.shared.lock().redaction.part = Some(part);
+                return;
+            }
             Found::Job(job) => *job,
             Found::Unreadable => {
                 tracing::warn!(target: TARGET, "the job file of a redaction does not read: the job clears names and clients from every file, with purge");
@@ -710,6 +817,7 @@ impl Writer {
         }
         {
             let mut state = self.shared.lock();
+            state.redaction.part = Some(part);
             state.redaction.after_step_2 = past_two;
             state.redaction.pending = pending_of(Some(&file));
         }
@@ -989,15 +1097,13 @@ impl Writer {
             Step::Sealed(boundary) => self.step_sealed(boundary),
             Step::Close(due) => self.step_close(due),
             Step::Rewrite => self.step_rewrite(),
-            Step::Cleared | Step::Stopped => {
-                let paying = step == Step::Cleared && self.pay_lists();
+            Step::Strays => self.step_strays(),
+            Step::Finish => self.step_finish(),
+            Step::Stopped => {
                 if let Some(work) = self.redaction.work.as_ref()
                     && work.rollups_owed
                 {
-                    self.redaction.next_look = match paying {
-                        true => self.redaction.next_look.min(work.owed_next),
-                        false => work.owed_next,
-                    };
+                    self.redaction.next_look = work.owed_next;
                 }
             }
             Step::Stalled => {}
@@ -1813,5 +1919,46 @@ mod tests {
             let bytes = job_bytes(&job).unwrap();
             assert!(matches!(job_of(&bytes), Found::Job(read) if *read == job));
         }
+    }
+
+    /// G-1: with the gate shut, a job in step 5 that owes nothing has no look and no turn, from
+    /// its first look on: the writer waits for it, and does not turn at each look. A debt gives
+    /// it both, and so does the gate once it opens. Break: step 5 with the gate shut takes the
+    /// arms of the other steps.
+    #[test]
+    fn a_shut_gate_with_no_debt_gives_the_job_no_look_and_no_turn() {
+        use super::{Redaction, Step, Work};
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        let clock = crate::flow::clock::Clock::Manual(crate::flow::clock::Manual::at(0));
+        let shared = crate::flow::shared::Shared::new(clock);
+        let job = Job {
+            id: 1,
+            started_at: 0,
+            requests: Vec::new(),
+            deleted: Vec::new(),
+            boundary: None,
+            cursor: None,
+            in_work: None,
+            starts: 0,
+            next: None,
+        };
+        let mut redaction = Redaction {
+            work: Some(Work::new(job, Step::Strays, false)),
+            ..Redaction::default()
+        };
+        let later = Duration::from_secs(5);
+        assert_eq!(redaction.next_look(false), None);
+        assert!(!redaction.job_due(&shared, false, later));
+        redaction.work.as_mut().unwrap().lists_owed = true;
+        assert_eq!(redaction.next_look(false), Some(Duration::ZERO));
+        assert!(redaction.job_due(&shared, false, later));
+        redaction.work.as_mut().unwrap().lists_owed = false;
+        shared
+            .redaction_hooks
+            .let_finish
+            .store(true, Ordering::Release);
+        assert!(redaction.job_due(&shared, false, later));
     }
 }

@@ -9,6 +9,7 @@
 //! always gets its ticket.
 
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -26,6 +27,8 @@ pub(in crate::flow) mod damaged_tests;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
+mod finish_tests;
+#[cfg(test)]
 mod forget_tests;
 #[cfg(test)]
 mod head_tests;
@@ -42,7 +45,12 @@ mod rewrite_tests;
 #[cfg(test)]
 mod step_one_tests;
 #[cfg(test)]
+mod strays_tests;
+#[cfg(test)]
 mod tries_tests;
+
+/// The target of the events here. It is fixed, so that a move of the module keeps it.
+const TARGET: &str = "state::telemetry::flow::redact";
 
 /// The file of the job, at the root of the tree.
 pub(crate) const JOB_FILE: &str = "redaction.pending";
@@ -188,6 +196,9 @@ pub(crate) struct Board {
     pub(crate) pending: Pending,
     /// The last results, the newest last.
     pub(crate) results: VecDeque<(Ticket, Cleared)>,
+    /// The file of the part, whose records a wait reads for a ticket that the flow no longer
+    /// holds. The start sets it.
+    pub(crate) part: Option<PathBuf>,
 }
 
 impl Board {
@@ -197,7 +208,6 @@ impl Board {
     }
 
     /// Keep the result of `ticket`, and drop the oldest past [`RESULTS`].
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn finished(&mut self, ticket: Ticket, cleared: Cleared) {
         self.results.push_back((ticket, cleared));
         while self.results.len() > RESULTS {
@@ -286,7 +296,8 @@ pub(crate) fn ask(
 }
 
 /// Wait up to `limit` for the job of `ticket` to end, from the results that the flow keeps and
-/// the tickets that the job file holds.
+/// the tickets that the job file holds. A ticket that neither holds is looked for among the
+/// records of the part, with the lock of the state let go.
 pub(crate) fn wait(shared: &Shared, ticket: Ticket, limit: Duration) -> Outcome {
     let deadline = shared.clock.mono().saturating_add(limit);
     let mut state = shared.lock();
@@ -294,13 +305,36 @@ pub(crate) fn wait(shared: &Shared, ticket: Ticket, limit: Duration) -> Outcome 
         match state.redaction.outcome(ticket) {
             Some(Outcome::Pending) => {}
             Some(outcome) => return outcome,
-            None => return Outcome::Unknown,
+            None => {
+                let part = state.redaction.part.clone();
+                drop(state);
+                return recorded(part.as_deref(), ticket);
+            }
         }
         let now = shared.clock.mono();
         if now >= deadline || writer_gone(shared) {
             return Outcome::TimedOut;
         }
+        #[cfg(test)]
+        shared.redaction_hooks.waits.fetch_add(1, Ordering::AcqRel);
         state = shared.wait(state, shared.clock.wait_for(deadline));
+    }
+}
+
+/// Where a ticket that the flow no longer holds stands, by the records of the part at `part`: a
+/// record of its job and request is `Done`, as it is written only once the store is clean. No
+/// record, or a read that fails, is `Unknown`: a missing record never means cleared.
+fn recorded(part: Option<&Path>, ticket: Ticket) -> Outcome {
+    let Some(part) = part else {
+        return Outcome::Unknown;
+    };
+    match crate::part::read_redactions(part, Some((ticket.job, ticket.request))) {
+        Ok(records) if !records.is_empty() => Outcome::Done(Cleared { record_lost: false }),
+        Ok(_) => Outcome::Unknown,
+        Err(error) => {
+            tracing::warn!(target: TARGET, %error, "the records of the redactions did not read for a ticket");
+            Outcome::Unknown
+        }
     }
 }
 

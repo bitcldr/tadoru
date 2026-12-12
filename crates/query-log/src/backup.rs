@@ -1030,12 +1030,32 @@ pub struct TargetRedactions {
     pub job: Result<Option<Box<frame::Job>>, String>,
 }
 
+/// Whether two records of redactions are of the same request: its job, its number, its column,
+/// its time, its rows and who asked. The names of the deleted files are left out, as a second
+/// write of the record after a cut can add to them.
+fn same_record(one: &Redaction, two: &Redaction) -> bool {
+    (
+        one.job,
+        one.request,
+        one.column,
+        one.at_ms,
+        one.rows,
+        &one.who,
+    ) == (
+        two.job,
+        two.request,
+        two.column,
+        two.at_ms,
+        two.rows,
+        &two.who,
+    )
+}
+
 /// The redactions of the target of a restore, read only and with no look at a clock: each
 /// retained record of its part at `part`, each marked where a record of the staged part `archive`
-/// equals it, and the job file at `job`. The tree of the target holds the job file: the state root
-/// on a disk, the runtime folder in memory mode. `job` is None where the place of the tree does
-/// not read. Two equal records of the target take two equal records of the archive for their
-/// marks.
+/// is of the same request ([`same_record`]), and the job file at `job`. The tree of the target
+/// holds the job file: the state root on a disk, the runtime folder in memory mode. `job` is None
+/// where the place of the tree does not read. Each record of the archive gives one mark.
 #[must_use]
 pub fn target_redactions(
     part: &Path,
@@ -1045,17 +1065,17 @@ pub fn target_redactions(
     let staged = archive
         .ok_or_else(|| "the archive holds no part of the query log".to_owned())
         .and_then(|archive| {
-            crate::part::read_redactions(archive).map_err(|error| error.to_string())
+            crate::part::read_redactions(archive, None).map_err(|error| error.to_string())
         });
     let no_mark = staged.as_ref().err().cloned();
     let mut left = staged.unwrap_or_default();
-    let records = crate::part::read_redactions(part)
+    let records = crate::part::read_redactions(part, None)
         .map_err(|error| error.to_string())
         .map(|records| {
             records
                 .into_iter()
                 .map(|record| {
-                    let equal = left.iter().position(|one| *one == record);
+                    let equal = left.iter().position(|one| same_record(one, &record));
                     if let Some(at) = equal {
                         left.swap_remove(at);
                     }
