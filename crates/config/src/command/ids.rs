@@ -201,6 +201,17 @@ pub(crate) fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
         Payload::AcmeRecord(record) => record.hash(hasher),
         Payload::RecordChange(change) => change.hash(hasher),
         Payload::ConvertZone(convert) => convert.hash(hasher),
+        Payload::CatalogSync { catalog, release } => {
+            hasher.update(b"catalog-sync");
+            field(catalog.as_str().as_bytes(), hasher);
+            field(
+                release
+                    .as_ref()
+                    .map_or(&[][..], |digest| &digest.as_bytes()[..]),
+                hasher,
+            );
+            hasher.update([u8::from(release.is_some())]);
+        }
         Payload::SerialMove { zone } => {
             hasher.update(b"serial-move");
             field(zone.as_str().as_bytes(), hasher);
@@ -339,6 +350,11 @@ pub(super) const SUMMARY_SHOWN: usize = 10;
 /// the list.
 const SUMMARY_BYTES: usize = 1024;
 
+/// The start of the summary of every sync of a secondary catalog zone, which names its catalog
+/// next. The row of a command keeps its summary and no payload, so a start tells a staged sync by
+/// it. No other payload gives a summary that starts so.
+pub(crate) const SYNC_SUMMARY: &str = "sync the members of the secondary catalog zone ";
+
 /// What the audit log shows for a payload.
 pub(crate) fn summarize(payload: &Payload) -> String {
     match payload {
@@ -417,6 +433,10 @@ pub(crate) fn summarize(payload: &Payload) -> String {
         Payload::AcmeRecord(record) => record.summary(),
         Payload::RecordChange(change) => change.summary(),
         Payload::ConvertZone(convert) => convert.summary(),
+        Payload::CatalogSync { catalog, release } => match release {
+            Some(digest) => format!("{SYNC_SUMMARY}{catalog}, releasing the plan {digest}"),
+            None => format!("{SYNC_SUMMARY}{catalog}"),
+        },
         Payload::SerialMove { zone } => {
             format!("move the serial of zone {zone} past the serial that it served")
         }

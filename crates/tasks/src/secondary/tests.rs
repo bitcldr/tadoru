@@ -21,6 +21,10 @@ mod again;
 #[cfg(debug_assertions)]
 mod asked;
 mod asks;
+// A manager takes a secondary catalog zone through a switch that a build with debug assertions
+// alone holds.
+#[cfg(debug_assertions)]
+mod catalog_reset;
 mod deadline;
 mod downstream;
 #[cfg(debug_assertions)]

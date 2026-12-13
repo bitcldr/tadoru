@@ -41,6 +41,10 @@ impl Locked<'_> {
         let mut ids: Vec<&ZoneId> = unserved.secondaries.iter().collect();
         ids.sort();
         for id in ids {
+            // A fresh member of a sync of a catalog zone takes no copy, the one at its id included.
+            if self.fresh_in_sync(id) {
+                continue;
+            }
             let Some(held) = self.zone_book().held_copy(id) else {
                 continue;
             };

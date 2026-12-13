@@ -1325,6 +1325,9 @@ fn edits_of(payload: &Payload, out: &mut Vec<(PathBuf, Edit)>) {
         | Payload::RecordChange(_)
         | Payload::SerialMove { .. }
         | Payload::RecordExpiry { .. } => {}
+        // The sync of a catalog zone is the server's, and the applier lowers it into a batch of
+        // its files under its lock, which this then reads as any batch.
+        Payload::CatalogSync { .. } => {}
     }
 }
 

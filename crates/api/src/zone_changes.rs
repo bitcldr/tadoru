@@ -1185,6 +1185,8 @@ fn keep_name_and_kind(id: &zone::ZoneId, payload: &config::Payload) -> Result<()
             // A convert names no key of zone.toml here: it changes the kind through a route of its
             // own, and PATCH still refuses kind.
             config::Payload::ConvertZone(_) => {}
+            // The sync of a catalog zone is no request of a route.
+            config::Payload::CatalogSync { .. } => {}
         }
     }
     let mut named = Vec::new();

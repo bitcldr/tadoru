@@ -190,6 +190,11 @@ const WRITES: &[Write] = &[
                 "crates/config/src/command/witness/tests/root_starts.rs",
                 "a fixture: the copy of the root that a start finds on the disk, as a load left it",
             ),
+            (
+                "crates/config/src/command/catalog_sync/fixture.rs",
+                "a fixture: the temporary file of a copy that a load takes, and a copy that a run \
+                 before left",
+            ),
         ],
     ),
     (

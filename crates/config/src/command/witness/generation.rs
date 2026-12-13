@@ -55,6 +55,9 @@ pub(in crate::command) fn class_of(payload: &Payload) -> Class {
         | Payload::Batch(_) => Class::Edit,
         // A primary that a convert makes meets the gate as a new zone of the API does.
         Payload::ConvertZone(_) => Class::Edit,
+        // The applier lowers a sync of a catalog zone into a batch of the files of its members
+        // before the gate reads it, so this names it for the `match` alone.
+        Payload::CatalogSync { .. } => Class::Edit,
         Payload::Rollback { .. } | Payload::Adopt => Class::PutBack,
         Payload::Thaw { .. } | Payload::Checkpoint { .. } => Class::JournalBound,
         // None of these makes a revision, and `refuse_no_revision` turns each away before a

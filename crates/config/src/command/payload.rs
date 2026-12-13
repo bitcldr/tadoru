@@ -130,4 +130,12 @@ pub enum Payload {
     /// revision that keeps its apex, and move it to a new id where one is named. The applier builds
     /// the files from the running revision under its lock (`ConfigManager::convert_step`).
     ConvertZone(crate::command::convert::ConvertZone),
+    /// Bring the members of the secondary catalog zone `catalog` to the copy of it that the
+    /// applier holds, in one revision. `release` passes a plan that waits, where its digest is the
+    /// one named. The applier plans and builds the files of the members under its lock, and the
+    /// sync goes through `ZonesHandle::submit_catalog_sync` alone.
+    CatalogSync {
+        catalog: zone::ZoneId,
+        release: Option<zone::catalog::PlanDigest>,
+    },
 }

@@ -84,6 +84,8 @@ pub use command::fail_journal_step_for_tests;
 pub use command::fail_next_thaw_append_for_tests;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use command::older_build_for_tests;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use command::secondary_catalogs_for_tests;
 pub use command::{
     Against, Applied, CheckedChange, Checkpointed, Command, CommandError, CommandOutcome,
     ConfigManager, Cut, CutDecision, DifferenceLists, DryRun, Freeze, Gone, Granting,
@@ -109,6 +111,8 @@ pub use command::convert::{
     ConvertLists, ConvertZone, NoPair, Source as ConvertSource, Target, convert_lists,
     convert_source,
 };
+// The sync of a secondary catalog zone, which the task of a secondary calls.
+pub use command::catalog_sync::{PlanRead, SyncEnded, Synced, Unplanned};
 // The deletion of the files of a copy, which the task of a secondary calls.
 pub use command::copies::CopyFiles;
 // The load and the check that the refresh task of a secondary asks for.

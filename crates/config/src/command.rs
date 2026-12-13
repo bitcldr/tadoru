@@ -362,6 +362,7 @@ mod attempts;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod blocks_tests;
 mod builders;
+pub mod catalog_sync;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod check_hook_tests;
@@ -427,6 +428,8 @@ pub use crate::command::journal::updates::{
 };
 pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
 pub(in crate::command) use applying::Locked;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use builders::secondary_catalogs_for_tests;
 pub use handles::{StoppedHandle, WitnessHandle, ZonesHandle};
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use hooks::older_build_for_tests;
@@ -609,6 +612,9 @@ pub struct ConfigManager {
     /// It stays out of the book of the zones: the sampler of the metrics writes its gauge with no
     /// gate, through [`ZonesHandle::journal_transactions`].
     checkpoints: Mutex<zone_files::checkpoint::Checkpoints>,
+    /// The sync of a secondary catalog zone that the applier prepared under its lock, which the
+    /// stage of its revision takes (`command/catalog_sync.rs`). `None` outside that one step.
+    catalog_sync: Mutex<Option<catalog_sync::Prepared>>,
     /// The zones due for the prune of their journal, with the moment each became due
     /// (`command/prune/journal_prune.rs`).
     /// It stays out of the book of the zones: the prune tick writes it after it lets the gate go,
@@ -745,6 +751,7 @@ impl ConfigManager {
             logged_waiting: Mutex::default(),
             logged_moves: Mutex::default(),
             checkpoints: Mutex::default(),
+            catalog_sync: Mutex::default(),
             prunes: Mutex::default(),
             clock: None,
             ledger_frame: Mutex::default(),
@@ -1225,8 +1232,11 @@ impl ConfigManager {
     ) -> Result<(), CommandError> {
         // A change of the records of a zone keeps its own row, which no refusal of this path
         // writes.
+        // A sync of a catalog zone is built under the lock by its own entry, so no refusal of
+        // this path records one.
         if let Some(command) = keyed {
             refuse_no_revision(&command.payload, &self.roots)?;
+            self.refuse_any_sync(&command.payload)?;
         }
         let _applying = self.hold_applying()?;
         if let Some(command) = keyed
@@ -2007,6 +2017,8 @@ impl ConfigManager {
         // found a `ZoneUpdate` sent here taking revision 2 and leaving a refused row with it. A
         // batch and a thaw are read through, and the refusal names the entry point.
         refuse_no_revision(&command.payload, &self.roots)?;
+        // A sync of a catalog zone is built under the lock by its own entry, before any row.
+        self.refuse_unprepared_sync(&command.payload)?;
         // A rollback over a frozen zone meets the freeze first, even where the record of the running
         // revision does not read and the gate below refuses for that: the blind check of
         // `command/hand_edit.rs`. Review found such a rollback answered as a record that does not
@@ -2274,6 +2286,14 @@ impl crate::command::Locked<'_> {
         revision: u64,
         now: i64,
     ) -> Result<Flipped, CommandError> {
+        // A sync of a catalog zone is the batch of the files of its members from here on, so each
+        // check of a revision reads those files. Its row keeps the summary of the sync.
+        let lowered = match &command.payload {
+            Payload::CatalogSync { .. } => Some(self.lowered_sync(command)?),
+            _ => None,
+        };
+        let syncing = lowered.is_some();
+        let command = lowered.as_ref().unwrap_or(command);
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         let mut next = self.next_set(command, current, now)?;
         // What the set changes goes into the row of the command once, after the checks: the set as
@@ -2343,6 +2363,11 @@ impl crate::command::Locked<'_> {
         let generation = staged.generation().clone();
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         crash_point(CrashBefore::Mark);
+        // The copies at the ids of the fresh members of a sync go before the mark: a start
+        // activates a staged row, so no start can serve such a copy for the new member.
+        if syncing {
+            self.fresh_copies_removed()?;
+        }
 
         // 3. Mark it staged, with what was staged, so a restart can finish it.
         self.control.stage(&command.id, &generation.to_bytes()?)?;
@@ -2368,6 +2393,11 @@ impl crate::command::Locked<'_> {
             line.log();
         }
         self.generations.activate(staged)?;
+        // Before the publish, so a commit hook that panics cannot leave the old copy of a fresh
+        // member in the book for the next revision to take.
+        if syncing {
+            self.fresh_copies_dropped(revision);
+        }
         #[cfg(test)]
         crash_point(CrashBefore::UnmovedWarning);
         for (zone, before, after) in unmoved {
@@ -3990,7 +4020,8 @@ fn is_hand_edit(payload: &Payload) -> bool {
         | Payload::AcmeRecord(_)
         | Payload::RecordChange(_)
         | Payload::SerialMove { .. }
-        | Payload::RecordExpiry { .. } => false,
+        | Payload::RecordExpiry { .. }
+        | Payload::CatalogSync { .. } => false,
     }
 }
 
@@ -4071,6 +4102,9 @@ fn touched_paths(payload: &Payload, paths: &mut impl Extend<PathBuf>) {
         | Payload::SerialMove { .. }
         | Payload::RecordExpiry { .. }
         | Payload::Rollback { .. } => {}
+        // Its files come from the plan under the lock, and the applier lowers it into a batch of
+        // them before any reader of its paths runs.
+        Payload::CatalogSync { .. } => {}
     }
 }
 
@@ -4316,6 +4350,17 @@ fn apply_payload(
                 ),
             )));
         }
+        // The files of a sync come from the plan of the applier, which lowers it under its lock.
+        Payload::CatalogSync { catalog, .. } => {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &roots.config.path,
+                "payload",
+                format!(
+                    "the sync of the secondary catalog zone {catalog} is built by the applier, \
+                     and goes through submit_catalog_sync"
+                ),
+            )));
+        }
         // And for an expiry sweep, which the server alone decides.
         Payload::RecordExpiry { zone, .. } => {
             return Err(CommandError::Invalid(ConfigError::invalid(
@@ -4448,7 +4493,8 @@ pub fn edit_text(file: &Path, text: &str, payload: &Payload) -> Result<String, C
         | Payload::RecordChange(_)
         | Payload::SerialMove { .. }
         | Payload::RecordExpiry { .. }
-        | Payload::ConvertZone(_) => {
+        | Payload::ConvertZone(_)
+        | Payload::CatalogSync { .. } => {
             return Err(CommandError::Invalid(ConfigError::invalid(
                 file,
                 "payload",
@@ -5769,8 +5815,17 @@ impl crate::command::Locked<'_> {
         {
             return Ok(Finished::Unservable(problem.to_string()));
         }
+        // A member that a sync makes fresh takes no copy. The sync deleted the copy before the
+        // row said `staged`, but the revision before can have run on since and installed one
+        // again, so the start deletes it again before the flip. A start that the flip outlives
+        // finds the pointer on the revision, and deletes nothing more.
+        if catalog_sync::is_sync_summary(&command.summary) {
+            self.staged_fresh_removed(generation.parent_revision, &files, &snapshot)?;
+        }
 
         self.generations.activate(staged)?;
+        #[cfg(test)]
+        crash_point(CrashBefore::Finished);
         Ok(Finished::Activated)
     }
 }
@@ -5984,6 +6039,8 @@ pub(crate) enum CrashBefore {
     /// Past the flip, before the warnings of a hand edit whose serial did not move.
     UnmovedWarning,
     Projection,
+    /// Past the flip of a staged revision that a start finishes, before its row says `activated`.
+    Finished,
 }
 
 /// A step of a test, given the place of the command that comes next ([`BEFORE_COMMAND`]).

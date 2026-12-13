@@ -308,6 +308,21 @@ impl ZoneBook {
         generations.held.get(id).cloned()
     }
 
+    /// Give the secondary zone `id` at `apex` the generation `revision`, a revision just
+    /// activated that makes it a new zone at the same apex: a fresh member of the sync of a
+    /// catalog zone. A try that started for the zone before is refused, and the refresh task
+    /// follows it as a new zone.
+    pub(in crate::command) fn renew_generation(
+        &self,
+        id: &zone::ZoneId,
+        apex: &dns_proto::Name<'static>,
+        revision: u64,
+    ) {
+        self.generations_held()
+            .held
+            .insert(id.clone(), (apex.clone(), revision));
+    }
+
     fn generations_held(&self) -> std::sync::MutexGuard<'_, Generations> {
         self.generations
             .lock()
