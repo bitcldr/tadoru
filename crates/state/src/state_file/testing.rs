@@ -11,7 +11,7 @@
 use std::path::Path;
 
 #[cfg(any(test, debug_assertions))]
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
 use sqlite_base::part;
 
 use super::StateFileError;
@@ -133,6 +133,145 @@ pub fn witness_dropped(state_root: &Path) -> Result<(), StoreError> {
         statements.push_str(&format!("DROP TABLE IF EXISTS \"{table}\";"));
     }
     statements.push_str("DELETE FROM schema_parts WHERE part = 'serials'; COMMIT;");
+    connection.execute_batch(&statements).map_err(failed)
+}
+
+/// Write the rows of the part `query_log` in the state file of `state_root` by hand, as the log
+/// writes them: a store row, the reserved end `reserved`, and one record of a redaction for each of
+/// `records`, its job, its request and who asked. The file and its part stand already.
+///
+/// # Errors
+///
+/// The errors of the open and of the writes.
+#[cfg(any(test, debug_assertions))]
+pub fn query_log_logged(
+    state_root: &Path,
+    reserved: i64,
+    records: &[(i64, i64, &str)],
+) -> Result<(), StoreError> {
+    let path = state_root.join(part::FILE);
+    let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
+    let connection =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(failed)?;
+    connection
+        .execute_batch(&format!(
+            "INSERT OR REPLACE INTO query_log_store VALUES \
+             (1, x'000102030405060708090a0b0c0d0e0f', 1000, 0);
+             INSERT OR REPLACE INTO query_log_ids VALUES (1, {reserved});"
+        ))
+        .map_err(failed)?;
+    for (job, request, who) in records {
+        connection
+            .execute(
+                "INSERT INTO query_log_redactions (job, request, at, column_name, rows, who, \
+                 deleted) VALUES (?1, ?2, 5, 'name', 3, ?3, '[]')",
+                rusqlite::params![job, request, who],
+            )
+            .map_err(failed)?;
+    }
+    Ok(())
+}
+
+/// The reserved end of a part `query_log`, and the job, the request and who asked of each of its
+/// records, in the order of their ids.
+pub type QueryLogRows = (Option<i64>, Vec<(i64, i64, String)>);
+
+/// The rows of the part `query_log` of the state file at `file`, read by hand: the reserved end,
+/// and the job, the request and who asked of each record of a redaction, in the order of their
+/// ids. None where the file holds no part.
+///
+/// # Errors
+///
+/// The errors of the open and of the reads.
+#[cfg(any(test, debug_assertions))]
+pub fn query_log_read(file: &Path) -> Result<Option<QueryLogRows>, StoreError> {
+    let failed = |error: rusqlite::Error| StoreError::unopenable(file, &error);
+    let connection = Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(failed)?;
+    let made: Option<i64> = connection
+        .query_row(
+            "SELECT version FROM schema_parts WHERE part = 'query_log'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(failed)?;
+    if made.is_none() {
+        return Ok(None);
+    }
+    let reserved = connection
+        .query_row("SELECT reserved FROM query_log_ids", [], |row| row.get(0))
+        .optional()
+        .map_err(failed)?;
+    let mut statement = connection
+        .prepare("SELECT job, request, who FROM query_log_redactions ORDER BY id")
+        .map_err(failed)?;
+    let records = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(failed)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(failed)?;
+    Ok(Some((reserved, records)))
+}
+
+/// Damage a page of the records of the part `query_log` in the state file of `state_root`, closed
+/// and with no `-wal`: 400 long records go in by hand, and the first page past the second that
+/// holds one is filled with bytes that no page holds. Every other part keeps its pages.
+///
+/// # Errors
+///
+/// The errors of the open, of the writes and of the file.
+#[cfg(any(test, debug_assertions))]
+pub fn query_log_page_damaged(state_root: &Path) -> Result<(), StoreError> {
+    let path = state_root.join(part::FILE);
+    let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
+    let connection =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(failed)?;
+    connection
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400)
+             INSERT INTO query_log_redactions (job, request, at, column_name, rows, who, deleted)
+             SELECT 100 + i, 0, i, 'name', 1, 'needle-of-the-records-' || printf('%0200d', i), NULL
+             FROM n;
+             PRAGMA journal_mode = DELETE;",
+        )
+        .map_err(failed)?;
+    connection.close().map_err(|(_, error)| failed(error))?;
+    let mut bytes =
+        std::fs::read(&path).map_err(|error| StoreError::failed("reading a state file", &error))?;
+    let needle = b"needle-of-the-records-";
+    let page = (2..bytes.len() / 4096)
+        .find(|page| {
+            bytes[page * 4096..(page + 1) * 4096]
+                .windows(needle.len())
+                .any(|window| window == needle)
+        })
+        .ok_or_else(|| StoreError::failed("damaging a state file", &"no page holds a record"))?;
+    bytes[page * 4096..(page + 1) * 4096].fill(0x5a);
+    std::fs::write(&path, bytes)
+        .map_err(|error| StoreError::failed("damaging a state file", &error))
+}
+
+/// Drop the part `query_log` from the state file of `state_root` by hand, with every other part
+/// kept: the file of a build before the part moved into it, which the next start gives the part.
+///
+/// # Errors
+///
+/// The errors of the open and of the drop.
+#[cfg(any(test, debug_assertions))]
+pub fn query_log_dropped(state_root: &Path) -> Result<(), StoreError> {
+    let path = state_root.join(part::FILE);
+    let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
+    let connection =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(failed)?;
+    let mut statements = String::from("BEGIN;");
+    for table in sqlite_base::part::Part::QueryLog.tables() {
+        statements.push_str(&format!("DROP TABLE IF EXISTS \"{table}\";"));
+    }
+    statements.push_str("DELETE FROM schema_parts WHERE part = 'query_log'; COMMIT;");
     connection.execute_batch(&statements).map_err(failed)
 }
 
@@ -516,7 +655,11 @@ pub fn restored_in_place(
             });
         }
     }
-    let sources = super::BuildSources { accounts, witness };
+    let sources = super::BuildSources {
+        accounts,
+        witness,
+        query_log: super::QueryLogSource::Node,
+    };
     let build = super::restore_build(state_root, state_root, &sources)?;
     let built = super::restore_built(build, &ledger.path().join(part::FILE))?;
     let pinned = crate::backup::PinnedRoot::open(state_root)?;

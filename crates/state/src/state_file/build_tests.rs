@@ -186,6 +186,7 @@ fn a_build_over_an_absent_node_file_holds_the_parts_of_a_node_with_none() {
             let sources = BuildSources {
                 accounts: None,
                 witness,
+                query_log: super::QueryLogSource::Node,
             };
             let made = built(target, root.path(), &sources).unwrap();
             assert_eq!(made.file, target.join(RESTORE_FILE));
@@ -221,6 +222,7 @@ fn a_build_over_an_absent_node_file_holds_the_parts_of_a_node_with_none() {
     let sources = BuildSources {
         accounts: Some(&archive),
         witness: RestoreWitness::Unmade,
+        query_log: super::QueryLogSource::Node,
     };
     let made = built(root.path(), root.path(), &sources).unwrap();
     assert_eq!(made.accounts, AccountsRestored::Made);
@@ -249,6 +251,7 @@ fn a_build_over_a_valid_node_file_copies_its_parts_and_leaves_it_as_it_was() {
         let sources = BuildSources {
             accounts: from,
             witness: RestoreWitness::Kept,
+            query_log: super::QueryLogSource::Node,
         };
         let made = built(target.path(), root.path(), &sources).unwrap();
         assert_eq!(accounts(&made.file), [zone]);
@@ -270,10 +273,13 @@ fn a_build_over_a_valid_node_file_copies_its_parts_and_leaves_it_as_it_was() {
 
 /// A file of the node that is no database refuses a build that keeps its accounts, with the part
 /// named, and leaves no build. A build that takes the accounts of the archive needs no read of
-/// them, but it keeps the part of the query log of the node, which does not read either, so it
-/// refuses with that part named, and says that no start salvages the file. The node file stays the
-/// same byte for byte. Breaks: take a header that does not read as no part; make the part of the
-/// query log empty in its place; say that a start salvages a file whose accounts do not copy.
+/// them, but one that keeps the part of the query log of the node refuses with that part named,
+/// and says that no start salvages the file. A build that takes the accounts of the archive and
+/// makes the part of the query log empty, as a restore of a tree with no part, reads nothing of the
+/// node, and its witness comes back with the mark of a lost history. The node file stays the same
+/// byte for byte. Breaks: take a header that does not read as no part; make the part of the query
+/// log empty in place of the part of the node; say that a start salvages a file whose accounts do
+/// not copy.
 #[test]
 fn a_build_over_a_damaged_node_file_refuses_or_marks_and_leaves_it_as_it_was() {
     let root = tempfile::tempdir().unwrap();
@@ -282,6 +288,7 @@ fn a_build_over_a_damaged_node_file_refuses_or_marks_and_leaves_it_as_it_was() {
     let sources = BuildSources {
         accounts: None,
         witness: RestoreWitness::Kept,
+        query_log: super::QueryLogSource::Node,
     };
     let refused = built(root.path(), root.path(), &sources).unwrap_err();
     assert!(
@@ -297,6 +304,7 @@ fn a_build_over_a_damaged_node_file_refuses_or_marks_and_leaves_it_as_it_was() {
     let sources = BuildSources {
         accounts: Some(&archive),
         witness: RestoreWitness::Kept,
+        query_log: super::QueryLogSource::Node,
     };
     let refused = built(root.path(), root.path(), &sources).unwrap_err();
     assert!(
@@ -306,6 +314,21 @@ fn a_build_over_a_damaged_node_file_refuses_or_marks_and_leaves_it_as_it_was() {
     );
     assert!(builds(root.path()).is_empty());
     assert_eq!(bytes_of(root.path()), before);
+    let sources = BuildSources {
+        query_log: super::QueryLogSource::Empty,
+        ..sources
+    };
+    let made = built(root.path(), root.path(), &sources).unwrap();
+    assert_eq!(accounts(&made.file), ["archive"]);
+    assert!(
+        matches!(&made.witness, WitnessRestored::Marked { problem: Some(_), moved } if moved.is_empty()),
+        "{:?}",
+        made.witness
+    );
+    assert!(history_lost(&made.file).is_some());
+    let mut after = bytes_of(root.path());
+    after.retain(|(name, _)| name != RESTORE_FILE);
+    assert_eq!(after, before);
 }
 
 /// A kept part of the query log of the node whose row breaks its rule, in a file whose accounts
@@ -329,6 +352,7 @@ fn a_kept_part_of_the_query_log_whose_row_does_not_read_refuses_until_a_start_sa
     let sources = BuildSources {
         accounts: None,
         witness: RestoreWitness::Kept,
+        query_log: super::QueryLogSource::Node,
     };
     let target = tempfile::tempdir().unwrap();
     let refused = built(target.path(), root.path(), &sources).unwrap_err();
@@ -376,6 +400,7 @@ fn a_build_over_an_older_node_part_migrates_the_build_alone() {
     let sources = BuildSources {
         accounts: None,
         witness: RestoreWitness::Kept,
+        query_log: super::QueryLogSource::Node,
     };
     let made = built(target.path(), root.path(), &sources).unwrap();
     assert_eq!(made.witness, WitnessRestored::Kept);
@@ -443,6 +468,7 @@ fn a_build_over_a_node_of_four_parts_makes_the_part_as_a_start_makes_it() {
     let sources = BuildSources {
         accounts: None,
         witness: RestoreWitness::Kept,
+        query_log: super::QueryLogSource::Node,
     };
     let made = built(target.path(), root.path(), &sources).unwrap();
     assert_eq!(bytes_of(root.path()), before);
@@ -467,6 +493,7 @@ fn a_failure_in_the_build_leaves_no_build_and_the_node_as_it_was() {
     let sources = BuildSources {
         accounts: None,
         witness: RestoreWitness::Kept,
+        query_log: super::QueryLogSource::Node,
     };
     for (part, _) in PARTS {
         hooks::fail_at(Some(part));
@@ -553,6 +580,7 @@ fn a_build_over_a_hot_journal_or_a_log_with_no_index_reads_a_copy() {
         let sources = BuildSources {
             accounts: None,
             witness: RestoreWitness::Kept,
+            query_log: super::QueryLogSource::Node,
         };
         let made = built(target.path(), root.path(), &sources)
             .unwrap_or_else(|error| panic!("{zones:?}: {error}"));
@@ -588,6 +616,7 @@ fn accounts_of_the_node_past_the_build_refuse_as_a_later_build() {
     let sources = BuildSources {
         accounts: None,
         witness: RestoreWitness::Unmade,
+        query_log: super::QueryLogSource::Node,
     };
     let refused = restore_build(root.path(), root.path(), &sources).unwrap_err();
     assert!(
@@ -657,6 +686,7 @@ fn a_lost_witness_keeps_the_rows_and_the_first_mark_of_the_node() {
         let sources = BuildSources {
             accounts: None,
             witness: LOST,
+            query_log: super::QueryLogSource::Node,
         };
         let made = built(target.path(), root.path(), &sources).unwrap();
         match kept {
@@ -696,6 +726,7 @@ fn a_copy_that_does_not_recover_names_the_node_file() {
     let sources = BuildSources {
         accounts: None,
         witness: RestoreWitness::Kept,
+        query_log: super::QueryLogSource::Node,
     };
     hooks::fail_recovery();
     let refused = restore_build(target.path(), root.path(), &sources).unwrap_err();
@@ -719,6 +750,7 @@ fn the_build_holds_no_copy_of_the_node() {
     let sources = BuildSources {
         accounts: None,
         witness: RestoreWitness::Kept,
+        query_log: super::QueryLogSource::Node,
     };
     let build = restore_build(target.path(), root.path(), &sources).unwrap();
     let held: Vec<String> = std::fs::read_dir(build.folder())
@@ -748,6 +780,7 @@ fn a_build_deletes_the_folders_that_a_stopped_build_left() {
     let sources = BuildSources {
         accounts: None,
         witness: RestoreWitness::Kept,
+        query_log: super::QueryLogSource::Node,
     };
     let build = restore_build(root.path(), root.path(), &sources).unwrap();
     assert_eq!(
@@ -761,4 +794,121 @@ fn a_build_deletes_the_folders_that_a_stopped_build_left() {
     let ledger = ledger_file();
     restore_built(build, &ledger.1).unwrap();
     assert!(builds(root.path()).is_empty());
+}
+
+/// The part `query_log` alone of a state file of `root`, with the reserved end `reserved` and one
+/// record of `who`, by the snapshot of a backup into `staging`.
+fn archive_query_log(staging: &Path, who: &str, reserved: i64) -> PathBuf {
+    let other = tempfile::tempdir().unwrap();
+    testing::state_file(other.path()).unwrap();
+    testing::query_log_logged(other.path(), reserved, &[(1, 0, who)]).unwrap();
+    match super::query_log_snapshot(other.path(), staging).unwrap() {
+        super::QueryLogSnapshot::Copied(copy) => copy,
+        super::QueryLogSnapshot::LeftOut(why) => panic!("{why}"),
+    }
+}
+
+/// The source of the part `query_log` of a build: the part of the archive, empty, or the part of
+/// the node, each with its rows in the built file. Breaks: take the part of the node for every
+/// source; make the part of the archive empty.
+#[test]
+fn a_build_takes_the_part_of_the_query_log_from_its_source() {
+    use super::QueryLogSource;
+    let staging = tempfile::tempdir().unwrap();
+    let archive = archive_query_log(staging.path(), "archive", 1 << 20);
+    for (source, wanted) in [
+        (
+            QueryLogSource::Archive(&archive),
+            Some((Some(1 << 20), vec![(1, 0, String::from("archive"))])),
+        ),
+        (QueryLogSource::Empty, Some((None, Vec::new()))),
+        (
+            QueryLogSource::Node,
+            Some((Some(1 << 22), vec![(1, 0, String::from("node"))])),
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        node(root.path(), "node");
+        testing::query_log_logged(root.path(), 1 << 22, &[(1, 0, "node")]).unwrap();
+        let sources = BuildSources {
+            accounts: None,
+            witness: RestoreWitness::Unmade,
+            query_log: source,
+        };
+        let made = built(root.path(), root.path(), &sources).unwrap();
+        assert_eq!(
+            testing::query_log_read(&made.file).unwrap(),
+            wanted,
+            "{source:?}"
+        );
+    }
+}
+
+/// 23c: a part of the archive that does not read refuses the build with the words of an archive
+/// part, never as a part that a start salvages, and leaves no folder of a build. Break: make the
+/// part empty.
+#[test]
+fn an_archive_part_that_does_not_read_refuses_before_the_mark() {
+    let staging = tempfile::tempdir().unwrap();
+    let archive = archive_query_log(staging.path(), "archive", 1 << 20);
+    Connection::open(&archive)
+        .unwrap()
+        .execute(
+            "UPDATE query_log_redactions SET who = CAST(x'c328ff' AS TEXT)",
+            [],
+        )
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    node(root.path(), "node");
+    let before = bytes_of(root.path());
+    let sources = BuildSources {
+        accounts: None,
+        witness: RestoreWitness::Unmade,
+        query_log: super::QueryLogSource::Archive(&archive),
+    };
+    let refused = built(root.path(), root.path(), &sources)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("the part query_log of the archive, does not read")
+            && refused.contains("not one to restore")
+            && !refused.contains("Start the server once"),
+        "{refused}"
+    );
+    assert_eq!(builds(root.path()), Vec::<String>::new());
+    assert_eq!(bytes_of(root.path()), before);
+}
+
+/// 23: a part of the node that the build keeps and that does not read refuses the build, with the
+/// node file named, no byte of it changed, and the word that a start salvages the file, whose
+/// accounts and ledger copy. A node file of four parts gives the part at its steps, empty. Breaks:
+/// make the part empty in place of the part that does not read; a check of the rows with no gate
+/// on the version; say that no start salvages it.
+#[test]
+fn a_kept_part_of_the_query_log_of_the_node_that_does_not_read_refuses() {
+    let sources = BuildSources {
+        accounts: None,
+        witness: RestoreWitness::Unmade,
+        query_log: super::QueryLogSource::Node,
+    };
+    let root = tempfile::tempdir().unwrap();
+    node(root.path(), "node");
+    testing::query_log_page_damaged(root.path()).unwrap();
+    let before = bytes_of(root.path());
+    let refused = built(root.path(), root.path(), &sources).unwrap_err();
+    assert!(
+        matches!(&refused, StateFileError::KeptQueryLogDamaged { path, salvaged: true, .. }
+            if *path == root.path().join(FILE)),
+        "{refused}"
+    );
+    assert_eq!(builds(root.path()), Vec::<String>::new());
+    assert_eq!(bytes_of(root.path()), before);
+    let root = tempfile::tempdir().unwrap();
+    node(root.path(), "node");
+    testing::query_log_dropped(root.path()).unwrap();
+    let made = built(root.path(), root.path(), &sources).unwrap();
+    assert_eq!(
+        testing::query_log_read(&made.file).unwrap(),
+        Some((None, Vec::new()))
+    );
 }

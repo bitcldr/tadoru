@@ -92,7 +92,7 @@ fn a_restore_stages_in_its_state_root_and_puts_the_tree_in_place() {
     let mut wanted: Vec<String> = COPIED
         .iter()
         .map(|path| path.strip_prefix("telemetry/").unwrap().to_owned())
-        .chain([ROLLUPS_LOCK.to_owned(), sqlite_base::part::FILE.to_owned()])
+        .chain([ROLLUPS_LOCK.to_owned()])
         .collect();
     wanted.sort();
     assert_eq!(files_below(&target.join(TREE)), wanted);
@@ -312,10 +312,10 @@ fn a_query_log_left_out_holds_back_its_tree() {
     assert_eq!(files_below(&target.join(TREE)), before);
 }
 
-/// A move from memory: the tree in the state root may hold the part, its side files, its make and
-/// `rollups.lock` alone, which stay there while the log runs in memory. Any other file under
-/// `telemetry/` is an old copy of the tree, and the restore refuses and names it. Break: count only
-/// `log/` and `rollups/` as an old copy.
+/// A move from memory: the tree in the state root may hold `rollups.lock` and the file of the part of
+/// an earlier build with its side files and its make alone, which hold no row of the log. Any other
+/// file under `telemetry/` is an old copy of the tree, and the restore refuses and names it. Break:
+/// count only `log/` and `rollups/` as an old copy.
 #[test]
 fn a_move_from_memory_over_an_old_copy_of_the_tree_refuses() {
     let (dir, what, archive, target) = a_target();

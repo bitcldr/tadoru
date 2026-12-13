@@ -23,7 +23,7 @@ fn steps(part: Part) -> &'static [Migration] {
         Part::Control => crate::control::MIGRATIONS,
         Part::Serials => crate::witness::MIGRATIONS,
         Part::RecordTimes => crate::record_times::MIGRATIONS,
-        Part::QueryLog => &[],
+        Part::QueryLog => ::query_log::part::MIGRATIONS,
     }
 }
 
@@ -189,7 +189,13 @@ fn fill(connection: &Connection, part: Part) {
              INSERT INTO times (zone, digest, ttl, off, at)
              VALUES ('z', randomblob(32), 2147483647, 1, 253402300799)",
         ),
-        Part::QueryLog => String::new(),
+        Part::QueryLog => format!(
+            "INSERT INTO query_log_store VALUES (1, randomblob(16), 1, 0);
+             INSERT INTO query_log_ids VALUES (1, 1048577);
+             INSERT INTO query_log_redactions (job, request, at, column_name, rows, who, deleted)
+             VALUES (1, 0, 1, 'name', 3, '{who}', '[]')",
+            who = "w".repeat(512),
+        ),
     };
     connection.execute_batch(&statements).unwrap();
 }

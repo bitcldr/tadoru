@@ -102,6 +102,10 @@ pub struct Backed {
     /// `telemetry.place` names the runtime root, or does not read. A backup takes the query log only
     /// in the state root, and in memory mode the file there is an old copy.
     pub telemetry_left_out: Option<String>,
+    /// Why the archive carries the tree of the query log and no part of it,
+    /// `parts/query_log.sqlite`: the part does not read, is past the build, or is not made yet. A
+    /// restore of the archive makes the part empty.
+    pub query_log_left_out: Option<String>,
     /// Each directory or file in `pki/` whose name is that of the store of the certificate that
     /// the node makes in another case, and that is not the store. The archive does not carry it.
     pub self_signed_left_out: Vec<PathBuf>,
@@ -588,9 +592,9 @@ fn packed(
         encrypted_auth = true;
     }
 
-    // The tree of the query log, then its part, under the one hold of `prune.lock` above: no
-    // redaction changes the part after the tree and its job file are copied, so the end of the ids
-    // of the part is at or past each id of the segments.
+    // The tree of the query log, then its part, the third snapshot of the state file, under the
+    // one hold of `prune.lock` above: no redaction changes the part after the tree and its job
+    // file are copied, so the end of the ids of the part is at or past each id of the segments.
     let tree = match telemetry {
         true => Some(tree::copy(
             &what.state_root,
@@ -604,15 +608,15 @@ fn packed(
         files.push((PathBuf::from(path), staging.path().join(path)));
     }
     tree::after_tree();
-    let part = Path::new(::query_log::backup::TREE).join(sqlite_base::part::FILE);
+    let mut query_log_left_out = None;
     if tree
         .as_ref()
         .is_some_and(|copied| copied.copied_at.is_some())
-        && what.state_root.join(&part).exists()
     {
-        let copy = staging.path().join(&part);
-        online_backup(&what.state_root.join(&part), &copy)?;
-        files.push((part, copy));
+        match parts::query_log_carried(&what.state_root, staging.path())? {
+            Ok(file) => files.push(file),
+            Err(problem) => query_log_left_out = Some(problem),
+        }
     }
 
     // Every copy is in the staging directory, so the prune can go on while this seals and packs.
@@ -695,6 +699,7 @@ fn packed(
         },
         witness_left_out,
         telemetry_left_out,
+        query_log_left_out,
         self_signed_left_out,
         acme_unserved,
         tree,
@@ -1112,10 +1117,11 @@ fn staged_at(
     // review, and it was the worst defect in this file.
     let mut seen = std::collections::BTreeSet::new();
     for entry in &manifest.entries {
-        check_path(&entry.path)?;
         // The parts of the state file that a backup of this build writes, and no file of the
-        // accounts or of the ledger of an older build.
+        // accounts, of the ledger or of the part of the query log of an older build. First, so the
+        // file of an older build under the tree of the query log is refused with those words.
         written_part(&entry.path)?;
+        check_path(&entry.path)?;
         // The flag says how the file is held in the archive, and the layout says which files are
         // secrets. A secret marked as plain would be restored as it stands, and a plain file marked
         // as sealed would stay in the archive. The part `auth` is either, by whether the backup had
@@ -3256,7 +3262,7 @@ mod node_witness;
 pub use node_witness::{marked_node_witness, publish_restore};
 mod parts;
 use parts::{PARTS_DIRECTORY, under_parts, witness_entry, written_part};
-pub use parts::{accounts_entry, ledger_entry};
+pub use parts::{accounts_entry, ledger_entry, query_log_entry};
 mod query_log;
 mod safe_path;
 pub mod self_signed;

@@ -3768,10 +3768,11 @@ starts with `the state file does not open:` and names the file and the cause:
   a later build ran on this state root. Start that build again. A restore refuses such a file too,
   because the file keeps the part of the later build.
 - A damaged page that the parts share, such as the schema: the start changed nothing. A restore
-  keeps the part `query_log` of this node, which does not read then, so it refuses too, before it
-  replaces anything, and says to move the file and its side files away by hand. Do that with the
-  server stopped, then run the restore, as
-  [A restore and the state file](#a-restore-and-the-state-file) says.
+  that puts the tree of the query log of the archive in place makes a new state file, and moves the
+  damaged one aside as `state.sqlite.replaced`. A restore that keeps the query log of this node
+  keeps its part `query_log`, which does not read then, so it refuses before it replaces anything,
+  and says to move the file and its side files away by hand. Do that with the server stopped, then
+  run the restore, as [A restore and the state file](#a-restore-and-the-state-file) says.
 - A cause outside the file, such as its permissions or a full disk: fix it, and start again.
 - A publication of a new state file that a crash cut short and that cannot finish, such as
   `names a publication whose new file is gone, and no state file stands`: look at the files that it
@@ -3980,6 +3981,14 @@ then its copy, because SQLite does not say which of the two held a lock or faile
 | `copying a database: ...` with another reason | SQLite failed to read the database or to write its copy, as on an error of a disk. Check the disks of the state root and of `$TMPDIR`, and run the backup again |
 
 In each case the backup writes no archive, and an archive that was already at the output path stays as it was.
+
+A backup with the query log can still write an archive whose part of the query log stays out. It
+says `the archive carries the tree of the query log and no copy of its part, because ...`, with the
+reason: the part does not read, a later build wrote it, or the state file holds no part yet. A
+restore of that archive makes the part empty: the end of its ids and its records of redactions.
+Where the state file holds no part yet, start the server once, which makes it, then run the backup
+again. Where the part does not read, start the server once, which salvages it, then run the backup
+again.
 
 ## The lock of the certificate that the node makes, in a backup
 
@@ -4451,8 +4460,9 @@ refuses the restore with `a later build began a restore here`. Finish it with th
 every process stopped, move the marker and `state.sqlite.restore` aside, then run the archive
 again.
 
-Where the part of the times does not read, the preview says `so a new state file with no time in
-it takes its place, and the old one goes aside`. Where the
+Where the part of the times does not read, or a page that the parts share where the restore puts
+the tree of the query log of the archive in place, the preview says `so a new state file with no
+time in it takes its place, and the old one goes aside`. Where the
 archive carries accounts that the restore opens, the preview says `a new state file with the
 accounts of the archive`, and the file here goes aside. The build reads from it only what the new
 file takes from the node: the serial witness, where it stays or its rows read, and the ledger, where
@@ -4465,8 +4475,10 @@ Delete it once the restore checks out. A publication that fails after the mark, 
 permissions of the state root, starts with `the files are restored and the state file is not yet:`
 and names the cause. The mark stays. Fix the cause, then run the same archive again.
 
-A restore keeps the part `query_log` of this node, the small state of its query log, and never
-makes it empty. Where that part does not read, the restore refuses before the mark with `the part
+A restore that keeps the query log of this node keeps its part `query_log`, the small state of
+the log, and never makes it empty. A restore that puts the tree of the archive in place takes the
+part of the archive instead, or makes it empty where the archive carries no part, as
+[Backup and restore](backup.md) says, and reads nothing of the part here. Where that part does not read, the restore refuses before the mark with `the part
 query_log does not read`, and nothing is replaced. The preview gives the same refusal, and no line
 of a new state file. The end of the words says what to do:
 
@@ -4474,6 +4486,16 @@ of a new state file. The end of the words says what to do:
 | --------------------- | ---------- |
 | `Start the server once, which salvages the file and makes the part again, then run the same archive again` | The accounts and the ledger of the file still copy, so a start salvages it, with the part `query_log` empty. Start the server once, stop it, then run the same archive again |
 | `Move the file and its side files away by hand, then run the same archive again` | A page that the parts share, the accounts or the ledger do not read either, so a start refuses the file too. With the server stopped, move `state.sqlite` and each of `state.sqlite-wal`, `state.sqlite-shm` and `state.sqlite-journal` that stands to a folder outside the state root, then run the same archive again. The restore then makes a new state file, as on a state root with none. Keep the moved files until the restore checks out: they hold the accounts and the sessions of the node |
+
+These refusals of a restore come from the part of the query log of the archive, and from the
+list of the redactions that a restore of a tree reads first. Each comes before the mark, and
+nothing is replaced:
+
+| The refusal says | What to do |
+| ---------------- | ---------- |
+| `..., the part query_log of the archive, does not read: ... so this archive is not one to restore` | The copy of the part in the archive, `parts/query_log.sqlite`, is damaged, and a restore never makes it empty in its place. Restore another archive, or make a new backup |
+| `telemetry/state.sqlite is the part of the query log of an older build, which kept it in a file of its own in the tree of the log` | An older build wrote the archive, and this build restores none of its kind. Restore it with the build that wrote it, or make a new backup with this build |
+| `the scratch of the list of the redactions, which copies the part query_log of the archive and the state file of the node, needs N bytes there`, with `Nothing was replaced` | The staging folder of the restore has no room for the two copies that the list of the redactions reads. Free room there, or give the restore a `TMPDIR` with more room, then run the same archive again |
 
 ### A restore and the record of owed lists
 

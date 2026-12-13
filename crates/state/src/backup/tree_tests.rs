@@ -1,6 +1,6 @@
 //! The tree of the query log, `telemetry/`, in an archive: what a backup copies and leaves out,
-//! the holds of its copy, the bound of the manifest, the planted entries that a restore refuses,
-//! and the restore of the tree in `restore_tree_tests.rs`.
+//! the part of the log beside it in `parts/`, the holds of its copy, the bound of the manifest, the
+//! planted entries that a restore refuses, and the restore of the tree in `restore_tree_tests.rs`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -21,8 +21,9 @@ pub(super) const COPIED: [&str; 4] = [
 ];
 
 /// A tree of the query log in `state_root`, as a writer leaves it: `rollups.lock`, a month file,
-/// two segments of one day, a job file and the part, with a table of redactions. Also the names
-/// that no backup copies: a `.new` file, `set-aside/`, a name of no kind and the make of a part.
+/// two segments of one day and a job file, and the part in the state file where one stands, with a
+/// reserved end and a record of a redaction. Also the names that no backup copies: a `.new` file, `set-aside/`, a
+/// name of no kind, and the file of the part of an earlier build with its make.
 pub(super) fn a_tree(state_root: &Path) -> PathBuf {
     let tree = folder(&state_root.join(TREE), 0o700);
     folder(&tree.join("log/2026/12/11"), 0o700);
@@ -31,14 +32,14 @@ pub(super) fn a_tree(state_root: &Path) -> PathBuf {
     for (n, path) in COPIED.iter().enumerate() {
         std::fs::write(state_root.join(path), format!("file {n}")).unwrap();
     }
-    let part = rusqlite::Connection::open(tree.join(sqlite_base::part::FILE)).unwrap();
-    part.execute_batch(
-        "CREATE TABLE query_log_redactions (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, \
-         column_name TEXT NOT NULL, rows INTEGER NOT NULL, who TEXT);
-         INSERT INTO query_log_redactions (at, column_name, rows, who) VALUES (1, 'name', 3, 'a');",
-    )
-    .unwrap();
-    drop(part);
+    if state_root.join(sqlite_base::part::FILE).exists() {
+        crate::state_file::testing::query_log_logged(state_root, 1 << 20, &[(7, 0, "a")]).unwrap();
+    }
+    let older = rusqlite::Connection::open(tree.join(sqlite_base::part::FILE)).unwrap();
+    older
+        .execute_batch("CREATE TABLE query_log_ids (id INTEGER PRIMARY KEY, reserved INTEGER);")
+        .unwrap();
+    drop(older);
     std::fs::write(tree.join("log/2026/12/11/003.seg.new"), b"new").unwrap();
     folder(&tree.join("set-aside"), 0o700);
     std::fs::write(tree.join("set-aside/old.seg"), b"set aside").unwrap();
@@ -65,15 +66,22 @@ fn under_tree(manifest: &Manifest) -> Vec<String> {
     found
 }
 
-/// A backup carries the month files, the segments, the job file and the part of the tree, and the
-/// manifest says when the copy started and on which node.
+/// A backup carries the month files, the segments and the job file of the tree, and the part of the
+/// log under `parts/`, and the manifest says when the copy started and on which node.
 #[test]
 fn a_backup_carries_the_tree_and_its_part() {
     let (_dir, _what, backed) = an_archive();
     let mut wanted: Vec<String> = COPIED.iter().map(|path| (*path).to_owned()).collect();
-    wanted.push(String::from("telemetry/state.sqlite"));
     wanted.sort();
     assert_eq!(under_tree(&backed.manifest), wanted);
+    assert!(
+        backed
+            .manifest
+            .entries
+            .iter()
+            .any(|entry| entry.path == query_log_entry())
+    );
+    assert_eq!(backed.query_log_left_out, None);
     assert!(backed.manifest.telemetry_copied_at.is_some());
     assert_eq!(backed.manifest.node, Some(staging::host_name()));
     assert!(backed.tree.is_some_and(|tree| tree.damaged.is_none()));
@@ -105,6 +113,7 @@ fn a_backup_leaves_out_what_no_restore_puts_in_place() {
         "telemetry/log/2026/12/11/003.seg.new",
         "telemetry/set-aside",
         "telemetry/notes.txt",
+        "telemetry/state.sqlite",
         "telemetry/state.sqlite.make",
         "telemetry/log/2026/12/11/004.seg",
         "telemetry/log/2026/12/12",
@@ -121,7 +130,8 @@ fn a_backup_leaves_out_what_no_restore_puts_in_place() {
             || path.contains("set-aside")
             || path.contains(".new")
             || path.contains("notes")
-            || path.ends_with(".make")),
+            || path.ends_with(".make")
+            || path.ends_with(".sqlite")),
         "{carried:?}"
     );
 }
@@ -145,6 +155,10 @@ fn an_archive_with_a_planted_entry_is_refused() {
         ("telemetry/x", tree::NO_KIND),
         ("telemetry/rollups/2026-13.rollup", tree::NO_KIND),
         ("telemetry/state.sqlite-wal", ""),
+        (
+            "telemetry/state.sqlite",
+            "the part of the query log of an older build",
+        ),
         ("Telemetry/rollups/2026-12.rollup", "in another case"),
         (".restore-stage-x/y", "a name of a restore or a backup"),
         (".tadoru-backup-x/y", "a name of a restore or a backup"),
@@ -234,8 +248,8 @@ fn a_manifest_with_no_tree_keeps_the_fingerprint_of_an_older_build() {
     );
 }
 
-/// The hold of `prune.lock` stays from the copy of the tree through the online backup of its part,
-/// so no writer of a redaction takes it between the two.
+/// The hold of `prune.lock` stays from the copy of the tree through the snapshot of its part, so no
+/// writer of a redaction takes it between the two.
 #[test]
 fn the_hold_of_the_prune_spans_the_tree_and_its_part() {
     let (dir, what) = a_server_with_telemetry();
@@ -296,4 +310,209 @@ fn a_running_server_whose_tree_has_no_lock_refuses() {
         .unwrap_err()
         .to_string();
     assert!(error.contains(ROLLUPS_LOCK), "{error}");
+}
+
+/// The parts and the tables of the database at `file`, each sorted.
+fn parts_and_tables(file: &Path) -> (Vec<String>, Vec<String>) {
+    let connection = rusqlite::Connection::open(file).unwrap();
+    let read = |sql: &str| -> Vec<String> {
+        let mut found: Vec<String> = connection
+            .prepare(sql)
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        found.sort();
+        found
+    };
+    (
+        read("SELECT part FROM schema_parts"),
+        read("SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'schema_parts'"),
+    )
+}
+
+/// The staged part of the query log of `backed`, by a stage of its archive, with the stage that
+/// holds it.
+fn staged_part(what: &What, backed: &Backed) -> (Staged, Option<PathBuf>) {
+    let staged = stage(&backed.archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+    let part = staged.query_log_part();
+    (staged, part)
+}
+
+/// 19: a backup with the query log carries the part as `parts/query_log.sqlite`, a database of the
+/// part alone, and no file of the part under the tree. A record that a redaction writes after the
+/// copy of the tree is in it, since the snapshot comes after the tree. Break: take the snapshot
+/// before the tree.
+#[test]
+fn a_backup_with_the_query_log_carries_its_part_in_parts() {
+    let (dir, what) = a_server_with_telemetry();
+    a_tree(&what.state_root);
+    let root = what.state_root.clone();
+    tree::AFTER_TREE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            crate::state_file::testing::query_log_logged(&root, 1 << 21, &[(9, 0, "after")])
+                .unwrap();
+        }))
+    });
+    let backed = write(&what, &dir.path().join("backup.tar.gz")).unwrap();
+    assert!(
+        !under_tree(&backed.manifest)
+            .iter()
+            .any(|path| path.contains("state.sqlite"))
+    );
+    let (_staged, part) = staged_part(&what, &backed);
+    let part = part.expect("the archive carries the part");
+    assert_eq!(
+        parts_and_tables(&part),
+        (
+            vec![String::from("query_log")],
+            ["query_log_ids", "query_log_redactions", "query_log_store"]
+                .map(String::from)
+                .to_vec()
+        )
+    );
+    let (reserved, records) = crate::state_file::testing::query_log_read(&part)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reserved, Some(1 << 21));
+    assert_eq!(
+        records,
+        [(7, 0, String::from("a")), (9, 0, String::from("after"))]
+    );
+}
+
+/// 20: a backup without the query log carries no part of it. Break: always take the snapshot.
+#[test]
+fn a_backup_without_the_query_log_carries_no_part_of_it() {
+    let (dir, what) = super::tests::a_server();
+    crate::state_file::testing::query_log_logged(&what.state_root, 1 << 20, &[(7, 0, "a")])
+        .unwrap();
+    let backed = write(&what, &dir.path().join("backup.tar.gz")).unwrap();
+    assert!(
+        !backed
+            .manifest
+            .entries
+            .iter()
+            .any(|entry| entry.path == query_log_entry())
+    );
+    assert_eq!(backed.query_log_left_out, None);
+}
+
+/// A backup of the server of `what`, whose part of the query log `spoiled` changes first, carries
+/// the tree, no part, and says why with words that hold `why`.
+fn the_part_stays_out(spoiled: impl FnOnce(&Path), why: &str) {
+    let (dir, what) = a_server_with_telemetry();
+    a_tree(&what.state_root);
+    spoiled(&what.state_root);
+    let backed = write(&what, &dir.path().join("backup.tar.gz")).unwrap();
+    let mut wanted: Vec<String> = COPIED.iter().map(|path| (*path).to_owned()).collect();
+    wanted.sort();
+    assert_eq!(under_tree(&backed.manifest), wanted);
+    assert!(
+        !backed
+            .manifest
+            .entries
+            .iter()
+            .any(|entry| entry.path == query_log_entry())
+    );
+    let said = backed.query_log_left_out.expect("why the part stays out");
+    assert!(said.contains(why), "{said}");
+    let staging = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with(staging::BACKUP_PREFIX))
+        .count();
+    assert_eq!(staging, 0);
+}
+
+/// 20b: a damaged page of the records of the part leaves the part out with why, and the archive
+/// still carries the tree. Break: fail the backup on `CopyError::Unread`.
+#[test]
+fn a_backup_with_a_damaged_part_of_the_query_log_carries_the_tree_and_says_why() {
+    the_part_stays_out(
+        |root| crate::state_file::testing::query_log_page_damaged(root).unwrap(),
+        "does not read",
+    );
+}
+
+/// 20c: a part past the build leaves the part out with why, and the archive still carries the
+/// tree. Break: fail the backup on `FromTheFuture`, as the witness does.
+#[test]
+fn a_backup_with_a_part_of_the_query_log_past_the_build_carries_the_tree_and_says_why() {
+    the_part_stays_out(
+        |root| {
+            rusqlite::Connection::open(root.join(sqlite_base::part::FILE))
+                .unwrap()
+                .execute(
+                    "UPDATE schema_parts SET version = 99 WHERE part = 'query_log'",
+                    [],
+                )
+                .unwrap();
+        },
+        "schema version 99",
+    );
+}
+
+/// 20d: a state file of four parts, of a server stopped before its first start of this build,
+/// leaves the part out with the words to start the server once, and the archive still carries the
+/// tree. Break: a check of the rows with no gate on the version, which fails the backup.
+#[test]
+fn a_backup_of_a_state_file_of_four_parts_carries_the_tree_and_says_why() {
+    the_part_stays_out(
+        |root| crate::state_file::testing::query_log_dropped(root).unwrap(),
+        "Start the server once",
+    );
+}
+
+/// 26c: a scratch of the redaction report with room for each of the copy of the part of the
+/// archive and the copy of the node file, and not for both, refuses before it copies, with the
+/// words of the room, and leaves no folder in the staging. Then, with the room, it makes both.
+/// Breaks: no check of the room; a check of each copy alone.
+#[test]
+fn a_scratch_with_room_for_each_copy_and_not_for_both_refuses_before_it_copies() {
+    let node = tempfile::tempdir().unwrap();
+    crate::state_file::testing::state_file(node.path()).unwrap();
+    crate::state_file::testing::query_log_logged(node.path(), 1 << 20, &[(1, 0, "a")]).unwrap();
+    let part = tempfile::tempdir().unwrap();
+    let archive = match crate::state_file::query_log_snapshot(node.path(), part.path()).unwrap() {
+        crate::state_file::QueryLogSnapshot::Copied(copy) => copy,
+        crate::state_file::QueryLogSnapshot::LeftOut(why) => panic!("{why}"),
+    };
+    let staging = tempfile::tempdir().unwrap();
+    let place = staging.path().to_path_buf();
+    let archive_bytes = std::fs::metadata(&archive).unwrap().len();
+    let node_bytes: u64 = ["", "-wal"]
+        .iter()
+        .map(|side| {
+            std::fs::metadata(
+                node.path()
+                    .join(format!("{}{side}", sqlite_base::part::FILE)),
+            )
+            .map_or(0, |found| found.len())
+        })
+        .sum();
+    assert!(node_bytes > archive_bytes, "{node_bytes} {archive_bytes}");
+    // Room for each copy alone with the slack, and not for both.
+    super::staging::hooks::FREE.with(|free| {
+        *free.borrow_mut() = vec![(place.clone(), node_bytes + staging::SLACK)];
+    });
+    let refused =
+        crate::state_file::query_log_scratch(&place, node.path(), Some(&archive)).unwrap_err();
+    super::staging::hooks::FREE.with(|free| free.borrow_mut().clear());
+    let said = refused.to_string();
+    assert!(
+        said.contains(
+            "the scratch of the list of the redactions, which copies the part query_log of the \
+             archive and the state file of the node, needs"
+        ) && said.contains("bytes free"),
+        "{said}"
+    );
+    assert_eq!(std::fs::read_dir(&place).unwrap().count(), 0);
+    let scratch =
+        crate::state_file::query_log_scratch(&place, node.path(), Some(&archive)).unwrap();
+    assert!(scratch.node_root().join(sqlite_base::part::FILE).exists());
+    assert!(matches!(scratch.archive_root(), Some(Ok(_))));
+    drop(scratch);
+    assert_eq!(std::fs::read_dir(&place).unwrap().count(), 0);
 }

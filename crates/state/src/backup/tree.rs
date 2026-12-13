@@ -11,8 +11,8 @@ use super::staging::{Place, SLACK};
 use super::{Carry, Report, SECRET_DIRECTORIES, SLACK_PER_ENTRY, StoreError};
 
 /// Why an entry under `telemetry/` refuses an archive, after its name.
-pub(super) const NO_KIND: &str = "is under telemetry/ and is no segment, no month file, no job \
-     file and no part of the query log, which are all that a backup writes there";
+pub(super) const NO_KIND: &str = "is under telemetry/ and is no segment, no month file and no job \
+     file, which are all that a backup writes there";
 
 /// The entries of `manifest` under the tree of the query log.
 pub(super) fn entries(manifest: &super::Manifest) -> Vec<std::path::PathBuf> {

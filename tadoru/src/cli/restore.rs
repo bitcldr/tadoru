@@ -3,7 +3,7 @@
 
 use super::archive::read_passphrase;
 use super::config_command::setting_off_line;
-use super::restore_query_log::{redactions_reported, tree_lines};
+use super::restore_query_log::{query_log_source, redactions_reported, tree_lines};
 use super::restore_usable::usable;
 use super::restore_zones::{
     Judged, frozen_at_restore, frozen_preview, places_readable, stubs_preview,
@@ -906,9 +906,11 @@ fn dry_run(
     // a part of the node that the build cannot take refuses the run.
     if let Some(witness) = witness {
         let accounts = staged.accounts();
+        let query_log_part = staged.query_log_part();
         let sources = state::state_file::BuildSources {
             accounts: accounts.as_deref(),
             witness,
+            query_log: query_log_source(staged.places_tree(), query_log_part.as_deref()),
         };
         let built =
             state::state_file::restore_build(staged.directory.path(), &roots.state.path, &sources)

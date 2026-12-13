@@ -37,6 +37,22 @@ pub struct BuildSources<'a> {
     pub accounts: Option<&'a Path>,
     /// What the restore does with the serial witness of the node.
     pub witness: RestoreWitness,
+    /// Where the part `query_log` comes from.
+    pub query_log: QueryLogSource<'a>,
+}
+
+/// Where the build of a restore takes the part `query_log` from. The caller picks it by whether
+/// the restore places the tree of the query log of the archive, never by the place of the log, so
+/// the part and the tree always come from the same side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryLogSource<'a> {
+    /// The database of the part alone that the archive carries, beside the tree that it places.
+    Archive(&'a Path),
+    /// The archive places a tree and carries no part: the part comes empty, by its steps.
+    Empty,
+    /// The part of the node, copied whole from the copy of the node file, or empty by its steps
+    /// where no node file stands.
+    Node,
 }
 
 /// A build of the state file of a restore, closed, in its private folder, before its checks.
@@ -162,7 +178,7 @@ const NODE_COPY: &str = "node";
 /// into the copy, which ends in rollback-journal mode with no side file. A copy that does not
 /// recover is left as it is, and the copy of a part finds its damage: this gives the error of the
 /// recovery, for the words of that refusal.
-fn node_copied(node: &Path, copy: &Path) -> Result<Option<String>, StateFileError> {
+pub(super) fn node_copied(node: &Path, copy: &Path) -> Result<Option<String>, StateFileError> {
     use std::os::unix::fs::DirBuilderExt as _;
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -267,7 +283,15 @@ fn parts(
             (Part::Serials, _) => witness = serials::made(connection, new, serials)?,
             // The ledger joins the build at its check, once the restore wrote and closed it.
             (Part::Control, _) => {}
-            (Part::QueryLog, _) if node_stands => node_query_log(connection, new, read, node)?,
+            (Part::QueryLog, _) => match sources.query_log {
+                QueryLogSource::Archive(archive) => archive_query_log(connection, new, archive)?,
+                QueryLogSource::Node if node_stands => {
+                    node_query_log(connection, new, read, node)?;
+                }
+                QueryLogSource::Node | QueryLogSource::Empty => {
+                    part::migrate_part(connection, new, part, steps)?;
+                }
+            },
             _ => {
                 part::migrate_part(connection, new, part, steps)?;
             }
@@ -350,6 +374,33 @@ fn salvaged(new: &Path, read: &Path) -> Result<bool, StateFileError> {
     };
     closed?;
     Ok(salvaged)
+}
+
+/// The part `query_log` of the archive, copied whole from the database of the part alone at
+/// `archive`. A part that does not read refuses the build: the build never puts an empty part in
+/// place of one that it was given. A copy that holds no part makes it empty.
+fn archive_query_log(
+    connection: &Connection,
+    new: &Path,
+    archive: &Path,
+) -> Result<(), StateFileError> {
+    let how = QueryLogHow::Copied {
+        from: archive.to_path_buf(),
+        source: Source::Alone,
+    };
+    match query_log::made(connection, new, &how, query_log::Unread::Left)? {
+        QueryLogMade::Unread { problem } => Err(StoreError::Failed {
+            operation: "checking the archive",
+            problem: format!(
+                "{}, the part query_log of the archive, does not read: {problem}. A restore never \
+                 puts an empty part in place of the one that an archive gives, so this archive is \
+                 not one to restore. Restore another archive, or make a new backup",
+                archive.display()
+            ),
+        }
+        .into()),
+        QueryLogMade::Copied | QueryLogMade::Steps => Ok(()),
+    }
 }
 
 /// What [`restore_built`] put in place.

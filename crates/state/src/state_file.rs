@@ -58,7 +58,7 @@ mod ledger;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod ledger_tests;
-mod query_log;
+pub(crate) mod query_log;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod query_log_tests;
@@ -77,6 +77,9 @@ use std::time::Duration;
 use rusqlite::Connection;
 use sqlite_base::part::{self, Busy, Part};
 
+pub use self::query_log::{
+    QUERY_LOG_ENTRY_NAME, QueryLogScratch, QueryLogSnapshot, query_log_scratch, query_log_snapshot,
+};
 use self::query_log::{QueryLogHow, QueryLogMade};
 use crate::ControlStore;
 use crate::auth::AuthStore;
@@ -96,7 +99,9 @@ pub use serials::{WITNESS_ENTRY_NAME, WitnessSnapshot, witness_snapshot};
 use tadoru_core::UnixSeconds;
 
 pub use accounts::{ACCOUNTS_ENTRY_NAME, accounts_can_restore, accounts_snapshot};
-pub use build::{BUILD_PREFIX, Build, BuildSources, Built, restore_build, restore_built};
+pub use build::{
+    BUILD_PREFIX, Build, BuildSources, Built, QueryLogSource, restore_build, restore_built,
+};
 pub(crate) use check::Damage;
 pub use ledger::{FirstSnapshot, LEDGER_ENTRY_NAME, first_snapshot};
 pub use restore_check::{

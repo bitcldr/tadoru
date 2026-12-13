@@ -424,6 +424,7 @@ pub(super) fn built(
     let sources = state::state_file::BuildSources {
         accounts: None,
         witness,
+        query_log: state::state_file::QueryLogSource::Node,
     };
     let build = state::state_file::restore_build(&root, &root, &sources).unwrap();
     let restored = {

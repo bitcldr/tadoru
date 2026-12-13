@@ -275,6 +275,25 @@ const SITES: &[(&str, &str, Role)] = &[
         "older_part",
         Role::Administrator,
     ),
+    // The part `query_log` in an archive: its snapshot by a backup, and the checked copies of the
+    // redaction report of a restore.
+    (
+        "crates/state/src/state_file/query_log.rs",
+        "query_log_snapshot",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/query_log.rs",
+        "query_log_scratch",
+        Role::Administrator,
+    ),
+    // The entry of the part of the query log of an earlier build, in its tree, which the check of an
+    // archive refuses.
+    (
+        "crates/state/src/backup/parts.rs",
+        "older_query_log_part",
+        Role::Administrator,
+    ),
     // The part `serials` in an archive: its snapshot by a backup, the scratch state file of a copy
     // or of the preview of a restore, and the steps of the copy of an older build.
     (
@@ -457,6 +476,27 @@ const SITES: &[(&str, &str, Role)] = &[
         "witness_dropped",
         Role::Administrator,
     ),
+    // The rows of the part `query_log` by hand, for the tests of a backup and a restore.
+    (
+        "crates/state/src/state_file/testing.rs",
+        "query_log_logged",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/testing.rs",
+        "query_log_read",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/testing.rs",
+        "query_log_page_damaged",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/testing.rs",
+        "query_log_dropped",
+        Role::Administrator,
+    ),
     (
         "crates/state/src/state_file/testing.rs",
         "older_ledger_file",
@@ -598,10 +638,10 @@ const SITES: &[(&str, &str, Role)] = &[
         Role::Part("query_log"),
     ),
     // The name of a file of the state file at the top of the tree of the query log, where an
-    // earlier build kept the part, in the copy of the tree of a backup.
+    // earlier build kept the part, which the copy of the tree of a backup leaves out.
     (
         "crates/query-log/src/backup.rs",
-        "is_part",
+        "is_older_part",
         Role::Administrator,
     ),
     // The fixture of a state file of the tests and the benches, behind `test-support`: the file

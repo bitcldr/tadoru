@@ -16,7 +16,8 @@
 //!   that equal the rows of the source, with their rowids.
 //!
 //! The input is one byte that picks the part, the shape of the source and the way it is made, and
-//! the rest of it. In the way "file" the rest is the file of the source. In the ways "replace" and
+//! the rest of it. Its bit `0x20` picks the part `query_log`, whose copy runs the check of its
+//! rows, as each copy of that part does. In the way "file" the rest is the file of the source. In the ways "replace" and
 //! "add" the source is a valid database of the part with a few rows, and the rest is one byte that
 //! picks an object, then the schema text that takes the place of the text of that object, or that
 //! makes a view or a trigger of its own.
@@ -59,13 +60,22 @@ pub enum Outcome {
 
 const PARTS: [Part; 4] = [Part::Auth, Part::Control, Part::Serials, Part::RecordTimes];
 
+/// The parts of a whole state file.
+const WHOLE: [Part; 5] = [
+    Part::Auth,
+    Part::Control,
+    Part::Serials,
+    Part::RecordTimes,
+    Part::QueryLog,
+];
+
 fn steps(part: Part) -> &'static [sqlite_base::open::Migration] {
     match part {
         Part::Auth => crate::auth::MIGRATIONS,
         Part::Control => crate::control::MIGRATIONS,
         Part::Serials => crate::witness::MIGRATIONS,
         Part::RecordTimes => crate::record_times::MIGRATIONS,
-        Part::QueryLog => &[],
+        Part::QueryLog => ::query_log::part::MIGRATIONS,
     }
 }
 
@@ -89,7 +99,11 @@ pub fn file(part: Part, shape: Source, bytes: &[u8]) -> Vec<u8> {
 fn head(part: Part, shape: Source, way: u8) -> u8 {
     let at = PARTS.iter().position(|&own| own == part).unwrap_or(0);
     let at = u8::try_from(at).unwrap_or(0);
-    at | (u8::from(shape == Source::Whole) << 2) | (way << 3)
+    let log = match part {
+        Part::QueryLog => 0x20,
+        _ => 0,
+    };
+    at | (u8::from(shape == Source::Whole) << 2) | (way << 3) | log
 }
 
 /// The file of a valid database of `part` at `path`: made once for each part and shape, and copied
@@ -113,7 +127,7 @@ fn make_valid(path: &Path, part: Part, shape: Source) -> Option<()> {
     let connection = part::make(path).ok()?;
     let parts: &[Part] = match shape {
         Source::Alone => &[part],
-        Source::Whole => &PARTS,
+        Source::Whole => &WHOLE,
     };
     for &each in parts {
         part::migrate_part(&connection, path, each, steps(each)).ok()?;
@@ -295,7 +309,10 @@ pub fn copy_for_fuzzing(data: &[u8]) -> Outcome {
     let Some((&first, rest)) = data.split_first() else {
         return Outcome::NoSource;
     };
-    let part = PARTS[usize::from(first & 3)];
+    let part = match first & 0x20 {
+        0 => PARTS[usize::from(first & 3)],
+        _ => Part::QueryLog,
+    };
     let shape = if first & 4 == 0 {
         Source::Alone
     } else {
@@ -366,7 +383,10 @@ pub fn copy_for_fuzzing(data: &[u8]) -> Outcome {
     if watching.is_err() {
         return Outcome::NoSource;
     }
-    let found = copy(&connection, &plan, || Ok(()));
+    let found = copy(&connection, &plan, || match part {
+        Part::QueryLog => crate::state_file::query_log::checked(&connection, "main"),
+        _ => Ok(()),
+    });
     connection
         .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
         .expect("the harness takes its authorizer off");

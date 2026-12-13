@@ -229,6 +229,222 @@ fn judged(connection: &Connection, schema: &str) -> rusqlite::Result<Result<(), 
     })())
 }
 
+/// The name of the database of the part `query_log` alone that an archive carries under `parts/`.
+pub const QUERY_LOG_ENTRY_NAME: &str = "query_log.sqlite";
+
+/// The name of the schema of the copy of the third snapshot of a backup.
+const SNAPSHOT: &str = "query_log_snapshot";
+
+/// What the third snapshot of a backup took of the part `query_log`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueryLogSnapshot {
+    /// The database of the part alone at this path, each row checked.
+    Copied(PathBuf),
+    /// No copy, with why: the part does not read, is past the build, or is not made yet. The
+    /// archive still carries the tree, and a restore of it makes the part empty.
+    LeftOut(String),
+}
+
+/// Copy the part `query_log` of the state file of `state_root` into a database of the part alone,
+/// [`QUERY_LOG_ENTRY_NAME`] in `directory`, from a read of its own: the third snapshot of a
+/// backup, after the copy of the tree, so the reserved end of the copy is at or past each id of
+/// the copied segments. The rows of the copy are held to the check of the part before it commits.
+/// A part that does not read, a part past the build, and a file with no part yet leave the copy
+/// out, with why, and the backup goes on.
+///
+/// # Errors
+///
+/// The errors of the open of the file, which refuses a publication that waits and a file of
+/// another program, and the errors of the make and of the copy that are no damage of the part, such
+/// as the disk.
+pub fn query_log_snapshot(
+    state_root: &Path,
+    directory: &Path,
+) -> Result<QueryLogSnapshot, StoreError> {
+    if !super::stands(&state_root.join(part::FILE))? {
+        return Ok(QueryLogSnapshot::LeftOut(String::from(
+            "the state root holds no state file, so it holds no part query_log",
+        )));
+    }
+    std::fs::create_dir_all(directory)
+        .map_err(|error| StoreError::failed("making a place for the part query_log", &error))?;
+    let copy = directory.join(QUERY_LOG_ENTRY_NAME);
+    drop(part::make(&copy)?);
+    #[cfg(test)]
+    super::count_a_writer_open();
+    let connection = part::open_administrator(state_root)?;
+    connection
+        .execute(
+            "ATTACH DATABASE ?1 AS ?2",
+            rusqlite::params![
+                sqlite_base::open::resolved(&copy)?.to_string_lossy(),
+                SNAPSHOT
+            ],
+        )
+        .map_err(|error| StoreError::unopenable(&copy, &error))?;
+    let failed = |error: rusqlite::Error| StoreError::failed("reading the part query_log", &error);
+    // A read of its own, after the tree. The copy is a savepoint inside it, and the pragma of the
+    // keys does nothing inside a transaction, so it goes off first.
+    connection
+        .execute_batch("PRAGMA foreign_keys = OFF; BEGIN")
+        .map_err(failed)?;
+    let plan = PartCopy {
+        part: Part::QueryLog,
+        steps: ::query_log::part::MIGRATIONS,
+        from: "main",
+        into: SNAPSHOT,
+        source: Source::Whole,
+    };
+    let copied = crate::part_copy::copy(&connection, &plan, || checked(&connection, SNAPSHOT));
+    let ended = connection.execute_batch("COMMIT");
+    let detached = connection.execute_batch(&format!("DETACH DATABASE {SNAPSHOT}"));
+    let closed = connection.close();
+    let left_out = |problem: String| -> Result<QueryLogSnapshot, StoreError> {
+        std::fs::remove_file(&copy)
+            .map_err(|error| StoreError::failed("deleting a copy of the part query_log", &error))?;
+        Ok(QueryLogSnapshot::LeftOut(problem))
+    };
+    let version = match copied {
+        Ok(copied) => copied.version,
+        Err(error @ (CopyError::Unread { .. } | CopyError::FromTheFuture { .. })) => {
+            return left_out(error.to_string());
+        }
+        Err(error @ CopyError::Failed { .. }) => {
+            return Err(StoreError::Failed {
+                operation: "copying the part query_log into the backup",
+                problem: error.to_string(),
+            });
+        }
+    };
+    ended.map_err(failed)?;
+    detached.map_err(failed)?;
+    closed.map_err(|(_, error)| StoreError::unopenable(&state_root.join(part::FILE), &error))?;
+    if version == 0 {
+        return left_out(String::from(
+            "the state file holds no part query_log yet. Start the server once, which makes it",
+        ));
+    }
+    Ok(QueryLogSnapshot::Copied(copy))
+}
+
+/// The checked copies that the redaction report of a restore reads, in a private folder of the
+/// staging directory, which goes when this drops: a copy of the state file of the node, and the
+/// part of the archive copied into a state file of its own. The report never opens the state file
+/// of the node, and never reads the database of the archive as it stands.
+#[derive(Debug)]
+pub struct QueryLogScratch {
+    folder: tempfile::TempDir,
+    /// Why the copy of the node file did not recover, where it did not.
+    node: Option<String>,
+    /// The copy of the part of the archive: None where the archive carries none, or why it does
+    /// not read.
+    archive: Option<Result<(), String>>,
+}
+
+/// The name of the folder of the copy of the node file in a scratch.
+const SCRATCH_NODE: &str = "node";
+
+/// The name of the folder of the copy of the part of the archive in a scratch.
+const SCRATCH_ARCHIVE: &str = "archive";
+
+impl QueryLogScratch {
+    /// The state root of the copy of the node file. It holds no state file where the node holds
+    /// none.
+    pub fn node_root(&self) -> PathBuf {
+        self.folder.path().join(SCRATCH_NODE)
+    }
+
+    /// Why the copy of the node file did not recover, where it did not: its part then does not
+    /// read.
+    pub fn node_unread(&self) -> Option<&str> {
+        self.node.as_deref()
+    }
+
+    /// The state root of the checked copy of the part of the archive, or why that part does not
+    /// read. None where the archive carries no part.
+    pub fn archive_root(&self) -> Option<Result<PathBuf, &str>> {
+        self.archive.as_ref().map(|read| match read {
+            Ok(()) => Ok(self.folder.path().join(SCRATCH_ARCHIVE)),
+            Err(problem) => Err(problem.as_str()),
+        })
+    }
+}
+
+/// Make the [`QueryLogScratch`] of the redaction report of a restore in a private folder, mode
+/// 0700, of the staging directory `staging`: the part of the archive at `archive`, where it
+/// carries one, copied whole and checked into a state file of its own, and a copy of the state
+/// file of `node_root` with its side files, recovered there. The room of both copies together,
+/// with the slack of the staging, is checked before the first.
+///
+/// # Errors
+///
+/// A refusal for room, which names the folder and the bytes, and the errors of the folder, of the
+/// copies and of the make that are no damage. A part that does not read is no error: the scratch
+/// says why.
+pub fn query_log_scratch(
+    staging: &Path,
+    node_root: &Path,
+    archive: Option<&Path>,
+) -> Result<QueryLogScratch, StateFileError> {
+    use crate::backup::staging::{SLACK, room_at};
+    let size = |path: &Path| std::fs::symlink_metadata(path).map_or(0, |found| found.len());
+    let node = node_root.join(part::FILE);
+    let node_bytes = ["", "-wal", "-journal"]
+        .iter()
+        .map(|side| size(Path::new(&format!("{}{side}", node.display()))))
+        .fold(0_u64, u64::saturating_add);
+    let node_stands = super::stands(&node)?;
+    // Both copies stand in the scratch at once, so the room is checked once for their sum.
+    let needed = archive
+        .map_or(0, size)
+        .saturating_add(if node_stands { node_bytes } else { 0 })
+        .saturating_add(SLACK);
+    room_at(
+        staging,
+        needed,
+        "the scratch of the list of the redactions, which copies the part query_log of the \
+         archive and the state file of the node,",
+    )?;
+    let folder = tempfile::Builder::new()
+        .prefix(".query-log-scratch-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in(staging)
+        .map_err(|error| StoreError::failed("making the folder of the redaction list", &error))?;
+    let archive = match archive {
+        Some(archive) => {
+            let root = folder.path().join(SCRATCH_ARCHIVE);
+            std::fs::create_dir(&root).map_err(|error| {
+                StoreError::failed("making the folder of the redaction list", &error)
+            })?;
+            let new = root.join(part::FILE);
+            let connection = part::make(&new)?;
+            let copied = copied(&connection, &new, archive, Source::Alone);
+            let closed = connection
+                .close()
+                .map_err(|(_, error)| StoreError::unopenable(&new, &error));
+            let copied = copied?;
+            closed?;
+            Some(copied.map(drop))
+        }
+        None => None,
+    };
+    let node_copy = folder.path().join(SCRATCH_NODE);
+    let node = match node_stands {
+        true => super::build::node_copied(&node, &node_copy)?,
+        false => {
+            std::fs::create_dir(&node_copy).map_err(|error| {
+                StoreError::failed("making the folder of the redaction list", &error)
+            })?;
+            None
+        }
+    };
+    Ok(QueryLogScratch {
+        folder,
+        node,
+        archive,
+    })
+}
+
 /// Warn, once for a start, where the part of the query log of an earlier build stands in the tree
 /// of `state_root`: this build keeps the part in the state file and never reads that file.
 pub(super) fn older_part(state_root: &Path) {

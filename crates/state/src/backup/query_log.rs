@@ -329,9 +329,11 @@ fn old_copy_files(state_root: &Path) -> Result<Vec<(String, u64)>, StoreError> {
 }
 
 /// The files of the tree in the state root, `telemetry/`, by a walk with no link followed, and the
-/// octets of each, but the part, its side files, its make and `rollups.lock`, which stay in the
-/// state root while the log runs in memory. Each other file is an old copy of the tree, from before
-/// the log moved to memory. A link or anything else that is no folder counts as a file.
+/// octets of each, but `rollups.lock` and the names of the part of the query log of an earlier
+/// build, its file, its side files and its make, which hold no row of the log. The part of this
+/// build is in the state file of the state root in both modes. Each other file is an old copy of
+/// the tree, from before the log moved to memory. A link or anything else that is no folder counts
+/// as a file.
 fn old_tree_files(state_root: &Path) -> Result<Vec<(String, u64)>, StoreError> {
     let part = sqlite_base::part::FILE;
     let mut stays: Vec<String> = [

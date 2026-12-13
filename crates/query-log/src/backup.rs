@@ -50,15 +50,13 @@ pub const BUSY_MOST: Duration = Duration::from_secs(1);
 /// The job file of a redaction, at the top of the tree.
 const JOB_FILE: &str = "redaction.pending";
 
-/// Whether `name` at the top of the tree is the file of the part of the query log, which a backup
-/// copies through SQLite. With `side`, also each name that starts with it: the side files of the
-/// part and its make.
-fn is_part(name: &str, side: bool) -> bool {
-    let part = sqlite_base::part::FILE.as_bytes();
-    match side {
-        true => name.as_bytes().starts_with(part),
-        false => name.as_bytes() == part,
-    }
+/// Whether `name` at the top of the tree is a name of the file of the part of the query log of an
+/// earlier build, which kept the part in the tree: the file, its side files and its make. This
+/// build keeps the part in the state file, so no backup carries such a name, and none holds a row
+/// of the log.
+fn is_older_part(name: &str) -> bool {
+    name.as_bytes()
+        .starts_with(sqlite_base::part::FILE.as_bytes())
 }
 
 /// The tries of the copy of the newest segment after the first, where a copy holds damage within
@@ -86,18 +84,16 @@ pub enum Kind {
     Segment,
     Month,
     Job,
-    Part,
 }
 
 /// The kind of the entry `path` of an archive, a path from the state root, where it is one that
-/// an archive can hold under `telemetry/`. None for each other name, as a `.new` file, a side file
-/// of the part, `set-aside/` and `rollups.lock`.
+/// an archive can hold under `telemetry/`. None for each other name, as a `.new` file, a file of
+/// the part of an earlier build, `set-aside/` and `rollups.lock`.
 #[must_use]
 pub fn kind_of(path: &str) -> Option<Kind> {
     let rest = path.strip_prefix(TREE)?.strip_prefix('/')?;
     match rest {
         JOB_FILE => Some(Kind::Job),
-        _ if is_part(rest, false) => Some(Kind::Part),
         _ => match rest.split_once('/') {
             Some(("rollups", name)) => parse_month(name).map(|_| Kind::Month),
             Some(("log", _)) => Place::parse(rest).map(|_| Kind::Segment),
@@ -523,15 +519,17 @@ fn open_below(
 }
 
 /// The reason that a name of the top of the tree stays out of an archive. None for a name that the
-/// copy takes, or that the backup carries apart, as the part.
+/// copy takes.
 fn left_at_top(name: &str) -> Option<&'static str> {
     match name {
         "log" | "rollups" | JOB_FILE => None,
-        _ if is_part(name, false) => None,
         "set-aside" => Some("the files set aside stay on the node"),
         ROLLUPS_LOCK => Some("a lock"),
+        _ if is_older_part(name) => Some(
+            "a file of the part of the query log of an earlier build, which this build keeps in \
+             the state file",
+        ),
         _ if name.ends_with(crate::durable::NEW) => Some("a file in its write"),
-        _ if is_part(name, true) => Some("a side file of the part"),
         _ => Some(NO_READ),
     }
 }
@@ -742,8 +740,10 @@ fn head_number(file: &OwnedFd, size: u64) -> Option<u64> {
 /// Copy the tree of the query log of the state root `root` into the staging folder `into`, as
 /// `into/telemetry/`, under the holds of a backup. `prune` takes `prune.lock` shared, and `months`
 /// takes `rollups.lock` exclusive for the cut of the month files. `months` gets the path of the
-/// tree, and gives no hold where no writer can run. The part of the tree, `state.sqlite`, is not
-/// copied: the backup takes it through SQLite after the copy, under its own hold.
+/// tree, and gives no hold where no writer can run. A file of the part of the query log that an
+/// earlier build kept at the top of the tree is not copied: this build keeps the part in the state
+/// file, and the backup takes it in its own read of that file after this copy, under the same hold
+/// of `prune.lock`.
 ///
 /// # Errors
 ///

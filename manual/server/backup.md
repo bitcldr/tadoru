@@ -50,8 +50,8 @@ The backup needs free space while it runs:
 - Where it stages:
   - For each database that it copies: the size of its file and of its `-wal` file together. Pages
     that are only in the `-wal` file go into the copy too. The databases are the parts `auth`,
-    `control` and `serials` of `state.sqlite`, each copied into a file of its own, and the query
-    log `telemetry.sqlite` with the part `telemetry/state.sqlite` where the archive carries them.
+    `control`, `serials` and `query_log` of `state.sqlite`, each copied into a file of its own,
+    and the query log `telemetry.sqlite` where the archive carries it.
   - The size of each [revision](glossary.md#revision) of the configuration that it carries, at most
     the `generations` directory of the state root.
   - Where the archive carries the query log: the size of its tree, `telemetry/`.
@@ -260,14 +260,25 @@ build that wrote it, or make a new backup.
 
 The query log is left out unless `--include-telemetry` asks for it. It is the one an
 operator sometimes wants and never needs. A backup carries the query log only from the state root.
-With the query log, the archive also carries its tree, `telemetry/`: the segments, the month files,
-the job of a redaction that waits, and the part `telemetry/state.sqlite`. The backup says how many
-files of the tree it carries, and each name of the tree that it leaves out with the reason, such as
-a file in its write, `set-aside/` or a link. Where a writer of the query log holds
-`telemetry/rollups.lock`, the backup says that it waits for it.
+With the query log, the archive also carries its tree, `telemetry/`: the segments, the month files
+and the job of a redaction that waits. The backup says how many files of the tree it carries, and
+each name of the tree that it leaves out with the reason, such as a file in its write, `set-aside/`
+or a link. Where a writer of the query log holds `telemetry/rollups.lock`, the backup says that it
+waits for it.
+
+Beside the tree, the archive carries the part `query_log` of `state.sqlite`, as
+`parts/query_log.sqlite`: the id of the store of the log, the end of its reserved ids, and the
+records of its redactions. It is copied in a third read of the state file, after the tree, so its
+reserved end is at or past each id of the carried segments. Its rows are checked as a start checks
+them. Where the part does not read, is past this build, or is not made yet, because the server did
+not start once since its upgrade, the backup leaves the copy out and says why on a line of its own.
+The archive still carries the tree, and a restore of it makes the part empty. A file
+`telemetry/state.sqlite` of an earlier build, which kept the part in the tree, is never carried. An
+archive of such a build, with that entry, is refused before the restore changes anything. Restore it
+with the build that wrote it, or make a new backup.
 
 A restore of an archive with the tree puts it in place of `telemetry/` here. The tree here goes
-whole: its segments, its month files, `set-aside/`, its job and its part. Only
+whole: its segments, its month files, `set-aside/` and its job. Only
 `telemetry/rollups.lock` stays, because a writer holds it by its inode. The restored files have mode
 0600, in folders of mode 0700. The preview and the run say the tree in one line with its counts,
 and name each file of `set-aside/` that goes. They also say where the newest segment of the archive
@@ -278,13 +289,15 @@ replays no redaction.
 The tree of the archive brings back each value that a redaction of this node cleared after the
 copy. So before it replaces anything, the restore lists every redaction of this node that it
 replaces, with no look at a clock: each retained record of the part here, and each request of the
-pending job here. A record of the archive that equals one here marks that line, but an equal record
-proves no redaction, so the line stays. The list names the node that wrote the archive and the time
+pending job here. The restore reads both parts from checked copies in its staging folder, and never
+opens the state file here for it. A record of the archive that equals one here marks that line, but
+an equal record proves no redaction, so the line stays. The list names the node that wrote the archive and the time
 of its copy. The preview prints it, and the run with `--yes` prints it again before its mark. Run
 those redactions again after the restore. Where the query log here is in memory, the job is in the
 tree of the runtime root, and the list says that the restored server does not run it. On a new
-machine, with no query log in the state root, the list says that no redaction of this node comes
-back.
+machine, with no tree and no state file in the state root, the list says that no redaction of this
+node comes back. Where the staging folder has no room for the copies, the restore refuses before it
+changes anything.
 
 The run with `--yes` keeps the list beside its mark, in `restore-unfinished.redactions` of the state
 root, with mode 0600. It writes the list whole and durable before its first change. A run again of
@@ -339,9 +352,9 @@ keeps one old copy only.
 That restore refuses before it changes anything in these cases:
 
 - The state root holds a file of the query log already, an old copy of an earlier change. Remove
-  those files by hand, and run it again. Under `telemetry/` this is any file but the part
-  `state.sqlite`, its side files, its `state.sqlite.make` and `rollups.lock`, which stay in the state
-  root while the log runs in memory.
+  those files by hand, and run it again. Under `telemetry/` this is any file but `rollups.lock`, and
+  the file `state.sqlite` of an earlier build with its side files and its `state.sqlite.make`, which
+  hold no row of the log.
 - The store in memory is, holds or sits inside the state root, since the server could not report it
   as an old copy then.
 - A rewrite of the query log left a file aside in the state root. This holds for a restore that puts
@@ -431,6 +444,12 @@ the archive or from the node:
 - The ledger: that of the archive, where the archive carries one. Else that of the node.
 - The serial witness: the one of the node, one with the mark of a lost history, or none, as
   [The serial witness](#the-serial-witness) says.
+- The part `query_log`: that of the archive, where the restore puts the tree of the archive in
+  place. Empty, where it puts the tree in place and the archive carries no part. Else that of the
+  node, copied whole. A part that the restore takes and that does not read refuses the restore
+  before its mark: the restore never puts an empty part in place of one that it was given. Where
+  the part of the node does not read, start the server once, which makes it again, then run the
+  restore again.
 
 After its files, the restore publishes the new file at `state.sqlite`, and the file of the node
 goes aside as `state.sqlite.replaced`, mode 0600, with its side files. The preview names the file

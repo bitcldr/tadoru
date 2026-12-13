@@ -122,7 +122,13 @@ fn seeds_for_the_copy() {
     std::fs::create_dir_all(&seeds).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut written = Vec::new();
-    for part in [Part::Auth, Part::Control, Part::Serials, Part::RecordTimes] {
+    for part in [
+        Part::Auth,
+        Part::Control,
+        Part::Serials,
+        Part::RecordTimes,
+        Part::QueryLog,
+    ] {
         let path = alone(dir.path(), part);
         // The row of the ledger is 1 MiB, far too large for a seed.
         if part != Part::Control {
@@ -200,6 +206,32 @@ fn a_header_that_sqlite_refuses_at_the_attach_is_a_damaged_file() {
 fn a_schema_text_that_is_not_utf8_is_a_part_that_does_not_read() {
     let path = directory("regressions").join("a-schema-text-of-invalid-utf8");
     let found = copy_for_fuzzing(&std::fs::read(path).unwrap());
+    assert_eq!(found, Outcome::Refused);
+}
+
+/// The valid file of the part `query_log` with a row in each table is copied whole through the
+/// check of its rows, and a record whose name of who asked is not text is refused by it. Break: no
+/// check of the rows for the part, and the second is copied.
+#[test]
+fn the_part_of_the_query_log_is_copied_through_its_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = alone(dir.path(), Part::QueryLog);
+    fill(&rusqlite::Connection::open(&path).unwrap(), Part::QueryLog);
+    let bytes = std::fs::read(&path).unwrap();
+    let found = copy_for_fuzzing(&file(Part::QueryLog, Source::Alone, &bytes));
+    assert!(
+        matches!(found, Outcome::Copied(copied) if copied.rows == 3),
+        "{found:?}"
+    );
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE query_log_redactions SET who = CAST(x'c328ff' AS TEXT)",
+            [],
+        )
+        .unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let found = copy_for_fuzzing(&file(Part::QueryLog, Source::Alone, &bytes));
     assert_eq!(found, Outcome::Refused);
 }
 

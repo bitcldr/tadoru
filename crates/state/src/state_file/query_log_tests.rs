@@ -534,3 +534,36 @@ fn the_check_of_the_part_passes_where_the_part_is_not_made() {
     assert_eq!(rows_read(&connection, &path, "main").unwrap(), Ok(()));
     assert_eq!(rows_read(&connection, &path, "copy").unwrap(), Ok(()));
 }
+
+/// 23b: a copy of the part that fails for a cause that is no damage, here a new file that holds the
+/// part already, is an error of its own, never a part that does not read, so a restore never
+/// refuses it with the words of damage. Break: map every error of the copy to a part that does not
+/// read.
+#[test]
+fn a_failed_copy_of_the_part_of_the_node_is_not_damage() {
+    let node = tempfile::tempdir().unwrap();
+    found(node.path()).unwrap();
+    logged(node.path());
+    let new = tempfile::tempdir().unwrap();
+    found(new.path()).unwrap();
+    let path = new.path().join(FILE);
+    let connection = Connection::open(&path).unwrap();
+    let how = super::query_log::QueryLogHow::Copied {
+        from: node.path().join(FILE),
+        source: crate::part_copy::Source::Whole,
+    };
+    let made = super::query_log::made(&connection, &path, &how, super::query_log::Unread::Left);
+    let error = made.unwrap_err();
+    let said = error.to_string();
+    assert!(
+        matches!(
+            error,
+            StateFileError::Store(crate::error::StoreError::Failed { .. })
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains("the copy of the part query_log failed") && !said.contains("does not read"),
+        "{said}"
+    );
+}

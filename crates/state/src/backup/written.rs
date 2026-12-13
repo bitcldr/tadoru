@@ -62,15 +62,14 @@ pub fn write_with(
         let size = |name: &str| std::fs::metadata(folder.join(name)).map_or(0, |found| found.len());
         size(&state_file).saturating_add(size(&wal))
     };
+    // The part of the query log is a snapshot of the state file, inside the bound of its size.
     let log = match telemetry {
-        true => with_wal(&what.state_root.join(::query_log::backup::TREE)).saturating_add(
-            [::query_log::FILE, &format!("{}-wal", ::query_log::FILE)]
-                .iter()
-                .map(|name| {
-                    std::fs::metadata(what.state_root.join(name)).map_or(0, |found| found.len())
-                })
-                .sum(),
-        ),
+        true => [::query_log::FILE, &format!("{}-wal", ::query_log::FILE)]
+            .iter()
+            .map(|name| {
+                std::fs::metadata(what.state_root.join(name)).map_or(0, |found| found.len())
+            })
+            .sum(),
         false => 0,
     };
     let sealed = what.passphrase.is_some();

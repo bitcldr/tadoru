@@ -620,6 +620,7 @@ fn a_backup_leaves_out_what_it_must_and_names_it() {
         "telemetry/log/2026/12/03/009.seg.new",
         "telemetry/set-aside",
         "telemetry/rollups.lock",
+        "telemetry/state.sqlite",
         "telemetry/state.sqlite-wal",
         "telemetry/state.sqlite.make",
         "telemetry/unknown",
@@ -630,10 +631,6 @@ fn a_backup_leaves_out_what_it_must_and_names_it() {
     ] {
         assert!(left.contains(&name), "{name} not left out: {left:?}");
     }
-    assert!(
-        !left.contains(&"telemetry/state.sqlite"),
-        "the part is carried apart"
-    );
     let staged: Vec<&str> = copied.files.iter().map(|(path, _)| path.as_str()).collect();
     assert!(
         staged.iter().all(|path| super::kind_of(path).is_some()),

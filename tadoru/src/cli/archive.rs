@@ -371,6 +371,14 @@ pub(super) fn backup_reporting(
             current.display()
         ))?;
     }
+    // The part of the query log that does not copy stays out, and the tree still goes in.
+    if let Some(why) = &backed.query_log_left_out {
+        say(format!(
+            "the archive carries the tree of the query log and no copy of its part, because {why}. \
+             A restore of this archive makes the part empty: the end of its ids and its records of \
+             redactions"
+        ))?;
+    }
     // The query log only in the state root.
     if let Some(why) = &backed.telemetry_left_out {
         say(format!("{why}. The archive carries no query log"))?;

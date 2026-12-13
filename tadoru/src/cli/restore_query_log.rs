@@ -117,12 +117,18 @@ pub(super) fn tree_lines(staged: &state::backup::Staged) -> Vec<String> {
     };
     let mut lines = vec![format!(
         "the archive carries the tree of the query log, telemetry/, which takes the place of the \
-         tree here: {}, {}, {} and {}",
+         tree here: {}, {} and {}",
         counted(Kind::Segment, "segment", "segments"),
         counted(Kind::Month, "month file", "month files"),
         counted(Kind::Job, "job file", "job files"),
-        counted(Kind::Part, "part", "parts"),
     )];
+    lines.push(String::from(match staged.query_log_part() {
+        Some(_) => {
+            "the archive carries the part of the query log, which takes the place of the part \
+             here: the end of its ids and its records of redactions"
+        }
+        None => "the archive carries no part of the query log, so it comes back empty",
+    }));
     if count(Kind::Job) > 0 {
         lines.push(String::from(
             "the archive holds a redaction job that had not ended. The restored server runs it at \
@@ -167,16 +173,38 @@ pub(super) fn tree_lines(staged: &state::backup::Staged) -> Vec<String> {
     lines
 }
 
+/// Where the build of a restore takes the part `query_log` from, for the run and the dry run
+/// alike: by whether the restore places the tree of the archive, `places_tree`, and the database
+/// of the part alone that the archive carries, `part`. Never by the plan of the place of the log,
+/// so an archive with `telemetry.sqlite` alone, which places no tree, keeps the part of the node.
+pub(super) fn query_log_source(
+    places_tree: bool,
+    part: Option<&Path>,
+) -> state::state_file::QueryLogSource<'_> {
+    use state::state_file::QueryLogSource;
+    match (places_tree, part) {
+        (true, Some(part)) => QueryLogSource::Archive(part),
+        (true, None) => QueryLogSource::Empty,
+        (false, _) => QueryLogSource::Node,
+    }
+}
+
 /// The list of the redactions of this node whose values the restore of the tree brings back, by
 /// the redactions of the target: the part in the state file of the state root, and the
 /// job file of the tree at the place of `telemetry.place`, with the runtime root `runtime_root`.
 /// Every retained record, with no look at a clock, each marked where an equal record is in the
-/// part of the archive.
+/// part of the archive. The parts are read from checked copies in a scratch of the staging
+/// directory, made first and gone after: the report never opens the state file of the node, and
+/// never reads the part of the archive as it stands.
+///
+/// # Errors
+///
+/// The scratch that cannot be made, such as for want of room, with the words of a refusal.
 pub(super) fn redaction_lines(
     staged: &state::backup::Staged,
     state_root: &Path,
     runtime_root: &Path,
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
     use query_log::backup::TREE;
     let manifest = &staged.manifest;
     let node = written_by(manifest.node.as_deref());
@@ -190,13 +218,13 @@ pub(super) fn redaction_lines(
              its pending job. A value cleared after that copy comes back.",
         ),
     ];
-    let part = Path::new(TREE).join(state::STATE_FILE);
-    let archive_part = staged.directory.path().join("state").join(&part);
-    let archive_part = manifest
-        .entries
-        .iter()
-        .any(|entry| entry.path == part)
-        .then_some(archive_part);
+    let archive_part = staged.query_log_part();
+    let scratch = state::state_file::query_log_scratch(
+        staged.directory.path(),
+        state_root,
+        archive_part.as_deref(),
+    )
+    .map_err(|error| format!("{error}. Nothing was replaced"))?;
     // The job of the target, in the tree at its place: the restore removes a job of the state
     // root, and the restored server runs no job of a tree in the runtime root.
     let (job, job_fate) = match query_log::place_file::read(state_root) {
@@ -220,11 +248,19 @@ pub(super) fn redaction_lines(
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound
             )
         });
-    let found = query_log::backup::target_redactions(
-        state_root,
+    let archive_root = scratch.archive_root();
+    let mut found = query_log::backup::target_redactions(
+        &scratch.node_root(),
         job.as_deref(),
-        archive_part.as_deref().and_then(Path::parent),
+        archive_root.as_ref().and_then(|root| root.as_deref().ok()),
     );
+    // A copy that did not recover, or a part of the archive that does not read, says why.
+    if let Some(problem) = scratch.node_unread() {
+        found.records = Err(problem.to_owned());
+    }
+    if let Some(Err(problem)) = archive_root {
+        found.no_mark = Some(problem.to_owned());
+    }
     let unknown = "values of unknown redactions can come back";
     match found.records {
         Ok(records) if records.is_empty() => {
@@ -288,7 +324,7 @@ pub(super) fn redaction_lines(
     lines.push(String::from(
         "Run these redactions again after the restore.",
     ));
-    lines
+    Ok(lines)
 }
 
 /// The fate of a pending job of the target in the tree of the state root.
@@ -385,7 +421,7 @@ pub(super) fn redactions_reported(
             }
         };
     }
-    let lines = redaction_lines(staged, pinned.path(), runtime_root);
+    let lines = redaction_lines(staged, pinned.path(), runtime_root)?;
     said(report, &lines)?;
     if yes {
         state::backup::kept_list::keep(pinned, &lines)

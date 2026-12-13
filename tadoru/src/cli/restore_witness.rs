@@ -549,9 +549,14 @@ pub(super) fn preflight(
     judged(roots, staged, (&node_at, rerun), &preflight)?;
     let witness = kept_or_lost(preflight.decision(now), unknown, now);
     let accounts = staged.accounts();
+    let query_log_part = staged.query_log_part();
     let sources = state::state_file::BuildSources {
         accounts: accounts.as_deref(),
         witness,
+        query_log: super::restore_query_log::query_log_source(
+            staged.places_tree(),
+            query_log_part.as_deref(),
+        ),
     };
     let build =
         state::state_file::restore_build(state_root, state_root, &sources).map_err(|error| {

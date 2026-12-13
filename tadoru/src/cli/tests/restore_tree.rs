@@ -215,8 +215,8 @@ fn pending_in(tree: &Path, count: u32) {
     std::fs::write(tree.join(crate::cli::restore_query_log::JOB_FILE), bytes).unwrap();
 }
 
-/// A node with a tree, its archive taken while the node held one record of `a`, and after the
-/// backup 30 more records here, every one for `client` but the 25th, for `name`, with the
+/// A node with a tree, its archive with the part of the query log holding one record of `a`, and
+/// after the backup 30 more records here, every one for `client` but the 25th, for `name`, with the
 /// record of `a` again, and a job of 30 requests.
 fn a_node_after_its_backup() -> (tempfile::TempDir, Roots, PathBuf) {
     let (dir, roots) = adopted();
@@ -311,17 +311,9 @@ fn every_line_in(said: &str) {
         2,
         "{said}"
     );
-    // The archive carries no part of the query log, so no record has the mark of an equal one.
     assert_eq!(
         said.matches(", an equal record is in the archive").count(),
-        0,
-        "{said}"
-    );
-    assert!(
-        said.contains(
-            "No record carries the mark of an equal one in the archive: the archive holds no \
-             part of the query log."
-        ),
+        1,
         "{said}"
     );
     assert_eq!(
@@ -345,7 +337,7 @@ fn every_line_in(said: &str) {
 
 /// `tadoru restore` of an archive with a tree: the preview gives the line of the tree with its
 /// counts and the whole list of the redactions of this node, with no clock and no cap, each record
-/// with no mark where the archive carries no part of the query log, and changes nothing. The run with --yes
+/// that an equal one of the archive matches marked once, and changes nothing. The run with --yes
 /// says the whole list again before its mark, and puts the tree of the archive in place. The
 /// files of the tree that it replaces are one line with their count in the report, not a line
 /// each in the list of the files. Breaks: a line for each file of the tree, so the count line is
@@ -612,9 +604,9 @@ fn the_list_names_the_node_that_wrote_the_archive() {
 }
 
 /// A node whose newest segment ends in half of a frame, as a backup catches a frame while it is
-/// written: the preview says that the restored server cuts that torn tail at its start. The archive
-/// holds no part, so the list holds each record here with no mark, and says why. Break: list
-/// nothing where the part of the archive does not read.
+/// written: the preview says that the restored server cuts that torn tail at its start. The record
+/// written after the backup is in the list with no mark. Break: list nothing where the archive
+/// holds no equal record.
 #[test]
 fn the_preview_names_a_torn_tail_of_the_newest_segment() {
     let (dir, roots) = adopted();
@@ -652,15 +644,13 @@ fn the_preview_names_a_torn_tail_of_the_newest_segment() {
         said.contains(" name, 3 rows, asked by c, purge not recorded\n"),
         "{said}"
     );
+    assert!(!said.contains("No record carries the mark"), "{said}");
     assert!(
-        said.contains(
-            "No record carries the mark of an equal one in the archive: the archive holds no \
-             part of the query log."
-        ),
+        said.contains("1 segment, 1 month file and 0 job files"),
         "{said}"
     );
     assert!(
-        said.contains("1 segment, 1 month file, 0 job files and 0 parts"),
+        said.contains("the archive carries the part of the query log"),
         "{said}"
     );
     assert!(
@@ -688,7 +678,7 @@ fn a_preview_onto_an_empty_state_root_has_no_redaction_to_bring_back() {
 }
 
 /// A target in memory mode, whose job file is in the tree of its runtime root, and whose tree in
-/// the state root holds the part alone: the preview lists
+/// the state root holds nothing: the preview lists
 /// the requests of that job, and says that the restored server does not run it. Break: read the
 /// job file of the target in the state root only.
 #[test]
@@ -797,4 +787,292 @@ fn a_preview_says_that_the_room_before_the_mark_would_refuse() {
     assert!(!state::backup::unfinished(&roots.state.path));
     assert!(!list_of(&roots).exists());
     assert_eq!(tree_here(&roots), before);
+}
+
+/// The part of the query log in the state file of `roots`, read by hand: its reserved end and the
+/// job, the request and who asked of each record. None where the file holds no part.
+#[cfg(debug_assertions)]
+fn part_here(roots: &Roots) -> Option<state::testing::QueryLogRows> {
+    state::testing::query_log_read(&roots.state.path.join(state::STATE_FILE)).unwrap()
+}
+
+/// The bytes of the state file of `roots` and of its `-wal`, where one stands.
+#[cfg(debug_assertions)]
+fn state_file_bytes(roots: &Roots) -> Vec<Option<Vec<u8>>> {
+    ["", "-wal"]
+        .iter()
+        .map(|side| {
+            std::fs::read(
+                roots
+                    .state
+                    .path
+                    .join(format!("{}{side}", state::STATE_FILE)),
+            )
+            .ok()
+        })
+        .collect()
+}
+
+/// A node whose part of the query log holds the reserved end `1 << 20` and one record of `a`, with
+/// a tree where `tree`, and its archive, with the query log where `telemetry`. After the backup,
+/// the part here holds the reserved end `1 << 22` and a record of `b` too.
+#[cfg(debug_assertions)]
+fn a_node_with_its_part(tree: bool, telemetry: bool) -> (tempfile::TempDir, Roots, PathBuf) {
+    let (dir, roots) = adopted();
+    if tree {
+        a_tree(&roots);
+    }
+    state::testing::query_log_logged(&roots.state.path, 1 << 20, &[(1, 0, "a")]).unwrap();
+    let archive = dir.path().join("archive.tar.gz");
+    backup(&roots, Some(archive.clone()), telemetry, None, "0.1.0").unwrap();
+    state::testing::query_log_logged(&roots.state.path, 1 << 22, &[(2, 0, "b")]).unwrap();
+    (dir, roots, archive)
+}
+
+/// The part of [`a_node_with_its_part`] as the archive holds it, and as the node holds it after
+/// the backup.
+#[cfg(debug_assertions)]
+fn of_the_archive() -> Option<state::testing::QueryLogRows> {
+    Some((Some(1 << 20), vec![(1, 0, String::from("a"))]))
+}
+
+#[cfg(debug_assertions)]
+fn of_the_node() -> Option<state::testing::QueryLogRows> {
+    Some((
+        Some(1 << 22),
+        vec![(1, 0, String::from("a")), (2, 0, String::from("b"))],
+    ))
+}
+
+/// 21 and 21c: a restore that places the tree of the archive takes the part of the archive, its
+/// reserved end and its records, in the run with --yes and in the build of the dry run. The part of
+/// the node does not read, so a build that copied it would refuse, and the dry run changes no
+/// byte of the state file. Breaks: the source `Node`; wire the source into the run alone.
+#[cfg(debug_assertions)]
+#[test]
+fn a_restore_of_the_tree_takes_the_part_of_the_archive() {
+    let (_dir, roots, archive) = a_node_with_its_part(true, true);
+    state::testing::query_log_page_damaged(&roots.state.path).unwrap();
+    let before = state_file_bytes(&roots);
+    let (ran, said) = restored(&roots, &archive, false);
+    ran.unwrap();
+    assert!(!said.contains("this restore is refused"), "{said}");
+    assert!(
+        said.contains("the archive carries the part of the query log"),
+        "{said}"
+    );
+    assert_eq!(state_file_bytes(&roots), before);
+    let (ran, said) = restored(&roots, &archive, true);
+    ran.unwrap_or_else(|error| panic!("{error}\n{said}"));
+    assert_eq!(part_here(&roots), of_the_archive());
+}
+
+/// 21b and 21c: an archive with a tree and no part, as a backup of a part that did not read writes
+/// it: the part comes back empty, the report says why, and the dry run builds it so too. Breaks:
+/// the source `Node`, which refuses on the part of the node; wire the source into the run alone.
+#[cfg(debug_assertions)]
+#[test]
+fn a_restore_of_a_tree_with_no_part_makes_it_empty_with_the_line() {
+    let (dir, roots) = adopted();
+    a_tree(&roots);
+    state::testing::query_log_logged(&roots.state.path, 1 << 20, &[(1, 0, "a")]).unwrap();
+    state::testing::query_log_page_damaged(&roots.state.path).unwrap();
+    let archive = dir.path().join("archive.tar.gz");
+    backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
+    let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+    assert_eq!(staged.query_log_part(), None);
+    drop(staged);
+    let empty = "the archive carries no part of the query log, so it comes back empty";
+    let (ran, said) = restored(&roots, &archive, false);
+    ran.unwrap();
+    assert!(said.contains(empty), "{said}");
+    assert!(!said.contains("this restore is refused"), "{said}");
+    let (ran, said) = restored(&roots, &archive, true);
+    ran.unwrap_or_else(|error| panic!("{error}\n{said}"));
+    assert!(said.contains(empty), "{said}");
+    assert_eq!(part_here(&roots), Some((None, Vec::new())));
+}
+
+/// 22: a restore of an archive with no query log keeps the part of the node, with what it wrote
+/// after the backup. Break: take the part empty, as for an archive with a tree and no part.
+#[cfg(debug_assertions)]
+#[test]
+fn a_restore_that_leaves_the_query_log_keeps_the_part_of_the_node() {
+    let (_dir, roots, archive) = a_node_with_its_part(false, false);
+    let (ran, said) = restored(&roots, &archive, true);
+    ran.unwrap_or_else(|error| panic!("{error}\n{said}"));
+    assert_eq!(part_here(&roots), of_the_node());
+}
+
+/// 22b: an archive with the store of the query log of today and no tree places no tree, so the
+/// restore keeps the part of the node. Break: key the source on the plan of the place of the log.
+#[cfg(debug_assertions)]
+#[test]
+fn an_archive_with_the_store_of_today_alone_keeps_the_part_of_the_node() {
+    let (dir, roots) = adopted();
+    drop(
+        query_log::TelemetryStore::open(&roots.state.path, query_log::Retention::default())
+            .unwrap(),
+    );
+    state::testing::query_log_logged(&roots.state.path, 1 << 20, &[(1, 0, "a")]).unwrap();
+    let archive = dir.path().join("archive.tar.gz");
+    backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
+    let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+    assert!(
+        staged
+            .manifest
+            .entries
+            .iter()
+            .any(|entry| entry.path == Path::new(query_log::FILE))
+    );
+    assert!(!staged.places_tree());
+    drop(staged);
+    state::testing::query_log_logged(&roots.state.path, 1 << 22, &[(2, 0, "b")]).unwrap();
+    let (ran, said) = restored(&roots, &archive, true);
+    ran.unwrap_or_else(|error| panic!("{error}\n{said}"));
+    assert_eq!(part_here(&roots), of_the_node());
+}
+
+/// 22c: a restore with no tree onto a node of four parts, stopped before its first start of this
+/// build: the dry run says no refusal, and the run with --yes publishes a file with the part at
+/// its steps, empty. Break: a check of the rows with no gate on the version, which refuses.
+#[cfg(debug_assertions)]
+#[test]
+fn a_restore_with_no_tree_onto_a_node_of_four_parts_ends_with_the_part() {
+    let (_dir, roots, archive) = a_node_with_its_part(false, false);
+    state::testing::query_log_dropped(&roots.state.path).unwrap();
+    assert_eq!(part_here(&roots), None);
+    let (ran, said) = restored(&roots, &archive, false);
+    ran.unwrap();
+    assert!(!said.contains("this restore is refused"), "{said}");
+    let (ran, said) = restored(&roots, &archive, true);
+    ran.unwrap_or_else(|error| panic!("{error}\n{said}"));
+    assert_eq!(part_here(&roots), Some((None, Vec::new())));
+}
+
+/// 23: a restore with no tree keeps the part of the node, so a part of the node that does not read
+/// refuses the run and the dry run before the mark, with the words of a part that does not read,
+/// and no byte of the state file changes. The accounts and the ledger of the file copy, so the
+/// words say to start the server once, which salvages it, and the advice ends: after that start,
+/// the same archive restores, with the part of the node empty. Breaks: make the part empty in its
+/// place; advise a move of the file by hand.
+#[cfg(debug_assertions)]
+#[test]
+fn a_kept_part_of_the_node_that_does_not_read_refuses_before_the_mark() {
+    let (_dir, roots, archive) = a_node_with_its_part(false, false);
+    state::testing::query_log_page_damaged(&roots.state.path).unwrap();
+    let before = state_file_bytes(&roots);
+    let (ran, said) = restored(&roots, &archive, false);
+    ran.unwrap();
+    assert!(
+        said.contains("with --yes, this restore is refused")
+            && said.contains("the part query_log does not read"),
+        "{said}"
+    );
+    let refused = restored(&roots, &archive, true).0.unwrap_err();
+    assert!(
+        refused.contains("the part query_log does not read")
+            && refused.contains(
+                "Start the server once, which salvages the file and makes the part again, then \
+                 run the same archive again"
+            )
+            && refused.contains("Nothing was replaced"),
+        "{refused}"
+    );
+    assert!(!state::backup::unfinished(&roots.state.path));
+    assert_eq!(state_file_bytes(&roots), before);
+
+    drop(state::state_file::open_at_start(&roots.state.path, &mut |_| {}).unwrap());
+    let (ran, said) = restored(&roots, &archive, true);
+    ran.unwrap_or_else(|error| panic!("{error}\n{said}"));
+    assert_eq!(part_here(&roots), Some((None, Vec::new())));
+}
+
+/// 23d: a damaged schema on page 1 of the node file, which no start salvages: a restore that
+/// places the tree of the archive takes the part of the query log from the archive, or makes it
+/// empty where the archive carries the tree and no part, so it makes a new state file and the old
+/// one goes aside, in place of the refusal of a restore with no tree
+/// (`a_damaged_shared_page_refuses_a_restore_that_keeps_the_part_of_the_query_log`). Break: the
+/// source `Node` for a restore that places the tree.
+#[cfg(debug_assertions)]
+#[test]
+fn a_damaged_shared_page_gets_a_new_file_from_a_restore_of_the_tree() {
+    for with_part in [true, false] {
+        let (dir, roots) = adopted();
+        a_tree(&roots);
+        state::testing::query_log_logged(&roots.state.path, 1 << 20, &[(1, 0, "a")]).unwrap();
+        if !with_part {
+            state::testing::query_log_dropped(&roots.state.path).unwrap();
+        }
+        let archive = dir.path().join("archive.tar.gz");
+        backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
+        let file = roots.state.path.join(state::STATE_FILE);
+        let mut bytes = std::fs::read(&file).unwrap();
+        for byte in &mut bytes[100..4096] {
+            *byte = 0x5a;
+        }
+        std::fs::write(&file, &bytes).unwrap();
+        let (ran, said) = restored(&roots, &archive, false);
+        ran.unwrap();
+        assert!(
+            !said.contains("this restore is refused"),
+            "{with_part}: {said}"
+        );
+        let (ran, said) = restored(&roots, &archive, true);
+        ran.unwrap_or_else(|error| panic!("{with_part}: {error}\n{said}"));
+        assert!(
+            roots.state.path.join("state.sqlite.replaced").exists(),
+            "{with_part}"
+        );
+        let expected = match with_part {
+            true => of_the_archive(),
+            false => Some((None, Vec::new())),
+        };
+        assert_eq!(part_here(&roots), expected, "{with_part}");
+    }
+}
+
+/// 25: a run again after a cut of a run with --yes, in the files of the tree under the mark or
+/// with the marker of the publication standing, takes the part of the archive again: the source
+/// comes from the staging, not from the file that stands. Break: the source from the file that
+/// stands.
+#[cfg(debug_assertions)]
+#[test]
+fn a_run_again_after_a_crash_takes_the_part_of_the_archive_again() {
+    for cut in [Cut::Files, Cut::Publication] {
+        let (_dir, roots, archive) = a_node_with_its_part(true, true);
+        cut_at(&roots, &archive, &cut);
+        let (ran, said) = restored(&roots, &archive, true);
+        ran.unwrap_or_else(|error| panic!("{error}\n{said}"));
+        assert_eq!(part_here(&roots), of_the_archive());
+        assert!(!state::backup::unfinished(&roots.state.path));
+    }
+}
+
+/// 26b: a node with a state file and no tree is no new machine: the list names the records of its
+/// part, not that it holds no query log, and where its part does not read, the list says that
+/// values of unknown redactions can come back. Break: the test of a new machine on the tree alone,
+/// which says that no redaction comes back from a part that does not read.
+#[cfg(debug_assertions)]
+#[test]
+fn a_node_with_a_state_file_and_no_tree_is_not_a_new_machine() {
+    let (_dir, roots, archive) = a_node_after_its_backup();
+    std::fs::remove_dir_all(roots.state.path.join(query_log::backup::TREE)).unwrap();
+    let (ran, said) = restored(&roots, &archive, false);
+    ran.unwrap();
+    assert!(!said.contains("This node holds no query log"), "{said}");
+    assert_eq!(
+        said.matches(", asked by b, purge not recorded").count(),
+        30,
+        "{said}"
+    );
+    state::testing::query_log_page_damaged(&roots.state.path).unwrap();
+    let (ran, said) = restored(&roots, &archive, false);
+    ran.unwrap();
+    assert!(!said.contains("This node holds no query log"), "{said}");
+    assert!(
+        said.contains("The redactions of this node cannot be read")
+            && said.contains("values of unknown redactions can come back"),
+        "{said}"
+    );
 }

@@ -37,13 +37,12 @@ const PARTS: &[&str] = &[
     "..",
 ];
 
-/// The kind of `path` by the model: the four kinds of file, each at its one place, and nothing
-/// else.
+/// The kind of `path` by the model: the three kinds of file, each at its one place, and nothing
+/// else. The file of the part of an earlier build is none of them.
 fn model(path: &str) -> Option<Kind> {
     let parts: Vec<&str> = path.split('/').collect();
     match parts[..] {
         ["telemetry", "redaction.pending"] => Some(Kind::Job),
-        ["telemetry", "state.sqlite"] => Some(Kind::Part),
         ["telemetry", "rollups", "2026-12.rollup"] => Some(Kind::Month),
         [
             "telemetry",
@@ -95,11 +94,12 @@ fn a_path_passes_exactly_where_the_model_says() {
         assert_eq!(kind_of(path), model(path), "{path}");
         passed += usize::from(model(path).is_some());
     }
-    assert!(passed >= 4, "the paths meet the names that pass");
+    assert!(passed >= 3, "the paths meet the names that pass");
     for path in [
         "telemetry/log/2026/12/03/007.seg.new",
         "telemetry/rollups/2026-12.rollup.new",
         "telemetry/redaction.pending.new",
+        "telemetry/state.sqlite",
         "telemetry/state.sqlite-wal",
         "telemetry/state.sqlite.make",
         "telemetry/rollups.lock",

@@ -415,9 +415,9 @@ fn tmpdir_on_the_file_system_of_the_archive_needs_the_staging_and_the_archive_to
     write_with(&what, &archive, &mut Heard::default()).unwrap();
 }
 
-/// The room counts each file that the backup stages: the state file, the query log
-/// `telemetry.sqlite` and the part `telemetry/state.sqlite` with their `-wal` files, the
-/// generations, the secrets and the tree. Beside the archive the place holds the staged copies
+/// The room counts each file that the backup stages: the state file, whose size bounds each copy of
+/// a part, and the query log `telemetry.sqlite` with their `-wal` files, the generations, the
+/// secrets and the tree. Beside the archive the place holds the staged copies
 /// and the archive, so it needs them twice, and the files here are large enough that a count
 /// which drops any of them falls below that.
 #[test]
@@ -431,7 +431,6 @@ fn the_room_counts_the_query_log_the_generations_the_secrets_and_the_tree() {
         file.set_len(bytes).unwrap();
     };
     grow(&what.state_root.join(::query_log::FILE), 64 * mib);
-    grow(&tree.join(sqlite_base::part::FILE), 24 * mib);
     grow(&tree.join("rollups/2026-12.rollup"), 32 * mib);
     grow(&what.state_root.join("generations/1/server.toml"), 16 * mib);
     grow(&what.state_root.join("secrets/dnssec/key"), 8 * mib);
@@ -442,8 +441,7 @@ fn the_room_counts_the_query_log_the_generations_the_secrets_and_the_tree() {
         size(&path) + size(Path::new(&wal))
     };
     let state_file = with_wal(what.state_root.join(&state_file_names()[0]));
-    let log = with_wal(what.state_root.join(::query_log::FILE))
-        + with_wal(tree.join(sqlite_base::part::FILE));
+    let log = with_wal(what.state_root.join(::query_log::FILE));
     let months = ::query_log::backup::tree_bytes(&what.state_root).unwrap();
     assert!(months >= 32 * mib, "the tree counts {months} bytes");
     let files = 16 * mib + 8 * mib + months;
