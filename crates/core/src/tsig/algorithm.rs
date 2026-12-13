@@ -51,7 +51,8 @@ impl TsigAlgorithm {
 
     /// The name of the API and of the file, as RFC 8945 table 3 spells it: `hmac-sha256-128`.
     /// `hmac-sha1-96` is a name of this build alone, for the truncation that section 6 asks for.
-    /// A record that this server signs names [`Self::wire_name`], not this.
+    /// No record names this. A first signature of this server names [`Self::wire_name`], and an
+    /// answer names the algorithm name of its request.
     pub const fn name(self) -> &'static str {
         match self {
             Self::HmacSha1 => "hmac-sha1",
@@ -144,9 +145,11 @@ impl TsigAlgorithm {
         }
     }
 
-    /// The algorithm name of a record that this key signs: the name of its hash, as RFC 8945 table
-    /// 3 spells it, with the truncated MAC of [`Self::mac_len`] for a truncated form. So
-    /// `hmac-sha1-96` signs as `hmac-sha1`, and `hmac-sha256-128` as `hmac-sha256`.
+    /// The algorithm name of a first signature of this key, such as a request that this server
+    /// sends: the name of its hash, as RFC 8945 table 3 spells it, with the truncated MAC of
+    /// [`Self::mac_len`] for a truncated form. So `hmac-sha1-96` signs as `hmac-sha1`, and
+    /// `hmac-sha256-128` as `hmac-sha256`. An answer names the algorithm name of its request, in
+    /// lower case, which a truncated form takes in two spellings.
     pub const fn wire_name(self) -> &'static str {
         match self.hash() {
             Hash::Sha1 => "hmac-sha1",

@@ -10,7 +10,7 @@ use dns_proto::{Header, Name, Opcode, Question, Rcode, RecordType};
 use rand::rngs::StdRng;
 use rand::{Rng as _, SeedableRng as _};
 
-use super::{NotBooked, Replays};
+use super::{NotBooked, Replays, Truncation};
 use crate::Transport;
 use crate::tsig::{TsigAlgorithm, TsigKey, TsigKeys, TsigMac};
 
@@ -167,7 +167,14 @@ fn answer(
     let asks = Header::parse(signed).unwrap().qdcount() > 0;
     let question_type = asks.then(|| Question::parse(signed, Header::LEN).unwrap().0.qtype);
     if Replays::covers(opcode, question_type, transport) {
-        let entered = replays.enter(key, &mac, record.time_signed(), record.fudge(), now);
+        let entered = replays.enter(
+            key,
+            &mac,
+            record.time_signed(),
+            record.fudge(),
+            now,
+            Truncation::Taken,
+        );
         if let Err(refused) = entered {
             return Answer::Refused(refused.rcode(), refused.error());
         }
@@ -291,7 +298,7 @@ fn a_concurrent_pair_of_one_request_lets_one_through() {
                 .map(|_| {
                     scope.spawn(|| {
                         barrier.wait();
-                        replays.enter(&key, &mac, NOW, FUDGE, NOW)
+                        replays.enter(&key, &mac, NOW, FUDGE, NOW, Truncation::Taken)
                     })
                 })
                 .collect();
@@ -327,7 +334,7 @@ fn many_threads_enter_each_mac_once() {
                     let mut entered = Vec::new();
                     for at in 0..macs.len() {
                         let index = (at + thread * 31) % macs.len();
-                        match replays.enter(key, &macs[index], NOW, FUDGE, NOW) {
+                        match replays.enter(key, &macs[index], NOW, FUDGE, NOW, Truncation::Taken) {
                             Ok(()) => entered.push(index),
                             Err(refused) => assert_eq!(refused, NotBooked::Replayed),
                         }
@@ -501,12 +508,26 @@ fn a_full_share_and_a_full_book_refuse_new_entries_with_servfail() {
     let replays = Replays::new();
     for input in 0..8_192 {
         assert_eq!(
-            replays.enter(&made[0], &mac_of(&made[0], input), NOW, FUDGE, NOW),
+            replays.enter(
+                &made[0],
+                &mac_of(&made[0], input),
+                NOW,
+                FUDGE,
+                NOW,
+                Truncation::Taken
+            ),
             Ok(())
         );
     }
     let refused = replays
-        .enter(&made[0], &mac_of(&made[0], 8_192), NOW, FUDGE, NOW)
+        .enter(
+            &made[0],
+            &mac_of(&made[0], 8_192),
+            NOW,
+            FUDGE,
+            NOW,
+            Truncation::Taken,
+        )
         .unwrap_err();
     assert_eq!(
         Answer::Refused(refused.rcode(), refused.error()),
@@ -514,24 +535,45 @@ fn a_full_share_and_a_full_book_refuse_new_entries_with_servfail() {
     );
     assert_eq!(refused.word(), "book_full");
     let held = replays
-        .enter(&made[0], &mac_of(&made[0], 0), NOW, FUDGE, NOW)
+        .enter(
+            &made[0],
+            &mac_of(&made[0], 0),
+            NOW,
+            FUDGE,
+            NOW,
+            Truncation::Taken,
+        )
         .unwrap_err();
     assert_eq!(Answer::Refused(held.rcode(), held.error()), badtime());
     for key in &made[1..8] {
         for input in 0..8_192 {
             assert_eq!(
-                replays.enter(key, &mac_of(key, input), NOW, FUDGE, NOW),
+                replays.enter(key, &mac_of(key, input), NOW, FUDGE, NOW, Truncation::Taken),
                 Ok(())
             );
         }
     }
     assert_eq!(replays.len(), 65_536);
     assert_eq!(
-        replays.enter(&made[8], &mac_of(&made[8], 0), NOW, FUDGE, NOW),
+        replays.enter(
+            &made[8],
+            &mac_of(&made[8], 0),
+            NOW,
+            FUDGE,
+            NOW,
+            Truncation::Taken
+        ),
         Err(NotBooked::Full)
     );
     assert_eq!(
-        replays.enter(&made[7], &mac_of(&made[7], 8_191), NOW, FUDGE, NOW),
+        replays.enter(
+            &made[7],
+            &mac_of(&made[7], 8_191),
+            NOW,
+            FUDGE,
+            NOW,
+            Truncation::Taken
+        ),
         Err(NotBooked::Replayed)
     );
     assert_eq!(replays.len(), 65_536);
@@ -569,36 +611,63 @@ fn an_entry_leaves_at_the_end_of_its_window() {
     let key = key(KEY);
     let replays = Replays::bounded_for_tests(10, 2);
     let first = mac_of(&key, 1);
-    assert_eq!(replays.enter(&key, &first, NOW, FUDGE, NOW), Ok(()));
+    assert_eq!(
+        replays.enter(&key, &first, NOW, FUDGE, NOW, Truncation::Taken),
+        Ok(())
+    );
     // Time Signed 100 seconds ahead, inside the fudge: its window ends 100 seconds later.
     let ahead = mac_of(&key, 2);
-    assert_eq!(replays.enter(&key, &ahead, NOW + 100, FUDGE, NOW), Ok(()));
+    assert_eq!(
+        replays.enter(&key, &ahead, NOW + 100, FUDGE, NOW, Truncation::Taken),
+        Ok(())
+    );
     let ends = NOW + u64::from(FUDGE);
     assert_eq!(
-        replays.enter(&key, &first, NOW, FUDGE, ends),
+        replays.enter(&key, &first, NOW, FUDGE, ends, Truncation::Taken),
         Err(NotBooked::Replayed)
     );
     assert_eq!(
-        replays.enter(&key, &mac_of(&key, 3), ends, FUDGE, ends),
+        replays.enter(&key, &mac_of(&key, 3), ends, FUDGE, ends, Truncation::Taken),
         Err(NotBooked::Full)
     );
     assert_eq!(replays.len(), 2);
     assert_eq!(
-        replays.enter(&key, &mac_of(&key, 4), ends + 1, FUDGE, ends + 1),
+        replays.enter(
+            &key,
+            &mac_of(&key, 4),
+            ends + 1,
+            FUDGE,
+            ends + 1,
+            Truncation::Taken
+        ),
         Ok(()),
         "the share took a new entry once the first left"
     );
     assert_eq!(replays.len(), 2, "the first left");
     assert_eq!(
-        replays.enter(&key, &first, NOW, FUDGE, ends + 1),
+        replays.enter(&key, &first, NOW, FUDGE, ends + 1, Truncation::Taken),
         Err(NotBooked::Behind)
     );
     assert_eq!(
-        replays.enter(&key, &ahead, NOW + 100, FUDGE, ends + 100),
+        replays.enter(
+            &key,
+            &ahead,
+            NOW + 100,
+            FUDGE,
+            ends + 100,
+            Truncation::Taken
+        ),
         Err(NotBooked::Replayed)
     );
     assert_eq!(
-        replays.enter(&key, &mac_of(&key, 5), ends + 701, 0, ends + 701),
+        replays.enter(
+            &key,
+            &mac_of(&key, 5),
+            ends + 701,
+            0,
+            ends + 701,
+            Truncation::Taken
+        ),
         Ok(())
     );
     assert_eq!(replays.len(), 1, "every older entry left");
@@ -607,11 +676,17 @@ fn an_entry_leaves_at_the_end_of_its_window() {
     // ends at m: its copy at m still gets BADTIME.
     let book = Replays::bounded_for_tests(10, 5);
     let (early, edge) = (mac_of(&key, 6), mac_of(&key, 7));
-    assert_eq!(book.enter(&key, &early, NOW, 0, NOW), Ok(()));
-    assert_eq!(book.enter(&key, &edge, NOW + 1, 0, NOW), Ok(()));
+    assert_eq!(
+        book.enter(&key, &early, NOW, 0, NOW, Truncation::Taken),
+        Ok(())
+    );
+    assert_eq!(
+        book.enter(&key, &edge, NOW + 1, 0, NOW, Truncation::Taken),
+        Ok(())
+    );
     let mark = NOW + 1;
     assert_eq!(
-        book.enter(&key, &mac_of(&key, 8), mark, FUDGE, mark),
+        book.enter(&key, &mac_of(&key, 8), mark, FUDGE, mark, Truncation::Taken),
         Ok(())
     );
     assert_eq!(
@@ -620,7 +695,7 @@ fn an_entry_leaves_at_the_end_of_its_window() {
         "the sweep took out the early entry and kept the edge"
     );
     assert_eq!(
-        book.enter(&key, &edge, NOW + 1, 0, mark),
+        book.enter(&key, &edge, NOW + 1, 0, mark, Truncation::Taken),
         Err(NotBooked::Replayed)
     );
     assert_eq!(book.len(), 2);
@@ -666,18 +741,23 @@ fn a_replay_after_the_clock_steps_back_is_refused() {
     let key = key(KEY);
     let replays = Replays::new();
     let a = mac_of(&key, 1);
-    assert_eq!(replays.enter(&key, &a, 1000, 300, 1000), Ok(()));
     assert_eq!(
-        replays.enter(&key, &mac_of(&key, 2), 1301, 300, 1301),
+        replays.enter(&key, &a, 1000, 300, 1000, Truncation::Taken),
         Ok(())
     );
-    let refused = replays.enter(&key, &a, 1000, 300, 1299).unwrap_err();
+    assert_eq!(
+        replays.enter(&key, &mac_of(&key, 2), 1301, 300, 1301, Truncation::Taken),
+        Ok(())
+    );
+    let refused = replays
+        .enter(&key, &a, 1000, 300, 1299, Truncation::Taken)
+        .unwrap_err();
     assert_eq!(refused, NotBooked::Behind);
     assert_eq!(Answer::Refused(refused.rcode(), refused.error()), badtime());
     assert_eq!(refused.word(), "replayed");
     // A new request at 1299 whose window reaches the mark still enters.
     assert_eq!(
-        replays.enter(&key, &mac_of(&key, 3), 1299, 300, 1299),
+        replays.enter(&key, &mac_of(&key, 3), 1299, 300, 1299, Truncation::Taken),
         Ok(())
     );
 }
@@ -731,11 +811,11 @@ fn the_entries_of_a_key_leave_with_the_key() {
     let replays = Replays::bounded_for_tests(10, 3);
     for input in 0..3 {
         assert_eq!(
-            replays.enter(&a, &mac_of(&a, input), NOW, FUDGE, NOW),
+            replays.enter(&a, &mac_of(&a, input), NOW, FUDGE, NOW, Truncation::Taken),
             Ok(())
         );
         assert_eq!(
-            replays.enter(&b, &mac_of(&b, input), NOW, FUDGE, NOW),
+            replays.enter(&b, &mac_of(&b, input), NOW, FUDGE, NOW, Truncation::Taken),
             Ok(())
         );
     }
@@ -746,18 +826,25 @@ fn the_entries_of_a_key_leave_with_the_key() {
     let again = key("a.test.");
     for input in 0..3 {
         assert_eq!(
-            replays.enter(&again, &mac_of(&again, input), NOW, FUDGE, NOW),
+            replays.enter(
+                &again,
+                &mac_of(&again, input),
+                NOW,
+                FUDGE,
+                NOW,
+                Truncation::Taken
+            ),
             Ok(()),
             "a made again has an empty share"
         );
     }
     assert_eq!(
-        replays.enter(&b, &mac_of(&b, 3), NOW, FUDGE, NOW),
+        replays.enter(&b, &mac_of(&b, 3), NOW, FUDGE, NOW, Truncation::Taken),
         Err(NotBooked::Full),
         "the share of b stays full"
     );
     assert_eq!(
-        replays.enter(&b, &mac_of(&b, 0), NOW, FUDGE, NOW),
+        replays.enter(&b, &mac_of(&b, 0), NOW, FUDGE, NOW, Truncation::Taken),
         Err(NotBooked::Replayed)
     );
     replays.retain(&TsigKeys::new());
@@ -863,8 +950,14 @@ fn the_book_matches_a_plain_list() {
                     hmac.update(&made.fudge.to_be_bytes());
                     let mac = hmac.finish();
                     let expected = model.enter(made, now);
-                    let got =
-                        replays.enter(&made_keys[made.key], &mac, made.time_signed, fudge, now);
+                    let got = replays.enter(
+                        &made_keys[made.key],
+                        &mac,
+                        made.time_signed,
+                        fudge,
+                        now,
+                        Truncation::Taken,
+                    );
                     assert_eq!(got, expected, "seed {seed}, step {step}, {made:?} at {now}");
                     let slot = match expected {
                         Ok(()) => 0,
@@ -891,7 +984,9 @@ fn a_book_prints_no_mac() {
     let key = key(KEY);
     let replays = Replays::new();
     let mac = mac_of(&key, 1);
-    replays.enter(&key, &mac, NOW, FUDGE, NOW).unwrap();
+    replays
+        .enter(&key, &mac, NOW, FUDGE, NOW, Truncation::Taken)
+        .unwrap();
     let printed = format!("{replays:?}");
     assert_eq!(printed, "Replays { entries: 1, keys: 1, .. }");
     let octets: String = mac
@@ -900,4 +995,50 @@ fn a_book_prints_no_mac() {
         .map(|octet| format!("{octet:02x}"))
         .collect();
     assert!(!printed.contains(&octets[..8]));
+}
+
+/// A request whose MAC the policy of its key refuses enters nothing. In an empty book it passes
+/// the bounds and takes no entry, so the retry with the full MAC enters once, and the copy of that
+/// retry is a replay. In a full book it is `Full`, and a held MAC is `Replayed`, because the policy
+/// comes after the look and the bounds.
+///
+/// Break: the policy before the bounds, or an entry for a refused MAC.
+#[test]
+fn a_mac_that_the_policy_refuses_enters_nothing() {
+    let key = key(KEY);
+    let replays = Replays::new();
+    let short = mac_of(&key, 1);
+    assert_eq!(
+        replays.enter(&key, &short, NOW, FUDGE, NOW, Truncation::Refused),
+        Ok(())
+    );
+    assert_eq!(replays.len(), 0, "a refused MAC takes no entry");
+    assert_eq!(
+        replays.enter(&key, &short, NOW, FUDGE, NOW, Truncation::Taken),
+        Ok(())
+    );
+    assert_eq!(
+        replays.enter(&key, &short, NOW, FUDGE, NOW, Truncation::Taken),
+        Err(NotBooked::Replayed)
+    );
+    assert_eq!(
+        replays.enter(&key, &short, NOW, FUDGE, NOW, Truncation::Refused),
+        Err(NotBooked::Replayed)
+    );
+
+    let full = Replays::bounded_for_tests(1, 1);
+    let held = mac_of(&key, 2);
+    assert_eq!(
+        full.enter(&key, &held, NOW, FUDGE, NOW, Truncation::Taken),
+        Ok(())
+    );
+    assert_eq!(
+        full.enter(&key, &mac_of(&key, 3), NOW, FUDGE, NOW, Truncation::Refused),
+        Err(NotBooked::Full)
+    );
+    assert_eq!(
+        full.enter(&key, &held, NOW, FUDGE, NOW, Truncation::Refused),
+        Err(NotBooked::Replayed)
+    );
+    assert_eq!(full.len(), 1);
 }

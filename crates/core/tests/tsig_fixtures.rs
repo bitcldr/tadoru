@@ -25,16 +25,23 @@
 //! - The key name of the request of `pointer` is a pointer into the question, and every other key
 //!   name is in full.
 
-// A fixture that does not read, or a check that does not hold, is a failure of the test, and the
-// message names the file, the case and the message.
+// A check that does not hold is a failure of the test, and the message names the file, the case
+// and the message.
 #![allow(clippy::expect_used)]
-
-use std::path::{Path, PathBuf};
 
 use dns_proto::tsig::{self, Found, TsigError};
 use dns_proto::{Message, MessageKind, Name, Opcode, Rcode, RecordType};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tadoru_core::tsig::{TsigAlgorithm, TsigKey};
+
+#[path = "support/tsig_fixtures.rs"]
+#[allow(
+    dead_code,
+    reason = "each test of the crate reads a part of the fixtures"
+)]
+mod reader;
+
+use reader::{Exchange, Fixture, Key, Sender, fixtures};
 
 /// The cases of a fixture of an algorithm, in the order of the record.
 const CASES: [&str; 6] = ["query", "axfr", "update", "badtime", "badsig", "badkey"];
@@ -52,206 +59,19 @@ const AXFR_MESSAGES: usize = 3;
 /// The tool signs within the second in which it starts, so this is wide.
 const SIGNED_WITHIN: u64 = 5;
 
-fn directory() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tsig")
+fn key_name(key: &Key, place: &str) -> Name<'static> {
+    Name::from_text(&key.name)
+        .unwrap_or_else(|| panic!("{place}: the key name {:?} does not read", key.name))
 }
 
-/// A key of a fixture: its name, its algorithm and its secret.
-struct Key {
-    name: Name<'static>,
-    algorithm: TsigAlgorithm,
-    secret: Vec<u8>,
+fn algorithm(key: &Key, place: &str) -> TsigAlgorithm {
+    TsigAlgorithm::from_name(&key.algorithm)
+        .unwrap_or_else(|| panic!("{place}: no algorithm {:?} in this build", key.algorithm))
 }
 
-impl Key {
-    fn tsig_key(&self, place: &str) -> TsigKey {
-        TsigKey::new(&self.name, self.algorithm, &self.secret)
-            .unwrap_or_else(|problem| panic!("{place}: the key does not make a TsigKey: {problem}"))
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sender {
-    Client,
-    Server,
-}
-
-struct Exchange {
-    case: String,
-    tool: String,
-    transport: String,
-    time: u64,
-    skew: Option<i64>,
-    client_key: Option<Key>,
-    messages: Vec<(Sender, Vec<u8>)>,
-}
-
-struct Fixture {
-    file: String,
-    tools: Map<String, Value>,
-    fudge: u16,
-    key: Key,
-    exchanges: Vec<Exchange>,
-}
-
-/// The fields of `value`, which must be an object with exactly the fields `required`, and any of
-/// `optional`.
-fn object<'v>(
-    value: &'v Value,
-    required: &[&str],
-    optional: &[&str],
-    place: &str,
-) -> &'v Map<String, Value> {
-    let fields = value
-        .as_object()
-        .unwrap_or_else(|| panic!("{place}: not an object"));
-    for name in required {
-        assert!(fields.contains_key(*name), "{place}: no field {name}");
-    }
-    for name in fields.keys() {
-        assert!(
-            required.contains(&name.as_str()) || optional.contains(&name.as_str()),
-            "{place}: a field {name} that this test does not read"
-        );
-    }
-    fields
-}
-
-fn text<'v>(fields: &'v Map<String, Value>, name: &str, place: &str) -> &'v str {
-    fields[name]
-        .as_str()
-        .unwrap_or_else(|| panic!("{place}: {name} is not text"))
-}
-
-fn number(fields: &Map<String, Value>, name: &str, place: &str) -> u64 {
-    fields[name]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{place}: {name} is not a number of seconds"))
-}
-
-fn hex(text: &str, place: &str) -> Vec<u8> {
-    assert!(
-        text.len().is_multiple_of(2),
-        "{place}: an odd count of hex digits"
-    );
-    (0..text.len())
-        .step_by(2)
-        .map(|at| {
-            u8::from_str_radix(&text[at..at + 2], 16)
-                .unwrap_or_else(|_| panic!("{place}: {:?} is not hex", &text[at..at + 2]))
-        })
-        .collect()
-}
-
-fn key(value: &Value, place: &str) -> Key {
-    let fields = object(value, &["name", "algorithm", "secret_hex"], &[], place);
-    let name = text(fields, "name", place);
-    let algorithm = text(fields, "algorithm", place);
-    Key {
-        name: Name::from_text(name)
-            .unwrap_or_else(|| panic!("{place}: the key name {name:?} does not read")),
-        algorithm: TsigAlgorithm::from_name(algorithm)
-            .unwrap_or_else(|| panic!("{place}: no algorithm {algorithm:?} in this build")),
-        secret: hex(text(fields, "secret_hex", place), place),
-    }
-}
-
-fn exchange(value: &Value, place: &str) -> Exchange {
-    let fields = object(
-        value,
-        &["case", "tool", "transport", "time", "messages"],
-        &["skew", "client_key"],
-        place,
-    );
-    let case = text(fields, "case", place).to_string();
-    let place = format!("{place} {case}");
-    let messages = fields["messages"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{place}: messages is not a list"))
-        .iter()
-        .enumerate()
-        .map(|(index, message)| {
-            let place = format!("{place} message {index}");
-            let fields = object(message, &["from", "wire"], &[], &place);
-            let sender = match text(fields, "from", &place) {
-                "client" => Sender::Client,
-                "server" => Sender::Server,
-                other => panic!("{place}: from {other:?}, not client or server"),
-            };
-            (sender, hex(text(fields, "wire", &place), &place))
-        })
-        .collect();
-    Exchange {
-        tool: text(fields, "tool", &place).to_string(),
-        transport: text(fields, "transport", &place).to_string(),
-        time: number(fields, "time", &place),
-        skew: fields.get("skew").map(|skew| {
-            skew.as_i64()
-                .unwrap_or_else(|| panic!("{place}: skew is not a number of seconds"))
-        }),
-        client_key: fields
-            .get("client_key")
-            .map(|value| key(value, &format!("{place} client_key"))),
-        messages,
-        case,
-    }
-}
-
-fn fixture(path: &Path) -> Fixture {
-    let file = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .expect("a fixture has a name of UTF-8")
-        .to_string();
-    let read = std::fs::read_to_string(path)
-        .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()));
-    let value: Value =
-        serde_json::from_str(&read).unwrap_or_else(|error| panic!("{file}: not JSON: {error}"));
-    let fields = object(
-        &value,
-        &["recorded_by", "tools", "fudge", "key", "exchanges"],
-        &[],
-        &file,
-    );
-    assert_eq!(
-        text(fields, "recorded_by", &file),
-        "differential/tsig-record.sh",
-        "{file}: the script that recorded it"
-    );
-    Fixture {
-        tools: fields["tools"]
-            .as_object()
-            .unwrap_or_else(|| panic!("{file}: tools is not an object"))
-            .clone(),
-        fudge: u16::try_from(number(fields, "fudge", &file))
-            .unwrap_or_else(|_| panic!("{file}: the fudge passes 16 bits")),
-        key: key(&fields["key"], &format!("{file} key")),
-        exchanges: fields["exchanges"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{file}: exchanges is not a list"))
-            .iter()
-            .map(|value| exchange(value, &file))
-            .collect(),
-        file,
-    }
-}
-
-/// Every fixture of the directory, sorted by name, so a failure names the same one every run.
-fn fixtures() -> Vec<Fixture> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(directory())
-        .expect("tests/fixtures/tsig is there")
-        .map(|entry| entry.expect("an entry of the directory").path())
-        .collect();
-    paths.sort();
-    for path in &paths {
-        assert_eq!(
-            path.extension().and_then(|extension| extension.to_str()),
-            Some("json"),
-            "{} is not a fixture",
-            path.display()
-        );
-    }
-    paths.iter().map(|path| fixture(path)).collect()
+fn tsig_key(key: &Key, place: &str) -> TsigKey {
+    TsigKey::new(&key_name(key, place), algorithm(key, place), &key.secret)
+        .unwrap_or_else(|problem| panic!("{place}: the key does not make a TsigKey: {problem}"))
 }
 
 /// The TSIG record of `wire`, which must read whole and carry one.
@@ -317,8 +137,8 @@ fn later_made_by(key: &TsigKey, prior_mac: &[u8], unsigned: &[&[u8]], found: &Fo
 fn check_exchange(fixture: &Fixture, exchange: &Exchange) {
     let place = format!("{} {}", fixture.file, exchange.case);
     let signer = exchange.client_key.as_ref().unwrap_or(&fixture.key);
-    let server_key = fixture.key.tsig_key(&place);
-    let client_key = signer.tsig_key(&place);
+    let server_key = tsig_key(&fixture.key, &place);
+    let client_key = tsig_key(signer, &place);
     let expected_transport = if exchange.case == "axfr" {
         "tcp"
     } else {
@@ -398,7 +218,7 @@ fn check_exchange(fixture: &Fixture, exchange: &Exchange) {
     );
     assert_eq!(
         record.mac().len(),
-        signer.algorithm.mac_len(),
+        algorithm(signer, &request_place).mac_len(),
         "{request_place}: MAC Size"
     );
     let gap = record.time_signed().abs_diff(exchange.time);
@@ -503,7 +323,7 @@ fn check_exchange(fixture: &Fixture, exchange: &Exchange) {
         }
         assert_eq!(
             answer.mac().len(),
-            fixture.key.algorithm.mac_len(),
+            algorithm(&fixture.key, &place).mac_len(),
             "{place}: MAC Size"
         );
         if exchange.case == "badtime" {
@@ -547,12 +367,17 @@ fn check_exchange(fixture: &Fixture, exchange: &Exchange) {
 /// The fields of a TSIG record that every message of an exchange shares.
 fn check_record(signer: &Key, fudge: u16, id: u16, found: &Found<'_>, place: &str) {
     let record = found.record();
-    assert_eq!(record.name(), &signer.name, "{place}: the key name");
+    let algorithm = algorithm(signer, place);
+    assert_eq!(
+        record.name(),
+        &key_name(signer, place),
+        "{place}: the key name"
+    );
     assert!(
-        signer.algorithm.matches(record.algorithm()),
+        algorithm.matches(record.algorithm()),
         "{place}: the algorithm name {} is not one of {}",
         record.algorithm(),
-        signer.algorithm.name()
+        algorithm.name()
     );
     assert_eq!(record.fudge(), fudge, "{place}: Fudge");
     assert_eq!(record.original_id(), id, "{place}: Original ID");
@@ -576,23 +401,24 @@ fn each_key_makes_a_key_of_this_server() {
     for fixture in fixtures() {
         let place = &fixture.file;
         let key = &fixture.key;
-        let made = key.tsig_key(place);
-        assert_eq!(made.name(), &key.name, "{place}: the name");
-        assert_eq!(made.algorithm(), key.algorithm, "{place}: the algorithm");
+        let made = tsig_key(key, place);
+        let algorithm = algorithm(key, place);
+        assert_eq!(made.name(), &key_name(key, place), "{place}: the name");
+        assert_eq!(made.algorithm(), algorithm, "{place}: the algorithm");
         // RFC 8945 section 8: a secret at least as long as the output of the hash.
         assert!(
-            key.secret.len() >= key.algorithm.output_len(),
+            key.secret.len() >= algorithm.output_len(),
             "{place}: a secret of {} octets",
             key.secret.len()
         );
-        let algorithm = if fixture.file == POINTER {
+        let expected = if fixture.file == POINTER {
             TsigAlgorithm::HmacSha256.name()
         } else {
             fixture.file.as_str()
         };
         assert_eq!(
-            key.algorithm.name(),
-            algorithm,
+            algorithm.name(),
+            expected,
             "{place}: the algorithm of its file"
         );
         assert_eq!(fixture.fudge, 300, "{place}: the fudge of the tools");

@@ -92,6 +92,15 @@ impl NotBooked {
     }
 }
 
+/// Whether the policy of a key takes the MAC Size of a request (RFC 8945 section 5.2.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Truncation {
+    /// The MAC is at least as long as the policy of the key asks.
+    Taken,
+    /// The MAC is shorter than the policy of the key. The answer is BADTRUNC.
+    Refused,
+}
+
 /// The longest full MAC of this build, SHA-512.
 const MAC_MAX: usize = 64;
 
@@ -196,12 +205,12 @@ impl Replays {
     /// One step under the lock: the mark moves on to `now` where `now` is later, and the entries
     /// whose window ended before the mark leave. Then a request whose window ended before the mark
     /// is [`NotBooked::Behind`], a MAC that the book holds is [`NotBooked::Replayed`], a full book
-    /// or share is [`NotBooked::Full`], and else the MAC goes in. A replay meets its entry before
-    /// the bounds, so it gets BADTIME in a full book too.
-    #[cfg_attr(
-        not(any(test, all(debug_assertions, feature = "test-support"))),
-        expect(dead_code, reason = "the check of a request is its first caller")
-    )]
+    /// or share is [`NotBooked::Full`]. A request whose MAC the policy of its key refuses passes
+    /// those three and enters nothing, and the caller answers BADTRUNC. Else the MAC goes in. A
+    /// replay meets its entry before the bounds, so it gets BADTIME in a full book too.
+    ///
+    /// The policy is read inside the one step, so no entry goes in and then out. A BADTRUNC takes
+    /// no room, and the retry with the full MAC passes once.
     pub(crate) fn enter(
         &self,
         key: &TsigKey,
@@ -209,6 +218,7 @@ impl Replays {
         time_signed: u64,
         fudge: u16,
         now: u64,
+        truncation: Truncation,
     ) -> Result<(), NotBooked> {
         let ends = time_signed.saturating_add(u64::from(fudge));
         let seen = Seen::of(mac);
@@ -226,6 +236,9 @@ impl Replays {
         let held = share.map_or(0, |(_, held)| *held);
         if book.entries.len() >= book.max || held >= book.share_max {
             return Err(NotBooked::Full);
+        }
+        if truncation == Truncation::Refused {
+            return Ok(());
         }
         let key = share.map_or_else(|| Arc::from(name), |(key, _)| Arc::clone(key));
         *book.shares.entry(Arc::clone(&key)).or_insert(0) += 1;

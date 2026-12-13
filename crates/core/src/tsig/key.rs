@@ -101,7 +101,7 @@ impl TsigKey {
 /// The fold changes only `A` to `Z`, and a length byte is 63 at most, so the octets still read as
 /// a name. Where they did not, the name stays as it came: every compare of a key name folds case
 /// itself, so only the text that a list shows would keep its case.
-fn lower_case(name: &Name<'_>) -> Name<'static> {
+pub(super) fn lower_case(name: &Name<'_>) -> Name<'static> {
     let folded = LowercaseName::of(name);
     folded
         .suffixes()
