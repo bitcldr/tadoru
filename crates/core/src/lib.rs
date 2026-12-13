@@ -109,6 +109,8 @@ pub use subnet::{DeclaredNetwork, SendBits, SubnetPolicy};
 pub use switch::Switch;
 pub use task_ended::TaskEnded;
 pub use transport::Transport;
+#[cfg(fuzzing)]
+pub use tsig::fuzzing::tsig_stream_for_fuzzing;
 pub use tsig::{
     TsigAlgorithm, TsigFileFault, TsigHmac, TsigKey, TsigKeyProblem, TsigKeys, TsigMac,
     TsigNotAdded,

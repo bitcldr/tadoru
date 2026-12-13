@@ -26,7 +26,7 @@ use crate::tsig::{Replays, TsigAlgorithm, TsigKey, TsigKeys};
     dead_code,
     reason = "the reader serves the tests outside the crate too"
 )]
-mod reader;
+pub(in crate::tsig) mod reader;
 
 use reader::{Exchange, Fixture, Key, Sender, fixtures};
 

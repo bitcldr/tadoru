@@ -689,7 +689,7 @@ jobs:
               frame_read head_read
           - crate: core
             targets: >-
-              presented_parse
+              presented_parse tsig_stream
           - crate: blocklist-sources
             targets: >-
               redirect_beside

@@ -188,9 +188,9 @@ impl TsigMac {
     }
 
     /// The first [`TsigAlgorithm::mac_len`] octets of the output, the MAC that a request of this
-    /// key carries. The signer of an answer takes a prefix of [`Self::full`] as long as the
-    /// longer of this and the request MAC, so only the tests that sign a request call this.
-    #[cfg(test)]
+    /// key carries. [`super::Asked::sign`] signs a request with it, and refuses a MAC shorter than
+    /// `mac_len`, which an HMAC that `hmac` refused to key gives. The signer of an answer takes a
+    /// prefix of [`Self::full`] as long as the longer of this and the request MAC instead.
     pub(crate) fn for_wire(&self) -> &[u8] {
         let len = self.algorithm.mac_len().min(self.len);
         self.octets.get(..len).unwrap_or_default()

@@ -1,10 +1,12 @@
 //! The signature of an answer: the record that this server appends to the answer of a signed
 //! request, and to a signed refusal (RFC 8945 section 5.3).
 //!
-//! One function, [`Signer::seal`], signs both. The MAC covers the request MAC as it came, the
-//! answer with the Original ID of the request in its header, and the TSIG variables of the answer.
-//! Its MAC Size is the longer of the MAC that the key sends and the MAC of the request, so a client
-//! that sent a long MAC gets one as long.
+//! One function, [`Signer::chained`], signs both and each message of a stream, and
+//! [`Signer::seal`] is its form for an answer. The MAC of an answer covers the request MAC as it
+//! came, the answer with the Original ID of the request in its header, and the TSIG variables of
+//! the answer. The MAC of a later message of a stream covers the prior MAC, the message and the
+//! TSIG timers alone (RFC 8945 section 5.3.1). Its MAC Size is the longer of the MAC that the key
+//! sends and the MAC of the request, so a client that sent a long MAC gets one as long.
 
 use std::sync::Arc;
 
@@ -12,6 +14,7 @@ use dns_proto::tsig::{self, Tsig, TsigError};
 use dns_proto::{Name, ProtoError};
 
 use super::key::{TsigKey, lower_case};
+use super::stream::StreamSigner;
 
 /// The Fudge of every answer that this server signs at `now`, the value that RFC 8945 section 10
 /// recommends. A BADTIME carries the Fudge of its request instead.
@@ -57,6 +60,12 @@ impl Signed {
             .seal(answer, now, FUDGE, TsigError::NOERROR, &[])
     }
 
+    /// The signer of the messages of an AXFR or an IXFR that answers this request. The request
+    /// stays here, so the pipeline can still sign a single answer, such as a refusal.
+    pub fn stream(&self) -> StreamSigner {
+        StreamSigner::new(self.signer.clone())
+    }
+
     /// The most octets that [`Self::sign`] adds to an answer: the record with the key name in
     /// full. The budget of an answer over UDP keeps this much room for it.
     pub fn trailer_len(&self) -> usize {
@@ -76,6 +85,7 @@ impl std::fmt::Debug for Signed {
 
 /// What the signature of an answer takes from its request: the key, the algorithm name, the MAC
 /// and the Original ID. A signed refusal holds one too, and an unsigned one cannot.
+#[derive(Clone)]
 pub(super) struct Signer {
     key: Arc<TsigKey>,
     /// The algorithm name of the request, in lower case. The answer names the algorithm that the
@@ -119,9 +129,7 @@ impl Signer {
     }
 
     /// Append to `answer` the record of these fields, signed by the key over the request MAC.
-    ///
-    /// The record is first built with no MAC, as the input of the MAC takes it, then gets the
-    /// first [`Self::mac_size`] octets of the output. `answer` stays as it was on any refusal.
+    /// `answer` stays as it was on any refusal.
     pub(super) fn seal(
         &self,
         answer: &mut Vec<u8>,
@@ -130,6 +138,24 @@ impl Signer {
         error: TsigError,
         other_data: &[u8],
     ) -> Result<(), ProtoError> {
+        self.chained(answer, Chain::Answer, time_signed, fudge, error, other_data)
+            .map(drop)
+    }
+
+    /// Append to `answer` the record of these fields, signed by the key over `chain`, and give
+    /// back the MAC that the record carries.
+    ///
+    /// The record is first built with no MAC, as the input of the MAC takes it, then gets the
+    /// first [`Self::mac_size`] octets of the output. `answer` stays as it was on any refusal.
+    pub(super) fn chained(
+        &self,
+        answer: &mut Vec<u8>,
+        chain: Chain<'_>,
+        time_signed: u64,
+        fudge: u16,
+        error: TsigError,
+        other_data: &[u8],
+    ) -> Result<Prior, ProtoError> {
         let record = Tsig::new(
             self.key.name().borrowed(),
             self.algorithm.borrowed(),
@@ -143,13 +169,64 @@ impl Signer {
         .with_error(error)
         .with_other_data(other_data);
         let mut hmac = self.key.hmac();
-        tsig::answer_input(&self.request_mac, answer, &record, |octets| {
-            hmac.update(octets);
-        })?;
+        match chain {
+            Chain::Answer => tsig::answer_input(&self.request_mac, answer, &record, |octets| {
+                hmac.update(octets);
+            })?,
+            Chain::Later(prior) => {
+                tsig::prior_mac_input(prior.octets(), |octets| hmac.update(octets))?;
+                tsig::later_input(answer, &record, |octets| hmac.update(octets))?;
+            }
+        }
         let mac = hmac.finish();
         let full = mac.full();
-        let record = record.with_mac(full.get(..self.mac_size()).unwrap_or(full));
-        tsig::append(answer, &record)
+        let wire = full.get(..self.mac_size()).unwrap_or(full);
+        let prior = Prior::of(wire);
+        tsig::append(answer, &record.with_mac(wire))?;
+        Ok(prior)
+    }
+}
+
+/// What the MAC of a record covers before the message: the request MAC, or the prior MAC of a
+/// stream.
+#[derive(Clone, Copy)]
+pub(super) enum Chain<'p> {
+    /// An answer, and the first message of a stream: the request MAC and the full variables.
+    Answer,
+    /// A later message of a stream: this prior MAC, and the timers alone.
+    Later(&'p Prior),
+}
+
+/// The MAC of a record exactly as it went on the wire: the prior MAC of the next message of a
+/// stream. Its print holds its length alone.
+#[derive(Clone)]
+pub(super) struct Prior {
+    octets: [u8; ZEROS.len()],
+    len: usize,
+}
+
+impl Prior {
+    /// The first 64 octets of `mac`, the most that any output of this build holds.
+    fn of(mac: &[u8]) -> Self {
+        let mut octets = ZEROS;
+        let len = mac.len().min(octets.len());
+        if let (Some(place), Some(from)) = (octets.get_mut(..len), mac.get(..len)) {
+            place.copy_from_slice(from);
+        }
+        Self { octets, len }
+    }
+
+    pub(super) fn octets(&self) -> &[u8] {
+        self.octets.get(..self.len).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Debug for Prior {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Prior")
+            .field("len", &self.len)
+            .finish_non_exhaustive()
     }
 }
 

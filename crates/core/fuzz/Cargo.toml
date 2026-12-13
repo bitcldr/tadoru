@@ -23,3 +23,10 @@ path = "fuzz_targets/presented_parse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tsig_stream"
+path = "fuzz_targets/tsig_stream.rs"
+test = false
+doc = false
+bench = false

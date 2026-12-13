@@ -22,6 +22,9 @@ zeroize.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+# The peak of live bytes of the check of a stream (`tests/tsig_stream_memory.rs`), in the testing
+# mode of the heap profiler, which counts and writes no file.
+dhat.workspace = true
 
 [features]
 # A fixture for the tests of another crate: an entry of the replay book with no check of a
