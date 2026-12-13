@@ -42,7 +42,7 @@ appropriate.
 
 This Code of Conduct applies in all spaces of the project:
 
-* the issues, pull requests, discussions, and reviews of the `bitcldr/tadoru` and `bitcldr/tadoru-docs` repositories
+* the issues, pull requests, discussions, and reviews of the `bitcldr/tadoru` repository
 * the project website, <https://tadorudns.com>
 
 It also applies when an individual officially represents the project in public spaces.
