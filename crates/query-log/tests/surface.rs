@@ -268,8 +268,8 @@ fn a_page_of_a_flow_is_a_body() {
 }
 
 /// A body and a chunk have no clone, no text and no way to their buffer. Breaks: a body or a
-/// chunk derives `Clone`, or a chunk implements `Display`, `Deref`, `From<Vec<u8>>` or
-/// `Into<Vec<u8>>`.
+/// chunk implements `Clone` by hand, or a chunk implements `Display`, `Deref`, `From<Vec<u8>>`
+/// or `Into<Vec<u8>>`.
 #[test]
 fn a_body_and_a_chunk_have_no_copy_text_or_conversion() {
     fails_with("body_clone.rs", "E0277");
@@ -279,6 +279,14 @@ fn a_body_and_a_chunk_have_no_copy_text_or_conversion() {
     fails_with("chunk_deref.rs", "E0614");
     fails_with("chunk_into.rs", "E0277");
     fails_with("chunk_from.rs", "E0277");
+}
+
+/// A body of the stats has no clone and no text. Breaks: `TopBody` implements `Clone` by hand,
+/// or `BlockedBody` implements `Display`.
+#[test]
+fn a_body_of_the_stats_has_no_copy_or_text() {
+    fails_with("stats_body_clone.rs", "E0277");
+    fails_with("stats_body_display.rs", "E0277");
 }
 
 /// The snapshot, the chunks and the held rows of a flow are no way in. Break: `flow.rs`

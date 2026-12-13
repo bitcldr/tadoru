@@ -3,8 +3,9 @@
 
 use query_log::flow::Flow;
 use query_log::{
-    Ask, BodyChunk, Busy, CHUNK_BYTES, Cursor, Fault, FaultKind, Filter, HourStats, Order,
-    PageBody, READ_THREADS, READ_TIME, ReadError, Rounded, STATS_AT_ONCE, StatsError,
+    Ask, BlockedBody, BodyChunk, Busy, CHUNK_BYTES, Cursor, Fault, FaultKind, Filter, HourStats,
+    HourlyBody, LatencyBody, Order, PageBody, READ_THREADS, READ_TIME, ReadError, Rounded,
+    STATS_AT_ONCE, StatsError, TopBody,
 };
 
 pub fn page(flow: &Flow, filter: &Filter) -> Result<Vec<u8>, ReadError> {
@@ -60,3 +61,25 @@ pub fn bounds() -> (usize, std::time::Duration, usize) {
 }
 
 pub fn named(_hour: Option<&HourStats>, _rounded: Option<&Rounded<u64>>) {}
+
+/// The bodies of the stats are named from outside the crate, and each gives its chunks.
+pub fn stats_bodies(
+    hourly: &mut HourlyBody,
+    latency: &mut LatencyBody,
+    top: &mut TopBody,
+    blocked: &mut BlockedBody,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    for next in [
+        hourly.next_chunk(),
+        latency.next_chunk(),
+        top.next_chunk(),
+        blocked.next_chunk(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        out.extend_from_slice(next.bytes());
+    }
+    out
+}

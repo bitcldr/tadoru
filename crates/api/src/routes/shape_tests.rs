@@ -1,5 +1,6 @@
-//! The JSON that the query log writes for a page, held to the answer of `GET /api/queries` for
-//! the same page: the names, the order of the fields, the words and the fields left out.
+//! The JSON that the query log writes for a page and for each answer of the stats, held to the
+//! answer of its route for the same answer: the names, the order of the fields, the words and the
+//! fields left out.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -21,5 +22,78 @@ fn the_json_of_a_page_is_the_answer_of_the_route() {
             String::from_utf8_lossy(&written),
             String::from_utf8_lossy(&answered)
         );
+    }
+}
+
+/// The two texts, shown where they differ.
+fn same(what: &str, seed: u64, written: &[u8], answered: &[u8]) {
+    assert!(
+        written == answered,
+        "{what}, seed {seed}:\n{}\n{}",
+        String::from_utf8_lossy(written),
+        String::from_utf8_lossy(answered)
+    );
+}
+
+/// J-3: over 300 seeded lists of hours, with every field present and absent, types and codes
+/// with no name, a remainder and every `kept`, the bytes that the query log writes for the hours
+/// equal those of the answer of the route. The route has no `estimated` yet, so the seeds hold it
+/// false, and a test of the query log holds its place. Breaks: J3a, the writer leaves `devices`
+/// out. J3b, it keys `qtypes` by the number.
+#[test]
+fn the_json_of_the_hours_is_the_answer_of_the_route() {
+    for seed in 0..300 {
+        let mut hours = query_log::seeded_hours(seed, 40);
+        for hour in &mut hours {
+            hour.estimated = false;
+        }
+        let answered: Vec<super::stats::Hour> = hours
+            .iter()
+            .map(|hour| super::stats::Hour::from(hour.hourly.clone()))
+            .collect();
+        let answered = serde_json::to_vec(&answered).unwrap();
+        same("hourly", seed, &query_log::hours_json(hours), &answered);
+    }
+}
+
+/// J-4: over 300 seeded latencies, with and without bands and with the last band, the bytes that
+/// the query log writes equal those of the answer of the route. Break J4, the writer writes a
+/// `to_us` of the last band as `null`.
+#[test]
+fn the_json_of_a_latency_is_the_answer_of_the_route() {
+    for seed in 0..300 {
+        let latency = query_log::seeded_latency(seed);
+        let answered = serde_json::to_vec(&super::stats::Latency::from(latency)).unwrap();
+        same(
+            "latency",
+            seed,
+            &query_log::latency_json(latency),
+            &answered,
+        );
+    }
+}
+
+/// J-5: over 300 seeded top lists, with names that JSON escapes, `other` and every `kept`, the
+/// bytes that the query log writes equal those of the answer of the route, with
+/// `rounded_to_days` false. Break J5, the writer writes `one_in` beside `kept: all`.
+#[test]
+fn the_json_of_a_top_list_is_the_answer_of_the_route() {
+    for seed in 0..300 {
+        let mut top = query_log::seeded_top(seed, 60, 200);
+        top.rounded_to_days = false;
+        let answered = serde_json::to_vec(&super::stats::top_list_of(top.answer.clone())).unwrap();
+        same("top", seed, &query_log::top_json(top), &answered);
+    }
+}
+
+/// J-6: the same for the lists of the most blocked names. Break J6, the writer leaves `exact` out.
+#[test]
+fn the_json_of_a_blocked_list_is_the_answer_of_the_route() {
+    for seed in 0..300 {
+        let mut top = query_log::seeded_blocked(seed, 60, 200);
+        top.rounded_to_days = false;
+        let answered =
+            serde_json::to_vec(&super::stats::top_blocked_of(top.answer.clone())).unwrap();
+        same("blocked", seed, &query_log::blocked_json(top), &answered);
     }
 }

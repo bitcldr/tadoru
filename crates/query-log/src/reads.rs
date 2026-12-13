@@ -63,6 +63,7 @@ use std::time::Duration;
 #[cfg(test)]
 pub(crate) use barrier::Point as BarrierPoint;
 pub(crate) use barrier::{Barrier, Lease};
+pub(crate) use body::{Body, Write};
 pub use body::{BodyChunk, CHUNK_BYTES, PageBody};
 pub use fault::{Fault, FaultKind};
 #[cfg(all(debug_assertions, feature = "test-support"))]

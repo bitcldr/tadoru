@@ -520,22 +520,7 @@ pub(super) async fn top(
     let read =
         tokio::task::spawn_blocking(move || store.reader()?.top(which, from, to, limit)).await;
     match read {
-        Ok(Ok(found)) => Json(TopList {
-            ranks: found
-                .ranked
-                .into_iter()
-                .map(|ranked| Rank {
-                    key: ranked.key,
-                    queries: ranked.queries,
-                    blocked: ranked.blocked,
-                })
-                .collect(),
-            names_since: found.names_since.map(UnixMillis::new),
-            names_missing: found.names_missing,
-            kept: kept_of(found.kept).0,
-            one_in: kept_of(found.kept).1,
-        })
-        .into_response(),
+        Ok(Ok(found)) => Json(top_list_of(found)).into_response(),
         Ok(Err(error)) => Problem::query_log(
             "The top list could not be read",
             NOTHING_TO_AGGREGATE,
@@ -547,6 +532,25 @@ pub(super) async fn top(
             crate::problem::ended(&error),
         )
         .into_response(),
+    }
+}
+
+/// The answer of `GET /api/stats/top` for the list `found`.
+pub(super) fn top_list_of(found: query_log::RankedTop) -> TopList {
+    TopList {
+        ranks: found
+            .ranked
+            .into_iter()
+            .map(|ranked| Rank {
+                key: ranked.key,
+                queries: ranked.queries,
+                blocked: ranked.blocked,
+            })
+            .collect(),
+        names_since: found.names_since.map(UnixMillis::new),
+        names_missing: found.names_missing,
+        kept: kept_of(found.kept).0,
+        one_in: kept_of(found.kept).1,
     }
 }
 
@@ -679,22 +683,7 @@ pub(super) async fn top_blocked(
     let read =
         tokio::task::spawn_blocking(move || store.reader()?.top_blocked(from, to, limit)).await;
     match read {
-        Ok(Ok(found)) => Json(TopBlocked {
-            names: found
-                .names
-                .into_iter()
-                .map(|ranked| BlockedRank {
-                    key: ranked.key,
-                    blocked: ranked.blocked,
-                })
-                .collect(),
-            exact: found.exact,
-            names_since: found.names_since.map(UnixMillis::new),
-            names_missing: found.names_missing,
-            kept: kept_of(found.kept).0,
-            one_in: kept_of(found.kept).1,
-        })
-        .into_response(),
+        Ok(Ok(found)) => Json(top_blocked_of(found)).into_response(),
         Ok(Err(error)) => Problem::query_log(
             "The blocked names could not be read",
             NOTHING_TO_AGGREGATE,
@@ -706,6 +695,25 @@ pub(super) async fn top_blocked(
             crate::problem::ended(&error),
         )
         .into_response(),
+    }
+}
+
+/// The answer of `GET /api/stats/top-blocked` for the list `found`.
+pub(super) fn top_blocked_of(found: query_log::BlockedTop) -> TopBlocked {
+    TopBlocked {
+        names: found
+            .names
+            .into_iter()
+            .map(|ranked| BlockedRank {
+                key: ranked.key,
+                blocked: ranked.blocked,
+            })
+            .collect(),
+        exact: found.exact,
+        names_since: found.names_since.map(UnixMillis::new),
+        names_missing: found.names_missing,
+        kept: kept_of(found.kept).0,
+        one_in: kept_of(found.kept).1,
     }
 }
 

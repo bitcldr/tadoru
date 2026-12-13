@@ -238,9 +238,19 @@ pub mod stats;
     )
 )]
 pub(crate) mod stats;
-pub use stats::{HourStats, Rounded, STATS_AT_ONCE, StatsError, VIEW_EVERY};
+pub use stats::{
+    BlockedBody, HourStats, HourlyBody, LatencyBody, Rounded, STATS_AT_ONCE, StatsError, TopBody,
+    VIEW_EVERY,
+};
+// The raw stats, for the benches alone.
 #[cfg(feature = "bench-internals")]
 pub use stats::{Stats, View};
+// The fixtures of the shapes of the answers of the stats, for the tests of the routes in `api`.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use stats::{
+    blocked_json, hours_json, latency_json, seeded_blocked, seeded_hours, seeded_latency,
+    seeded_top, top_json,
+};
 #[cfg(test)]
 mod tallies_tests;
 #[cfg(test)]

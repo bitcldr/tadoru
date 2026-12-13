@@ -14,14 +14,20 @@
 //!
 //! [`STATS_AT_ONCE`] reads run at once. One more waits up to [`STATS_WAIT`], and is then busy.
 
+mod body;
 mod catalog;
 mod hourly;
+mod json;
 mod merge;
 mod partition;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod seeds;
 mod span;
 mod top;
 mod view;
 
+#[cfg(test)]
+mod body_tests;
 #[cfg(test)]
 mod catalog_tests;
 #[cfg(test)]
@@ -43,6 +49,13 @@ use std::time::Duration;
 use crate::durable::Tree;
 use crate::reads::{Barrier, Lease};
 
+pub use body::{BlockedBody, HourlyBody, LatencyBody, TopBody};
+// The fixtures of the shapes of the answers, for the tests of the routes in `api`. A debug build
+// alone holds them, as it holds every hook of `test-support`.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use json::{blocked_json, hours_json, latency_json, top_json};
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use seeds::{seeded_blocked, seeded_hours, seeded_latency, seeded_top};
 // The bounds of the reads of the stats, for the tests and for the benches that measure them.
 #[cfg(any(test, feature = "bench-internals"))]
 pub use catalog::{CATALOG_BYTES, LISTS_UNPACKED_BYTES, SEAL_READ_BYTES};
