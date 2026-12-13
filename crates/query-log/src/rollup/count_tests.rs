@@ -143,8 +143,9 @@ fn empty_hours_close_as_one_run() {
 }
 
 /// A question of an hour before the days of the stats drops and counts under `late_dropped`,
-/// with no mark, and one past the bound of the corrections drops with a mark of its day. Break:
-/// keep a correction past the bound.
+/// with no mark, and one past the bound of the corrections drops with a mark of its day. A day
+/// more than `LATER_MARK_DAYS` after the day of the open hour takes no mark. Break: keep a
+/// correction past the bound, or no upper bound on the mark range.
 #[test]
 fn a_late_question_past_the_days_or_the_bound_drops() {
     let open = DAY + 10 * HOUR_MS;
@@ -158,11 +159,22 @@ fn a_late_question_past_the_days_or_the_bound_drops() {
         .collect();
     counting.count_groups(at(2), &hours);
     assert_eq!(counting.corrections().len(), MAX_CORRECTIONS);
-    // Another hour: dropped, with a mark. A hour that has a correction takes more.
+    // Another hour: dropped, with a mark of its day where that is at most `LATER_MARK_DAYS`
+    // after the day of the open hour. The hour 43 days ahead takes none. An hour that has a
+    // correction takes more.
     let last = open + (2 + MAX_CORRECTIONS as i64) * HOUR_MS;
-    counting.count_groups(at(3), &[group(last, 2), group(open + 2 * HOUR_MS, 1)]);
-    assert_eq!(counting.late_dropped(), 6);
-    assert!(counting.late_days().contains(&super::day_of(last)));
+    let earlier = open - 3 * HOUR_MS;
+    counting.count_groups(
+        at(3),
+        &[
+            group(earlier, 1),
+            group(last, 2),
+            group(open + 2 * HOUR_MS, 1),
+        ],
+    );
+    assert_eq!(counting.late_dropped(), 7);
+    let marked: Vec<i64> = counting.late_days().iter().copied().collect();
+    assert_eq!(marked, [super::day_of(earlier)]);
     assert_eq!(counting.corrections()[&(open + 2 * HOUR_MS)].queries, 2);
 }
 

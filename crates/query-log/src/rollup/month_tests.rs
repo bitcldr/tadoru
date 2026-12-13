@@ -430,3 +430,55 @@ fn the_read_of_a_start_keeps_only_what_it_uses() {
     write_bytes(&root, &torn);
     assert!(Months::summary(&tree).unwrap().files[0].held_bytes() > 0);
 }
+
+/// The file of the last seal is the file that holds it, not the newest file. After a step of the
+/// clock back the last seal is in November, beside a December file of older seals. Where a crash
+/// wrote that seal again in December, the later month holds it. With no seal there is no file.
+/// Break: the newest file by its name, or the first file that holds the seal.
+#[test]
+fn the_file_of_the_last_seal_is_the_file_that_holds_it() {
+    let (_root, _recorder, tree) = store();
+    assert_eq!(Months::read(&tree).unwrap().last_file(), None);
+    let mut december = open(&tree);
+    december
+        .append(&Body::Mark(Mark::Day(DAY + DAY_MS)))
+        .unwrap();
+    december.sync().unwrap();
+    assert_eq!(Months::read(&tree).unwrap().last_file(), None);
+    december.append(&seal_body(seal(0, 5, 3))).unwrap();
+    december.sync().unwrap();
+    assert_eq!(Months::read(&tree).unwrap().last_file(), Some(MONTH));
+    let mut november = MonthFile::open(&tree, 2026, 11, None).unwrap();
+    november.append(&seal_body(seal(2, 7, 9))).unwrap();
+    november.sync().unwrap();
+    assert_eq!(Months::read(&tree).unwrap().last_file(), Some((2026, 11)));
+    assert_eq!(
+        Months::summary(&tree).unwrap().last_file(),
+        Some((2026, 11))
+    );
+    december.append(&seal_body(seal(2, 7, 9))).unwrap();
+    december.sync().unwrap();
+    assert_eq!(Months::read(&tree).unwrap().last_file(), Some(MONTH));
+}
+
+/// A refusal of the room names the file, the need and the half, and counts as no space, so a seal
+/// waits as it does on a full disk. A read that meets it gives the fault of no room. Break:
+/// `no_space` false for it, or another kind of fault.
+#[test]
+fn a_refusal_of_the_room_reads_and_counts_as_no_space() {
+    let error = MonthError::NoRoom {
+        path: month_path(MONTH.0, MONTH.1),
+        need: 4096,
+        half: 67_108_864,
+    };
+    assert_eq!(
+        error.to_string(),
+        "rollups/2026-12.rollup takes no write: the month files of the rollups need 4096 octets \
+         more, past the 67108864 octets of their half of telemetry_memory_mib"
+    );
+    assert!(error.no_space());
+    assert_eq!(
+        crate::reads::Fault::from(error).kind(),
+        crate::reads::FaultKind::NoRoom
+    );
+}

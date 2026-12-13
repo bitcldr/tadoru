@@ -640,3 +640,77 @@ fn the_least_room_holds_its_reserve() {
     );
     assert_eq!(small.budget.rollups_bytes, Some(2048 * MIB));
 }
+
+/// The tree that the make opens is the held directory. On the disk the make opens the folder of
+/// the state root. In memory a settled place opens, and its root has the held device and inode.
+/// Case 1: another process renames the directory aside after the check of the name and puts a new
+/// one at its name, of mode 0755. The make opens it, then refuses, the tree drops, and neither directory gets a file. Case 2:
+/// the directory swapped in has mode 0775, which the make does not trust, so the make itself fails, and the refusal still says
+/// that the name moved. Case 3: the name is gone before the make. The make refuses, and no folder
+/// is made at the name. Break: skip the compare of the opened root (case 1), answer a failed make
+/// as unopenable (case 2), or skip the check of the name (case 3).
+#[test]
+fn the_tree_that_the_make_opens_is_the_held_directory() {
+    let roots = roots();
+    let _fake = tmpfs(&roots.runtime, 256 * MIB);
+    let disk = settle(&Asked::disk(&roots.state, retention_of(30))).unwrap();
+    drop(disk.make(free()).unwrap());
+    assert!(roots.state.join(super::TREE).is_dir());
+
+    let placed = settle(&memory(&roots, 128, ID)).unwrap();
+    let path = placed.parent.join(&placed.name);
+    let tree = placed.make(free()).unwrap();
+    let held = placed.held.as_ref().unwrap().identity();
+    assert_eq!(tree.root_identity(), held);
+    drop(tree);
+
+    let aside = placed.parent.join("telemetry-aside");
+    let swap = |mode: u32| {
+        let (path, aside) = (path.clone(), aside.clone());
+        move || {
+            std::fs::rename(&path, &aside).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    let hook = super::hooks::before_make(&path, swap(0o755));
+    let refused = placed.make(free()).map(drop);
+    drop(hook);
+    assert_eq!(
+        refused,
+        Err(TreeOff::Off(Off::Moved { path: path.clone() }))
+    );
+    assert!(names(&path).is_empty(), "the new directory changed");
+    let swapped = std::fs::symlink_metadata(&path).unwrap();
+    assert_ne!(
+        (swapped.dev(), swapped.ino()),
+        held,
+        "the swap took no effect"
+    );
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&aside, &path).unwrap();
+
+    // The directory swapped in fails the trust of the make: the name moved all the same.
+    let hook = super::hooks::before_make(&path, swap(0o775));
+    let refused = placed.make(free()).map(drop);
+    drop(hook);
+    assert_eq!(
+        refused,
+        Err(TreeOff::Off(Off::Moved { path: path.clone() }))
+    );
+    assert!(names(&path).is_empty(), "the new directory changed");
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&aside, &path).unwrap();
+    assert!(placed.make(free()).is_ok(), "the held directory is back");
+
+    std::fs::remove_dir_all(&path).unwrap();
+    let refused = placed.make(free()).map(drop);
+    assert_eq!(
+        refused,
+        Err(TreeOff::Off(Off::Moved { path: path.clone() }))
+    );
+    assert!(
+        std::fs::symlink_metadata(&path).is_err(),
+        "the make made a folder at a name that no check saw"
+    );
+}

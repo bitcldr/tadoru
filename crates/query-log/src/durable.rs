@@ -815,6 +815,28 @@ impl Tree {
         Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
     }
 
+    /// The device and the inode of the root that the make opened, as its `fstat` saw them.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "only the tests make a tree from its place until the switch to the new store"
+        )
+    )]
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "the type of the device differs between platforms"
+    )]
+    pub(crate) fn root_identity(&self) -> (u64, u64) {
+        (self.shared.key.dev as u64, self.shared.key.ino)
+    }
+
+    /// The held descriptor of the root, which every op of the tree goes through: a read that must
+    /// see the files that the writes reach lists through it, not through the path of the root.
+    pub(crate) fn root_fd(&self) -> BorrowedFd<'_> {
+        self.shared.root.as_fd()
+    }
+
     /// Whether a new file at `file` with `len` bytes fits the account: the count of the segment
     /// files and the charge of its writes. Nothing is charged.
     ///

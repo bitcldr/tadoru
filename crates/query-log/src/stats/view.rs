@@ -10,7 +10,9 @@ use std::collections::BTreeSet;
 
 use super::top::ListKind;
 use crate::frame::{Correction, Position};
-use crate::rollup::{Figures, HOUR_MS, Origin, OwnedList, OwnedLists, Rollups, SealKey, day_of};
+use crate::rollup::{
+    Figures, HOUR_MS, Origin, OwnedList, OwnedLists, Rollups, SealKey, day_of, last_mark_day,
+};
 
 /// The figures of one hour that the view holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,8 +118,9 @@ impl View {
 
     /// What a read of the hours from `from` to `to`, with `floor` as its first hour, takes of the
     /// view. Each correction of an hour of the range goes to `fold` and is not copied, so a read
-    /// holds one sum of each hour. The day of each correction from the floor on is not exact, as
-    /// the seal that takes the correction marks it. Where `list` names a list, the read copies
+    /// holds one sum of each hour. The day of each correction from the floor on is not exact, up to
+    /// the last day that a mark can take, as the seal that takes the correction marks those days
+    /// and no later one. Where `list` names a list, the read copies
     /// that list of each hour of the view in its range.
     pub(crate) fn take(
         &self,
@@ -133,6 +136,7 @@ impl View {
             .filter(|correction| within(correction.hour))
             .for_each(fold);
         let floor = day_of(floor);
+        let last = last_mark_day(self.open.start);
         Taken {
             hours: [&self.open, &self.next]
                 .into_iter()
@@ -156,7 +160,7 @@ impl View {
                     self.corrections
                         .iter()
                         .map(|correction| day_of(correction.hour))
-                        .filter(|day| *day >= floor),
+                        .filter(|day| (floor..=last).contains(day)),
                 )
                 .collect(),
             sealed: self.sealed,

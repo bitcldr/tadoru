@@ -18,7 +18,9 @@
 //! takes first, appends no copy of it. A file holds the daily lists of a day once. A list that
 //! finds no room drops: the seal then says that the hour has no list. The corrections of the seals
 //! of a day hold `DAY_CORRECTION_BYTES` at most: past that, the questions of a correction drop
-//! under `late_dropped`, and their days take a mark.
+//! under `late_dropped`, and their days take a mark. A day more than `LATER_MARK_DAYS` after the
+//! day of the open hour takes no mark: its corrections go in the seal as the others do, and its
+//! questions that drop count under `late_dropped`.
 //!
 //! A day whose daily lists fail stays owed, and the days after it go on. Once its lists failed
 //! to read `OWED_TRIES` times, they are written with the hours whose lists do not read missing.
@@ -29,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crate::backup::{BUSY_AGAIN, BUSY_MOST, MonthsHold, Took};
-use crate::durable::{BackupsOut, DurableError, Tree};
+use crate::durable::{BackupsOut, DurableError, NEW, Tree};
 use crate::frame::{
     self, Body, Correction, HeadBound, HourlyLists, MAX_EARLY_PARTS, Mark, Position, Sampling,
     Seal, UNKNOWN_PARTS,
@@ -39,7 +41,7 @@ use super::count::{Counting, Plan};
 use super::frames::{Segment, hourly_lists};
 use super::lists::{DayHours, OwnedLists, daily, daily_body, fit_daily, fit_hourly};
 use super::month::{
-    MonthError, MonthFile, SealKey, month_days, month_of, month_path, months, read_month, repair,
+    MonthError, MonthFile, SealKey, month_days, month_of, month_path, read_month, repair,
 };
 use super::runs::Runs;
 use super::start::{Replay, StartError, seal_end};
@@ -227,6 +229,14 @@ pub struct Rollups {
     pub(super) waits_on: Option<MonthError>,
     /// What the tries of a close met of a backup.
     pub(super) tries: Tries,
+}
+
+/// What a delete of a month file did: whether its file is gone, and the error that stopped it,
+/// where one did.
+#[derive(Debug)]
+pub(super) struct Deleted {
+    pub(super) gone: bool,
+    pub(super) error: Option<DurableError>,
 }
 
 /// A seal whose commit was tried and waits. It goes again as it is, into the same month file,
@@ -478,11 +488,63 @@ impl Rollups {
         }
     }
 
+    /// Forget the month `month` whose file goes: its open file, its frame in doubt, its settled
+    /// frame, the debts of its days, the hourly lists of its hours, the marks of the late questions
+    /// of its days, and the hourly lists of a close that waits where their hour is in it. The share
+    /// of the corrections of a day and the early seals of each day stay: they count what the seals
+    /// of the other files hold.
+    pub(super) fn forget_month(&mut self, month: (i32, u8)) {
+        let (from, to) = month_days(month.0, month.1);
+        let within = |at: i64| (from..to).contains(&at);
+        self.months.remove(&month);
+        self.doubt.remove(&month);
+        self.settled.remove(&month);
+        self.owed.retain(|day, _| !within(*day));
+        self.hourly.retain(|_, (hour, _)| !within(*hour));
+        self.counting.forget_late_days(from, to);
+        if self
+            .lists
+            .as_ref()
+            .is_some_and(|(hour, _, _)| within(*hour))
+        {
+            self.lists = None;
+        }
+    }
+
+    /// Delete the month file of `month` by the form of a delete under `out`. The month leaves
+    /// memory first, so a delete that fails leaves nothing in memory of a file that can be gone,
+    /// and the next turn deletes it again. Then its `.new` goes, by a remove that passes where no
+    /// `.new` stands, and then the file. An unlink that failed counts as a delete only where the
+    /// held root shows the file gone. A stat that fails there counts as a file that stays.
+    pub(super) fn delete_month(
+        &mut self,
+        tree: &Tree,
+        out: &BackupsOut,
+        month: (i32, u8),
+    ) -> Deleted {
+        self.forget_month(month);
+        let path = month_path(month.0, month.1);
+        let removed = tree
+            .remove(out, &format!("{path}{NEW}"))
+            .and_then(|()| tree.remove(out, &path));
+        match removed {
+            Ok(()) => Deleted {
+                gone: true,
+                error: None,
+            },
+            Err(error) => Deleted {
+                gone: matches!(super::room::stat_of(tree, &path), Ok(None)),
+                error: Some(error),
+            },
+        }
+    }
+
     /// Delete each month file whose last day is before the first day of the stats, by the form of
     /// a delete under `out`. Never the file of the UTC month of `now`, nor of a seal that waits.
-    /// Each one leaves memory first: its file, its frame in doubt and its settled frame. An unlink
-    /// whose sync of the folder failed counts as a delete. The months that went, and the error
-    /// that stopped the turn, where one did; the next turn tries again.
+    /// The list of the month files goes through the held root, as the deletes do. Each one goes by
+    /// [`Self::delete_month`], which forgets it first. An unlink whose sync of the
+    /// folder failed counts as a delete. The months that went, and the error that stopped the
+    /// turn, where one did; the next turn tries again.
     pub fn prune_months(
         &mut self,
         tree: &Tree,
@@ -491,7 +553,7 @@ impl Rollups {
     ) -> (Vec<(i32, u8)>, Option<DurableError>) {
         let first = self.first_day();
         let waits = self.pending.as_ref().map(|pending| pending.month);
-        let found = match months(tree) {
+        let found = match super::room::months_held(tree) {
             Ok(found) => found,
             Err(error) => {
                 tracing::warn!(target: TARGET, %error, "the list of the month files for the prune failed");
@@ -504,17 +566,16 @@ impl Rollups {
             if end > first || month == month_of(now) || Some(month) == waits {
                 continue;
             }
-            self.months.remove(&month);
-            self.doubt.remove(&month);
-            self.settled.remove(&month);
             let path = month_path(month.0, month.1);
-            match tree.remove(out, &path) {
-                Ok(()) => {
+            match self.delete_month(tree, out, month) {
+                Deleted { error: None, .. } => {
                     tracing::info!(target: TARGET, path, "a month file of the rollups went past the days of the stats");
                     gone.push(month);
                 }
-                Err(error) => {
-                    let unlinked = !tree.path().join(&path).exists();
+                Deleted {
+                    gone: unlinked,
+                    error: Some(error),
+                } => {
                     tracing::warn!(target: TARGET, path, %error, unlinked, "a delete of a month file failed, and goes again at the next prune");
                     if unlinked {
                         gone.push(month);
@@ -591,7 +652,8 @@ impl Rollups {
     /// where that is later, then write the daily lists of each day that is past. A new seal goes
     /// into the month file of the UTC month of `now`, and a seal that waits goes again into the
     /// month file of its first try. Where the start has frames left to count, they count first,
-    /// and the close goes on only once they did.
+    /// and the close goes on only once they did. While a try of the window of a purge runs, no
+    /// close goes past [`Counting::try_target`].
     pub fn close_to(&mut self, log: &mut dyn Log, now: i64, target: i64) -> Closed {
         self.waits_on = None;
         self.tries.stalled = None;
@@ -609,6 +671,13 @@ impl Rollups {
     /// [`Self::close_to`] with no frame of the start left to count.
     pub(super) fn close_plain(&mut self, log: &mut dyn Log, now: i64, target: i64) -> Closed {
         let target = self.waiting.map_or(target, |waiting| waiting.max(target));
+        // While a try of the window of a purge runs, its closes keep the open hour within
+        // `TRY_DAYS` days after the day where the try began, so the marks of the try stay within
+        // the days that its room counts. The hours after that wait for a later try.
+        let target = self
+            .counting
+            .try_target()
+            .map_or(target, |most| target.min(most));
         self.full = false;
         while let Some(plan) = self
             .pending
@@ -785,14 +854,17 @@ impl Rollups {
         }
         let (kept, dropped, bytes) = self.fit(&seal);
         seal.corrections = kept;
-        let first_day = self.first_day();
+        // Only the days of the mark range take a mark: from the first day of the stats to a few
+        // days after the day of the open hour. So the marks of one close stay within a count of
+        // days. A correction of a day past the range still goes in the seal, with no mark.
+        let (first_day, last_day) = self.counting.mark_range();
         let days: BTreeSet<i64> = seal
             .corrections
             .iter()
             .map(|correction| correction.hour)
             .chain(dropped.iter().map(|(hour, _)| *hour))
             .map(day_of)
-            .filter(|day| *day >= first_day)
+            .filter(|day| (first_day..=last_day).contains(day))
             .chain(self.counting.late_days().iter().copied())
             .collect();
         for day in days {

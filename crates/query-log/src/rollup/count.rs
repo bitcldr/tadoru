@@ -29,6 +29,26 @@ use super::{DAY_MS, HOUR_MS, day_of, hour_of};
 /// The most hours that the corrections in memory hold: the most corrections that one seal holds.
 pub const MAX_CORRECTIONS: usize = 1024;
 
+/// The days after the day of the open hour that a mark can still take. A question of a later day
+/// counts into a correction all the same, and its day takes no mark: the marks of one close stay
+/// within a bound that the room of a purge can count.
+pub const LATER_MARK_DAYS: u32 = 7;
+
+/// The most UTC days that the open hour moves on in one try of the window of a purge. The try
+/// pins the day of its open hour as it begins, and no close of the try moves the open hour more
+/// than these days past that day, through a drain of a backlog or a step of the clock forward. A
+/// close that goes further stops at that hour, and its rest waits for a later try. So the marks of
+/// one try stay within the mark ranges of two days in a row, a bound that the room of a purge
+/// counts.
+pub const TRY_DAYS: u32 = 1;
+
+/// The last day that a mark can take with the open hour at `open`: [`LATER_MARK_DAYS`] after its
+/// day.
+#[must_use]
+pub fn last_mark_day(open: i64) -> i64 {
+    day_of(open).saturating_add(i64::from(LATER_MARK_DAYS).saturating_mul(DAY_MS))
+}
+
 /// Where the questions of an hour go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Into {
@@ -82,6 +102,8 @@ pub struct Counting {
     /// The questions that dropped in this run.
     late_dropped: u64,
     stats_days: u32,
+    /// The day of the open hour as the try of the window that runs began, where one runs.
+    try_day: Option<i64>,
 }
 
 impl Counting {
@@ -100,6 +122,7 @@ impl Counting {
             late_days: BTreeSet::new(),
             late_dropped: 0,
             stats_days,
+            try_day: None,
         }
     }
 
@@ -163,6 +186,35 @@ impl Counting {
         self.covers = self.covers.max(at);
     }
 
+    /// The days that a mark can take, the first and the last: from the first day of the stats to
+    /// [`LATER_MARK_DAYS`] after the day of the open hour.
+    #[must_use]
+    pub fn mark_range(&self) -> (i64, i64) {
+        (self.first_day(), last_mark_day(self.open.start()))
+    }
+
+    /// A try of the window of a purge begins: the day of the open hour stays pinned until
+    /// [`Self::end_try`], and [`Self::try_target`] bounds each close until then.
+    pub fn begin_try(&mut self) {
+        self.try_day = Some(day_of(self.open.start()));
+    }
+
+    /// The try of the window that runs ended, or went back: a close goes as far as it is due.
+    pub fn end_try(&mut self) {
+        self.try_day = None;
+    }
+
+    /// The latest target of a close while a try of the window runs: the last hour of the day
+    /// [`TRY_DAYS`] after the pinned day, so the open hour stays on one of those days. None where
+    /// no try runs.
+    #[must_use]
+    pub fn try_target(&self) -> Option<i64> {
+        self.try_day.map(|day| {
+            day.saturating_add(i64::from(TRY_DAYS + 1).saturating_mul(DAY_MS))
+                .saturating_sub(HOUR_MS)
+        })
+    }
+
     /// The first day that a correction can reach: `stats_days` before the day of the open hour.
     fn first_day(&self) -> i64 {
         day_of(self.open.start()).saturating_sub(i64::from(self.stats_days).saturating_mul(DAY_MS))
@@ -183,11 +235,13 @@ impl Counting {
     }
 
     /// A question of `hour` that drops: `questions` count under `late_dropped`, and its day takes
-    /// a mark where the days of the stats still hold it.
+    /// a mark where it is in [`Self::mark_range`].
     fn drop_late(&mut self, hour: i64, questions: u64) {
         self.late_dropped = self.late_dropped.saturating_add(questions);
-        if hour >= self.first_day() {
-            self.late_days.insert(day_of(hour));
+        let (first, last) = self.mark_range();
+        let day = day_of(hour);
+        if hour >= first && day <= last {
+            self.late_days.insert(day);
         }
     }
 
@@ -313,6 +367,12 @@ impl Counting {
         self.corrections.clear();
         self.sampling.clear();
         self.late_days.clear();
+    }
+
+    /// Forget the marks of the late questions of the days from `from` up to `to`: the month file
+    /// of those days went, and the next one of that month says what it holds.
+    pub fn forget_late_days(&mut self, from: i64, to: i64) {
+        self.late_days.retain(|day| !(from..to).contains(day));
     }
 
     /// Count `questions` more under `late_dropped`, for the corrections that a seal had no room

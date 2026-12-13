@@ -12,7 +12,8 @@
 //! into the lists of a day, `runs` the weight of a row of a sampled log, and `month` the month
 //! files. `count` holds the open hour, the next hour and the corrections, `close` the close of an
 //! hour and the daily lists, `start` the start of the rollups, `frames` the reads of the log
-//! that they need, and `redact` what a redaction asks of them.
+//! that they need, and `redact` what a redaction asks of them. `room` holds the account of the
+//! month files in memory mode.
 
 mod close;
 mod count;
@@ -21,6 +22,7 @@ mod hour;
 mod lists;
 mod month;
 mod redact;
+mod room;
 mod runs;
 mod start;
 
@@ -32,6 +34,8 @@ mod close_tests;
 mod count_tests;
 #[cfg(test)]
 mod damage_tests;
+#[cfg(test)]
+mod delete_month_tests;
 #[cfg(test)]
 mod fields_tests;
 #[cfg(test)]
@@ -51,6 +55,8 @@ mod redact_tests;
 #[cfg(test)]
 mod retry_tests;
 #[cfg(test)]
+mod room_tests;
+#[cfg(test)]
 mod runs_tests;
 #[cfg(test)]
 mod seal_damage_tests;
@@ -60,7 +66,7 @@ mod start_tests;
 pub use close::{
     Closed, HOURLY_KEPT, Left, Log, LogFault, OWED_TRIES, Origin, Owing, Rollups, target_before,
 };
-pub use count::{Counting, MAX_CORRECTIONS, Plan};
+pub use count::{Counting, LATER_MARK_DAYS, MAX_CORRECTIONS, Plan, TRY_DAYS, last_mark_day};
 #[cfg(test)]
 pub(crate) use frames::frames_read;
 pub use frames::{Checked, Scan, Segment, each_frame, frames_checked, frames_of, hourly_lists};

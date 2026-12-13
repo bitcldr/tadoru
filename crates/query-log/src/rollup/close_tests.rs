@@ -11,7 +11,8 @@ use super::close::Closed;
 use super::hour::OPEN_HOUR;
 use super::hour_tests::{DAY, row};
 use super::month::{Months, month_path};
-use super::{DAY_CORRECTION_BYTES, DAY_MS, HOUR_MS};
+use super::room::mark_days;
+use super::{DAY_CORRECTION_BYTES, DAY_MS, HOUR_MS, TRY_DAYS};
 use crate::OneIn;
 use crate::durable::Step;
 use crate::durable::Tree;
@@ -447,4 +448,134 @@ fn many_starts_in_a_day_keep_the_share_of_corrections() {
     let logged = questions(&in_the_log(root.path()));
     let sealed = questions(&in_the_seals(root.path()));
     assert_eq!(logged, sealed + dropped);
+}
+
+/// The days of all the marks in the month files under `root`.
+fn marked_days(root: &tempfile::TempDir) -> Vec<i64> {
+    let mut days: Vec<i64> = months(root)
+        .files
+        .iter()
+        .flat_map(|file| file.marked_days.iter().copied())
+        .collect();
+    days.sort_unstable();
+    days
+}
+
+/// A day up to 7 days after the day of the open hour takes a mark, as the corrections of a day
+/// before, within the days of the stats, do. A day 8 days ahead takes none. Every correction goes
+/// in the seal, and nothing drops. A later close marks no day past the range either. With every
+/// correction taken, a question 6 days ahead drops under `late_dropped` as it is counted and marks
+/// its day, and one 9 days ahead drops and marks nothing. Every question is in a seal or dropped.
+/// Break: no upper bound on the days that `prepare` or a dropped question marks, or a bound of 6
+/// days.
+#[test]
+fn a_later_day_takes_a_mark_up_to_seven_days_ahead() {
+    let root = tempfile::tempdir().unwrap();
+    let _recorder = Recorder::attach(root.path());
+    let open = DAY + 10 * HOUR_MS;
+    let mut bench = Bench::fresh(root.path(), open);
+    let before = DAY - DAY_MS;
+    let (seven, eight) = (DAY + 7 * DAY_MS, DAY + 8 * DAY_MS);
+    bench.counts_raw(vec![
+        group(before + 3 * HOUR_MS, 2),
+        group(open, 1),
+        group(seven + 3 * HOUR_MS, 5),
+        group(eight + 3 * HOUR_MS, 4),
+    ]);
+    bench.flush(open + HOUR_MS + 1);
+    assert_eq!(bench.rollups.late_dropped(), 0);
+    let sealed = seals(&root);
+    let seal = sealed.iter().find(|seal| seal.hour == open).unwrap();
+    let corrected: Vec<i64> = seal.corrections.iter().map(|one| one.hour).collect();
+    assert_eq!(
+        corrected,
+        [
+            before + 3 * HOUR_MS,
+            seven + 3 * HOUR_MS,
+            eight + 3 * HOUR_MS
+        ]
+    );
+    assert_eq!(marked_days(&root), [before, seven]);
+
+    bench.counts_raw(vec![group(open + HOUR_MS, 1)]);
+    bench.flush(open + 2 * HOUR_MS + 1);
+    assert_eq!(marked_days(&root), [before, seven]);
+
+    // With every correction taken, a question of a later day drops as it is counted.
+    let now = open + 2 * HOUR_MS;
+    let hours: Vec<i64> = (0..super::MAX_CORRECTIONS as i64)
+        .rev()
+        .map(|n| now - (n + 2) * HOUR_MS)
+        .collect();
+    for chunk in hours.chunks(64) {
+        bench.counts_raw(chunk.iter().map(|hour| group(*hour, 1)).collect());
+    }
+    assert_eq!(bench.rollups.late_dropped(), 0);
+    let six = DAY + 6 * DAY_MS;
+    bench.counts_raw(vec![
+        group(now, 1),
+        group(six + 5 * HOUR_MS, 3),
+        group(DAY + 9 * DAY_MS + 5 * HOUR_MS, 2),
+    ]);
+    assert_eq!(bench.rollups.late_dropped(), 5);
+    bench.flush(now + HOUR_MS + 1);
+    let days = marked_days(&root);
+    assert!(days.contains(&six), "{days:?}");
+    assert!(days.iter().all(|day| *day <= seven), "{days:?}");
+    let logged = questions(&in_the_log(root.path()));
+    let sealed = questions(&in_the_seals(root.path()));
+    assert_eq!(logged, sealed + bench.rollups.late_dropped());
+}
+
+/// One try of the window of a purge moves the open hour by [`TRY_DAYS`] days at most. In the first
+/// case a backlog of five days drains in one try, with the clock past its end. In the second, the
+/// clock steps a day forward at each flush of the try. Before each close, every day of the mark
+/// range takes a correction. The marks of the try then take D days, no more, and the open hour
+/// stays on the day of its start or the next one. Once the try ends, the close goes on to the
+/// hour of the clock, and every question is in a seal or dropped. Break: no bound on a close in a
+/// try, or a bound of two days.
+#[test]
+fn one_try_moves_the_open_hour_by_one_day_at_most() {
+    for step in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let _recorder = Recorder::attach(root.path());
+        let open = DAY + 10 * HOUR_MS;
+        let end = open + 4 * DAY_MS + HOUR_MS + 1;
+        let (mut bench, _) = Bench::start(root.path(), open, OPEN_HOUR, 1);
+        bench.rollups.counting_mut().begin_try();
+        for k in 0..=4 {
+            let (first, last) = bench.rollups.counting().mark_range();
+            let days = (0..)
+                .map(|n| first + n * DAY_MS)
+                .take_while(|day| *day <= last);
+            bench.counts_raw(days.map(|day| group(day + 3 * HOUR_MS, 1)).collect());
+            match step {
+                false => {
+                    bench.log.now = end;
+                    bench.counts(vec![group(open + k * DAY_MS + 2 * HOUR_MS, 1)]);
+                }
+                true => {
+                    bench.flush(open + k * DAY_MS + HOUR_MS + 1);
+                }
+            }
+        }
+        let moved = super::day_of(bench.rollups.counting().open().start()) - DAY;
+        let marked = marked_days(&root);
+        assert!(
+            moved <= i64::from(TRY_DAYS) * DAY_MS,
+            "step {step}: moved {} days",
+            moved / DAY_MS
+        );
+        assert_eq!(marked.len() as u64, mark_days(1), "step {step}: {marked:?}");
+
+        bench.rollups.counting_mut().end_try();
+        bench.flush(end + 2 * HOUR_MS);
+        assert_eq!(
+            bench.rollups.counting().open().start(),
+            super::hour_of(end + 2 * HOUR_MS)
+        );
+        let logged = questions(&in_the_log(root.path()));
+        let sealed = questions(&in_the_seals(root.path()));
+        assert_eq!(logged, sealed + bench.rollups.late_dropped(), "step {step}");
+    }
 }

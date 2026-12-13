@@ -59,6 +59,7 @@ impl Fault {
             Inner::Durable(error) => durable_kind(error),
             Inner::Month(error) => match error {
                 MonthError::Durable(error) => durable_kind(error),
+                MonthError::NoRoom { .. } => FaultKind::NoRoom,
                 MonthError::Read(error) => segment_kind(error),
                 MonthError::Unwritable(_) | MonthError::Broken(_) => FaultKind::Damaged,
                 // A month file is kept for a backup that holds the month files, or for frames

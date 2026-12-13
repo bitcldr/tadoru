@@ -54,6 +54,13 @@ pub enum MonthError {
     /// The hold of the backups out of the store did not take.
     #[error("the backups of the store: {0}")]
     Backups(String),
+    /// In memory, the write of `need` octets more does not fit the half of the room, `half`
+    /// octets, for the month files of the rollups. Nothing was written.
+    #[error(
+        "{path} takes no write: the month files of the rollups need {need} octets more, past \
+         the {half} octets of their half of telemetry_memory_mib"
+    )]
+    NoRoom { path: String, need: u64, half: u64 },
 }
 
 impl MonthError {
@@ -69,6 +76,7 @@ impl MonthError {
         };
         match self {
             Self::Durable(DurableError::Failed { source, .. }) => errno(source),
+            Self::NoRoom { .. } => true,
             _ => false,
         }
     }
@@ -834,6 +842,19 @@ impl Months {
     #[must_use]
     pub fn last(&self) -> Option<&Seal> {
         self.seals().pop()
+    }
+
+    /// The year and the month of the file that holds the last seal in the order of the log. After
+    /// a step of the clock back it can be older than the newest file. Where a crash left that seal
+    /// in two files, the later month.
+    #[must_use]
+    pub fn last_file(&self) -> Option<(i32, u8)> {
+        let last = SealKey::of(self.last()?);
+        self.files
+            .iter()
+            .rev()
+            .find(|file| file.seals.iter().any(|(_, seal)| SealKey::of(seal) == last))
+            .map(|file| (file.year, file.month))
     }
 
     /// Whether the day that starts at `day` is not exact by the month file of its own month: a

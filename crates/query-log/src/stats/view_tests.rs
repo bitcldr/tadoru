@@ -15,7 +15,7 @@ use crate::durable::Step;
 use crate::durable::hooks::Recorder;
 use crate::frame::{Correction, Counters, Sampling};
 use crate::rollup::bench::Bench;
-use crate::rollup::{Closed, HOUR_MS, OPEN_HOUR, SealKey, month_of, month_path};
+use crate::rollup::{Closed, DAY_MS, HOUR_MS, OPEN_HOUR, SealKey, month_of, month_path};
 use crate::{OneIn, Source};
 
 /// The path of the month file of `at`, below the base of the recorder.
@@ -222,4 +222,48 @@ fn a_correction_of_the_hour_of_the_clock_is_counting() {
     );
     let latency = stats.latency(hour, hour, now).unwrap();
     assert_eq!((latency.queries, latency.counting), (2, true));
+}
+
+/// A correction three or seven days ahead makes its day not exact in the view before its seal,
+/// and in the month files after it. A correction eight days ahead makes its day not exact in
+/// neither. So a read gives the same flags before and after the seal. Break: no upper bound on
+/// the mark range in the view, or a bound other than the one of the seal.
+#[test]
+fn a_correction_of_a_later_day_reads_the_same_before_and_after_its_seal() {
+    let root = tempfile::tempdir().unwrap();
+    let _recorder = Recorder::attach(root.path());
+    let open = DAY + 10 * HOUR_MS;
+    let mut bench = Bench::fresh(root.path(), open);
+    let (three, seven, eight) = (DAY + 3 * DAY_MS, DAY + 7 * DAY_MS, DAY + 8 * DAY_MS);
+    let group = |hour: i64, queries: u64| crate::frame::CountGroup {
+        hour,
+        counters: Counters {
+            queries,
+            ..Counters::default()
+        },
+    };
+    bench.counts_raw(vec![
+        group(open, 1),
+        group(three + 2 * HOUR_MS, 2),
+        group(seven + 2 * HOUR_MS, 2),
+        group(eight + 2 * HOUR_MS, 2),
+    ]);
+    let view = View::of(&mut bench.rollups).expect("a view");
+    let taken = view.take(DAY, eight + DAY_MS, DAY, None, &mut |_| {});
+    let before = (
+        taken.late_days.contains(&three),
+        taken.late_days.contains(&seven),
+        taken.late_days.contains(&eight),
+    );
+    assert_eq!(before, (true, true, false));
+    bench.flush(open + HOUR_MS + 1);
+    let months = crate::rollup::Months::read(&bench.log.tree).unwrap();
+    assert_eq!(
+        (
+            months.day_not_exact(three),
+            months.day_not_exact(seven),
+            months.day_not_exact(eight)
+        ),
+        before
+    );
 }

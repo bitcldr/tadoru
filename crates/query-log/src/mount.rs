@@ -31,6 +31,8 @@ use super::{FILE, Retention, Room, Storage, StoreId, Unfit};
 use crate::error::StoreError;
 pub(crate) use crate::open::identity_of;
 
+#[cfg(test)]
+pub(crate) mod hooks;
 #[cfg(target_os = "linux")]
 mod memory;
 #[cfg(all(test, target_os = "linux"))]
@@ -565,8 +567,7 @@ impl Budget {
 }
 
 /// A tree of the segment log whose place passed its checks: the folder `name` in `parent`, which
-/// `durable::Tree::make` makes and opens, with its budget, and in memory the directory held for
-/// it. Nothing yet compares the root that the make opens with the held directory.
+/// [`PlacedTree::make`] makes and opens, with its budget, and in memory the directory held for it.
 #[cfg_attr(
     not(test),
     allow(
@@ -582,6 +583,63 @@ pub(crate) struct PlacedTree {
     pub(crate) budget: Budget,
     /// Whether this start made the directory of the tree in memory.
     pub(crate) made: bool,
+}
+
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "only the tests settle a tree until the switch to the new store"
+    )
+)]
+impl PlacedTree {
+    /// Make and open the tree of this place. On the disk this is `durable::Tree::make`.
+    ///
+    /// In memory, the name must first still be the held directory, by `lstat`. So a name that is
+    /// already missing refuses, and the make makes no folder for it. The check narrows the race
+    /// with another process but does not close it: a name that goes between the check and the make
+    /// can still get an empty folder from the make. The root that the make opened must then be the
+    /// held directory, by its device and inode, so any directory at the name other than the held
+    /// one refuses. The tree drops before the refusal returns. Where the make fails, and the name
+    /// is no longer the held directory, the refusal says so too.
+    ///
+    /// # Errors
+    ///
+    /// [`Off::Moved`] where the name or the opened root is not the held directory, also after a
+    /// make that failed, and [`Off::Unopenable`] where the make failed at the held directory.
+    pub(crate) fn make(
+        &self,
+        keep_out: Arc<dyn crate::keep_out::KeepBackupsOut>,
+    ) -> Result<crate::durable::Tree, TreeOff> {
+        let path = self.parent.join(&self.name);
+        let moved = || TreeOff::Off(Off::Moved { path: path.clone() });
+        let held_at_name = |held: &Held| {
+            rustix::fs::lstat(&path)
+                .is_ok_and(|stat| is_directory(&stat) && identity_of(&stat) == held.identity())
+        };
+        if let Some(held) = &self.held {
+            if !held_at_name(held) {
+                return Err(moved());
+            }
+            #[cfg(test)]
+            hooks::run(&path);
+        }
+        let tree = match crate::durable::Tree::make(&self.parent, &self.name, keep_out) {
+            Ok(tree) => tree,
+            Err(_) if self.held.as_deref().is_some_and(|held| !held_at_name(held)) => {
+                return Err(moved());
+            }
+            Err(error) => {
+                return Err(TreeOff::Off(Off::Unopenable {
+                    problem: error.to_string(),
+                }));
+            }
+        };
+        match &self.held {
+            Some(held) if tree.root_identity() != held.identity() => Err(moved()),
+            _ => Ok(tree),
+        }
+    }
 }
 
 /// Why a tree of the segment log does not start at its place.
