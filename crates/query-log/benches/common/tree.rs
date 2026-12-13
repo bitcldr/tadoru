@@ -25,6 +25,7 @@ pub fn settings() -> Settings {
         stats_days: u32::try_from(retention.stats_max_age.as_secs() / 86_400).unwrap_or(u32::MAX),
         log_bytes: retention.max_bytes,
         retention_days: u32::try_from(retention.max_age.as_secs() / 86_400).unwrap_or(u32::MAX),
+        rollups_bytes: None,
     }
 }
 

@@ -65,15 +65,8 @@ pub(crate) const fn mark_months(days: u64) -> u64 {
 }
 
 /// The account of the month files of one tree in memory.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "no write checks the account until it is turned on"
-    )
-)]
 #[derive(Debug)]
-pub(crate) struct MonthRoom {
+pub struct MonthRoom {
     half: u64,
     page: u64,
     book: Mutex<Book>,
@@ -88,14 +81,81 @@ struct Book {
     charges: BTreeMap<String, u64>,
 }
 
+/// What the holds of the purges keep at a check of the room. The writer works it out from the
+/// job in memory at each check, so a restart takes it back from the job file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Hold {
+    /// The hold of the current job stands: it purges, and its step 3.8 did not end yet.
+    pub current: bool,
+    /// The next job holds a purge request, so its hold stands too.
+    pub queued: bool,
+    /// A try of the window of the current job runs now.
+    pub inside: bool,
+    /// What the hold of the next job keeps: K and Kr, or 0.
+    pub queued_keeps: u64,
+    /// What the current job keeps of K: K less what its tries spent, outside its window, and 0
+    /// inside it.
+    pub left: u64,
+    /// What the current job keeps for a recovery try, Kr: outside its window, and inside its
+    /// first try. 0 inside a later try.
+    pub recovery: u64,
+    /// P at the start of the last try of the window of the current job, while that try runs or
+    /// waits for its 3.8: what the files that the prune by room cannot take took then. Outside
+    /// the try, the growth of P since then comes off what the job keeps of K.
+    pub from: Option<u64>,
+    /// The months of the protected files at the start of that try: their growth counts also
+    /// where they left the protected set since.
+    pub files: [Option<(i32, u8)>; 2],
+}
+
+impl Hold {
+    /// Whether any hold stands, so the file of the step-3 seal is protected.
+    #[must_use]
+    pub const fn stands(&self) -> bool {
+        self.current || self.queued
+    }
+
+    /// What the current job keeps of K at a measure where the protected files take `taken`: K
+    /// less what its tries spent, and less the growth of P since the start of its last try, while
+    /// that try is cut and waits outside the window. A growth that a prune by room freed again
+    /// elsewhere still counts, as the protected files keep it.
+    #[must_use]
+    pub fn left_now(&self, taken: u64) -> u64 {
+        let live = match (self.inside, self.from) {
+            (false, Some(from)) => taken.saturating_sub(from),
+            _ => 0,
+        };
+        match self.current {
+            true => self.left.saturating_sub(live),
+            false => 0,
+        }
+    }
+
+    /// What the holds keep at a measure where the protected files take `taken`.
+    #[must_use]
+    pub fn keeps(&self, taken: u64) -> u64 {
+        let current = match self.current {
+            true => self.left_now(taken).saturating_add(self.recovery),
+            false => 0,
+        };
+        self.queued_keeps.saturating_add(current)
+    }
+}
+
+/// P of `measure`: what U takes less the blocks of the month files outside `protected`. The
+/// retired files, the charges and the `.new` names count in P, as no prune by room frees them
+/// by a delete of a month file.
+pub(crate) fn taken_of(measure: &Measure, protected: &BTreeSet<(i32, u8)>) -> u64 {
+    let outside: u64 = measure
+        .files
+        .iter()
+        .filter(|(month, _)| !protected.contains(*month))
+        .map(|(_, sizes)| sizes.blocks)
+        .sum();
+    measure.used.saturating_sub(outside)
+}
+
 /// One measure of the month files.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "no write checks the account until it is turned on"
-    )
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Measure {
     /// U: the octets that the files, the retired files and the charges take.
@@ -114,13 +174,6 @@ pub(crate) struct Sizes {
     pub(crate) blocks: u64,
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "no write checks the account until it is turned on"
-    )
-)]
 impl MonthRoom {
     /// The account of a half of `half` octets on a file system of pages of `page` octets.
     pub(crate) fn new(half: u64, page: u64) -> Self {
@@ -131,6 +184,7 @@ impl MonthRoom {
         }
     }
 
+    #[cfg(test)]
     pub(crate) const fn half(&self) -> u64 {
         self.half
     }
@@ -180,13 +234,79 @@ impl MonthRoom {
     /// K, the hold of one purge: W for each seal of one try of its window and for the seal that
     /// waits, and m for each mark of a day and of a month that the window can write, with
     /// `stats_days` days of the stats.
-    pub(crate) fn hold(&self, flushes: u64, stats_days: u32) -> u64 {
+    pub fn hold(&self, flushes: u64, stats_days: u32) -> u64 {
         let days = mark_days(stats_days);
         let months = mark_months(days);
         let seals = window_seals(flushes) + 1;
         seals
             .saturating_mul(self.seal())
             .saturating_add((days + months).saturating_mul(self.mark()))
+    }
+
+    /// Kr, the room of one recovery try of the window after a try that went back: the seal that
+    /// waits, one close, the early seal and one seal more, and the marks of the days and the months,
+    /// with `stats_days` days of the stats.
+    pub fn recovery(&self, stats_days: u32) -> u64 {
+        let days = mark_days(stats_days);
+        let months = mark_months(days);
+        (CLOSE_SEALS + 2)
+            .saturating_mul(self.seal())
+            .saturating_add((days + months).saturating_mul(self.mark()))
+    }
+
+    /// The hold at a check, with K of `hold` and Kr of `recovery`. A queued purge keeps both,
+    /// inside the window of the job before it or not. Outside its window, the current job keeps K
+    /// less what its tries `spent`, and Kr. Inside, its first try keeps Kr for a recovery try, and
+    /// a later try keeps nothing. `current` is the state of the current job where its hold
+    /// stands: whether a try runs, what its tries spent, and P at the start of its last try.
+    #[must_use]
+    pub fn hold_of(
+        hold: u64,
+        recovery: u64,
+        current: Option<(bool, u64, Option<u64>)>,
+        queued: bool,
+    ) -> Hold {
+        let queued_keeps = match queued {
+            true => hold.saturating_add(recovery),
+            false => 0,
+        };
+        let (inside, left, recovery, from) = match current {
+            None => (false, 0, 0, None),
+            Some((false, spent, from)) => (false, hold.saturating_sub(spent), recovery, from),
+            Some((true, 0, from)) => (true, 0, recovery, from),
+            Some((true, _, from)) => (true, 0, 0, from),
+        };
+        Hold {
+            current: current.is_some(),
+            queued,
+            inside,
+            queued_keeps,
+            left,
+            recovery,
+            from,
+            files: [None; 2],
+        }
+    }
+
+    /// R* over the protected files of `files`: R with the floor, where the file of the step-3
+    /// seal `step3` grows by `grow`. That file counts also where it is not made yet.
+    pub(crate) fn protected_reserve(
+        &self,
+        files: &BTreeMap<(i32, u8), Sizes>,
+        protected: &BTreeSet<(i32, u8)>,
+        step3: Option<(i32, u8)>,
+        grow: u64,
+    ) -> u64 {
+        let mut lens: BTreeMap<(i32, u8), u64> = protected
+            .iter()
+            .filter_map(|month| files.get(month).map(|sizes| (*month, sizes.len)))
+            .collect();
+        if let Some(month) = step3 {
+            let len = lens.entry(month).or_insert(0);
+            *len = len.saturating_add(grow);
+        }
+        let lens: Vec<u64> = lens.into_values().collect();
+        self.reserve(&lens, true)
     }
 
     /// Refuse a write to `path` where the account would take `total` octets, past the half.
@@ -264,6 +384,13 @@ impl MonthRoom {
 
     /// The admission of a purge: `P + k * K + R* <= H`, where P is what the protected files take,
     /// k the purges whose hold stands with it, and R* their reserve.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "no purge is admitted by the room until the job holds its room"
+        )
+    )]
     pub(crate) fn admits(&self, protected: u64, holds: u64, hold: u64, reserve: u64) -> bool {
         protected
             .saturating_add(holds.saturating_mul(hold))
@@ -353,6 +480,18 @@ impl MonthRoom {
     fn book(&self) -> std::sync::MutexGuard<'_, Book> {
         self.book.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The oldest month file of `measure` outside `protected`, by the order of the names.
+pub(crate) fn oldest_outside(
+    measure: &Measure,
+    protected: &BTreeSet<(i32, u8)>,
+) -> Option<(i32, u8)> {
+    measure
+        .files
+        .keys()
+        .find(|month| !protected.contains(*month))
+        .copied()
 }
 
 /// The folder of the month files, opened through the held root of `tree` and never through a

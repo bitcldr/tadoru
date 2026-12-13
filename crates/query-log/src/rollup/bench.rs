@@ -17,6 +17,7 @@ use super::frames::{Segment, each_frame};
 use super::hour::{Bounds, OPEN_HOUR, add_counters, add_row};
 use super::hour_of;
 use super::month::Months;
+use super::room::{Hold as PurgeHold, MonthRoom};
 use super::runs::{Runs, is_transfer};
 use super::start::{Found, StartError};
 use crate::Kind;
@@ -58,6 +59,10 @@ pub(crate) struct Segments {
     pub(crate) runs: Runs,
     /// The wall clock, for the day of a new segment.
     pub(crate) now: i64,
+    /// The account of the month files where the bench runs in memory mode.
+    pub(crate) room: Option<Arc<MonthRoom>>,
+    /// What the holds of the purges keep, as a test sets it.
+    pub(crate) hold: PurgeHold,
 }
 
 impl Segments {
@@ -173,7 +178,19 @@ impl Log for Segments {
             path: open.place().path(),
         })
     }
+
+    fn room(&self) -> Option<&Arc<MonthRoom>> {
+        self.room.as_ref()
+    }
+
+    fn hold(&self) -> PurgeHold {
+        self.hold
+    }
 }
+
+/// The purge of a job of a redaction that a start of the bench takes: its columns and the
+/// segment of its boundary.
+pub(crate) type Purge<'a> = Option<(&'a [crate::Column], Option<u64>)>;
 
 /// A run of the bench: the log and the rollups, on the store at `root`.
 pub(crate) struct Bench {
@@ -218,7 +235,7 @@ impl Bench {
         root: &Path,
         at: (i64, Bounds, u32),
         keep_out: Arc<dyn KeepBackupsOut>,
-        purge: Option<(&[crate::Column], Option<u64>)>,
+        purge: Purge<'_>,
     ) -> Result<(Self, Closed), StartError> {
         Self::try_start_into(root, at, keep_out, purge, &Damaged::new())
     }
@@ -227,10 +244,34 @@ impl Bench {
     /// rollups into `sink`.
     pub(crate) fn try_start_into(
         root: &Path,
+        at: (i64, Bounds, u32),
+        keep_out: Arc<dyn KeepBackupsOut>,
+        purge: Purge<'_>,
+        sink: &Damaged,
+    ) -> Result<(Self, Closed), StartError> {
+        Self::try_start_in(root, at, keep_out, (purge, sink), None)
+    }
+
+    /// The start of a run in memory mode, with the month files in the half `half`, on the pages
+    /// of the tree, at `now` and with `stats_days` days of the stats.
+    pub(crate) fn in_memory(root: &Path, now: i64, stats_days: u32, half: u64) -> (Self, Closed) {
+        Self::try_start_in(
+            root,
+            (now, OPEN_HOUR, stats_days),
+            free(),
+            (None, &Damaged::new()),
+            Some(half),
+        )
+        .unwrap()
+    }
+
+    /// The start of a run, as [`Self::try_start_into`], in memory mode where `half` is some.
+    pub(crate) fn try_start_in(
+        root: &Path,
         (now, bounds, stats_days): (i64, Bounds, u32),
         keep_out: Arc<dyn KeepBackupsOut>,
-        purge: Option<(&[crate::Column], Option<u64>)>,
-        sink: &Damaged,
+        (purge, sink): (Purge<'_>, &Damaged),
+        half: Option<u64>,
     ) -> Result<(Self, Closed), StartError> {
         let tree = Tree::make(root, "telemetry", keep_out).unwrap();
         let found = Found::read(&tree).unwrap();
@@ -262,12 +303,15 @@ impl Bench {
             path: open.place().path(),
         });
         let next_id = started.report.newest().map_or(1, |newest| newest + 1);
+        let room = half.map(|half| Arc::new(MonthRoom::new(half, tree.block_size().unwrap())));
         let mut log = Segments {
             next_number: open.number() + 1,
             tree,
             open: Some(open),
             runs: Runs::new(),
             now,
+            room,
+            hold: PurgeHold::default(),
         };
         let mut rollups = Rollups::start_into(
             found,

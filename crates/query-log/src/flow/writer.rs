@@ -62,7 +62,8 @@ use crate::frame::{
 };
 use crate::part::{Ids, Part};
 use crate::rollup::{
-    Closed, Found, LogFault, OPEN_HOUR, Rollups, Runs, Segment, StartError, hour_of, target_before,
+    Closed, Found, LogFault, MonthRoom, OPEN_HOUR, Rollups, Runs, Segment, StartError, hour_of,
+    target_before,
 };
 use crate::segment::{
     self, AppendError, Damaged, MAX_SPAN_MS, OpenSegment, Rule, SegmentError, Start,
@@ -193,6 +194,12 @@ pub(crate) struct Writer {
     forgotten: Vec<u64>,
     /// The redaction: the state of the job, with its hold of `prune.lock`.
     redaction: redact::Redaction,
+    /// The account of the month files in memory mode. None on the disk.
+    room: Option<Arc<MonthRoom>>,
+    /// The month of the file that holds the newest seal of the log, as the start found it and the
+    /// rollups keep it. It stays when the rollups stop, so a prune by room with the rollups off
+    /// keeps that file also after a step of the clock back.
+    last_sealed_file: Option<(i32, u8)>,
 }
 
 /// Run the writer: the start of its run, its turns until a stop, and the hand back of what it did
@@ -226,6 +233,14 @@ pub(crate) fn run(
     };
     let covered = found.covered;
     shared.on_disk(|| crate::retention::warn_room(&tree, &account, stats_days));
+    // In memory mode the month files keep to their half of the room, on the pages of the tree.
+    let room = match settings.rollups_bytes {
+        None => None,
+        Some(half) => match shared.on_disk(|| tree.block_size()) {
+            Ok(page) => Some(Arc::new(MonthRoom::new(half, page))),
+            Err(error) => return stop(&shared, format!("the room of the month files: {error}")),
+        },
+    };
     let retain = Retain::new(account, settings.retention_days, &found);
     let mut tree = Some(tree);
     let mut writer = None;
@@ -234,7 +249,7 @@ pub(crate) fn run(
             &shared,
             (&mut tree, &mut writer),
             (fresh, &part_at),
-            (size_bound, stats_days, found, retain),
+            (size_bound, stats_days, found, retain, room),
             waker,
         );
     }));
@@ -265,10 +280,10 @@ fn serve(
     shared: &Arc<Shared>,
     (tree, slot): (&mut Option<Tree>, &mut Option<Writer>),
     (fresh, part_at): ([u8; 16], &super::PartAt),
-    bounds: (u64, u32, Found, Retain),
+    bounds: (u64, u32, Found, Retain, Option<Arc<MonthRoom>>),
     waker: std::sync::mpsc::SyncSender<super::Item>,
 ) {
-    let (size_bound, stats_days, found, mut retain) = bounds;
+    let (size_bound, stats_days, found, mut retain, room) = bounds;
     let covered = found.covered;
     let Some(ready) = tree.as_ref().and_then(|tree| {
         begin::start(
@@ -298,6 +313,8 @@ fn serve(
         retain,
     ));
     writer.stats_days = stats_days;
+    writer.room = room;
+    writer.last_sealed_file = found.months.last_file();
     writer.redaction.wake_with(waker);
     writer.resume(job);
     let purge = writer.redaction.start_purge();
@@ -399,6 +416,8 @@ impl Writer {
             bound_owed: false,
             forgotten: Vec::new(),
             redaction: redact::Redaction::default(),
+            room: None,
+            last_sealed_file: None,
         }
     }
 
@@ -418,6 +437,9 @@ impl Writer {
             tracing::warn!(target: TARGET, %why, "the rollups write nothing in this run");
             shared.restop_rollups(why);
         };
+        if let Some(month) = found.months.last_file() {
+            self.last_sealed_file = Some(month);
+        }
         if let Some(why) = found.kept() {
             return off(&self.shared, why);
         }
@@ -445,6 +467,7 @@ impl Writer {
                 }
                 self.take_runs(&mut rollups);
                 self.retain.closed(rollups.take_committed());
+                self.last_sealed_file = rollups.last_sealed_file();
                 self.rollups = Some(rollups);
                 self.bound_owed = self
                     .open
@@ -514,6 +537,7 @@ impl Writer {
             .stall_again()
             .map(|again| self.shared.clock.mono() + again);
         let (busy, barrier) = (rollups.busy(), rollups.stalled_barrier());
+        self.last_sealed_file = rollups.last_sealed_file();
         self.rollups = Some(rollups);
         let waits = match closed.clone()? {
             Closed::Done => {
@@ -548,6 +572,8 @@ impl Writer {
             .seal_waits
             .store(self.seal_waits.is_some(), Ordering::Release);
         self.shared.set_rollups_waits(waits);
+        self.shared
+            .set_rollups_from(self.rollups.as_ref().and_then(Rollups::kept_from));
         closed
     }
 
@@ -1627,6 +1653,14 @@ impl crate::rollup::Log for Writer {
 
     fn held(&self) -> Option<&crate::durable::BackupsOut> {
         self.redaction.held()
+    }
+
+    fn room(&self) -> Option<&Arc<MonthRoom>> {
+        self.room.as_ref()
+    }
+
+    fn hold(&self) -> crate::rollup::Hold {
+        self.hold_now()
     }
 }
 

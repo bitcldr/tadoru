@@ -195,6 +195,7 @@ fn settings(run: &Run) -> Settings {
         stats_days: STATS_DAYS,
         log_bytes: run.log_bytes,
         retention_days: run.retention_days,
+        rollups_bytes: None,
     }
 }
 

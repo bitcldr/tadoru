@@ -22,7 +22,9 @@ use super::rewrite::still_at;
 use super::{Batch, Held, Operation, Step, TICK, Write, lasting, list_batch, purge_columns};
 use crate::flow::writer::Writer;
 use crate::frame::{Cursor, Job, Phase};
-use crate::rollup::{Left, MonthError, Owing, Rewritten, month_path, months, rewrite_alone};
+use crate::rollup::{
+    AloneRoom, Left, MonthError, Owing, Rewritten, month_path, months, rewrite_alone,
+};
 use crate::segment::{Reading, SegmentError};
 
 /// The target of the events here.
@@ -86,10 +88,31 @@ impl Writer {
             let why = "the job holds no hold of the backups";
             return self.failed_try(operation(Write::Hold), why, false);
         };
-        let rewritten = match self.rollups.as_mut() {
-            Some(rollups) => rollups.rewrite_month(&self.tree, out, month, &columns),
-            None => rewrite_alone(&self.tree, out, month, &columns),
+        let (hold, now) = (self.hold_now(), self.shared.clock.wall_ms());
+        let newest = match (self.rollups.is_none(), self.room.is_some()) {
+            (true, true) => self.newest_month(),
+            _ => Ok(None),
         };
+        let mut kept_from = None;
+        let rewritten = newest.and_then(|newest| match self.rollups.as_mut() {
+            Some(rollups) => {
+                rollups.set_hold(hold, now);
+                let rewritten = rollups.rewrite_month(&self.tree, out, month, &columns);
+                kept_from = rollups.kept_from();
+                rewritten
+            }
+            None => {
+                let mut alone = self.room.as_deref().map(|room| AloneRoom {
+                    room,
+                    newest,
+                    kept_from: None,
+                });
+                let rewritten = rewrite_alone(&self.tree, out, month, &columns, alone.as_mut());
+                kept_from = alone.and_then(|alone| alone.kept_from);
+                rewritten
+            }
+        });
+        self.shared.set_rollups_from(kept_from);
         let rewritten = match rewritten {
             Ok(rewritten) => rewritten,
             Err(error) => {
@@ -186,8 +209,8 @@ impl Writer {
                     .map(crate::rollup::Rollups::settled_months)
                     .unwrap_or_default(),
             ));
-        self.tree
-            .remove(out, path)
+        self.retire(path)
+            .and_then(|()| self.tree.remove(out, path))
             .map_err(|error| failed(Write::Remove, error.to_string(), lasting(&error)))?;
         self.try_done(Operation::Month(number, Write::Remove));
         tracing::warn!(target: TARGET, path, "step 4 of a redaction deleted a month file past the budget of its scan, which no build can clear");
@@ -260,6 +283,8 @@ impl Writer {
     /// whose close stalled because the lock of the month files does not open. Whether the debt
     /// took the turn. A day that ended with no close yet waits for the close of a flush.
     pub(super) fn pay_lists(&mut self) -> bool {
+        // The hold changes in the steps of the job: the checks of these lists take it now.
+        let (hold, now) = (self.hold_now(), self.shared.clock.wall_ms());
         let Some(rollups) = self.rollups.as_mut() else {
             if let Some(work) = self.redaction.work.as_mut() {
                 work.lists_owed = false;
@@ -297,6 +322,7 @@ impl Writer {
         }
         #[cfg(test)]
         self.shared.redaction_hooks.before_lists.run();
+        rollups.set_hold(hold, now);
         let owing = rollups.purged_under(&self.tree, self.redaction.held.as_ref());
         #[cfg(test)]
         self.shared

@@ -1573,7 +1573,8 @@ fn a_rewrite_names_a_later_and_a_damaged_month_file() {
     let out = bench.log.tree.backups_out().unwrap().unwrap();
     let month = month_of(H);
     assert_eq!(
-        super::redact::rewrite_alone(&bench.log.tree, &out, (1999, 1), &[Column::Name]).unwrap(),
+        super::redact::rewrite_alone(&bench.log.tree, &out, (1999, 1), &[Column::Name], None)
+            .unwrap(),
         Rewritten::Gone
     );
     let mut later = whole.clone();
@@ -1584,7 +1585,7 @@ fn a_rewrite_names_a_later_and_a_damaged_month_file() {
             .rollups
             .rewrite_month(&bench.log.tree, &out, month, &[Column::Name])
             .unwrap(),
-        super::redact::rewrite_alone(&bench.log.tree, &out, month, &[Column::Name]).unwrap(),
+        super::redact::rewrite_alone(&bench.log.tree, &out, month, &[Column::Name], None).unwrap(),
     ] {
         assert_eq!(rewritten, Rewritten::Later);
         assert_eq!(std::fs::read(&path).unwrap(), later);
@@ -1597,14 +1598,14 @@ fn a_rewrite_names_a_later_and_a_damaged_month_file() {
             .rollups
             .rewrite_month(&bench.log.tree, &out, month, &[Column::Name])
             .unwrap(),
-        super::redact::rewrite_alone(&bench.log.tree, &out, month, &[Column::Name]).unwrap(),
+        super::redact::rewrite_alone(&bench.log.tree, &out, month, &[Column::Name], None).unwrap(),
     ] {
         assert_eq!(rewritten, Rewritten::Damaged);
         assert_eq!(std::fs::read(&path).unwrap(), damaged);
     }
     std::fs::write(&path, &whole).unwrap();
     assert_eq!(
-        super::redact::rewrite_alone(&bench.log.tree, &out, month, &[Column::Name]).unwrap(),
+        super::redact::rewrite_alone(&bench.log.tree, &out, month, &[Column::Name], None).unwrap(),
         Rewritten::Done
     );
     let daily = daily_keys(root.path(), H);

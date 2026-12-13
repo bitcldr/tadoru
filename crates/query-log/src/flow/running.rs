@@ -101,6 +101,9 @@ pub struct Settings {
     pub log_bytes: u64,
     /// The days of retention: a segment goes once its newest row is older.
     pub retention_days: u32,
+    /// The half of the room that the month files of the rollups take in memory mode, in bytes.
+    /// None on the disk, where the rollups check no room.
+    pub rollups_bytes: Option<u64>,
 }
 
 /// What the health says of the flow.
@@ -138,6 +141,9 @@ pub struct Health {
     /// or the close of its hour, or an error that no try clears. A stalled job keeps "after step
     /// 2", so a request goes to the next job. The next start goes on from the job file.
     pub redaction_stopped: Option<String>,
+    /// The oldest month file of the rollups that is kept after a prune by room in this run, in
+    /// memory mode: how far back the counts reach. None where no prune by room ran.
+    pub rollups_from: Option<(i32, u8)>,
 }
 
 /// The queue, the intake and the writer of one run.
@@ -552,6 +558,7 @@ pub(crate) fn health_of(shared: &Shared) -> Health {
         redaction_restarts: Some(shared.redaction_starts.load(Ordering::Acquire))
             .filter(|starts| *starts > RESTARTS_IN_A_LOOP),
         redaction_stopped: shared.redaction_stopped(),
+        rollups_from: shared.rollups_from(),
     }
 }
 

@@ -303,6 +303,8 @@ pub(crate) struct Shared {
     rollups_waits: Mutex<Option<String>>,
     /// Why the rollups write nothing in this run.
     rollups_stopped: Mutex<Option<String>>,
+    /// The oldest month file of the rollups that a prune by room kept in this run, in memory mode.
+    rollups_from: Mutex<Option<(i32, u8)>>,
     /// The epoch of the redaction. A job adds 1 to it at its step 2, so that each send of the
     /// epoch before it is kept or counted before the line of the job.
     epoch: AtomicU64,
@@ -582,6 +584,7 @@ impl Shared {
             lists_dropped: AtomicU64::new(0),
             rollups_waits: Mutex::new(None),
             rollups_stopped: Mutex::new(None),
+            rollups_from: Mutex::new(None),
             epoch: AtomicU64::new(0),
             inflight: [AtomicU64::new(0), AtomicU64::new(0)],
             barrier: Arc::new(crate::reads::Barrier::new()),
@@ -698,6 +701,24 @@ impl Shared {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get_or_insert(why);
+    }
+
+    /// The oldest month file of the rollups that a prune by room kept in this run, where one ran.
+    pub(crate) fn rollups_from(&self) -> Option<(i32, u8)> {
+        *self
+            .rollups_from
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A prune by room kept the month files from `month` on.
+    pub(crate) fn set_rollups_from(&self, month: Option<(i32, u8)>) {
+        if month.is_some() {
+            *self
+                .rollups_from
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = month;
+        }
     }
 
     /// Why the rollups write nothing in this run, where they do not.

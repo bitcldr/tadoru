@@ -50,6 +50,7 @@ mod barrier_tests;
 mod finish;
 mod months;
 mod rewrite;
+mod room;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.
@@ -1238,6 +1239,9 @@ impl Writer {
             let Some(out) = self.redaction.held.as_ref() else {
                 return;
             };
+            if let Err(error) = self.retire(&stray.found) {
+                return self.step_one_failed("a retire", &error.to_string(), lasting(&error));
+            }
             if let Err(error) = self.tree.remove_raw(out, &stray.parts, &stray.found) {
                 let lasting = matches!(error, DurableError::Untrusted { .. });
                 return self.step_one_failed("a delete", &error.to_string(), lasting);

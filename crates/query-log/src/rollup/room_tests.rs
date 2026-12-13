@@ -20,6 +20,7 @@ use super::room::{
 use super::{DAY_MS, HOUR_MS};
 use crate::durable::hooks::Recorder;
 use crate::durable::{Step, Tree};
+use crate::flow::testing::{fresh_inodes, scratch};
 use crate::frame::{self, Body, Mark};
 use crate::keep_out::{Hold, KeepBackupsOut};
 
@@ -47,16 +48,6 @@ fn measured(used: u64, standing: u64) -> Measure {
     }
 }
 
-/// A scratch directory on `/dev/shm` where that is a tmpfs, as the account runs on a tmpfs, else in
-/// the temporary directory. A tmpfs gives each new file a new inode number, so a test that runs
-/// beside these cannot take the inode of a file that a check here still finds held.
-fn scratch() -> tempfile::TempDir {
-    match fresh_inodes() {
-        true => tempfile::tempdir_in("/dev/shm").unwrap(),
-        false => tempfile::tempdir().unwrap(),
-    }
-}
-
 /// U after the last reader of a retired file of `blocks` octets went: `expected` on a tmpfs. On
 /// another file system a test beside this one can take the freed inode and hold it, so U can also
 /// read the blocks of the file more: the safe side.
@@ -65,11 +56,6 @@ fn gone_reader(used: u64, expected: u64, blocks: u64) {
         true => assert_eq!(used, expected),
         false => assert!(used == expected || used == expected + blocks, "{used}"),
     }
-}
-
-fn fresh_inodes() -> bool {
-    rustix::fs::statfs(Path::new("/dev/shm"))
-        .is_ok_and(|stat| stat.f_type as u64 & 0xffff_ffff == 0x0102_1994)
 }
 
 /// A tree with the month files of November and December, of `november` and `december` octets,

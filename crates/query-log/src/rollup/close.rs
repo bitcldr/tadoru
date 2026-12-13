@@ -28,6 +28,7 @@
 //! hold `HOURLY_KEPT` hours at most: the others are read again from the log.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::backup::{BUSY_AGAIN, BUSY_MOST, MonthsHold, Took};
@@ -43,6 +44,7 @@ use super::lists::{DayHours, OwnedLists, daily, daily_body, fit_daily, fit_hourl
 use super::month::{
     MonthError, MonthFile, SealKey, month_days, month_of, month_path, read_month, repair,
 };
+use super::room::{Hold, MonthRoom};
 use super::runs::Runs;
 use super::start::{Replay, StartError, seal_end};
 use super::{DAY_CORRECTION_BYTES, DAY_MS, HOUR_MS, day_of, hour_of};
@@ -59,7 +61,7 @@ pub const OWED_TRIES: u32 = 3;
 pub const HOURLY_KEPT: usize = 48;
 
 /// Why the repair of a torn month file waits: a backup holds the lock that keeps it out.
-const BACKUP_HOLDS: &str = "a backup holds the month files";
+pub(super) const BACKUP_HOLDS: &str = "a backup holds the month files";
 
 /// Why a try of a close stopped for a backup, as the health says it.
 const BACKUP_READS: &str = "a backup reads the month files";
@@ -138,6 +140,17 @@ pub trait Log {
     /// in a close then goes under it, as the lock cannot be taken twice in one process.
     fn held(&self) -> Option<&BackupsOut> {
         None
+    }
+
+    /// The account of the month files where the store keeps them in memory. None on the disk,
+    /// where no check of the room runs.
+    fn room(&self) -> Option<&Arc<MonthRoom>> {
+        None
+    }
+
+    /// What the holds of the purges keep now. A store on the disk holds none.
+    fn hold(&self) -> Hold {
+        Hold::default()
     }
 }
 
@@ -229,6 +242,19 @@ pub struct Rollups {
     pub(super) waits_on: Option<MonthError>,
     /// What the tries of a close met of a backup.
     pub(super) tries: Tries,
+    /// The account of the month files in memory mode, from the log at the start. None on the disk.
+    pub(super) room: Option<Arc<MonthRoom>>,
+    /// What the holds of the purges keep, as the log or the writer last gave it.
+    pub(super) hold: Hold,
+    /// The wall clock of the last close, for the file of the step-3 seal.
+    pub(super) now: i64,
+    /// The month of the file that holds the newest seal of the log: set at each commit, and from
+    /// the files at a start.
+    pub(super) last_sealed_file: Option<(i32, u8)>,
+    /// The newest month that a prune by room deleted in this run.
+    pub(super) pruned_through: Option<(i32, u8)>,
+    /// The oldest month file that is kept after a prune by room in this run.
+    pub(super) kept_from: Option<(i32, u8)>,
 }
 
 /// What a delete of a month file did: whether its file is gone, and the error that stopped it,
@@ -245,7 +271,7 @@ pub(super) struct Deleted {
 #[derive(Debug)]
 pub struct Pending {
     plan: Plan,
-    month: (i32, u8),
+    pub(super) month: (i32, u8),
     seal: Seal,
     /// The questions of the corrections that the seal had no room for, by hour.
     dropped: Vec<(i64, u64)>,
@@ -524,6 +550,17 @@ impl Rollups {
     ) -> Deleted {
         self.forget_month(month);
         let path = month_path(month.0, month.1);
+        // A reader can still hold the file: its blocks count until it ends.
+        if let Some(room) = self.room.as_deref()
+            && let Err(error) = room
+                .retire(tree, &path)
+                .and_then(|()| room.retire(tree, &format!("{path}{NEW}")))
+        {
+            return Deleted {
+                gone: false,
+                error: Some(error),
+            };
+        }
         let removed = tree
             .remove(out, &format!("{path}{NEW}"))
             .and_then(|()| tree.remove(out, &path));
@@ -672,6 +709,8 @@ impl Rollups {
     /// and the close goes on only once they did. While a try of the window of a purge runs, no
     /// close goes past [`Counting::try_target`].
     pub fn close_to(&mut self, log: &mut dyn Log, now: i64, target: i64) -> Closed {
+        self.hold = log.hold();
+        self.now = now;
         self.waits_on = None;
         self.tries.stalled = None;
         if self.replay.is_some() {
@@ -758,6 +797,8 @@ impl Rollups {
         plan: Plan,
         early: bool,
     ) -> Result<(), Closed> {
+        self.now = now;
+        let retry = self.pending.is_some();
         let pending = match self.pending.take() {
             Some(pending) => {
                 // Nothing counted while the seal waited: it still holds what the counting holds.
@@ -768,7 +809,7 @@ impl Rollups {
             None => self.prepare(log, now, plan, early)?,
         };
         let body = Body::Seal(Box::new(pending.seal.clone()));
-        if let Err(error) = self.commit(log.tree(), log.held(), pending.month, &body) {
+        if let Err(error) = self.commit(log.tree(), log.held(), pending.month, &body, retry) {
             self.full |= error.no_space();
             let kept = self.note(&error);
             if self.warns(kept) {
@@ -784,10 +825,10 @@ impl Rollups {
         self.tries.kept_warned = false;
         let Pending {
             plan,
+            month,
             seal,
             dropped,
             bytes,
-            ..
         } = pending;
         self.counting.dropped(dropped);
         self.purged_hours.remove(&seal.hour);
@@ -810,6 +851,7 @@ impl Rollups {
         }
         self.early_parts = parts_after(seal.early, self.early_parts);
         self.last_sealed = Some(SealKey::of(&seal));
+        self.last_sealed_file = Some(month);
         self.committed.push((seal_end(&seal), seal.covers));
         let day = day_of(seal.hour);
         self.share = match self.share.0 == day {
@@ -874,16 +916,25 @@ impl Rollups {
         // Only the days of the mark range take a mark: from the first day of the stats to a few
         // days after the day of the open hour. So the marks of one close stay within a count of
         // days. A correction of a day past the range still goes in the seal, with no mark.
+        // In memory mode, the mark of a question that drops is cut off where its month has no file
+        // and a prune by room deleted it: the question counts under `late_dropped` alone. The
+        // marks of the corrections that the seal holds are never cut off.
         let (first_day, last_day) = self.counting.mark_range();
-        let days: BTreeSet<i64> = seal
+        let in_range = |day: &i64| (first_day..=last_day).contains(day);
+        let held: BTreeSet<i64> = seal
             .corrections
             .iter()
-            .map(|correction| correction.hour)
-            .chain(dropped.iter().map(|(hour, _)| *hour))
-            .map(day_of)
-            .filter(|day| (first_day..=last_day).contains(day))
-            .chain(self.counting.late_days().iter().copied())
+            .map(|correction| day_of(correction.hour))
+            .filter(in_range)
             .collect();
+        let late: BTreeSet<i64> = dropped
+            .iter()
+            .map(|(hour, _)| day_of(*hour))
+            .filter(in_range)
+            .chain(self.counting.late_days().iter().copied())
+            .filter(|day| !held.contains(day) && !self.cut_off(log.tree(), month_of(*day)))
+            .collect();
+        let days: BTreeSet<i64> = held.into_iter().chain(late).collect();
         for day in days {
             if let Err(closed) = self.mark(log.tree(), log.held(), day) {
                 // The hour of an early seal stays open and counts on, so its lists of now would
@@ -1007,7 +1058,7 @@ impl Rollups {
                 .get(&month)
                 .is_some_and(|file| file.takes_mark(day))
             {
-                true => self.append_synced(month, &Body::Mark(Mark::Day(day))),
+                true => self.append_synced(tree, out, month, &Body::Mark(Mark::Day(day)), false),
                 false => Ok(()),
             }
         });
@@ -1032,16 +1083,25 @@ impl Rollups {
         out: Option<&BackupsOut>,
         month: (i32, u8),
         body: &Body<'_>,
+        retry: bool,
     ) -> Result<(), MonthError> {
         self.open_under(tree, month, out)?;
-        self.append_synced(month, body)
+        self.append_synced(tree, out, month, body, retry)
     }
 
     /// The step of [`Self::commit`] after the open. Where the open wrote again the frame in doubt
     /// of the file and it is `body`, the append takes it. Daily lists of a day that the file holds
     /// already append nothing. A step that fails closes the file, and keeps its last frame in
-    /// doubt for the next open.
-    fn append_synced(&mut self, month: (i32, u8), body: &Body<'_>) -> Result<(), MonthError> {
+    /// doubt for the next open. In memory mode the check of the room comes before the append, with
+    /// the prune by room where it does not fit; `retry` says that `body` is a seal that waits.
+    fn append_synced(
+        &mut self,
+        tree: &Tree,
+        out: Option<&BackupsOut>,
+        month: (i32, u8),
+        body: &Body<'_>,
+        retry: bool,
+    ) -> Result<(), MonthError> {
         if let Some((number, frame)) = self.settled.get(&month)
             && frame::write(*number, body).is_ok_and(|bytes| bytes == *frame)
         {
@@ -1057,6 +1117,13 @@ impl Rollups {
         {
             return Ok(());
         }
+        if self.room.is_some() {
+            let frame = frame::write(file.next_number(), body)?.len() as u64;
+            self.fits_append(tree, out, month, frame, retry)?;
+        }
+        let Some(file) = self.months.get_mut(&month) else {
+            return Err(MonthError::Broken(super::month_path(month.0, month.1)));
+        };
         self.tries.wrote |= self.tries.sealing;
         let written = file.append(body).map(drop).and_then(|()| file.sync());
         if written.is_err() {
@@ -1087,12 +1154,27 @@ impl Rollups {
             return Ok(());
         }
         let doubt = self.doubt.remove(&month);
-        match open_month(tree, month, doubt.as_deref(), out) {
+        match self.open_fit(tree, month, doubt.as_deref(), out) {
             Ok((file, held, wrote)) => {
                 self.tries.wrote |= wrote && self.tries.sealing;
+                let marks = file.next_number() == 0 && self.made_takes_mark(tree, month);
                 self.months.insert(month, file);
                 if let Some(settled) = held.zip(doubt) {
                     self.settled.insert(month, settled);
+                }
+                // A month file that the open made, or found with no valid frame, takes the mark of
+                // its whole month first where a later month file or the newest seal says that it
+                // can miss counts. A mark that is refused leaves the open failed, and the next
+                // open tries again.
+                if marks {
+                    let mark = Body::Mark(Mark::Month {
+                        year: month.0,
+                        month: month.1,
+                    });
+                    if let Err(error) = self.append_synced(tree, out, month, &mark, false) {
+                        self.months.remove(&month);
+                        return Err(error);
+                    }
                 }
                 Ok(())
             }
@@ -1102,6 +1184,24 @@ impl Rollups {
                 }
                 Err(error)
             }
+        }
+    }
+
+    /// [`open_month`], where in memory mode a repair that the room refuses runs the prune by
+    /// room, with the file of `month` and every other protected file kept, and goes again.
+    fn open_fit(
+        &mut self,
+        tree: &Tree,
+        month: (i32, u8),
+        doubt: Option<&[u8]>,
+        out: Option<&BackupsOut>,
+    ) -> Result<(MonthFile, Option<u32>, bool), MonthError> {
+        loop {
+            let refused = match open_month(tree, month, doubt, out, self.room.as_deref()) {
+                Err(refused @ MonthError::NoRoom { .. }) => refused,
+                opened => return opened,
+            };
+            self.prune_for(tree, out, month, refused)?;
         }
     }
 
@@ -1124,7 +1224,9 @@ impl Rollups {
     /// of `rollups.lock`, taken with no wait. What it came to: where a backup stalled it, or a step
     /// failed, the days that it did not write stay owed.
     pub(super) fn write_owed(&mut self, tree: &Tree, out: Option<&BackupsOut>) -> Owing {
-        if self.purging {
+        // While the hold of the current job of a purge stands, no daily lists take room: they go
+        // after its step 4. A hold of a queued purge alone holds none, so the current job pays.
+        if self.purging || self.hold.current {
             return Owing::Purging;
         }
         let first_day = self.first_day();
@@ -1163,10 +1265,22 @@ impl Rollups {
                 Origin::At(origin) => Some(origin),
                 Origin::Owed | Origin::Unknown => None,
             };
+            if self.cut_off(tree, month_of(day)) {
+                tracing::info!(target: TARGET, day, "the daily lists of a day of a month that went for room drop");
+                self.drop_lists(day);
+                continue;
+            }
             let lists = fit_daily(day, hours, lists);
             let body = daily_body(day, hours, &lists);
-            if let Err(error) = self.commit(tree, out, month_of(day), &body) {
+            if let Err(error) = self.commit(tree, out, month_of(day), &body, false) {
                 self.full |= error.no_space();
+                // In memory mode, daily lists that the room refuses after the prune by room drop,
+                // and the day leaves the debt: it reads as missing its lists.
+                if self.room.is_some() && matches!(error, MonthError::NoRoom { .. }) {
+                    tracing::warn!(target: TARGET, day, %error, "the daily lists of a day found no room in memory, and drop");
+                    self.drop_lists(day);
+                    continue;
+                }
                 let kept = self.note(&error);
                 stalled |= kept;
                 if self.warns(kept) {
@@ -1187,6 +1301,13 @@ impl Rollups {
             (false, Some(left)) => Owing::Left(left),
             (false, None) => Owing::Written,
         }
+    }
+
+    /// The daily lists of `day` drop under `lists_dropped`, and the day leaves the debt.
+    fn drop_lists(&mut self, day: i64) {
+        self.lists_dropped = self.lists_dropped.saturating_add(1);
+        self.owed.remove(&day);
+        self.hourly.retain(|_, (hour, _)| day_of(*hour) != day);
     }
 
     /// The hours of `day` that its lists miss and that they name, and the sum of the lists of its
@@ -1283,19 +1404,20 @@ fn open_month(
     month: (i32, u8),
     doubt: Option<&[u8]>,
     held: Option<&BackupsOut>,
+    room: Option<&MonthRoom>,
 ) -> Result<(MonthFile, Option<u32>, bool), MonthError> {
     let (year, number) = month;
     let mut read = read_month(tree, year, number)?;
     let repaired = read.as_ref().is_some_and(|found| found.needs_repair());
     if let Some(found) = read.as_ref().filter(|found| found.needs_repair()) {
         match held {
-            Some(out) => repair(tree, out, found)?,
+            Some(out) => repair(tree, out, found, room)?,
             None => {
                 let out = tree
                     .backups_out()
                     .map_err(|error| MonthError::Backups(error.to_string()))?
                     .ok_or_else(|| MonthError::Kept(found.path.clone(), BACKUP_HOLDS))?;
-                repair(tree, &out, found)?;
+                repair(tree, &out, found, room)?;
             }
         }
         read = read_month(tree, year, number)?;

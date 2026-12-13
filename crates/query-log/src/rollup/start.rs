@@ -54,7 +54,7 @@
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
-use crate::durable::Tree;
+use crate::durable::{NEW, Tree};
 use crate::frame::{Body, Position, Seal, UNKNOWN_PARTS};
 use crate::segment::{Aside, Damaged, Evidence, Frames, SegmentError, Stayed};
 use crate::{Column, Kind};
@@ -64,6 +64,7 @@ use super::count::Counting;
 use super::frames::{Scan, Segment, walk_frames};
 use super::hour::Bounds;
 use super::month::{self, MonthError, Months, SealKey};
+use super::room::Hold;
 use super::runs::Runs;
 use super::{DAY_MS, HOUR_MS, day_of, hour_of};
 
@@ -142,6 +143,58 @@ pub enum StartError {
     Stop(String),
 }
 
+/// In memory mode, delete each stray `.new` of the month files under the hold of the caller, or
+/// a hold of its own with no wait, before any month file opens. Where a backup holds the lock, or
+/// a delete fails, each stray counts at its blocks as the charge of its name, which a later prune
+/// or rewrite takes over. On the disk it does nothing.
+fn clear_strays(log: &dyn Log) {
+    let Some(room) = log.room() else {
+        return;
+    };
+    let tree = log.tree();
+    let strays: Vec<(String, u64)> = match room.measure(tree) {
+        Ok(measure) => measure.news.into_iter().collect(),
+        Err(error) => {
+            tracing::warn!(target: TARGET, %error, "the stray .new files of the rollups did not list at the start");
+            return;
+        }
+    };
+    if strays.is_empty() {
+        return;
+    }
+    let own;
+    let out = match log.held() {
+        Some(out) => Some(out),
+        None => match tree.backups_out() {
+            Ok(Some(out)) => {
+                own = out;
+                Some(&own)
+            }
+            Ok(None) => None,
+            Err(error) => {
+                tracing::warn!(target: TARGET, %error, "the hold of the backups for the stray .new files of the rollups did not take");
+                None
+            }
+        },
+    };
+    for (path, blocks) in strays {
+        let removed = out.map(|out| tree.remove(out, &path));
+        match removed {
+            Some(Ok(())) => {
+                tracing::info!(target: TARGET, path, "a stray .new of the rollups went at the start");
+            }
+            Some(Err(error)) => {
+                tracing::warn!(target: TARGET, path, %error, "a stray .new of the rollups did not go at the start, and counts at its blocks");
+                room.charge(path.trim_end_matches(NEW), blocks);
+            }
+            None => {
+                tracing::info!(target: TARGET, path, "a backup holds the lock, so a stray .new of the rollups stays and counts at its blocks");
+                room.charge(path.trim_end_matches(NEW), blocks);
+            }
+        }
+    }
+}
+
 /// Set aside each month file of `months` with no valid frame, under the hold of `log` or a hold
 /// of its own, with a copy where `copy`, which is false while a job of a redaction is in work.
 /// A backup that holds the lock, or a hold that does not take, leaves each file as it is, with a
@@ -187,7 +240,15 @@ fn set_aside_unreadable(
             }
         },
     };
-    match month::set_aside_unreadable(tree, out, months, now, copy, sink) {
+    match month::set_aside_unreadable(
+        tree,
+        out,
+        log.room().map(|room| &**room),
+        months,
+        now,
+        copy,
+        sink,
+    ) {
         Err(error) if tree.live().is_err() => Err(StartError::Stop(format!(
             "the set aside of a month file: {error}"
         ))),
@@ -391,6 +452,7 @@ impl Rollups {
                 sink.record(&file.path, None, evidence, None);
             }
         }
+        clear_strays(&*log);
         set_aside_unreadable(&mut months, now, &*log, copy, sink)?;
         let seals = months.seals();
         let sealed = seals.iter().map(|seal| seal_end(seal)).max();
@@ -450,6 +512,10 @@ impl Rollups {
         }
         // So the first view after the start holds every seal on the disk.
         rollups.last_sealed = seals.last().map(|seal| SealKey::of(seal));
+        rollups.last_sealed_file = months.last_file();
+        rollups.room = log.room().cloned();
+        rollups.hold = log.hold();
+        rollups.now = now;
         rollups.owe_found(&months, &seals);
         rollups.replay = Some(Replay {
             known,
@@ -671,6 +737,12 @@ impl Rollups {
             purged_hours: Default::default(),
             waits_on: None,
             tries: Default::default(),
+            room: None,
+            hold: Hold::default(),
+            now: 0,
+            last_sealed_file: None,
+            pruned_through: None,
+            kept_from: None,
         }
     }
 

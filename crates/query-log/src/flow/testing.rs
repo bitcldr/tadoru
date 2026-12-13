@@ -88,6 +88,8 @@ pub(crate) struct Run {
     pub(crate) log_bytes: u64,
     /// The days of retention.
     pub(crate) retention_days: u32,
+    /// The half of the room of the month files in memory mode, where a test runs it.
+    pub(crate) rollups_bytes: Option<u64>,
     /// The policy of the account, where a test sets one apart from `log_bytes`.
     pub(crate) policy: Option<Policy>,
     /// The account of the log of the last start: the test binds it before the writer does, and
@@ -97,10 +99,32 @@ pub(crate) struct Run {
     pub(crate) queue: Option<&'static sqlite_base::write::WriteQueue>,
 }
 
+/// Whether `/dev/shm` is a tmpfs, which gives each new file a new inode number.
+pub(crate) fn fresh_inodes() -> bool {
+    rustix::fs::statfs(std::path::Path::new("/dev/shm"))
+        .is_ok_and(|stat| stat.f_type as u64 & 0xffff_ffff == 0x0102_1994)
+}
+
+/// A scratch directory on `/dev/shm` where that is a tmpfs, as the account of the month files
+/// runs on a tmpfs, else in the temporary directory. The account counts a retired file while the
+/// process holds open a file of its device and inode. A file system that gives a freed inode to
+/// a new file, as ext4 does, lets a test beside one that checks the room exactly take that
+/// inode, so the check counts more. A tmpfs does not.
+pub(crate) fn scratch() -> tempfile::TempDir {
+    match fresh_inodes() {
+        true => tempfile::tempdir_in("/dev/shm").unwrap(),
+        false => tempfile::tempdir().unwrap(),
+    }
+}
+
 impl Run {
     /// A run whose prune lock is `keep_out`, not started yet.
     pub(crate) fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        Self::in_dir(tempfile::tempdir().unwrap())
+    }
+
+    /// [`Self::new`] with the root `root`.
+    fn in_dir(root: tempfile::TempDir) -> Self {
         let recorder = Recorder::attach(root.path());
         Self {
             root,
@@ -110,6 +134,7 @@ impl Run {
             size_bound: segment_bytes(1024),
             log_bytes: 1 << 40,
             retention_days: 3650,
+            rollups_bytes: None,
             policy: None,
             account: None,
             queue: None,
@@ -143,6 +168,7 @@ impl Run {
             stats_days: STATS_DAYS,
             log_bytes: self.log_bytes,
             retention_days: self.retention_days,
+            rollups_bytes: self.rollups_bytes,
         };
         let flow = Flow::start_on(
             tree,
@@ -350,6 +376,47 @@ pub(crate) fn row(at: i64, n: u64) -> QueryRow {
     let mut facts = facts(at, 1, 0, Source::Cache);
     facts.name = Some(crate::testing::name(&format!("host-{n}.example.")));
     QueryRow::new(facts, Privacy::STORE_ALL)
+}
+
+/// 30 random letters.
+pub(crate) fn letters() -> String {
+    (0..30)
+        .map(|_| char::from(b'a' + rand::random::<u8>() % 26))
+        .collect()
+}
+
+/// The bytes of a month file of `month` with `frames` frames of daily lists of 1000 names of
+/// random letters each, about 19 KB a frame, so that the file takes many octets that no seal
+/// protects.
+pub(crate) fn lists_month(month: (i32, u8), frames: u32) -> Vec<u8> {
+    use crate::rollup::{DayHours, OwnedList, OwnedLists, daily_body, fit_daily, month_days};
+    let (first, _) = month_days(month.0, month.1);
+    let mut bytes = Vec::new();
+    for number in 0..frames {
+        let mut entries: Vec<(Box<str>, u64, u64)> = (0..1_000)
+            .map(|_| (format!("{}.example", letters()).into_boxed_str(), 1, 0))
+            .collect();
+        entries.sort();
+        let names = OwnedList {
+            entries,
+            other: 0,
+            whole: true,
+        };
+        let lists = OwnedLists {
+            names,
+            ..OwnedLists::default()
+        };
+        let day = first + i64::from(number % 28) * crate::rollup::DAY_MS;
+        let hours = DayHours {
+            missing: 0,
+            named: [0; 3],
+            origin: None,
+        };
+        let lists = fit_daily(day, hours, lists);
+        let body = daily_body(day, hours, &lists);
+        bytes.extend(crate::frame::write(number, &body).unwrap());
+    }
+    bytes
 }
 
 /// The count of a question of `at` of the type `qtype`.

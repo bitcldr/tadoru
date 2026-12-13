@@ -66,7 +66,13 @@ pub(super) fn paid(run: &Run) -> Vec<bool> {
 /// A run with rows of names and clients at [`NOW`], and its clock 30 seconds before the end of
 /// that day.
 fn before_midnight() -> Run {
+    before_midnight_in(None)
+}
+
+/// [`before_midnight`], in memory mode with the half `half` where it is some.
+fn before_midnight_in(half: Option<u64>) -> Run {
     let mut run = Run::new();
+    run.rollups_bytes = half;
     run.start(free());
     run.until_started();
     send_clients(&run);
@@ -426,52 +432,60 @@ fn the_lists_wait_for_a_seal_that_waits_then_follow_it() {
 
 /// A backup holds `rollups.lock` for its cut from the month phase on, so the pass of the daily
 /// lists after step 4 finds the lock busy: 90 seconds go by with no try of the lists counted and
-/// no stall. Once the cut goes, the lists follow, and the next pass finds every owed day written,
-/// so the debt clears. Break: a pass that a backup held counts a try of the daily lists.
+/// no stall, on the disk and in memory mode. Once the cut goes, the lists follow, and the next
+/// pass finds every owed day written, so the debt clears, and the job ends. Break: a pass that a
+/// backup held counts a try of the daily lists.
 #[test]
 fn the_lists_wait_for_a_backup_with_no_try() {
-    let run = before_midnight();
-    let telemetry = run.telemetry();
-    let cut: Arc<Mutex<Option<crate::backup::CutLock>>> = Arc::default();
-    purge_across_midnight(&run, || {}, {
-        let (cut, telemetry) = (Arc::clone(&cut), telemetry.clone());
-        move || {
-            crate::backup::make_lock(&telemetry).unwrap();
-            *cut.lock().unwrap() = crate::backup::hold_cut(&telemetry).unwrap();
+    for half in [None, Some(1 << 30)] {
+        let run = before_midnight_in(half);
+        let telemetry = run.telemetry();
+        let cut: Arc<Mutex<Option<crate::backup::CutLock>>> = Arc::default();
+        purge_across_midnight(&run, || {}, {
+            let (cut, telemetry) = (Arc::clone(&cut), telemetry.clone());
+            move || {
+                crate::backup::make_lock(&telemetry).unwrap();
+                *cut.lock().unwrap() = crate::backup::hold_cut(&telemetry).unwrap();
+            }
+        });
+        step_until_job(&run, "the end of step 4", |job| months_done(&run, job));
+        assert!(cut.lock().unwrap().is_some());
+        for _ in 0..90 {
+            run.step(Duration::from_secs(1));
+            std::thread::sleep(Duration::from_millis(5));
         }
-    });
-    step_until_job(&run, "the end of step 4", |job| months_done(&run, job));
-    assert!(cut.lock().unwrap().is_some());
-    for _ in 0..90 {
-        run.step(Duration::from_secs(1));
-        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(tries_of(&run, LISTS), 0, "{half:?}");
+        assert!(stalled(&run).is_none(), "{:?}", stalled(&run));
+        assert!(!daily_days(&telemetry).contains(&DAY1));
+        assert!(
+            paid(&run).iter().all(|written| !written),
+            "{half:?}: {:?}",
+            paid(&run)
+        );
+        drop(cut.lock().unwrap().take());
+        seconds_until(
+            &run,
+            "the daily lists",
+            30,
+            || {},
+            || daily_days(&telemetry).contains(&DAY1),
+        );
+        seconds_until(
+            &run,
+            "a pass that wrote every owed day",
+            10,
+            || {},
+            || paid(&run).last() == Some(&true),
+        );
+        assert_eq!(tries_of(&run, LISTS), 0, "{half:?}");
+        let keys = daily_name_keys(&telemetry);
+        assert!(keys.is_empty(), "{keys:?}");
+        super::finish_tests::open_gate(&run);
+        run.step_until("the end of the job", Duration::from_secs(120), |_| {
+            super::fault_tests::job_file(&run).is_none()
+        });
+        assert!(stalled(&run).is_none(), "{:?}", stalled(&run));
     }
-    assert_eq!(tries_of(&run, LISTS), 0);
-    assert!(stalled(&run).is_none(), "{:?}", stalled(&run));
-    assert!(!daily_days(&telemetry).contains(&DAY1));
-    assert!(
-        paid(&run).iter().all(|written| !written),
-        "{:?}",
-        paid(&run)
-    );
-    drop(cut.lock().unwrap().take());
-    seconds_until(
-        &run,
-        "the daily lists",
-        30,
-        || {},
-        || daily_days(&telemetry).contains(&DAY1),
-    );
-    seconds_until(
-        &run,
-        "a pass that wrote every owed day",
-        10,
-        || {},
-        || paid(&run).last() == Some(&true),
-    );
-    assert_eq!(tries_of(&run, LISTS), 0);
-    let keys = daily_name_keys(&telemetry);
-    assert!(keys.is_empty(), "{keys:?}");
 }
 
 /// After step 4, `rollups.lock` does not open: a folder takes its name. The day of [`DAY1`]

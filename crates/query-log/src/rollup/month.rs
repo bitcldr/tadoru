@@ -31,6 +31,7 @@ use crate::segment::{
 
 use super::DAY_MS;
 use super::lists::OwnedLists;
+use super::room::MonthRoom;
 
 /// The folder of the month files, below the root of the store.
 pub const FOLDER: &str = "rollups";
@@ -444,12 +445,20 @@ pub fn corrections_len(seal: &Seal) -> usize {
 ///
 /// A file of a later version, or a step of the rewrite that failed. The old file stays until
 /// the rename.
-pub fn repair(tree: &Tree, out: &BackupsOut, read: &MonthRead) -> Result<(), MonthError> {
+pub fn repair(
+    tree: &Tree,
+    out: &BackupsOut,
+    read: &MonthRead,
+    room: Option<&MonthRoom>,
+) -> Result<(), MonthError> {
     if read.later || read.unknown {
         return Err(MonthError::Kept(
             read.path.clone(),
             "it holds frames that this build does not know",
         ));
+    }
+    if let Some(room) = room {
+        rewrite_room(tree, room, &read.path, read.valid_end())?;
     }
     let mut rewrite = tree.rewrite(&read.path)?;
     let mut month_mark = false;
@@ -474,7 +483,30 @@ pub fn repair(tree: &Tree, out: &BackupsOut, read: &MonthRead) -> Result<(), Mon
         });
         rewrite.write(&frame::write(read.next_number, &mark)?)?;
     }
+    if let Some(room) = room {
+        room.retire(tree, &read.path)?;
+    }
     rewrite.finish(out)?;
+    Ok(())
+}
+
+/// The check of the room of a rewrite of the month file at `path` whose valid frames end at
+/// `valid` in memory mode, `U - S(name) + c <= H`, and the place of its charge c for its `.new`,
+/// in place of a charge that stands. A retry of the same name takes the charge over.
+///
+/// # Errors
+///
+/// [`MonthError::NoRoom`] where it does not fit, or a measure that failed.
+pub(crate) fn rewrite_room(
+    tree: &Tree,
+    room: &MonthRoom,
+    path: &str,
+    valid: u64,
+) -> Result<(), MonthError> {
+    let measure = room.measure(tree)?;
+    let charge = room.rewrite_charge(valid);
+    room.rewrite_fits(path, &measure, charge)?;
+    room.charge(path, charge);
     Ok(())
 }
 
@@ -494,6 +526,7 @@ pub fn repair(tree: &Tree, out: &BackupsOut, read: &MonthRead) -> Result<(), Mon
 pub fn set_aside_unreadable(
     tree: &Tree,
     out: &BackupsOut,
+    room: Option<&MonthRoom>,
     months: &mut Months,
     now: i64,
     copy: bool,
@@ -518,7 +551,7 @@ pub fn set_aside_unreadable(
                 stayed: Some(Stayed::Failed(NO_COPY.to_owned())),
             }),
         }
-        if let Err(error) = repair(tree, out, file) {
+        if let Err(error) = repair(tree, out, file, room) {
             tree.live()?;
             tracing::warn!(target: TARGET, file = %file.path, %error, "a month file of the rollups with no valid frame is not written again yet");
             continue;
@@ -667,6 +700,12 @@ impl MonthFile {
     #[must_use]
     pub const fn written_end(&self) -> u64 {
         self.written_end
+    }
+
+    /// The number of the next frame: 0 where the file holds no valid frame.
+    #[must_use]
+    pub const fn next_number(&self) -> u32 {
+        self.next_number
     }
 
     /// Whether the day that starts at `day` takes a mark: it has none, and the month has none.

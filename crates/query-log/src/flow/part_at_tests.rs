@@ -198,6 +198,7 @@ fn run_apart(state: &Path, runtime: &Path, from: u64, count: u64) -> Vec<u64> {
         stats_days: STATS_DAYS,
         log_bytes: 1 << 40,
         retention_days: 3650,
+        rollups_bytes: None,
     };
     let clock = Manual::at(NOW);
     let flow = Flow::start_on(

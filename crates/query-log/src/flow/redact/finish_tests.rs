@@ -530,6 +530,7 @@ pub(super) fn on_the_real_clock(run: &Run) -> (crate::flow::Flow, Arc<crate::ret
         stats_days: crate::flow::testing::STATS_DAYS,
         log_bytes: run.log_bytes,
         retention_days: run.retention_days,
+        rollups_bytes: run.rollups_bytes,
     };
     let flow = crate::flow::Flow::start_on(
         tree,

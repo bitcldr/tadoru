@@ -427,6 +427,7 @@ fn a_stop_while_a_backup_holds_the_start_ends_within_its_limit_on_the_clock_of_t
         stats_days: STATS_DAYS,
         log_bytes: 1 << 40,
         retention_days: 3650,
+        rollups_bytes: None,
     };
     crate::testing::state_file(root.path());
     let part = crate::flow::PartAt::new(root.path());

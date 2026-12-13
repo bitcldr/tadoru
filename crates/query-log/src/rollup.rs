@@ -17,6 +17,7 @@
 
 mod close;
 mod count;
+mod fit;
 mod frames;
 mod hour;
 mod lists;
@@ -51,6 +52,8 @@ mod month_tests;
 #[cfg(test)]
 mod property_tests;
 #[cfg(test)]
+mod prune_room_tests;
+#[cfg(test)]
 mod redact_tests;
 #[cfg(test)]
 mod retry_tests;
@@ -68,6 +71,7 @@ pub use close::{
 };
 pub use count::{Counting, LATER_MARK_DAYS, MAX_CORRECTIONS, Plan, TRY_DAYS, last_mark_day};
 #[cfg(test)]
+#[cfg(test)]
 pub(crate) use frames::frames_read;
 pub use frames::{Checked, Scan, Segment, each_frame, frames_checked, frames_of, hourly_lists};
 pub use hour::{
@@ -83,7 +87,8 @@ pub use month::{
     SealKey, corrections_len, month_days, month_of, month_path, months, parse_month, read_month,
     repair, set_aside_unreadable,
 };
-pub use redact::{Due, EARLY_SEALS_A_DAY, NoShare, Rewritten, SealWaits, rewrite_alone};
+pub use redact::{AloneRoom, Due, EARLY_SEALS_A_DAY, NoShare, Rewritten, SealWaits, rewrite_alone};
+pub use room::{Hold, MonthRoom};
 pub use runs::Runs;
 pub use start::{Found, StartError};
 

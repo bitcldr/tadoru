@@ -168,7 +168,7 @@ fn a_torn_tail_is_written_again_with_one_mark_of_the_month() {
         Err(MonthError::Kept(..))
     ));
     let out = tree.backups_out().unwrap().unwrap();
-    repair(&tree, &out, &found).unwrap();
+    repair(&tree, &out, &found, None).unwrap();
     let repaired = read(&tree);
     assert!(!repaired.torn && repaired.month_marked && repaired.day_not_exact(DAY + DAY_MS));
     // The seals keep their numbers, the mark of the day goes for the mark of the month.
@@ -190,7 +190,7 @@ fn a_torn_tail_is_written_again_with_one_mark_of_the_month() {
         torn.extend_from_slice(&next[..10]);
         write_bytes(&root, &torn);
         let found = read(&tree);
-        repair(&tree, &out, &found).unwrap();
+        repair(&tree, &out, &found, None).unwrap();
         assert_eq!(bytes_of(&root).len(), size);
     }
     let marks = count_marks(&bytes_of(&root));
@@ -259,7 +259,7 @@ fn a_frame_of_a_later_version_keeps_the_file_as_it_is() {
         Err(MonthError::Kept(..))
     ));
     let out = tree.backups_out().unwrap().unwrap();
-    assert!(repair(&tree, &out, &found).is_err());
+    assert!(repair(&tree, &out, &found, None).is_err());
     assert_eq!(bytes_of(&root), bytes);
 }
 
@@ -346,7 +346,7 @@ fn each_crash_image_of_the_appends_keeps_each_synced_seal() {
         };
         if found.needs_repair() {
             let out = tree.backups_out().unwrap().unwrap();
-            repair(&tree, &out, &found).unwrap();
+            repair(&tree, &out, &found, None).unwrap();
         }
         let found = read(&tree);
         assert!(!found.torn && !found.later);

@@ -24,6 +24,7 @@ use super::close::{Closed, Log, Owing, Rollups};
 use super::count::Plan;
 use super::lists::{DayHours, OwnedLists, daily_body};
 use super::month::{MonthError, MonthRead, read_month};
+use super::room::MonthRoom;
 use super::{day_of, hour_of};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
@@ -257,9 +258,13 @@ impl Rollups {
             }
             return Ok(Rewritten::Grew);
         }
-        let rewritten = rewrite_purged(tree, out, &read, columns);
         self.close_month(month);
-        rewritten?;
+        if self.fits_rewrite(tree, out, month, read.valid_end())? {
+            // The prune by room took the target, in the order of the names: a whole purge.
+            self.purge_held(month, columns)?;
+            return Ok(Rewritten::Gone);
+        }
+        rewrite_purged(tree, out, &read, columns, self.room.as_deref())?;
         self.purge_held(month, columns)?;
         Ok(Rewritten::Done)
     }
@@ -310,6 +315,7 @@ pub fn rewrite_alone(
     out: &BackupsOut,
     month: (i32, u8),
     columns: &[Column],
+    room: Option<&mut AloneRoom<'_>>,
 ) -> Result<Rewritten, MonthError> {
     let Some(read) = read_month(tree, month.0, month.1)? else {
         return Ok(Rewritten::Gone);
@@ -317,8 +323,88 @@ pub fn rewrite_alone(
     if let Some(kept) = Rewritten::of(&read) {
         return Ok(kept);
     }
-    rewrite_purged(tree, out, &read, columns)?;
+    let mut room = room;
+    if let Some(alone) = room.as_deref_mut()
+        && fits_alone(tree, out, alone, month, read.valid_end())?
+    {
+        return Ok(Rewritten::Gone);
+    }
+    rewrite_purged(tree, out, &read, columns, room.map(|alone| alone.room))?;
     Ok(Rewritten::Done)
+}
+
+/// The room of [`rewrite_alone`] in memory mode, with the rollups off.
+#[derive(Debug)]
+pub struct AloneRoom<'a> {
+    /// The account of the month files.
+    pub room: &'a MonthRoom,
+    /// The file of the newest seal that the writer keeps: the prune by room never takes it.
+    pub newest: Option<(i32, u8)>,
+    /// The oldest month file that is kept after a prune by room of the rewrite, where one ran.
+    pub kept_from: Option<(i32, u8)>,
+}
+
+/// The check of the room of [`rewrite_alone`] in memory mode, with the rollups off: as
+/// [`Rollups::fits_rewrite`], where the only other protected file is the file of the newest seal
+/// that the writer keeps. A target other than that file is an old target. Whether the prune by
+/// room took the target. Each prune sets the oldest month file that is kept.
+///
+/// # Errors
+///
+/// A refusal, or a measure or a delete that failed.
+fn fits_alone(
+    tree: &Tree,
+    out: &BackupsOut,
+    alone: &mut AloneRoom<'_>,
+    month: (i32, u8),
+    valid: u64,
+) -> Result<bool, MonthError> {
+    let (room, newest) = (alone.room, alone.newest);
+    let path = super::month_path(month.0, month.1);
+    let old = newest != Some(month);
+    let protected: std::collections::BTreeSet<(i32, u8)> = newest.into_iter().collect();
+    let charge = room.rewrite_charge(valid);
+    loop {
+        let measure = room.measure(tree)?;
+        if !measure.files.contains_key(&month) {
+            return Ok(true);
+        }
+        let after: Vec<u64> = newest
+            .filter(|newest| *newest > month)
+            .and_then(|newest| measure.files.get(&newest).map(|sizes| sizes.len))
+            .into_iter()
+            .collect();
+        let fits = room
+            .rewrite_fits(&path, &measure, charge)
+            .and_then(|()| match old {
+                true => room.old_target_fits(&path, &measure, room.reserve(&after, false)),
+                false => Ok(()),
+            });
+        let Err(refused) = fits else {
+            room.charge(&path, charge);
+            return Ok(false);
+        };
+        let strays: Vec<String> = measure.news.keys().cloned().collect();
+        if !strays.is_empty() {
+            for stray in &strays {
+                tree.remove(out, stray)?;
+                tracing::info!(target: TARGET, path = stray, "a stray .new of the rollups went for room");
+            }
+            continue;
+        }
+        let Some(oldest) = super::room::oldest_outside(&measure, &protected) else {
+            return Err(refused);
+        };
+        let gone = super::month_path(oldest.0, oldest.1);
+        room.retire(tree, &gone)?;
+        room.retire(tree, &format!("{gone}{}", crate::durable::NEW))?;
+        tree.remove(out, &format!("{gone}{}", crate::durable::NEW))?;
+        tree.remove(out, &gone)?;
+        tracing::info!(target: TARGET, path = gone, "the oldest month file of the rollups went for room");
+        alone.kept_from = super::room::months_held(tree)
+            .ok()
+            .and_then(|months| months.first().copied());
+    }
 }
 
 /// Write the month file of `read` again by form 2, under `out`, with the keys of `columns` out of
@@ -334,6 +420,7 @@ pub(super) fn rewrite_purged(
     out: &BackupsOut,
     read: &MonthRead,
     columns: &[Column],
+    room: Option<&MonthRoom>,
 ) -> Result<(), MonthError> {
     if read.later || read.unknown {
         return Err(MonthError::Kept(
@@ -371,6 +458,11 @@ pub(super) fn rewrite_purged(
             month: read.month,
         });
         rewrite.write(&frame::write(read.next_number, &mark)?)?;
+    }
+    // The old file is retired before the rename over it, so its blocks count while a reader
+    // still holds it.
+    if let Some(room) = room {
+        room.retire(tree, &read.path)?;
     }
     rewrite.finish(out)?;
     Ok(())

@@ -61,6 +61,7 @@ fn write_rows(placed: &PlacedTree, from: u64, count: u64) {
             stats_days: 30,
             log_bytes: budget.log_bytes,
             retention_days: 30,
+            rollups_bytes: budget.rollups_bytes,
         },
     )
     .unwrap();

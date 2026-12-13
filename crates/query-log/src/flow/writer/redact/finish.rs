@@ -137,6 +137,10 @@ impl Writer {
             let Some(out) = self.redaction.held.as_ref() else {
                 return self.failed_try(operation, "the job holds no hold of the backups", false);
             };
+            if let Err(error) = self.retire(&stray.found) {
+                let why = format!("{}: {error}", stray.listed);
+                return self.failed_try(operation, &why, lasting(&error));
+            }
             if let Err(error) = self.tree.remove_raw(out, &stray.parts, &stray.found) {
                 let why = format!("{}: {error}", stray.listed);
                 return self.failed_try(operation, &why, lasting(&error));
