@@ -64,7 +64,7 @@ fn synced_hour(run: &Run, hour: i64, count: u64) {
 
 /// Step the clock by a flush until `holds`, for 40 flushes at most, and say the state of the
 /// account, the health and the segments where it does not.
-fn flushes_until(run: &Run, what: &str, holds: impl Fn(&Flow) -> bool) {
+fn flushes_until(run: &Run, tree: &Tree, what: &str, holds: impl Fn(&Flow) -> bool) {
     for _ in 0..40 {
         let settle = Instant::now();
         while settle.elapsed() < Duration::from_millis(300) {
@@ -79,7 +79,7 @@ fn flushes_until(run: &Run, what: &str, holds: impl Fn(&Flow) -> bool) {
     panic!(
         "{what}: not within 40 flushes; {usage:?}; {:?}; {:?}",
         run.flow().health(),
-        numbers(run)
+        numbers(tree)
     );
 }
 
@@ -121,9 +121,9 @@ fn log_blocks(telemetry: &Path) -> (u64, BTreeSet<(u64, u64)>) {
     (bytes, files)
 }
 
-/// The numbers of the segments of the log, in order, as the start reads them.
-fn numbers(run: &Run) -> Vec<u64> {
-    let mut numbers: Vec<u64> = surveyed(run)
+/// The numbers of the segments of the log, in order, as the start reads them through `tree`.
+fn numbers(tree: &Tree) -> Vec<u64> {
+    let mut numbers: Vec<u64> = surveyed(tree)
         .iter()
         .filter_map(|known| known.number)
         .collect();
@@ -254,11 +254,21 @@ fn jump_while_idle(run: &Run, by: Duration) {
     go.send(()).unwrap();
 }
 
-/// The segments of the log as the start finds them, read with no write. A survey that races a
-/// delete of the writer can fail on the file that went, or leave it out where it went between the
-/// list of a folder and its open: the survey goes again until two in a row find the same files.
-fn surveyed(run: &Run) -> Vec<Known> {
-    let tree = Tree::make(run.root.path(), "telemetry", free()).unwrap();
+/// The tree of the surveys of `run`, made before its writer starts, so that no make of a tree walks
+/// the folders of the log while a prune of the writer removes them.
+fn survey_tree(run: &Run) -> Tree {
+    assert!(
+        run.flow.is_none(),
+        "the tree of the surveys comes before the writer"
+    );
+    Tree::make(run.root.path(), "telemetry", free()).unwrap()
+}
+
+/// The segments of the log as the start finds them, read through `tree` with no write. A survey
+/// that races a delete of the writer can fail on the file that went, or leave it out where it went
+/// between the list of a folder and its open: the survey goes again until two in a row find the
+/// same files.
+fn surveyed(tree: &Tree) -> Vec<Known> {
     let files = |found: &[Known]| -> Vec<_> {
         found
             .iter()
@@ -269,7 +279,7 @@ fn surveyed(run: &Run) -> Vec<Known> {
     let mut last: Option<Vec<Known>> = None;
     loop {
         assert!(began.elapsed() < PATIENCE, "no two surveys in a row agree");
-        if let Ok(found) = segment::survey(&tree) {
+        if let Ok(found) = segment::survey(tree) {
             if last
                 .as_deref()
                 .is_some_and(|last| files(last) == files(&found))
@@ -309,6 +319,7 @@ fn the_files_of_the_log_never_pass_their_bound_at_any_op() {
         target: limit - (3 << 19),
         max_segments: retention::MAX_SEGMENTS,
     });
+    let tree = survey_tree(&run);
     run.start(free());
     run.until_started();
     let account = Arc::clone(run.account.as_ref().unwrap());
@@ -354,7 +365,7 @@ fn the_files_of_the_log_never_pass_their_bound_at_any_op() {
         synced(&run);
         // Hold four reads of the oldest segments, which the prune deletes later. The survey goes
         // first: its reads run the check after each op, which takes the lock of the holds.
-        let found = surveyed(&run);
+        let found = surveyed(&tree);
         let mut held = holds.lock().unwrap();
         for known in found.iter().filter(|known| known.number.is_some()) {
             if held.len() >= 4 {
@@ -399,7 +410,7 @@ fn the_files_of_the_log_never_pass_their_bound_at_any_op() {
     assert!(!health.full);
     assert_eq!(run.flow().shared().dropped.ever(), 0);
     // The deletes took the oldest: the numbers that stay are one run up to the open segment.
-    let kept = numbers(&run);
+    let kept = numbers(&tree);
     assert!(kept[0] > 1, "{kept:?}");
     assert_eq!(
         kept.len() as u64,
@@ -442,6 +453,7 @@ fn each_crash_image_of_a_prune_keeps_every_synced_question_counted() {
         target: 0,
         max_segments: retention::MAX_SEGMENTS,
     });
+    let tree = survey_tree(&run);
     run.start(free());
     run.until_started();
     let mut history = History {
@@ -462,7 +474,7 @@ fn each_crash_image_of_a_prune_keeps_every_synced_question_counted() {
             *history.synced.entry(hour).or_default() += count;
         }
         *history.synced.entry(hour).or_default() += 80;
-        let before = surveyed(&run);
+        let before = surveyed(&tree);
         let from = run.recorder.mark();
         // Rows that the step syncs, or that a cut loses.
         send_spread(&run, next, 20, at + 60_000);
@@ -474,7 +486,7 @@ fn each_crash_image_of_a_prune_keeps_every_synced_question_counted() {
         });
         let seen = history.synced[&hour] + history.after[&hour];
         synced_hour(&run, hour, seen);
-        files.push(numbers(&run));
+        files.push(numbers(&tree));
         // The first deletes of input come at the close of the third hour.
         if hours != 2 {
             continue;
@@ -586,6 +598,7 @@ fn bounded(limit: u64, target: u64) -> Run {
 fn a_flood_within_an_hour_drops_its_input_and_the_log_takes_input_again_after_the_closes() {
     let limit: u64 = 9 << 20;
     let mut run = bounded(limit, (8 << 20) + (256 << 10));
+    let tree = survey_tree(&run);
     run.start(free());
     run.until_started();
     let telemetry = run.telemetry();
@@ -604,14 +617,14 @@ fn a_flood_within_an_hour_drops_its_input_and_the_log_takes_input_again_after_th
     run.step(3 * ONE_HOUR);
     run.flush_until("a delete", |flow| flow.health().retention.is_some());
     send_spread(&run, next, 10, NOW + 3 * HOUR + 5_000);
-    flushes_until(&run, "room again", |flow| !flow.health().full);
+    flushes_until(&run, &tree, "room again", |flow| !flow.health().full);
     let health = run.flow().health();
     assert_eq!(
         health.retention.map(|retained| retained.bound),
         Some(Bound::Size)
     );
     assert!(log_blocks(&telemetry).0 <= limit);
-    let kept = numbers(&run);
+    let kept = numbers(&tree);
     assert!(kept[0] > 1, "{kept:?}");
 }
 
@@ -621,11 +634,12 @@ fn a_flood_within_an_hour_drops_its_input_and_the_log_takes_input_again_after_th
 fn a_segment_goes_by_age_at_the_writer_and_the_open_one_stays() {
     let mut run = bounded(1 << 30, 1 << 30);
     run.retention_days = 2;
+    let tree = survey_tree(&run);
     run.start(free());
     run.until_started();
     send_spread(&run, 0, 20, NOW + 1_000);
     synced_hour(&run, NOW, 20);
-    let first = numbers(&run);
+    let first = numbers(&tree);
     // Up to an hour before two days past the rows, with the closes of every hour: none goes yet.
     run.step(47 * ONE_HOUR);
     run.step(FLUSH_EVERY);
@@ -633,7 +647,7 @@ fn a_segment_goes_by_age_at_the_writer_and_the_open_one_stays() {
     run.step(FLUSH_EVERY);
     idle(&run);
     assert!(run.flow().health().retention.is_none());
-    assert_eq!(numbers(&run)[0], first[0]);
+    assert_eq!(numbers(&tree)[0], first[0]);
     run.step(2 * ONE_HOUR);
     run.flush_until("the delete by age", |flow| {
         flow.health().retention.is_some()
@@ -642,7 +656,7 @@ fn a_segment_goes_by_age_at_the_writer_and_the_open_one_stays() {
         run.flow().health().retention.map(|retained| retained.bound),
         Some(Bound::Days)
     );
-    let kept = numbers(&run);
+    let kept = numbers(&tree);
     assert!(kept[0] > first[0], "{kept:?} of {first:?}");
     assert!(!kept.is_empty());
 }
@@ -653,6 +667,7 @@ fn a_segment_goes_by_age_at_the_writer_and_the_open_one_stays() {
 fn a_backup_that_holds_the_lock_stops_every_delete_until_it_ends() {
     let held = Arc::new(AtomicBool::new(false));
     let mut run = bounded(64 << 20, 0);
+    let tree = survey_tree(&run);
     run.start(switch(Arc::clone(&held)));
     run.until_started();
     held.store(true, Ordering::Release);
@@ -662,18 +677,18 @@ fn a_backup_that_holds_the_lock_stops_every_delete_until_it_ends() {
         send_spread(&run, batch * 1_500, 1_500, NOW + 1_000);
         synced_hour(&run, NOW, (batch + 1) * 1_500);
     }
-    let first = numbers(&run);
+    let first = numbers(&tree);
     assert!(first.len() > 2, "{first:?}");
     run.step(3 * ONE_HOUR);
     idle(&run);
     run.step(FLUSH_EVERY);
     idle(&run);
     assert!(run.flow().health().retention.is_none());
-    assert_eq!(numbers(&run)[0], first[0]);
+    assert_eq!(numbers(&tree)[0], first[0]);
     held.store(false, Ordering::Release);
     run.step(ONE_HOUR);
     run.flush_until("the delete", |flow| flow.health().retention.is_some());
-    assert!(numbers(&run)[0] > first[0]);
+    assert!(numbers(&tree)[0] > first[0]);
 }
 
 /// With a most of eight segment files and no segment that the seals cover, the rolls never make a
@@ -868,6 +883,7 @@ fn a_start_whose_segment_seals_first_waits_for_room_for_its_seal_and_its_next_he
         target: on_disk,
         max_segments: retention::MAX_SEGMENTS,
     });
+    let tree = survey_tree(&run);
     run.start(free());
     let account = Arc::clone(run.account.as_ref().unwrap());
     run.step_until("a wait for room", Duration::from_secs(30), |flow| {
@@ -881,13 +897,13 @@ fn a_start_whose_segment_seals_first_waits_for_room_for_its_seal_and_its_next_he
         health.starting && health.full && health.writes_stopped.is_none(),
         "{health:?}"
     );
-    assert_eq!(numbers(&run), vec![1]);
-    let sealed = |run: &Run| {
-        surveyed(run)
+    assert_eq!(numbers(&tree), vec![1]);
+    let sealed = || {
+        surveyed(&tree)
             .iter()
             .any(|known| known.number == Some(1) && known.shape == segment::Shape::Sealed)
     };
-    assert!(!sealed(&run));
+    assert!(!sealed());
     account.set_policy(Policy {
         limit: 1 << 30,
         target: 1 << 30,
@@ -896,7 +912,7 @@ fn a_start_whose_segment_seals_first_waits_for_room_for_its_seal_and_its_next_he
     run.step_until(
         "the seal of segment 1",
         3 * crate::flow::writer::CLOSE_AGAIN,
-        |_| sealed(&run),
+        |_| sealed(),
     );
     // One more try after the seal, and still a wait for the slot of the next head.
     run.step(crate::flow::writer::CLOSE_AGAIN);
@@ -906,8 +922,8 @@ fn a_start_whose_segment_seals_first_waits_for_room_for_its_seal_and_its_next_he
         health.starting && health.full && health.writes_stopped.is_none(),
         "{health:?}"
     );
-    assert!(sealed(&run));
-    assert_eq!(numbers(&run), vec![1]);
+    assert!(sealed());
+    assert_eq!(numbers(&tree), vec![1]);
     let room = Policy {
         limit: 1 << 30,
         target: 1 << 30,
@@ -918,7 +934,7 @@ fn a_start_whose_segment_seals_first_waits_for_room_for_its_seal_and_its_next_he
         !flow.health().starting
     });
     assert_eq!(run.flow().health().writes_stopped, None);
-    assert_eq!(numbers(&run), vec![1, 2]);
+    assert_eq!(numbers(&tree), vec![1, 2]);
 }
 
 /// A start whose segment takes no start frame seals it and opens the next one in the same try. The
@@ -935,11 +951,12 @@ fn a_segment_that_the_start_seals_first_goes_by_retention_before_the_open_one() 
         max_segments: retention::MAX_SEGMENTS,
     };
     run.policy = Some(room);
+    let tree = survey_tree(&run);
     run.start(free());
     run.until_started();
     let account = Arc::clone(run.account.as_ref().unwrap());
-    assert_eq!(numbers(&run), vec![1, 2]);
-    run.flush_until("the bound roll", |_| numbers(&run) == [1, 2, 3]);
+    assert_eq!(numbers(&tree), vec![1, 2]);
+    run.flush_until("the bound roll", |_| numbers(&tree) == [1, 2, 3]);
     // A bound of size takes the sealed segments, and the open one stays.
     account.set_policy(Policy { target: 0, ..room });
     send(&run, 0, 10, NOW + 5_000);
@@ -950,7 +967,7 @@ fn a_segment_that_the_start_seals_first_goes_by_retention_before_the_open_one() 
         run.flow().health().retention.map(|retained| retained.bound),
         Some(Bound::Size)
     );
-    assert_eq!(numbers(&run), vec![3]);
+    assert_eq!(numbers(&tree), vec![3]);
     assert!(run.stop());
     run.policy = Some(room);
     run.start(free());
@@ -970,6 +987,7 @@ fn a_segment_that_the_start_seals_first_goes_by_retention_before_the_open_one() 
 #[test]
 fn a_prune_in_a_wait_of_the_start_leaves_no_segment_that_went_in_its_log() {
     let mut run = Run::new();
+    let tree = survey_tree(&run);
     run.start(free());
     run.until_started();
     // Segment 1 holds more than the reservation of the start frame, so its delete makes room.
@@ -988,7 +1006,7 @@ fn a_prune_in_a_wait_of_the_start_leaves_no_segment_that_went_in_its_log() {
             && wall(&run) > next_day + 3 * HOUR
     });
     assert!(run.stop());
-    assert_eq!(numbers(&run), vec![1, 2]);
+    assert_eq!(numbers(&tree), vec![1, 2]);
     // A bound under what the log holds: the start frame finds no room until segment 1 goes by
     // age, a day after its rows.
     let (on_disk, _) = log_blocks(&run.telemetry());
@@ -1015,7 +1033,7 @@ fn a_prune_in_a_wait_of_the_start_leaves_no_segment_that_went_in_its_log() {
         target: 1 << 30,
         max_segments: retention::MAX_SEGMENTS,
     });
-    assert_eq!(numbers(&run), vec![2]);
+    assert_eq!(numbers(&tree), vec![2]);
     let health = run.flow().health();
     assert_eq!(health.writes_stopped, None);
     assert_eq!(
@@ -1036,7 +1054,7 @@ fn a_prune_in_a_wait_of_the_start_leaves_no_segment_that_went_in_its_log() {
             .retention
             .is_some_and(|retained| retained.oldest_at == Some(last_day))
     });
-    assert_eq!(numbers(&run), vec![3]);
+    assert_eq!(numbers(&tree), vec![3]);
 }
 
 /// A prune for a slot of the count while a close holds the rollups: the hourly lists of an hour
@@ -1050,6 +1068,7 @@ fn a_count_prune_within_a_close_leaves_the_hour_of_the_segment_that_went_missing
         target: 1 << 30,
         max_segments: 4,
     });
+    let tree = survey_tree(&run);
     run.start(free());
     run.until_started();
     let root = run.root.path().to_path_buf();
@@ -1082,7 +1101,7 @@ fn a_count_prune_within_a_close_leaves_the_hour_of_the_segment_that_went_missing
     seal_before(&run);
     run.step(ONE_HOUR);
     run.flush_until("the seal of 12:00", sealed(12));
-    assert_eq!(numbers(&run), vec![1, 2, 3]);
+    assert_eq!(numbers(&tree), vec![1, 2, 3]);
     // Rows at 23:00. After midnight the day rolls segment 3, and the lists of 23:00 roll segment 4
     // within the close: the open of segment 5 deletes segment 1, which holds the lists of 10:00.
     run.step(10 * ONE_HOUR);
@@ -1100,7 +1119,7 @@ fn a_count_prune_within_a_close_leaves_the_hour_of_the_segment_that_went_missing
         daily_of(&lists_root, day).is_some()
     });
     let (missing, named) = daily_of(&root, day).unwrap();
-    assert_eq!(numbers(&run), vec![2, 3, 4, 5]);
+    assert_eq!(numbers(&tree), vec![2, 3, 4, 5]);
     assert_eq!(
         run.flow().health().retention.map(|retained| retained.bound),
         Some(Bound::Count)

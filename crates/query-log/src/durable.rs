@@ -686,30 +686,49 @@ impl Tree {
 
     /// Sync each folder of the tree, the root first and each folder before the folders in it, where
     /// the system has no `syncfs`. A folder is opened only when its turn comes. A folder that has
-    /// no shape of a folder of the store is passed over, and the log names it.
+    /// no shape of a folder of the store is passed over, and the log names it. A name that goes away
+    /// between the list of its folder and its stat, or a folder below the root between its stat and
+    /// its turn, as a prune of a running writer removes it, is passed over: it holds nothing that a
+    /// sync could keep, and the remove itself is for its own steps to sync.
     fn sync_every_folder(&self) -> Result<(), DurableError> {
         let mut stack: Vec<Vec<String>> = vec![Vec::new()];
         while let Some(at) = stack.pop() {
             let at_parts: Vec<&str> = at.iter().map(String::as_str).collect();
-            let folder = self.walk(&at_parts, Walk::Open)?;
+            let folder = match self.walk(&at_parts, Walk::Open) {
+                Err(DurableError::Failed { source, .. })
+                    if !at_parts.is_empty() && source.kind() == io::ErrorKind::NotFound =>
+                {
+                    continue;
+                }
+                walked => walked?,
+            };
             self.sync(&at_parts, &folder)?;
             // A second descriptor of the folder that is read, with no open of `.` again.
             let listed = folder
                 .try_clone()
                 .and_then(|copy| rustix::fs::Dir::new(copy).map_err(io::Error::from));
-            let mut names = Vec::new();
+            let mut listed_names = Vec::new();
             for entry in listed.map_err(self.failed(&at_parts, Step::Open))? {
                 let entry =
                     entry.map_err(|errno| self.failed(&at_parts, Step::Open)(errno.into()))?;
                 let Ok(name) = entry.file_name().to_str().map(str::to_owned) else {
                     continue;
                 };
-                if name == "." || name == ".." {
-                    continue;
+                if name != "." && name != ".." {
+                    listed_names.push(name);
                 }
+            }
+            #[cfg(test)]
+            hooks::listed(&self.under(&at_parts));
+            let mut names = Vec::new();
+            for name in listed_names {
                 let here = [&at_parts[..], &[name.as_str()]].concat();
-                let stat = rustix::fs::statat(&folder, name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
-                    .map_err(|errno| self.failed(&here, Step::Stat)(errno.into()))?;
+                let stat =
+                    match rustix::fs::statat(&folder, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
+                        Ok(stat) => stat,
+                        Err(Errno::NOENT) => continue,
+                        Err(errno) => return Err(self.failed(&here, Step::Stat)(errno.into())),
+                    };
                 if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
                     continue;
                 }

@@ -666,3 +666,27 @@ fn take_fault(faults: &Mutex<Vec<std::path::PathBuf>>, path: &std::path::Path) -
         None => false,
     }
 }
+
+/// What a test does once a walk of the folders listed a folder, before the stat of its names.
+type AfterList = Box<dyn FnOnce() + Send>;
+
+/// The folders, by full path, whose next list by the walk of a make runs an action, once each.
+static AFTER_LISTS: Mutex<Vec<(PathBuf, AfterList)>> = Mutex::new(Vec::new());
+
+/// Run `action` once the walk of a make has listed the folder at the full path `folder`, before
+/// it stats any name of the list, as a prune of a writer can run there.
+pub(crate) fn after_list(folder: PathBuf, action: impl FnOnce() + Send + 'static) {
+    lock(&AFTER_LISTS).push((folder, Box::new(action)));
+}
+
+/// Run and take the action of `folder`, where a test set one.
+pub(crate) fn listed(folder: &Path) {
+    let action = {
+        let mut actions = lock(&AFTER_LISTS);
+        let at = actions.iter().position(|(path, _)| path == folder);
+        at.map(|at| actions.remove(at).1)
+    };
+    if let Some(action) = action {
+        action();
+    }
+}

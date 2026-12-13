@@ -490,6 +490,158 @@ fn a_listed_folder_whose_stat_fails_fails_the_make() {
     );
 }
 
+/// A file and a folder that a prune removes between the list of their folder and their stat, as
+/// a writer that runs meanwhile does, are passed over: the make syncs each folder that stands.
+#[test]
+fn a_file_and_a_folder_that_go_between_the_list_and_the_stat_are_passed_over() {
+    let root = tempfile::tempdir().unwrap();
+    let recorder = Recorder::attach(root.path());
+    recorder.walk_folders();
+    let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
+    tree.create("log/2026/12/02/001.seg").unwrap();
+    tree.create("log/2026/12/03/001.seg").unwrap();
+    tree.replace(&out(&tree), "redaction.pending", b"job")
+        .unwrap();
+    let telemetry = root.path().join("telemetry");
+    let file = telemetry.join("redaction.pending");
+    super::hooks::after_list(telemetry.clone(), move || {
+        std::fs::remove_file(file).unwrap();
+    });
+    let folder = telemetry.join("log/2026/12/03");
+    super::hooks::after_list(telemetry.join("log/2026/12"), move || {
+        std::fs::remove_dir_all(folder).unwrap();
+    });
+    let start = recorder.mark();
+    let made = Tree::make(root.path(), "telemetry", free());
+    assert!(made.is_ok(), "{made:?}");
+    assert!(!telemetry.join("redaction.pending").exists());
+    assert!(!telemetry.join("log/2026/12/03").exists());
+    assert_eq!(
+        recorder.lines(start),
+        [
+            "fsync .",
+            "fsync telemetry",
+            "fsync telemetry/log",
+            "fsync telemetry/log/2026",
+            "fsync telemetry/log/2026/12",
+            "fsync telemetry/log/2026/12/02",
+        ]
+    );
+}
+
+/// A folder that the walk found, and that goes before its turn, is passed over, as is a folder
+/// whose parent goes: the walk syncs each folder that stands after them.
+#[test]
+fn a_folder_that_goes_before_its_turn_in_the_walk_is_passed_over() {
+    let root = tempfile::tempdir().unwrap();
+    let recorder = Recorder::attach(root.path());
+    recorder.walk_folders();
+    let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
+    for file in [
+        "log/2026/12/02/001.seg",
+        "log/2026/12/03/001.seg",
+        "log/2027/01/01/001.seg",
+    ] {
+        tree.create(file).unwrap();
+    }
+    let telemetry = root.path().join("telemetry");
+    // The list of `02` comes after the stat of `03`, and before its turn: the folder above both
+    // goes, with the file of `02` that the list holds.
+    let month = telemetry.join("log/2026/12");
+    super::hooks::after_list(month.join("02"), move || {
+        std::fs::remove_dir_all(month).unwrap();
+    });
+    let start = recorder.mark();
+    let made = Tree::make(root.path(), "telemetry", free());
+    assert!(made.is_ok(), "{made:?}");
+    assert!(!telemetry.join("log/2026/12").exists());
+    assert_eq!(
+        recorder.lines(start),
+        [
+            "fsync .",
+            "fsync telemetry",
+            "fsync telemetry/log",
+            "fsync telemetry/log/2026",
+            "fsync telemetry/log/2026/12",
+            "fsync telemetry/log/2026/12/02",
+            "fsync telemetry/log/2027",
+            "fsync telemetry/log/2027/01",
+            "fsync telemetry/log/2027/01/01",
+        ]
+    );
+}
+
+/// A folder that the walk found, and that itself goes before its turn while the folder above it
+/// stands, is passed over: the walk syncs each folder that stands after it.
+#[test]
+fn a_folder_that_itself_goes_before_its_turn_is_passed_over() {
+    let root = tempfile::tempdir().unwrap();
+    let recorder = Recorder::attach(root.path());
+    recorder.walk_folders();
+    let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
+    for file in [
+        "log/2026/12/02/001.seg",
+        "log/2026/12/03/001.seg",
+        "log/2027/01/01/001.seg",
+    ] {
+        tree.create(file).unwrap();
+    }
+    let telemetry = root.path().join("telemetry");
+    // The list of `02` comes after the stat of `03`, and before its turn.
+    let sibling = telemetry.join("log/2026/12/03");
+    super::hooks::after_list(telemetry.join("log/2026/12/02"), move || {
+        std::fs::remove_dir_all(sibling).unwrap();
+    });
+    let start = recorder.mark();
+    let made = Tree::make(root.path(), "telemetry", free());
+    assert!(made.is_ok(), "{made:?}");
+    assert!(telemetry.join("log/2026/12").exists());
+    assert!(!telemetry.join("log/2026/12/03").exists());
+    assert_eq!(
+        recorder.lines(start),
+        [
+            "fsync .",
+            "fsync telemetry",
+            "fsync telemetry/log",
+            "fsync telemetry/log/2026",
+            "fsync telemetry/log/2026/12",
+            "fsync telemetry/log/2026/12/02",
+            "fsync telemetry/log/2027",
+            "fsync telemetry/log/2027/01",
+            "fsync telemetry/log/2027/01/01",
+        ]
+    );
+}
+
+/// A folder of the store whose stat in its parent passes but whose open at its turn fails with an
+/// error other than a name that went fails the make: only a folder that is gone is passed over.
+#[test]
+fn a_folder_whose_open_at_its_turn_fails_fails_the_make() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        // Root opens a folder with no rights on it.
+        return;
+    }
+    let (root, recorder, tree) = store();
+    recorder.walk_folders();
+    tree.create("log/2026/12/02/001.seg").unwrap();
+    let day = root.path().join("telemetry/log/2026/12/02");
+    std::fs::set_permissions(&day, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let refused = Tree::make(root.path(), "telemetry", free());
+    std::fs::set_permissions(&day, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        matches!(
+            &refused,
+            Err(DurableError::Failed {
+                step: Step::Open,
+                path,
+                source,
+            }) if path == &day && source.raw_os_error() == Some(Errno::ACCESS.raw_os_error())
+        ),
+        "{refused:?}"
+    );
+}
+
 #[test]
 fn a_failed_syncfs_at_a_make_stops_the_root() {
     if !cfg!(any(target_os = "linux", target_os = "android")) {
