@@ -130,6 +130,25 @@ fn fresh() -> (tempfile::TempDir, ControlStore) {
     (dir, store)
 }
 
+/// A state root that [`fresh`] made, with its store closed, for [`copy_of`].
+fn made() -> tempfile::TempDir {
+    let (dir, store) = fresh();
+    drop(store);
+    dir
+}
+
+/// A store as [`fresh`] gives, opened on a copy of each file of `made`. The bytes are those of a
+/// fresh state file, and the copy takes a few milliseconds where the make takes most of a second.
+fn copy_of(made: &tempfile::TempDir) -> (tempfile::TempDir, ControlStore) {
+    let dir = tempfile::tempdir().unwrap();
+    for entry in std::fs::read_dir(made.path()).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
+    }
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
+    (dir, store)
+}
+
 /// Each quota holds at its limit: the start that would pass it writes nothing and names it,
 /// with the time until its oldest counted row leaves the window. One row under the limit, the
 /// start goes.
@@ -593,9 +612,10 @@ fn each_quota_counts_its_era_and_its_window_alone() {
 }
 
 /// For each quota, the count takes a row where `answers_at` does, at the edges of the window and
-/// of the range of the time.
+/// of the range of the time. Each of the 80 cases starts from a copy of one fresh store.
 #[test]
 fn the_window_of_each_count_is_answers_at() {
+    let made = made();
     let nows = [
         10_000,
         i64::MIN + 5,
@@ -612,7 +632,7 @@ fn the_window_of_each_count_is_answers_at() {
                 i64::MAX,
             ];
             for settled in settled_values {
-                let (_dir, store) = fresh();
+                let (_dir, store) = copy_of(&made);
                 case.count(&store, 1, settled);
                 let started = case.start(&store, 2, &case.limits(1), now);
                 assert_eq!(

@@ -30,13 +30,15 @@ pub(super) const SPEC: Spec = Spec {
 
 /// A plain store under `root`, with `auto_vacuum` and `page_size`, in write-ahead logging where
 /// `wal`, with rows that stay (`LIVE-`) and rows deleted with no zeroing (`DROPPED-`), so their
-/// bytes stay in the unused space of pages in use and in free pages.
+/// bytes stay in the unused space of pages in use and in free pages. Its connection flushes no
+/// commit to the disk: the tests read the file through the page cache, and a flush of each of its
+/// 1,800 commits took most of the time of a test.
 pub(super) fn make(root: &Path, auto_vacuum: &str, page_size: u32, wal: bool) {
     let connection = Connection::open(root.join(FILE)).unwrap();
     connection
         .execute_batch(&format!(
             "PRAGMA page_size = {page_size}; PRAGMA auto_vacuum = {auto_vacuum};
-             PRAGMA secure_delete = OFF;"
+             PRAGMA secure_delete = OFF; PRAGMA synchronous = OFF;"
         ))
         .unwrap();
     if wal {
