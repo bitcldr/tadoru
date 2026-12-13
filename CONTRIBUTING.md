@@ -5,6 +5,7 @@ answer can take some days.
 
 ## Before you start
 
+- Everyone who takes part follows [the code of conduct](CODE_OF_CONDUCT.md).
 - To report a vulnerability, do not open an issue. Follow [the security policy](SECURITY.md).
 - To report a bug, open an issue with the bug report form. Name the version (`tadoru --version`), how you run the
   server, and the smallest configuration that shows the problem.

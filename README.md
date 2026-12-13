@@ -130,7 +130,8 @@ with one of its forms. To report a vulnerability, do not open an issue: follow [
 
 [Contributing to Tadoru](CONTRIBUTING.md) has the checks that a change must pass and the form of a commit message.
 Read [the manual](manual/README.md) before you change the code: [building] says how to build and test, and [crates]
-maps the code. A change to behavior that an operator sees ships with its manual page in the same commit.
+maps the code. A change to behavior that an operator sees ships with its manual page in the same commit. Everyone who
+takes part follows [the code of conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

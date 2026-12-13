@@ -3,6 +3,9 @@ contact_links:
   - name: Report a vulnerability
     url: https://github.com/bitcldr/tadoru/security/advisories/new
     about: Report it in private. Do not open a public issue for a vulnerability.
+  - name: Read the code of conduct
+    url: https://github.com/bitcldr/tadoru/blob/main/CODE_OF_CONDUCT.md
+    about: The rules for everyone who takes part, and how to report a breach.
   - name: Read the manual
     url: https://github.com/bitcldr/tadoru/blob/main/manual/README.md
     about: Installation, configuration and troubleshooting.
