@@ -10,9 +10,9 @@ You never write these files by hand. Every change goes through a command of the 
 Each file has its own database, so a busy or damaged one cannot stop another. A failed query log does not stop DNS.
 
 The state file, `state.sqlite`, is the file that takes the other stores in as parts. A part is a set of tables with
-one owner and one schema version. It holds four parts: `auth`, the accounts, `control`, the
-[ledger](glossary.md#ledger), `record_times`, the times of records, and `serials`, the
-[serial witness](glossary.md#serial-witness).
+one owner and one schema version. It holds five parts: `auth`, the accounts, `control`, the
+[ledger](glossary.md#ledger), `record_times`, the times of records, `serials`, the
+[serial witness](glossary.md#serial-witness), and `query_log`, the small state of the query log.
 
 ## The files
 
@@ -20,14 +20,14 @@ Every file uses WAL ([write-ahead logging](https://www.sqlite.org/wal.html)), so
 side files `-wal` and `-shm` while the server runs, and mode 0600. `telemetry.sqlite` has a
 table `schema_version`. It holds the number of each step that made the schema. `state.sqlite` has a table
 `schema_parts` instead, with the version of each part. A build refuses a file with a newer schema than its own. A part
-of `state.sqlite` that the server can make again, such as `record_times`, comes back empty instead.
+of `state.sqlite` that the server can make again, `record_times` or `query_log`, comes back empty instead.
 
 `synchronous` says how much a power cut can lose. `FULL` flushes on every commit, so a committed write survives.
 `NORMAL` leaves the flush to the operating system, so a power cut can lose the last rows.
 
 | File                  | What it is for                                              | `tadoru backup`                 | `tadoru restore`                     | Secret | Journal and sync | Delete zeroes                  |
 | --------------------- | ----------------------------------------------------------- | ------------------------------- | ------------------------------------ | ------ | ---------------- | ------------------------------ |
-| `state.sqlite`        | The state file. Its part `auth`: the accounts, the API tokens and the sessions. Its part `control`: the history of changes and the audit of the serial witness. Its part `record_times`: when each record of a zone last changed on this node. Its part `serials`: the serial witness of the zones of this node | The parts `auth`, `control` and `serials`, as `parts/auth.sqlite`, `parts/control.sqlite` and `parts/serials.sqlite` | Puts the parts `auth` and `control` of the copy in place, merges the copy of the part `serials` into the part of the node, and empties the part `record_times` | Yes | WAL, `FULL` for `auth`, `FULL` for `control`, `FULL` for `serials`, `NORMAL` for `record_times` | Cells and the pages it frees   |
+| `state.sqlite`        | The state file. Its part `auth`: the accounts, the API tokens and the sessions. Its part `control`: the history of changes and the audit of the serial witness. Its part `record_times`: when each record of a zone last changed on this node. Its part `serials`: the serial witness of the zones of this node. Its part `query_log`: the id of the store of the query log, the end of its reserved ids, and the records of its redactions | The parts `auth`, `control` and `serials`, as `parts/auth.sqlite`, `parts/control.sqlite` and `parts/serials.sqlite` | Puts the parts `auth` and `control` of the copy in place, merges the copy of the part `serials` into the part of the node, keeps the part `query_log` of the node, and empties the part `record_times` | Yes | WAL, `FULL` for `auth`, `FULL` for `control`, `FULL` for `serials`, `FULL` for `query_log`, `NORMAL` for `record_times` | Cells and the pages it frees   |
 | `telemetry.sqlite`    | The query log and the hourly statistics                     | Only with `--include-telemetry` | Replaces it where the archive has it | No     | WAL, `NORMAL`    | Cells in pages still in use    |
 
 A secret file holds what proves a person. The part `auth` of `state.sqlite` keeps a verifier for each password: an
@@ -61,12 +61,14 @@ These names can appear next to a file. The server and `tadoru rewrite` make them
 | `state.sqlite.aside`  | The marker of a publication: a new state file takes the place of the old one while it stands. A start after a crash reads it to finish the publication, so leave it. While it stands, nothing opens the state file. |
 | `state.sqlite.aside.new` | The marker before it takes its name. A start deletes it. |
 
-A damaged part `record_times` of `state.sqlite` comes back empty: a start makes a new state file, and moves the
-damaged one and its side files aside as `state.sqlite.damaged`, with the part `auth` copied whole into the new file.
+A damaged part `record_times` or part `query_log` of `state.sqlite` comes back empty: a start makes a new state file,
+and moves the damaged one and its side files aside as `state.sqlite.damaged`, with the part `auth` copied whole into
+the new file.
 A damaged part `serials` comes back the same way, in a new state file with the mark of a lost history. A damaged
 part `control` or part `auth` stops the start with a message, because those two cannot be rebuilt. So does a
 `state.sqlite` with no part `control`, a `state.sqlite` of another program, or one whose shared pages, such as its
-schema, do not read. So does a part that a later build wrote, except `record_times`. The start then changes nothing,
+schema, do not read. So does a part that a later build wrote, except `record_times` and `query_log`. The start then
+changes nothing,
 and a restore is the way back.
 
 A start that finds no `state.sqlite` makes one. Where the state root shows no earlier start, this is a first start.
@@ -92,9 +94,9 @@ process stopped.
 
 ## `state.sqlite`
 
-The state file. It holds four parts. The part `auth` holds the accounts, the part `control` the ledger, the part
-`record_times` the time at which each record of a zone of the operator last changed on this node, and the part
-`serials` the serial witness. The times
+The state file. It holds five parts. The part `auth` holds the accounts, the part `control` the ledger, the part
+`record_times` the time at which each record of a zone of the operator last changed on this node, the part
+`serials` the serial witness, and the part `query_log` the small state of the query log. The times
 belong to this node and are derived, so a backup does not carry them and a restore empties the part.
 
 A start opens the file first, before any other store and before the server answers: it finishes a publication that a
@@ -147,6 +149,17 @@ and each start logs a warning while it stands. A start that finds that file and 
 root as one that lost its file, so it makes the part with the mark of a lost history, and every zone stops until
 `accept` or `raise`. Delete `serials.sqlite` once the zones serve again.
 
+The part `query_log` is the small state of the query log: the id of its store, the end of the ids that it reserved,
+and the record of each redaction. The query log opens the part only after a start made it, and never makes it. A
+start makes the part in a state file of an earlier build, which holds the four other parts, with no salvage. A
+damaged part, or one that a later build wrote, comes back empty in a new state file, as the part `record_times`
+does. The query log then marks its store as made again after a loss, and its ids go on above the newest id of its
+files. A part made again has no record of the redactions before it.
+
+A build before this one kept this part in a file of its own, `telemetry/state.sqlite`, in the folder of the query
+log. This build does not read that file, and each start logs a warning while it stands. Delete it once the server
+runs.
+
 | Table            | What one row stores                                                                                    | Why it exists                                                                           | How long a row stays                                                              |
 | ---------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | `schema_parts`   | One part: its name and the number of the last step that made its schema                                | Tells a start which steps of each part still must run                                   | Forever                                                                           |
@@ -161,6 +174,9 @@ root as one that lost its file, so it makes the part with the mark of a lost his
 | `applied`        | One audited command: its id, the id of the store, a fingerprint, and how it settled                        | Lets a start settle a command that a crash cut between this part and the part `control`           | A settled row stays 30 days. An open row stays until it settles. At most 100,000 rows                       |
 | `quarantine`     | One apex after a new history: the time before which IXFR sends no differences, the EXPIRE it counts, and the old serials | Stops IXFR from sending differences that a secondary could mix with the old history                | A row stays while a witness row stands at its apex. After a `reset` deletes the witness row, it stays until its deadline passes. At most 100,000 rows |
 | `uncovered`      | One apex whose old serials no quarantine row covers                                                        | Marks that the zone must serve past every old serial before IXFR sends differences                 | Stays until an `accept`, `raise` or `reset` of the apex removes it                                                              |
+| `query_log_store` | One row: the random id of the store of the query log, when the part was made, and whether it was made again after a loss | Tells the store of the query log from one made again                                               | One row, forever                                                                                                                |
+| `query_log_ids`  | One row: the end of the ids of the query log that a commit reserved                                        | No id of a row of the query log comes twice, also after a crash                                    | One row, forever                                                                                                                |
+| `query_log_redactions` | One redaction: its job and request, the time, the column (`name` or `client`), how many rows changed, who asked, and the files that it deleted | Records that somebody cleared data from the query log                                              | The newest 10,000                                                                                                               |
 
 ### The part `control`, the ledger
 

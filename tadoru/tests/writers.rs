@@ -1613,16 +1613,239 @@ const PART_OWNERS: [&str; 2] = ["crates/state/", "crates/sqlite-base/"];
 /// as a path of a file, with its reason. The path of a place is a file, or ends with a directory
 /// slash, which only the one write path of the configuration uses. A type that a
 /// file names can call each write of its part, so the table lists the file, and the review reads
-/// the row. A part that has an owner type adds one row here, and takes its name out of
-/// [`PARTS_PENDING`].
+/// the row. A part that has an owner type in `state` adds one row here, and a part whose owner
+/// type is in a crate of its own is a row of [`PARTS_OUTSIDE_STATE`].
 type PartWrite = (
     &'static str,
     &'static str,
     &'static [(&'static str, &'static str)],
 );
 
-/// The parts that no owner type holds a part lock for yet. Each is a part of `sqlite-base`.
-const PARTS_PENDING: [&str; 1] = ["query_log"];
+/// The parts whose owner type is in a crate of its own, with one holder, and holds no part lock:
+/// the name of the part (`Part::name`), the crate, and the path of the owner type in it. No file
+/// outside the crate reaches the type: by a path, by a `use` of it, renamed or not, by a glob of
+/// its module, or by a path through a name that a `use` gives the module.
+const PARTS_OUTSIDE_STATE: [(&str, &str, [&str; 3]); 1] = [(
+    "query_log",
+    "crates/query-log/",
+    ["query_log", "part", "Part"],
+)];
+
+/// The paths that a `use` item of `tokens`, from its `use` word at `at`, gives, each with the
+/// local name that it binds: the last segment, or the name after `as`, or none for a glob. A
+/// leading `::` is skipped.
+fn use_bindings(tokens: &[Token], at: usize) -> Vec<(Vec<String>, Option<String>)> {
+    fn walk(
+        tokens: &[Token],
+        mut at: usize,
+        prefix: &[String],
+        found: &mut Vec<(Vec<String>, Option<String>)>,
+    ) -> usize {
+        match tokens.get(at) {
+            Some(Token::Mark('*')) => {
+                let mut path = prefix.to_vec();
+                path.push("*".to_owned());
+                found.push((path, None));
+                at + 1
+            }
+            Some(Token::Mark('{')) => {
+                at += 1;
+                while at < tokens.len() && tokens[at] != Token::Mark('}') {
+                    at = walk(tokens, at, prefix, found).max(at + 1);
+                    if tokens.get(at) == Some(&Token::Mark(',')) {
+                        at += 1;
+                    }
+                }
+                at + 1
+            }
+            Some(Token::Word(word)) => {
+                let mut path = prefix.to_vec();
+                if word != "self" {
+                    path.push(word.clone());
+                }
+                at += 1;
+                if tokens.get(at) == Some(&Token::Mark(':'))
+                    && tokens.get(at + 1) == Some(&Token::Mark(':'))
+                {
+                    return walk(tokens, at + 2, &path, found);
+                }
+                let mut local = path.last().cloned();
+                if tokens.get(at) == Some(&Token::Word("as".to_owned())) {
+                    if let Some(Token::Word(alias)) = tokens.get(at + 1) {
+                        local = Some(alias.clone());
+                    }
+                    at += 2;
+                }
+                found.push((path, local));
+                at
+            }
+            _ => at + 1,
+        }
+    }
+    let mut found = Vec::new();
+    let mut start = at + 1;
+    while tokens.get(start) == Some(&Token::Mark(':')) {
+        start += 1;
+    }
+    walk(tokens, start, &[], &mut found);
+    found
+}
+
+/// The faults of a file `shown` with `source` that reaches the owner type of a part of
+/// [`PARTS_OUTSIDE_STATE`] from outside its crate. A name in a comment or a string is no name.
+fn outside_part_faults(shown: &str, source: &str) -> Vec<String> {
+    let code = code(source);
+    let tokens = tokens(&code);
+    let mut bad = Vec::new();
+    for (part, home, owner) in PARTS_OUTSIDE_STATE {
+        if shown.starts_with(home) {
+            continue;
+        }
+        let [krate, module, item] = owner;
+        let shown_owner = owner.join("::");
+        let path_at = |at: usize, path: &[&str]| {
+            path.iter().enumerate().all(|(n, segment)| {
+                tokens.get(at + 3 * n) == Some(&Token::Word((*segment).to_owned()))
+                    && (n + 1 == path.len()
+                        || (tokens.get(at + 3 * n + 1) == Some(&Token::Mark(':'))
+                            && tokens.get(at + 3 * n + 2) == Some(&Token::Mark(':'))))
+            })
+        };
+        // The names that a `use` gives the module of the type, so a path through one reaches it.
+        let mut modules = Vec::new();
+        for (at, token) in tokens.iter().enumerate() {
+            if *token == Token::Word("use".to_owned()) {
+                for (path, local) in use_bindings(&tokens, at) {
+                    let segments: Vec<&str> = path.iter().map(String::as_str).collect();
+                    match segments.as_slice() {
+                        [k, m, i] if k == &krate && m == &module && i == &item => {
+                            bad.push(format!(
+                                "{shown}: a `use` of `{shown_owner}`, the owner type of the part \
+                             {part}, outside {home}"
+                            ))
+                        }
+                        [k, m, "*"] if k == &krate && m == &module => bad.push(format!(
+                            "{shown}: a glob of `{krate}::{module}` reaches `{shown_owner}`, the \
+                             owner type of the part {part}, outside {home}"
+                        )),
+                        [k, "*"] if k == &krate => bad.push(format!(
+                            "{shown}: a glob of `{krate}` reaches `{shown_owner}`, the owner type \
+                             of the part {part}, outside {home}"
+                        )),
+                        [k] if k == &krate && local.as_deref() != Some(krate) => {
+                            bad.push(format!(
+                                "{shown}: renames `{krate}` with `as`, which the scan cannot \
+                                 follow to `{shown_owner}`"
+                            ));
+                        }
+                        [k, m] if k == &krate && m == &module => {
+                            modules.extend(local);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if path_at(at, &owner) {
+                bad.push(format!(
+                    "{shown}: names `{shown_owner}`, the owner type of the part {part}, outside \
+                     {home}"
+                ));
+            }
+        }
+        for local in &modules {
+            for at in 0..tokens.len() {
+                if path_at(at, &[local.as_str(), item]) {
+                    bad.push(format!(
+                        "{shown}: names `{local}::{item}`, which is `{shown_owner}`, the owner \
+                         type of the part {part}, outside {home}"
+                    ));
+                }
+            }
+        }
+    }
+    bad.sort();
+    bad.dedup();
+    bad
+}
+
+/// No file outside the crate of a part of [`PARTS_OUTSIDE_STATE`] reaches its owner type.
+#[test]
+fn no_file_outside_its_crate_reaches_the_owner_type_of_a_part() {
+    let bad: Vec<String> = files(&root())
+        .iter()
+        .flat_map(|(shown, source)| outside_part_faults(shown, source))
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "a file reaches the owner type of a part outside its crate:\n{}",
+        bad.join("\n")
+    );
+}
+
+/// A file outside the crate that reaches the owner type of the part of the query log fails: by a
+/// plain path, by a `use` of it renamed with `as`, by a glob of its module, by a glob of the crate,
+/// by a rename of the crate, and by a path through a name that a `use` gives the module. A comment
+/// or a string with the path passes, and so do the other items of the module and the crate itself.
+/// Breaks: a scan of the text `part::Part`; a scan of the full path alone.
+#[test]
+fn a_file_that_reaches_the_owner_type_of_the_query_log_fails() {
+    let file = "crates/state/src/x.rs";
+    for (source, reason) in [
+        (
+            "fn f() { let _ = query_log::part::Part::start; }",
+            "names `query_log::part::Part`",
+        ),
+        (
+            "fn f() { let _ = ::query_log::part::Part::start; }",
+            "names `query_log::part::Part`",
+        ),
+        (
+            "use query_log::part::Part as P;",
+            "a `use` of `query_log::part::Part`",
+        ),
+        (
+            "use query_log::part::{Part, Log};",
+            "a `use` of `query_log::part::Part`",
+        ),
+        ("use query_log::part::*;", "a glob of `query_log::part`"),
+        ("use query_log::*;", "a glob of `query_log`"),
+        ("use query_log as q;", "renames `query_log` with `as`"),
+        (
+            "use query_log::part::{self as log_part};\nfn f() { let _ = log_part::Part::start; }",
+            "names `log_part::Part`",
+        ),
+        (
+            "use query_log::{part};\nfn f() { let _ = part::Part::start; }",
+            "names `part::Part`",
+        ),
+    ] {
+        let found = outside_part_faults(file, source);
+        assert!(
+            found.iter().any(|line| line.contains(reason)),
+            "{source}: {found:?}"
+        );
+    }
+    for source in [
+        "// query_log::part::Part and part::Part\nfn f() {}",
+        "fn f() { let _ = \"query_log::part::Part\"; }",
+        "use query_log::part::{self as log_part, FoundRecord};\nfn f() { log_part::MIGRATIONS; }",
+        "fn f() { let _ = ::query_log::part::MIGRATIONS; }",
+        "use query_log;\nfn f() { let _ = sqlite_base::part::Part::QueryLog; }",
+    ] {
+        assert_eq!(
+            outside_part_faults(file, source),
+            Vec::<String>::new(),
+            "{source}"
+        );
+    }
+    assert_eq!(
+        outside_part_faults(
+            "crates/query-log/src/flow/begin.rs",
+            "use crate::part::Part;\nfn f() { query_log::part::Part::start; }"
+        ),
+        Vec::<String>::new()
+    );
+}
 
 /// A field outside `state` whose type holds an owner type: the struct, the field, the owner type,
 /// its reach, whether the scan follows its name, and why. A field whose name is too common to
@@ -2416,7 +2639,8 @@ fn part_names(part_source: &str) -> BTreeSet<String> {
 }
 
 /// Each owner type of a part is a row of `PART_WRITES`, and no row is for a type that holds no
-/// lock; each row has its part, and the rows with `PARTS_PENDING` are the parts of `sqlite-base`;
+/// lock; each row has its part, and the rows with `PARTS_OUTSIDE_STATE` are the parts of
+/// `sqlite-base`;
 /// every file that names a type has a place that lets it; each place, carrier and alias is used.
 #[test]
 fn only_the_listed_files_name_the_owner_types_of_the_parts() {
@@ -2443,12 +2667,12 @@ fn only_the_listed_files_name_the_owner_types_of_the_parts() {
             .1,
     );
     let mut listed: Vec<&str> = PART_WRITES.iter().map(|(_, part, _)| *part).collect();
-    listed.extend(PARTS_PENDING);
+    listed.extend(PARTS_OUTSIDE_STATE.iter().map(|(part, _, _)| *part));
     listed.sort_unstable();
     assert_eq!(
         listed,
         named.iter().map(String::as_str).collect::<Vec<_>>(),
-        "the parts of PART_WRITES and PARTS_PENDING differ from the parts of sqlite-base"
+        "the parts of PART_WRITES and PARTS_OUTSIDE_STATE differ from the parts of sqlite-base"
     );
     let mut used = BTreeSet::new();
     let mut bad = Vec::new();

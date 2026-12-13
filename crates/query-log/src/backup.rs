@@ -54,8 +54,7 @@ const JOB_FILE: &str = "redaction.pending";
 /// copies through SQLite. With `side`, also each name that starts with it: the side files of the
 /// part and its make.
 fn is_part(name: &str, side: bool) -> bool {
-    let part = crate::part::file_in(Path::new(""));
-    let part = part.as_os_str().as_encoded_bytes();
+    let part = sqlite_base::part::FILE.as_bytes();
     match side {
         true => name.as_bytes().starts_with(part),
         false => name.as_bytes() == part,
@@ -1052,13 +1051,14 @@ fn same_record(one: &Redaction, two: &Redaction) -> bool {
 }
 
 /// The redactions of the target of a restore, read only and with no look at a clock: each
-/// retained record of its part at `part`, each marked where a record of the staged part `archive`
-/// is of the same request ([`same_record`]), and the job file at `job`. The tree of the target
-/// holds the job file: the state root on a disk, the runtime folder in memory mode. `job` is None
-/// where the place of the tree does not read. Each record of the archive gives one mark.
+/// retained record of the part in the state file of the state root `node`, each marked where a
+/// record of the part in the state file of `archive`, a folder of the staged archive, is of the
+/// same request ([`same_record`]), and the job file at `job`. The tree of the target holds the job
+/// file: the state root on a disk, the runtime folder in memory mode. `job` is None where the place
+/// of the tree does not read. Each record of the archive gives one mark.
 #[must_use]
 pub fn target_redactions(
-    part: &Path,
+    node: &Path,
     job: Option<&Path>,
     archive: Option<&Path>,
 ) -> TargetRedactions {
@@ -1069,7 +1069,7 @@ pub fn target_redactions(
         });
     let no_mark = staged.as_ref().err().cloned();
     let mut left = staged.unwrap_or_default();
-    let records = crate::part::read_redactions(part, None)
+    let records = crate::part::read_redactions(node, None)
         .map_err(|error| error.to_string())
         .map(|records| {
             records

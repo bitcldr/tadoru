@@ -657,27 +657,27 @@ fn a_file_that_cannot_be_read_or_is_no_database_stays_in_place() {
     assert_eq!(bytes_of(root.path()), before);
 }
 
-/// A file that holds a part that this build keeps in a file of its own, as a later build writes
-/// it, refuses the start, and the file stays. Break: salvage it, which drops that part.
+/// A file that holds a part that this build does not know, as a later build writes it, refuses
+/// the start, and the file stays. Break: salvage it, which drops that part.
 #[test]
 fn a_part_of_a_later_build_refuses_the_start() {
     let root = tempfile::tempdir().unwrap();
     written(root.path());
     unchecked(
         root.path(),
-        "INSERT INTO schema_parts (part, version) VALUES ('query_log', 30)",
+        "INSERT INTO schema_parts (part, version) VALUES ('signing_keys', 30)",
     );
     let before = bytes_of(root.path());
     let refused = opened(root.path()).unwrap_err();
     assert!(
-        matches!(&refused, StateFileError::PartOfAnotherBuild { part, .. } if part == "query_log"),
+        matches!(&refused, StateFileError::PartOfAnotherBuild { part, .. } if part == "signing_keys"),
         "{refused:?}"
     );
     assert_eq!(
         refused.to_string(),
         format!(
-            "{}: it holds the part query_log, which this build keeps in a file of its own, so a \
-             later build wrote it. Nothing was changed. Start that build again",
+            "{}: it holds the part signing_keys, which this build does not know, so a later \
+             build wrote it. Nothing was changed. Start that build again",
             root.path().join(FILE).display()
         )
     );
@@ -865,7 +865,7 @@ fn a_hot_journal_is_copied_with_the_file() {
         let raw = Connection::open(&file).unwrap();
         raw.execute_batch(
             "PRAGMA journal_mode = DELETE; PRAGMA cache_size = 1; BEGIN IMMEDIATE; \
-             INSERT INTO schema_parts (part, version) VALUES ('query_log', 30); \
+             INSERT INTO schema_parts (part, version) VALUES ('signing_keys', 30); \
              CREATE TABLE filler (blob BLOB); \
              WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) \
              INSERT INTO filler SELECT randomblob(1000) FROM n;",

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use query_log::Column;
 use query_log::durable::counts::counts;
 use query_log::durable::{Step, Tree};
-use query_log::flow::{Cleared, Flow, Manual, Outcome};
+use query_log::flow::{Cleared, Flow, Manual, Outcome, PartAt};
 use query_log::frame::{self, Before, Body, Read};
 
 use super::crash::{END, evict};
@@ -272,8 +272,10 @@ pub fn child(phase: &str) {
         let threads = measure::threads();
         let tree = Tree::make(&root, "telemetry", free()).expect("the tree of the store");
         let clock = Manual::at(END);
-        let flow = Flow::start_manual_for_tests(tree, settings(), Arc::clone(&clock))
-            .expect("the threads of the flow");
+        // The copy of the store holds the state file of its parent, with the part of the log.
+        let flow =
+            Flow::start_manual_for_tests(tree, PartAt::new(&root), settings(), Arc::clone(&clock))
+                .expect("the threads of the flow");
         until(&|| format!("{name}: the start"), || !flow.health().starting);
         assert_eq!(flow.health().writes_stopped, None, "{name}: writes stopped");
         let mut writer = 0;

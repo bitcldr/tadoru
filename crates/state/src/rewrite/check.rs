@@ -65,8 +65,8 @@ pub(super) fn schema(connection: &Connection, spec: &Spec) -> Result<(), String>
             for (name, version) in &found {
                 let Some((part, steps)) = parts.iter().find(|(part, _)| part.name() == name) else {
                     return Err(format!(
-                        "it holds the part {name}, which this build keeps in a file of its own, \
-                         so a later build wrote it"
+                        "it holds the part {name}, which this build does not know, so a later \
+                         build wrote it"
                     ));
                 };
                 let newest = steps.iter().map(|step| step.version).max().unwrap_or(0);

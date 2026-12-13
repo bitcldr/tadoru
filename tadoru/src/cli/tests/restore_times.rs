@@ -152,8 +152,9 @@ fn archived_plain() -> (tempfile::TempDir, Roots, PathBuf) {
 
 /// What the preview and the run with `--yes` say and do where the archive carries its accounts:
 /// the check before the mark plans a new state file in place of the one here, whatever it holds,
-/// the deletion lines of the preview say so, and the run ends with no mark, the old file aside
-/// unread, the accounts of the archive, and a start that finds no time.
+/// the deletion lines of the run with `--yes` say so, and the run ends with no mark, the old file
+/// aside unread, the accounts of the archive, and a start that finds no time. A dry run says that
+/// line after its build.
 fn replaced_by_the_restore(roots: &Roots, archive: &Path) {
     let root = &roots.state.path;
     let file = root.join(FILE);
@@ -359,17 +360,103 @@ fn a_restore_leaves_no_row() {
     no_time_after(&roots, "a run with no stop");
 }
 
-/// A restore over a state file whose part does not read makes the part again empty in a new file,
-/// and the damaged one goes aside. The control is the test above, whose file stays. Break: refuse
-/// the damage, after the mark, so no run again ends.
+/// The words of the refusal where the restore keeps the part `query_log` of the node and that part
+/// does not read.
+const QUERY_LOG_UNREAD: &str = "the part query_log does not read";
+
+/// The `-wal` of the state file under `root`: its bytes where it stands, or `None`.
+fn wal_of(root: &Path) -> Option<Vec<u8>> {
+    let [_, wal, _, _] = names(root);
+    match std::fs::read(&wal) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("{}: {error}", wal.display()),
+    }
+}
+
+/// A restore of `archive` refuses before its mark at its build, which keeps the part `query_log`
+/// of the node, that does not read, with the advice `advice`: the preview gives the refusal of a
+/// run with `--yes` and no line of a new state file in place of the one here, the run refuses
+/// with the same words, no mark stands, nothing is swept, and every byte of the file and of its
+/// side files stays, the `-wal` by its presence and its bytes too: only the `-shm` can take the
+/// marks of a read.
+fn refused_by_the_build(roots: &Roots, archive: &Path, advice: &str) {
+    let root = &roots.state.path;
+    let file = root.join(FILE);
+    let later = later_files(root);
+    let before = as_it_was(root);
+    let wal = wal_of(root);
+
+    let mut report = Vec::new();
+    restore_reporting(roots, archive, None, false, "0.1.0", &mut report).unwrap();
+    let report = String::from_utf8(report).unwrap();
+    assert!(
+        report.contains(&format!(
+            "with --yes, this restore is refused: the restore cannot replace the state file, \
+             because {}: {QUERY_LOG_UNREAD}",
+            file.display()
+        )) && report.contains(advice),
+        "{report}"
+    );
+    assert!(
+        !report.contains("takes its place") && !report.contains("takes the place of"),
+        "{report}"
+    );
+    assert_eq!(as_it_was(root), before, "the preview");
+    assert_eq!(wal_of(root), wal, "the -wal after the preview");
+
+    let refused = restore(roots, archive, None, true, "0.1.0").unwrap_err();
+    run_refused(&refused, &file, QUERY_LOG_UNREAD);
+    assert!(refused.contains(advice), "{refused}");
+    assert!(!state::backup::unfinished(root));
+    assert!(later.join("f00.toml").exists());
+    assert_eq!(as_it_was(root), before, "the run with --yes");
+    assert_eq!(wal_of(root), wal, "the -wal after the run with --yes");
+    assert!(
+        beside_the_file(root).is_empty(),
+        "{:?}",
+        beside_the_file(root)
+    );
+}
+
+/// The advice of the refusal where no start salvages the node file.
+const MOVE_IT_AWAY: &str =
+    "Move the file and its side files away by hand, then run the same archive again";
+
+/// The advice of [`MOVE_IT_AWAY`], followed: the state file and each side file that stands go
+/// away by hand, and the same archive restores.
+fn moved_away_and_restored(roots: &Roots, archive: &Path) {
+    let root = &roots.state.path;
+    let away = root.join("moved-away");
+    std::fs::create_dir(&away).unwrap();
+    for path in names(root) {
+        if path.exists() {
+            std::fs::rename(&path, away.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    restore(roots, archive, None, true, "0.1.0").unwrap();
+    assert!(!state::backup::unfinished(root));
+    assert!(root.join(FILE).exists());
+    let start = started(root);
+    assert_eq!(start.found, TimesFound::Read);
+    assert!(start.zones.is_empty());
+}
+
+/// A restore over a state file whose pages after the first two are damaged, from an archive that
+/// carries no tree of the query log, refuses before its mark: the restore keeps the part
+/// `query_log` of the node, which does not read, and never makes it empty. The accounts of the
+/// archive take the place of those of the node, so the part of the query log is what refuses. No
+/// start salvages the file, whose accounts do not copy either, so the refusal says to move it away
+/// by hand, and the same archive then restores. A restore over a part of the times that does not
+/// read, beside a part of the query log that reads, still makes the times empty
+/// (`a_restore_over_a_part_with_a_table_gone_makes_it_again_empty`). Breaks: make the kept part
+/// empty where it does not read (the run publishes a new file); advise a start, which refuses too.
 #[test]
-fn a_restore_over_a_damaged_part_makes_it_again_empty() {
-    // The pages of the accounts go with those of the times, so the accounts of the archive take
-    // their place: a salvage that keeps those of the node refuses before the mark.
+fn a_restore_over_damaged_pages_refuses_where_it_keeps_the_part_of_the_query_log() {
     let (_dir, roots, archive) = archived_plain();
     let root = &roots.state.path;
     drop(started(root));
-    // The pages of the part after the first, overwritten, as a damaged disk leaves them.
+    // The pages of the parts after the first two, overwritten, as a damaged disk leaves them.
     let file = root.join(FILE);
     let mut bytes = std::fs::read(&file).unwrap();
     assert!(bytes.len() > 4096 * 2);
@@ -377,21 +464,13 @@ fn a_restore_over_a_damaged_part_makes_it_again_empty() {
         *byte = 0x5a;
     }
     std::fs::write(&file, &bytes).unwrap();
-    restore(&roots, &archive, None, true, "0.1.0").unwrap();
-    assert!(
-        beside_the_file(root)
-            .iter()
-            .any(|path| path.to_string_lossy().ends_with(REPLACED)),
-        "{:?}",
-        beside_the_file(root)
-    );
-    let start = started(root);
-    assert_eq!(start.found, TimesFound::Read);
-    assert!(start.zones.is_empty());
+    refused_by_the_build(&roots, &archive, MOVE_IT_AWAY);
+    moved_away_and_restored(&roots, &archive);
 }
 
 /// A preview changes nothing: the rows stand, and the deletion lines say that a run puts a new
-/// state file with no time of records in place of the one here. The control of the test above.
+/// state file with no time of records in place of the one here. The control of
+/// `a_restore_leaves_no_row`.
 #[test]
 fn a_preview_keeps_the_times_of_records() {
     let (_dir, roots, archive) = archived();
@@ -440,10 +519,10 @@ fn later_files(root: &Path) -> PathBuf {
     later
 }
 
-/// The deletion lines of the preview end with the line of the state file that the new file of the
-/// restore replaces, after more swept files than the list shows, so the cut of the list never
-/// hides it. The state file is in no list of deletions. Breaks: leave the line out, or list the
-/// file among the deletions.
+/// The deletion lines of the run with `--yes` end with the line of the state file that the new file
+/// of the restore replaces, after more swept files than the list shows, so the cut of the list
+/// never hides it. A dry run says that line after its build. The state file is in no list of
+/// deletions. Breaks: leave the line out, or list the file among the deletions.
 #[test]
 fn the_preview_names_the_state_file_whose_times_it_empties() {
     let (_dir, roots, archive) = archived();
@@ -690,8 +769,8 @@ fn bytes_that_are_no_database_at_the_state_file_refuse_a_restore_before_the_mark
     );
 }
 
-/// A state file that a later build wrote, with the part `query_log` that this build keeps in a file
-/// of its own and the part of the times at version 9, refuses a restore before its mark: the
+/// A state file that a later build wrote, with the part `signing_keys` that this build keeps in a
+/// file of its own and the part of the times at version 9, refuses a restore before its mark: the
 /// salvage would put the part of the later build aside. Break: check the parts after the mark
 /// alone (the run stops under its mark), or count the part past the build as damage before the
 /// part that this build does not keep (the restore salvages the file).
@@ -702,7 +781,7 @@ fn a_state_file_of_a_later_build_refuses_a_restore_before_the_mark() {
     drop(started(root));
     let raw = rusqlite::Connection::open(root.join(FILE)).unwrap();
     raw.execute_batch(
-        "INSERT INTO schema_parts (part, version) VALUES ('query_log', 30); \
+        "INSERT INTO schema_parts (part, version) VALUES ('signing_keys', 30); \
          UPDATE schema_parts SET version = 9 WHERE part = 'record_times';",
     )
     .unwrap();
@@ -710,7 +789,7 @@ fn a_state_file_of_a_later_build_refuses_a_restore_before_the_mark() {
     refused_before_the_mark(
         &roots,
         &archive,
-        "it holds the part query_log, which this build keeps in a file of its own",
+        "it holds the part signing_keys, which this build does not know",
     );
     assert!(
         beside_the_file(root).is_empty(),
@@ -828,8 +907,9 @@ fn changed(root: &Path, sql: &str) {
 
 /// What the preview and the run with `--yes` say and do where the part, or a page that the parts
 /// share, does not read: the check before the mark says that a new state file takes the place of
-/// the old one, with `words` in its reason, the deletion lines of the preview say so, and the run
-/// ends with no mark, the old file aside and a start that finds no time.
+/// the old one, with `words` in its reason, the deletion lines of the run with `--yes` say so, and
+/// the run ends with no mark, the old file aside and a start that finds no time. A dry run says
+/// that line after its build.
 fn salvaged_by_the_restore(roots: &Roots, archive: &Path, words: &str) {
     let root = &roots.state.path;
     let file = root.join(FILE);
@@ -892,11 +972,15 @@ fn a_version_that_no_build_writes_is_made_again_by_a_restore() {
     );
 }
 
-/// A damaged schema on page 1, a page that the parts share, refuses a start, and the preview of a
-/// restore says that a new state file takes the place of the old one, which the run does. Break:
-/// say the line of a file that reads in place of the line of the damage.
+/// A damaged schema on page 1, a page that the parts share, refuses a start, and a restore from an
+/// archive that carries no tree of the query log refuses before its mark, in the preview and in
+/// the run: no part of the node file reads, and the restore keeps the part `query_log` of the
+/// node. The refusal says to move the file away by hand, and the same archive then restores. A
+/// damaged value in the shared rows over a file that opens is still made again
+/// (`a_value_past_the_bound_in_the_parts_is_made_again_by_a_restore`). Breaks: make the kept part
+/// empty where it does not read (the run publishes a new file); advise a start, which refuses too.
 #[test]
-fn the_preview_says_that_a_new_state_file_takes_the_place_of_a_damaged_one() {
+fn a_damaged_shared_page_refuses_a_restore_that_keeps_the_part_of_the_query_log() {
     let (_dir, roots, archive) = archived_plain();
     let root = &roots.state.path;
     drop(started(root));
@@ -906,7 +990,8 @@ fn the_preview_says_that_a_new_state_file_takes_the_place_of_a_damaged_one() {
         *byte = 0x5a;
     }
     std::fs::write(&file, &bytes).unwrap();
-    replaced_by_the_restore(&roots, &archive);
+    refused_by_the_build(&roots, &archive, MOVE_IT_AWAY);
+    moved_away_and_restored(&roots, &archive);
 }
 
 /// A row of `schema_parts` whose value is past the bound of a value is damage of a page that the
@@ -1041,7 +1126,7 @@ fn salvage_stopped_after_its_marker(root: &Path) {
     );
 }
 
-/// The new file of a publication that waits, which holds the part `query_log` of a later build,
+/// The new file of a publication that waits, which holds the part `signing_keys` of a later build,
 /// refuses a restore before its mark: the run first finishes that publication, as a start does, so
 /// the words name the state file, which that new file now is, and say that the finish came first.
 /// Breaks: build with no finish (the build of the old file, which reads, goes on); say nothing of
@@ -1054,13 +1139,13 @@ fn the_refusal_names_the_new_file_of_a_publication_that_waits() {
     salvage_stopped_after_its_marker(root);
     let new = root.join(state::publish::NEW_FILE);
     let raw = rusqlite::Connection::open(&new).unwrap();
-    raw.execute_batch("INSERT INTO schema_parts (part, version) VALUES ('query_log', 30)")
+    raw.execute_batch("INSERT INTO schema_parts (part, version) VALUES ('signing_keys', 30)")
         .unwrap();
     drop(raw);
     let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
     assert!(
         refused.contains(&format!(
-            "{}: it holds the part query_log",
+            "{}: it holds the part signing_keys",
             root.join(FILE).display()
         )),
         "{refused}"

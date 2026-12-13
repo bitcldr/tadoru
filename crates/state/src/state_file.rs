@@ -31,12 +31,13 @@
 //!    one, which goes aside.
 //! 10. Lets the locks go, and gives [`OpenedState`].
 //!
-//! The file holds four parts today. `record_times` comes back empty where it does not read, and
-//! `serials` with the mark of a lost history. `auth` and `control` are never made again: where one
-//! does not read, the start refuses and leaves the file as it is, and a restore is the way back. So
-//! the salvage makes a new file with `record_times` empty and the parts `auth` and `control` copied
-//! whole from the damaged file, and refuses where one does not copy whole. A file that stands with
-//! no part `control` refuses too: a start makes the ledger only in a new file.
+//! The file holds five parts. `record_times` and `query_log` come back empty where they do not
+//! read, and `serials` with the mark of a lost history. `auth` and `control` are never made again:
+//! where one does not read, the start refuses and leaves the file as it is, and a restore is the
+//! way back. So the salvage makes a new file with `record_times` empty, the parts `auth` and
+//! `control` copied whole from the damaged file, and the part `query_log` copied whole where it
+//! reads, else empty. It refuses where `auth` or `control` does not copy whole. A file that stands
+//! with no part `control` refuses too: a start makes the ledger only in a new file.
 //!
 //! Where no file stands, the step decides by the rule of a lost file. A root that shows a first
 //! start, with no side file of the state file, no `generations/current`, and no older file of the
@@ -57,6 +58,10 @@ mod ledger;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod ledger_tests;
+mod query_log;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod query_log_tests;
 mod restore_check;
 mod serials;
 #[cfg(any(test, feature = "test-support"))]
@@ -72,6 +77,7 @@ use std::time::Duration;
 use rusqlite::Connection;
 use sqlite_base::part::{self, Busy, Part};
 
+use self::query_log::{QueryLogHow, QueryLogMade};
 use crate::ControlStore;
 use crate::auth::AuthStore;
 use crate::auth_lock::AuthLock;
@@ -134,11 +140,12 @@ pub(crate) fn writer_opens_counted() -> usize {
 pub const BACKUP_WAIT_EVERY: Duration = Duration::from_secs(10);
 
 /// The parts that this build keeps in the state file, each with its steps.
-pub(crate) const PARTS: [(Part, &[Migration]); 4] = [
+pub(crate) const PARTS: [(Part, &[Migration]); 5] = [
     (Part::Auth, crate::auth::MIGRATIONS),
     (Part::Control, crate::control::MIGRATIONS),
     (Part::RecordTimes, crate::record_times::MIGRATIONS),
     (Part::Serials, crate::witness::MIGRATIONS),
+    (Part::QueryLog, ::query_log::part::MIGRATIONS),
 ];
 
 /// The rule of a part of [`PARTS`]: what the salvage does where the part does not read, and what a
@@ -179,14 +186,14 @@ impl Rule {
     }
 }
 
-/// The rule of `part`. The times come back empty, and a later version of them is damage. The
+/// The rule of `part`. The times and the small state of the query log come back empty, and a later
+/// version of them is damage: the log can lose them with no harm, so they never stop a start. The
 /// witness comes back with the mark of a lost history, and a later version of it refuses: a later
 /// build wrote a history that this build must neither read nor lose. The accounts and the ledger
-/// are never made again, and a later version of them refuses. The parts that are not in the file of
-/// this build take the rule of the accounts, until each joins the file with its own.
+/// are never made again, and a later version of them refuses.
 pub(crate) const fn rule(part: Part) -> Rule {
     match part {
-        Part::RecordTimes => Rule {
+        Part::RecordTimes | Part::QueryLog => Rule {
             loss: Loss::Empty,
             later: Later::Damage,
         },
@@ -194,7 +201,7 @@ pub(crate) const fn rule(part: Part) -> Rule {
             loss: Loss::Marked,
             later: Later::Refuses,
         },
-        Part::Auth | Part::Control | Part::QueryLog => Rule {
+        Part::Auth | Part::Control => Rule {
             loss: Loss::Refuses,
             later: Later::Refuses,
         },
@@ -232,6 +239,15 @@ pub enum StateFileError {
         part: Part,
         problem: String,
     },
+    /// The part `query_log` of the state file `path` of the node, which a restore keeps and never
+    /// makes empty, does not read, for the reason of `problem`. `salvaged` says whether a start
+    /// salvages the file, which makes the part again: the pages that the parts share read, and the
+    /// accounts and the ledger copy whole. The file stays as it was.
+    KeptQueryLogDamaged {
+        path: PathBuf,
+        problem: String,
+        salvaged: bool,
+    },
 }
 
 impl std::fmt::Display for StateFileError {
@@ -241,8 +257,8 @@ impl std::fmt::Display for StateFileError {
             Self::Publish(error) => error.fmt(formatter),
             Self::PartOfAnotherBuild { path, part } => write!(
                 formatter,
-                "{}: it holds the part {part}, which this build keeps in a file of its own, so a \
-                 later build wrote it. Nothing was changed. Start that build again",
+                "{}: it holds the part {part}, which this build does not know, so a later build \
+                 wrote it. Nothing was changed. Start that build again",
                 path.display()
             ),
             Self::RestoreBegun { marker, new } => write!(
@@ -258,10 +274,45 @@ impl std::fmt::Display for StateFileError {
                 path,
                 part,
                 problem,
+            } if rule(*part).remade() => write!(
+                formatter,
+                "{}: the part {part} does not read: {problem}. Nothing was changed. Start the \
+                 server once, which makes the {part} again",
+                path.display()
+            ),
+            Self::PartDamaged {
+                path,
+                part,
+                problem,
             } => write!(
                 formatter,
                 "{}: the part {part} does not read: {problem}. A start never makes the {part} \
                  again, so nothing was changed. Restore an archive",
+                path.display()
+            ),
+            Self::KeptQueryLogDamaged {
+                path,
+                problem,
+                salvaged: true,
+            } => write!(
+                formatter,
+                "{}: the part query_log does not read: {problem}. A restore keeps the part \
+                 query_log of this node and never makes it empty, so nothing was changed. Start \
+                 the server once, which salvages the file and makes the part again, then run the \
+                 same archive again",
+                path.display()
+            ),
+            Self::KeptQueryLogDamaged {
+                path,
+                problem,
+                salvaged: false,
+            } => write!(
+                formatter,
+                "{}: the part query_log does not read: {problem}. A restore keeps the part \
+                 query_log of this node and never makes it empty, and a start does not salvage \
+                 this file, since its accounts or its ledger do not copy whole, so nothing was \
+                 changed. Move the file and its side files away by hand, then run the same \
+                 archive again",
                 path.display()
             ),
         }
@@ -275,7 +326,8 @@ impl std::error::Error for StateFileError {
             Self::Publish(error) => Some(error),
             Self::PartOfAnotherBuild { .. }
             | Self::RestoreBegun { .. }
-            | Self::PartDamaged { .. } => None,
+            | Self::PartDamaged { .. }
+            | Self::KeptQueryLogDamaged { .. } => None,
         }
     }
 }
@@ -307,6 +359,36 @@ pub struct OpenedState {
     control: Option<u32>,
     /// What the step found of the part `serials`, until [`OpenedState::witness`] takes it.
     witness: Option<StepWitness>,
+    /// What the step found of the part `query_log`.
+    query_log: QueryLogFound,
+}
+
+/// What the step found of the part `query_log`, for the log, which opens the part itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueryLogFound {
+    /// It read whole at steps 5 to 8, or a salvage for another part copied it whole.
+    Read,
+    /// The step made it by its steps with no loss: a first start, or a file of an earlier build
+    /// whose step made it in place.
+    Made,
+    /// No file stood, and the state root shows that one did: the step made the part in a new file
+    /// whose publication moved these names aside.
+    Lost { moved: Vec<PathBuf> },
+    /// It did not read, for the reason of `problem`: the salvage made it empty, and moved these
+    /// names aside.
+    Damaged {
+        moved: Vec<PathBuf>,
+        problem: String,
+    },
+}
+
+impl QueryLogFound {
+    /// Whether the step made the part again from a loss, which the log says in the store row of
+    /// the part.
+    #[must_use]
+    pub const fn remade(&self) -> bool {
+        matches!(self, Self::Lost { .. } | Self::Damaged { .. })
+    }
 }
 
 /// What the step found of the part `serials`.
@@ -353,6 +435,11 @@ impl OpenedState {
     /// The staging leftovers that the step deleted, and the publication that it finished.
     pub fn at_start(&self) -> &publish::AtStart {
         &self.at_start
+    }
+
+    /// What the step found of the part `query_log`. The log opens the part itself, after the step.
+    pub fn query_log_found(&self) -> &QueryLogFound {
+        &self.query_log
     }
 
     /// Open the part `record_times`, with what the step found of it and the rows that its checks
@@ -558,8 +645,9 @@ pub fn open_at_start(
     older_accounts(state_root);
     older_witness(state_root);
     older_ledger(state_root);
+    self::query_log::older_part(state_root);
     let file = state_root.join(part::FILE);
-    let (times, witness, control) = match stands(&file)? {
+    let (times, witness, control, query_log) = match stands(&file)? {
         false => {
             let orphans = side_names(&file)
                 .iter()
@@ -575,13 +663,19 @@ pub fn open_at_start(
                 false => Plan::steps(Serials::Plain, Control::Steps),
             };
             let backups = held_off(&mut backups, state_root, waiting)?;
-            let (published, _, control) =
-                fresh(state_root, Kind::Made, &held, backups.as_ref(), &plan)?;
+            let made = fresh(state_root, Kind::Made, &held, backups.as_ref(), &plan)?;
+            let (published, control) = (made.published, made.control);
             let witness = match lost {
                 true => StepWitness::Lost {
                     moved: published.moved.clone(),
                 },
                 false => StepWitness::Made,
+            };
+            let query_log = match lost {
+                true => QueryLogFound::Lost {
+                    moved: published.moved.clone(),
+                },
+                false => QueryLogFound::Made,
             };
             let times = match orphans {
                 false => TimesFound::Made,
@@ -589,7 +683,7 @@ pub fn open_at_start(
                     moved: published.moved,
                 },
             };
-            ((times, BTreeMap::new()), witness, control)
+            ((times, BTreeMap::new()), witness, control, query_log)
         }
         true => {
             // A file with no witness beside the mark: a witness existed, so the part comes back
@@ -605,6 +699,7 @@ pub fn open_at_start(
                         witness,
                         made,
                         control,
+                        log_made,
                     } => {
                         let witness = match (made, witness) {
                             (false, Some((_, rows))) => StepWitness::Read(rows),
@@ -619,6 +714,10 @@ pub fn open_at_start(
                             auth_opened: false,
                             control: Some(control),
                             witness: Some(witness),
+                            query_log: match log_made {
+                                true => QueryLogFound::Made,
+                                false => QueryLogFound::Read,
+                            },
                         });
                     }
                     check::Checked::Damaged { part, problem } => (Some(part), problem),
@@ -640,18 +739,31 @@ pub fn open_at_start(
                 part,
                 problem: &problem,
             };
-            let (moved, made, control) =
-                salvage(state_root, &held, backups.as_ref(), found, serials)?;
+            let made = salvage(state_root, &held, backups.as_ref(), found, serials)?;
+            let (moved, control) = (made.published.moved, made.control);
             let witness = match part {
                 None => StepWitness::Lost {
                     moved: moved.clone(),
                 },
-                Some(_) => salvaged_witness(part, &problem, &moved, made),
+                Some(_) => salvaged_witness(part, &problem, &moved, made.witness),
+            };
+            let query_log = match (part, made.query_log) {
+                (Some(Part::QueryLog), _) => QueryLogFound::Damaged {
+                    moved: moved.clone(),
+                    problem: problem.clone(),
+                },
+                (_, QueryLogMade::Unread { problem }) => QueryLogFound::Damaged {
+                    moved: moved.clone(),
+                    problem,
+                },
+                (_, QueryLogMade::Copied) => QueryLogFound::Read,
+                (_, QueryLogMade::Steps) => QueryLogFound::Made,
             };
             (
                 (TimesFound::Damaged { moved, problem }, BTreeMap::new()),
                 witness,
                 control,
+                query_log,
             )
         }
     };
@@ -664,6 +776,7 @@ pub fn open_at_start(
         auth_opened: false,
         control: Some(control),
         witness: Some(witness),
+        query_log,
     })
 }
 
@@ -845,8 +958,10 @@ pub(crate) struct Found<'a> {
 ///
 /// The part `record_times` comes back empty. The parts `auth` and `control` are copied whole from
 /// the damaged file, which never makes them again. Where one does not copy whole, the new file is
-/// deleted, the damaged file stays as it is, and the salvage refuses. Gives the names that it moved
-/// aside, what it made of the witness, and the version of the ledger that it copied.
+/// deleted, the damaged file stays as it is, and the salvage refuses. The part `query_log` is
+/// copied whole where it reads and is not the damaged part, else it comes back empty. Gives what
+/// the make did: the names that it moved aside, what it made of the witness and of the part of the
+/// query log, and the version of the ledger that it copied.
 ///
 /// # Errors
 ///
@@ -858,7 +973,7 @@ fn salvage(
     backups: Option<&PruneLock>,
     found: Found<'_>,
     serials: Serials,
-) -> Result<(Vec<PathBuf>, SerialsMade, u32), StateFileError> {
+) -> Result<Fresh, StateFileError> {
     let Found { part, problem } = found;
     let damaged = part.map_or("", Part::name);
     tracing::warn!(
@@ -867,20 +982,27 @@ fn salvage(
         damaged,
         problem,
         "the state file does not read whole, so a new file takes its place with the part \
-         record_times empty, the parts auth and control copied whole from the file, and the \
-         serial witness copied whole where it reads, else made with the mark of a lost \
-         history, and the damaged file goes aside"
+         record_times empty, the parts auth and control copied whole from the file, the serial \
+         witness copied whole where it reads, else made with the mark of a lost history, and the \
+         part query_log copied whole where it reads, else empty, and the damaged file goes aside"
     );
     // The file of the node goes aside with what it holds of the accounts: the publication gives it
     // and its side files the mode of a database before it moves them.
     let accounts = (state_root.join(part::FILE), Source::Whole);
+    let query_log = match part {
+        Some(Part::QueryLog) => QueryLogHow::Steps,
+        _ => QueryLogHow::Copied {
+            from: state_root.join(part::FILE),
+            source: Source::Whole,
+        },
+    };
     let plan = Plan {
         accounts: Some(accounts),
         control: Control::Copied(state_root.join(part::FILE)),
         serials,
+        query_log,
     };
     fresh(state_root, Kind::Salvage, held, backups, &plan)
-        .map(|(published, serials, control)| (published.moved, serials, control))
 }
 
 /// How [`fresh`] makes the parts of a new file. The times always come back empty, by their steps.
@@ -895,6 +1017,8 @@ struct Plan {
     /// How the part `serials` is made. Where the ledger is copied, a copy of the witness that finds
     /// no part goes by the mark `witness_since` of the copied ledger.
     serials: Serials,
+    /// How the part `query_log` is made. A copy that does not read makes it empty.
+    query_log: QueryLogHow,
 }
 
 impl Plan {
@@ -905,8 +1029,21 @@ impl Plan {
             accounts: None,
             control,
             serials,
+            query_log: QueryLogHow::Steps,
         }
     }
+}
+
+/// What [`fresh`] did.
+struct Fresh {
+    /// What the publication moved.
+    published: publish::Published,
+    /// What the make did with the witness.
+    witness: SerialsMade,
+    /// The version of the ledger before its steps.
+    control: u32,
+    /// What the make did with the part of the query log.
+    query_log: QueryLogMade,
 }
 
 /// How [`fresh`] makes the part `control`, the ledger.
@@ -942,15 +1079,14 @@ fn made_ledger(connection: &Connection, new: &Path, how: &Control) -> Result<u32
 /// Make `state.sqlite.new` whole, with every part of [`PARTS`] at the steps of this build, each as
 /// `plan` says, close it, and publish it as `kind`. A new file that does not publish is deleted
 /// where the make, the steps or the copy fail, as a staging leftover: the next start would delete
-/// it too. Gives what the publication moved, what the make did with the witness, and the version of
-/// the ledger before its steps.
+/// it too.
 fn fresh(
     state_root: &Path,
     kind: Kind,
     held: &AuthLock,
     backups: Option<&PruneLock>,
     plan: &Plan,
-) -> Result<(publish::Published, SerialsMade, u32), StateFileError> {
+) -> Result<Fresh, StateFileError> {
     let _ = backups;
     let new = state_root.join(kind.new_file());
     let made = part::make(&new)
@@ -958,6 +1094,7 @@ fn fresh(
         .and_then(|connection| {
             let mut witness = SerialsMade::Left;
             let mut control = 0;
+            let mut query_log = QueryLogMade::Steps;
             for (part, steps) in PARTS {
                 match (part, &plan.accounts) {
                     (Part::Auth, Some((source, shape))) => {
@@ -979,6 +1116,14 @@ fn fresh(
                         };
                         witness = serials::made(&connection, &new, &how)?;
                     }
+                    (Part::QueryLog, _) => {
+                        query_log = self::query_log::made(
+                            &connection,
+                            &new,
+                            &plan.query_log,
+                            self::query_log::Unread::Empty,
+                        )?;
+                    }
                     _ => {
                         part::migrate_part(&connection, &new, part, steps)?;
                     }
@@ -987,9 +1132,9 @@ fn fresh(
             connection
                 .close()
                 .map_err(|(_, error)| StoreError::unopenable(&new, &error))?;
-            Ok((witness, control))
+            Ok((witness, control, query_log))
         });
-    let (witness, control) = match made {
+    let (witness, control, query_log) = match made {
         Ok(made) => made,
         Err(error) => {
             for name in std::iter::once(new.clone()).chain(side_names(&new)) {
@@ -998,7 +1143,12 @@ fn fresh(
             return Err(error);
         }
     };
-    Ok((publish::publish(state_root, kind, held)?, witness, control))
+    Ok(Fresh {
+        published: publish::publish(state_root, kind, held)?,
+        witness,
+        control,
+        query_log,
+    })
 }
 
 /// Copy the part `auth` of `source` into the new file `new`, open on `connection`, and bring it to

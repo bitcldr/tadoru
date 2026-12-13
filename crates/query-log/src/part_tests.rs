@@ -1,19 +1,24 @@
 //! The tests of the part `query_log`: the ids of each start against each loss of the part, of the
-//! newest frames and of the clock, the rule of a loss, the make, and the records of the redactions.
+//! newest frames and of the clock, the open of the part in the state file, its writes in the write
+//! queue, the judges of its rows, and the records of the redactions. The salvage of a part that
+//! does not read is a step of the start of the server, whose tests are in `state`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 use std::sync::Arc;
 
 use rusqlite::Connection;
-use rustix::io::Errno;
+use sqlite_base::write::WriteQueue;
 
 use crate::Column;
-use crate::durable::hooks::Recorder;
-use crate::durable::{DurableError, Step, Tree, Untrusted};
+use crate::durable::Tree;
 use crate::part::hooks;
-use crate::part::{Again, Began, Exhausted, Log, Part, PartError, Redaction, Started, StoreId};
+use crate::part::{
+    Again, Began, Exhausted, FoundRecord, Log, Part, PartError, Redaction, Started, StoreId,
+    judge_record,
+};
 use crate::{Hold, KeepBackupsOut, StoreError};
 
 /// 2 December 2025, 18:13:20 UTC, in milliseconds.
@@ -26,23 +31,30 @@ fn free() -> Arc<dyn KeepBackupsOut> {
     Arc::new(|| Ok(Some(Box::new(()) as Hold)))
 }
 
-/// A state root with the folder of the store in it.
+/// A state root with the folder of the store in it, and its state file with the part, as the step
+/// of the start of the server makes it.
 fn root() -> (tempfile::TempDir, Tree) {
     let root = tempfile::tempdir().unwrap();
     let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
+    crate::testing::state_file(root.path());
     (root, tree)
 }
 
+/// The state root above `tree`.
+fn state(tree: &Tree) -> &Path {
+    tree.path().parent().unwrap()
+}
+
 fn start(tree: &Tree, log: Log, now_ms: i64) -> Result<Started, PartError> {
-    let out = tree.backups_out().unwrap().unwrap();
-    Part::start(tree, &out, log, now_ms)
+    Part::start(state(tree), WriteQueue::of_the_process(), log, now_ms)
 }
 
+/// The state file that holds the part.
 fn file(tree: &Tree) -> std::path::PathBuf {
-    tree.path().join("state.sqlite")
+    state(tree).join("state.sqlite")
 }
 
-/// A connection of the test to the file of the part, with no authorizer.
+/// A connection of the test to the state file, with no authorizer.
 fn raw(tree: &Tree) -> Connection {
     Connection::open(file(tree)).unwrap()
 }
@@ -67,12 +79,14 @@ fn records(tree: &Tree) -> i64 {
         .unwrap()
 }
 
-/// Each file of the folder of the part, with its bytes.
+/// Each file of the state root, with its bytes, the index of the log left out: an open to read
+/// alone takes its marks there.
 fn files(tree: &Tree) -> Vec<(String, Vec<u8>)> {
-    let mut found: Vec<(String, Vec<u8>)> = std::fs::read_dir(tree.path())
+    let mut found: Vec<(String, Vec<u8>)> = std::fs::read_dir(state(tree))
         .unwrap()
         .map(|entry| entry.unwrap())
         .filter(|entry| entry.file_type().unwrap().is_file())
+        .filter(|entry| !entry.file_name().to_string_lossy().ends_with("-shm"))
         .map(|entry| {
             let name = entry.file_name().into_string().unwrap();
             (name, std::fs::read(entry.path()).unwrap())
@@ -88,6 +102,7 @@ fn log(store: StoreId, newest: u64) -> Log {
         store: Some(store),
         newest: Some(newest),
         made: None,
+        remade: false,
     }
 }
 
@@ -103,16 +118,17 @@ fn redaction(who: &str) -> Redaction {
     }
 }
 
-/// Delete the file of the part and its side files, as a loss of the part does.
+/// Make the part again, empty, as the step of a start makes it after a loss of the state file.
 fn lose(tree: &Tree) {
     for name in ["state.sqlite", "state.sqlite-wal", "state.sqlite-shm"] {
-        let _ = std::fs::remove_file(tree.path().join(name));
+        let _ = std::fs::remove_file(state(tree).join(name));
     }
+    crate::testing::state_file(state(tree));
 }
 
 // --- The ids of a start --------------------------------------------------------------------
 
-/// A first start makes the part in its own file, and gives its first id at the clock line, only
+/// A first start writes the part in the state file, and gives its first id at the clock line, only
 /// once the end of its range is in the file. Break: write `first` in place of `end` in `begin`, or
 /// drop the clock line from `first_id`.
 #[test]
@@ -136,7 +152,7 @@ fn a_first_start_makes_the_part_and_reserves_its_range_at_the_clock_line() {
         .query_row("PRAGMA application_id", [], |row| row.get(0))
         .unwrap();
     assert_eq!(id, 0x5444_5354);
-    assert!(!tree.path().join("state.sqlite.make").exists());
+    assert!(!tree.path().join("state.sqlite").exists());
 }
 
 /// A new log takes the store that the start of the segments wrote into its first head, and a log
@@ -149,6 +165,7 @@ fn a_new_log_takes_the_store_of_the_head_that_the_segments_made() {
         store: None,
         newest: None,
         made: Some(made),
+        remade: false,
     };
     let started = start(&tree, log, NOW).unwrap();
     assert_eq!(started.store, made);
@@ -158,6 +175,7 @@ fn a_new_log_takes_the_store_of_the_head_that_the_segments_made() {
         store: Some(made),
         newest: None,
         made: Some(StoreId::of_bytes([8; 16])),
+        remade: false,
     };
     assert_eq!(start(&tree, named, NOW).unwrap().store, made);
 }
@@ -175,6 +193,7 @@ fn a_restart_goes_on_at_the_reserved_end() {
         store: Some(store),
         newest: None,
         made: None,
+        remade: false,
     };
     let again = start(&tree, segment, NOW).unwrap();
     assert_eq!(again.ids.next(), 1_807_051_981_848_576);
@@ -363,7 +382,7 @@ fn a_commit_that_fails_gives_no_ids_and_a_retry_starts_at_the_durable_end() {
     assert_eq!(reserved(&tree), 3_145_729);
 }
 
-// --- The rule of a loss ---------------------------------------------------------------------
+// --- The open of the part in the state file -----------------------------------------------
 
 /// Start once, record a redaction, and give the store and the tree back.
 fn started_with_a_record() -> (tempfile::TempDir, Tree, StoreId) {
@@ -375,449 +394,385 @@ fn started_with_a_record() -> (tempfile::TempDir, Tree, StoreId) {
     (root, tree, store)
 }
 
-/// A start over a damaged part makes it again, empty, says that it was lost, and goes on above the
-/// newest frame. Break: give back the error of a damaged part in place of a make.
-fn made_again(tree: &Tree, store: StoreId) {
-    let again = start(tree, log(store, 70), 0).unwrap();
-    assert!(again.made.lost, "a damaged part is a lost part");
-    assert_eq!(again.ids.next(), 1_048_647);
-    assert_eq!(again.began, Began::Again(Again::Lost));
-    assert_eq!(again.part.redactions().unwrap(), []);
-}
-
-fn write_over(tree: &Tree, bytes: &[u8]) {
-    lose(tree);
-    std::fs::write(file(tree), bytes).unwrap();
-}
-
+/// A start with no state file refuses, and makes no file in the state root or in the tree: only
+/// the step of the start of the server makes it. Break: make the file where none stands.
 #[test]
-fn a_part_of_garbage_is_made_again() {
-    let (_root, tree, store) = started_with_a_record();
-    write_over(&tree, &[0xA5; 8192]);
-    made_again(&tree, store);
+fn a_start_of_the_part_opens_the_state_file_and_makes_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
+    let refused = start(&tree, Log::default(), NOW).unwrap_err();
+    assert!(
+        matches!(refused, PartError::Store(StoreError::NoStateFile { .. })),
+        "{refused}"
+    );
+    assert!(!root.path().join("state.sqlite").exists());
+    assert!(!tree.path().join("state.sqlite").exists());
 }
 
+/// A state file of an earlier build, with its other parts and no part of the query log, refuses a
+/// start of the part, which says to start the server once and changes no byte of the file or of its
+/// log. The file is in write-ahead logging, once with frames in its `-wal` under an open
+/// connection, and once closed, with no `-wal`: there the refusal leaves no `-wal` either. Breaks:
+/// open with `open_part`, which makes the part; take no empty `-wal` away after the refusal of the
+/// version.
 #[test]
-fn a_part_of_zeros_is_made_again() {
-    let (_root, tree, store) = started_with_a_record();
-    write_over(&tree, &[0; 4096]);
-    made_again(&tree, store);
+fn a_start_of_the_part_on_a_file_of_four_parts_refuses_and_changes_nothing() {
+    for closed in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
+        let path = root.path().join("state.sqlite");
+        let connection = sqlite_base::part::make(&path).unwrap();
+        let other = [sqlite_base::open::Migration {
+            version: 1,
+            statements: "CREATE TABLE commands (id INTEGER PRIMARY KEY) STRICT",
+        }];
+        sqlite_base::part::migrate_part(
+            &connection,
+            &path,
+            sqlite_base::part::Part::Control,
+            &other,
+        )
+        .unwrap();
+        connection
+            .execute_batch(
+                "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+                 INSERT INTO commands VALUES (1);",
+            )
+            .unwrap();
+        // The close as the last connection folds the log and deletes it.
+        let connection = (!closed).then_some(connection);
+        let wal = state(&tree).join("state.sqlite-wal");
+        let before = files(&tree);
+        assert_eq!(
+            before
+                .iter()
+                .any(|(name, bytes)| name == "state.sqlite-wal" && !bytes.is_empty()),
+            !closed,
+            "closed {closed}: {:?}",
+            before.iter().map(|(name, _)| name).collect::<Vec<_>>()
+        );
+        let refused = start(&tree, Log::default(), NOW).unwrap_err();
+        let words = refused.to_string();
+        assert!(
+            matches!(refused, PartError::Store(StoreError::Refused { .. })),
+            "closed {closed}: {words}"
+        );
+        assert!(
+            words.contains("Start the server once"),
+            "closed {closed}: {words}"
+        );
+        assert_eq!(files(&tree), before, "closed {closed}");
+        assert_eq!(wal.exists(), !closed, "closed {closed}");
+        drop(connection);
+    }
 }
 
+/// A part whose rows break their rule, written past the checks of SQLite, refuses the start of the
+/// log as damage, and keeps every byte: the next start of the server salvages it. Break: clear the
+/// rows in place, or drop the check of the length of the store, of `lost`, or of the bounds of the
+/// end.
 #[test]
-fn an_empty_part_is_made_again() {
-    let (_root, tree, store) = started_with_a_record();
-    write_over(&tree, &[]);
-    made_again(&tree, store);
-}
-
-/// A database of the state file with no table of versions is a part damaged.
-#[test]
-fn a_part_with_no_table_of_versions_is_made_again() {
-    let (_root, tree, store) = started_with_a_record();
-    raw(&tree).execute_batch("DROP TABLE schema_parts").unwrap();
-    made_again(&tree, store);
-}
-
-/// Each row that breaks its rule, written past the checks of SQLite. The integrity check finds
-/// each, and so does the check of the rows. Break: drop the integrity check together with the
-/// check of the length of the store, of `lost`, or of the bounds of the end, in `check`.
-#[test]
-fn a_row_that_breaks_its_rule_is_damage() {
+fn a_damaged_part_at_the_start_of_the_log_refuses_and_changes_nothing() {
     for statement in [
         "UPDATE query_log_store SET store = zeroblob(15)",
         "UPDATE query_log_store SET lost = 2",
         "UPDATE query_log_ids SET reserved = 0",
         "UPDATE query_log_ids SET reserved = 9007199254740993",
     ] {
-        let (_root, tree, store) = started_with_a_record();
+        let (_root, tree, _) = started_with_a_record();
         raw(&tree)
             .execute_batch(&format!(
                 "PRAGMA ignore_check_constraints = ON; {statement}"
             ))
             .unwrap();
-        made_again(&tree, store);
+        let before = files(&tree);
+        let refused = start(&tree, Log::default(), 0).unwrap_err();
+        assert!(
+            matches!(refused, PartError::Store(StoreError::NotADatabase { .. })),
+            "{statement}: {refused}"
+        );
+        assert_eq!(files(&tree), before, "{statement}");
     }
 }
 
-/// A page of a table that does not read is damage. The integrity check and the read of the rows
-/// each find it. Break: drop the loop of the integrity check, and map a damaged read of a row to
-/// an error that is no loss.
-#[test]
-fn a_damaged_page_of_a_table_is_made_again() {
-    let (_root, tree, store) = started_with_a_record();
-    let page: i64 = raw(&tree)
-        .query_row(
-            "SELECT rootpage FROM sqlite_master WHERE name = 'query_log_ids'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(!tree.path().join("state.sqlite-wal").exists());
-    let mut bytes = std::fs::read(file(&tree)).unwrap();
-    let at = usize::try_from(page - 1).unwrap() * 4096;
-    bytes[at..at + 4096].fill(0xA5);
-    std::fs::write(file(&tree), &bytes).unwrap();
-    made_again(&tree, store);
+/// The two refusals of a start that the rows of the part give, each with the statement that makes
+/// it: a store row that breaks its rule, and a reserved end that leaves no room for a range.
+const REFUSED_BY_THE_ROWS: [(&str, bool); 2] = [
+    ("UPDATE query_log_store SET lost = 2", false),
+    ("UPDATE query_log_ids SET reserved = 9007199254740992", true),
+];
+
+/// Whether `refused` is the refusal of the rows that `exhausted` names: no room for the ids, or
+/// damage.
+fn refused_by_the_rows(refused: &PartError, exhausted: bool) -> bool {
+    match exhausted {
+        true => matches!(refused, PartError::Exhausted(_)),
+        false => matches!(refused, PartError::Store(StoreError::NotADatabase { .. })),
+    }
 }
 
-/// Each table of the part that is missing at its version is damage. Break: drop the check of the
-/// tables in `check`, so the integrity check of a missing table fails and the start refuses.
+/// A part in a file in rollback-journal mode whose rows refuse the start of the log keeps every
+/// byte: the file stays in its mode, with no `-wal`. Break: open to write before the judge of the
+/// rows, which turns the file to write-ahead logging.
 #[test]
-fn a_missing_table_of_the_part_is_made_again() {
-    for table in ["query_log_store", "query_log_ids", "query_log_redactions"] {
-        let (_root, tree, store) = started_with_a_record();
+fn a_refusal_by_the_rows_keeps_a_file_in_rollback_journal_mode_as_it_was() {
+    for (statement, exhausted) in REFUSED_BY_THE_ROWS {
+        let (_root, tree, _) = started_with_a_record();
         raw(&tree)
-            .execute_batch(&format!("DROP TABLE {table}"))
+            .execute_batch(&format!(
+                "PRAGMA journal_mode = DELETE; PRAGMA ignore_check_constraints = ON; {statement}"
+            ))
             .unwrap();
-        made_again(&tree, store);
+        let before = files(&tree);
+        assert!(
+            before.iter().all(|(name, _)| name == "state.sqlite"),
+            "{statement}: {:?}",
+            before.iter().map(|(name, _)| name).collect::<Vec<_>>()
+        );
+        let refused = start(&tree, Log::default(), 0).unwrap_err();
+        assert!(
+            refused_by_the_rows(&refused, exhausted),
+            "{statement}: {refused}"
+        );
+        assert_eq!(files(&tree), before, "{statement}");
+    }
+}
+
+/// A part whose rows refuse the start of the log from frames of a `-wal` that no checkpoint folded
+/// into the file keeps every byte of the file and of its `-wal`. Break: open to write before the
+/// judge of the rows, whose close as the last connection folds the log into the file.
+#[test]
+fn a_refusal_by_the_rows_keeps_a_log_that_no_checkpoint_folded() {
+    for (statement, exhausted) in REFUSED_BY_THE_ROWS {
+        let (_root, tree, _) = started_with_a_record();
+        let wal = state(&tree).join("state.sqlite-wal");
+        let writer = raw(&tree);
+        writer
+            .execute_batch(&format!(
+                "PRAGMA wal_autocheckpoint = 0; PRAGMA ignore_check_constraints = ON; {statement}"
+            ))
+            .unwrap();
+        let (file_bytes, log) = (
+            std::fs::read(file(&tree)).unwrap(),
+            std::fs::read(&wal).unwrap(),
+        );
+        assert!(!log.is_empty(), "{statement}");
+        // The close folds the log and deletes it, so the image comes back as the writer left it.
+        drop(writer);
+        std::fs::write(file(&tree), &file_bytes).unwrap();
+        std::fs::write(&wal, &log).unwrap();
+        let _ = std::fs::remove_file(state(&tree).join("state.sqlite-shm"));
+        let before = files(&tree);
+        let refused = start(&tree, Log::default(), 0).unwrap_err();
+        assert!(
+            refused_by_the_rows(&refused, exhausted),
+            "{statement}: {refused}"
+        );
+        assert_eq!(files(&tree), before, "{statement}");
+        assert_eq!(std::fs::read(&wal).unwrap(), log, "{statement}");
     }
 }
 
 /// A read of a row that fails for the disk, a lock, the memory or the protocol of the lock is no
-/// damage: the start gives the error and the part keeps its end and its record. A read that SQLite
-/// calls damaged, the control, makes the part again. Break: map every error of a read of a row to
-/// `Unreadable`.
+/// damage: the start gives the error, and the part keeps its end and its record. A read that SQLite
+/// calls damaged gives damage. Neither changes the part. Break: map every error of a read of a row
+/// to `Unreadable`.
 #[test]
-fn a_read_that_fails_for_another_cause_than_damage_keeps_the_part() {
+fn a_read_that_fails_at_the_start_changes_nothing() {
     for code in [
         rusqlite::ffi::SQLITE_IOERR,
         rusqlite::ffi::SQLITE_BUSY,
         rusqlite::ffi::SQLITE_NOMEM,
         rusqlite::ffi::SQLITE_PROTOCOL,
+        rusqlite::ffi::SQLITE_CORRUPT,
     ] {
         let (_root, tree, _) = started_with_a_record();
         hooks::fail_next_read(code);
         let refused = start(&tree, Log::default(), 0).unwrap_err();
-        assert!(
-            matches!(refused, PartError::Store(StoreError::Unopenable { .. })),
-            "{code}: {refused}"
-        );
+        match code {
+            rusqlite::ffi::SQLITE_CORRUPT => assert!(
+                matches!(refused, PartError::Store(StoreError::NotADatabase { .. })),
+                "{code}: {refused}"
+            ),
+            _ => assert!(
+                matches!(refused, PartError::Store(StoreError::Unopenable { .. })),
+                "{code}: {refused}"
+            ),
+        }
         assert_eq!(reserved(&tree), 1_048_577, "{code}");
         assert_eq!(records(&tree), 1, "{code}");
-        assert!(!tree.path().join("state.sqlite.make").exists());
     }
-    let (_root, tree, store) = started_with_a_record();
-    hooks::fail_next_read(rusqlite::ffi::SQLITE_CORRUPT);
-    made_again(&tree, store);
 }
 
-/// A side file that is no regular file, beside the part, makes the start refuse before it deletes
-/// anything: the part keeps its end and its record. So does a damaged part beside it. Break: drop
-/// the check of the names before the first remove of `make`.
+/// A start after the step of the start of the server made the part again from a loss says so in
+/// the store row, also with no segment of the log. Break: leave `remade` out of the loss.
 #[test]
-fn a_side_file_that_is_no_file_refuses_before_anything_goes() {
-    let (_root, tree, _) = started_with_a_record();
-    std::fs::create_dir(tree.path().join("state.sqlite-wal")).unwrap();
-    assert!(start(&tree, Log::default(), 0).is_err());
-    std::fs::remove_dir(tree.path().join("state.sqlite-wal")).unwrap();
-    assert_eq!(reserved(&tree), 1_048_577);
-    assert_eq!(records(&tree), 1);
-
-    let (_root, tree, _) = started_with_a_record();
-    write_over(&tree, &[0xA5; 8192]);
-    std::fs::create_dir(tree.path().join("state.sqlite-journal")).unwrap();
-    let refused = start(&tree, Log::default(), 0).unwrap_err();
-    assert!(
-        matches!(
-            refused,
-            PartError::Durable(DurableError::Untrusted {
-                why: Untrusted::NotAFile,
-                ..
-            })
-        ),
-        "{refused}"
-    );
-    assert_eq!(std::fs::read(file(&tree)).unwrap(), [0xA5; 8192]);
-}
-
-/// A part file whose main header holds the application id of the state file, beside a committed
-/// write-ahead log that holds another one, is a database of another program: the start refuses and
-/// every file stays as it was. Break: read the application id of the main file alone in `ours`.
-#[test]
-fn a_log_of_another_program_beside_the_part_stays() {
+fn a_start_made_again_from_damage_says_lost() {
     let (_root, tree) = root();
-    let other = tempfile::tempdir().unwrap();
-    let path = other.path().join("other.sqlite");
-    let writer = Connection::open(&path).unwrap();
-    writer
-        .execute_batch(
-            "PRAGMA application_id = 1413763924; CREATE TABLE schema_parts (x);
-             PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
-             PRAGMA application_id = 305419896; CREATE TABLE mine (x);",
-        )
-        .unwrap();
-    std::fs::copy(&path, file(&tree)).unwrap();
-    std::fs::copy(
-        other.path().join("other.sqlite-wal"),
-        tree.path().join("state.sqlite-wal"),
-    )
-    .unwrap();
-    drop(writer);
-    assert_eq!(&std::fs::read(file(&tree)).unwrap()[68..72], b"TDST");
-    let before = files(&tree);
-    let refused = start(&tree, Log::default(), 0).unwrap_err();
-    assert!(
-        matches!(
-            refused,
-            PartError::Store(StoreError::NotTheStateFile { .. })
-        ),
-        "{refused}"
-    );
-    assert_eq!(files(&tree), before);
-}
-
-/// The same with a hot journal that puts back a first page of another program: the start refuses
-/// and every file stays as it was. Break: read the application id of the main file alone in `ours`.
-#[test]
-fn a_hot_journal_of_another_program_beside_the_part_stays() {
-    let (_root, tree) = root();
-    let other = tempfile::tempdir().unwrap();
-    let path = other.path().join("other.sqlite");
-    let writer = Connection::open(&path).unwrap();
-    writer
-        .execute_batch(
-            "PRAGMA journal_mode = DELETE; PRAGMA application_id = 305419896;
-             CREATE TABLE mine (x);
-             PRAGMA cache_size = 1; PRAGMA cache_spill = 1;
-             BEGIN;
-             PRAGMA application_id = 1413763924;
-             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
-             INSERT INTO mine SELECT zeroblob(500) FROM n;",
-        )
-        .unwrap();
-    let journal = std::fs::read(other.path().join("other.sqlite-journal")).unwrap();
-    assert!(
-        !journal.is_empty(),
-        "the transaction spilled into its journal"
-    );
-    let mut main = std::fs::read(&path).unwrap();
-    main[68..72].copy_from_slice(b"TDST");
-    std::fs::write(file(&tree), &main).unwrap();
-    std::fs::write(tree.path().join("state.sqlite-journal"), &journal).unwrap();
-    writer.execute_batch("ROLLBACK").unwrap();
-    drop(writer);
-    let before = files(&tree);
-    let refused = start(&tree, Log::default(), 0).unwrap_err();
-    assert!(
-        matches!(
-            refused,
-            PartError::Store(StoreError::NotTheStateFile { .. })
-        ),
-        "{refused}"
-    );
-    assert_eq!(files(&tree), before);
-}
-
-/// A part of the state file with no table of versions, beside a journal whose header a commit
-/// zeroed, as a journal of `PERSIST` leaves it, is the part, damaged: the open read the application
-/// id of the state file through SQLite, which plays back no such journal, so it settled whose file
-/// it is, and the start makes the part again. A database of another program beside the same
-/// journal stays. Break: drop the check of `settled` in `open`, or let it take any refusal.
-#[test]
-fn a_damaged_part_beside_a_cold_journal_is_made_again() {
-    let mut journal = vec![0u8; 28];
-    journal.extend_from_slice(&[0x5A; 4096]);
-    let (_root, tree, store) = started_with_a_record();
-    raw(&tree).execute_batch("DROP TABLE schema_parts").unwrap();
-    std::fs::write(tree.path().join("state.sqlite-journal"), &journal).unwrap();
-    made_again(&tree, store);
-
-    let (_root, tree) = root();
-    raw(&tree)
-        .execute_batch("PRAGMA application_id = 305419896; CREATE TABLE mine (x);")
-        .unwrap();
-    std::fs::write(tree.path().join("state.sqlite-journal"), &journal).unwrap();
-    let before = files(&tree);
-    let refused = start(&tree, Log::default(), 0).unwrap_err();
-    assert!(
-        matches!(
-            refused,
-            PartError::Store(StoreError::NotTheStateFile { .. })
-        ),
-        "{refused}"
-    );
-    assert_eq!(files(&tree), before);
-}
-
-/// A write-ahead log of another database beside a missing part goes before the new file takes the
-/// name, so SQLite never replays it into the new part. Break: drop the remove of the side files in
-/// `make`.
-#[test]
-fn a_stale_log_beside_a_missing_part_goes_first() {
-    let (_root, tree) = root();
-    let other = tempfile::tempdir().unwrap();
-    let path = other.path().join("other.sqlite");
-    let writer = Connection::open(&path).unwrap();
-    writer
-        .execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
-             CREATE TABLE stranger (x); INSERT INTO stranger VALUES (1);",
-        )
-        .unwrap();
-    std::fs::copy(
-        other.path().join("other.sqlite-wal"),
-        tree.path().join("state.sqlite-wal"),
-    )
-    .unwrap();
-    drop(writer);
-
-    let started = start(&tree, Log::default(), 0).unwrap();
-    assert_eq!(started.ids.next(), 1);
+    let remade = Log {
+        remade: true,
+        ..Log::default()
+    };
+    let started = start(&tree, remade, NOW).unwrap();
+    assert!(started.made.lost);
     drop(started);
-    let names: Vec<String> = raw(&tree)
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
+    let lost: i64 = raw(&tree)
+        .query_row("SELECT lost FROM query_log_store", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(
-        names,
-        [
-            "query_log_ids",
-            "query_log_redactions",
-            "query_log_store",
-            "schema_parts"
-        ]
-    );
+    assert_eq!(lost, 1);
+    // The next start keeps the row of the make.
+    assert!(start(&tree, Log::default(), NOW).unwrap().made.lost);
 }
 
-/// A make that a cut left, with its journal, is deleted and made again. Break: drop the remove of
-/// the staged file in `make`.
-#[test]
-fn a_make_that_a_cut_left_is_made_again() {
-    let (_root, tree) = root();
-    std::fs::write(tree.path().join("state.sqlite.make"), [7; 300]).unwrap();
-    std::fs::write(tree.path().join("state.sqlite.make-journal"), [9; 600]).unwrap();
-    let started = start(&tree, Log::default(), 0).unwrap();
-    assert_eq!(started.ids.next(), 1);
-    assert!(!tree.path().join("state.sqlite.make").exists());
-    assert!(!tree.path().join("state.sqlite.make-journal").exists());
+/// A queue of the write queue of a test, which lives as long as the process.
+fn own_queue() -> &'static WriteQueue {
+    Box::leak(Box::new(WriteQueue::new()))
 }
 
-/// Each refusal that is no loss gives its error and leaves the file as it was: a database of
-/// another program, a part of a later build, and the marker of a publication. Break: count
-/// `PartFromTheFuture` as a loss, or drop `foreign`, or the check of the markers.
+/// A write of the part waits for its place in the write queue, behind a writer of another part,
+/// and at its deadline it fails and writes nothing. Break: `BEGIN IMMEDIATE` outside the queue,
+/// so the reservation commits at once.
 #[test]
-fn a_refusal_that_is_no_loss_changes_nothing() {
+fn a_write_of_the_part_waits_in_the_write_queue_of_the_process() {
     let (_root, tree) = root();
-    let stranger = raw(&tree);
-    stranger
-        .execute_batch("PRAGMA application_id = 305419896; CREATE TABLE mine (x);")
-        .unwrap();
-    drop(stranger);
-    let before = std::fs::read(file(&tree)).unwrap();
-    let refused = start(&tree, Log::default(), 0).unwrap_err();
+    let queue = own_queue();
+    let Started {
+        mut part, mut ids, ..
+    } = Part::start(state(&tree), queue, Log::default(), 0).unwrap();
+    // A writer of another file holds the one place of the queue until the test lets it go.
+    let other = tempfile::tempdir().unwrap();
+    let other = crate::testing::state_file(other.keep().as_path());
+    let (held, holding) = std::sync::mpsc::channel();
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let mut connection = Connection::open(&other).unwrap();
+        queue
+            .ask()
+            .write(&mut connection, |_| {
+                held.send(()).unwrap();
+                let _ = gone.recv_timeout(std::time::Duration::from_secs(30));
+                Ok(())
+            })
+            .unwrap();
+    });
+    holding.recv().unwrap();
+    let began = std::time::Instant::now();
+    let refused = part.reserve(ids.end()).unwrap_err();
     assert!(
-        matches!(
-            refused,
-            PartError::Store(StoreError::NotTheStateFile { .. })
-        ),
+        began.elapsed() >= sqlite_base::write::WRITE_WAIT,
         "{refused}"
     );
-    assert_eq!(std::fs::read(file(&tree)).unwrap(), before);
+    assert!(refused.to_string().contains("deadline"), "{refused}");
+    assert_eq!(reserved(&tree), 1_048_577);
+    go.send(()).unwrap();
+    holder.join().unwrap();
+    ids.extend(part.reserve(ids.end()).unwrap());
+    assert_eq!(reserved(&tree), 2_097_153);
+}
 
+/// A take of the mutex of another part inside a write of the part is a fault that a build with
+/// debug assertions stops: the writer thread holds the mark of the part for the whole write.
+/// Break: no mark around the write.
+#[cfg(debug_assertions)]
+#[test]
+fn a_take_of_the_mutex_of_another_part_inside_a_write_of_the_query_log_panics() {
+    let (_root, tree) = root();
+    let Started { mut part, ids, .. } = start(&tree, Log::default(), 0).unwrap();
+    hooks::inside_the_next_write(|| {
+        drop(sqlite_base::write::mark(
+            sqlite_base::part::Part::Auth,
+            1,
+            sqlite_base::write::Take::Alone,
+        ));
+    });
+    let end = ids.end();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| part.reserve(end)));
+    let words = panicked.unwrap_err();
+    let words = words
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| words.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(words.contains("holds the mutex of query_log"), "{words}");
+}
+
+/// A read of the records holds the authorizer of the part: a table of the part that a view put
+/// over another table refuses the read, where an open with no authorizer gives the rows of that
+/// table. Break: the open of the file with no authorizer.
+#[test]
+fn a_reader_of_the_records_reaches_no_other_table() {
     let (_root, tree, _) = started_with_a_record();
     raw(&tree)
-        .execute_batch("UPDATE schema_parts SET version = 99 WHERE part = 'query_log'")
+        .execute_batch(
+            "BEGIN;
+             CREATE TABLE accounts AS SELECT * FROM query_log_redactions;
+             UPDATE accounts SET who = 'a secret';
+             DROP TABLE query_log_redactions;
+             CREATE VIEW query_log_redactions AS SELECT * FROM accounts;
+             COMMIT;",
+        )
         .unwrap();
-    let refused = start(&tree, Log::default(), 0).unwrap_err();
-    assert!(
-        matches!(
-            refused,
-            PartError::Store(StoreError::PartFromTheFuture { found: 99, .. })
-        ),
-        "{refused}"
-    );
-    let kept: i64 = raw(&tree)
-        .query_row("SELECT count(*) FROM query_log_redactions", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(kept, 1);
+    let read = crate::part::read_redactions(state(&tree), None);
+    assert!(read.is_err(), "{read:?}");
+}
 
-    for marker in ["state.sqlite.aside", "state.sqlite.aside.new"] {
-        let (_root, tree) = root();
-        std::fs::write(tree.path().join(marker), b"").unwrap();
-        let refused = start(&tree, Log::default(), 0).unwrap_err();
-        assert!(
-            matches!(
-                refused,
-                PartError::Store(StoreError::PublicationPending { .. })
-            ),
-            "{refused}"
-        );
-        assert!(!file(&tree).exists(), "a refusal makes no part");
+/// The judge of a record breaks a record whose name of who asked or whose column is not text, or
+/// whose column this build does not know, and keeps a record whose list of deleted files does not
+/// read, with no list. Break: a judge that breaks a record on its list.
+#[test]
+fn the_judge_of_a_record_keeps_a_list_that_does_not_read() {
+    let found = FoundRecord {
+        id: 3,
+        job: 1,
+        request: 0,
+        at: NOW,
+        column: b"name".to_vec(),
+        rows: 2,
+        who: b"admin".to_vec(),
+        deleted: Some(b"[1, 2".to_vec()),
+    };
+    let kept = judge_record(&found).unwrap();
+    assert_eq!((kept.deleted, kept.who.as_str()), (None, "admin"));
+    for broken in [
+        FoundRecord {
+            who: vec![0xc3, 0x28, 0xff],
+            ..found.clone()
+        },
+        FoundRecord {
+            column: vec![0xff],
+            ..found.clone()
+        },
+        FoundRecord {
+            column: b"time".to_vec(),
+            ..found.clone()
+        },
+    ] {
+        let judged = judge_record(&broken).unwrap_err();
+        assert_eq!(judged.table, "query_log_redactions", "{judged}");
     }
 }
 
-// --- The make through the layer of files ---------------------------------------------------
-
-/// The new file takes the name by a rename that replaces nothing and a sync of its folder, after
-/// the old file and its side files went. Break: rename over the name, or skip the sync.
+/// A list of deleted files that does not read leaves its record with no list in a read of the
+/// records and at a start, and the other records and the reserved end stay. Break: a judge that
+/// breaks a record on its list.
 #[test]
-fn a_make_puts_the_whole_file_at_the_name_and_syncs_its_folder() {
-    let root = tempfile::tempdir().unwrap();
-    let recorder = Recorder::attach(root.path());
-    let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
-    std::fs::write(tree.path().join("state.sqlite"), [0xA5; 100]).unwrap();
-    std::fs::write(tree.path().join("state.sqlite-wal"), [0xA5; 100]).unwrap();
-    let mark = recorder.mark();
-    drop(start(&tree, Log::default(), 0).unwrap());
-    assert_eq!(
-        recorder.lines(mark),
-        [
-            "unlink telemetry/state.sqlite",
-            "fsync telemetry",
-            "unlink telemetry/state.sqlite-wal",
-            "fsync telemetry",
-            "rename-noreplace telemetry/state.sqlite.make telemetry/state.sqlite",
-            "fsync telemetry",
-        ]
-    );
+fn a_list_of_deleted_files_that_does_not_read_keeps_its_record() {
+    let (_root, tree, store) = started_with_a_record();
+    raw(&tree)
+        .execute_batch(
+            "INSERT INTO query_log_redactions (job, request, at, column_name, rows, who, deleted)
+             VALUES (9, 0, 1, 'name', 1, 'admin', 'not json')",
+        )
+        .unwrap();
+    let records = crate::part::read_redactions(state(&tree), None).unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].deleted, None);
+    let again = start(&tree, log(store, 0), 0).unwrap();
+    assert!(!again.made.lost);
+    assert_eq!(again.part.redactions().unwrap().len(), 2);
+    drop(again);
+    assert!(reserved(&tree) > 1_048_577);
 }
-
-/// A sync of the folder that fails after the rename gives no ids, and a start after the restart
-/// goes on. Break: give back the ids of a make whose sync failed.
-#[test]
-fn a_failed_sync_of_the_make_gives_no_ids() {
-    let root = tempfile::tempdir().unwrap();
-    let recorder = Recorder::attach(root.path());
-    let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
-    recorder.fail(Step::Sync, "telemetry", Errno::IO);
-    let failed = start(&tree, Log::default(), 0).unwrap_err();
-    assert!(
-        matches!(
-            failed,
-            PartError::Durable(DurableError::Failed {
-                step: Step::Sync,
-                ..
-            })
-        ),
-        "{failed}"
-    );
-    drop(tree);
-    recorder.restart();
-    let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
-    let after = start(&tree, Log::default(), 0).unwrap();
-    assert_eq!(after.ids.next(), 1);
-}
-
-/// A rename that fails leaves no part, and the next start makes it.
-#[test]
-fn a_failed_rename_of_the_make_leaves_no_part() {
-    let root = tempfile::tempdir().unwrap();
-    let recorder = Recorder::attach(root.path());
-    let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
-    recorder.fail(Step::Rename, "telemetry/state.sqlite.make", Errno::IO);
-    assert!(start(&tree, Log::default(), 0).is_err());
-    assert!(!file(&tree).exists());
-    let after = start(&tree, Log::default(), 0).unwrap();
-    assert_eq!(after.ids.next(), 1);
-}
-
-// --- The records of the redactions -----------------------------------------------------------
 
 /// The record of a redaction reads back, the newest first, and a record past the bound pushes out
 /// the oldest. Break: delete at `<=` in `TRIM`, or order the read by `id` up.
@@ -955,48 +910,6 @@ fn the_records_are_keyed_by_job_request_and_column() {
     assert_eq!(part.redactions().unwrap().len(), 3);
 }
 
-/// The table of the records in an older form of migration 1, with no columns of a job or with
-/// no key: `columns` and `key` say which of the two it holds.
-fn older_records(tree: &Tree, columns: bool, key: bool) {
-    let job = match columns {
-        true => "job INTEGER NOT NULL, request INTEGER NOT NULL, deleted TEXT,",
-        false => "",
-    };
-    let unique = match key {
-        true => ", UNIQUE (at, column_name, who)",
-        false => "",
-    };
-    raw(tree)
-        .execute_batch(&format!(
-            "DROP TABLE query_log_redactions;
-             CREATE TABLE query_log_redactions (
-                 id          INTEGER PRIMARY KEY,
-                 {job}
-                 at          INTEGER NOT NULL,
-                 column_name TEXT    NOT NULL CHECK (column_name IN ('name', 'client')),
-                 rows        INTEGER NOT NULL CHECK (rows >= 0),
-                 who         TEXT    NOT NULL CHECK (length(CAST(who AS BLOB)) BETWEEN 1 AND 1024)
-                 {unique}
-             ) STRICT;"
-        ))
-        .unwrap();
-}
-
-/// 12c-18b: a part whose table of the records lacks the columns of a job, or has them with no
-/// key of a job, is damage at a start, and is made again: a record of a job could not be written
-/// to it. Break: the check of the part reads no columns, or no key.
-#[test]
-fn a_part_with_an_older_table_of_records_is_made_again() {
-    for (columns, key) in [(false, false), (false, true), (true, false)] {
-        let (_root, tree, store) = started_with_a_record();
-        older_records(&tree, columns, key);
-        made_again(&tree, store);
-        let mut part = start(&tree, Log::default(), 0).unwrap().part;
-        part.record_job(&[of_job(5, 0, Column::Name, None)])
-            .unwrap();
-    }
-}
-
 /// A fresh part passes the check of its records at each later start: it is not lost, and keeps
 /// its record. Break: a check of the key by a name that SQLite does not give.
 #[test]
@@ -1046,18 +959,18 @@ fn a_read_of_one_record_decodes_one_row() {
         )
         .unwrap();
     let path = file(&tree);
-    let one = crate::part::read_redactions(&path, Some((5_000, 0))).unwrap();
+    let one = crate::part::read_redactions(state(&tree), Some((5_000, 0))).unwrap();
     assert_eq!(one.len(), 1);
     assert_eq!((one[0].job, one[0].rows), (5_000, 5_000));
     assert_eq!(one[0].deleted, Some(vec!["set-aside/a".to_owned()]));
     assert_eq!(hooks::decoded_rows(&path), Some(1));
     assert_eq!(
-        crate::part::read_redactions(&path, Some((5_000, 1))).unwrap(),
+        crate::part::read_redactions(state(&tree), Some((5_000, 1))).unwrap(),
         []
     );
-    let bad = crate::part::read_redactions(&path, Some((77, 0))).unwrap();
+    let bad = crate::part::read_redactions(state(&tree), Some((77, 0))).unwrap();
     assert_eq!(bad[0].deleted, None);
-    let all = crate::part::read_redactions(&path, None).unwrap();
+    let all = crate::part::read_redactions(state(&tree), None).unwrap();
     assert_eq!(all.len(), 10_000);
     assert_eq!(hooks::decoded_rows(&path), Some(10_000));
 }

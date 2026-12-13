@@ -35,6 +35,8 @@ mod intake_tests;
 #[cfg(test)]
 mod panic_tests;
 #[cfg(test)]
+mod part_at_tests;
+#[cfg(test)]
 mod redact_tests;
 #[cfg(test)]
 mod restart_tests;
@@ -57,7 +59,7 @@ pub use begin::START_AGAIN;
 pub use clock::Manual;
 pub use held::Held;
 pub use redact::{Cleared, Outcome, RedactError, Ticket};
-pub use running::{Flow, Health, LAG_FROM, Settings};
+pub use running::{Flow, Health, LAG_FROM, PartAt, Settings};
 pub use shared::{Chunk, Snapshot};
 pub use writer::{CLOSE_AGAIN, SYNC_GAP};
 

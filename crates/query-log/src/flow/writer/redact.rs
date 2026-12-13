@@ -776,9 +776,9 @@ impl Writer {
     /// of the job: a wait never reads a record of the job before it holds the job.
     pub(in crate::flow) fn resume(&mut self, found: Found) {
         let now = self.shared.clock.wall_ms();
-        let part = crate::part::file_in(self.tree.path());
+        let part = self.part.state_root().to_path_buf();
         #[cfg(test)]
-        crate::part::hooks::resumed(&part);
+        crate::part::hooks::resumed(self.part.file());
         let file = match found {
             Found::None => {
                 self.shared.lock().redaction.part = Some(part);

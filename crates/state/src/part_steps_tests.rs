@@ -8,13 +8,15 @@ use rusqlite::Connection;
 use sqlite_base::open::Migration;
 use sqlite_base::part::{self, Part};
 
-/// The four stores of this crate, each as its part, with its steps.
-fn stores() -> [(Part, &'static [Migration]); 4] {
+/// The five parts of the state file, each with its steps: the four stores of this crate and the
+/// small state of the query log.
+fn stores() -> [(Part, &'static [Migration]); 5] {
     [
         (Part::Auth, crate::auth::MIGRATIONS),
         (Part::Control, crate::control::MIGRATIONS),
         (Part::Serials, crate::witness::MIGRATIONS),
         (Part::RecordTimes, crate::record_times::MIGRATIONS),
+        (Part::QueryLog, query_log::part::MIGRATIONS),
     ]
 }
 
@@ -423,6 +425,10 @@ fn names(steps: &[Migration]) -> Vec<String> {
     names
 }
 
+/// The words of the steps of a part that are a name of a table of another part and name no table
+/// there: the column `store` of `query_log_store`, beside the table `store` of the witness.
+const COLUMNS: [(Part, &str); 1] = [(Part::QueryLog, "store")];
+
 /// No statement of the steps of a store names a table of another part, outside its comments: by a
 /// word, in double quotes, in brackets, in backticks, or in single quotes where a name stands. A
 /// step can reach a table whose fixture row a trigger kept out, so this reads the text of each step
@@ -431,6 +437,9 @@ fn names(steps: &[Migration]) -> Vec<String> {
 fn no_real_step_names_a_table_of_another_part() {
     for (part, steps) in stores() {
         for name in names(steps) {
+            if COLUMNS.contains(&(part, name.as_str())) {
+                continue;
+            }
             if let Some(other) = Part::of_table(&name) {
                 assert_eq!(other, part, "a step of {part} names {name} of {other}");
             }

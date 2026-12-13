@@ -165,24 +165,11 @@ fn a_backup_says_why_it_stages_in_tmpdir() {
     assert_eq!(names, ["archive.tar.gz"]);
 }
 
-/// The part of the query log of `roots`, `telemetry/state.sqlite`, with the records `records` of
+/// The part of the query log of `roots`, in its state file, with the records `records` of
 /// redactions added: each its time, its column and who asked, as the first request of a job of
 /// its own, whose id is one past the highest id in the part.
 fn recorded(roots: &Roots, records: &[(i64, &str, &str)]) {
-    let part = roots
-        .state
-        .path
-        .join(query_log::backup::TREE)
-        .join(state::STATE_FILE);
-    let connection = rusqlite::Connection::open(part).unwrap();
-    connection
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS query_log_redactions (id INTEGER PRIMARY KEY, job \
-             INTEGER NOT NULL, request INTEGER NOT NULL, at INTEGER NOT NULL, column_name TEXT \
-             NOT NULL, rows INTEGER NOT NULL, who TEXT, deleted TEXT, UNIQUE (job, request, \
-             column_name))",
-        )
-        .unwrap();
+    let connection = rusqlite::Connection::open(roots.state.path.join(state::STATE_FILE)).unwrap();
     for (at, column, who) in records {
         connection
             .execute(
@@ -228,8 +215,8 @@ fn pending_in(tree: &Path, count: u32) {
     std::fs::write(tree.join(crate::cli::restore_query_log::JOB_FILE), bytes).unwrap();
 }
 
-/// A node with a tree, its archive with the part of the tree holding one record of `a`, and after
-/// the backup 30 more records here, every one for `client` but the 25th, for `name`, with the
+/// A node with a tree, its archive taken while the node held one record of `a`, and after the
+/// backup 30 more records here, every one for `client` but the 25th, for `name`, with the
 /// record of `a` again, and a job of 30 requests.
 fn a_node_after_its_backup() -> (tempfile::TempDir, Roots, PathBuf) {
     let (dir, roots) = adopted();
@@ -324,9 +311,17 @@ fn every_line_in(said: &str) {
         2,
         "{said}"
     );
+    // The archive carries no part of the query log, so no record has the mark of an equal one.
     assert_eq!(
         said.matches(", an equal record is in the archive").count(),
-        1,
+        0,
+        "{said}"
+    );
+    assert!(
+        said.contains(
+            "No record carries the mark of an equal one in the archive: the archive holds no \
+             part of the query log."
+        ),
         "{said}"
     );
     assert_eq!(
@@ -350,7 +345,7 @@ fn every_line_in(said: &str) {
 
 /// `tadoru restore` of an archive with a tree: the preview gives the line of the tree with its
 /// counts and the whole list of the redactions of this node, with no clock and no cap, each record
-/// that an equal one of the archive matches marked once, and changes nothing. The run with --yes
+/// with no mark where the archive carries no part of the query log, and changes nothing. The run with --yes
 /// says the whole list again before its mark, and puts the tree of the archive in place. The
 /// files of the tree that it replaces are one line with their count in the report, not a line
 /// each in the list of the files. Breaks: a line for each file of the tree, so the count line is
@@ -365,7 +360,7 @@ fn a_restore_of_a_tree_lists_the_redactions_before_it_replaces_them() {
     let tree = roots.state.path.join(query_log::backup::TREE);
     assert!(
         said.contains(&format!(
-            "this replaces 3 files of the tree of the query log in {}",
+            "this replaces 2 files of the tree of the query log in {}",
             tree.display()
         )),
         "{said}"

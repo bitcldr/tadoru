@@ -168,7 +168,7 @@ pub(super) fn tree_lines(staged: &state::backup::Staged) -> Vec<String> {
 }
 
 /// The list of the redactions of this node whose values the restore of the tree brings back, by
-/// the redactions of the target: the part in `telemetry/` of the state root of `pinned`, and the
+/// the redactions of the target: the part in the state file of the state root, and the
 /// job file of the tree at the place of `telemetry.place`, with the runtime root `runtime_root`.
 /// Every retained record, with no look at a clock, each marked where an equal record is in the
 /// part of the archive.
@@ -211,8 +211,8 @@ pub(super) fn redaction_lines(
         query_log::place_file::PlaceFile::Unread(_) => (None, REMOVED),
     };
     let job = job.map(|tree| tree.join(JOB_FILE));
-    // A state root with no tree and no part, as on a new machine, holds no redaction.
-    let none_here = [state_root.join(TREE), state_root.join(&part)]
+    // A state root with no tree and no state file, as on a new machine, holds no redaction.
+    let none_here = [state_root.join(TREE), state_root.join(state::STATE_FILE)]
         .iter()
         .all(|path| {
             matches!(
@@ -221,9 +221,9 @@ pub(super) fn redaction_lines(
             )
         });
     let found = query_log::backup::target_redactions(
-        &state_root.join(&part),
+        state_root,
         job.as_deref(),
-        archive_part.as_deref(),
+        archive_part.as_deref().and_then(Path::parent),
     );
     let unknown = "values of unknown redactions can come back";
     match found.records {

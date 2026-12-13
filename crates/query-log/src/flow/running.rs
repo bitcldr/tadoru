@@ -1,6 +1,7 @@
 //! The flow while it runs: its two threads, its handle for the query path, its snapshot, its
 //! health and its stop.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -14,6 +15,7 @@ use super::shared::{Shared, Snapshot};
 use super::{Feed, QUEUE_DEPTH, intake, micros, writer};
 use crate::durable::Tree;
 use crate::{Column, Privacy};
+use sqlite_base::write::WriteQueue;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps it, and the
 /// tests of the targets hold it to the path of this file.
@@ -32,6 +34,55 @@ const COUNT_WAIT: Duration = Duration::from_secs(1);
 
 /// How often a stop past its limit looks whether a step on the disk began.
 const COUNT_TICK: Duration = Duration::from_millis(2);
+
+/// Where the part of the log stands: the state root whose state file holds it, which in memory
+/// mode is not the folder above the tree, and the write queue that its writes wait in.
+#[derive(Debug, Clone)]
+pub struct PartAt {
+    state_root: PathBuf,
+    remade: bool,
+    queue: &'static WriteQueue,
+}
+
+impl PartAt {
+    /// The part in the state file of `state_root`, whose writes wait in the write queue of the
+    /// process.
+    pub fn new(state_root: impl Into<PathBuf>) -> Self {
+        Self {
+            state_root: state_root.into(),
+            remade: false,
+            queue: WriteQueue::of_the_process(),
+        }
+    }
+
+    /// Say whether the step of the start of the server made the part again, empty, from a loss.
+    #[must_use]
+    pub fn remade(mut self, remade: bool) -> Self {
+        self.remade = remade;
+        self
+    }
+
+    /// The part with its writes in `queue`, a queue of a test.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn on_queue(mut self, queue: &'static WriteQueue) -> Self {
+        self.queue = queue;
+        self
+    }
+
+    /// The state root.
+    pub fn state_root(&self) -> &Path {
+        &self.state_root
+    }
+
+    pub(crate) const fn was_remade(&self) -> bool {
+        self.remade
+    }
+
+    pub(crate) const fn queue(&self) -> &'static WriteQueue {
+        self.queue
+    }
+}
 
 /// What the flow starts with.
 #[derive(Debug, Clone, Copy)]
@@ -114,13 +165,14 @@ impl Drop for Ends {
 }
 
 impl Flow {
-    /// Start the intake and the writer on `tree`, the tree of the store.
+    /// Start the intake and the writer on `tree`, the tree of the store, with the part of the log
+    /// at `part`.
     ///
     /// # Errors
     ///
     /// A thread that could not start.
-    pub fn start(tree: Tree, settings: Settings) -> std::io::Result<Self> {
-        Self::start_on(tree, settings, Clock::system())
+    pub fn start(tree: Tree, part: PartAt, settings: Settings) -> std::io::Result<Self> {
+        Self::start_on(tree, part, settings, Clock::system())
     }
 
     /// [`Self::start`] on `clock`, a manual clock that only its caller moves, for the bench of the
@@ -132,13 +184,19 @@ impl Flow {
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub fn start_manual_for_tests(
         tree: Tree,
+        part: PartAt,
         settings: Settings,
         clock: Arc<super::Manual>,
     ) -> std::io::Result<Self> {
-        Self::start_on(tree, settings, Clock::Manual(clock))
+        Self::start_on(tree, part, settings, Clock::Manual(clock))
     }
 
-    pub(crate) fn start_on(tree: Tree, settings: Settings, clock: Clock) -> std::io::Result<Self> {
+    pub(crate) fn start_on(
+        tree: Tree,
+        part: PartAt,
+        settings: Settings,
+        clock: Clock,
+    ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared::new(clock));
         // The job file of a redaction can exist until the writer looks: no read runs before.
         shared.barrier.shut();
@@ -161,7 +219,7 @@ impl Flow {
             .name("query-log-writer".to_owned())
             .spawn(move || {
                 let _end = end;
-                writer::run(into, tree, &settings, waker);
+                writer::run(into, (tree, part), &settings, waker);
             });
         let flow = Self {
             feed,

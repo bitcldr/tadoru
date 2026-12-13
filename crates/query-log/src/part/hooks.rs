@@ -12,6 +12,22 @@ use rusqlite::Connection;
 thread_local! {
     static READ: Cell<Option<i32>> = const { Cell::new(None) };
     static COMMIT: Cell<bool> = const { Cell::new(false) };
+    static IN_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `step` inside the next write of the part on this thread, where the thread holds the mark of
+/// the part. Its one test runs only in a build with debug assertions, which stops the fault.
+#[cfg(debug_assertions)]
+pub(crate) fn inside_the_next_write(step: impl FnOnce() + 'static) {
+    IN_WRITE.with(|slot| *slot.borrow_mut() = Some(Box::new(step)));
+}
+
+/// The step that a test runs inside a write of the part, once.
+pub(super) fn in_write() {
+    if let Some(step) = IN_WRITE.with(|slot| slot.borrow_mut().take()) {
+        step();
+    }
 }
 
 /// Make the next read of the rows of the part fail with `code`.
@@ -58,9 +74,17 @@ struct Records {
     decoded: Vec<(PathBuf, usize)>,
     /// The steps at the start of the take-up of a job by the writer, by the path of the part.
     resumes: Vec<(PathBuf, Around)>,
+    /// The steps at each ask of a write of the part in the write queue, by the path of the part.
+    asks: Vec<(PathBuf, Around)>,
 }
 
 static RECORDS: Mutex<Option<Records>> = Mutex::new(None);
+
+/// The key of the file at `path`: its path with each link resolved, as SQLite names the file
+/// that it opened, or `path` where it does not resolve.
+fn key(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
 
 fn records<T>(each: impl FnOnce(&mut Records) -> T) -> T {
     let mut records = RECORDS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -69,6 +93,7 @@ fn records<T>(each: impl FnOnce(&mut Records) -> T) -> T {
 
 /// Make the commits of the next `count` records of the part at `path` fail.
 pub(crate) fn fail_records(path: &Path, count: u32) {
+    let path = &key(path);
     records(|records| {
         records.fails.retain(|(at, _)| at != path);
         records.fails.push((path.to_path_buf(), count));
@@ -82,6 +107,7 @@ pub(crate) fn around_record(
     before: impl FnMut() + Send + 'static,
     after: impl FnMut() + Send + 'static,
 ) {
+    let path = &key(path);
     records(|records| {
         records.around.retain(|(at, _, _)| at != path);
         records
@@ -92,6 +118,7 @@ pub(crate) fn around_record(
 
 /// The rows that the last read of the records of the part at `path` decoded.
 pub(crate) fn decoded_rows(path: &Path) -> Option<usize> {
+    let path = &key(path);
     records(|records| {
         records
             .decoded
@@ -103,6 +130,7 @@ pub(crate) fn decoded_rows(path: &Path) -> Option<usize> {
 
 /// Whether the commit of this record of the part at `path` fails, as a test asked.
 pub(super) fn record_fails(path: &Path) -> bool {
+    let path = &key(path);
     records(
         |records| match records.fails.iter_mut().find(|(at, _)| at == path) {
             Some((_, count)) if *count > 0 => {
@@ -125,6 +153,7 @@ pub(super) fn after_record(path: &Path) {
 }
 
 fn run_around(path: &Path, before: bool) {
+    let path = &key(path);
     // The step runs with no lock held, so it can read the part.
     let taken = records(|records| {
         let at = records.around.iter().position(|(at, _, _)| at == path)?;
@@ -141,6 +170,7 @@ fn run_around(path: &Path, before: bool) {
 
 /// Keep the rows that a read of the records of the part at `path` decoded.
 pub(super) fn decoded(path: &Path, rows: usize) {
+    let path = &key(path);
     records(|records| {
         records.decoded.retain(|(at, _)| at != path);
         records.decoded.push((path.to_path_buf(), rows));
@@ -150,6 +180,7 @@ pub(super) fn decoded(path: &Path, rows: usize) {
 /// Run `step` at the start of the next take-up of a job by the writer of the part at `path`,
 /// before the writer publishes anything of the job.
 pub(crate) fn at_resume(path: &Path, step: impl FnMut() + Send + 'static) {
+    let path = &key(path);
     records(|records| {
         records.resumes.retain(|(at, _)| at != path);
         records.resumes.push((path.to_path_buf(), Box::new(step)));
@@ -159,11 +190,35 @@ pub(crate) fn at_resume(path: &Path, step: impl FnMut() + Send + 'static) {
 /// Run the step of the take-up of a job by the writer of the part at `path`, once, where a test
 /// gave one.
 pub(crate) fn resumed(path: &Path) {
+    let path = &key(path);
     let taken = records(|records| {
         let at = records.resumes.iter().position(|(at, _)| at == path)?;
         Some(records.resumes.swap_remove(at))
     });
     if let Some((_, mut step)) = taken {
         step();
+    }
+}
+
+/// Run `step` at each ask of a write of the part at `path` in the write queue, before the write
+/// takes its place there.
+pub(crate) fn at_each_ask(path: &Path, step: impl FnMut() + Send + 'static) {
+    let path = &key(path);
+    records(|records| {
+        records.asks.retain(|(at, _)| at != path);
+        records.asks.push((path.to_path_buf(), Box::new(step)));
+    });
+}
+
+/// Run the step of an ask of a write of the part at `path`, where a test gave one.
+pub(super) fn asked(path: &Path) {
+    let path = &key(path);
+    let taken = records(|records| {
+        let at = records.asks.iter().position(|(at, _)| at == path)?;
+        Some(records.asks.swap_remove(at))
+    });
+    if let Some((at, mut step)) = taken {
+        step();
+        records(|records| records.asks.push((at, step)));
     }
 }

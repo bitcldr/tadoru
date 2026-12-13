@@ -272,7 +272,112 @@ pub fn open_part(
     migrations: &[Migration],
     busy: Busy,
 ) -> Result<Connection, StoreError> {
-    opened_part(open_checked(root, Access::Write)?, part, migrations, busy)
+    opened_part(
+        open_checked(root, Access::Write)?,
+        part,
+        migrations,
+        (busy, Steps::Run),
+    )
+}
+
+/// Open the part `part` of the state file of the state root `root`, which a start of the server
+/// brought to the newest of `migrations` already, and give its connection, as [`open_part`] does.
+/// It runs no step: only the step of the start makes or migrates a part, under the locks of the
+/// start, and a writer of the part opens it only after that step.
+///
+/// It decides with no writer open. It reads the version of the part first through
+/// [`open_part_read_only`], so a refusal recovers no journal and folds no log: the file, its
+/// `-wal` and its `-journal` keep each byte, and only the `-shm` can take the marks of that read.
+/// That read can leave an empty `-wal` beside a file in write-ahead logging. Where it refuses and
+/// the log holds no frame, an open to write and its close take that `-wal` away again, as
+/// [`log_left_empty_closed`] says. A part below the newest of `migrations` refuses, and so does a
+/// file that SQLite reads only after the recovery of a writer. Then it opens as [`open_part`]
+/// does, with the steps of its migration left out, and refuses where the version moved between
+/// the two opens.
+///
+/// # Errors
+///
+/// The errors of [`open_part_read_only`], [`StoreError::Refused`] where the part stands below the
+/// newest of `migrations`, and the errors of steps 1 to 7 and 9 of [`open_part`].
+pub fn open_part_made(
+    root: &Path,
+    part: Part,
+    migrations: &[Migration],
+    busy: Busy,
+) -> Result<Connection, StoreError> {
+    let decided = open_part_read_only(root, part, migrations).and_then(|(reader, version)| {
+        drop(reader);
+        stands_made(&root.join(FILE), part, migrations, version)
+    });
+    if let Err(refusal) = decided {
+        log_left_empty_closed(root);
+        return Err(refusal);
+    }
+    opened_part(
+        open_checked(root, Access::Write)?,
+        part,
+        migrations,
+        (busy, Steps::Stand),
+    )
+}
+
+/// After a refusal of a read alone: where the state file of `root` is in write-ahead logging by
+/// its header, and its `-wal` stands empty, an open to write runs steps 1 to 5 of [`open_part`]
+/// and closes. It sets no mode and writes no page, and with no frame in the log it folds nothing.
+/// Its close as the last connection takes the empty `-wal` away, so the refusal leaves the files
+/// as they were, but for the `-shm`. SQLite deletes it only where no other connection holds the
+/// file. An empty `-wal` that stood before the read goes too, and it held no byte. A refusal of
+/// that open, or anything that does not read, leaves the files alone.
+fn log_left_empty_closed(root: &Path) {
+    use std::io::Read as _;
+    let path = root.join(FILE);
+    let mut header = [0_u8; 20];
+    let in_wal = std::fs::File::open(&path)
+        .and_then(|mut opened| opened.read_exact(&mut header))
+        .is_ok_and(|()| header[18] == 2 && header[19] == 2);
+    let wal = PathBuf::from(format!("{}-wal", path.display()));
+    let empty =
+        std::fs::symlink_metadata(&wal).is_ok_and(|found| found.is_file() && found.len() == 0);
+    if in_wal && empty {
+        drop(open_checked(root, Access::Write));
+    }
+}
+
+/// What [`opened_part`] does with the steps of the part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Steps {
+    /// Run them: [`open_part`].
+    Run,
+    /// Run none, and refuse a part below the newest: [`open_part_made`].
+    Stand,
+}
+
+/// The refusal of a part at `version` other than the newest of `migrations`: below it, which only a
+/// start makes or migrates, and past it.
+fn stands_made(
+    path: &Path,
+    part: Part,
+    migrations: &[Migration],
+    version: u32,
+) -> Result<(), StoreError> {
+    let newest = migrations.iter().map(|m| m.version).max().unwrap_or(0);
+    match version.cmp(&newest) {
+        std::cmp::Ordering::Equal => Ok(()),
+        std::cmp::Ordering::Greater => Err(StoreError::PartFromTheFuture {
+            path: path.to_path_buf(),
+            part: part.name(),
+            found: version,
+            known: newest,
+        }),
+        std::cmp::Ordering::Less => Err(StoreError::Refused {
+            problem: format!(
+                "{}: the state file holds the part {} at version {version}, and this build needs \
+                 version {newest}. Nothing was changed. Start the server once, which makes it",
+                path.display(),
+                part.name()
+            ),
+        }),
+    }
 }
 
 /// Open the part `part` of the state file of the state root `root` to read alone, and give its
@@ -461,7 +566,7 @@ fn opened_part(
     (mut connection, path, opened): (Connection, PathBuf, PathBuf),
     part: Part,
     migrations: &[Migration],
-    busy: Busy,
+    (busy, steps): (Busy, Steps),
 ) -> Result<Connection, StoreError> {
     let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
     let mode: String = connection
@@ -482,7 +587,15 @@ fn opened_part(
     };
     connection.busy_timeout(wait).map_err(failed)?;
 
-    migrate_part(&connection, &path, part, migrations)?;
+    match steps {
+        Steps::Run => {
+            migrate_part(&connection, &path, part, migrations)?;
+        }
+        Steps::Stand => {
+            let version = version_of(&connection, &path, part)?;
+            stands_made(&path, part, migrations, version)?;
+        }
+    }
     sees_the_file_alone(&connection, &path, part)?;
 
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]

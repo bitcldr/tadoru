@@ -201,7 +201,7 @@ pub(crate) struct Writer {
 /// panic can lose to the stop, or to the largest such time where it is later.
 pub(crate) fn run(
     shared: Arc<Shared>,
-    tree: Tree,
+    (tree, part_at): (Tree, super::PartAt),
     settings: &Settings,
     waker: std::sync::mpsc::SyncSender<super::Item>,
 ) {
@@ -233,7 +233,7 @@ pub(crate) fn run(
         serve(
             &shared,
             (&mut tree, &mut writer),
-            fresh,
+            (fresh, &part_at),
             (size_bound, stats_days, found, retain),
             waker,
         );
@@ -264,16 +264,21 @@ pub(crate) fn run(
 fn serve(
     shared: &Arc<Shared>,
     (tree, slot): (&mut Option<Tree>, &mut Option<Writer>),
-    fresh: [u8; 16],
+    (fresh, part_at): ([u8; 16], &super::PartAt),
     bounds: (u64, u32, Found, Retain),
     waker: std::sync::mpsc::SyncSender<super::Item>,
 ) {
     let (size_bound, stats_days, found, mut retain) = bounds;
     let covered = found.covered;
-    let Some(ready) = tree
-        .as_ref()
-        .and_then(|tree| begin::start(shared, tree, fresh, (size_bound, covered), &mut retain))
-    else {
+    let Some(ready) = tree.as_ref().and_then(|tree| {
+        begin::start(
+            shared,
+            (tree, part_at),
+            fresh,
+            (size_bound, covered),
+            &mut retain,
+        )
+    }) else {
         return;
     };
     // The job of a redaction, read before the rollups start, so the start purges for it.

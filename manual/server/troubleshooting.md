@@ -3764,14 +3764,14 @@ starts with `the state file does not open:` and names the file and the cause:
   another program, or a file that is no database, stands at the name. The start changed nothing.
   Move it away with the server stopped. A restore refuses such a file too, before it replaces
   anything.
-- `it holds the part NAME, which this build keeps in a file of its own, so a later build wrote it`:
+- `it holds the part NAME, which this build does not know, so a later build wrote it`:
   a later build ran on this state root. Start that build again. A restore refuses such a file too,
   because the file keeps the part of the later build.
-- A damaged page that the parts share, such as the schema: the start changed nothing, and a
-  restore is the way back. The restore makes a new state file, and moves the damaged one aside as
-  `state.sqlite.replaced`. That works where the archive carries accounts that the restore opens, or
-  where the accounts of the node still copy. Else the restore refuses before it replaces anything,
-  and says to give the passphrase of the archive, so that its accounts take their place.
+- A damaged page that the parts share, such as the schema: the start changed nothing. A restore
+  keeps the part `query_log` of this node, which does not read then, so it refuses too, before it
+  replaces anything, and says to move the file and its side files away by hand. Do that with the
+  server stopped, then run the restore, as
+  [A restore and the state file](#a-restore-and-the-state-file) says.
 - A cause outside the file, such as its permissions or a full disk: fix it, and start again.
 - A publication of a new state file that a crash cut short and that cannot finish, such as
   `names a publication whose new file is gone, and no state file stands`: look at the files that it
@@ -4451,8 +4451,8 @@ refuses the restore with `a later build began a restore here`. Finish it with th
 every process stopped, move the marker and `state.sqlite.restore` aside, then run the archive
 again.
 
-Where the part of the times, or a page that the parts of the file share, does not read, the preview
-says `so a new state file with no time in it takes its place, and the old one goes aside`. Where the
+Where the part of the times does not read, the preview says `so a new state file with no time in
+it takes its place, and the old one goes aside`. Where the
 archive carries accounts that the restore opens, the preview says `a new state file with the
 accounts of the archive`, and the file here goes aside. The build reads from it only what the new
 file takes from the node: the serial witness, where it stays or its rows read, and the ledger, where
@@ -4464,6 +4464,16 @@ The run names it: it still holds the accounts, the password hashes and the sessi
 Delete it once the restore checks out. A publication that fails after the mark, such as for the
 permissions of the state root, starts with `the files are restored and the state file is not yet:`
 and names the cause. The mark stays. Fix the cause, then run the same archive again.
+
+A restore keeps the part `query_log` of this node, the small state of its query log, and never
+makes it empty. Where that part does not read, the restore refuses before the mark with `the part
+query_log does not read`, and nothing is replaced. The preview gives the same refusal, and no line
+of a new state file. The end of the words says what to do:
+
+| The refusal ends with | What to do |
+| --------------------- | ---------- |
+| `Start the server once, which salvages the file and makes the part again, then run the same archive again` | The accounts and the ledger of the file still copy, so a start salvages it, with the part `query_log` empty. Start the server once, stop it, then run the same archive again |
+| `Move the file and its side files away by hand, then run the same archive again` | A page that the parts share, the accounts or the ledger do not read either, so a start refuses the file too. With the server stopped, move `state.sqlite` and each of `state.sqlite-wal`, `state.sqlite-shm` and `state.sqlite-journal` that stands to a folder outside the state root, then run the same archive again. The restore then makes a new state file, as on a state root with none. Keep the moved files until the restore checks out: they hold the accounts and the sessions of the node |
 
 ### A restore and the record of owed lists
 
@@ -5078,7 +5088,7 @@ store again, which costs only time.
 | `it belongs to user N, and this runs as user M`              | Run it as the user of the server, as in `sudo -u tadoru tadoru rewrite` |
 | `a start of the server did not finish with it, and left state.sqlite.new` (or `state.sqlite.restore`, `state.sqlite.aside` or `state.sqlite.aside.new`) | Start the server once, so it finishes, stop it, and run the rewrite again. For `state.sqlite.restore`, run the same restore again first |
 | `its part record_times is at schema version N, and this build writes M`, or `it holds no part record_times` | Start the server once, so it brings the state file up, stop it, and run the rewrite again |
-| `it holds the part NAME, which this build keeps in a file of its own, so a later build wrote it` | A later build wrote the state file. Run the rewrite of that build |
+| `it holds the part NAME, which this build does not know, so a later build wrote it` | A later build wrote the state file. Run the rewrite of that build |
 | `it is at schema version N, and this build writes M`         | Start the server once, so it brings the store up, stop it, and run the rewrite again. The start serves, so the query log can take new rows meanwhile |
 | `it is at schema version N, which a later build wrote`       | A later build wrote the file. Run the rewrite of that build, or restore an archive of this one |
 | `it is not a database of this server`                        | The file under the name of the store is another database, or one that a prerelease build wrote. Move it away; the server makes the store again where it can |

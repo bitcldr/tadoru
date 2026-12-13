@@ -19,7 +19,8 @@ mod file;
 mod header;
 
 pub use file::{
-    Busy, make, migrate_part, open_administrator, open_part, open_part_read_only, version_of,
+    Busy, make, migrate_part, open_administrator, open_part, open_part_made, open_part_read_only,
+    version_of,
 };
 
 use crate::open::Durability;

@@ -198,8 +198,8 @@ pub(crate) struct Board {
     pub(crate) pending: Pending,
     /// The last results, the newest last.
     pub(crate) results: VecDeque<(Ticket, Cleared)>,
-    /// The file of the part, whose records a wait reads for a ticket that the flow no longer
-    /// holds. The start sets it.
+    /// The state root of the state file that holds the part, whose records a wait reads for a
+    /// ticket that the flow no longer holds. The start sets it.
     pub(crate) part: Option<PathBuf>,
 }
 
@@ -323,7 +323,8 @@ pub(crate) fn wait(shared: &Shared, ticket: Ticket, limit: Duration) -> Outcome 
     }
 }
 
-/// Where a ticket that the flow no longer holds stands, by the records of the part at `part`: a
+/// Where a ticket that the flow no longer holds stands, by the records of the part in the state
+/// file of the state root `part`: a
 /// record of its job and request is `Done`, as it is written only once the store is clean. No
 /// record, or a read that fails, is `Unknown`: a missing record never means cleared.
 fn recorded(part: Option<&Path>, ticket: Ticket) -> Outcome {

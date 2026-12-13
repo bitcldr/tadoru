@@ -590,3 +590,102 @@ fn an_open_to_read_alone_narrows_the_modes_and_keeps_every_byte() {
         }
     }
 }
+
+/// The steps of [`STEPS`] and one more, so a part at the version of [`STEPS`] is below them.
+const MORE_STEPS: &[Migration] = &[
+    Migration {
+        version: 1,
+        statements: "CREATE TABLE points (zone TEXT PRIMARY KEY) STRICT",
+    },
+    Migration {
+        version: 2,
+        statements: "CREATE TABLE times (zone TEXT REFERENCES points (zone)) STRICT",
+    },
+    Migration {
+        version: 3,
+        statements: "CREATE TABLE later (zone TEXT) STRICT",
+    },
+];
+
+/// The names in `dir` with their bytes, the `-shm` left out: the index of a log, where every open
+/// to read alone takes its marks.
+fn bytes_but_the_index(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    names_in(dir)
+        .into_iter()
+        .filter(|(name, _)| !name.ends_with("-shm"))
+        .map(|(name, (bytes, _))| (name, bytes))
+        .collect()
+}
+
+/// An open of a part that a start made refuses a part below its steps and changes nothing: the
+/// file stays in rollback-journal mode with no `-wal`, and keeps each byte. At the newest step it
+/// opens and runs no step. Break: run `migrate_part` in it, and the part is made.
+#[test]
+fn an_open_of_a_made_part_refuses_a_part_below_its_steps_and_changes_nothing() {
+    // The part made in rollback-journal mode, as a make leaves the file, with no side file.
+    let (dir, path) = new_root();
+    let live = Connection::open(&path).unwrap();
+    migrate_part(&live, &path, Part::RecordTimes, STEPS).unwrap();
+    live.execute_batch("INSERT INTO points VALUES ('a.test'), ('b.test')")
+        .unwrap();
+    drop(live);
+    let before = std::fs::read(&path).unwrap();
+
+    let refused =
+        open_part_made(dir.path(), Part::RecordTimes, MORE_STEPS, Busy::Handled).unwrap_err();
+    let words = refused.to_string();
+    assert!(matches!(refused, StoreError::Refused { .. }), "{words}");
+    assert!(words.contains("at version 2"), "{words}");
+    assert!(words.contains("Start the server once"), "{words}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(!super::header::side(&path, "-wal").exists());
+    assert!(!super::header::side(&path, "-journal").exists());
+
+    let connection = open_part_made(dir.path(), Part::RecordTimes, STEPS, Busy::Handled).unwrap();
+    assert_eq!(zones(&connection), ["a.test", "b.test"]);
+    assert_eq!(
+        version_of(&connection, &path, Part::RecordTimes).unwrap(),
+        2
+    );
+}
+
+/// An open of a part that a start made refuses each crash image, of a part below its steps and of
+/// a part past the build, in a file with a hot journal and in a file with frames in its log, and
+/// the file, its `-journal` and its `-wal` keep each byte. A hot journal refuses as a file that
+/// waits for the recovery of a writer. A log reads alone, so the part below refuses with the words
+/// of a start, and the part past the build as one. Break: the writable open first, which rolls the
+/// journal back or folds the log into the file at its close.
+#[test]
+fn an_open_of_a_made_part_refuses_a_crash_image_and_changes_nothing() {
+    let past: &[Migration] = &STEPS[..1];
+    for (image, name) in [
+        (hot_journal_image as fn() -> _, "a hot journal"),
+        (log_image, "a log"),
+    ] {
+        for (steps, kind) in [(MORE_STEPS, "below"), (past, "past")] {
+            let (image, _path) = image();
+            let before = bytes_but_the_index(image.path());
+            let refused =
+                open_part_made(image.path(), Part::RecordTimes, steps, Busy::Handled).unwrap_err();
+            let words = refused.to_string();
+            match (name, kind) {
+                ("a hot journal", _) => assert!(words.contains("Start the server once"), "{words}"),
+                (_, "below") => {
+                    assert!(
+                        matches!(refused, StoreError::Refused { .. }),
+                        "{name}: {words}"
+                    );
+                }
+                _ => assert!(
+                    matches!(refused, StoreError::PartFromTheFuture { found: 2, .. }),
+                    "{name}: {words}"
+                ),
+            }
+            assert_eq!(
+                bytes_but_the_index(image.path()),
+                before,
+                "{name}, a part {kind}"
+            );
+        }
+    }
+}

@@ -121,10 +121,16 @@ fn rows_show_in_the_snapshot_at_256_rows_and_each_second() {
 #[test]
 fn a_row_that_the_ids_refuse_drops_and_is_counted() {
     let root = tempfile::tempdir().unwrap();
-    let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
-    let out = tree.backups_out().unwrap().unwrap();
+    Tree::make(root.path(), "telemetry", free()).unwrap();
+    crate::testing::state_file(root.path());
     // The ids of a start whose start frame is not synced: they refuse every id.
-    let started = Part::start(&tree, &out, part::Log::default(), NOW).unwrap();
+    let started = Part::start(
+        root.path(),
+        sqlite_base::write::WriteQueue::of_the_process(),
+        part::Log::default(),
+        NOW,
+    )
+    .unwrap();
     let (feed, taken, shared, _clock) = feed();
     shared.switches.set(Privacy::STORE_ALL);
     shared.lock().ids = Some(started.ids);

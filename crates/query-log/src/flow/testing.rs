@@ -93,6 +93,8 @@ pub(crate) struct Run {
     /// The account of the log of the last start: the test binds it before the writer does, and
     /// the writer takes it up.
     pub(crate) account: Option<Arc<Account>>,
+    /// The write queue of the part, where a test gives one of its own.
+    pub(crate) queue: Option<&'static sqlite_base::write::WriteQueue>,
 }
 
 impl Run {
@@ -110,6 +112,7 @@ impl Run {
             retention_days: 3650,
             policy: None,
             account: None,
+            queue: None,
         }
     }
 
@@ -141,8 +144,30 @@ impl Run {
             log_bytes: self.log_bytes,
             retention_days: self.retention_days,
         };
-        let flow = Flow::start_on(tree, settings, Clock::Manual(Arc::clone(&self.clock))).unwrap();
+        let flow = Flow::start_on(
+            tree,
+            self.part_at(),
+            settings,
+            Clock::Manual(Arc::clone(&self.clock)),
+        )
+        .unwrap();
         self.flow.insert(flow)
+    }
+
+    /// The part of the log in the state file of the root of the run, made where none stands, with
+    /// its writes in the queue of the run where a test gave one.
+    pub(crate) fn part_at(&self) -> super::PartAt {
+        crate::testing::state_file(self.root.path());
+        let part = super::PartAt::new(self.root.path());
+        match self.queue {
+            Some(queue) => part.on_queue(queue),
+            None => part,
+        }
+    }
+
+    /// The state file of the run, which holds the part of the log.
+    pub(crate) fn state_file(&self) -> std::path::PathBuf {
+        self.root.path().join(sqlite_base::part::FILE)
     }
 
     /// A run started with no backup.

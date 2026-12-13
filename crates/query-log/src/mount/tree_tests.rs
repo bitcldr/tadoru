@@ -45,13 +45,16 @@ fn settle(asked: &Asked) -> Result<PlacedTree, TreeOff> {
 }
 
 /// Start the flow on the tree of `placed`, record `count` rows from the name number `from`, and
-/// stop, which writes them.
+/// stop, which writes them. The part of the log is in a state file beside the tree: these tests
+/// are of the tree, and the part in the state root is a test of the flow.
 fn write_rows(placed: &PlacedTree, from: u64, count: u64) {
     let tree = Tree::make(&placed.parent, &placed.name, free()).unwrap();
     let budget = placed.budget;
     retention::bind(&tree, Policy::of(budget.log_bytes, budget.size_bound)).unwrap();
+    crate::testing::state_file(&placed.parent);
     let flow = Flow::start(
         tree,
+        crate::flow::PartAt::new(&placed.parent),
         Settings {
             privacy: Privacy::STORE_ALL,
             size_bound: budget.size_bound,

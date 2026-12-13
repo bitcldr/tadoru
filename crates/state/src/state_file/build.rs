@@ -14,6 +14,7 @@ use rusqlite::Connection;
 use sqlite_base::part::{self, Part};
 
 use super::check::{self, Checked, NoWitness, Reach};
+use super::query_log::{self, QueryLogHow, QueryLogMade};
 use super::restore_check::{copied, leftovers_removed};
 use super::serials::{self, Serials};
 use super::{
@@ -266,6 +267,7 @@ fn parts(
             (Part::Serials, _) => witness = serials::made(connection, new, serials)?,
             // The ledger joins the build at its check, once the restore wrote and closed it.
             (Part::Control, _) => {}
+            (Part::QueryLog, _) if node_stands => node_query_log(connection, new, read, node)?,
             _ => {
                 part::migrate_part(connection, new, part, steps)?;
             }
@@ -293,6 +295,61 @@ fn node_accounts(
         }
         copied => copied,
     }
+}
+
+/// The part `query_log` of the node, copied whole from `read`, the copy of its state file `node`.
+/// A part that the restore keeps and that does not read refuses, as the accounts do: the build
+/// never puts an empty part in place of one that it was given. The refusal says whether a start
+/// salvages the node file, which makes the part again. A copy that holds no part makes it empty, as
+/// the next start makes it in a file of an earlier build.
+fn node_query_log(
+    connection: &Connection,
+    new: &Path,
+    read: &Path,
+    node: &Path,
+) -> Result<(), StateFileError> {
+    let how = QueryLogHow::Copied {
+        from: read.to_path_buf(),
+        source: Source::Whole,
+    };
+    match query_log::made(connection, new, &how, query_log::Unread::Left)? {
+        QueryLogMade::Unread { problem } => Err(StateFileError::KeptQueryLogDamaged {
+            path: node.to_path_buf(),
+            problem,
+            salvaged: salvaged(new, read)?,
+        }),
+        QueryLogMade::Copied | QueryLogMade::Steps => Ok(()),
+    }
+}
+
+/// Whether a start salvages the node file whose copy is `read`: its accounts and its ledger copy
+/// whole, as the salvage copies them, into a scratch file in a folder of its own beside the build
+/// `new`, which goes when this returns. A page that the parts share and that does not read fails
+/// both copies. The errors of a copy that are no damage of a part are errors here.
+fn salvaged(new: &Path, read: &Path) -> Result<bool, StateFileError> {
+    let folder = tempfile::Builder::new()
+        .prefix(".salvage-check-")
+        .tempdir_in(new.parent().unwrap_or(Path::new(".")))
+        .map_err(|error| StoreError::failed("making a folder to check a salvage", &error))?;
+    let scratch = folder.path().join(part::FILE);
+    let connection = part::make(&scratch)?;
+    let copied = match super::accounts::attached_copy(&connection, &scratch, read, Source::Whole) {
+        Ok(_) => super::ledger::copied_ledger(&connection, &scratch, read, Source::Whole).map(drop),
+        Err(error) => Err(error),
+    };
+    let closed = connection
+        .close()
+        .map_err(|(_, error)| StoreError::unopenable(&scratch, &error));
+    let salvaged = match copied {
+        Ok(()) => true,
+        Err(
+            StateFileError::PartDamaged { .. }
+            | StateFileError::Store(StoreError::NotADatabase { .. }),
+        ) => false,
+        Err(error) => return Err(error),
+    };
+    closed?;
+    Ok(salvaged)
 }
 
 /// What [`restore_built`] put in place.

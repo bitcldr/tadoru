@@ -428,7 +428,9 @@ fn a_stop_while_a_backup_holds_the_start_ends_within_its_limit_on_the_clock_of_t
         log_bytes: 1 << 40,
         retention_days: 3650,
     };
-    let flow = Flow::start_on(tree, settings, Clock::system()).unwrap();
+    crate::testing::state_file(root.path());
+    let part = crate::flow::PartAt::new(root.path());
+    let flow = Flow::start_on(tree, part, settings, Clock::system()).unwrap();
     let shared = Arc::clone(flow.shared());
     let feed = flow.feed();
     for n in 0..5 {

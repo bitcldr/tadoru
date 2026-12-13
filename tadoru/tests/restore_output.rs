@@ -82,12 +82,12 @@ const DRY_RUN: &[&str] = &[
     "  <dir>/state/generations/1/zones/lab-test/zone.toml",
     "  <dir>/state/generations/current",
     "nothing here will be deleted",
-    "a new state file with the accounts of the archive, the serial witness of \
-     <dir>/state/state.sqlite and no time in it takes its place, and the old one goes aside",
     "it puts the accounts of the archive in place of those in <dir>/state/state.sqlite, and ends \
      the sessions of the archive",
     "and it writes <dir>/config from the restored configuration",
     "1 of the rows of the copy change nothing here",
+    "a new state file with the accounts of the archive, the serial witness of \
+     <dir>/state/state.sqlite and no time in it takes its place, and the old one goes aside",
     "nothing was replaced. Run it again with --yes to do it",
 ];
 
@@ -165,8 +165,6 @@ const BLOCKED: &[&str] = &[
     "  <dir>/state/generations/current",
     "this removes 1 directory, including:",
     "  <dir>/state/generations/999",
-    "a new state file with the accounts of the archive, the serial witness of \
-     <dir>/state/state.sqlite and no time in it takes its place, and the old one goes aside",
     "it puts the accounts of the archive in place of those in <dir>/state/state.sqlite, and ends \
      the sessions of the archive",
     "this cannot remove 1 entry that is neither a file nor a directory, including:",
@@ -176,6 +174,8 @@ const BLOCKED: &[&str] = &[
      and directories. Remove it by hand, then run the same archive again",
     "and it writes <dir>/config from the restored configuration",
     "1 of the rows of the copy change nothing here",
+    "a new state file with the accounts of the archive, the serial witness of \
+     <dir>/state/state.sqlite and no time in it takes its place, and the old one goes aside",
     "nothing was replaced. Run it again with --yes to do it",
 ];
 

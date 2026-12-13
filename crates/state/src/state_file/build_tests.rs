@@ -270,9 +270,10 @@ fn a_build_over_a_valid_node_file_copies_its_parts_and_leaves_it_as_it_was() {
 
 /// A file of the node that is no database refuses a build that keeps its accounts, with the part
 /// named, and leaves no build. A build that takes the accounts of the archive needs no read of
-/// them, and its witness comes back with the mark of a lost history. The node file stays the same
-/// byte for byte. Break: take a header that does not read as no part, and the build holds no
-/// account.
+/// them, but it keeps the part of the query log of the node, which does not read either, so it
+/// refuses with that part named, and says that no start salvages the file. The node file stays the
+/// same byte for byte. Breaks: take a header that does not read as no part; make the part of the
+/// query log empty in its place; say that a start salvages a file whose accounts do not copy.
 #[test]
 fn a_build_over_a_damaged_node_file_refuses_or_marks_and_leaves_it_as_it_was() {
     let root = tempfile::tempdir().unwrap();
@@ -297,17 +298,59 @@ fn a_build_over_a_damaged_node_file_refuses_or_marks_and_leaves_it_as_it_was() {
         accounts: Some(&archive),
         witness: RestoreWitness::Kept,
     };
-    let made = built(root.path(), root.path(), &sources).unwrap();
-    assert_eq!(accounts(&made.file), ["archive"]);
+    let refused = built(root.path(), root.path(), &sources).unwrap_err();
     assert!(
-        matches!(&made.witness, WitnessRestored::Marked { problem: Some(_), moved } if moved.is_empty()),
-        "{:?}",
-        made.witness
+        matches!(&refused, StateFileError::KeptQueryLogDamaged { salvaged: false, path, .. }
+            if path == &root.path().join(FILE)),
+        "{refused}"
     );
-    assert!(history_lost(&made.file).is_some());
-    let mut after = bytes_of(root.path());
-    after.retain(|(name, _)| name != RESTORE_FILE);
-    assert_eq!(after, before);
+    assert!(builds(root.path()).is_empty());
+    assert_eq!(bytes_of(root.path()), before);
+}
+
+/// A kept part of the query log of the node whose row breaks its rule, in a file whose accounts
+/// and ledger copy whole, refuses the build, leaves no build and keeps every byte of the node file,
+/// and says that a start salvages the file. The advice ends: a start salvages it, and the same
+/// build then holds the part empty. Breaks: say that no start salvages a file whose accounts and
+/// ledger copy; make the part empty in place of the refusal.
+#[test]
+fn a_kept_part_of_the_query_log_whose_row_does_not_read_refuses_until_a_start_salvages_it() {
+    let root = tempfile::tempdir().unwrap();
+    node(root.path(), "node");
+    let connection = Connection::open(root.path().join(FILE)).unwrap();
+    connection
+        .execute_batch(
+            "PRAGMA ignore_check_constraints = ON; \
+             INSERT INTO query_log_ids (one, reserved) VALUES (1, 0);",
+        )
+        .unwrap();
+    connection.close().unwrap();
+    let before = bytes_of(root.path());
+    let sources = BuildSources {
+        accounts: None,
+        witness: RestoreWitness::Kept,
+    };
+    let target = tempfile::tempdir().unwrap();
+    let refused = built(target.path(), root.path(), &sources).unwrap_err();
+    assert!(
+        matches!(&refused, StateFileError::KeptQueryLogDamaged { salvaged: true, path, .. }
+            if path == &root.path().join(FILE)),
+        "{refused}"
+    );
+    assert!(
+        refused.to_string().contains("Start the server once"),
+        "{refused}"
+    );
+    assert!(builds(target.path()).is_empty());
+    assert_eq!(bytes_of(root.path()), before);
+
+    drop(crate::state_file::open_at_start(root.path(), &mut |_| {}).unwrap());
+    let made = built(target.path(), root.path(), &sources).unwrap();
+    assert_eq!(accounts(&made.file), ["node"]);
+    let ids: i64 = read(&made.file)
+        .query_row("SELECT count(*) FROM query_log_ids", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(ids, 0);
 }
 
 /// A part of the node at an older version is copied at its version and migrated in the build
@@ -339,6 +382,78 @@ fn a_build_over_an_older_node_part_migrates_the_build_alone() {
     assert_eq!(version(&made.file, Part::Serials), newest(Part::Serials));
     assert_eq!(version(&file, Part::Serials), 1);
     assert_eq!(bytes_of(root.path()), before);
+}
+
+/// A state file of four parts, as an earlier build wrote it, with no part of the query log, at
+/// `root`.
+fn four_parts(root: &Path) {
+    let file = root.join(FILE);
+    let connection = part::make(&file).unwrap();
+    for (part, steps) in PARTS {
+        if part != Part::QueryLog {
+            part::migrate_part(&connection, &file, part, steps).unwrap();
+        }
+    }
+    connection.close().unwrap();
+}
+
+/// The rows of `sqlite_master` of the part of the query log, by their type, name and text, its
+/// version, and the count of the rows of each of its three tables.
+type QueryLogShape = (Vec<(String, String, Option<String>)>, u32, [i64; 3]);
+
+/// The [`QueryLogShape`] of the part of the query log in the file at `path`.
+fn query_log_shape(path: &Path) -> QueryLogShape {
+    let connection = read(path);
+    let schema = connection
+        .prepare(
+            "SELECT type, name, sql FROM sqlite_master WHERE tbl_name LIKE 'query_log%' \
+             ORDER BY type, name",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    let count = |table: &str| -> i64 {
+        connection
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    let rows = [
+        count("query_log_store"),
+        count("query_log_ids"),
+        count("query_log_redactions"),
+    ];
+    (schema, version(path, Part::QueryLog), rows)
+}
+
+/// A node of four parts, before its first start of this build, holds no part of the query log. The
+/// build makes the part by its steps, empty, where the copy of the node finds none, and the check of
+/// the build then finds it made. That part agrees with the one that step 7 of a start makes in the
+/// same file: the same rows of the schema, the newest version, and no row. The node file stays the
+/// same byte for byte. Breaks: refuse a node with no part; make the part at another version.
+#[test]
+fn a_build_over_a_node_of_four_parts_makes_the_part_as_a_start_makes_it() {
+    let root = tempfile::tempdir().unwrap();
+    four_parts(root.path());
+    let before = bytes_of(root.path());
+    let target = tempfile::tempdir().unwrap();
+    let sources = BuildSources {
+        accounts: None,
+        witness: RestoreWitness::Kept,
+    };
+    let made = built(target.path(), root.path(), &sources).unwrap();
+    assert_eq!(bytes_of(root.path()), before);
+
+    let started = tempfile::tempdir().unwrap();
+    four_parts(started.path());
+    drop(crate::state_file::open_at_start(started.path(), &mut |_| {}).unwrap());
+    let by_the_start = query_log_shape(&started.path().join(FILE));
+    assert_eq!(by_the_start.1, newest(Part::QueryLog));
+    assert!(!by_the_start.0.is_empty());
+    assert_eq!(query_log_shape(&made.file), by_the_start);
 }
 
 /// A failure of the build at each part leaves no folder of a build, no build placed, and the node

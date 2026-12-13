@@ -174,6 +174,9 @@ fn rest_of_run(
         let (times, here) =
             times_planned(&claimed.pinned, staged.accounts().is_some(), &witnessed)?;
         let blockers = sweep_listed(staged, roots, (&claimed.pinned, &times), yes, report)?;
+        // The lines of the plan of the state file, which a dry run says only once its build
+        // ends: a build that refuses gives its refusal in their place.
+        let plan = times_lines(times.file_plan());
         let named = refusals_named(staged, &claimed.pinned, roots, (yes, times), report)?;
         // The archive carries no journal, so a zone frozen here stays frozen over the restore: the
         // projection would leave its files in the config root while the restored revision serves
@@ -189,6 +192,7 @@ fn rest_of_run(
                 query_log,
                 named: &named,
                 retry,
+                plan: &plan,
             };
             let witness = (dry, here);
             return dry_run(roots, staged, copy.as_ref(), at, witness, &checked, report);
@@ -573,10 +577,11 @@ fn sweep_listed(
     // does not carry from the directories it owns, and the preview used to say nothing
     // about those: an operator saw the replacements and not the deletions. Found by
     // review.
+    // A dry run says the lines of the plan of the state file after its build, which can refuse.
     print_lines(&deletion_lines(
         staged,
         &roots.state.path,
-        times.file_plan(),
+        times.file_plan().filter(|_| yes),
     )?);
     // The accounts of the archive, where this run opened them: no file of the archive carries
     // them in place, so the list of the files that it replaces does not name them.
@@ -821,6 +826,8 @@ struct DryRun<'a> {
     named: &'a Named,
     /// Whether the mark that stands is the mark of this archive.
     retry: bool,
+    /// The lines of the plan of the state file, said once the build of the dry run ends.
+    plan: &'a [String],
 }
 
 /// The dry run: the serial witness on scratch copies, the stub zones and the frozen journals as
@@ -839,6 +846,7 @@ fn dry_run(
         query_log,
         named,
         retry,
+        plan,
     } = checked;
     // The dry run of the serial witness, on scratch copies of its stores, while the claim of
     // the state root holds every writer of them off.
@@ -905,14 +913,23 @@ fn dry_run(
         let built =
             state::state_file::restore_build(staged.directory.path(), &roots.state.path, &sources)
                 .and_then(|build| state::state_file::restore_built(build, &ledger));
-        if let Err(error) = built {
-            reported(
+        match built {
+            Ok(_) => {
+                for line in *plan {
+                    reported(report, line)?;
+                }
+            }
+            Err(error) => reported(
                 report,
                 &format!(
                     "with --yes, this restore is refused: {}",
                     unread_refusal(&error)
                 ),
-            )?;
+            )?,
+        }
+    } else {
+        for line in *plan {
+            reported(report, line)?;
         }
     }
     // Replaced, rather than written. The roots and the lock file are there by now,
@@ -1360,7 +1377,9 @@ fn deletions(files: &[PathBuf], directories: &[PathBuf]) -> Vec<String> {
 
 /// The lines of what a restore deletes in `state_root`: the record of the owed lists first, then
 /// the files of the copies of the secondary zones, then the files that the sweep removes, then its
-/// directories, then the state file whose times of records it empties. The preview takes its lines from here, so a test reads what it says.
+/// directories, then the state file whose times of records it empties, where `times` gives its
+/// plan. The run with `--yes` takes its lines from here, so a test reads what it says. A dry run
+/// passes no plan, and says the line of the state file after its build, which can refuse.
 pub(super) fn deletion_lines(
     staged: &state::backup::Staged,
     state_root: &Path,
@@ -1520,8 +1539,9 @@ pub(super) fn unread_refusal(error: &state::state_file::StateFileError) -> Strin
     use state::StoreError;
     use state::state_file::StateFileError;
     let advice = match error {
-        // Its words hold their own advice.
-        StateFileError::RestoreBegun { .. } => {
+        // Its words hold their own advice: for the part of the query log of the node, whether a
+        // start salvages the file first, or the file goes away by hand.
+        StateFileError::RestoreBegun { .. } | StateFileError::KeptQueryLogDamaged { .. } => {
             return format!("the restore cannot replace the state file, because {error}");
         }
         StateFileError::Publish(_) => {

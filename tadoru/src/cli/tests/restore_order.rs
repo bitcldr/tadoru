@@ -113,6 +113,8 @@ const DRY_RUN: &[&str] = &[
     QUERY_LOG_LEFT_OUT,
     "and it writes <dir>/config from the restored configuration",
     "1 of the rows of the copy change nothing here",
+    "a new state file with the accounts of the archive, the serial witness of \
+     <dir>/state/state.sqlite and no time in it takes its place, and the old one goes aside",
     "nothing was replaced. Run it again with --yes to do it",
 ];
 

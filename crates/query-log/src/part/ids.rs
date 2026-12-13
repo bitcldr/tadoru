@@ -86,6 +86,10 @@ pub struct Log {
     /// The store of the head that the start of the segments wrote where no segment named one, which
     /// the part takes for a new log. It says nothing of whether the log held a segment before.
     pub made: Option<StoreId>,
+    /// Whether the step of the start of the server made the part again, empty, from a loss: the
+    /// state file was lost, or the part did not read. A start with no segment then still says that
+    /// the part was made from a loss.
+    pub remade: bool,
 }
 
 impl Log {
@@ -206,6 +210,14 @@ impl Ids {
     #[must_use]
     pub fn due(&self) -> bool {
         self.end - self.next < RESERVE / 2 && self.end < MAX_ID
+    }
+
+    /// Bring the end down to just under half a range past the next id, so the writer reserves at
+    /// its next flush, for a test of the reservation in the flow. The end stays at or below the end
+    /// that the part holds, so no id past it is given.
+    #[cfg(test)]
+    pub(crate) fn due_for_tests(&mut self) {
+        self.end = self.end.min(self.next + RESERVE / 2 - 1);
     }
 
     /// Take the end of a reservation that the part committed. The end never falls.

@@ -254,6 +254,7 @@ fn an_id_comes_twice_only_where_the_part_and_what_the_log_synced_are_both_lost()
                 store: None,
                 newest,
                 made: None,
+                remade: false,
             };
             let (first, mut end) = first_id(part, newest, now).unwrap();
             let start_began = began(part, log);

@@ -2,8 +2,8 @@
 //!
 //! The open of this crate hands out a raw `rusqlite::Connection`. Each store has one owner, the
 //! crate whose type opens it for writes: `state` owns the ledger file of an older build, and
-//! `query-log` owns `telemetry.sqlite`. The parts `auth`, `control`, `record_times` and `serials`
-//! of the state file are opened by their owner types alone. The backup, the restore, the rewrite
+//! `query-log` owns `telemetry.sqlite`. The parts `auth`, `control`, `record_times`, `serials` and
+//! `query_log` of the state file are opened by their owner types alone. The backup, the restore, the rewrite
 //! and the open of the state file at a start reach every store as an administrator. And no
 //! production path of either crate hands a connection to another crate.
 //!
@@ -33,8 +33,8 @@ const EXPOSED: [(&str, &str); 4] = [
 enum Role {
     /// The crate that owns the store, in the module of the store.
     Owner(&'static str),
-    /// The backup, the restore or the rewrite of `state`, which reach every store, and the make of
-    /// the part of the query log, which keeps its own file until the one state file holds it.
+    /// The backup, the restore or the rewrite of `state`, which reach every store, and the fixture
+    /// of a state file of the tests of the query log.
     Administrator,
     /// A database in memory, which is no store: each open of the function is
     /// `Connection::open_in_memory`.
@@ -47,14 +47,15 @@ enum Role {
 }
 
 /// The files that may be an administrator: the backup, the restore and the rewrite of `state`, the
-/// attach of the source of a copy, the part of the query log, and the open of the state file at a
-/// start. An administrator may take a raw connection apart (the authorizer, the online backup) and
-/// may name the state file. Each entry is the start of the path of an `Administrator` row of
-/// `SITES`, and a test fails on an entry that no row uses.
+/// attach of the source of a copy, and the open of the state file at a start. An administrator may
+/// take a raw connection apart (the authorizer, the online backup) and may name the state file.
+/// Each entry is the start of the path of an `Administrator` row of `SITES`, and a test fails on an
+/// entry that no row uses.
 ///
-/// The part of the query log keeps its own file, `telemetry/state.sqlite`, until the one state file
-/// holds it: it makes that file again where it is lost or damaged, so it names the file and makes
-/// it. Its rows are three functions of the one file.
+/// The fixture of a state file of the tests and the benches of the query log, behind the feature
+/// `test-support`, makes the file with the part, as the step of a start does. The copy of the tree
+/// of the query log in a backup tells the name of the state file in the tree, where an earlier
+/// build kept the part, and opens nothing by it.
 ///
 /// The hooks of the tests of the ledger, behind the feature `test-support` and debug assertions,
 /// set an authorizer that fails each statement that names a table that a test lost, in place of a
@@ -63,11 +64,12 @@ enum Role {
 /// The copy of the ledger of the node for the preflight of a restore names the state file of the
 /// node, which it copies. The give-back of the space of a rebuild of the ledger reads two pragmas
 /// that the guard of the part denies, so it takes the guard off and puts it back.
-const ADMINISTRATORS: [&str; 8] = [
+const ADMINISTRATORS: [&str; 9] = [
     "crates/state/src/backup",
     "crates/state/src/rewrite",
     "crates/state/src/part_copy/attach.rs",
-    "crates/query-log/src/part.rs",
+    "crates/query-log/src/testing.rs",
+    "crates/query-log/src/backup.rs",
     "crates/state/src/state_file",
     "crates/state/src/control/test_hooks.rs",
     "crates/state/src/control/node_copy.rs",
@@ -75,11 +77,11 @@ const ADMINISTRATORS: [&str; 8] = [
 ];
 
 /// The files of the administrators that may make the state file (`part::make`), open it as an
-/// administrator (`open_administrator`) or run the steps of a part (`migrate_part`): the make of
-/// the part of the query log, which makes its own file again where it is lost or damaged, and the
-/// open of the state file at a start. The test fails on an entry that holds no such function.
+/// administrator (`open_administrator`) or run the steps of a part (`migrate_part`): the fixture
+/// of a state file of the tests of the query log, and the open of the state file at a start. The
+/// test fails on an entry that holds no such function.
 const MAKERS: [&str; 2] = [
-    "crates/query-log/src/part.rs",
+    "crates/query-log/src/testing.rs",
     "crates/state/src/state_file",
 ];
 
@@ -100,11 +102,12 @@ const NOT_OPENED_YET: [&str; 0] = [];
 
 /// The names that no file but an administrator may import from `sqlite_base::part` by name, and no
 /// import may rename, because a bare call of each is then no `part::` path to find.
-const PART_ITEMS: [&str; 5] = [
+const PART_ITEMS: [&str; 6] = [
     "make",
     "migrate_part",
     "open_administrator",
     "open_part",
+    "open_part_made",
     "open_part_read_only",
 ];
 
@@ -259,6 +262,19 @@ const SITES: &[(&str, &str, Role)] = &[
         "file_in",
         Role::Administrator,
     ),
+    // The part `query_log` in a new file: its steps, in a salvage and in the build of a restore,
+    // and the name of the file of the part of an earlier build in the tree of the log, which a
+    // start warns of and never opens.
+    (
+        "crates/state/src/state_file/query_log.rs",
+        "steps",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/query_log.rs",
+        "older_part",
+        Role::Administrator,
+    ),
     // The part `serials` in an archive: its snapshot by a backup, the scratch state file of a copy
     // or of the preview of a restore, and the steps of the copy of an older build.
     (
@@ -380,6 +396,13 @@ const SITES: &[(&str, &str, Role)] = &[
     (
         "crates/state/src/state_file/build.rs",
         "ledger_joined",
+        Role::Administrator,
+    ),
+    // The check of the build whether a start salvages the node file: its accounts and its ledger
+    // copied into a scratch state file beside the build.
+    (
+        "crates/state/src/state_file/build.rs",
+        "salvaged",
         Role::Administrator,
     ),
     // The fixtures of the tests of other crates: a table of the part `auth` broken, and the write
@@ -561,25 +584,31 @@ const SITES: &[(&str, &str, Role)] = &[
         "read_only",
         Role::Owner("telemetry.sqlite"),
     ),
-    // The open of the part of the query log, in its own file until the one state file holds it.
+    // The open of the part of the query log in the state file, which the step of a start made.
     (
         "crates/query-log/src/part.rs",
-        "open",
+        "start",
         Role::Part("query_log"),
     ),
-    // The make of that part again where it is lost or damaged: it removes the old file, makes the
-    // new one under its staged name with `part::make`, runs the steps of the part, and renames it.
-    ("crates/query-log/src/part.rs", "make", Role::Administrator),
-    // The path of the file of that part, which its open looks at before and after `open_part`.
-    (
-        "crates/query-log/src/part.rs",
-        "file_in",
-        Role::Administrator,
-    ),
-    // The read of the redaction records of a part, read only, for the list of a restore.
+    // The read of the redaction records of the part, read only, for the list of a restore and for
+    // the take-up of a job.
     (
         "crates/query-log/src/part.rs",
         "read_redactions",
+        Role::Part("query_log"),
+    ),
+    // The name of a file of the state file at the top of the tree of the query log, where an
+    // earlier build kept the part, in the copy of the tree of a backup.
+    (
+        "crates/query-log/src/backup.rs",
+        "is_part",
+        Role::Administrator,
+    ),
+    // The fixture of a state file of the tests and the benches, behind `test-support`: the file
+    // with the part, as the step of a start makes it.
+    (
+        "crates/query-log/src/testing.rs",
+        "state_file",
         Role::Administrator,
     ),
     // The probe of the move aside of a damaged query log: a connection that folds the write-ahead
@@ -607,7 +636,7 @@ const MODULES: [(&str, &str); 3] = [
 
 /// The calls that open a SQLite connection: those of `rusqlite`, and the open functions of this
 /// crate. An attach of a database in the text of a statement opens one too ([`attaches`]).
-const OPENS: [&str; 12] = [
+const OPENS: [&str; 13] = [
     "Connection::open",
     "open_as(",
     "open_versioned(",
@@ -617,6 +646,7 @@ const OPENS: [&str; 12] = [
     "open::open(",
     "open_part(",
     "open_part_read_only(",
+    "open_part_made(",
     "part::make(",
     "migrate_part(",
     "open_administrator(",
@@ -1475,7 +1505,7 @@ fn site_problems(
     // The open of a part, as a writer or as a reader that writes no page: either is the open of
     // that part, and only a `Part` row of it may hold one. An administrator may also read each
     // part with no write, as the check of the state file at a start does.
-    for needle in ["open_part", "open_part_read_only"] {
+    for needle in ["open_part", "open_part_read_only", "open_part_made"] {
         for at in calls_of(&code, &tests, needle) {
             let function = function_at(&code, at);
             seen.insert(function.clone());
@@ -1759,6 +1789,60 @@ fn each_part_has_one_module() {
             );
         }
     }
+}
+
+/// The part of the query log opens the state file that the step of a start made, and never makes
+/// it: against the real rows, its open and its read pass, and a make in its module, an open of the
+/// part outside it, an open of another part, and a name of the state file in it each fail. Breaks:
+/// keep `crates/query-log/src/part.rs` in `MAKERS` or `ADMINISTRATORS`; no needle `open_part_made`.
+#[test]
+fn the_part_of_the_query_log_opens_its_part_alone() {
+    let part = "crates/query-log/src/part.rs";
+    let scan = |file: &str, text: &str| site_problems(file, text, SITES, &MAKERS).0;
+    let open =
+        "fn start(r: &Path) {\n    part::open_part_made(r, part::Part::QueryLog, M, B);\n}\n";
+    let read = "fn read_redactions(r: &Path) {\n    \
+        part::open_part_read_only(r, part::Part::QueryLog, M);\n}\n";
+    assert_eq!(scan(part, &format!("{open}{read}")), Vec::<String>::new());
+    let fails = |file: &str, text: &str, reason: &str| {
+        let found = scan(file, text);
+        assert!(
+            found.iter().any(|line| line.contains(reason)),
+            "{file}: {text}: {found:?}"
+        );
+    };
+    fails(
+        part,
+        &format!("{open}fn make(p: &Path) {{\n    part::make(p);\n}}\n"),
+        "make names part::make and is no administrator row of a file of MAKERS",
+    );
+    fails(
+        part,
+        &format!("{open}fn steps(c: &C, p: &Path) {{\n    part::migrate_part(c, p, P, M);\n}}\n"),
+        "steps names migrate_part",
+    );
+    fails(
+        "crates/query-log/src/flow/begin.rs",
+        "fn begin(r: &Path) {\n    part::open_part_made(r, part::Part::QueryLog, M, B);\n}\n",
+        "begin calls open_part_made and is no `Part` row of SITES",
+    );
+    fails(
+        part,
+        "fn start(r: &Path) {\n    part::open_part_made(r, part::Part::Auth, M, B);\n}\n",
+        "start opens the part auth, and its row says query_log",
+    );
+    fails(
+        part,
+        "fn start(r: &Path) {\n    part::open_part_made(r, part::Part::QueryLog, M, B);\n    \
+         r.join(part::FILE);\n}\n",
+        "start names the state file with `part::FILE`",
+    );
+    fails(
+        part,
+        "use sqlite_base::part::open_part_made;\nfn start(r: &Path) {\n    \
+         part::open_part_made(r, part::Part::QueryLog, M, B);\n}\n",
+        "open_part_made",
+    );
 }
 
 /// The rules of the parts of the one state file fail on a site that breaks them, and pass on one

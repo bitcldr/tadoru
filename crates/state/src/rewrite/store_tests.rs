@@ -371,7 +371,7 @@ fn a_refused_query_log_keeps_its_count_of_the_lists() {
 
 /// A store at an older schema, at a newer one, and a state file that holds the tables but another
 /// application id: each refused, with its rows. The state file with a part past the build, and
-/// with a part that this build keeps in a file of its own, too. Breaks: no list of tables; no
+/// with a part that this build does not know, as a later build writes it, too. Breaks: no list of tables; no
 /// check of the application id; no check of each part.
 #[test]
 fn a_store_of_another_schema_is_refused() {
@@ -411,10 +411,12 @@ fn a_store_of_another_schema_is_refused() {
         (
             Store::State,
             |c| {
-                c.execute_batch("INSERT INTO schema_parts (part, version) VALUES ('query_log', 1)")
-                    .unwrap();
+                c.execute_batch(
+                    "INSERT INTO schema_parts (part, version) VALUES ('signing_keys', 1)",
+                )
+                .unwrap();
             },
-            "it holds the part query_log, which this build keeps in a file of its own",
+            "it holds the part signing_keys, which this build does not know",
         ),
     ];
     for (store, change, words) in cases {

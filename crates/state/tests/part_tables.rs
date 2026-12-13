@@ -6,7 +6,7 @@
 //! that no part lists fails it, a table that a part lists for the file and that the steps did not
 //! make fails it, and so does an index or a trigger on a table of no part.
 //!
-//! A new part adds one row to `PARTS`, and takes its part out of `PENDING`.
+//! A new part adds one row to `PARTS`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -18,16 +18,13 @@ use sqlite_base::part::{Part, SCHEMA_PARTS};
 
 /// The parts whose tables stand in a file that a start makes, each with its file. A part adds one
 /// row here when its owner type makes it.
-const PARTS: [(Part, &str); 4] = [
+const PARTS: [(Part, &str); 5] = [
     (Part::Auth, "state.sqlite"),
     (Part::Control, "state.sqlite"),
     (Part::Serials, "state.sqlite"),
     (Part::RecordTimes, "state.sqlite"),
+    (Part::QueryLog, "state.sqlite"),
 ];
-
-/// The parts that no start makes in a file of this list yet: their tables are not those of
-/// `Part::tables` in any file. A part leaves this list when it joins `PARTS`.
-const PENDING: [Part; 1] = [Part::QueryLog];
 
 /// Tables that stand in no file between two steps of a part: the steps make and rename them.
 const WITHIN_A_STEP: [&str; 1] = ["witness_commands_next"];
@@ -119,15 +116,14 @@ fn each_table_within_a_step_is_listed_by_a_part() {
     }
 }
 
-/// Every part is in `PARTS` or in `PENDING`, once, so a new part cannot be left out.
+/// Every part is in `PARTS`, once, so a new part cannot be left out.
 #[test]
 fn every_part_is_listed_once() {
     let mut seen: Vec<Part> = PARTS.iter().map(|(part, _)| *part).collect();
-    seen.extend(PENDING);
     seen.sort();
     let mut all = Part::ALL.to_vec();
     all.sort();
-    assert_eq!(seen, all, "PARTS and PENDING differ from Part::ALL");
+    assert_eq!(seen, all, "PARTS differs from Part::ALL");
 }
 
 /// The tables that each store makes are exactly the tables of its part.
@@ -188,6 +184,17 @@ fn a_file_that_breaks_a_rule_fails() {
     let make = |setup: &str| make_for(Part::RecordTimes, setup);
     assert!(faults(Part::RecordTimes, &[], &make("")).is_empty());
     assert!(faults(Part::Control, &[], &make_for(Part::Control, "")).is_empty());
+    // A state file without a table of the part of the query log.
+    let lost = faults(
+        Part::QueryLog,
+        &[],
+        &make_for(Part::QueryLog, "DROP TABLE query_log_ids"),
+    );
+    assert!(
+        lost.iter()
+            .any(|line| line.contains("`query_log_ids` of query_log is listed")),
+        "{lost:?}"
+    );
     let left = faults(
         Part::Control,
         &[],

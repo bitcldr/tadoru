@@ -261,3 +261,23 @@ pub fn whole_at_nineteen(state_root: &std::path::Path) -> (std::path::PathBuf, u
 
     (path, root)
 }
+
+/// Make the state file of `state_root` with the part of the query log at the steps of this build,
+/// as the step of the start of the server makes it, for the tests and the benches. A file that
+/// stands stays as it is. Gives the path of the file.
+pub fn state_file(state_root: &std::path::Path) -> std::path::PathBuf {
+    use sqlite_base::part;
+
+    let path = state_root.join(part::FILE);
+    if std::fs::symlink_metadata(&path).is_err() {
+        let connection = part::make(&path).expect("the make of the state file");
+        part::migrate_part(
+            &connection,
+            &path,
+            part::Part::QueryLog,
+            crate::part::MIGRATIONS,
+        )
+        .expect("the steps of the part of the query log");
+    }
+    path
+}

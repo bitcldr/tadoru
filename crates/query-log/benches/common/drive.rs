@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use query_log::Privacy;
 use query_log::durable::Tree;
 use query_log::durable::counts::{SyncDelay, delay_syncs_for_tests};
-use query_log::flow::{Feed, Flow, Manual, Settings};
+use query_log::flow::{Feed, Flow, Manual, PartAt, Settings};
 
 use super::disk;
 use super::measure;
@@ -107,9 +107,11 @@ impl Drive {
         });
         let before = measure::threads();
         let tree = Tree::make(root, "telemetry", free()).expect("the tree of the store");
+        query_log::testing::state_file(root);
         let clock = Manual::at(at);
-        let flow = Flow::start_manual_for_tests(tree, settings, Arc::clone(&clock))
-            .expect("the threads of the flow");
+        let flow =
+            Flow::start_manual_for_tests(tree, PartAt::new(root), settings, Arc::clone(&clock))
+                .expect("the threads of the flow");
         let feed = flow.feed();
         // A new thread takes its name once it runs, so the driver waits until each one shows.
         let new = |name: &str| {

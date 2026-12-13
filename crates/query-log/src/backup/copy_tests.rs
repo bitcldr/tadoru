@@ -23,6 +23,7 @@ use crate::keep_out::{Hold, KeepBackupsOut};
 use crate::part::{Part, Redaction};
 use crate::rollup::bench::{Bench, in_the_log, in_the_seals, same};
 use crate::rollup::{Closed, DAY_MS, HOUR_MS, OPEN_HOUR};
+use sqlite_base::write::WriteQueue;
 
 /// 2026-12-03 00:00 UTC, in milliseconds.
 const DAY: i64 = 1_796_256_000_000;
@@ -720,19 +721,17 @@ fn a_month_file_cut_short_or_a_lock_that_moved_refuses_the_copy() {
     assert!(matches!(copied, Err(CopyError::LockMoved)), "{copied:?}");
 }
 
-/// A part of the query log in the folder `folder`, with `records` in it. The connection stays
-/// open, so the records wait in its `-wal` file.
+/// A part of the query log in the state file of the state root `folder`, with `records` in it.
+/// The connection stays open, so the records wait in its `-wal` file.
 fn part_with(folder: &Path, records: &[Redaction]) -> Part {
     let keep_out: std::sync::Arc<dyn KeepBackupsOut> =
         std::sync::Arc::new(|| Ok(Some(Box::new(()) as Hold)));
-    let tree = Tree::make(folder, TREE, keep_out).unwrap();
-    let out = tree.backups_out().unwrap().unwrap();
-    let log = crate::part::Log {
-        store: None,
-        newest: None,
-        made: None,
-    };
-    let mut part = Part::start(&tree, &out, log, OPEN).unwrap().part;
+    Tree::make(folder, TREE, keep_out).unwrap();
+    crate::testing::state_file(folder);
+    let log = crate::part::Log::default();
+    let mut part = Part::start(folder, WriteQueue::of_the_process(), log, OPEN)
+        .unwrap()
+        .part;
     for record in records {
         part.record(record).unwrap();
     }
@@ -765,11 +764,11 @@ fn the_redactions_of_a_target_with_their_marks_and_its_job() {
     let b = record(3, "b", Column::Name, OPEN + 1);
     let _archived = part_with(archive.path(), std::slice::from_ref(&a));
     let _live = part_with(target.path(), &[a.clone(), again.clone(), b.clone()]);
-    let part = target.path().join(TREE).join("state.sqlite");
-    assert!(target.path().join(TREE).join("state.sqlite-wal").exists());
-    let staged = archive.path().join(TREE).join("state.sqlite");
+    let part = target.path();
+    assert!(target.path().join("state.sqlite-wal").exists());
+    let staged = archive.path();
     let job = target.path().join(TREE).join("redaction.pending");
-    let found = target_redactions(&part, Some(&job), Some(&staged));
+    let found = target_redactions(part, Some(&job), Some(staged));
     assert_eq!(
         found.records.unwrap(),
         vec![
@@ -780,11 +779,11 @@ fn the_redactions_of_a_target_with_their_marks_and_its_job() {
     );
     assert_eq!(found.no_mark, None);
     assert!(matches!(found.job, Ok(None)));
-    let found = target_redactions(&part, None, None);
+    let found = target_redactions(part, None, None);
     assert!(found.records.unwrap().iter().all(|(_, marked)| !marked));
     assert!(found.no_mark.is_some() && found.job.is_err());
     std::fs::write(&job, b"no job").unwrap();
-    let found = target_redactions(&target.path().join("missing"), Some(&job), Some(&staged));
+    let found = target_redactions(&target.path().join("missing"), Some(&job), Some(staged));
     assert!(found.records.is_err() && found.job.is_err());
 }
 
@@ -802,9 +801,7 @@ fn a_record_whose_deleted_files_grew_keeps_its_mark() {
     };
     let _archived = part_with(archive.path(), std::slice::from_ref(&a));
     let _live = part_with(target.path(), std::slice::from_ref(&grown));
-    let part = target.path().join(TREE).join("state.sqlite");
-    let staged = archive.path().join(TREE).join("state.sqlite");
-    let found = target_redactions(&part, None, Some(&staged));
+    let found = target_redactions(target.path(), None, Some(archive.path()));
     assert_eq!(found.records.unwrap(), vec![(grown, true)]);
 }
 

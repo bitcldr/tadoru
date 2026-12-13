@@ -43,6 +43,8 @@ pub(super) enum Checked {
         witness: Option<(WitnessFile, WitnessRows)>,
         made: bool,
         control: u32,
+        /// Whether the migration made the part `query_log` in place, from no part.
+        log_made: bool,
     },
     /// The part `part` does not read, for the reason of `problem`. The checks stop at the first
     /// damage that they find.
@@ -165,6 +167,7 @@ fn checked(
     // damage of the ledger. A restore decided the witness by its preflight and asks with no mark,
     // so it reads no page of the ledger here.
     let made = part::version_of(connection, path, Part::Serials)? == 0;
+    let log_made = part::version_of(connection, path, Part::QueryLog)? == 0;
     let leave = match made {
         true => {
             let marked = match restore {
@@ -206,6 +209,8 @@ fn checked(
             };
         }
     }
+    #[cfg(test)]
+    super::query_log::hooks::steps_ran(path);
     // Step 8 of the accounts: each of their tables stands at the schema of the build.
     if let Some(table) =
         crate::auth::missing_table(connection, "main").map_err(|error| shared(path, &error))?
@@ -251,6 +256,14 @@ fn checked(
             witness,
             made: made && !leave,
             control,
+            log_made,
+        });
+    }
+    // Step 8 of the small state of the query log: its store row, its reserved end and each record.
+    if let Err(problem) = log_rows(connection, path)? {
+        return Ok(Checked::Damaged {
+            part: Part::QueryLog,
+            problem: format!("the part {}: {problem}", Part::QueryLog),
         });
     }
     match rows(connection, path)? {
@@ -259,6 +272,7 @@ fn checked(
             witness,
             made: made && !leave,
             control,
+            log_made,
         }),
         Err(problem) => Ok(Checked::Damaged {
             part: Part::RecordTimes,
@@ -303,6 +317,16 @@ fn ledger_held(connection: &Connection, path: &Path) -> Result<u32, StateFileErr
         Err(error @ StoreError::Unreadable { .. }) => Err(damaged(error.to_string())),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Step 8 of the part `query_log` in one read. `Ok(Err(problem))` where the part does not read. A
+/// statement that fails for a cause that is no damage, such as the disk, refuses.
+fn log_rows(connection: &Connection, path: &Path) -> Result<Result<(), String>, StateFileError> {
+    let failed = |error: rusqlite::Error| StoreError::unopenable(path, &error);
+    connection.execute_batch("BEGIN").map_err(failed)?;
+    let read = super::query_log::rows_read(connection, path, "main");
+    connection.execute_batch("COMMIT").map_err(failed)?;
+    Ok(read?)
 }
 
 /// Step 8 of the witness in one read. `Ok(Err(problem))` where the part does not read. A statement
@@ -461,7 +485,7 @@ fn shared(path: &Path, error: &rusqlite::Error) -> StoreError {
 
 /// Whether an error of a check is damage of the part: a page that does not read, or a value past
 /// the longest that a read takes.
-fn damage(error: &rusqlite::Error) -> bool {
+pub(super) fn damage(error: &rusqlite::Error) -> bool {
     matches!(
         error.sqlite_error_code(),
         Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase | ErrorCode::TooBig)

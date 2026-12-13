@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use query_log::Stats;
 use query_log::durable::counts::{Counts, counts};
 use query_log::durable::{Step, Tree};
-use query_log::flow::{Flow, Manual};
+use query_log::flow::{Flow, Manual, PartAt};
 use query_log::frame::Kind;
 
 use super::disk::{self, Frame};
@@ -356,6 +356,7 @@ fn start(root: &Path, case: Case, day: Day, first: u64, lost: Option<Lost>) {
     // file system, the clock, the threads before the start, and the pages of the files.
     let setup = || {
         let tree = Tree::make(root, "telemetry", free()).expect("the tree of the store");
+        query_log::testing::state_file(root);
         let clock = Manual::at(at);
         let before = measure::threads();
         evict(&telemetry);
@@ -368,8 +369,13 @@ fn start(root: &Path, case: Case, day: Day, first: u64, lost: Option<Lost>) {
         |(tree, clock, before)| {
             // The baselines, right before the start; the figures, as soon as it ended.
             let (ops, io, began) = (counts(), read_io(), Instant::now());
-            let flow = Flow::start_manual_for_tests(tree, settings(), Arc::clone(&clock))
-                .expect("the threads of the flow");
+            let flow = Flow::start_manual_for_tests(
+                tree,
+                PartAt::new(root),
+                settings(),
+                Arc::clone(&clock),
+            )
+            .expect("the threads of the flow");
             until(&|| format!("{name}: the start"), || !flow.health().starting);
             let started = Started {
                 took: began.elapsed(),

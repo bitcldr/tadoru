@@ -174,14 +174,14 @@ pub(super) fn until_done(run: &Run, ticket: Ticket) -> Cleared {
     }
 }
 
-/// The file of the part of `run`.
+/// The state file of `run`, which holds the part.
 pub(super) fn part_file(run: &Run) -> PathBuf {
-    crate::part::file_in(&run.telemetry())
+    run.state_file()
 }
 
 /// The records of the part of `run`, the newest first.
 pub(super) fn records(run: &Run) -> Vec<Redaction> {
-    read_redactions(&part_file(run), None).unwrap()
+    read_redactions(run.root.path(), None).unwrap()
 }
 
 /// The files that a clean store holds none of, by a raw walk: each `.new` under `log/` and
@@ -325,11 +325,11 @@ fn copy_part(from: &Path, to: &Path) {
         .unwrap();
 }
 
-/// Put the copy `copy` in place of the part of the store at `telemetry`, with no side file.
-fn put_part(copy: &Path, telemetry: &Path) {
-    let part = crate::part::file_in(telemetry);
+/// Put the copy `copy` in place of the state file `part`, which holds the part, with no side
+/// file.
+fn put_part(copy: &Path, part: &Path) {
     for side in ["-wal", "-shm"] {
-        let mut path = part.clone().into_os_string();
+        let mut path = part.as_os_str().to_owned();
         path.push(side);
         let _ = std::fs::remove_file(path);
     }
@@ -531,8 +531,13 @@ pub(super) fn on_the_real_clock(run: &Run) -> (crate::flow::Flow, Arc<crate::ret
         log_bytes: run.log_bytes,
         retention_days: run.retention_days,
     };
-    let flow =
-        crate::flow::Flow::start_on(tree, settings, crate::flow::clock::Clock::system()).unwrap();
+    let flow = crate::flow::Flow::start_on(
+        tree,
+        run.part_at(),
+        settings,
+        crate::flow::clock::Clock::system(),
+    )
+    .unwrap();
     flow.shared()
         .redaction_hooks
         .let_finish
@@ -640,7 +645,7 @@ fn a_wait_reads_one_record_among_10_000() {
         Outcome::Done(Cleared { record_lost: false })
     );
     assert_eq!(hooks::decoded_rows(&part), Some(1));
-    let all = read_redactions(&part, None).unwrap();
+    let all = read_redactions(run.root.path(), None).unwrap();
     assert_eq!(all.len(), 10_000);
     let bad = all.iter().find(|record| record.job == 100_005).unwrap();
     assert_eq!(bad.deleted, None);
@@ -917,7 +922,7 @@ fn a_cut_after_the_record_keeps_one_record_of_each_request() {
     open_gate(&run);
     after_cut(&mut run);
     assert_eq!(
-        keys(&read_redactions(&part_file(&run), None).unwrap()),
+        keys(&read_redactions(run.root.path(), None).unwrap()),
         vec![(7, 0), (7, 1)]
     );
     attach_again(&mut run);
@@ -1002,8 +1007,8 @@ fn a_part_from_before_the_record_gets_the_record_at_the_start() {
     );
     open_gate(&run);
     after_cut(&mut run);
-    put_part(&copy, &run.telemetry());
-    assert!(read_redactions(&part_file(&run), None).unwrap().is_empty());
+    put_part(&copy, &run.state_file());
+    assert!(read_redactions(run.root.path(), None).unwrap().is_empty());
     attach_again(&mut run);
     run.start(free());
     run.until_started();
@@ -1156,7 +1161,7 @@ fn each_cut_of_steps_5_and_6(next: bool) {
         let mut cut = Run::new();
         cut.clock = crate::flow::clock::Manual::at(wall);
         image.write_to(cut.root.path()).unwrap();
-        put_part(if recorded { &post } else { &pre }, &cut.telemetry());
+        put_part(if recorded { &post } else { &pre }, &cut.state_file());
         attach_again(&mut cut);
         cut.start(free());
         cut.until_started();

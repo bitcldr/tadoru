@@ -67,7 +67,7 @@ enum Unstarted {
 /// first.
 pub(super) fn start(
     shared: &Arc<Shared>,
-    tree: &Tree,
+    (tree, part_at): (&Tree, &super::PartAt),
     fresh: [u8; 16],
     bounds: (u64, Option<Position>),
     retain: &mut Retain,
@@ -132,7 +132,7 @@ pub(super) fn start(
                 }
             }
         };
-        match shared.on_disk(|| begin(tree, started, fresh, now, size_bound)) {
+        match shared.on_disk(|| begin((tree, part_at), started, fresh, now, size_bound)) {
             Begun::Started(ready) => {
                 shared
                     .appends_short
@@ -246,7 +246,13 @@ fn continue_after(shared: &Shared, by: Duration) {
 
 /// The steps of a start after the segment log: the part, the start frame of the run and its sync.
 /// A wait gives the log back, so the segment log does not start again.
-fn begin(tree: &Tree, log: segment::Log, fresh: [u8; 16], now: i64, size_bound: u64) -> Begun {
+fn begin(
+    (tree, part_at): (&Tree, &super::PartAt),
+    log: segment::Log,
+    fresh: [u8; 16],
+    now: i64,
+    size_bound: u64,
+) -> Begun {
     let out = match tree.backups_out() {
         Ok(Some(out)) => out,
         Ok(None) => return Begun::Wait(Box::new(log)),
@@ -283,8 +289,9 @@ fn begin(tree: &Tree, log: segment::Log, fresh: [u8; 16], now: i64, size_bound: 
         store: report.store.map(StoreId::of_bytes),
         newest: report.newest(),
         made: report.store.is_none().then_some(StoreId::of_bytes(fresh)),
+        remade: part_at.was_remade(),
     };
-    let started = match Part::start(tree, &out, found, now) {
+    let started = match Part::start(part_at.state_root(), part_at.queue(), found, now) {
         Ok(started) => started,
         Err(error) => return Begun::Failed(format!("the part of the log: {error}")),
     };
