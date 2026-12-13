@@ -54,11 +54,12 @@ pub fn from_datetime(datetime: &Datetime) -> Result<SystemTime, Unreadable> {
         i64::from(date.month),
         i64::from(date.day),
     );
-    // A second of 60 is a leap second, and it reads as the first second of the next minute.
+    // A second of 60 is a leap second, and it reads as the first second of the next minute. TOML
+    // 1.1 lets a time of day leave out its seconds, which then read as zero.
     let seconds = days * 86_400
         + i64::from(time.hour) * 3_600
         + i64::from(time.minute) * 60
-        + i64::from(time.second)
+        + i64::from(time.second.unwrap_or(0))
         - offset * 60;
     if !MOMENTS.contains(&seconds.div_euclid(86_400)) {
         return Err(Unreadable::OutOfRange);
@@ -67,7 +68,7 @@ pub fn from_datetime(datetime: &Datetime) -> Result<SystemTime, Unreadable> {
     // change to `MOMENTS` cannot turn a time before 1970 into one after it.
     let whole = Duration::from_secs(u64::try_from(seconds).map_err(|_| Unreadable::OutOfRange)?);
     UNIX_EPOCH
-        .checked_add(whole + Duration::from_nanos(u64::from(time.nanosecond)))
+        .checked_add(whole + Duration::from_nanos(u64::from(time.nanosecond.unwrap_or(0))))
         .ok_or(Unreadable::Unheld)
 }
 
@@ -81,9 +82,11 @@ pub fn to_datetime(at: SystemTime) -> Datetime {
     let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
     let last = MOMENTS.end * 86_400 - 1;
     let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX).min(last);
-    let nanosecond = match seconds == last {
-        true => 0,
-        false => since.subsec_nanos(),
+    // A whole second writes no fraction, as `18:00:00Z`, where a fraction of zero would write
+    // `18:00:00.0Z`.
+    let nanosecond = match seconds == last || since.subsec_nanos() == 0 {
+        true => None,
+        false => Some(since.subsec_nanos()),
     };
     let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
     let left = seconds.rem_euclid(86_400);
@@ -96,7 +99,7 @@ pub fn to_datetime(at: SystemTime) -> Datetime {
         time: Some(Time {
             hour: u8::try_from(left / 3_600).unwrap_or(0),
             minute: u8::try_from(left / 60 % 60).unwrap_or(0),
-            second: u8::try_from(left % 60).unwrap_or(0),
+            second: Some(u8::try_from(left % 60).unwrap_or(0)),
             nanosecond,
         }),
         offset: Some(Offset::Z),
@@ -177,6 +180,20 @@ mod tests {
         assert_eq!(
             read("2026-10-01T20:00:00+02:00"),
             read("2026-10-01T18:00:00Z")
+        );
+    }
+
+    /// A time of day without its seconds, as TOML 1.1 allows, reads as second zero. A fraction of a
+    /// second writes and reads again, and a whole second writes no fraction.
+    #[test]
+    fn the_seconds_and_their_fraction_read_and_write() {
+        let read = |text: &str| from_datetime(&text.parse().unwrap()).unwrap();
+        assert_eq!(read("2026-10-01T18:00Z"), read("2026-10-01T18:00:00Z"));
+        let at = read("2026-10-01T18:00:00.25Z");
+        assert_eq!(to_datetime(at).to_string(), "2026-10-01T18:00:00.25Z");
+        assert_eq!(
+            to_datetime(read("2026-10-01T18:00Z")).to_string(),
+            "2026-10-01T18:00:00Z"
         );
     }
 }
