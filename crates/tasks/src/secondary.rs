@@ -88,6 +88,10 @@ use zone::copy::{
 mod attempt;
 mod meters;
 mod notified;
+// The try of a local root, which only its tests call until the task follows a local root. They
+// build with debug assertions alone.
+#[cfg_attr(any(not(test), not(debug_assertions)), allow(dead_code))]
+mod root;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;

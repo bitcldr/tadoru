@@ -68,7 +68,11 @@ pub(super) struct Places {
 impl Places {
     /// A place of a transfer from `primary`, waited for until `until`, or `None` where none came
     /// free. A primary whose places are all free, and that no try waits for, leaves the map.
-    async fn take(&self, primary: SocketAddr, until: Instant) -> Option<OwnedSemaphorePermit> {
+    pub(super) async fn take(
+        &self,
+        primary: SocketAddr,
+        until: Instant,
+    ) -> Option<OwnedSemaphorePermit> {
         let places = {
             let mut primaries = self
                 .primaries
@@ -181,7 +185,7 @@ pub(super) struct Tried {
 
 impl Tried {
     /// A try that failed with `failures` and has asked nothing yet.
-    fn failed(failures: Vec<Failure>) -> Self {
+    pub(super) fn failed(failures: Vec<Failure>) -> Self {
         Self {
             outcome: CopyOutcome::Failed,
             transfer: CopyTransferKind::None,
@@ -256,13 +260,13 @@ enum Done {
 }
 
 /// How the try with one primary ended where it failed: the try asks the next primary, or ends.
-enum Stop {
+pub(super) enum Stop {
     Next(Why),
     End(Why),
 }
 
 /// The bounds of the reader of a transfer in: both SOA records count among its records.
-fn limits() -> Limits {
+pub(super) fn limits() -> Limits {
     Limits {
         records: zone::MAX_RECORDS + 1,
         messages: resolver::transfer::TRANSFER_IN_MESSAGES,
@@ -271,7 +275,7 @@ fn limits() -> Limits {
 }
 
 /// The serial of an SOA record.
-fn serial_of(record: &Record<'_>) -> Option<Serial> {
+pub(super) fn serial_of(record: &Record<'_>) -> Option<Serial> {
     match &record.rdata {
         RData::Soa(soa) => Some(soa.serial),
         _ => None,
@@ -280,7 +284,7 @@ fn serial_of(record: &Record<'_>) -> Option<Serial> {
 
 /// The words of a refusal of the applier that a viewer of the zone reads. A refusal that names a
 /// file says only that it is in the log, where the warning with the file goes.
-fn spoken(id: &ZoneId, refused: &dyn fmt::Display, names_a_file: bool) -> String {
+pub(super) fn spoken(id: &ZoneId, refused: &dyn fmt::Display, names_a_file: bool) -> String {
     if !names_a_file {
         return refused.to_string();
     }
@@ -311,7 +315,7 @@ pub(super) fn spoken_place(id: &ZoneId, refused: &dyn fmt::Display, place: &Plac
 
 /// Run `count`, which counts in the metrics. A test can give the blocking threads of the tries a
 /// recorder, as they hold no recorder of the test.
-fn metered<T>(shared: &Shared, count: impl FnOnce() -> T) -> T {
+pub(super) fn metered<T>(shared: &Shared, count: impl FnOnce() -> T) -> T {
     #[cfg(test)]
     if let Some(recorder) = shared.hooks.recorder.get() {
         return metrics::with_local_recorder(recorder, count);
@@ -322,7 +326,7 @@ fn metered<T>(shared: &Shared, count: impl FnOnce() -> T) -> T {
 }
 
 /// The stop of a try for a refusal of a load.
-fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
+pub(super) fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
     match refused {
         LoadRefused::Stopping
         | LoadRefused::Late
@@ -351,7 +355,7 @@ fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
 /// How a transfer ended whose load or check the applier refused as `refused`. A refusal for a
 /// reason of this server is `local`, one of the serial witness is `witness`, and one of a try past
 /// its time at the lock is `timeout`.
-fn load_class(refused: &LoadRefused) -> Ended {
+pub(super) fn load_class(refused: &LoadRefused) -> Ended {
     match refused {
         LoadRefused::Late => Ended::Timeout,
         LoadRefused::SameSerial { .. }
@@ -377,7 +381,7 @@ fn load_class(refused: &LoadRefused) -> Ended {
 /// family of the primary, a bind of the source that failed and a query that did not write are
 /// `local`. A connect that the primary refused or reset, and every other fault of the connection
 /// or of the stream, are `stream`.
-fn failure_class(failed: &TransferFailed) -> Ended {
+pub(super) fn failure_class(failed: &TransferFailed) -> Ended {
     match failed {
         TransferFailed::Stream {
             source: TransferError::Rcode(_),
