@@ -425,57 +425,7 @@ pub(super) async fn queries(
     .await;
 
     match read {
-        Ok(Ok(page)) => Json(Queries {
-            rows: page
-                .rows
-                .into_iter()
-                .map(|query_log::Logged { id, row }| Query {
-                    id,
-                    at: UnixMillis::new(row.at),
-                    client: row.client.map(|address| address.to_string()),
-                    client_name: row.client_name,
-                    client_group: row.client_group,
-                    via: row.via.map(|address| address.to_string()),
-                    name: row.name,
-                    qtype: row.qtype,
-                    rcode: row.rcode,
-                    answers: row.answers,
-                    elapsed_us: row.elapsed_us,
-                    source: QuerySource::from(row.source),
-                    policy: QueryPolicy::from(row.policy),
-                    upstream: row.upstream,
-                    block_group: row.block_group,
-                    block_origin: row.block_origin.map(QueryBlockOrigin::from),
-                    block_list: row.block_list,
-                    block_rule: row.block_rule,
-                    block_name: row.block_name,
-                    // The column holds the list as JSON text, and this answer holds it as a
-                    // list: a client that had to parse a string out of a parsed answer would be
-                    // parsing JSON twice. Text that does not read as a list of names answers
-                    // `None` rather than a row nobody can read, which nothing this server writes
-                    // produces. Found by review.
-                    chain: row
-                        .chain
-                        .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok()),
-                    extended_errors: row.extended_errors,
-                    kind: QueryKind::from(row.kind),
-                    // An object here, for the reason `chain` gives, and absent where the text does
-                    // not read.
-                    path: row.path.as_deref().and_then(query_path::path_of),
-                    transport: row.transport.map(QueryTransport::from),
-                    authoritative: row.authoritative,
-                })
-                .collect(),
-            dropped_in_range: page.dropped_in_range,
-            before: page.before.map(query_cursor::before_text),
-            after: query_cursor::after_text(page.after),
-            caught_up: page.caught_up,
-            limit: page.limit,
-            sort: query_cursor::sort_word(order.sort).to_string(),
-            order: query_cursor::direction_word(order.direction).to_string(),
-            unreadable: page.unreadable,
-        })
-        .into_response(),
+        Ok(Ok(page)) => Json(queries_of(page, order)).into_response(),
         // The cursor's order was checked above, and `state` checks it again. Its refusal is the
         // same 400.
         Ok(Err(state::StoreError::Refused { problem })) => {
@@ -490,6 +440,60 @@ pub(super) async fn queries(
             crate::problem::ended(&error),
         )
         .into_response(),
+    }
+}
+
+/// The answer of `GET /api/queries` for `page`, read in `order`.
+pub(super) fn queries_of(page: query_log::Page, order: query_log::Order) -> Queries {
+    Queries {
+        rows: page
+            .rows
+            .into_iter()
+            .map(|query_log::Logged { id, row }| Query {
+                id,
+                at: UnixMillis::new(row.at),
+                client: row.client.map(|address| address.to_string()),
+                client_name: row.client_name,
+                client_group: row.client_group,
+                via: row.via.map(|address| address.to_string()),
+                name: row.name,
+                qtype: row.qtype,
+                rcode: row.rcode,
+                answers: row.answers,
+                elapsed_us: row.elapsed_us,
+                source: QuerySource::from(row.source),
+                policy: QueryPolicy::from(row.policy),
+                upstream: row.upstream,
+                block_group: row.block_group,
+                block_origin: row.block_origin.map(QueryBlockOrigin::from),
+                block_list: row.block_list,
+                block_rule: row.block_rule,
+                block_name: row.block_name,
+                // The column holds the list as JSON text, and this answer holds it as a
+                // list: a client that had to parse a string out of a parsed answer would be
+                // parsing JSON twice. Text that does not read as a list of names answers
+                // `None` rather than a row nobody can read, which nothing this server writes
+                // produces. Found by review.
+                chain: row
+                    .chain
+                    .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok()),
+                extended_errors: row.extended_errors,
+                kind: QueryKind::from(row.kind),
+                // An object here, for the reason `chain` gives, and absent where the text does
+                // not read.
+                path: row.path.as_deref().and_then(query_path::path_of),
+                transport: row.transport.map(QueryTransport::from),
+                authoritative: row.authoritative,
+            })
+            .collect(),
+        dropped_in_range: page.dropped_in_range,
+        before: page.before.map(query_cursor::before_text),
+        after: query_cursor::after_text(page.after),
+        caught_up: page.caught_up,
+        limit: page.limit,
+        sort: query_cursor::sort_word(order.sort).to_string(),
+        order: query_cursor::direction_word(order.direction).to_string(),
+        unreadable: page.unreadable,
     }
 }
 

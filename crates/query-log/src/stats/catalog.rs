@@ -777,7 +777,7 @@ fn read(reading: &Reading, at: u64, len: usize) -> Result<Vec<u8>, Fault> {
         SegmentError::Read { source, .. } if source.kind() == std::io::ErrorKind::UnexpectedEof => {
             Fault::Short
         }
-        _ => Fault::Stats(StatsError::File(error)),
+        _ => Fault::Stats(StatsError::from(error)),
     })
 }
 

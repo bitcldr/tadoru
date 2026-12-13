@@ -43,12 +43,15 @@ use std::time::Duration;
 use crate::durable::Tree;
 use crate::reads::{Barrier, Lease};
 
-pub use catalog::{
-    CATALOG_BYTES, DAILY_READ_BYTES, LISTS_UNPACKED_BYTES, SEAL_BASE_BYTES, SEAL_READ_BYTES,
-    SEALS_A_DAY,
-};
+// The bounds of the reads of the stats, for the tests and for the benches that measure them.
+#[cfg(any(test, feature = "bench-internals"))]
+pub use catalog::{CATALOG_BYTES, LISTS_UNPACKED_BYTES, SEAL_READ_BYTES};
+#[cfg(feature = "bench-internals")]
+pub use catalog::{DAILY_READ_BYTES, SEAL_BASE_BYTES, SEALS_A_DAY};
 pub use hourly::{HOURLY_HOURS, HourStats};
-pub use top::{MERGE_BYTES, Rounded};
+#[cfg(any(test, feature = "bench-internals"))]
+pub use top::MERGE_BYTES;
+pub use top::Rounded;
 pub use view::View;
 
 /// The reads of `hourly` and `latency` that run at once.
@@ -70,21 +73,34 @@ pub enum StatsError {
     /// The range holds more hours than one answer holds.
     #[error("a range of more than {HOURLY_HOURS} hours")]
     Range,
-    /// A month file or a segment of the log did not read.
+    /// A month file or a segment of the log did not read, a month file did not open, or the
+    /// month files did not list.
     #[error("a file of the stats did not read: {0}")]
-    File(#[from] crate::segment::SegmentError),
+    Fault(crate::reads::Fault),
     /// The reads of the log refused the read.
     #[error("the reads refused the read: {0}")]
     Refused(String),
-    /// A month file did not open.
-    #[error("a month file did not open: {0}")]
-    Open(#[from] crate::durable::DurableError),
-    /// The month files did not list.
-    #[error("the month files did not list: {0}")]
-    List(#[from] crate::rollup::MonthError),
     /// A redaction runs: the stats answer again once its job ends.
     #[error("a redaction runs: the stats answer again once its job ends")]
     Clearing,
+}
+
+impl From<crate::segment::SegmentError> for StatsError {
+    fn from(error: crate::segment::SegmentError) -> Self {
+        Self::Fault(error.into())
+    }
+}
+
+impl From<crate::durable::DurableError> for StatsError {
+    fn from(error: crate::durable::DurableError) -> Self {
+        Self::Fault(error.into())
+    }
+}
+
+impl From<crate::rollup::MonthError> for StatsError {
+    fn from(error: crate::rollup::MonthError) -> Self {
+        Self::Fault(error.into())
+    }
 }
 
 /// The reads of the stats: the catalog of the month files and the slot of the view.
@@ -116,7 +132,9 @@ impl std::fmt::Debug for Stats {
 
 impl Stats {
     /// The reads of the store whose root is `tree`, which keeps `stats_days` days of stats,
-    /// behind the barrier that no flow holds.
+    /// behind the barrier that no flow holds. For the tests and the benches alone: every other read
+    /// is behind a flow.
+    #[cfg(any(test, feature = "bench-internals"))]
     #[must_use]
     pub fn new(tree: Tree, stats_days: u32) -> Self {
         Self::with_barrier(tree, stats_days, Barrier::unbound())

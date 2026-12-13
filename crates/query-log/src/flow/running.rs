@@ -11,9 +11,12 @@ use std::time::{Duration, Instant};
 use super::FLUSH_EVERY;
 use super::clock::Clock;
 use super::redact::{Outcome, RedactError, Ticket};
-use super::shared::{Shared, Snapshot};
+use super::shared::{Chunk, Shared, Snapshot};
 use super::{Feed, QUEUE_DEPTH, intake, micros, writer};
 use crate::durable::Tree;
+use crate::frame::Kind;
+use crate::index::Catalog;
+use crate::reads::{Ask, Busy, Fault, PageBody, Published, READ_TIME, ReadError, Reads, View};
 use crate::{Column, Privacy};
 use sqlite_base::write::WriteQueue;
 
@@ -141,6 +144,8 @@ pub struct Health {
 pub struct Flow {
     feed: Feed,
     shared: Arc<Shared>,
+    /// The reads of the log of the flow, behind its barrier, on a share of its tree.
+    reads: Arc<Reads>,
     /// Each thread says here that it ended, also in a panic.
     ended: Receiver<()>,
 }
@@ -200,6 +205,13 @@ impl Flow {
         let shared = Arc::new(Shared::new(clock));
         // The job file of a redaction can exist until the writer looks: no read runs before.
         shared.barrier.shut();
+        // The catalog of the segments starts empty: until its feed, no segment has a place in it,
+        // the open one too, so a page reads the rows that wait alone.
+        let reads = Arc::new(Reads::with_barrier(
+            Arc::new(tree.share()),
+            Catalog::default(),
+            Arc::clone(&shared.barrier),
+        ));
         shared.switches.set(settings.privacy);
         let (items, taken) = std::sync::mpsc::sync_channel(QUEUE_DEPTH);
         let (ends, ended) = std::sync::mpsc::channel();
@@ -224,6 +236,7 @@ impl Flow {
         let flow = Self {
             feed,
             shared,
+            reads,
             ended,
         };
         if let Err(error) = writer {
@@ -240,24 +253,110 @@ impl Flow {
     }
 
     /// The rows that wait and the frames that a sync covered, as the intake and the writer
-    /// published them last.
+    /// published them last. For the benches, through their door: it gives rows with no lease.
+    #[cfg(feature = "bench-internals")]
     #[must_use]
     pub fn snapshot(&self) -> Arc<Snapshot> {
+        self.snapshot_now()
+    }
+
+    /// The rows that wait and the frames that a sync covered, as the intake and the writer
+    /// published them last.
+    #[cfg(not(feature = "bench-internals"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "the tests of the flow read it"))]
+    #[must_use]
+    pub(crate) fn snapshot(&self) -> Arc<Snapshot> {
+        self.snapshot_now()
+    }
+
+    fn snapshot_now(&self) -> Arc<Snapshot> {
         self.shared.snapshot()
+    }
+
+    /// One page of the rows that `ask` names, as the body of the JSON of `GET /api/queries`. The
+    /// read runs on a thread of the reads, behind the barrier of the flow. Its body holds a share
+    /// of the lease of the read until the body and each of its chunks dropped, so a job of a
+    /// redaction waits for them. The rows hold what the privacy of the flow lets a row hold at
+    /// the read.
+    ///
+    /// # Errors
+    ///
+    /// [`ReadError::Clearing`] while a job of a redaction runs, and from the start of the run
+    /// until the writer looked for a job. [`ReadError::Busy`] where no thread of the reads is
+    /// free, where the cache of the index has no room, where the page made no progress, while the
+    /// run has no ids yet, and where the read gave no answer within twice [`READ_TIME`].
+    /// [`ReadError::Refused`] for a cursor of another order. [`ReadError::Fault`] where a file
+    /// did not read, where the read ended with no answer, and where the writes of the run stopped,
+    /// or its writer ended, while the bit was set or before the run had its ids.
+    pub fn page(&self, ask: &Ask<'_>) -> Result<PageBody, ReadError> {
+        let reads = Arc::clone(&self.reads);
+        let shared = Arc::clone(&self.shared);
+        let filter = ask.filter.clone();
+        let (from, to, order, cursor, limit) = (ask.from, ask.to, ask.order, ask.cursor, ask.limit);
+        let answer = self
+            .reads
+            .run(move |slot| {
+                // A run whose writes stopped, or whose writer ended, neither ends a job nor gives
+                // ids any more: its page ends, so no caller asks again forever.
+                let ended = || {
+                    shared.stopped.get().is_some() || shared.writer_ended.load(Ordering::Acquire)
+                };
+                // While the bit is set, as from the start of a run with a job file, the page
+                // refuses as the job does, whether the run has its ids or not.
+                if slot.lease().is_none() {
+                    return Err(match ended() {
+                        true => ReadError::Fault(Fault::ended()),
+                        false => ReadError::Clearing,
+                    });
+                }
+                // Until the run has its ids, no `issued` holds the ids of the runs before, and a
+                // cursor of one would read as of another log. So the page refuses as busy, and
+                // the caller asks again.
+                if shared.lock().ids.is_none() {
+                    return Err(match ended() {
+                        true => ReadError::Fault(Fault::ended()),
+                        false => ReadError::Busy(Busy::NoProgress),
+                    });
+                }
+                let privacy = shared.switches.reading();
+                let take = || published(&shared);
+                let view: &View<'_, Arc<Chunk>> = &|chunk: &Arc<Chunk>| {
+                    chunk.rows().iter().map(|held| held.view(privacy)).collect()
+                };
+                let ask = Ask {
+                    from,
+                    to,
+                    order,
+                    cursor,
+                    limit,
+                    filter: &filter,
+                };
+                let page = reads.page(slot, &take, view, &ask)?;
+                // The lease of the slot is out until the job returns, so its share is too.
+                let lease = slot.lease().ok_or(ReadError::Clearing)?.share();
+                Ok((page, lease))
+            })
+            .map_err(ReadError::Busy)?;
+        match answer.recv_timeout(2 * READ_TIME) {
+            Ok(Ok((page, lease))) => Ok(PageBody::new(page, order, lease)),
+            Ok(Err(error)) => Err(error),
+            Err(RecvTimeoutError::Timeout) => Err(ReadError::Busy(Busy::NoProgress)),
+            Err(RecvTimeoutError::Disconnected) => Err(ReadError::Fault(Fault::ended())),
+        }
     }
 
     /// The reads of the log of `tree`, the tree of the store of the flow, whose first level is
     /// `catalog`, behind the barrier of the flow: while the job file of a redaction exists, from
     /// the start of the run, each read refuses with [`crate::reads::ReadError::Clearing`].
-    #[must_use]
-    pub fn reads(&self, tree: Arc<Tree>, catalog: crate::index::Catalog) -> crate::reads::Reads {
-        crate::reads::Reads::with_barrier(tree, catalog, Arc::clone(&self.shared.barrier))
+    #[cfg(test)]
+    pub(crate) fn reads(&self, tree: Arc<Tree>, catalog: Catalog) -> Reads {
+        Reads::with_barrier(tree, catalog, Arc::clone(&self.shared.barrier))
     }
 
     /// The reads of the stats of `tree`, the tree of the store of the flow, which keeps
     /// `stats_days` days of stats, behind the barrier of the flow, as [`Self::reads`].
-    #[must_use]
-    pub fn stats(&self, tree: Tree, stats_days: u32) -> crate::stats::Stats {
+    #[cfg(test)]
+    pub(crate) fn stats(&self, tree: Tree, stats_days: u32) -> crate::stats::Stats {
         crate::stats::Stats::with_barrier(tree, stats_days, Arc::clone(&self.shared.barrier))
     }
 
@@ -430,4 +529,33 @@ pub(crate) fn health_of(shared: &Shared) -> Health {
 impl Flow {
     #[allow(dead_code)]
     fn start_manual_for_tests() {}
+}
+
+/// What the reads of a page see of the flow: the snapshot, with `issued`, the last id of the ids
+/// that the run reserved. `issued` never falls, in the run or across a start, and each id that the
+/// log gave is at or below it, so each cursor that a page gave before is too. A cursor past it
+/// starts its read again, so a lower value gives rows twice. A row that the intake numbers between
+/// the two loads can be past `issued`, but the walk raises `issued` to the ceiling of the
+/// snapshot, so no cursor that a page gives is past the `issued` of a later page, in either order
+/// of the loads. The synced id is the last that a sync covered in the run, or the last of the
+/// frames that the run took up again with its open segment.
+fn published(shared: &Shared) -> Arc<Published<Arc<Chunk>>> {
+    let snapshot = shared.snapshot();
+    let issued = shared
+        .lock()
+        .ids
+        .as_ref()
+        .map_or(0, |ids| ids.end().saturating_sub(1));
+    let framed = snapshot
+        .frames()
+        .filter(|entry| entry.kind == Kind::Rows)
+        .map(|entry| entry.last_id)
+        .max();
+    Arc::new(Published {
+        open: snapshot.segment(),
+        frames: snapshot.frames.clone(),
+        synced: snapshot.synced().max(framed),
+        chunks: snapshot.chunks.clone(),
+        issued,
+    })
 }

@@ -2,7 +2,7 @@
 //! writer of the flow, on a manual clock, and what the day leaves on the disk.
 //!
 //! ```text
-//! CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support --bench life
+//! CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support,bench-internals --bench life
 //! ```
 //!
 //! The manual clock and the counts of the layer exist only in a build with debug assertions, so the
@@ -69,7 +69,7 @@ mod common;
 fn main() {
     println!(
         "life: this bench needs the manual clock of a build with debug assertions. Run it as\n  \
-         CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support --bench life"
+         CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support,bench-internals --bench life"
     );
 }
 

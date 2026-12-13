@@ -15,8 +15,10 @@
 //! The stop of a flow drains its barrier: it waits, within a bound, until no lease is out. Each
 //! take back of a lease that leaves the count at zero wakes that wait.
 
+#[cfg(any(test, feature = "bench-internals"))]
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The bit of the job in the word.
@@ -53,7 +55,9 @@ pub(crate) enum Point {
     Drains,
 }
 
-/// The barrier that no flow holds: the reads made with no flow share it, and no job sets it.
+/// The barrier that no flow holds: the reads made with no flow share it, and no job sets it. Only
+/// the tests and the benches make reads with no flow.
+#[cfg(any(test, feature = "bench-internals"))]
 static UNBOUND: LazyLock<Arc<Barrier>> = LazyLock::new(|| Arc::new(Barrier::new()));
 
 /// The `Debug` of the barrier gives its bit, its count and its generation.
@@ -82,6 +86,7 @@ impl Barrier {
     }
 
     /// The barrier of the reads that no flow holds. No job sets it.
+    #[cfg(any(test, feature = "bench-internals"))]
     pub(crate) fn unbound() -> Arc<Self> {
         Arc::clone(&UNBOUND)
     }
@@ -103,6 +108,7 @@ impl Barrier {
     /// Set the bit: from here no lease is granted. The leases that are out stay out until they
     /// drop.
     pub(crate) fn shut(&self) {
+        #[cfg(any(test, feature = "bench-internals"))]
         debug_assert!(
             !std::ptr::eq(self, Arc::as_ptr(&UNBOUND)),
             "no job sets the barrier that no flow holds"
@@ -222,6 +228,14 @@ impl Lease {
     /// Whether the lease is of `barrier`.
     pub(crate) fn of(&self, barrier: &Arc<Barrier>) -> bool {
         Arc::ptr_eq(&self.0, barrier)
+    }
+
+    /// A second lease of the same barrier, for the answer of a read that outlives the job of its
+    /// thread. It adds 1 with no look at the bit: this lease is out, so the count is not 0 from
+    /// before the add to after it, and no step of a job runs meanwhile.
+    pub(crate) fn share(&self) -> Self {
+        self.0.word.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(&self.0))
     }
 }
 

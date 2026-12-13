@@ -2178,6 +2178,7 @@ dependencies = [
 name = "query-log"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "dns-proto",
  "metrics",
  "metrics-exporter-prometheus",

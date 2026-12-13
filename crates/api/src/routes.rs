@@ -1448,5 +1448,9 @@ mod target_tests;
 #[path = "routes/secret_bodies_tests.rs"]
 mod secret_bodies_tests;
 
+#[cfg(all(test, debug_assertions))]
+#[path = "routes/shape_tests.rs"]
+mod shape_tests;
+
 #[cfg(test)]
 mod tests;

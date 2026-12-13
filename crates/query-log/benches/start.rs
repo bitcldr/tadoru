@@ -2,7 +2,7 @@
 //! start.
 //!
 //! ```text
-//! CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support --bench start
+//! CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support,bench-internals --bench start
 //! ```
 //!
 //! The bench writes its stores with the driver of the manual clock, so it runs in a build with
@@ -52,7 +52,7 @@ mod common;
 fn main() {
     println!(
         "start: this bench needs the manual clock of a build with debug assertions. Run it as\n  \
-         CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support --bench start"
+         CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support,bench-internals --bench start"
     );
 }
 

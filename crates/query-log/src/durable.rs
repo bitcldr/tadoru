@@ -766,6 +766,15 @@ impl Tree {
         &self.shared.path
     }
 
+    /// A second handle on this tree: the same root, its stop, its account and its hold of
+    /// `prune.lock`. The reads of a flow take one, so they see what the writer of the flow writes.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            shared: Arc::clone(&self.shared),
+            keep_out: Arc::clone(&self.keep_out),
+        }
+    }
+
     /// Bind `account` to the files under `log/` of this tree and of each file that it opens from
     /// now on. A tree takes one account: the one that it holds.
     pub fn bind_room(&self, account: Arc<Account>) -> Arc<Account> {

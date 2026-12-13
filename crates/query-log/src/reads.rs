@@ -18,10 +18,15 @@
 //! cursor that never passes a row that it did not see.
 
 mod barrier;
+mod body;
+mod fault;
 mod hooks;
 mod merge;
 mod newer;
 mod owned;
+mod page_json;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+mod page_seeds;
 mod rank;
 mod threads;
 mod trailer;
@@ -30,9 +35,13 @@ mod walk;
 #[cfg(test)]
 mod barrier_tests;
 #[cfg(test)]
+mod body_tests;
+#[cfg(test)]
 mod cursor_tests;
 #[cfg(test)]
 mod filter_tests;
+#[cfg(test)]
+mod flow_tests;
 #[cfg(test)]
 mod hold_tests;
 #[cfg(test)]
@@ -54,6 +63,12 @@ use std::time::Duration;
 #[cfg(test)]
 pub(crate) use barrier::Point as BarrierPoint;
 pub(crate) use barrier::{Barrier, Lease};
+pub use body::{BodyChunk, CHUNK_BYTES, PageBody};
+pub use fault::{Fault, FaultKind};
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use page_json::page_json;
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use page_seeds::seeded_page;
 pub use threads::Slot;
 
 use crate::Filter;
@@ -153,11 +168,18 @@ pub enum ReadError {
     /// The request cannot be read, such as a cursor of another order.
     #[error("{0}")]
     Refused(String),
+    /// A file of the log did not read, or the read ended with no answer.
     #[error(transparent)]
-    Segment(#[from] SegmentError),
+    Fault(Fault),
     /// A redaction runs: the log answers again once its job ends.
     #[error("a redaction runs: the log answers again once its job ends")]
     Clearing,
+}
+
+impl From<SegmentError> for ReadError {
+    fn from(error: SegmentError) -> Self {
+        Self::Fault(Fault::from(error))
+    }
 }
 
 impl From<CacheFull> for ReadError {
@@ -168,6 +190,13 @@ impl From<CacheFull> for ReadError {
 
 /// What a read of frames by their places holds between its frames: the segment that it opened
 /// last, and the segments that went.
+#[cfg_attr(
+    not(any(test, feature = "bench-internals")),
+    expect(
+        dead_code,
+        reason = "the stats read frames through it, and no way leads to them yet"
+    )
+)]
 #[derive(Debug, Default)]
 pub(crate) struct Held {
     last: Option<HeldSegment>,
@@ -187,6 +216,13 @@ impl Held {
     }
 }
 
+#[cfg_attr(
+    not(any(test, feature = "bench-internals")),
+    expect(
+        dead_code,
+        reason = "the stats read frames through it, and no way leads to them yet"
+    )
+)]
 #[derive(Debug)]
 struct HeldSegment {
     number: u64,
@@ -196,10 +232,18 @@ struct HeldSegment {
 }
 
 /// A read that failed, or none where the file ended before the bytes: the frame then went.
+#[cfg_attr(
+    not(any(test, feature = "bench-internals")),
+    expect(
+        dead_code,
+        reason = "the stats read frames through it, and no way leads to them yet"
+    )
+)]
 fn ended(error: ReadError) -> Result<Option<Vec<u8>>, ReadError> {
     match &error {
-        ReadError::Segment(SegmentError::Read { source, .. })
-            if source.kind() == std::io::ErrorKind::UnexpectedEof =>
+        ReadError::Fault(fault)
+            if matches!(fault.inner(), fault::Inner::Segment(SegmentError::Read { source, .. })
+                if source.kind() == std::io::ErrorKind::UnexpectedEof) =>
         {
             Ok(None)
         }
@@ -251,12 +295,14 @@ impl std::fmt::Debug for Reads {
 
 impl Reads {
     /// The reads of the log of `tree`, whose first level is `catalog`, behind the barrier that no
-    /// flow holds.
+    /// flow holds. For the tests and the benches alone: every other read is behind a flow.
+    #[cfg(any(test, feature = "bench-internals"))]
     #[must_use]
     pub fn new(tree: Arc<Tree>, catalog: Catalog) -> Self {
         Self::with_cache(tree, catalog, INDEX_CACHE)
     }
 
+    #[cfg(any(test, feature = "bench-internals"))]
     pub(crate) fn with_cache(tree: Arc<Tree>, catalog: Catalog, cache: usize) -> Self {
         Self::behind(tree, catalog, cache, Barrier::unbound())
     }
@@ -316,6 +362,13 @@ impl Reads {
     }
 
     /// The first level of the index, which the writer changes at each open, seal and delete.
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        expect(
+            dead_code,
+            reason = "the feed of the catalog calls it, and it comes later"
+        )
+    )]
     #[must_use]
     pub const fn catalog(&self) -> &Catalog {
         &self.catalog
@@ -328,6 +381,13 @@ impl Reads {
     }
 
     /// The segment `number` was deleted: its entry and its index go.
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        expect(
+            dead_code,
+            reason = "the feed of the catalog calls it, and it comes later"
+        )
+    )]
     pub fn forget(&self, number: u64) {
         self.catalog.forget(number);
         self.cache().forget(number);
@@ -376,6 +436,13 @@ impl Reads {
     ///
     /// [`Busy::Cache`] where the cache has no room for the index, [`Busy::NoProgress`] where the
     /// walk of the index ran out of the time of a page, or a read that failed.
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        expect(
+            dead_code,
+            reason = "the stats read frames through it, and no way leads to them yet"
+        )
+    )]
     pub(crate) fn frame_at<C>(
         &self,
         slot: &Slot,
@@ -387,6 +454,13 @@ impl Reads {
     }
 
     /// [`Self::frame_at`] within `bounds`, so a test can end the walk of an index.
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        expect(
+            dead_code,
+            reason = "the stats read frames through it, and no way leads to them yet"
+        )
+    )]
     pub(crate) fn frame_within<C>(
         &self,
         slot: &Slot,
@@ -453,6 +527,13 @@ impl Reads {
     }
 
     /// The segment `number` opened, where the catalog holds its place and its head names it.
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        expect(
+            dead_code,
+            reason = "the stats read frames through it, and no way leads to them yet"
+        )
+    )]
     fn segment_of(&self, number: u64) -> Result<Option<HeldSegment>, ReadError> {
         // A sealed segment with lists and no rows has its place too.
         let Some((place, sealed)) = self.catalog.place_of(number) else {

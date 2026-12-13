@@ -154,6 +154,20 @@ jobs:
       - name: cargo bench --no-run
         run: cargo bench --workspace --no-run
 
+      # Five benches of the query log (`reads`, `peak`, `life`, `start` and `redact`) read its
+      # raw modules through the feature `bench-internals`, which no other build turns on. So the
+      # clippy, the release check and the benchmark build above pass them over, and these three
+      # steps build them. `crates/query-log/tests/surface.rs` allows these commands alone to name
+      # the feature.
+      - name: cargo clippy of the benches of the query log
+        run: cargo clippy -p query-log --benches --features test-support,bench-internals -- -D warnings
+
+      - name: cargo check --release of the benches of the query log
+        run: cargo check --release -p query-log --benches --features test-support,bench-internals
+
+      - name: cargo bench --no-run of the benches of the query log
+        run: cargo bench -p query-log --no-run --features test-support,bench-internals
+
   # The checks of the console in console/, as manual/console/building.md lists them. mise itself is
   # the release binary of its pinned version, checked against its published sha256, the same one as
   # in the build of a release. It installs the Node and the pnpm of mise.toml, each by an exact

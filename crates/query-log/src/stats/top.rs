@@ -82,7 +82,7 @@ pub struct Rounded<T> {
 impl From<ReadError> for StatsError {
     fn from(error: ReadError) -> Self {
         match error {
-            ReadError::Segment(error) => Self::File(error),
+            ReadError::Fault(fault) => Self::Fault(fault),
             ReadError::Busy(_) => Self::Busy,
             ReadError::Refused(why) => Self::Refused(why),
             ReadError::Clearing => Self::Clearing,

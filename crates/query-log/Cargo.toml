@@ -36,6 +36,12 @@ zstd.workspace = true
 # the fixtures of the tests, such as the pages of a file and a log of an older build. Off in an
 # ordinary build of the binary, and every hook needs debug assertions as well.
 test-support = ["sqlite-base/test-support"]
+# The door of the benches: the raw reads of the log and the stats (`reads` and `stats`), the
+# snapshot of a flow and the reads with no flow, for the benches `reads`, `peak`, `life`, `start` and
+# `redact`, which measure them with no body of an answer. No other build turns it on:
+# `tests/surface.rs` holds every manifest and command of the workspace to that, and the checks
+# build those benches with it.
+bench-internals = ["test-support"]
 
 [dev-dependencies]
 # The record of each open, and the fixture `open::open` of the tests.
@@ -46,6 +52,9 @@ metrics-exporter-prometheus.workspace = true
 # The tests of the lines of the log read what the store logs.
 tracing-subscriber.workspace = true
 rusqlite = { workspace = true, features = ["limits", "hooks"] }
+# A chunk of a body goes into the body of a response as `Bytes::from_owner` does, which keeps its
+# share of the lease of the read until the response drops it.
+bytes.workspace = true
 
 # The rate that the writer keeps up with, built without the constants of the tests.
 [[bench]]
@@ -56,32 +65,32 @@ harness = false
 [[bench]]
 name = "life"
 harness = false
-required-features = ["test-support"]
+required-features = ["test-support", "bench-internals"]
 
 # The cold reads of a stored day: in a build with debug assertions on a day that it writes, and in
 # any build on a fixture that it kept.
 [[bench]]
 name = "reads"
 harness = false
-required-features = ["test-support"]
+required-features = ["test-support", "bench-internals"]
 
 # The peak of the memory of the reads of a stored day, each phase in a child process.
 [[bench]]
 name = "peak"
 harness = false
-required-features = ["test-support"]
+required-features = ["test-support", "bench-internals"]
 
 # The start after a crash of the process, a torn tail, a day to count again and a clean stop.
 [[bench]]
 name = "start"
 harness = false
-required-features = ["test-support"]
+required-features = ["test-support", "bench-internals"]
 
 # The redaction of the clients of a stored day, with and with no purge, each case in a child process.
 [[bench]]
 name = "redact"
 harness = false
-required-features = ["test-support"]
+required-features = ["test-support", "bench-internals"]
 
 [lints]
 workspace = true

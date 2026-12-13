@@ -1,7 +1,7 @@
 //! The peak of the memory of the reads of a stored day, in a fresh child process of the bench.
 //!
 //! ```text
-//! CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support --bench peak
+//! CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support,bench-internals --bench peak
 //! ```
 //!
 //! The bench writes the fixture with the driver of the manual clock, so it runs in a build with
@@ -67,7 +67,7 @@ mod common;
 fn main() {
     println!(
         "peak: this bench needs the manual clock of a build with debug assertions. Run it as\n  \
-         CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support --bench peak"
+         CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support,bench-internals --bench peak"
     );
 }
 

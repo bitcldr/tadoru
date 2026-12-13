@@ -2,8 +2,8 @@
 //! read with the pages of the files dropped from the cache, and once more warm.
 //!
 //! ```text
-//! CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support --bench reads
-//! TADORU_BENCH_FIXTURE=<dir> cargo bench -p query-log --features test-support --bench reads
+//! CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support,bench-internals --bench reads
+//! TADORU_BENCH_FIXTURE=<dir> cargo bench -p query-log --features test-support,bench-internals --bench reads
 //! ```
 //!
 //! In a build with debug assertions the bench writes its own fixtures with the driver of the life
@@ -141,7 +141,7 @@ mod run {
     fn write_and_read() {
         println!(
             "reads: a fixture needs the manual clock of a build with debug assertions. Write one as\n  \
-             TADORU_BENCH_KEEP=1 CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support --bench reads\n\
+             TADORU_BENCH_KEEP=1 CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support,bench-internals --bench reads\n\
              and read it in this build with TADORU_BENCH_FIXTURE=<the folder that it names>"
         );
     }

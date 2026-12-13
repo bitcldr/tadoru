@@ -27,6 +27,10 @@
 //! - This file: the types that the parts share, the schema and its migrations, the start and the
 //!   reports of the store, and the measures of its file.
 
+// A public item that names a type of a private module, or a type that no path outside the crate
+// names, is a way past the surface of the reads.
+#![deny(private_interfaces, unnameable_types)]
+
 use std::net::IpAddr;
 use std::path::Path;
 #[cfg(test)]
@@ -171,7 +175,20 @@ mod prune;
 #[cfg(test)]
 mod prune_tests;
 mod reader;
+// The raw reads and stats give rows and lists with no body and no lease past the call, so they are
+// no way in from outside the crate, but for the benches, through their door.
+#[cfg(feature = "bench-internals")]
 pub mod reads;
+#[cfg(not(feature = "bench-internals"))]
+pub(crate) mod reads;
+pub use reads::{
+    Ask, BodyChunk, Busy, CHUNK_BYTES, Fault, FaultKind, PageBody, READ_THREADS, READ_TIME,
+    ReadError,
+};
+// The fixtures of the shape of a page, for the tests of the route in `api`. A debug build alone
+// holds them, as it holds every hook of `test-support`.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use reads::{page_json, seeded_page};
 #[cfg(all(test, target_os = "linux"))]
 mod record_closed_tests;
 mod recount;
@@ -210,8 +227,20 @@ mod stall_tests;
 mod start_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod state_root_binding_tests;
+#[cfg(feature = "bench-internals")]
 pub mod stats;
-pub use stats::{HourStats, Stats, StatsError, View};
+#[cfg(not(feature = "bench-internals"))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no way leads to the stats from outside the crate until the flow serves their bodies"
+    )
+)]
+pub(crate) mod stats;
+pub use stats::{HourStats, Rounded, STATS_AT_ONCE, StatsError, VIEW_EVERY};
+#[cfg(feature = "bench-internals")]
+pub use stats::{Stats, View};
 #[cfg(test)]
 mod tallies_tests;
 #[cfg(test)]
@@ -426,7 +455,7 @@ impl Switches {
     /// One row asks once. Two reads can straddle a change, and a switch covers several
     /// columns, so two reads wrote a row that held the address of a client and dropped
     /// its name. Found by review.
-    fn reading(&self) -> Privacy {
+    pub(crate) fn reading(&self) -> Privacy {
         let switches = self.switches.load(Ordering::Relaxed);
         Privacy {
             store_names: switches & NAMES != 0,

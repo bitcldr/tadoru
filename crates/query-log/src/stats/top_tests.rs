@@ -202,8 +202,8 @@ fn a_top_read_that_meets_a_full_cache_is_busy() {
     ));
     let failed = crate::segment::SegmentError::Clock(0);
     assert!(matches!(
-        StatsError::from(ReadError::Segment(failed)),
-        StatsError::File(_)
+        StatsError::from(ReadError::from(failed)),
+        StatsError::Fault(_)
     ));
 }
 

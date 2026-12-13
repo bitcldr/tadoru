@@ -1,7 +1,7 @@
 //! The redaction of the client column of a stored day, in a fresh child process for each case.
 //!
 //! ```text
-//! CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support --bench redact
+//! CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support,bench-internals --bench redact
 //! ```
 //!
 //! The bench writes its stores with the driver of the manual clock, so it runs in a build with
@@ -49,7 +49,7 @@ mod common;
 fn main() {
     println!(
         "redact: this bench needs the manual clock of a build with debug assertions. Run it as\n  \
-         CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support --bench redact"
+         CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true cargo bench -p query-log --features test-support,bench-internals --bench redact"
     );
 }
 
