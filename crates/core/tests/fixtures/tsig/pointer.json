@@ -1,0 +1,31 @@
+{
+  "recorded_by": "differential/tsig-record.sh",
+  "tools": {
+    "server": "BIND 9.20.30-1~deb13u1-Debian (Stable Release) <id:>",
+    "dnspython": "dnspython 2.7.0"
+  },
+  "fudge": 300,
+  "key": {
+    "name": "xfr.example.test.",
+    "algorithm": "hmac-sha256",
+    "secret_hex": "477b9bdf5c0c9cee701dc595995d93f2465e5baac20d76e22487960a2f2a9c07"
+  },
+  "exchanges": [
+    {
+      "case": "query",
+      "tool": "dnspython",
+      "transport": "udp",
+      "time": 1797167127,
+      "messages": [
+        {
+          "from": "client",
+          "wire": "ac6a00000001000000000001076578616d706c650474657374000006000103786672c00c00fa00ff00000000003d0b686d61632d7368613235360000006b1e9817012c0020837bdd507c2a93e1a4c6bd5b738480396b283279a9b738eef7b2ebade31e4019ac6a00000000"
+        },
+        {
+          "from": "server",
+          "wire": "ac6a84000001000100010002076578616d706c6504746573740000060001c00c000600010000012c0022036e7331c00c0561646d696ec00c0000000a00000e100000025800093a800000012cc00c000200010000012c0002c02ac02a000100010000012c0004c000020103786672076578616d706c6504746573740000fa00ff00000000003d0b686d61632d7368613235360000006b1e9817012c0020cf250bd17d3635c27198b9362ea68ce809c2a1c4c998630006a37aa11ad7ac3eac6a00000000"
+        }
+      ]
+    }
+  ]
+}

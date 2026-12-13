@@ -210,3 +210,42 @@ The probe decides nothing, and its exit status is 0 where both readers ran on ev
 other than a reading or a refusal stops it. `--keep` leaves the cases and the readings in the
 scratch directory. BIND runs with no network. `paren_cases` in `crates/zone/src/master.rs` builds
 the same cases in the same order, for the table test that holds the reading decided for each.
+
+## The record of the TSIG fixtures
+
+`tsig-record.sh` records signed exchanges between tools that this server did not write, as test
+data of `tadoru-core`. The tests of TSIG there read them with no network, each at the time it was
+signed, so the code never checks a MAC only against itself.
+
+```bash
+./differential/tsig-record.sh
+```
+
+It builds the image of `bind/`, then the image of `tsig-record/`, which adds dig and nsupdate of the
+same Debian release, faketime and dnspython. One container runs with no network: named listens on
+its loopback alone, on port 5301. `tsig-record/record.py` relays 127.0.0.1:5300 to it, and keeps
+each message that passes, in each direction, as its octets. No port of the machine is published,
+and the container is removed at the end.
+
+There is one key per algorithm of this server, with a random secret as long as the output of its
+hash, and BIND holds each one. Each key has a fixture in `crates/core/tests/fixtures/tsig/`, named
+after the algorithm, with six cases:
+
+| Case      | The tool and what BIND answers                                                      |
+| --------- | ----------------------------------------------------------------------------------- |
+| `query`   | `dig -y` asks for the SOA over UDP. A signed answer                                  |
+| `axfr`    | `dig -y` asks for the zone over TCP. Several messages, each signed in the chain     |
+| `update`  | `nsupdate -y` adds a record. A signed NOERROR                                        |
+| `badtime` | `dig -y` under faketime signs an hour back. A signed BADTIME with the time of BIND   |
+| `badsig`  | `dig -y` signs with another secret under the same name. BADSIG with no MAC           |
+| `badkey`  | `dig -y` signs with a name that BIND holds no key for. BADKEY with no MAC            |
+
+dig, nsupdate and BIND write a key name in full. dnspython writes it as a pointer where it ends in
+the name of the question, so the fixture `pointer` holds a query of dnspython signed by the key
+`xfr.example.test.`, whose name is a pointer into the question, and the signed answer of BIND.
+
+Each fixture holds its key, with the secret in hex, the versions of the tools, the fudge, and for
+each case the time at which it ran and each message in hex. A record makes new secrets and new
+times, so every fixture changes. Record again only where a case is added or a tool must change.
+`crates/core/tests/tsig_fixtures.rs` holds each fixture to its form, and checks each MAC under the
+key that made it.
