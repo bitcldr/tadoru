@@ -14,7 +14,7 @@
 # stage installs a pinned corepack with npm, and the pin moves by hand. tadoru/tests/packaging.rs
 # holds both to mise.toml. The stage runs on the platform of the build, so a build for amd64 and
 # arm64 builds the console once: its files are the same for both.
-FROM --platform=$BUILDPLATFORM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS console
+FROM --platform=$BUILDPLATFORM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS console
 WORKDIR /src/console
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN npm install --global corepack@0.36.0
@@ -25,7 +25,7 @@ RUN pnpm install --frozen-lockfile
 COPY console/ ./
 RUN pnpm build
 
-FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS build
+FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS build
 WORKDIR /src
 COPY . .
 # The console of the stage above, where build.rs of console-files reads it. .dockerignore keeps the
