@@ -562,6 +562,19 @@ impl Rollups {
     ///
     /// A segment that did not read, or whose read ended before its end.
     pub(super) fn replay_on(&mut self, log: &mut dyn Log, now: i64) -> Result<Closed, StartError> {
+        if self.replay.is_none() {
+            return Ok(Closed::Done);
+        }
+        self.replay_runs = true;
+        let replayed = self.replay_frames(log, now);
+        self.replay_runs = false;
+        replayed
+    }
+
+    /// [`Self::replay_on`] once the closes of the start run. Where a try of the window of a purge
+    /// pins the closes and a frame needs a close past the pin, the frames from it wait for the
+    /// next try, as after a close that waits, and the closes so far are done.
+    fn replay_frames(&mut self, log: &mut dyn Log, now: i64) -> Result<Closed, StartError> {
         let Some(mut replay) = self.replay.take() else {
             return Ok(Closed::Done);
         };
@@ -589,6 +602,7 @@ impl Rollups {
                 continue;
             };
             let mut stopped = None;
+            let mut pinned = None;
             // The read ends at the frame where a close waits or stops, so no read after it can
             // hide that close behind an error of its own.
             let read = walk_frames(&mut frames, &mut |frame, body| {
@@ -645,15 +659,26 @@ impl Rollups {
                         stopped = Some((at, purge_waits()));
                         return ControlFlow::Break(());
                     }
-                    let closed = self.close_plain(log, now, target_before(latest, now));
+                    let target = target_before(latest, now);
+                    let closed = self.close_plain(log, now, target);
                     if closed != Closed::Done {
                         stopped = Some((at, closed));
+                        return ControlFlow::Break(());
+                    }
+                    if self.counting.try_target().is_some() && self.counting.open().start() < target
+                    {
+                        pinned = Some(at);
                         return ControlFlow::Break(());
                     }
                 }
                 self.recount(at, body, &runs, None);
                 ControlFlow::Continue(())
             });
+            if let Some(at) = pinned {
+                replay.from = Some(at);
+                self.replay = Some(replay);
+                return Ok(Closed::Done);
+            }
             match stopped {
                 Some((at, Closed::Waits(why))) => {
                     replay.from = Some(at);
@@ -726,6 +751,7 @@ impl Rollups {
             doubt: Default::default(),
             settled: Default::default(),
             replay: None,
+            replay_runs: false,
             runs: None,
             origin: Origin::Unknown,
             early_parts: 0,

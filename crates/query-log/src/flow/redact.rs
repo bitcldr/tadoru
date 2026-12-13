@@ -45,6 +45,8 @@ mod owed_tests;
 #[cfg(test)]
 mod rewrite_tests;
 #[cfg(test)]
+mod room_tests;
+#[cfg(test)]
 mod step_one_tests;
 #[cfg(test)]
 mod strays_tests;

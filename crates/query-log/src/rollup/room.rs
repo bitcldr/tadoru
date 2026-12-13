@@ -155,6 +155,19 @@ pub(crate) fn taken_of(measure: &Measure, protected: &BTreeSet<(i32, u8)>) -> u6
     measure.used.saturating_sub(outside)
 }
 
+/// P of the month files of `tree` now, with the protected files `protected`.
+///
+/// # Errors
+///
+/// A measure that failed.
+pub(crate) fn protected_taken(
+    room: &MonthRoom,
+    tree: &Tree,
+    protected: &BTreeSet<(i32, u8)>,
+) -> Result<u64, DurableError> {
+    Ok(taken_of(&room.measure(tree)?, protected))
+}
+
 /// One measure of the month files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Measure {
@@ -384,13 +397,6 @@ impl MonthRoom {
 
     /// The admission of a purge: `P + k * K + R* <= H`, where P is what the protected files take,
     /// k the purges whose hold stands with it, and R* their reserve.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "no purge is admitted by the room until the job holds its room"
-        )
-    )]
     pub(crate) fn admits(&self, protected: u64, holds: u64, hold: u64, reserve: u64) -> bool {
         protected
             .saturating_add(holds.saturating_mul(hold))

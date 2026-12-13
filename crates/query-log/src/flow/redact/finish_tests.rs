@@ -291,6 +291,7 @@ fn two_requests(run: &mut Run, next: bool) -> (Vec<Ticket>, Vec<Ticket>) {
             id: 9,
             requests: vec![request(0, Column::Name, "other")],
         }),
+        room: None,
     };
     std::fs::write(run.telemetry().join(JOB_FILE), job_bytes(&job).unwrap()).unwrap();
     attach_again(run);
@@ -1346,6 +1347,7 @@ fn the_publish_gives_the_starts_of_the_next_job() {
             id: 9,
             requests: vec![request(0, Column::Name, "other")],
         }),
+        room: None,
     };
     std::fs::write(run.telemetry().join(JOB_FILE), job_bytes(&job).unwrap()).unwrap();
     attach_again(&mut run);

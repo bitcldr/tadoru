@@ -244,6 +244,8 @@ enum Operation {
     Boundary,
     /// The close of step 3.8.
     Close,
+    /// The closes of the start of the rollups, as a try of the job at its step 3.1 or 3.8.
+    Replay,
     /// One write of step 4 on the segment of this number.
     Segment(u64, Write),
     /// The list of the month files in step 4.
@@ -290,6 +292,7 @@ impl std::fmt::Display for Operation {
         f.write_str(match self {
             Self::Boundary => "the write of the boundary",
             Self::Close => "the close of the hour of the boundary",
+            Self::Replay => "the closes of the start of the rollups",
             Self::Months => "the list of the month files",
             Self::Lists => "the write of the daily lists",
             Self::Stray(_) => "the delete of a file of step 5",
@@ -806,6 +809,7 @@ impl Writer {
                     in_work: None,
                     starts: 0,
                     next: None,
+                    room: None,
                 }
             }
         };
@@ -831,6 +835,9 @@ impl Writer {
             .redaction_starts
             .store(file.starts, std::sync::atomic::Ordering::Release);
         self.redaction.work = Some(Work::new(file, step, step == Step::Files));
+        // A try of step 3 that the restart cut: what it wrote counts as spent, and the next write
+        // of the job file keeps it.
+        self.try_spent(false);
     }
 
     /// One turn of the redaction: each request that waits, then the step of the job where it is
@@ -901,6 +908,9 @@ impl Writer {
             Ok(Choice::Same(ticket)) => return self.answer(ask.token, Asked::Ticket(ticket)),
             Ok(Choice::Write(file, ticket)) => (*file, ticket),
         };
+        if let Err(refused) = self.admit(&file) {
+            return self.answer(ask.token, Asked::Refused(refused));
+        }
         {
             let mut state = self.shared.lock();
             let Some(entry) = state
@@ -1035,6 +1045,7 @@ impl Writer {
                     in_work: None,
                     starts: 0,
                     next: None,
+                    room: None,
                 };
                 Ok(Choice::Write(Box::new(file), ticket))
             }
@@ -1120,8 +1131,16 @@ impl Writer {
             },
             Step::Hold => self.step_hold(),
             Step::Pausing => self.step_pause(),
-            Step::Sealed(boundary) => self.step_sealed(boundary),
-            Step::Close(due) => self.step_close(due),
+            Step::Sealed(boundary) => {
+                self.begin_window();
+                self.step_sealed(boundary);
+                self.end_window();
+            }
+            Step::Close(due) => {
+                self.begin_window();
+                self.step_close(due);
+                self.end_window();
+            }
             Step::Rewrite => self.step_rewrite(),
             Step::Strays => self.step_strays(),
             Step::Finish => self.step_finish(),
@@ -1459,6 +1478,11 @@ impl Writer {
     /// nothing and changes no file, so the job looks again at the next tick, with no count.
     fn step_hold(&mut self) {
         let now = self.shared.clock.wall_ms();
+        // In memory mode, the frames of the start count first, in the flushes, as a try of the
+        // job, so that no try of the window of a purge writes what the start still owes.
+        if self.replay_turn() {
+            return;
+        }
         if let Some(rollups) = self.rollups.as_ref()
             && let Some(due) = rollups.seal_due()
             && rollups.share_left(due.hour) == 0
@@ -1508,6 +1532,8 @@ impl Writer {
     fn go_back(&mut self, why: &str) {
         tracing::debug!(target: TARGET, why, "step 3 of a redaction goes again");
         self.end_pause();
+        // What the try wrote counts as spent, in the job file before the hold drops.
+        self.try_spent(true);
         self.redaction.held = None;
         if let Some(work) = self.redaction.work.as_mut() {
             work.step = Step::Hold;
@@ -1534,8 +1560,19 @@ impl Writer {
         self.step_three(line);
     }
 
-    /// Steps 3.3 to 3.6 with the line `line`, under the hold and with the intake paused.
+    /// Steps 3.3 to 3.6 with the line `line`, under the hold and with the intake paused, as one
+    /// try of the window of the purge: in memory mode, the job file first gets U.
     fn step_three(&mut self, line: u64) {
+        if let Err(why) = self.try_begins() {
+            return self.go_back(&why);
+        }
+        self.begin_window();
+        self.step_three_try(line);
+        self.end_window();
+    }
+
+    /// [`Self::step_three`] once its try began.
+    fn step_three_try(&mut self, line: u64) {
         #[cfg(test)]
         self.shared.redaction_hooks.in_step_three.run();
         // 3.3: every frame that waits, with its count and its sync, and the closes that are due.
@@ -1709,6 +1746,14 @@ impl Writer {
             self.try_done(Operation::Close);
             return self.go_to(Step::Rewrite);
         }
+        // In memory mode, the frames of the start count first, in the flushes, as a try of the
+        // job.
+        if self.replay_turn() {
+            return;
+        }
+        let Some(rollups) = self.rollups.as_ref() else {
+            return self.go_to(Step::Rewrite);
+        };
         let now = self.shared.clock.wall_ms();
         match self.seal_waits {
             // The seal goes again at this time, not before: the last try met this wait.
@@ -1944,6 +1989,7 @@ mod tests {
                 in_work: None,
                 starts: 0,
                 next: None,
+                room: None,
             };
             let bytes = job_bytes(&job).unwrap();
             assert!(matches!(job_of(&bytes), Found::Job(read) if *read == job));
@@ -1972,6 +2018,7 @@ mod tests {
             in_work: None,
             starts: 0,
             next: None,
+            room: None,
         };
         let mut redaction = Redaction {
             work: Some(Work::new(job, Step::Strays, false)),

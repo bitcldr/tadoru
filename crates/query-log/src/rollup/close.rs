@@ -218,6 +218,9 @@ pub struct Rollups {
     pub(super) settled: BTreeMap<(i32, u8), (u32, Vec<u8>)>,
     /// The frames that the start has left to count, after a close before one of them waited.
     pub(super) replay: Option<Replay>,
+    /// The closes of the start run now: those frames count, on the first start or on a later
+    /// close. The check of the room takes no Kr of the current job meanwhile.
+    pub(super) replay_runs: bool,
     /// The run of the rows at the end of the segment that the start read last, with its number.
     pub(super) runs: Option<(u64, Runs)>,
     pub(super) origin: Origin,

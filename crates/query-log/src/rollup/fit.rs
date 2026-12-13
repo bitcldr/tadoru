@@ -36,11 +36,31 @@ enum Pruned {
 }
 
 impl Rollups {
+    /// A try of the window of a purge begins: until [`Self::end_try`], no close goes past
+    /// [`super::Counting::try_target`].
+    pub fn begin_try(&mut self) {
+        self.counting.begin_try();
+    }
+
+    /// The try of the window that ran ended, or went back.
+    pub fn end_try(&mut self) {
+        self.counting.end_try();
+    }
+
     /// What the holds of the purges keep now, at the wall clock `now`, for a write of the month
     /// files that no close runs: the daily lists that a purge held, and a step 4.
     pub fn set_hold(&mut self, hold: Hold, now: i64) {
         self.hold = hold;
         self.now = now;
+    }
+
+    /// Whether a try of the window pins the closes, and the open hour reached that pin: the
+    /// closes of the try did all that they can.
+    #[must_use]
+    pub fn try_reached(&self) -> bool {
+        self.counting
+            .try_target()
+            .is_some_and(|most| self.counting.open().start() >= most)
     }
 
     /// The oldest month file that is kept after a prune by room in this run, where one ran.
@@ -54,6 +74,21 @@ impl Rollups {
         self.pending
             .as_ref()
             .map_or_else(|| month_of(self.now), |pending| pending.month)
+    }
+
+    /// The files that a try of the window of a purge at `now` writes and that the prune by room
+    /// cannot take while its hold stands: the file of the step-3 seal, the file of a seal that
+    /// waits, and the file of the newest seal. What they take is the base of the room that the
+    /// try spends.
+    #[must_use]
+    pub fn try_protected(&self, now: i64) -> BTreeSet<(i32, u8)> {
+        let step3 = self
+            .pending
+            .as_ref()
+            .map_or_else(|| month_of(now), |pending| pending.month);
+        let mut protected = BTreeSet::from([step3]);
+        protected.extend(self.last_sealed_file);
+        protected
     }
 
     /// The month of the file that holds the newest seal of the log.
@@ -78,7 +113,10 @@ impl Rollups {
     /// the holds keep nothing, J is 0: inside the window of the current job alone, its hold and
     /// the growth of its reserve are free. The retry of a seal that waits, outside the window of
     /// the current job, takes the W that K keeps for it, from what the job still keeps of K
-    /// alone: never from Kr, nor from the hold of a queued purge.
+    /// alone: never from Kr, nor from the hold of a queued purge. While the closes of the start
+    /// run, the current job keeps no Kr, and a queued purge keeps its hold: a restart that cut a
+    /// try first needs those closes. After the first start, each later run of them is a try of
+    /// the job, as the writer runs it.
     pub(super) fn held(
         &self,
         room: &MonthRoom,
@@ -87,7 +125,10 @@ impl Rollups {
         reserve_after: u64,
         retry: bool,
     ) -> u64 {
-        let hold = self.hold;
+        let mut hold = self.hold;
+        if self.replay_runs {
+            hold.recovery = 0;
+        }
         let mut base = self.protected(None);
         base.extend(hold.files.iter().flatten());
         let taken = taken_of(measure, &base);
@@ -303,6 +344,34 @@ impl Rollups {
         }
     }
 
+    /// The admission of a purge at `now`, with `holds` holds of purges that stand once it is in,
+    /// each of `per` octets, K and Kr: `P + holds * per + R* <= H`. P is what the protected
+    /// files take, with the file of the step-3 seal among them, and R* their reserve with that
+    /// file grown by the holds. It reads the account and deletes nothing, as the prune by room can
+    /// free each other file. On the disk it admits.
+    ///
+    /// # Errors
+    ///
+    /// A measure that failed.
+    pub fn admits_purge(
+        &self,
+        tree: &Tree,
+        now: i64,
+        holds: u64,
+        per: u64,
+    ) -> Result<bool, MonthError> {
+        let Some(room) = self.room.as_deref() else {
+            return Ok(true);
+        };
+        let step3 = self
+            .pending
+            .as_ref()
+            .map_or_else(|| month_of(now), |pending| pending.month);
+        let mut protected = self.protected(None);
+        protected.insert(step3);
+        admits(room, tree, &protected, step3, holds, per)
+    }
+
     /// Whether an append for the month `month` is cut off: the month has no file, and a prune by
     /// room in this run deleted it or a later month. Only a late question and daily lists are cut
     /// off, never a seal or its marks.
@@ -332,4 +401,71 @@ impl Rollups {
         super::room::months_held(tree)
             .map_or(true, |months| months.iter().any(|held| *held > month))
     }
+}
+
+/// The admission of a purge with the rollups off, as [`Rollups::admits_purge`]: the protected
+/// files are the file of the month of `now` and `newest`, the file of the newest seal that the
+/// writer keeps.
+///
+/// # Errors
+///
+/// A measure that failed.
+pub fn admits_alone(
+    room: &MonthRoom,
+    tree: &Tree,
+    now: i64,
+    newest: Option<(i32, u8)>,
+    holds: u64,
+    per: u64,
+) -> Result<bool, MonthError> {
+    let step3 = month_of(now);
+    let mut protected: BTreeSet<(i32, u8)> = newest.into_iter().collect();
+    protected.insert(step3);
+    admits(room, tree, &protected, step3, holds, per)
+}
+
+fn admits(
+    room: &MonthRoom,
+    tree: &Tree,
+    protected: &BTreeSet<(i32, u8)>,
+    step3: (i32, u8),
+    holds: u64,
+    per: u64,
+) -> Result<bool, MonthError> {
+    let (taken, star) = admission_terms(room, tree, protected, step3, holds.saturating_mul(per))?;
+    Ok(room.admits(taken, holds, per, star))
+}
+
+/// P and R* of an admission whose holds keep `grow` octets: what the protected files take, and
+/// their reserve with the file of the step-3 seal `step3` grown by `grow`.
+fn admission_terms(
+    room: &MonthRoom,
+    tree: &Tree,
+    protected: &BTreeSet<(i32, u8)>,
+    step3: (i32, u8),
+    grow: u64,
+) -> Result<(u64, u64), MonthError> {
+    let measure = room.measure(tree)?;
+    let taken = taken_of(&measure, protected);
+    let star = room.protected_reserve(&measure.files, protected, Some(step3), grow);
+    Ok((taken, star))
+}
+
+/// The least half at which [`admits_alone`] admits now: `P + holds * per + R*`.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(crate) fn admission_need(
+    room: &MonthRoom,
+    tree: &Tree,
+    now: i64,
+    newest: Option<(i32, u8)>,
+    holds: u64,
+    per: u64,
+) -> u64 {
+    let step3 = month_of(now);
+    let mut protected: BTreeSet<(i32, u8)> = newest.into_iter().collect();
+    protected.insert(step3);
+    let grow = holds * per;
+    let (taken, star) = admission_terms(room, tree, &protected, step3, grow).unwrap();
+    taken + grow + star
 }

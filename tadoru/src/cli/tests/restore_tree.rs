@@ -210,6 +210,7 @@ fn pending_in(tree: &Path, count: u32) {
         in_work: None,
         starts: 0,
         next: None,
+        room: None,
     };
     let bytes = query_log::frame::write(0, &query_log::frame::Body::Job(Box::new(job))).unwrap();
     std::fs::write(tree.join(crate::cli::restore_query_log::JOB_FILE), bytes).unwrap();

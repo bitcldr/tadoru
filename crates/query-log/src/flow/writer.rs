@@ -196,6 +196,12 @@ pub(crate) struct Writer {
     redaction: redact::Redaction,
     /// The account of the month files in memory mode. None on the disk.
     room: Option<Arc<MonthRoom>>,
+    /// A try of the window of the purge of the job runs now: its step 3.3 to 3.6, the write of
+    /// its boundary, or a try of its 3.8.
+    window: bool,
+    /// A try of the job runs the closes of the start of the rollups now, at its step 3.1 or 3.8,
+    /// in memory mode.
+    replay_try: bool,
     /// The month of the file that holds the newest seal of the log, as the start found it and the
     /// rollups keep it. It stays when the rollups stop, so a prune by room with the rollups off
     /// keeps that file also after a step of the clock back.
@@ -417,6 +423,8 @@ impl Writer {
             forgotten: Vec::new(),
             redaction: redact::Redaction::default(),
             room: None,
+            window: false,
+            replay_try: false,
             last_sealed_file: None,
         }
     }

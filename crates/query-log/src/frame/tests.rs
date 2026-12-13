@@ -412,6 +412,18 @@ fn random_job(rng: &mut StdRng) -> Job {
         in_work: job_cursor(rng),
         starts: rng.random(),
         next,
+        room: rng.random_bool(0.5).then(|| JobRoom {
+            before: rng
+                .random_bool(0.5)
+                .then(|| rng.random_range(0..u64::MAX - 1)),
+            spent: rng.random(),
+            files: [
+                rng.random_bool(0.5)
+                    .then(|| (rng.random_range(0..=9_999), rng.random_range(1..=12))),
+                rng.random_bool(0.5)
+                    .then(|| (rng.random_range(0..=9_999), rng.random_range(1..=12))),
+            ],
+        }),
     }
 }
 
@@ -477,6 +489,48 @@ fn a_job_past_its_bounds_does_not_read() {
     let mut job = base;
     job.deleted = vec!["x".repeat(DELETED_BYTES)];
     assert!(!job_reads(job), "one name past the bound of a name");
+}
+
+/// The room of a job in memory mode reads back, with no U and with the largest U and spent. A
+/// job with no room writes the bytes of the form before the room, so a job file of the disk keeps
+/// its bytes. A tail of the room of another kind does not read. Break: write the room tail always,
+/// or read a tail of any kind.
+#[test]
+fn a_job_keeps_its_room_and_a_job_of_the_disk_its_bytes() {
+    let mut rng = StdRng::seed_from_u64(0x7a0e);
+    let mut job = random_job(&mut rng);
+    job.room = None;
+    let plain = job::encode_job(&job).0;
+    for room in [
+        JobRoom::default(),
+        JobRoom {
+            before: Some(u64::MAX - 1),
+            spent: u64::MAX,
+            files: [Some((9_999, 12)), Some((0, 1))],
+        },
+        JobRoom {
+            before: Some(17_707_008),
+            spent: 40_960,
+            files: [Some((2026, 12)), None],
+        },
+    ] {
+        let mut roomy = job.clone();
+        roomy.room = Some(room);
+        let bytes = job::encode_job(&roomy).0;
+        assert_eq!(bytes[..plain.len()], plain[..]);
+        assert!(bytes.len() > plain.len());
+        assert_eq!(job::decode_job(In::new(&bytes, 0)), Ok(roomy));
+    }
+    assert_eq!(job::decode_job(In::new(&plain, 0)), Ok(job.clone()));
+    let mut other = plain.clone();
+    other.extend([2, 0, 0]);
+    assert!(job::decode_job(In::new(&other, 0)).is_err());
+    let mut short = plain;
+    short.push(1);
+    assert!(
+        job::decode_job(In::new(&short, 0)).is_err(),
+        "a tail cut short"
+    );
 }
 
 /// A job of another form, or with a byte after its end, does not read.

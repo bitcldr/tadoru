@@ -48,6 +48,38 @@ pub struct Job {
     pub starts: u32,
     /// The job that waits for this one to end.
     pub next: Option<Next>,
+    /// The room of the window of its purge, in memory mode alone. A job on the disk holds none,
+    /// and its file ends after `next`, as before.
+    pub room: Option<JobRoom>,
+}
+
+/// The room of the window of a purge in memory mode: P at the start of the try of the window that
+/// runs or waits for its 3.8, the months of the protected files of that try, and what the tries
+/// that went back, or that a restart cut, wrote into the protected files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JobRoom {
+    pub before: Option<u64>,
+    pub spent: u64,
+    pub files: [Option<(i32, u8)>; 2],
+}
+
+/// The most index of a month that a job file holds: December of the year 9999.
+const MONTH_INDEX: u64 = 9_999 * 12 + 11;
+
+/// The index of `month`, from the year 0: 12 a year.
+fn month_index((year, month): (i32, u8)) -> Option<u64> {
+    let year = u64::try_from(year).ok()?;
+    let index = year
+        .checked_mul(12)?
+        .checked_add(u64::from(month.checked_sub(1)?))?;
+    (month <= 12 && index <= MONTH_INDEX).then_some(index)
+}
+
+/// The month of the index `index`.
+fn month_at(index: u64) -> (i32, u8) {
+    let year = i32::try_from(index / 12).unwrap_or(i32::MAX);
+    let month = u8::try_from(index % 12).unwrap_or(0) + 1;
+    (year, month)
 }
 
 /// The job that waits: its id and its requests.
@@ -154,6 +186,15 @@ pub(super) fn encode_job(job: &Job) -> Out {
             encode_requests(&mut out, &next.requests);
         }
     }
+    // The room comes last, and only where it is there: a job file of the disk keeps its bytes.
+    if let Some(room) = &job.room {
+        out.byte(1);
+        out.some(room.before);
+        out.varint(room.spent);
+        for file in room.files {
+            out.some(file.and_then(month_index));
+        }
+    }
     out
 }
 
@@ -245,6 +286,25 @@ pub(super) fn decode_job(mut stream: In<'_>) -> Result<Job, Refusal> {
         }),
         _ => return Err(stream.fault(Fault::Bound)),
     };
+    let room = match stream.left() {
+        0 => None,
+        _ => match stream.byte()? {
+            1 => {
+                let before = stream.some(u64::MAX - 1)?;
+                let spent = stream.varint()?;
+                let mut files = [None; 2];
+                for file in &mut files {
+                    *file = stream.some(MONTH_INDEX)?.map(month_at);
+                }
+                Some(JobRoom {
+                    before,
+                    spent,
+                    files,
+                })
+            }
+            _ => return Err(stream.fault(Fault::Bound)),
+        },
+    };
     stream.end()?;
     Ok(Job {
         id,
@@ -256,6 +316,7 @@ pub(super) fn decode_job(mut stream: In<'_>) -> Result<Job, Refusal> {
         in_work,
         starts,
         next,
+        room,
     })
 }
 

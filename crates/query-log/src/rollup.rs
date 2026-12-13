@@ -71,6 +71,8 @@ pub use close::{
 };
 pub use count::{Counting, LATER_MARK_DAYS, MAX_CORRECTIONS, Plan, TRY_DAYS, last_mark_day};
 #[cfg(test)]
+pub(crate) use fit::admission_need;
+pub use fit::admits_alone;
 #[cfg(test)]
 pub(crate) use frames::frames_read;
 pub use frames::{Checked, Scan, Segment, each_frame, frames_checked, frames_of, hourly_lists};
@@ -88,6 +90,7 @@ pub use month::{
     repair, set_aside_unreadable,
 };
 pub use redact::{AloneRoom, Due, EARLY_SEALS_A_DAY, NoShare, Rewritten, SealWaits, rewrite_alone};
+pub(crate) use room::protected_taken;
 pub use room::{Hold, MonthRoom};
 pub use runs::Runs;
 pub use start::{Found, StartError};

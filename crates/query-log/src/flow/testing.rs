@@ -123,6 +123,11 @@ impl Run {
         Self::in_dir(tempfile::tempdir().unwrap())
     }
 
+    /// [`Self::new`] in [`scratch`], for a test that checks the room of the month files exactly.
+    pub(crate) fn on_scratch() -> Self {
+        Self::in_dir(scratch())
+    }
+
     /// [`Self::new`] with the root `root`.
     fn in_dir(root: tempfile::TempDir) -> Self {
         let recorder = Recorder::attach(root.path());
@@ -375,6 +380,13 @@ pub(crate) fn until(what: &str, holds: impl Fn() -> bool) {
 pub(crate) fn row(at: i64, n: u64) -> QueryRow {
     let mut facts = facts(at, 1, 0, Source::Cache);
     facts.name = Some(crate::testing::name(&format!("host-{n}.example.")));
+    QueryRow::new(facts, Privacy::STORE_ALL)
+}
+
+/// A row of a question of `at` for the name `name`.
+pub(crate) fn row_named(at: i64, name: &str) -> QueryRow {
+    let mut facts = facts(at, 1, 0, Source::Cache);
+    facts.name = Some(crate::testing::name(name));
     QueryRow::new(facts, Privacy::STORE_ALL)
 }
 

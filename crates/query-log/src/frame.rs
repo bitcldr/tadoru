@@ -62,7 +62,7 @@ pub use counts::{
 pub use header::{BLOOM_BYTES, CRC_AT, Envelope, Header, crc_for};
 pub use job::{
     Boundary, Cursor, DELETED_BYTES, DELETED_NAMES, JOB_FORM, JOB_ID_BITS, JOB_REQUESTS, Job,
-    JobDue, NAME_BYTES, Next, Phase, Request, WHO_BYTES,
+    JobDue, JobRoom, NAME_BYTES, Next, Phase, Request, WHO_BYTES,
 };
 pub use lists::{DailyLists, Entry, HourlyLists, List, TopLists};
 pub use rows::{Client, MAX_ID, Row};
