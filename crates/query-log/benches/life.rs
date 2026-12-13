@@ -96,7 +96,7 @@ mod run {
     use query_log::{Cursor, Direction, Filter, MAX_PAGE, Order, Sort, Stats};
 
     use super::common::disk::{self, Months, Segment};
-    use super::common::drive::{Drive, Pace, free, settings};
+    use super::common::drive::{Drive, PATIENCE, Pace, free, settings};
     use super::common::tree::{self, Base};
     use super::common::workload::{D1, DAY, Day, FED, HOUR, Item, MINUTE, Model, Questions, worst};
     use super::common::{measure, peak};
@@ -683,9 +683,35 @@ mod run {
                                 let count = i64::try_from(count).expect("a count");
                                 Item::Row(worst(start + spread / count, key))
                             });
-                            drive.minute(start, items);
+                            // A minute of worst rows passes the bound of the intake, so the writer
+                            // flushes before the end of the minute, and its timer then runs from
+                            // that flush. The completion of each minute would step the clock past
+                            // the end of the minute to that timer, a little later each minute,
+                            // until the driver can step the clock too few times within a minute to
+                            // finish it. So the clock keeps the minutes, and the rows that the last
+                            // flush of a minute left go with the flushes of the next minute, as on
+                            // a server.
+                            drive.step_to(start);
+                            drive.part(items, start + MINUTE);
                         }
-                        drive.empty_hours_to(at + HOUR);
+                        // The completion of the end of the hour, whose flush can come past it,
+                        // by the timer of the last flush: that turn closes the hour too.
+                        drive.end_at(at + HOUR);
+                        // Where the last flush of the hour came at a bound, every row is synced
+                        // and no turn is due at the end of the hour. The clock then steps a
+                        // second at a time, up to the timer of that flush, whose turn closes it.
+                        let telemetry = drive.telemetry.clone();
+                        let sealed = || peak::apart(|| disk::months(&telemetry).sealed_to);
+                        let began = Instant::now();
+                        while sealed() < at + HOUR {
+                            assert!(
+                                began.elapsed() < PATIENCE,
+                                "{phase}: the seals end at {}, before the end of the hour",
+                                sealed()
+                            );
+                            drive.step_to(drive.now() + 1_000);
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
                         (drive, ahead)
                     })
                 }
