@@ -91,7 +91,7 @@ fn a_segment_past_its_budget_is_listed_and_deleted() {
     run.until("the writes stop", |flow| {
         flow.health().writes_stopped.is_some()
     });
-    run.stop();
+    assert!(run.stop());
     let boundary = job.boundary.unwrap();
     let (number, (path, _, _)) = before
         .iter()

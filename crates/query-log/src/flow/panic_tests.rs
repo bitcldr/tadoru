@@ -155,8 +155,9 @@ fn a_start_after_a_panic_whose_second_gap_is_missing_writes_it() {
     // The stop has no time for the second gap, as where the process ends first.
     run.flow.take().unwrap().stop(Duration::ZERO);
     assert_eq!(panic_gaps(&run), [first]);
+    released(shared);
     run.step(Duration::from_secs(30));
-    let started_at = shared.clock.wall_ms();
+    let started_at = run.clock.wall_ms();
     run.start(free());
     run.until_started();
     assert_eq!(panic_gaps(&run), [first, (first.1, started_at)]);
@@ -372,6 +373,7 @@ fn a_start_after_two_panics_with_equal_times_writes_the_second_gap_of_the_later_
     assert_eq!(panic_gaps(&run), [(at, at), (at, at)]);
     // The second run loses a row of that moment, so its first gap begins where the earlier pair
     // ends, and the process ends before its second gap.
+    drop(shared);
     run.start(free());
     run.until_started();
     let shared = Arc::clone(run.flow().shared());
@@ -388,8 +390,9 @@ fn a_start_after_two_panics_with_equal_times_writes_the_second_gap_of_the_later_
     let first = panic_gaps(&run)[2];
     assert_eq!(first.0, at);
     run.flow.take().unwrap().stop(Duration::ZERO);
+    released(shared);
     run.step(Duration::from_secs(30));
-    let started_at = shared.clock.wall_ms();
+    let started_at = run.clock.wall_ms();
     run.start(free());
     run.until_started();
     assert!(run.stop());
@@ -777,4 +780,15 @@ fn the_snapshot_after_a_panic_whose_first_gap_seals_holds_the_first_gap() {
     });
     assert_eq!(run.flow().snapshot().segment(), Some(3));
     assert!(run.stop());
+}
+
+/// Drop `shared`, the last holder of a flow whose stop had no time, and wait until the core of its
+/// barrier went, so a later start on the root is not refused: a stop with no time does not say
+/// that the threads ended, and its result is not asserted here.
+fn released(shared: Arc<super::shared::Shared>) {
+    let core = shared.barrier.core_watch();
+    drop(shared);
+    until("the end of the flow that had no time to stop", || {
+        !core.lives()
+    });
 }

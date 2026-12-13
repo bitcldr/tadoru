@@ -160,6 +160,10 @@ impl std::fmt::Debug for Flow {
     }
 }
 
+/// The roots of the trees whose next start fails the spawn of its intake, for a test.
+#[cfg(test)]
+pub(crate) static INTAKE_FAILS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
 /// Says that its thread ended, as it drops.
 struct Ends(std::sync::mpsc::Sender<()>);
 
@@ -175,7 +179,10 @@ impl Flow {
     ///
     /// # Errors
     ///
-    /// A thread that could not start.
+    /// A thread that could not start. [`std::io::ErrorKind::ResourceBusy`] where an earlier flow on
+    /// the root of `tree` was not released: its stop did not end, or it dropped with no stop. The
+    /// refusal lasts until every thread, feed, lease and body of that flow is gone. For a flow
+    /// dropped with no stop, that is a new process.
     pub fn start(tree: Tree, part: PartAt, settings: Settings) -> std::io::Result<Self> {
         Self::start_on(tree, part, settings, Clock::system())
     }
@@ -202,7 +209,10 @@ impl Flow {
         settings: Settings,
         clock: Clock,
     ) -> std::io::Result<Self> {
-        let shared = Arc::new(Shared::new(clock));
+        // The barrier is of the root: a job waits for the reads of every flow of the tree.
+        let mut shared = Shared::new(clock);
+        shared.barrier = Arc::new(crate::reads::Barrier::claim(&tree)?);
+        let shared = Arc::new(shared);
         // The job file of a redaction can exist until the writer looks: no read runs before.
         shared.barrier.shut();
         // The catalog of the segments starts empty: until its feed, no segment has a place in it,
@@ -218,12 +228,30 @@ impl Flow {
         let feed = Feed::new(items, Arc::clone(&shared));
         let into = Arc::clone(&shared);
         let end = Ends(ends.clone());
-        std::thread::Builder::new()
-            .name("query-log-intake".to_owned())
-            .spawn(move || {
-                let _end = end;
-                intake::run(into, &taken);
-            })?;
+        #[cfg(test)]
+        let intake_fails = INTAKE_FAILS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|path| path == tree.path());
+        #[cfg(not(test))]
+        let intake_fails = false;
+        let intake = match intake_fails {
+            true => Err(std::io::Error::other(
+                "a test fails the spawn of the intake",
+            )),
+            false => std::thread::Builder::new()
+                .name("query-log-intake".to_owned())
+                .spawn(move || {
+                    let _end = end;
+                    intake::run(into, &taken);
+                }),
+        };
+        if let Err(error) = intake {
+            // No thread of this flow runs, so a later start on the root may claim it.
+            shared.barrier.release();
+            return Err(error);
+        }
         let into = Arc::clone(&shared);
         let end = Ends(ends);
         let waker = feed.sender();
@@ -379,8 +407,9 @@ impl Flow {
     ///
     /// The reads and the stats of the flow refuse from the start of the stop. Once the threads
     /// ended, or the wait for them did, the stop waits until no read of the flow holds a lease, for
-    /// [`crate::reads::READ_TIME`] at most, so a later flow on the tree runs no job under a read of this one. A
-    /// read that holds its lease longer is not waited for: the stop logs a warning and returns.
+    /// [`crate::reads::READ_TIME`] at most. A read that holds its lease longer is not waited for:
+    /// the stop logs a warning and returns, and a job of a later flow on the tree waits for it. A
+    /// stop whose threads ended lets a later flow start on the tree.
     pub fn stop(self, limit: Duration) -> bool {
         let shared = &self.shared;
         let by = micros(shared.clock.mono().saturating_add(limit));
@@ -395,6 +424,9 @@ impl Flow {
         }
         self.feed.wake();
         let ended = self.ends(limit);
+        if ended {
+            shared.barrier.release();
+        }
         self.drain();
         ended
     }
@@ -454,7 +486,7 @@ impl Flow {
             tracing::warn!(
                 target: TARGET,
                 waited_ms = limit.as_millis(),
-                "a read of the log still holds its lease after the stop waited: a later flow on the tree can change files under it"
+                "a read of the log still holds its lease after the stop waited: a later job on the tree waits for it"
             );
         }
     }

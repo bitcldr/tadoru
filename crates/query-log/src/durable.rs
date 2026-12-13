@@ -816,19 +816,18 @@ impl Tree {
     }
 
     /// The device and the inode of the root that the make opened, as its `fstat` saw them.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "only the tests make a tree from its place until the switch to the new store"
-        )
-    )]
     #[allow(
         clippy::unnecessary_cast,
         reason = "the type of the device differs between platforms"
     )]
     pub(crate) fn root_identity(&self) -> (u64, u64) {
         (self.shared.key.dev as u64, self.shared.key.ino)
+    }
+
+    /// The descriptor of the root, shared: while a holder keeps it, the inode of the root stays,
+    /// and no new folder can take its number, so [`Self::root_identity`] names this root alone.
+    pub(crate) fn root_held(&self) -> Arc<OwnedFd> {
+        Arc::clone(&self.shared.root)
     }
 
     /// The held descriptor of the root, which every op of the tree goes through: a read that must

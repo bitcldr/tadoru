@@ -434,7 +434,7 @@ fn a_start_takes_up_the_job_of_the_file() {
     assert_eq!(job.starts, 0);
     assert!(job.boundary.is_none());
     // A cut before the boundary: the next start goes on from step 1, and counts its start.
-    run.stop();
+    assert!(run.stop());
     shared.leave_epoch(epoch);
     run.start(free());
     run.until_started();
@@ -443,7 +443,7 @@ fn a_start_takes_up_the_job_of_the_file() {
     });
     assert_eq!((job.id, job.starts), (first.job(), 1));
     // A cut after the boundary: the next start is past step 2 at once.
-    run.stop();
+    assert!(run.stop());
     run.start(free());
     run.until_started();
     assert!(after_step_2(&run));

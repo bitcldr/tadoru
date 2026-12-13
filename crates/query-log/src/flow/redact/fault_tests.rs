@@ -608,7 +608,7 @@ fn a_start_after_a_cut_closes_the_hour_with_no_key(fail_once: bool) {
     let boundary = job.boundary.unwrap();
     assert_eq!(boundary.due.map(|due| due.hour), Some(hour_of(NOW)));
     assert!(!seal_of(&run.telemetry(), hour_of(NOW)));
-    run.stop();
+    assert!(run.stop());
     // The start comes past the end of the hour of the job.
     run.clock.step(Duration::from_secs(3_600));
     if fail_once {

@@ -230,7 +230,7 @@ fn a_segment_with_no_head_after_a_cut_goes_before_the_end() {
     run.until("the writes stop", |flow| {
         flow.health().writes_stopped.is_some()
     });
-    run.stop();
+    assert!(run.stop());
     let boundary = job.boundary.unwrap();
     let (_, (path, _, _)) = before
         .iter()
@@ -383,7 +383,7 @@ fn the_record_counts_each_file_of_each_step_once() {
     run.until("the writes stop", |flow| {
         flow.health().writes_stopped.is_some()
     });
-    run.stop();
+    assert!(run.stop());
     let job = job_file(&run).unwrap();
     assert!(
         job.deleted.iter().any(|item| item.contains("@4:")),
@@ -417,7 +417,7 @@ fn the_record_counts_each_file_of_each_step_once() {
     run.until("the writes stop", |flow| {
         flow.health().writes_stopped.is_some()
     });
-    run.stop();
+    assert!(run.stop());
     run.recorder.after_each(None);
     for n in 0..20 {
         std::fs::write(aside.join(long("c", n)), b"x").unwrap();

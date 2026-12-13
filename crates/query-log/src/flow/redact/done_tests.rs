@@ -282,7 +282,7 @@ fn a_start_in_step_4_of_a_purge_writes_no_list_of_a_segment_not_cleared() {
     run.until("the writes stop", |flow| {
         flow.health().writes_stopped.is_some()
     });
-    run.stop();
+    assert!(run.stop());
     attach_again(&mut run);
     run.start(free());
     run.until_started();
@@ -531,7 +531,7 @@ fn a_start_in_step_4_holds_the_daily_lists_of_a_day_sealed_before_the_cut() {
     run.until("the writes stop", |flow| {
         flow.health().writes_stopped.is_some()
     });
-    run.stop();
+    assert!(run.stop());
     attach_again(&mut run);
     let (_, (first, _, _)) = super::rewrite_tests::sealed(&run)
         .into_iter()
@@ -599,7 +599,7 @@ fn a_cut_after_the_change_over_starts_the_next_job_from_step_1() {
     run.until("the writes stop", |flow| {
         flow.health().writes_stopped.is_some()
     });
-    run.stop();
+    assert!(run.stop());
     let next = job_file(&run).unwrap();
     assert_eq!(next.id, second.job);
     assert_eq!(
@@ -710,7 +710,7 @@ fn each_cut_of_a_job_ends_clean_after_a_start() {
                 run.until("the writes stop", |flow| {
                     flow.health().writes_stopped.is_some()
                 });
-                run.stop();
+                assert!(run.stop());
                 attach_again(&mut run);
                 run.start(free());
                 run.until_started();

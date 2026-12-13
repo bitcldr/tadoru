@@ -909,7 +909,7 @@ fn after_cut(run: &mut Run) {
     run.until("the writes stop", |flow| {
         flow.health().writes_stopped.is_some()
     });
-    run.stop();
+    assert!(run.stop());
 }
 
 /// 12c-11, the part kept: a cut after the record and before the change-over, then a start. The
