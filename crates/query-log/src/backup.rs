@@ -33,6 +33,8 @@ mod lock_tests;
 #[cfg(test)]
 mod names_tests;
 #[cfg(test)]
+mod redact_tests;
+#[cfg(test)]
 pub(crate) mod testing;
 
 /// The name of the tree of the query log in the state root.
