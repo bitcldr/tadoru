@@ -1,0 +1,13 @@
+# The configuration of cargo-nextest, which runs the tests of CI in shards (.github/workflows/ci.yml).
+# A run on a machine of a developer can use it too: `cargo nextest run`.
+
+[profile.ci]
+# Run every test, so one failure hides no other.
+fail-fast = false
+# Say a test is slow after a minute, and stop it after ten. A test that waits for a condition that
+# never comes then fails in ten minutes, and the shard goes on.
+slow-timeout = { period = "60s", terminate-after = 10 }
+# No retries: a flaky test fails, and stays seen.
+retries = 0
+# Print the output of a failed test where it fails, and again in the summary at the end.
+failure-output = "immediate-final"

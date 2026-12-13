@@ -28,7 +28,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Formatting alone, the fastest way to fail. It needs no build and no cache.
+  # The jobs run in stages, and a stage starts only once every job of the stage before it passed:
+  #
+  #   1. The quick checks, all at once: fmt, clippy, the release check, the workflow lint, the
+  #      advisories and the console checks.
+  #   2. The tests: one build of every test binary, run in four shards, the doc tests, the tests of
+  #      zone in release, and the replay of the fuzz targets.
+  #   3. The benches: the release check of the benches of the query log. A run by hand also builds
+  #      every bench.
+  #   4. The image from source.
+  #
+  # A push to `main` runs stages 1 and 2. A pull request runs all four, and so does a run by hand,
+  # which is the full check before a release. A failure stops the stages after it, so a run that
+  # fails a quick check spends no time on the rest.
+
+  # Stage 1. Formatting alone, the fastest way to fail. It needs no build and no cache.
   fmt:
     name: fmt
     runs-on: ubuntu-24.04
@@ -56,8 +70,7 @@ jobs:
       - name: cargo fmt
         run: cargo fmt --all -- --check
 
-  # Clippy of every target, and of the benches of the query log. The tests wait for it and for
-  # fmt, so a run that fails either of them spends no time on the tests.
+  # Stage 1. Clippy of every target, and of the benches of the query log.
   clippy:
     name: clippy
     runs-on: ubuntu-24.04
@@ -101,12 +114,12 @@ jobs:
           echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
           RUSTUP_TOOLCHAIN=$channel rustc --version | tee /dev/stderr | grep -qF "rustc $channel "
 
-      # Only a push saves the cache. A pull request restores it, and does not
-      # fill the 10 GB of the repository with caches that `main` never reads.
+      # Only `main` saves the cache, on a push or a run by hand. A pull request restores it, and does
+      # not fill the 10 GB of the repository with caches that `main` never reads.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: clippy
-          save-if: ${{ github.event_name == 'push' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
 
       - name: cargo clippy
         run: cargo clippy --all-targets
@@ -119,9 +132,9 @@ jobs:
       - name: cargo clippy of the benches of the query log
         run: cargo clippy -p query-log --benches --features test-support,bench-internals -- -D warnings
 
-  # The release check of every target. It runs beside the tests and does not hold them.
+  # Stage 1. The release check of every target.
   release:
-    name: release builds
+    name: release check
     runs-on: ubuntu-24.04
     env:
       # A warning that only shows up on a developer's machine is a warning
@@ -163,12 +176,12 @@ jobs:
           echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
           RUSTUP_TOOLCHAIN=$channel rustc --version | tee /dev/stderr | grep -qF "rustc $channel "
 
-      # Only a push saves the cache. A pull request restores it, and does not
-      # fill the 10 GB of the repository with caches that `main` never reads.
+      # Only `main` saves the cache, on a push or a run by hand. A pull request restores it, and does
+      # not fill the 10 GB of the repository with caches that `main` never reads.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release
-          save-if: ${{ github.event_name == 'push' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
 
       # A release build of every target, which turns the `test-support` feature of the crates on
       # through the dev-dependencies. Each test hook of those crates is behind `debug_assertions` as
@@ -177,12 +190,11 @@ jobs:
       - name: cargo check --release --all-targets
         run: cargo check --release --all-targets
 
-      - name: cargo check --release of the benches of the query log
-        run: cargo check --release -p query-log --benches --features test-support,bench-internals
-
-  # The benchmark builds. They run beside the tests and do not hold them.
-  benches:
-    name: bench builds
+  # Stage 2. Every test binary of the workspace, built once with cargo-nextest and kept as an
+  # archive, so the four shards of `test` run them with no build of their own.
+  test-build:
+    name: build the tests
+    needs: [fmt, clippy, release, workflows, advisories, console]
     runs-on: ubuntu-24.04
     env:
       # A warning that only shows up on a developer's machine is a warning
@@ -224,39 +236,38 @@ jobs:
           echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
           RUSTUP_TOOLCHAIN=$channel rustc --version | tee /dev/stderr | grep -qF "rustc $channel "
 
-      # Only a push saves the cache. A pull request restores it, and does not
-      # fill the 10 GB of the repository with caches that `main` never reads.
+      # Only `main` saves the cache, on a push or a run by hand. A pull request restores it, and does
+      # not fill the 10 GB of the repository with caches that `main` never reads.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: benches
-          save-if: ${{ github.event_name == 'push' }}
+          key: test-build
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
 
-      # Builds the criterion benchmarks and runs none of them. A timing assertion on a shared
-      # runner measures the runner, so a number here would be a test people learn to ignore. What
-      # this catches is a benchmark that stopped compiling, which is otherwise found by the next
-      # person who wanted a measurement.
-      - name: cargo bench --no-run
-        run: cargo bench --workspace --no-run
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.152
 
-      - name: cargo bench --no-run of the benches of the query log
-        run: cargo bench -p query-log --no-run --features test-support,bench-internals
+      - name: cargo nextest archive
+        run: cargo nextest archive --workspace --archive-file tests.tar.zst
 
-  # The tests, in three parts that run at once. The tests of the query log and of the
-  # configuration take most of the time of a run, so each has a job of its own, and the third part
-  # runs every other crate. Each part keeps a cache of its own.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests
+          path: tests.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+
+  # Stage 2. The tests, in four shards that run at once. Each shard runs a quarter of the tests of
+  # the archive. It extracts the archive into `target/` of a checkout at the same path as the
+  # build, so the paths that the tests hold from their build, as of a binary of the workspace,
+  # stand here too. Some tests run cargo or rustc, so the shard installs the toolchain.
   test:
-    name: test (${{ matrix.part }})
-    needs: [fmt, clippy]
+    name: test (shard ${{ matrix.shard }}/4)
+    needs: [test-build]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - part: query-log
-            args: -p query-log
-          - part: config
-            args: -p config
-          - part: rest
-            args: --workspace --exclude query-log --exclude config
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
     env:
       # A warning that only shows up on a developer's machine is a warning
@@ -272,15 +283,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      # A hosted runner has about 14 GB free. The debug build, the release
-      # tests, the release check and the benchmark build together can pass
-      # that, so drop what this job never uses.
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
-            /usr/local/.ghcup /usr/share/swift
-          df -h /
 
       # `rust-toolchain.toml` pins the version, because the runner's stable
       # moves on its own. A new release adds lints and deprecations, and
@@ -298,12 +300,13 @@ jobs:
           echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
           RUSTUP_TOOLCHAIN=$channel rustc --version | tee /dev/stderr | grep -qF "rustc $channel "
 
-      # Only a push saves the cache. A pull request restores it, and does not
-      # fill the 10 GB of the repository with caches that `main` never reads.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          key: ${{ matrix.part }}
-          save-if: ${{ github.event_name == 'push' }}
+          tool: cargo-nextest@0.9.152
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tests
 
       # `tadoru/tests/bench.rs` runs `bench/queries.py`, and it skips that test where python3 is
       # absent rather than failing a build for a tool the server does not need. A skip is invisible
@@ -341,21 +344,191 @@ jobs:
       # Includes the regression tests, which replay every input the fuzzer has
       # ever crashed on. Two tests of the walk of the console files skip where they run as root,
       # which reads a file of mode 000; here that skip fails them instead.
-      - name: cargo test
-        run: cargo test ${{ matrix.args }}
+      - name: cargo nextest run
+        run: |
+          cargo nextest run --archive-file tests.tar.zst --workspace-remap . \
+            --extract-to target --extract-overwrite --profile ci \
+            --partition count:${{ matrix.shard }}/4
         env:
           TADORU_REQUIRE_WALK_TESTS: "1"
           TADORU_REQUIRE_DIG: "1"
           TADORU_REQUIRE_SHELLS: "1"
           TADORU_REQUIRE_DEVICE_TESTS: "1"
 
+  # Stage 2. The examples in the doc comments. cargo-nextest does not run doc tests.
+  doc-tests:
+    name: doc tests
+    needs: [fmt, clippy, release, workflows, advisories, console]
+    runs-on: ubuntu-24.04
+    env:
+      # A warning that only shows up on a developer's machine is a warning
+      # nobody fixes. Scoped to this job: the fuzz build pulls in code we do
+      # not control.
+      RUSTFLAGS: -D warnings
+      # Less debug info, because the disk of a hosted runner is small. It
+      # changes no behavior. Not `line-tables-only`: it drops the path of a
+      # function, and the panic test of tadoru/tests/log_stuck.rs reads
+      # `tadoru::start` in a backtrace.
+      CARGO_PROFILE_DEV_DEBUG: limited
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A hosted runner has about 14 GB free. The debug build, the release
+      # tests, the release check and the benchmark build together can pass
+      # that, so drop what this job never uses.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift
+          df -h /
+
+      # `rust-toolchain.toml` pins the version, because the runner's stable
+      # moves on its own. A new release adds lints and deprecations, and
+      # -D warnings then fails a commit that changed nothing. Move the pin in a
+      # commit of its own, with the code that the new lints ask for.
+      # This step reads the channel from the file, installs it with clippy and
+      # rustfmt, makes it the toolchain of every later step, and fails if rustc
+      # is not that version. It names no version itself.
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$channel" ] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+          RUSTUP_TOOLCHAIN=$channel rustc --version | tee /dev/stderr | grep -qF "rustc $channel "
+
+      # Only `main` saves the cache, on a push or a run by hand. A pull request restores it, and does
+      # not fill the 10 GB of the repository with caches that `main` never reads.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: doc-tests
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+
+      - name: cargo test --doc
+        run: cargo test --doc --workspace
+
+  # Stage 2.
+  zone-release:
+    name: zone tests in release
+    needs: [fmt, clippy, release, workflows, advisories, console]
+    runs-on: ubuntu-24.04
+    env:
+      # A warning that only shows up on a developer's machine is a warning
+      # nobody fixes. Scoped to this job: the fuzz build pulls in code we do
+      # not control.
+      RUSTFLAGS: -D warnings
+      # Less debug info, because the disk of a hosted runner is small. It
+      # changes no behavior. Not `line-tables-only`: it drops the path of a
+      # function, and the panic test of tadoru/tests/log_stuck.rs reads
+      # `tadoru::start` in a backtrace.
+      CARGO_PROFILE_DEV_DEBUG: limited
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # `rust-toolchain.toml` pins the version, because the runner's stable
+      # moves on its own. A new release adds lints and deprecations, and
+      # -D warnings then fails a commit that changed nothing. Move the pin in a
+      # commit of its own, with the code that the new lints ask for.
+      # This step reads the channel from the file, installs it with clippy and
+      # rustfmt, makes it the toolchain of every later step, and fails if rustc
+      # is not that version. It names no version itself.
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$channel" ] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+          RUSTUP_TOOLCHAIN=$channel rustc --version | tee /dev/stderr | grep -qF "rustc $channel "
+
+      # Only `main` saves the cache, on a push or a run by hand. A pull request restores it, and does
+      # not fill the 10 GB of the repository with caches that `main` never reads.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: zone-release
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+
       # One crate's tests in release as well, because a release build can behave differently and
       # nothing else here would notice. The zone index was built inside a `debug_assert!` once: a
       # release build evaluated none of it, every lookup answered `None`, and every test passed
       # because a test build does evaluate it. This step is the guard for that class.
       - name: cargo test -p zone --release
-        if: ${{ matrix.part == 'rest' }}
         run: cargo test -p zone --release
+
+  # Stage 3, on a pull request and on a run by hand. The release check of the benches of the query
+  # log, which read its raw modules through the feature `bench-internals`, so the release check of
+  # stage 1 passes them over. A run by hand also builds every bench.
+  benches:
+    name: benches
+    needs: [test, doc-tests, zone-release, fuzz-replay]
+    if: ${{ github.event_name != 'push' }}
+    runs-on: ubuntu-24.04
+    env:
+      # A warning that only shows up on a developer's machine is a warning
+      # nobody fixes. Scoped to this job: the fuzz build pulls in code we do
+      # not control.
+      RUSTFLAGS: -D warnings
+      # Less debug info, because the disk of a hosted runner is small. It
+      # changes no behavior. Not `line-tables-only`: it drops the path of a
+      # function, and the panic test of tadoru/tests/log_stuck.rs reads
+      # `tadoru::start` in a backtrace.
+      CARGO_PROFILE_DEV_DEBUG: limited
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A hosted runner has about 14 GB free. The debug build, the release
+      # tests, the release check and the benchmark build together can pass
+      # that, so drop what this job never uses.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift
+          df -h /
+
+      # `rust-toolchain.toml` pins the version, because the runner's stable
+      # moves on its own. A new release adds lints and deprecations, and
+      # -D warnings then fails a commit that changed nothing. Move the pin in a
+      # commit of its own, with the code that the new lints ask for.
+      # This step reads the channel from the file, installs it with clippy and
+      # rustfmt, makes it the toolchain of every later step, and fails if rustc
+      # is not that version. It names no version itself.
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$channel" ] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+          RUSTUP_TOOLCHAIN=$channel rustc --version | tee /dev/stderr | grep -qF "rustc $channel "
+
+      # Only `main` saves the cache, on a push or a run by hand. A pull request restores it, and does
+      # not fill the 10 GB of the repository with caches that `main` never reads.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: benches
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+
+      - name: cargo check --release of the benches of the query log
+        run: cargo check --release -p query-log --benches --features test-support,bench-internals
+
+      # Builds the criterion benchmarks and runs none of them. A timing assertion on a shared
+      # runner measures the runner, so a number here would be a test people learn to ignore. What
+      # this catches is a benchmark that stopped compiling, which is otherwise found by the next
+      # person who wanted a measurement.
+      - name: cargo bench --no-run
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: cargo bench --workspace --no-run
+
+      - name: cargo bench --no-run of the benches of the query log
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: cargo bench -p query-log --no-run --features test-support,bench-internals
 
   # The checks of the console in console/, as manual/console/building.md lists them. mise itself is
   # the release binary of its pinned version, checked against its published sha256, the same one as
@@ -443,9 +616,10 @@ jobs:
   # target, runs at night in scheduled.yml. One job per fuzz workspace:
   # it builds the crate once (the maintainer, 2026-11-13). The time limit covers a cold cache: the
   # install of cargo-fuzz and a sanitizer build of up to 18 targets, which takes several gigabytes,
-  # so the job frees disk first, as `check` does.
+  # so the job frees disk first, as the build jobs do. Stage 2.
   fuzz-replay:
     name: fuzz replay ${{ matrix.crate }}
+    needs: [fmt, clippy, release, workflows, advisories, console]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -753,12 +927,13 @@ jobs:
           exit "$status"
 
   # The image of packaging/Dockerfile, built from the source of this commit, as manual/server/install.md
-  # builds it. It starts, answers its own health check and one query, and names its commit. It
-  # builds on every event. `ci passed` needs this job, so a broken source image blocks the release
-  # of that push. A release builds its own image from
+  # builds it. It starts, answers its own health check and one query, and names its commit. Stage 4,
+  # on a pull request and on a run by hand. A release builds its own image from
   # packaging/release/Release.Dockerfile.
   image-source:
     name: the image builds from source and answers
+    needs: [benches]
+    if: ${{ github.event_name != 'push' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -821,21 +996,30 @@ jobs:
         if: always()
         run: docker logs tadoru-source 2>&1 || true
 
-  # The one status check that a branch rule needs, and that a release reads. It runs when a job it
-  # needs fails or is skipped, and it fails then, because a skipped job is not a passed one. A
-  # matrix, or a rename of a job above, does not change the name that the rule waits for. It needs
-  # every other job, and names each in RESULTS.
+  # The one status check that a branch rule needs. It runs when a job it needs fails or is skipped,
+  # and it fails then, because a skipped job is not a passed one. The one exception is the benches
+  # and the image on a push to `main`, which skips them on purpose. A matrix, or a rename of a job
+  # above, does not change the name that the rule waits for. It needs every other job, and names
+  # each in RESULTS.
   ci-passed:
     name: ci passed
-    needs: [fmt, clippy, release, benches, test, console, fuzz-replay, workflows, advisories, image-source]
+    needs: [fmt, clippy, release, workflows, advisories, console, test-build, test, doc-tests, zone-release, fuzz-replay, benches, image-source]
     if: always()
     runs-on: ubuntu-24.04
     steps:
       - name: Every job passed
         env:
-          RESULTS: ${{ needs.fmt.result }} ${{ needs.clippy.result }} ${{ needs.release.result }} ${{ needs.benches.result }} ${{ needs.test.result }} ${{ needs.console.result }} ${{ needs.fuzz-replay.result }} ${{ needs.workflows.result }} ${{ needs.advisories.result }} ${{ needs.image-source.result }}
+          RESULTS: ${{ needs.fmt.result }} ${{ needs.clippy.result }} ${{ needs.release.result }} ${{ needs.workflows.result }} ${{ needs.advisories.result }} ${{ needs.console.result }} ${{ needs.test-build.result }} ${{ needs.test.result }} ${{ needs.doc-tests.result }} ${{ needs.zone-release.result }} ${{ needs.fuzz-replay.result }}
+          LATE: ${{ needs.benches.result }} ${{ needs.image-source.result }}
+          EVENT: ${{ github.event_name }}
         run: |
-          echo "results: $RESULTS"
+          echo "results: $RESULTS, stages 3 and 4: $LATE"
           for result in $RESULTS; do
             [ "$result" = success ] || { echo "::error::a job ended with $result"; exit 1; }
+          done
+          for result in $LATE; do
+            [ "$result" = success ] && continue
+            [ "$EVENT" = push ] && [ "$result" = skipped ] && continue
+            echo "::error::a job of stage 3 or 4 ended with $result"
+            exit 1
           done
