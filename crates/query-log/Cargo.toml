@@ -77,5 +77,11 @@ name = "start"
 harness = false
 required-features = ["test-support"]
 
+# The redaction of the clients of a stored day, with and with no purge, each case in a child process.
+[[bench]]
+name = "redact"
+harness = false
+required-features = ["test-support"]
+
 [lints]
 workspace = true

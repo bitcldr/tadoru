@@ -20,6 +20,10 @@
 //! of a clean stop, each in its child. Each prints the peak of its start beside the bounds that a
 //! start presses.
 //!
+//! The phases of the redaction are those of the bench of the redaction: the store of a day with its
+//! walk, then the redaction of the clients with no purge and with a purge, each in its child. Each
+//! prints the peak of its job beside the bounds that a redaction presses.
+//!
 //! The child of the phase `reads` starts the log of that store as a restart does, with its
 //! catalog, its reads and the reads of the stats. Then it resets the peak and turns the count of
 //! the heap on, and runs six reads, four at once on the four threads of the reads: the first four
@@ -93,6 +97,7 @@ mod run {
     use super::common::reads::{
         Asked, Opened, client_filter, name_filter, part_filter, subtree_filter,
     };
+    use super::common::redact;
     use super::common::tree::Base;
     use super::common::workload::{D1, DAY, Day, MINUTE, Questions, RARE_NAMES, Tally};
 
@@ -114,9 +119,10 @@ mod run {
 
     pub fn main() {
         if let Some(phase) = peak::phase() {
-            match phase.starts_with("reads:") {
-                true => child(&phase),
-                false => crash::child(&phase),
+            match phase.split(':').next() {
+                Some("reads") => child(&phase),
+                Some("redact") => redact::child(&phase),
+                _ => crash::child(&phase),
             }
             return;
         }
@@ -160,6 +166,7 @@ mod run {
                 std::fs::remove_dir_all(&root).expect("the fixture goes");
             }
             crash::cases(&base, crash::day(day.rate, quick), deadline, keep);
+            redact::cases(&base, redact::day(day.rate, quick), deadline, keep);
         }
         if quick {
             println!("peak: the quick run passed");
