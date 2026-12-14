@@ -258,9 +258,9 @@ jobs:
           if-no-files-found: error
 
   # Stage 2. The tests, in four shards that run at once. Each shard runs a quarter of the tests of
-  # the archive. It extracts the archive into `target/` of a checkout at the same path as the
-  # build, so the paths that the tests hold from their build, as of a binary of the workspace,
-  # stand here too. Some tests run cargo or rustc, so the shard installs the toolchain.
+  # the archive. It extracts the archive at the root of a checkout at the same path as the build:
+  # the archive holds `target/`, so the paths that the tests hold from their build, as of a binary
+  # of the workspace, stand here too. Some tests run cargo or rustc, so the shard installs the toolchain.
   test:
     name: test (shard ${{ matrix.shard }}/4)
     needs: [test-build]
@@ -347,7 +347,7 @@ jobs:
       - name: cargo nextest run
         run: |
           cargo nextest run --archive-file tests.tar.zst --workspace-remap . \
-            --extract-to target --extract-overwrite --profile ci \
+            --extract-to . --extract-overwrite --profile ci \
             --partition count:${{ matrix.shard }}/4
         env:
           TADORU_REQUIRE_WALK_TESTS: "1"
